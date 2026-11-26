@@ -478,9 +478,11 @@ pre.mermaid, .mermaid { background: var(--surface); color: var(--text); border: 
 .ps-dialog .btn { cursor: pointer; font-family: inherit; }
 
 @media (max-width: 900px) {
-  .ps-grid { grid-template-columns: 1fr; }
+  .ps-grid { grid-template-columns: minmax(0, 1fr); }
   .ps-aside { position: static; order: -1; }
-  .ps-verdict { grid-template-columns: auto 1fr; }
+  .ps-verdict { grid-template-columns: auto minmax(0, 1fr); }
+  .ps-meta .ps-chip { white-space: normal; }
+  .ps-verdict-main, .ps-card { overflow-wrap: anywhere; }
   .ps-verdict-actions { grid-column: 1 / -1; flex-direction: row; align-items: center; }
   .ps-segname { display: none; }
   .ps-head { padding-top: 1.75rem; }

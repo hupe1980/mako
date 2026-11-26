@@ -3,7 +3,7 @@
 // for it. The module loads on the first click, from the Validator's URL, so
 // the two pages share one cached download.
 
-import { MAX, el, load, readFile } from "./module.js";
+import { MessageTooLarge, el, load, readFile } from "./module.js";
 
 const root = document.querySelector(".trace");
 if (root) start(root);
@@ -36,14 +36,14 @@ function start(root) {
     }));
 
   let run = 0;
-  async function trace(text, sample) {
-    const mine = ++run;
+  async function trace(text, sample, mine) {
     try {
       await ready();
     } catch (err) {
       status.textContent = `${UI.failed} (${err.message})`;
       return;
     }
+    if (mine !== run) return;
     const answer = call({ op: "check", text, empfangen: new Date().toISOString() });
     open.href = root.dataset.validator + (sample ? `#beispiel=${encodeURIComponent(sample)}` : "");
     for (const s of Object.values(stages)) {
@@ -103,26 +103,28 @@ function start(root) {
 
   for (const chip of root.querySelectorAll("[data-sample]")) {
     chip.addEventListener("click", async () => {
+      const mine = ++run;
       try {
         await ready();
       } catch (err) {
         status.textContent = `${UI.failed} (${err.message})`;
         return;
       }
+      if (mine !== run) return;
       const s = call({ op: "sample", name: chip.dataset.sample });
-      if (s.ok) trace(s.ok.text, chip.dataset.sample);
+      if (s.ok) trace(s.ok.text, chip.dataset.sample, mine);
     });
   }
   root.querySelector(".trace-file input").addEventListener("change", async (e) => {
     const file = e.target.files[0];
     e.target.value = "";
     if (!file) return;
+    const mine = ++run;
     try {
-      const text = await readFile(file, UI.too_big);
-      if (text.length > MAX) throw new Error(UI.too_big);
-      trace(text, null);
+      const text = await readFile(file);
+      if (mine === run) trace(text, null, mine);
     } catch (err) {
-      status.textContent = err.message;
+      if (mine === run) status.textContent = err instanceof MessageTooLarge ? UI.too_big : UI.bad_file;
     }
   });
 }

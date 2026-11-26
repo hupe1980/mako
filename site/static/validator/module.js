@@ -51,21 +51,55 @@ export async function load(url) {
   };
 }
 
-/** A file's text: gunzipped when it is gzip, UTF-8 when valid, else ISO 8859-1 (UNOC). */
-export async function readFile(file, tooBig) {
-  if (file.size > MAX * 4) throw new Error(tooBig);
-  let bytes = new Uint8Array(await file.arrayBuffer());
-  if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
-    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
-    bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+export class MessageTooLarge extends Error {}
+
+// UTF-8 uses at least one byte per UTF-16 code unit, including surrogate pairs.
+export function fitsMessage(text) {
+  return text.length <= MAX && new Blob([text]).size <= MAX;
+}
+
+export async function boundedBytes(stream) {
+  const reader = stream.getReader();
+  const parts = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX) {
+        await reader.cancel().catch(() => {});
+        throw new MessageTooLarge();
+      }
+      parts.push(value);
+    }
+  } finally {
+    reader.releaseLock();
   }
-  if (bytes.length > MAX) throw new Error(tooBig);
+  return new Uint8Array(await new Blob(parts).arrayBuffer());
+}
+
+/** Read UTF-8 or ISO 8859-1 (UNOC); gzip is identified by its header. */
+export async function readFile(file) {
+  if (file.size > MAX * 4) throw new MessageTooLarge();
+  const header = new Uint8Array(await file.slice(0, 2).arrayBuffer());
+  const gzip = header[0] === 0x1f && header[1] === 0x8b;
+  if (!gzip && file.size > MAX) throw new MessageTooLarge();
+  const stream = file.stream();
+  const bytes = await boundedBytes(gzip ? stream.pipeThrough(new DecompressionStream("gzip")) : stream);
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
-    let s = "";
-    for (const b of bytes) s += String.fromCharCode(b);
-    return s;
+    // Each non-ASCII Latin-1 byte needs two bytes when sent to the validator.
+    let size = bytes.length;
+    for (const byte of bytes) {
+      if (byte >= 128 && ++size > MAX) throw new MessageTooLarge();
+    }
+    let text = "";
+    for (let i = 0; i < bytes.length; i += 8192) {
+      text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    }
+    return text;
   }
 }
 

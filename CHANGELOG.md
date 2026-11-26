@@ -2,6 +2,10 @@
 
 Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+- The browser validator applies its 2 MiB UTF-8 limit to pasted text, files and shared links. It stops reading over-limit compressed input and explains how to recover from unreadable files in English and German. Results fit a 320 px screen, highlight Unicode values correctly and list installed formats when a message names an unavailable profile.
+
 ## [0.47.0] — 2026-11-25
 
 ### Added

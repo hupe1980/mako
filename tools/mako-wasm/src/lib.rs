@@ -97,24 +97,27 @@ pub(crate) fn refused(code: &str, message: impl Into<String>) -> Value {
 /// Answer one JSON request.
 #[must_use]
 pub fn call(request: &str) -> String {
-    if request.len() > MAX_INPUT_BYTES + 4096 {
-        return refused(
-            "eingabe_zu_gross",
-            format!(
-                "Die Eingabe ist größer als {} MB.",
-                MAX_INPUT_BYTES / 1024 / 1024
-            ),
-        )
-        .to_string();
+    // One input byte can occupy six JSON bytes as a Unicode escape. The
+    // message budget applies to decoded text; bound the envelope separately.
+    let oversized = || refused("eingabe_zu_gross", "Die Eingabe ist größer als 2 MiB.");
+    if request.len() > 6 * MAX_INPUT_BYTES + 4096 {
+        return oversized().to_string();
     }
     let answer = match serde_json::from_str::<Request>(request) {
+        Ok(Request::Check { text, empfangen }) => {
+            if empfangen.as_ref().is_some_and(|stamp| stamp.len() > 4096) {
+                oversized()
+            } else {
+                check::check(&text, empfangen.as_deref())
+            }
+        }
+        _ if request.len() > MAX_INPUT_BYTES + 4096 => oversized(),
         Err(e) => refused("anfrage_ungueltig", e.to_string()),
         Ok(Request::Samples) => json!({ "ok": samples::list() }),
         Ok(Request::Sample { name }) => match samples::text(&name) {
             Some(text) => json!({ "ok": { "name": name, "text": text } }),
             None => refused("beispiel_unbekannt", format!("Kein Beispiel {name:?}.")),
         },
-        Ok(Request::Check { text, empfangen }) => check::check(&text, empfangen.as_deref()),
         Ok(Request::Codes { ebd, code }) => werkzeuge::codes(ebd.as_deref(), code.as_deref()),
         Ok(Request::Frist { suche, empfangen }) => match empfangen
             .as_deref()

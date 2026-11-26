@@ -42,9 +42,9 @@
   <section id="ps-result" class="ps-result wrap" aria-live="polite" hidden></section>
 </div>
 
-<dialog id="ps-share-dialog" class="ps-dialog">
+<dialog aria-labelledby="ps-share-title" id="ps-share-dialog" class="ps-dialog">
   <form method="dialog">
-    <h2>{{ ui.share_title }}</h2>
+    <h2 id="ps-share-title">{{ ui.share_title }}</h2>
     <p>{{ ui.share_warning }}</p>
     <div class="ps-dialog-actions">
       <button value="cancel" class="btn btn-ghost">{{ ui.share_cancel }}</button>

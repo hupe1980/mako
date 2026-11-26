@@ -22,7 +22,7 @@ pub(crate) fn check(text: &str, empfangen: Option<&str>) -> Value {
         return refused(
             "eingabe_zu_gross",
             format!(
-                "Die Nachricht ist größer als {} MB.",
+                "Die Nachricht ist größer als {} MiB.",
                 MAX_INPUT_BYTES / 1024 / 1024
             ),
         );
@@ -63,15 +63,11 @@ pub(crate) fn check(text: &str, empfangen: Option<&str>) -> Value {
     json!({ "ok": { "nachrichten": nachrichten } })
 }
 
-/// The bytes the validator reads, and the way back from a byte offset to the
-/// character offset the page highlights.
-///
-/// A message whose every character fits ISO 8859-1 is checked as those bytes,
-/// as UNOC carries it on the wire; anything else as UTF-8.
+/// Wire bytes and their offsets in the browser's UTF-16 string.
 struct Wire {
     bytes: Vec<u8>,
-    latin1: bool,
-    text: String,
+    // End byte and cumulative UTF-8 bytes in excess of UTF-16 code units.
+    offsets: Vec<(usize, usize)>,
 }
 
 impl Wire {
@@ -80,27 +76,30 @@ impl Wire {
             .chars()
             .map(|c| u8::try_from(u32::from(c)).ok())
             .collect();
-        match latin1 {
-            Some(bytes) => Self {
+        if let Some(bytes) = latin1 {
+            return Self {
                 bytes,
-                latin1: true,
-                text: String::new(),
-            },
-            None => Self {
-                bytes: text.as_bytes().to_vec(),
-                latin1: false,
-                text: text.to_owned(),
-            },
+                offsets: Vec::new(),
+            };
+        }
+        let mut excess = 0;
+        let offsets = text
+            .char_indices()
+            .filter(|(_, c)| !c.is_ascii())
+            .map(|(byte, c)| {
+                excess += c.len_utf8() - c.len_utf16();
+                (byte + c.len_utf8(), excess)
+            })
+            .collect();
+        Self {
+            bytes: text.as_bytes().to_vec(),
+            offsets,
         }
     }
 
-    /// The character offset of byte offset `b`.
-    fn at(&self, b: usize) -> usize {
-        if self.latin1 {
-            b
-        } else {
-            self.text.get(..b).map_or(b, |s| s.chars().count())
-        }
+    fn at(&self, byte: usize) -> usize {
+        let n = self.offsets.partition_point(|&(end, _)| end <= byte);
+        byte - self.offsets[..n].last().map_or(0, |&(_, excess)| excess)
     }
 }
 
@@ -126,6 +125,10 @@ fn nachricht(msg: &AnyMessage, empfangen: Option<OffsetDateTime>, wire: &Wire) -
             "schwere": "fehler",
             "herkunft": "Prüfung",
             "text": e.to_string(),
+            "bedingungen": [],
+            "verfuegbare_formate": typ.filter(|_| profile.is_none()).map(|t| {
+                ReleaseRegistry::global().releases(t).into_iter().map(|r| r.as_str()).collect::<Vec<_>>()
+            }),
         })],
     };
 

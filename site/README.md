@@ -8,9 +8,10 @@ static site. Content lives in `content/docs/`, templates in `templates/`.
 ## Local development
 
 ```sh
-cd site && zola serve      # http://127.0.0.1:1111, live reload
+just wasm                 # build the module for the in-browser validator
+(cd site && zola serve)   # http://127.0.0.1:1111, live reload
 just build-site            # the deployed site in public/, post-build step included
-just check-site            # diagrams, links, site build and browser layout checks
+just check-site            # diagrams, links, built pages and browser checks
 ```
 
 `zola serve` has no search: the Pagefind index is written by the post-build
@@ -85,6 +86,7 @@ palette into the generated SVG.
 | `static/js/copy-md.js` | "Copy page as Markdown" on docs pages |
 | `tools/check-mermaid.mjs` | Diagram + renderer validation |
 | `tools/check-layout.mjs` | Chromium checks the English and German landing pages at 320 and 1280 px. |
+| `tools/check-validator.mjs` | Chromium, Firefox and WebKit check local validation, sharing consent and input limits. |
 | `tools/postbuild.mjs` | Runs after `zola build`: the Pagefind index, a Markdown twin at `<page>/index.md`, `llms.txt` and `llms-full.txt` — all derived from `content/` |
 
 The site pins its diagram checker, Pagefind and Playwright in `package.json`.

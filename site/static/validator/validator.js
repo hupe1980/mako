@@ -2,7 +2,7 @@
 // compiled to WebAssembly (tools/mako-wasm). Nothing leaves the tab — the page
 // declares `connect-src 'self'` and every value reaches the DOM as text.
 
-import { MAX, el, load, readFile, showCurrentTab } from "./module.js";
+import { MAX, MessageTooLarge, boundedBytes, el, fitsMessage, load, readFile, showCurrentTab } from "./module.js";
 
 showCurrentTab();
 
@@ -38,15 +38,25 @@ function setText(value, from = null) {
   run();
 }
 
-$("ps-file").addEventListener("change", async (e) => {
-  const file = e.target.files[0];
+let inputRevision = 0;
+async function openFile(file) {
   if (!file) return;
+  const revision = ++inputRevision;
   try {
-    setText(await readFile(file, UI.too_big));
+    const value = await readFile(file);
+    if (revision !== inputRevision) return;
+    status.textContent = UI.ready;
+    history.replaceState(null, "", location.pathname + location.search);
+    setText(value);
   } catch (err) {
-    status.textContent = err.message;
+    if (revision === inputRevision) status.textContent = err instanceof MessageTooLarge ? UI.too_big : UI.bad_file;
   }
+}
+
+$("ps-file").addEventListener("change", (e) => {
+  const file = e.target.files[0];
   e.target.value = "";
+  openFile(file);
 });
 
 const drop = $("ps-drop");
@@ -55,21 +65,18 @@ drop.addEventListener("dragover", (e) => {
   drop.classList.add("is-over");
 });
 drop.addEventListener("dragleave", () => drop.classList.remove("is-over"));
-drop.addEventListener("drop", async (e) => {
+drop.addEventListener("drop", (e) => {
   e.preventDefault();
   drop.classList.remove("is-over");
-  const file = e.dataTransfer.files[0];
-  if (!file) return;
-  try {
-    setText(await readFile(file, UI.too_big));
-  } catch (err) {
-    status.textContent = err.message;
-  }
+  openFile(e.dataTransfer.files[0]);
 });
 
 let timer;
 text.addEventListener("input", () => {
+  inputRevision++;
   sample = null;
+  if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+  status.textContent = call ? UI.ready : UI.loading;
   fit();
   clearTimeout(timer);
   timer = setTimeout(run, 180);
@@ -83,13 +90,13 @@ let current = 0; // which message of the interchange is on screen
 function run() {
   if (!call) return;
   const value = text.value;
+  if (!fitsMessage(value)) {
+    show({ refused: { code: "eingabe_zu_gross", message: UI.too_big } }, value);
+    return;
+  }
   if (!value.trim()) {
     result.hidden = true;
     root.classList.remove("has-result");
-    return;
-  }
-  if (value.length > MAX) {
-    show({ refused: { code: "eingabe_zu_gross", message: UI.too_big } }, value);
     return;
   }
   const at = (empfangen ?? new Date()).toISOString();
@@ -309,6 +316,8 @@ function aside(m) {
                 : el("span", { class: "ps-note" }, UI.whole_message),
             ),
             el("p", { class: "ps-finding-text" }, b.text),
+            b.verfuegbare_formate?.length > 0 && el("p", { class: "ps-note" },
+              fill(UI.available_formats, { formats: b.verfuegbare_formate.join(", ") })),
             b.bedingungen.map((c) => el("p", { class: "ps-condition" }, el("strong", {}, `[${c.nr}]`), " ", c.text)),
             b.regel && el("p", { class: "ps-rule" }, b.regel),
           ),
@@ -387,55 +396,60 @@ async function deflate(s) {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-async function inflate(bytes) {
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-  const reader = stream.getReader();
-  const parts = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.length;
-    if (size > MAX) throw new Error(UI.too_big);
-    parts.push(value);
-  }
-  return new TextDecoder().decode(await new Blob(parts).arrayBuffer());
+async function inflate(encoded) {
+  const stream = new Blob([unb64url(encoded)]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  return new TextDecoder("utf-8", { fatal: true }).decode(await boundedBytes(stream));
 }
 
 async function share() {
+  if (!fitsMessage(text.value)) {
+    run();
+    return;
+  }
   let hash;
   if (sample) {
     hash = `#beispiel=${encodeURIComponent(sample)}`;
   } else {
     const dialog = $("ps-share-dialog");
+    const revision = inputRevision;
+    dialog.returnValue = "";
     dialog.showModal();
     const choice = await new Promise((resolve) =>
       dialog.addEventListener("close", () => resolve(dialog.returnValue), { once: true }));
-    if (choice !== "ok") return;
+    if (choice !== "ok" || revision !== inputRevision) return;
     hash = `#nachricht=${b64url(await deflate(text.value))}`;
+    if (revision !== inputRevision) return;
   }
   history.replaceState(null, "", hash);
   const out = $("ps-shared");
   try {
     await navigator.clipboard.writeText(location.href);
-    out.textContent = UI.copied;
+    if (out) out.textContent = UI.copied;
   } catch {
-    out.textContent = UI.link_in_address;
+    if (out) out.textContent = UI.link_in_address;
   }
 }
 
 async function fromHash() {
-  const params = new URLSearchParams(location.hash.slice(1));
+  const fragment = location.hash;
+  if (fragment.length > "#nachricht=".length + Math.ceil(MAX * 4 * 4 / 3)) {
+    status.textContent = UI.too_big;
+    return;
+  }
+  const params = new URLSearchParams(fragment.slice(1));
   if (params.has("beispiel")) {
     const name = params.get("beispiel");
     const a = call({ op: "sample", name });
     if (a.ok) setText(a.ok.text, name);
   } else if (params.has("nachricht")) {
+    const revision = inputRevision;
     try {
-      setText(await inflate(unb64url(params.get("nachricht"))));
+      const value = await inflate(params.get("nachricht"));
+      if (revision !== inputRevision) return;
+      setText(value);
       status.textContent = UI.from_link;
-    } catch {
-      status.textContent = UI.bad_link;
+    } catch (err) {
+      if (revision === inputRevision) status.textContent = err instanceof MessageTooLarge ? UI.too_big : UI.bad_link;
     }
   }
 }
@@ -456,13 +470,15 @@ load(root.dataset.wasm)
         class: "ps-chip-btn",
         type: "button",
         onclick: () => {
+          inputRevision++;
+          status.textContent = UI.ready;
           setText(call({ op: "sample", name: s.name }).ok.text, s.name);
           history.replaceState(null, "", `#beispiel=${encodeURIComponent(s.name)}`);
         },
       }, s.title));
     }
-    await fromHash();
-    if (text.value) run();
+    if (inputRevision === 0 && location.hash) await fromHash();
+    else if (text.value) run();
   })
   .catch((err) => {
     status.textContent = `${UI.load_failed} (${err.message})`;

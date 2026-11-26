@@ -7,7 +7,8 @@
   "scripts": {
     "check:mermaid": "node tools/check-mermaid.mjs",
     "check:links": "node tools/check-links.mjs",
-    "check:layout": "node tools/check-layout.mjs"
+    "check:layout": "node tools/check-layout.mjs",
+    "check:validator": "node --test tools/check-validator-input.mjs && node tools/check-validator.mjs"
   },
   "devDependencies": {
     "jsdom": "^27.0.0",

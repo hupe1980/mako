@@ -38,3 +38,19 @@ fn an_oversized_message_is_refused_unparsed() {
     let answer = mako_wasm::call(&serde_json::json!({ "op": "check", "text": text }).to_string());
     assert!(answer.contains("\"eingabe_zu_gross\""), "{answer}");
 }
+
+#[test]
+fn escaped_text_is_measured_after_json_decoding() {
+    let limit = mako_wasm::MAX_INPUT_BYTES;
+    for bytes in [limit - 1, limit, limit + 1] {
+        let text = "\n".repeat(bytes);
+        let request = serde_json::json!({"op": "check", "text": text}).to_string();
+        let answer: serde_json::Value = serde_json::from_str(&mako_wasm::call(&request)).unwrap();
+        let code = if bytes > limit {
+            "eingabe_zu_gross"
+        } else {
+            "eingabe_leer"
+        };
+        assert_eq!(answer["refused"]["code"], code);
+    }
+}

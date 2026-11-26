@@ -1499,10 +1499,10 @@ build-site: wasm
 # page with no built HTML, an `llms.txt` group missing for a section, and a
 # search index that holds a different number of pages than the content tree.
 #
-# Check diagrams, links, the deployed build and landing page reflow
+# Check diagrams, links, the deployed build, page reflow and the browser validator
 [group('site')]
 check-site: check-mermaid check-links build-site
-    cd site && npx playwright install --only-shell chromium && npm run --silent check:layout
+    cd site && npx playwright install --only-shell chromium firefox webkit && npm run --silent check:layout && npm run --silent check:validator
     cd site && zola check
 
 # ── Integrations ──────────────────────────────────────────────────────────────

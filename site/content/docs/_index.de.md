@@ -6,7 +6,7 @@ template = "section.html"
 
 [extra]
 translated_from = "content/docs/_index.md"
-source_sha256 = "1d1471760158167aa29f26d10115fb67a0e6712130dfc093a1008ec5a480b612"
+source_sha256 = "e0003f28af8870421de5fac19c169bbc8c8b8da7a3be758e55a8a4436dab417f"
 +++
 
 Auf Deutsch gibt es eine Auswahl: den Einstieg, die Einrichtung, den Desk und
@@ -23,6 +23,7 @@ die regulatorische Zuordnung sind auf Englisch.
 | mit der Arbeitsoberfläche deiner Sachbearbeitung arbeiten willst | [Der Desk](@/docs/guide/desk/index.de.md) |
 | verstehen willst, wie aus einer Nachricht ein Prozess wird | [Architecture](@/docs/architecture/_index.md) (englisch) |
 | einen Dienst produktiv betreiben willst | [Services](@/docs/services/_index.md) (englisch) |
+| eine Nachricht oder gzip-Datei bis 2 MiB im Browser prüfen willst | [EDIFACT-Validator](@/validator.de.md) |
 | EDIFACT selbst lesen, prüfen oder bauen willst | [Reference](@/docs/reference/_index.md) (englisch) |
 | eine Regel bis zu ihrer Festlegung oder ihrem § zurückverfolgen willst | [Regulatory](@/docs/regulatory/_index.md) (englisch) |
 | ein neues BDEW-Formatrelease übernehmen willst | [Release & compliance](@/docs/compliance/_index.md) (englisch) |

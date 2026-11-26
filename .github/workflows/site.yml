@@ -100,11 +100,12 @@ jobs:
           zola build
           node tools/postbuild.mjs
 
-      - name: Check English and German landing page reflow
+      - name: Check landing page reflow and browser validator
         working-directory: site
         run: |
-          npx playwright install --with-deps --only-shell chromium
+          npx playwright install --with-deps --only-shell chromium firefox webkit
           npm run check:layout
+          npm run check:validator
 
   build:
     needs: check

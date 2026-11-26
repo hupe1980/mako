@@ -12,6 +12,7 @@ template = "section.html"
 | See it work end to end in a few minutes | [Getting started](@/docs/guide/getting-started.md) |
 | Understand how a message becomes a process | [Architecture](@/docs/architecture/_index.md) |
 | Run a service in production | [Services](@/docs/services/_index.md) |
+| Inspect a message or gzip file up to 2 MiB in your browser | [EDIFACT validator](@/validator.md) |
 | Parse, validate or build EDIFACT yourself | [Reference](@/docs/reference/_index.md) |
 | Trace a rule back to its Festlegung or § | [Regulatory](@/docs/regulatory/_index.md) |
 | Take on a new BDEW format release | [Release & compliance](@/docs/compliance/_index.md) |
