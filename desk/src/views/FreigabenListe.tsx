@@ -58,7 +58,9 @@ function Detail({ f }: { f: Freigabe }) {
         </div>
         {f.malo_id && (
           <AriaButton
-            onPress={() => router.navigate({ to: "/prozess", search: { key: f.malo_id ?? "" } })}
+            onPress={() =>
+              router.navigate({ to: "/prozess", search: { key: f.malo_id ?? "", p: f.process_id } })
+            }
             className="focus-ring inline-flex h-7 w-fit items-center gap-1 rounded-full border border-separator px-3 text-body text-text data-[hovered]:bg-fill"
           >
             MaLo <span>{f.malo_id}</span>
@@ -94,7 +96,7 @@ export function FreigabenView() {
   const { id } = useSearch({ from: "/freigaben" });
   const list = useFreigaben();
   const rows = list.data?.freigaben ?? [];
-  const selected = rows.find((f) => f.id === id) ?? rows[0];
+  const selected = id ? rows.find((f) => f.id === id) : rows[0];
   const vorschlaege = useVorschlaege({ freigabe: rows.slice(0, 100).map((f) => f.id) }).freigabe;
 
   // The selected Freigabe is what ⌘K opens on.
@@ -119,10 +121,7 @@ export function FreigabenView() {
       const step = NAECHSTE.match?.(e) ? 1 : VORIGE.match?.(e) ? -1 : 0;
       if (!step || rows.length === 0) return;
       e.preventDefault();
-      const at = Math.max(
-        0,
-        rows.findIndex((f) => f.id === selected?.id),
-      );
+      const at = rows.findIndex((f) => f.id === selected?.id);
       const next = rows[Math.min(rows.length - 1, Math.max(0, at + step))];
       if (next) router.navigate({ to: "/freigaben", search: { id: next.id } });
     };
@@ -145,12 +144,13 @@ export function FreigabenView() {
         </Notice>
       )}
       {list.isPending && <div className="skeleton h-40" />}
+      {id && list.data && !selected && <Notice tone="refusal" title={k.missing} />}
       {list.data && rows.length === 0 && (
         <Panel>
           <EmptyState title={k.leer}>{k.leerText(DIENST.processd)}</EmptyState>
         </Panel>
       )}
-      {selected && (
+      {rows.length > 0 && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
           <section
             aria-label={k.offene}
@@ -161,7 +161,7 @@ export function FreigabenView() {
                 aria-label={k.offene}
                 selectionMode="single"
                 disallowEmptySelection
-                selectedKeys={[selected.id]}
+                selectedKeys={selected ? [selected.id] : []}
                 onSelectionChange={(keys) => {
                   const next = [...keys][0];
                   if (next) router.navigate({ to: "/freigaben", search: { id: String(next) } });
@@ -199,7 +199,7 @@ export function FreigabenView() {
               </p>
             )}
           </section>
-          <Detail key={selected.id} f={selected} />
+          {selected && <Detail key={selected.id} f={selected} />}
         </div>
       )}
     </Page>

@@ -22,7 +22,7 @@ describe("the runtime configuration", () => {
     const demo = laufzeitAus({
       demo: {
         personas: [
-          { id: "nb", name: "Sachbearbeitung Netz" },
+          { id: "nb", name: "Sachbearbeitung Netz", rollen: ["NB"] },
           { id: "Bad Id", name: "x" },
           { id: "admin", name: "Administration" },
         ],
@@ -30,6 +30,7 @@ describe("the runtime configuration", () => {
       },
     }).demo;
     expect(demo?.personas.map((p) => p.id)).toEqual(["nb", "admin"]);
+    expect(demo?.personas[0]?.rollen).toEqual(["NB"]);
     expect(demo?.standard).toBe("admin");
     expect(laufzeitAus({ demo: { personas: [{ id: "lf", name: "LF" }] } }).demo?.standard).toBe(
       "lf",

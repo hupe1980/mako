@@ -12,7 +12,7 @@ import type { Instant } from "../format/brands";
 /** Where opening an item goes. */
 export type Ziel =
   | { to: "/freigaben"; search: { id: string } }
-  | { to: "/prozess"; search: { key: string } }
+  | { to: "/prozess"; search: { key: string; p?: string } }
   | { to: "/fristen"; search: { id: string } }
   | { to: "/kunde/$id"; params: { id: string } }
   | { to: "/klaerfall/$id"; params: { id: string } }
@@ -27,6 +27,8 @@ export interface Eintrag {
   titel: string;
   /** Whether `titel` is an identifier, set in mono. */
   kennung: boolean;
+  /** A MaLo displayed as the subject, eligible for a customer-name lookup. */
+  namingMalo?: string | null;
   /** The second line: identifiers, PID — what tells two items apart. */
   detail: string;
   /** The task — why it waits — the row's first line. */

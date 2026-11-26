@@ -1,5 +1,5 @@
 - main:
-  - 'button "Rolle: Netz. Rolle wechseln"': Netz
+  - 'button "Rolle: Lieferant. Rolle wechseln"': Lieferant
   - button "Suchen oder Befehl ⌘K"
   - heading "Kunden" [level=1]
   - paragraph: Einen Kunden über Namen, Kundennummer oder die MaLo-ID einer Lieferstelle finden.

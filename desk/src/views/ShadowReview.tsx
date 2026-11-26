@@ -232,10 +232,10 @@ export function ShadowReviewView() {
   const corrections = new Set(data.corrections);
   const status = (r: Row) =>
     closed.has(r.id) ? "closed" : corrections.has(r.id) ? "checkCorrection" : finding(r);
-  const row =
-    rows.find((r) => r.id === selected) ??
-    rows.find((r) => !closed.has(r.id) && (finding(r) !== "matched" || corrections.has(r.id))) ??
-    rows[0];
+  const row = selected
+    ? rows.find((r) => r.id === selected)
+    : (rows.find((r) => !closed.has(r.id) && (finding(r) !== "matched" || corrections.has(r.id))) ??
+      rows[0]);
   return (
     <Page
       width="work"
@@ -273,6 +273,7 @@ export function ShadowReviewView() {
         <ListDetail
           label={t.rows}
           kopf={<h2>{t.rows}</h2>}
+          initiallyOpen={Boolean(selected)}
           selected={row.id}
           onSelect={(id) => void navigate({ search: { id }, replace: true })}
           liste={rows.map((r) => (
@@ -294,6 +295,13 @@ export function ShadowReviewView() {
           }
           angaben={null}
         />
+      ) : selected ? (
+        <div>
+          <p role="status">{t.missingSelection}</p>
+          <Button onPress={() => void navigate({ search: {}, replace: true })}>
+            {t.showQueue}
+          </Button>
+        </div>
       ) : (
         <p>{t.empty}</p>
       )}

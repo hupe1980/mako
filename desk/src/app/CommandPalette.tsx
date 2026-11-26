@@ -58,6 +58,8 @@ import { disclosure } from "./disclosure";
 import { FaktFelder } from "./FaktFelder";
 import { frageMoeglich, frageStellen } from "./frage";
 import { PALETTE, STOPP } from "./keys";
+import { useLaufzeit } from "./laufzeit";
+import { navigation } from "./navigation";
 import { ROLLEN, type Rolle, useRolle } from "./rollen";
 
 interface Command {
@@ -115,6 +117,7 @@ export function CommandPalette({
   const [input, setInput] = useState("");
   const [stufe, setStufe] = useState<Stufe>(SUCHE);
   const navigate = useNavigate();
+  const { shadowReview } = useLaufzeit();
   const { rolle, held, wear } = useRolle();
   const { contains } = useFilter({ sensitivity: "base" });
 
@@ -148,7 +151,7 @@ export function CommandPalette({
 
   // The open decisions an identifier names, among those Heute reads — the
   // same queries, so a visit to Heute already answered them.
-  const staende = useQuellen(rolle, open ? ENTSCHEIDBAR : NICHTS);
+  const staende = useQuellen(rolle, open && typed && stufe.art === "suche" ? ENTSCHEIDBAR : NICHTS);
   const gesehen = new Set<string>();
   const entscheiden: Command[] = typed
     ? staende
@@ -225,57 +228,20 @@ export function CommandPalette({
       : [];
 
   const views: Command[] = [
+    ...navigation(t, rolle, shadowReview).flatMap((group) =>
+      group.items.map((item) => ({
+        id: item.to,
+        label: item.label,
+        icon: item.icon,
+        run: () => navigate({ to: item.to, search: {} }),
+      })),
+    ),
     {
-      id: "ueberblick",
-      label: t.shell.ueberblick,
-      icon: "bars",
-      run: () => navigate({ to: "/ueberblick", search: {} }),
-    },
-    {
-      id: "assistent",
-      label: t.shell.assistent,
-      icon: "sparkle",
-      run: () => navigate({ to: "/assistent", search: {} }),
-    },
-    {
-      id: "fristen",
+      id: "/fristen",
       label: t.fristen.titel,
       icon: "clock",
       run: () => navigate({ to: "/fristen", search: {} }),
     },
-    ...(rolle === "lieferant"
-      ? [
-          {
-            id: "kunden",
-            label: t.shell.kunden,
-            icon: "person" as const,
-            run: () => navigate({ to: "/kunden", search: {} }),
-          },
-        ]
-      : []),
-    {
-      id: "prozesse",
-      label: t.shell.prozesse,
-      icon: "flow",
-      run: () => navigate({ to: "/prozess", search: {} }),
-    },
-    {
-      id: "gegenparteien",
-      label: t.gegenpartei.liste,
-      icon: "person",
-      run: () => navigate({ to: "/gegenparteien", search: {} }),
-    },
-    ...(import.meta.env.DEV
-      ? [
-          {
-            id: "gallery",
-            label: t.shell.gallery,
-            icon: "grid" as const,
-            hint: p.entwicklung,
-            run: () => navigate({ to: "/dev/gallery" }),
-          },
-        ]
-      : []),
   ];
 
   const rollen: Command[] = held
@@ -524,9 +490,11 @@ export function AktionPanel({
           }}
           onKeyDown={onKeyDown}
           placeholder={t.palette.aktionPlatzhalter}
-          className="h-12 flex-1 bg-transparent text-title2 text-text outline-none placeholder:text-text-2"
+          className="h-12 min-w-0 flex-1 bg-transparent text-title2 text-text outline-none placeholder:text-text-2"
         />
-        <Kbd>{STOPP.keys}</Kbd>
+        <Button variant="ghost" onPress={onZurueck}>
+          {t.palette.allCommands} <Kbd>{STOPP.keys}</Kbd>
+        </Button>
       </div>
       <div id={liste} role="listbox" aria-label={t.palette.aktionen} className="p-2">
         {sichtbar.map((a, i) => {
@@ -752,9 +720,9 @@ export function AktionForm({
         )}
         <p className="m-0 text-caption text-text-2">{a.was}</p>
         <div className="flex items-center gap-2">
-          <span className="flex-1 text-caption text-text-2">
-            <Kbd>{STOPP.keys}</Kbd> {t.palette.zurueck}
-          </span>
+          <Button variant="ghost" className="mr-auto" onPress={onZurueck}>
+            {t.palette.backToActions} <Kbd>{STOPP.keys}</Kbd>
+          </Button>
           <Button
             variant={a.destruktiv ? "destructive" : "primary"}
             isDisabled={!bereit}

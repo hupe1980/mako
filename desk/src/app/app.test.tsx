@@ -146,6 +146,7 @@ describe("the Desk", () => {
         });
       }),
     );
+    localStorage.setItem("mako-desk.rolle", "lieferant");
     await open("/kunde/k-1");
     expect(await screen.findByRole("heading", { name: "Erika Mustermann", level: 1 })).toBeTruthy();
     const anmeldung = screen.getAllByRole("link", { name: /51238696012: Anmeldung läuft/ })[0];

@@ -40,9 +40,9 @@ export async function aufnehmen(context: BrowserContext, run: string): Promise<v
 }
 
 /** A new tab on the stage, in the Rolle Netz, its zone and language German. */
-export async function seite(context: BrowserContext): Promise<Page> {
+export async function seite(context: BrowserContext, role = "netz"): Promise<Page> {
   const page = await context.newPage();
-  await page.addInitScript(() => localStorage.setItem("mako-desk.rolle", "netz"));
+  await page.addInitScript((r) => localStorage.setItem("mako-desk.rolle", r), role);
   return page;
 }
 

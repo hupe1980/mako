@@ -20,6 +20,7 @@ export function ListDetail({
   liste,
   fuss,
   selected,
+  initiallyOpen = false,
   onSelect,
   detail,
   angaben,
@@ -34,6 +35,8 @@ export function ListDetail({
   /** Under the list: a service's note that the page is not the whole list. */
   fuss?: ReactNode;
   selected: string | null;
+  /** A link to a record opens its detail even in the single-pane layout. */
+  initiallyOpen?: boolean;
   onSelect: (id: string) => void;
   /** The selected entry; `null` while nothing is selected. */
   detail: ReactNode | null;
@@ -45,7 +48,7 @@ export function ListDetail({
   const listRef = useRef<HTMLDivElement>(null);
   const detailRef = useRef<HTMLElement>(null);
   // At a phone's width only one pane shows; this says which.
-  const [offen, setOffen] = useState(false);
+  const [offen, setOffen] = useState(initiallyOpen);
   const zeigt = offen && detail !== null;
 
   const zurListe = () => {

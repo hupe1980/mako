@@ -1396,6 +1396,11 @@ desk-budgets:
 desk-axe:
     cd desk && npm run zugang
 
+# Exercise staff click paths against the production Desk and recorded service answers.
+[group('desk')]
+desk-journeys:
+    cd desk && node scripts/journeys.ts
+
 # Every route's accessibility tree (the ARIA snapshot of `main`) held to its
 # baseline in desk/aria/; a change fails until it is blessed (`just desk-aria
 # --bless`). Text, so the same on every OS. Needs Playwright's Chromium, so it

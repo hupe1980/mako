@@ -114,6 +114,7 @@ export function FristenView() {
           </Notice>
         )}
         {overdue.isPending && <div className="skeleton h-24" />}
+        {id && overdue.data && <Notice tone="refusal" title={t.fristen.missingSelection} />}
         {overdue.data && (
           <Panel>
             <EmptyState title={t.fristen.leer}>{t.fristen.leerText}</EmptyState>
@@ -126,7 +127,13 @@ export function FristenView() {
   return (
     <ListDetail
       label={t.fristen.liste}
-      kopf={<Kopf />}
+      kopf={
+        <>
+          <Kopf />
+          {id && !gewaehlt && <Notice tone="refusal" title={t.fristen.missingSelection} />}
+        </>
+      }
+      initiallyOpen={Boolean(gewaehlt)}
       selected={gewaehlt?.process_id ?? null}
       onSelect={(next) => navigate({ search: { id: next }, replace: true })}
       liste={rows.map((p) => (

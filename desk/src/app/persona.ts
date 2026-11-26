@@ -52,7 +52,8 @@ export function usePersona(): PersonaState {
       if (!personas.some((p) => p.id === id) || id === aktiv?.id) return;
       // biome-ignore lint/suspicious/noDocumentCookie: the edge reads this cookie; there is no other store it can see
       document.cookie = `${COOKIE}=${encodeURIComponent(id)}; path=/; SameSite=Strict`;
-      queries.clear();
+      queries.removeQueries({ predicate: (q) => q.queryKey[0] !== "laufzeit" });
+      queries.getMutationCache().clear();
       for (const f of hoerer) f();
     },
     [personas, aktiv, queries],

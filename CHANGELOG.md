@@ -4,6 +4,9 @@ Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+- Desk worklists page through loaded items in groups of 100 and look up customer names only for the visible page. Command search includes each role’s navigation destinations. Staff can copy a Klärfall link for a colleague. An approval opens its exact process, stale record links give a recovery path, and customer search clears obsolete results while the next query runs.
+- Customer search has a stable page boundary for customers with the same display name and Kundennummer.
+
 - **Breaking.** The Formatwechsel CSV carries typed coverage and finding rows, including the window and units for an empty archive. JSON adds `affected_messages`. Messages outside the declared baseline are counted separately. Shared MIG changes select all retained PIDs for replay.
 - `cargo xtask profile-diff --interchange` compares a local interchange under two published profiles and reports additional rule occurrences by position.
 - **Breaking.** In `edi-energy`, `InterchangeMessage::pid_for(profile)` resolves the PID in profile order. Serialized `Comparison` values with a payload use `details`.

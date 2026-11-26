@@ -1,6 +1,5 @@
 // One Desk, worn one Rolle at a time. The Rolle decides the accent,
-// the sidebar and its Heute sources; switching clears every
-// cached read, so no row of one Rolle can render under another.
+// the sidebar and its Heute sources; switching clears cached business data, so no row of one Rolle can render under another.
 
 import { useQueryClient } from "@tanstack/react-query";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useState } from "react";
@@ -101,7 +100,8 @@ export function RolleProvider({
     (next: Rolle) => {
       if (next === rolle || !held.includes(next)) return;
       const apply = () => {
-        queries.clear();
+        queries.removeQueries({ predicate: (q) => q.queryKey[0] !== "laufzeit" });
+        queries.getMutationCache().clear();
         flushSync(() => setRolle(next));
       };
       if (document.startViewTransition) document.startViewTransition(apply);

@@ -47,6 +47,8 @@ again: the build is incremental, the data stays and the seed is not applied
 twice. `just dev-down` forgets the data; `just dev --no-desk`, `--no-seed` and
 `--ci` (start, seed, verify, stop) narrow it.
 
+For Desk changes, run `just desk-check` to build the production bundle, then `just desk-journeys` to exercise staff workflows against recorded service answers. Install the test browser once with `(cd desk && npx playwright install chromium)`.
+
 Every service's `demo_config` suite (`just test-demo-configs`) loads its
 `deploy/demo/<service>.toml` through the service's own config type and refuses a
 key the type does not declare, so a renamed key fails the suite rather than the

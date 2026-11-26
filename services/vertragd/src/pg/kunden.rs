@@ -376,7 +376,7 @@ pub async fn search_kunden(
             UNION
             SELECT v.kunden_id FROM vertragskomponenten c
               JOIN versorgungsvertraege v ON v.id = c.vertrag_id
-             WHERE c.tenant = $1 AND c.malo_id = $3
+             WHERE c.tenant = $1 AND v.tenant = $1 AND c.malo_id = $3
           ),
           seite AS (
             SELECT k.id, k.kunden_nr, k.kundentyp,
@@ -387,7 +387,7 @@ pub async fn search_kunden(
                      k.geschaeftspartner->>'name1') AS name
               FROM kunden k JOIN treffer t ON t.id = k.id
              WHERE k.tenant = $1
-             ORDER BY name NULLS LAST, k.kunden_nr
+             ORDER BY name NULLS LAST, k.kunden_nr, k.id
              LIMIT $4
           )
           SELECT s.id::TEXT AS id, s.kunden_nr, s.kundentyp, s.name,
@@ -396,7 +396,7 @@ pub async fn search_kunden(
                    WHERE v.kunden_id = s.id AND v.tenant = $1 AND c.malo_id IS NOT NULL)
                    AS lieferstellen
             FROM seite s
-           ORDER BY s.name NULLS LAST, s.kunden_nr",
+           ORDER BY s.name NULLS LAST, s.kunden_nr, s.id",
     )
     .bind(tenant)
     .bind(like_word_prefix(typed))

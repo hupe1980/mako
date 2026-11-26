@@ -5,7 +5,7 @@ import {
   Navigate,
   type RouterHistory,
 } from "@tanstack/react-router";
-import { lazy } from "react";
+import { lazy, type ReactNode } from "react";
 
 const ZustellungenView = lazy(() =>
   import("../views/Zustellungen").then((m) => ({ default: m.ZustellungenView })),
@@ -65,6 +65,8 @@ const AssistentView = lazy(() =>
   import("../views/Assistent").then((m) => ({ default: m.AssistentView })),
 );
 
+import { Page } from "../design/Page";
+import { useT } from "../i18n";
 import { QUELLE_IDS, type QuelleId } from "../inbox/model";
 import { HeuteView } from "../views/Heute";
 import { ROLLEN, useRolle } from "./rollen";
@@ -96,25 +98,50 @@ const prozess = createRoute({
 const heute = createRoute({
   getParentRoute: () => root,
   path: "/heute",
-  validateSearch: (search: Record<string, unknown>): { quelle?: QuelleId } =>
-    typeof search.quelle === "string" && (QUELLE_IDS as readonly string[]).includes(search.quelle)
+  validateSearch: (search: Record<string, unknown>): { quelle?: QuelleId; seite?: number } => ({
+    ...(typeof search.quelle === "string" &&
+    (QUELLE_IDS as readonly string[]).includes(search.quelle)
       ? { quelle: search.quelle as QuelleId }
-      : {},
+      : {}),
+    ...(typeof search.seite === "number" && Number.isSafeInteger(search.seite) && search.seite > 1
+      ? { seite: search.seite }
+      : {}),
+  }),
   component: HeuteView,
 });
+
+function SupplierRecord({ children }: { children: ReactNode }) {
+  const { rolle } = useRolle();
+  const t = useT();
+  return rolle === "lieferant" ? (
+    children
+  ) : (
+    <Page width="reading" title={t.kundenAnsicht.titel}>
+      <p>{t.kundenAnsicht.role}</p>
+    </Page>
+  );
+}
 
 const kunden = createRoute({
   getParentRoute: () => root,
   path: "/kunden",
   validateSearch: (search: Record<string, unknown>): { q?: string } =>
     typeof search.q === "string" && search.q.trim() ? { q: search.q } : {},
-  component: KundenView,
+  component: () => (
+    <SupplierRecord>
+      <KundenView />
+    </SupplierRecord>
+  ),
 });
 
 const kunde = createRoute({
   getParentRoute: () => root,
   path: "/kunde/$id",
-  component: KundeView,
+  component: () => (
+    <SupplierRecord>
+      <KundeView />
+    </SupplierRecord>
+  ),
 });
 
 const ueberblick = createRoute({
@@ -149,7 +176,7 @@ const shadowReview = createRoute({
   getParentRoute: () => root,
   path: "/schattenbetrieb",
   validateSearch: (search: Record<string, unknown>): { id?: string } =>
-    typeof search.id === "string" && /^[0-9a-f]{64}$/.test(search.id) ? { id: search.id } : {},
+    typeof search.id === "string" && search.id ? { id: search.id } : {},
   component: ShadowReviewView,
 });
 const einrichtung = createRoute({

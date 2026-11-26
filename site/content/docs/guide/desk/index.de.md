@@ -5,7 +5,7 @@ weight = 3
 
 [extra]
 translated_from = "content/docs/guide/desk/index.md"
-source_sha256 = "d2a49f36b8072025e5e6c76d0d15b321e401c2991dc3601c778b0e0f820b2537"
+source_sha256 = "d5400aabf92eba9f04432b3f444208e39f2c33c136412cae155d11c488ae8db2"
 
 +++
 **mako Desk** ist deine Arbeitsoberfläche im Betrieb. Er liest die MCP-Tools
@@ -232,6 +232,9 @@ hilft dir, einen Vorschlag einzuschätzen; sie entscheidet nie über einen.
 
 ## Freigaben
 
+Öffnest du die MaLo einer Freigabe, siehst du den zugehörigen Prozess. Fehlt
+eine verlinkte Freigabe in der angezeigten Liste, wähle eine offene Freigabe.
+
 Manche Antworten sendet die Prozessüberwachung nicht von sich aus: eine
 Anmeldung eines verbundenen Lieferanten, die für eine Person zurückgehalten
 wird, oder ein Fall, den ihr Entscheidungsbaum nicht klären konnte.
@@ -308,7 +311,7 @@ eine Rechnungsnummer, einen Beleg —, und die Palette listet unter
 **Entscheiden** die Freigaben, Rechnungsdispute, Prüfposten und geparkten
 Buchungen, die sie benennt, unter denen, die Heute für die getragene Rolle
 listet. Auf einer fokussierten Heute-Zeile oder mit ausgewählter Freigabe
-gedrückt, öffnet ⌘K direkt die Aktionen dieses Eintrags.
+gedrückt, öffnet ⌘K die Aktionen dieses Eintrags. Mit **Alle Befehle** suchst du wieder im gesamten Desk.
 
 Ein Eintrag listet genau die Aktionen, die der Desk für ihn anbietet, wie seine
 Ansicht: Freigeben und Ablehnen bei einer Freigabe, Beilegen und — solange die
@@ -393,7 +396,12 @@ Anzahl —, mit dem, was aus seinen Vorschlägen wurde, darunter. Die Kachel
 
 ## Heute
 
-Jede Rolle öffnet auf **Heute**: alles, was auf dich wartet, in einer Liste.
+Unter **Heute** siehst du die offenen Aufgaben, die deine Rolle abgerufen hat.
+
+Grenze die Liste über die Quelle ein. Sind mehr als 100 Einträge geladen,
+blätterst du mit **Weiter** und **Zurück**. Der Link enthält Quelle und Seite.
+Der angezeigte Bereich zählt die geladenen Einträge. Den Umfang jeder Quelle
+siehst du im Arbeitsvorrat.
 Jeder Eintrag ist etwas, das ein Dienst für diese Rolle offen hält:
 
 | Rolle | Was Heute listet |
@@ -583,6 +591,8 @@ CSV herunter.
 [![Die Akte einer Gegenpartei: Kennzahlen, Ablehnungen mit Wortlaut, die Prozesse, Export als Nachweis](gegenpartei-dark.png)](gegenpartei-dark.png)
 
 ## Klärfälle, Zahlungen, Anlagen
+
+Mit **Falllink kopieren** teilst du den Klärfall. Wer den Link öffnet, sieht den aktuellen Stand mit den eigenen Berechtigungen.
 
 Öffne den **Klärfall** in Heute. Oben siehst du die Ursache mit ihrer
 Codeliste und die zuständige Rolle. Fehlt der Termin, steht dort „Frist
@@ -857,6 +867,7 @@ Screenshots auf dieser Seite stammen aus dem Produktions-Build.
 | `just desk-check` | erzeugte Typen aktuell, `tsc`, Biome, Vitest, der Produktions-Build in seinem Größenbudget — Teil von `just ci` |
 | `just desk-screenshots` | die Screenshots auf dieser Seite neu erzeugen |
 | `just desk-budgets` | die Interaktionsbudgets im Browser messen (unten); nicht Teil von `just ci` |
+| `just desk-journeys` | Prüft Rollenwechsel und Navigation, Freigaben, mobile Detailansichten, Kundensuche und Seitenwechsel in Chromium. |
 | `just desk-axe` | axe-core über Spur, Beleg, Pille und Aktionsbereich von ⌘K des Assistenten und die Prozessseite; nicht Teil von `just ci` |
 | `just desk-aria` | den Barrierefreiheitsbaum jeder Route gegen seine Basis in `desk/aria/` (`--bless` nach einer gewollten Änderung); nicht Teil von `just ci` |
 

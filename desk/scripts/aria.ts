@@ -64,7 +64,7 @@ try {
   for (const r of ROUTEN) {
     const context = await browser.newContext({ ...KONTEXT, reducedMotion: "reduce" });
     await aufnehmen(context, "beantwortet");
-    const page = await seite(context);
+    const page = await seite(context, r.name === "kunden" ? "lieferant" : "netz");
     await page.clock.setFixedTime(JETZT);
     await page.goto(`${stage.base}${r.pfad}`);
     await page.getByRole("heading", { level: 1, name: r.titel }).waitFor();

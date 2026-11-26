@@ -4,7 +4,7 @@
 // /usr/share/nginx/html/config.json, so one build serves every deployment.
 // A missing or unreadable file, or a key it leaves out, is the default.
 
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 
 /** A persona of the demo sign-in: who the Desk works as, by the edge's token. */
 export interface Persona {
@@ -42,9 +42,17 @@ function demoAus(json: unknown): Demo | null {
   const d = json as { personas?: unknown; standard?: unknown } | null | undefined;
   if (!d || !Array.isArray(d.personas)) return null;
   const personas = d.personas.flatMap((p: unknown) => {
-    const { id, name } = (p ?? {}) as { id?: unknown; name?: unknown };
+    const { id, name, rollen } = (p ?? {}) as { id?: unknown; name?: unknown; rollen?: unknown };
     return typeof id === "string" && PERSONA_ID.test(id) && typeof name === "string" && name
-      ? [{ id, name }]
+      ? [
+          {
+            id,
+            name,
+            ...(Array.isArray(rollen) && {
+              rollen: rollen.filter((r): r is string => typeof r === "string"),
+            }),
+          },
+        ]
       : [];
   });
   const first = personas[0];
@@ -71,13 +79,14 @@ async function lesen(): Promise<Laufzeit> {
   return laufzeitAus(await res.json());
 }
 
-/** The runtime configuration; the defaults until (or unless) the file answers. */
+export const runtimeConfig = queryOptions({
+  queryKey: ["laufzeit"],
+  queryFn: () => lesen().catch(() => STANDARD),
+  staleTime: Number.POSITIVE_INFINITY,
+  retry: false,
+});
+
 export function useLaufzeit(): Laufzeit {
-  const q = useQuery({
-    queryKey: ["laufzeit"],
-    queryFn: () => lesen().catch(() => STANDARD),
-    staleTime: Number.POSITIVE_INFINITY,
-    retry: false,
-  });
+  const q = useQuery(runtimeConfig);
   return q.data ?? STANDARD;
 }

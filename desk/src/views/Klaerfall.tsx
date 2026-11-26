@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useParams } from "@tanstack/react-router";
+import { Link, useParams, useRouter } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState } from "react";
 import { Label, Radio, RadioGroup, TextArea, TextField } from "react-aria-components";
 import { klaerfallAktion, klaerfallHerkunft } from "../app/codes";
@@ -228,6 +228,54 @@ function Entscheidung({
   );
 }
 
+function CaseLink({ id }: { id: string }) {
+  const k = useT().klaerfall;
+  const router = useRouter();
+  const [result, setResult] = useState<"copied" | "manual" | null>(null);
+  // Share the record address alone. The recipient reads it in their own session.
+  const path = router.buildLocation({
+    to: "/klaerfall/$id",
+    params: { id },
+    search: {},
+    hash: "",
+  }).href;
+  const url = new URL(path, window.location.origin).href;
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button
+        variant="ghost"
+        onPress={async () => {
+          try {
+            await navigator.clipboard.writeText(url);
+            setResult("copied");
+          } catch {
+            setResult("manual");
+          }
+        }}
+      >
+        {k.copyLink}
+      </Button>
+      {result === "copied" && (
+        <span role="status" className="text-caption text-text-2">
+          {k.linkCopied}
+        </span>
+      )}
+      {result === "manual" && (
+        <label className="flex min-w-0 flex-wrap items-center gap-2 text-caption text-text-2">
+          {k.copyManually}
+          <input
+            readOnly
+            value={url}
+            onFocus={(e) => e.currentTarget.select()}
+            className="focus-ring min-w-0 rounded-control border border-separator bg-bg px-2 text-text"
+          />
+        </label>
+      )}
+    </div>
+  );
+}
+
 /**
  * A Klärfall: the cause in the words of the list that defines its code,
  * where it came from, when it is due, what happened to it — and the one
@@ -259,22 +307,25 @@ export function KlaerfallView() {
       {f && q.data && (
         <>
           <Panel className="px-6 pt-5 pb-5">
-            <nav
-              aria-label={t.prozessAnsicht.pfad}
-              className="text-caption text-text-2 [overflow-wrap:anywhere]"
-            >
-              <Link
-                to="/heute"
-                search={{ quelle: "klaerfaelle" }}
-                className="focus-ring rounded-[4px] text-accent underline underline-offset-2"
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <nav
+                aria-label={t.prozessAnsicht.pfad}
+                className="text-caption text-text-2 [overflow-wrap:anywhere]"
               >
-                {t.quellen.klaerfaelle}
-              </Link>
-              <span aria-hidden="true" className="mx-1.5">
-                /
-              </span>
-              <span>{f.message_ref}</span>
-            </nav>
+                <Link
+                  to="/heute"
+                  search={{ quelle: "klaerfaelle" }}
+                  className="focus-ring rounded-[4px] text-accent underline underline-offset-2"
+                >
+                  {t.quellen.klaerfaelle}
+                </Link>
+                <span aria-hidden="true" className="mx-1.5">
+                  /
+                </span>
+                <span>{f.message_ref}</span>
+              </nav>
+              <CaseLink key={f.id} id={f.id} />
+            </div>
             <div className="flex flex-col items-start gap-4 sm:flex-row sm:gap-6">
               <div className="min-w-0 flex-1">
                 <h1 className="m-0 mt-1 text-large-title font-semibold [overflow-wrap:anywhere]">

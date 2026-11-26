@@ -12,6 +12,7 @@ import { HoldProvider } from "./Holds";
 import { SHEET } from "./keys";
 import { LaufPills } from "./LaufPills";
 import { useLaufzeit } from "./laufzeit";
+import { navigation } from "./navigation";
 import { RolleBadge } from "./RolleBadge";
 import { ROLLEN, useRolle } from "./rollen";
 import { ShortcutSheet } from "./ShortcutSheet";
@@ -22,22 +23,25 @@ const Kopfzeilen = lazy(() => import("./Kopfzeilen").then((m) => ({ default: m.K
 
 function NavItem({
   to,
-  match = to,
+  detailPrefix,
+  onPress,
   icon,
   children,
 }: {
   to: string;
   /** The path prefix that marks this item current, when wider than `to`. */
-  match?: string;
+  detailPrefix?: string | undefined;
+  onPress?: (() => void) | undefined;
   icon: IconName;
   children: ReactNode;
 }) {
   // Subscribed, so the mark follows a client-side navigation.
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const current = pathname.startsWith(match);
+  const current = pathname === to || (detailPrefix && pathname.startsWith(detailPrefix));
   return (
     <Link
       href={to}
+      {...(onPress && { onPress })}
       {...(current ? { "aria-current": "page" as const } : {})}
       className={`focus-ring flex h-7 items-center gap-2 rounded-[6px] px-2.5 text-body no-underline ${
         current ? "bg-fill-strong text-text" : "text-text data-[hovered]:bg-fill"
@@ -67,7 +71,13 @@ function Group({ titel, children }: { titel: string; children: ReactNode }) {
 }
 
 /** The views, the gallery in dev and the account: one sidebar, docked or as a sheet. */
-function Seitenleiste({ onShortcuts }: { onShortcuts: () => void }) {
+function Seitenleiste({
+  onShortcuts,
+  onChoose,
+}: {
+  onShortcuts: () => void;
+  onChoose?: () => void;
+}) {
   const { shadowReview } = useLaufzeit();
   const { rolle } = useRolle();
   const t = useT();
@@ -78,52 +88,22 @@ function Seitenleiste({ onShortcuts }: { onShortcuts: () => void }) {
         <span className="text-body text-text-2">Desk</span>
       </div>
       <nav aria-label={t.shell.ansichten} className="flex flex-col">
-        <Group titel={t.shell.groupWork}>
-          <NavItem to="/heute" icon="tray">
-            {t.shell.heute}
-          </NavItem>
-          <NavItem to="/freigaben" icon="check">
-            {t.shell.freigaben}
-            <FreigabenZahl />
-          </NavItem>
-          <NavItem to="/ueberblick" icon="bars">
-            {t.shell.ueberblick}
-          </NavItem>
-        </Group>
-        <Group titel={t.shell.groupLookUp}>
-          {rolle === "lieferant" && (
-            <NavItem to="/kunden" match="/kunde" icon="person">
-              {t.shell.kunden}
-            </NavItem>
-          )}
-          <NavItem to="/prozess" icon="flow">
-            {t.shell.prozesse}
-          </NavItem>
-          <NavItem to="/gegenparteien" match="/gegenpartei" icon="person">
-            {t.gegenpartei.liste}
-          </NavItem>
-        </Group>
-        <Group titel={t.shell.groupSystem}>
-          <NavItem to="/assistent" icon="sparkle">
-            {t.shell.assistent}
-          </NavItem>
-          <NavItem to="/zustellungen" icon="download">
-            {t.zustellungen.titel}
-          </NavItem>
-          {shadowReview && rolle === "netz" && (
-            <NavItem to="/schattenbetrieb" icon="flow">
-              {t.shadow.title}
-            </NavItem>
-          )}
-          <NavItem to="/einrichtung" icon="tune">
-            {t.einrichtung.nav}
-          </NavItem>
-          {import.meta.env.DEV && (
-            <NavItem to="/dev/gallery" icon="grid">
-              {t.shell.gallery}
-            </NavItem>
-          )}
-        </Group>
+        {navigation(t, rolle, shadowReview).map((group) => (
+          <Group key={group.title} titel={group.title}>
+            {group.items.map((item) => (
+              <NavItem
+                key={item.to}
+                to={item.to}
+                icon={item.icon}
+                detailPrefix={item.detailPrefix}
+                onPress={onChoose}
+              >
+                {item.label}
+                {item.to === "/freigaben" && <FreigabenZahl />}
+              </NavItem>
+            ))}
+          </Group>
+        ))}
       </nav>
       <div className="flex-1" />
       <div className="mt-1 border-t border-separator pt-2">
@@ -190,6 +170,7 @@ export function Shell() {
                 className="flex w-full flex-col gap-1 overflow-auto bg-sidebar px-3 pt-4 pb-3 shadow-popover outline-none"
               >
                 <Seitenleiste
+                  onChoose={() => setMenue(false)}
                   onShortcuts={() => {
                     setMenue(false);
                     setSheet(true);

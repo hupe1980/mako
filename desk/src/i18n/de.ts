@@ -11,6 +11,8 @@ import type { RolleAntwort } from "../data/gen/makod";
 
 export const de = {
   shadow: {
+    showQueue: "Zum aktuellen Vergleich",
+    missingSelection: "Der verlinkte Vorgang fehlt in diesem Vergleichsstand.",
     rule: (step: number, release: string, revision: string) =>
       `${step} · UTILMD ${release} · EBD ${revision}`,
     window: (nb: string, start: string, end: string) => `NB ${nb} · ${start} bis ${end}`,
@@ -178,6 +180,7 @@ export const de = {
       n === 1 ? "1 interner Schritt" : `${text} interne Schritte`,
   },
   fristen: {
+    missingSelection: "Der verlinkte Prozess fehlt in den angezeigten überfälligen Fristen.",
     titel: "Fristen überschritten",
     untertitel:
       "Offene Prozesse nach ihrer Antwortfrist — die älteste zuerst, jede mit ihrer Fundstelle.",
@@ -800,6 +803,8 @@ export const de = {
       rolle: "Rolle wechseln",
     },
     frist: "Frist",
+    allCommands: "Alle Befehle",
+    backToActions: "Zurück zu den Aktionen",
     aktionFiltern: "Aktion filtern",
     aktionPlatzhalter: "Aktion …",
     aktionen: "Aktionen",
@@ -808,7 +813,6 @@ export const de = {
     parameter: (verb: string) => `Parameter: ${verb}`,
     verweigert: (dienst: string) => `${dienst} lässt dich hier nicht entscheiden`,
     vorgeschlagen: "Vom Assistenten vorgeschlagen — Tab übernimmt, Tippen ersetzt.",
-    zurueck: "zurück",
   },
   heute: {
     takeIn: "übernehmen",
@@ -821,8 +825,11 @@ export const de = {
     laedt: "Lädt …",
     erledigt: "Alles erledigt.",
     erledigtText: "Nichts wartet auf dich.",
-    ersten: (n: string, gesamt: string) =>
-      `Die ersten ${n} von ${gesamt} — der Rest folgt, sobald diese erledigt sind.`,
+    pages: "Arbeitsliste durchblättern",
+    previousPage: "Zurück",
+    nextPage: "Weiter",
+    range: (from: string, to: string, total: string) =>
+      `${from}–${to} von ${total} geladenen Einträgen`,
     fragenZu: (titel: string) => `Fragen zu ${titel}`,
     fragenZuKopf: "Fragen zu",
     hilfe:
@@ -849,6 +856,7 @@ export const de = {
     warum: "Warum?",
   },
   freigabenAnsicht: {
+    missing: "Diese Freigabe ist nicht in den angezeigten offenen Freigaben.",
     keineDarstellung:
       "Die Marktkommunikation kann diese Nachricht nicht vorab darstellen — übernimm den Vorschlag nicht unverändert, entscheide selbst.",
     darstellungLaeuft: "Die Nachricht des Vorschlags wird dargestellt …",
@@ -884,6 +892,8 @@ export const de = {
     nichtAngenommen: (dienst: string) => `Die ${dienst} hat die Entscheidung nicht angenommen`,
   },
   kundenAnsicht: {
+    role: "Kundenakten gehören zur Rolle Lieferant.",
+    searching: "Suche läuft …",
     titel: "Kunden",
     untertitel: "Einen Kunden über Namen, Kundennummer oder die MaLo-ID einer Lieferstelle finden.",
     feld: "Kunde",
@@ -933,6 +943,7 @@ export const de = {
       `Stammdaten aus der ${dienst} · eine Lieferstelle öffnet ihre Prozesse`,
   },
   prozessAnsicht: {
+    missing: "Der verlinkte Prozess ist unter diesem Geschäftsschlüssel nicht verfügbar.",
     titel: "Prozesse",
     untertitel: "Prozesse über ihren Geschäftsschlüssel öffnen — MaLo-ID, MeLo-ID, Vorgangsnummer.",
     schluessel: "Geschäftsschlüssel",
@@ -1298,6 +1309,9 @@ export const de = {
     zeileGuthaben: "Guthaben fällig",
   },
   klaerfall: {
+    copyLink: "Falllink kopieren",
+    linkCopied: "Falllink kopiert.",
+    copyManually: "Kopier den Falllink aus diesem Feld.",
     ursacheCode: (code: string) => `Ursache ${code}`,
     ohneWortlaut: "Kein Wortlaut zur Ursache hinterlegt.",
     aktionsdetails: "Aktionsdetails",

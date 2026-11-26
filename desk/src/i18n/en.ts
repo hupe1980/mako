@@ -6,6 +6,8 @@ import type { Katalog } from "./de";
 
 export const en: Katalog = {
   shadow: {
+    showQueue: "Open current review",
+    missingSelection: "The linked occurrence is unavailable in this review.",
     rule: (step: number, release: string, revision: string) =>
       `${step} · UTILMD ${release} · EBD ${revision}`,
     window: (nb: string, start: string, end: string) => `NB ${nb} · ${start} to ${end}`,
@@ -171,6 +173,7 @@ export const en: Katalog = {
     schritte: (n, text) => (n === 1 ? "1 internal step" : `${text} internal steps`),
   },
   fristen: {
+    missingSelection: "The linked process is outside the overdue items shown.",
     titel: "Fristen overdue",
     untertitel: "Open processes past their Antwortfrist — the oldest first, each with its source.",
     liste: "Overdue Fristen",
@@ -780,6 +783,8 @@ export const en: Katalog = {
       rolle: "Switch Rolle",
     },
     frist: "Frist",
+    allCommands: "All commands",
+    backToActions: "Back to actions",
     aktionFiltern: "Filter actions",
     aktionPlatzhalter: "Action …",
     aktionen: "Actions",
@@ -788,7 +793,6 @@ export const en: Katalog = {
     parameter: (verb) => `Parameters: ${verb}`,
     verweigert: (dienst) => `${dienst} doesn't let you decide this`,
     vorgeschlagen: "Proposed by the assistant — Tab keeps it, typing replaces it.",
-    zurueck: "back",
   },
   heute: {
     takeIn: "take in",
@@ -801,7 +805,10 @@ export const en: Katalog = {
     laedt: "Loading …",
     erledigt: "All done.",
     erledigtText: "Nothing is waiting on you.",
-    ersten: (n, gesamt) => `The first ${n} of ${gesamt} — the rest follow once these are done.`,
+    pages: "Worklist pages",
+    previousPage: "Previous",
+    nextPage: "Next",
+    range: (from, to, total) => `${from}–${to} of ${total} loaded items`,
     fragenZu: (titel) => `Questions about ${titel}`,
     fragenZuKopf: "Questions about",
     hilfe:
@@ -828,6 +835,7 @@ export const en: Katalog = {
     warum: "Why?",
   },
   freigabenAnsicht: {
+    missing: "This approval is outside the open approvals shown.",
     keineDarstellung:
       "The Marktkommunikation cannot render this message ahead — do not take the proposal in unchanged; decide yourself.",
     darstellungLaeuft: "Rendering the proposal's message …",
@@ -860,6 +868,8 @@ export const en: Katalog = {
     nichtAngenommen: (dienst) => `${dienst} did not accept the decision`,
   },
   kundenAnsicht: {
+    role: "Customer records are available in the Lieferant role.",
+    searching: "Searching…",
     titel: "Customers",
     untertitel: "Find a customer by name, customer number or a supply point's MaLo-ID.",
     feld: "Customer",
@@ -905,6 +915,7 @@ export const en: Katalog = {
     quelle: (dienst) => `Master data from ${dienst} · a supply point opens its processes`,
   },
   prozessAnsicht: {
+    missing: "The linked process is unavailable under this business key.",
     titel: "Processes",
     untertitel: "Open processes by their business key — MaLo-ID, MeLo-ID, Vorgangsnummer.",
     schluessel: "Business key",
@@ -1263,6 +1274,9 @@ export const en: Katalog = {
     zeileGuthaben: "Credits due",
   },
   klaerfall: {
+    copyLink: "Copy case link",
+    linkCopied: "Case link copied.",
+    copyManually: "Copy the case link from this field.",
     ursacheCode: (code) => `Cause ${code}`,
     ohneWortlaut: "No wording recorded for this cause.",
     aktionsdetails: "Action details",

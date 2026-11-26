@@ -4,6 +4,7 @@ import { RouterProvider } from "@tanstack/react-router";
 import { type ReactNode, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { applyRememberedAppearance } from "./app/appearance";
+import { runtimeConfig } from "./app/laufzeit";
 import { usePersona } from "./app/persona";
 import { heldRollen, RolleProvider } from "./app/rollen";
 import { router } from "./app/router";
@@ -27,8 +28,8 @@ function Rollen({ children }: { children: ReactNode }) {
 }
 
 const mount = root;
-// An English Desk waits for its catalogue before the first paint; a German one does not wait.
-void applyRememberedSprache().then(() =>
+// Resolve the active persona before a bookmarked record starts its first role-scoped read.
+void Promise.all([applyRememberedSprache(), queries.ensureQueryData(runtimeConfig)]).then(() =>
   createRoot(mount).render(
     <StrictMode>
       <QueryClientProvider client={queries}>

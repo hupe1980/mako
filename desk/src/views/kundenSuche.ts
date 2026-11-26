@@ -21,12 +21,17 @@ export function useSettled<T>(value: T, ms = 200): T {
 export function useKundenSuche(typed: string) {
   const { rolle } = useRolle();
   const query = useSettled(typed.trim());
-  return useQuery({
+  const current = query === typed.trim();
+  const search = useQuery({
     queryKey: [rolle, "vertragd", "search_kunden", query],
     queryFn: () => call("vertragd", "search_kunden", { query }),
-    enabled: rolle === "lieferant" && query.length >= 3,
-    placeholderData: (previous) => previous,
+    enabled: rolle === "lieferant" && current && query.length >= 3,
   });
+  return {
+    data: current ? search.data : undefined,
+    error: current ? search.error : null,
+    pending: rolle === "lieferant" && (!current || search.isPending),
+  };
 }
 
 /** Up to two initials for the Anker card's monogram. */

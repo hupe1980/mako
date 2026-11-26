@@ -96,6 +96,7 @@ function useFreigaben(aktiv: boolean): Stand {
     id: `freigabe:${f.id}`,
     quelle: "freigaben",
     titel: f.malo_id ?? wort().prozess(f.process_id),
+    namingMalo: f.malo_id,
     kennung: true,
     detail: `PID ${f.pid} · ${f.art === "gehalten" ? wort().antwortFestgehalten : wort().antwortOffen}`,
     grund: f.grund,
@@ -166,6 +167,7 @@ function useAnmeldungen(aktiv: boolean): Stand {
       id: `prozess:${p.process_id}`,
       quelle: "anmeldungen",
       titel: id,
+      namingMalo: p.malo_id,
       kennung: true,
       detail: `PID ${p.pid}`,
       grund: wort().anmeldungWartet,
@@ -173,7 +175,7 @@ function useAnmeldungen(aktiv: boolean): Stand {
       seit: p.started_at,
       bezug: [p.process_id, ...(p.malo_id ? [p.malo_id] : [])],
       anker: p.malo_id ? { malo: p.malo_id } : { process: p.process_id },
-      ziel: { to: "/prozess", search: { key: id } },
+      ziel: { to: "/prozess", search: { key: id, p: p.process_id } },
     };
   });
   return stand("anmeldungen", wort().anmeldungen, q, eintraege, Boolean(q.data?.weiter));
@@ -192,6 +194,7 @@ function useNichtUebermittelt(aktiv: boolean): Stand {
     id: `anmeldung:${a.kunden_id}:${a.malo_id}`,
     quelle: "nicht_uebermittelt",
     titel: a.name ?? a.malo_id,
+    namingMalo: a.name ? null : a.malo_id,
     kennung: !a.name,
     detail: `${a.malo_id} · ${sparte(a.sparte)} · ${wort().vertrag(a.vertrags_nr)}`,
     grund: wort().nichtUebermitteltGrund,
@@ -247,6 +250,7 @@ function useAbleseauftraege(aktiv: boolean): Stand {
     id: `ablesung:${a.id}`,
     quelle: "ableseauftraege",
     titel: a.malo_id,
+    namingMalo: a.malo_id,
     kennung: true,
     detail: `${wort().faellig(formatBusinessDate(a.ausfuehrt_bis))} · ${readingStatus(a.status)}`,
     grund: a.fehlschlag_grund
@@ -372,6 +376,7 @@ function usePruefposten(aktiv: boolean): Stand {
     id: `pruefung:${r.id}`,
     quelle: "pruefposten",
     titel: r.malo_id,
+    namingMalo: r.malo_id,
     kennung: true,
     detail: `${r.rechnungsnummer} · ${formatBusinessDate(r.period_from)} – ${formatBusinessDate(r.period_to)} · ${formatEuro(r.total_brutto_eur as Decimal)}`,
     grund:
@@ -403,6 +408,7 @@ function useGeparkt(aktiv: boolean): Stand {
     id: `buchung:${b.key}`,
     quelle: "geparkt",
     titel: b.malo_id,
+    namingMalo: b.malo_id,
     kennung: true,
     detail: [
       b.beleg ? wort().beleg(b.beleg) : null,
@@ -439,6 +445,7 @@ function useAbrechnungen(aktiv: boolean): Stand {
     id: `abrechnung:${p.lf_mp_id}:${p.malo_id}:${p.period_from}:${p.period_to}`,
     quelle: "abrechnungen",
     titel: p.malo_id,
+    namingMalo: p.malo_id,
     kennung: true,
     detail: [
       `${formatBusinessDate(p.period_from)} – ${formatBusinessDate(p.period_to)}`,
@@ -548,6 +555,7 @@ function useGuthaben(aktiv: boolean): Stand {
     id: `guthaben:${g.payout_id}`,
     quelle: "guthaben",
     titel: g.malo_id,
+    namingMalo: g.malo_id,
     kennung: true,
     detail: [
       formatEuro(g.amount_eur as Decimal),
@@ -706,13 +714,11 @@ export function alsEintrag(h: Hinweis): Eintrag {
 
 /**
  * The Lieferant reads a MaLo by its customer: every item still titled by its
- * MaLo-ID is named in one vertragd read for the whole list, never one per row.
+ * MaLo-ID can take its name from one vertragd read for the visible page.
  */
 export function useBenannt(eintraege: Eintrag[], aktiv: boolean): Eintrag[] {
   const { rolle } = useRolle();
-  const malos = [
-    ...new Set(eintraege.flatMap((e) => (e.kennung && /^\d{11}$/.test(e.titel) ? [e.titel] : []))),
-  ].sort();
+  const malos = [...new Set(eintraege.flatMap((e) => (e.namingMalo ? [e.namingMalo] : [])))].sort();
   const q = useQuery({
     queryKey: [rolle, "vertragd", "kunden_zu_malos", malos],
     queryFn: () => call("vertragd", "kunden_zu_malos", { malos }),
@@ -722,20 +728,19 @@ export function useBenannt(eintraege: Eintrag[], aktiv: boolean): Eintrag[] {
   const kunde = new Map((q.data?.kunden ?? []).map((k) => [k.malo_id, k]));
   if (kunde.size === 0) return eintraege;
   return eintraege.map((e) => {
-    const k = e.kennung ? kunde.get(e.titel) : undefined;
-    if (!k?.name) return e;
+    const k = e.namingMalo ? kunde.get(e.namingMalo) : undefined;
+    if (!k?.name || (e.anker && "kunde" in e.anker && e.anker.kunde !== k.kunden_id)) return e;
     return {
       ...e,
       titel: k.name,
       kennung: false,
       detail: [e.titel, e.detail, k.kunden_nr].filter(Boolean).join(" · "),
-      // A decision keeps its own Anker; the assistant reads the customer from it.
-      anker:
-        e.anker && ("freigabe" in e.anker || "disput" in e.anker || "buchung" in e.anker)
-          ? e.anker
-          : { kunde: k.kunden_id },
+      anker: e.anker && !("malo" in e.anker) ? e.anker : { kunde: k.kunden_id },
+      // Only a generic MaLo lookup can become a customer lookup. A task owns its destination.
       ziel:
-        e.ziel?.to === "/freigaben" ? e.ziel : { to: "/kunde/$id", params: { id: k.kunden_id } },
+        !e.ziel || (e.ziel.to === "/prozess" && !e.ziel.search.p)
+          ? { to: "/kunde/$id", params: { id: k.kunden_id } }
+          : e.ziel,
     };
   });
 }

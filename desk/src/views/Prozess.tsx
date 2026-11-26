@@ -40,7 +40,7 @@ function Auswahl({
 }: {
   businessKey: string;
   ordered: ProcessView[];
-  selected: string;
+  selected: string | undefined;
 }) {
   const t = useT();
   const n = ordered.length;
@@ -77,11 +77,13 @@ function Auswahl({
 
 function Result({ view, selected }: { view: Processes; selected: string | undefined }) {
   const ordered = [...view.processes].sort((a, b) => firstDue(a) - firstDue(b));
-  const process = ordered.find((p) => p.process_id === selected) ?? ordered[0];
+  const t = useT();
+  const process = selected ? ordered.find((p) => p.process_id === selected) : ordered[0];
   return (
     <div className="flex flex-col gap-4">
-      {ordered.length > 1 && process && (
-        <Auswahl businessKey={view.business_key} ordered={ordered} selected={process.process_id} />
+      {!process && <h1 className="text-title2 font-semibold">{t.prozessAnsicht.missing}</h1>}
+      {(ordered.length > 1 || !process) && (
+        <Auswahl businessKey={view.business_key} ordered={ordered} selected={process?.process_id} />
       )}
       {process && (
         <ProzessAkte key={process.process_id} businessKey={view.business_key} process={process} />

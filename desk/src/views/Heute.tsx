@@ -161,7 +161,7 @@ function Zeile({
   /** Ask „Warum?" — absent where the item does not offer it. */
   onWarum: (() => void) | null;
   index: number;
-  onFocus: (i: number) => void;
+  onFocus: () => void;
   onOeffnen: (id: string | null) => void;
   onEntschieden: () => void;
   zeilen: RefObject<(HTMLButtonElement | null)[]>;
@@ -189,7 +189,7 @@ function Zeile({
           }}
           tabIndex={aktiv ? 0 : -1}
           aria-expanded={ding ? offen : undefined}
-          onFocus={() => onFocus(index)}
+          onFocus={onFocus}
           onClick={() => {
             // A Freigabe, a Disput, a Prüfposten and a geparkte Buchung are decided here;
             // everything else opens its view.
@@ -382,25 +382,34 @@ function Arbeitsvorrat({ staende, agent }: { staende: Stand[]; agent: string | n
  * asks it anything about the item in focus.
  */
 export function HeuteView() {
+  const { quelle, seite = 1 } = useSearch({ from: "/heute" });
+  const { rolle } = useRolle();
+  return <InboxPage key={JSON.stringify([rolle, quelle, seite])} />;
+}
+
+function InboxPage() {
   const t = useT();
   const k = t.heute;
   const { rolle } = useRolle();
-  const { quelle: nur } = useSearch({ from: "/heute" });
+  const { quelle: nur, seite = 1 } = useSearch({ from: "/heute" });
   const staende = useQuellen(rolle);
   const { hinweise, fehler: agentFehler } = useHinweise();
   const now = useNow();
   const gemischt = useMemo(() => zusammenfuehren(staende, hinweise), [staende, hinweise]);
-  const eintraege = useBenannt(gemischt.eintraege, rolle === "lieferant");
+  const filtered = nur ? gemischt.eintraege.filter((e) => e.quelle === nur) : gemischt.eintraege;
+  const pages = Math.max(1, Math.ceil(filtered.length / SICHTBAR));
+  const page = Math.min(seite, pages);
+  const offset = (page - 1) * SICHTBAR;
+  const sichtbar = useBenannt(filtered.slice(offset, offset + SICHTBAR), rolle === "lieferant");
   const { zu } = gemischt;
-  const [aktiv, setAktiv] = useState(0);
+  // A refresh can move or remove the focused case while its shortcuts are available.
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const aktiv = focusedId === null ? 0 : sichtbar.findIndex((e) => e.id === focusedId);
   const [offen, setOffen] = useState<string | null>(null);
   const [sofort, setSofort] = useState<string | null>(null);
   const [warum, setWarum] = useState<string | null>(null);
-  // A row the person has focused is what ⌘K opens on; before that, none is.
-  const [gefokust, setGefokust] = useState(false);
   const client = useQueryClient();
   const zeilen = useRef<(HTMLButtonElement | null)[]>([]);
-  const sichtbar = eintraege.filter((e) => !nur || e.quelle === nur).slice(0, SICHTBAR);
   const scope = nur ? staende.filter((s) => s.quelle === nur) : staende;
   const laedt = scope.some((s) => s.laedt) && sichtbar.length === 0;
   const fullyRead = scope.every(
@@ -456,8 +465,8 @@ export function HeuteView() {
       ev.preventDefault();
       const n = Math.min(sichtbar.length, SICHTBAR);
       if (n === 0) return;
-      const next = (aktiv + (vor ? 1 : -1) + n) % n;
-      setAktiv(next);
+      const start = aktiv < 0 && zurueck ? 0 : aktiv;
+      const next = (start + (vor ? 1 : -1) + n) % n;
       zeilen.current[next]?.focus();
     };
     window.addEventListener("keydown", onKey);
@@ -465,7 +474,7 @@ export function HeuteView() {
   });
 
   const fokus = sichtbar[aktiv];
-  const imBlick = gefokust && fokus ? gefunden(fokus) : null;
+  const imBlick = focusedId && fokus ? gefunden(fokus) : null;
   useEffect(() => fokussieren(imBlick));
   useEffect(() => () => fokussieren(null), []);
 
@@ -489,6 +498,36 @@ export function HeuteView() {
             {k.alleQuellen}
           </Link>
         </p>
+      )}
+
+      {pages > 1 && (
+        <nav aria-label={k.pages} className="flex flex-wrap items-center gap-3 px-1 text-body">
+          <span role="status">
+            {k.range(
+              formatCount(offset + 1),
+              formatCount(offset + sichtbar.length),
+              formatCount(filtered.length),
+            )}
+          </span>
+          {page > 1 && (
+            <Link
+              to="/heute"
+              search={{ ...(nur && { quelle: nur }), ...(page > 2 && { seite: page - 1 }) }}
+              className="focus-ring rounded-control text-accent underline"
+            >
+              {k.previousPage}
+            </Link>
+          )}
+          {page < pages && (
+            <Link
+              to="/heute"
+              search={{ ...(nur && { quelle: nur }), seite: page + 1 }}
+              className="focus-ring rounded-control text-accent underline"
+            >
+              {k.nextPage}
+            </Link>
+          )}
+        </nav>
       )}
 
       {laedt && (
@@ -526,15 +565,12 @@ export function HeuteView() {
                   hinweise={zu.get(e.id) ?? []}
                   vorschlag={wartend(e)}
                   sofort={sofort === e.id}
-                  aktiv={i === aktiv}
+                  aktiv={i === Math.max(aktiv, 0)}
                   offen={offen === e.id}
                   warum={warum === e.id && fragbar(e)}
                   onWarum={fragbar(e) ? () => setWarum(warum === e.id ? null : e.id) : null}
                   index={i}
-                  onFocus={(i) => {
-                    setAktiv(i);
-                    setGefokust(true);
-                  }}
+                  onFocus={() => setFocusedId(e.id)}
                   onOeffnen={(id) => {
                     setSofort(null);
                     setOffen(id);
@@ -550,12 +586,6 @@ export function HeuteView() {
           </Panel>
         </section>
       ))}
-
-      {eintraege.length > SICHTBAR && (
-        <p className="m-0 px-1 text-body text-text-2">
-          {k.ersten(formatCount(SICHTBAR), formatCount(eintraege.length))}
-        </p>
-      )}
 
       {fokus?.anker && !offen && (
         <section aria-label={k.fragenZu(fokus.titel)} className="flex flex-col gap-2">

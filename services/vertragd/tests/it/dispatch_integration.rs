@@ -2302,7 +2302,6 @@ async fn a_consumer_contract_renews_into_an_open_ended_one() {
     );
 }
 
-/// the container (testcontainers cleans up on `Drop`; no leak, no external reaper).
 /// The operator's customer search: three letters of a surname find it, a
 /// Kundennummer prefix finds it, a whole MaLo-ID of a Lieferstelle finds it,
 /// a typed `%` matches only a literal percent sign, and another tenant's
@@ -2381,6 +2380,37 @@ async fn the_customer_search_finds_by_name_number_and_malo_and_nothing_wider() {
         mid_word.is_empty(),
         "a match starts a word, never inside one"
     );
+    // A customer matching both the MaLo and the text occupies one place on
+    // the page. The ID breaks ties even when no customer number is assigned.
+    let second = make_kunde(&pool, "t1").await;
+    let third = make_kunde(&pool, "t1").await;
+    sqlx::query(
+        "UPDATE kunden SET kunden_nr = NULL, person = jsonb_build_object('nachname', $1::text)
+          WHERE id = ANY($2)",
+    )
+    .bind(MALO)
+    .bind(&[erika, second, third][..])
+    .execute(&pool)
+    .await
+    .expect("matching names");
+    let mut ordered = [erika, second, third];
+    ordered.sort();
+    for limit in [2, 3, 4] {
+        let page = pg::kunden::search_kunden(&pool, "t1", MALO, limit)
+            .await
+            .expect("combined search");
+        assert_eq!(
+            page.iter().map(|hit| hit.id.as_str()).collect::<Vec<_>>(),
+            ordered
+                .iter()
+                .take(limit as usize)
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        );
+        for hit in page {
+            assert_eq!(hit.lieferstellen, i64::from(hit.id == erika.to_string()));
+        }
+    }
 }
 
 /// The search is answered from `kunden_suche` with the pattern bound as a

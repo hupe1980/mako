@@ -10,13 +10,14 @@ import { createDeskRouter } from "../app/router";
 // oldest item, a zero kept visible — and a source that did not answer said
 // so, never shown as 0.
 
-async function open(path: string) {
+async function open(
+  path: string,
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
   const router = createDeskRouter(createMemoryHistory({ initialEntries: [path] }));
   await router.load();
   render(
-    <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-    >
+    <QueryClientProvider client={client}>
       <RolleProvider>
         <RouterProvider router={router} />
       </RolleProvider>
@@ -288,6 +289,30 @@ describe("the Arbeitsvorrat on Heute", () => {
     expect(item?.textContent).toContain("seit 2 Tagen überfällig");
     localStorage.removeItem("mako-desk.rolle");
   });
+});
+
+it("keeps the focused approval through a queue refresh and clears its actions on removal", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  stub();
+  await open("/heute", client);
+  const selected = await screen.findByRole("button", { name: /Anmeldung b/ });
+  act(() => selected.focus());
+  const key = ["netz", "processd", "list_pending_approvals", "inbox"];
+  const change = (ids: string[]) =>
+    act(() => {
+      client.setQueryData(key, {
+        freigaben: ids.map((id) => freigabe(id, "2031-01-01T09:00:00Z")),
+        saturated: false,
+      });
+    });
+  change(["b"]);
+  await waitFor(() => expect(screen.queryByRole("button", { name: /Anmeldung a/ })).toBeNull());
+  expect(selected.tabIndex).toBe(0);
+  expect(selected.closest("[data-aktiv]")?.getAttribute("data-aktiv")).toBe("true");
+  change(["c"]);
+  await screen.findByRole("button", { name: /Anmeldung c/ });
+  expect(screen.queryByRole("heading", { name: /Fragen zu/ })).toBeNull();
+  expect(screen.getByRole("button", { name: /Anmeldung c/ }).tabIndex).toBe(0);
 });
 
 describe("a Rolle switch (SR-046)", () => {

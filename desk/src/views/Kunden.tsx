@@ -39,7 +39,12 @@ export function KundenView() {
           {k.dreiZeichen} <Kbd>⌘K</Kbd>.
         </EmptyState>
       )}
-      {!short && search.isError && (
+      {!short && search.pending && (
+        <p role="status" className="text-body text-text-2">
+          {k.searching}
+        </p>
+      )}
+      {!short && search.error && (
         <Notice
           tone="failure"
           title={

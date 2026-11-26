@@ -206,6 +206,9 @@ never decides one.
 
 ## Freigaben
 
+Opening the MaLo on an approval selects that approval’s process. If a linked
+approval is absent from the displayed queue, choose an open row to continue.
+
 Some answers the Prozessüberwachung does not send on its own: an Anmeldung of
 an affiliated supplier held for a person, or a case its Entscheidungsbaum
 could not settle. **Freigaben** lists them for the Rolle you wear, the
@@ -272,7 +275,7 @@ identifier of an open decision — a MaLo, a process, a Freigabe, a
 Rechnungsnummer, a Beleg — and the palette lists, under **Entscheiden**, the
 Freigaben, Rechnungsdispute, Prüfposten and geparkten Buchungen it names
 among those Heute lists for the Rolle you wear. Pressed on a focused Heute
-row or with a Freigabe selected, ⌘K opens on that entry's actions directly.
+row or with a Freigabe selected, ⌘K opens on that entry's actions. Choose **Alle Befehle** to search the whole Desk.
 
 An entry lists exactly the actions the Desk offers for it, as its view does:
 Freigeben and Ablehnen on a Freigabe, Beilegen and — while the refusal has not
@@ -350,7 +353,12 @@ its proposals beneath. It opens the Beipackzettel.
 
 ## Heute
 
-Every Rolle opens on **Heute**: everything that waits on you, in one list.
+Your Rolle opens on **Heute** with the open work returned by its services.
+Use the source filter to narrow the queue. When more than 100 items are loaded,
+**Weiter** and **Zurück** page through them. The URL keeps the source and page
+for a handoff. The range counts loaded items. Each source reports its own
+coverage.
+
 Each item is something a service holds open for this Rolle:
 
 | Rolle | What Heute lists |
@@ -523,6 +531,7 @@ every process behind a figure. The terms are defined under „Begriffe";
 ## Klärfälle, Zahlungen, Anlagen
 
 Open a **Klärfall** in Heute to read its cause, source list and owning Rolle.
+Use **Falllink kopieren** to share the case. Your colleague opens its current state with their own permissions.
 A missing deadline appears as „Frist unbekannt“. The process monitor proposes
 the next action. When it offers a correction, choose „Korrigieren & senden“.
 Selecting another permitted answer requires a reason. You can inspect the
@@ -772,6 +781,7 @@ taken from the production build.
 | `just desk-check` | generated types current, `tsc`, Biome, Vitest, the production build within its size budget — part of `just ci` |
 | `just desk-screenshots` | regenerate the screenshots on this page |
 | `just desk-budgets` | measure the interaction budgets in a browser (below); not part of `just ci` |
+| `just desk-journeys` | Exercise role navigation, approval handoff, mobile drill-down, customer search and inbox paging in Chromium. |
 | `just desk-axe` | axe-core over the assistant's trail, receipt, pill, ⌘K action panel and the process page; not part of `just ci` |
 | `just desk-aria` | every route's accessibility tree against its baseline in `desk/aria/` (`--bless` after a deliberate change); not part of `just ci` |
 

@@ -401,6 +401,7 @@ describe("the search and decision views speak only through the catalogue", () =>
     it(`leaves no bare string on ${path}`, async () => {
       katalogErsetzen(pseudo<Katalog>(de));
       services();
+      if (path === "/kunden") localStorage.setItem("mako-desk.rolle", "lieferant");
       await open(path);
       await screen.findAllByText(ready);
       // Heute's rows have arrived: each carries a process's state and family.
