@@ -125,3 +125,18 @@ pub use metrics::init_metrics;
 
 #[cfg(feature = "rate-limit")]
 pub use rate_limit::RateLimitConfig;
+
+/// Format an external text cell for a delimited spreadsheet export.
+#[must_use]
+pub fn spreadsheet_cell(text: &str, delimiter: char) -> String {
+    let neutral = if text.starts_with(['=', '+', '-', '@', '\t', '\r', '\n']) {
+        format!("'{text}")
+    } else {
+        text.to_owned()
+    };
+    if neutral.contains([delimiter, '"', '\n', '\r']) {
+        format!("\"{}\"", neutral.replace('"', "\"\""))
+    } else {
+        neutral
+    }
+}

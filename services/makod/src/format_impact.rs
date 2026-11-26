@@ -33,7 +33,7 @@ use std::sync::Arc;
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
-use edi_energy::candidate::{Candidate, Comparison, NewRefusal, interchange_messages};
+use edi_energy::candidate::{Candidate, Comparison, NewRefusal, read_interchange};
 use edi_energy::profile::Parteirollen;
 use edi_energy::{MessageType, Release, ReleaseRegistry};
 use mako_service::{ApiError, ApiResult};
@@ -77,7 +77,9 @@ pub struct Impact {
     pub window: Window,
     /// Messages re-validated under both profiles.
     pub revalidated: usize,
-    /// Each new refusal, one row per rule.
+    /// Revalidated messages with at least one new refusal.
+    pub affected_messages: usize,
+    /// Each new refusal, one row per rule occurrence.
     pub refusals: Vec<ImpactRow>,
     /// Messages whose Prüfidentifikator the candidate removes or adds.
     pub pid_changes: Vec<PidChange>,
@@ -86,8 +88,8 @@ pub struct Impact {
     pub not_revalidated: BTreeMap<String, usize>,
     /// Interchanges of a message type no candidate covers, per type.
     pub message_types_not_covered: BTreeMap<String, usize>,
-    /// Unassessed input by reason. `compressed`, `unnamed` and `unparseable`
-    /// count files. `no_binding_profile` counts messages.
+    /// Unassessed input by reason. `no_binding_profile` and `baseline_mismatch` count
+    /// messages. `compressed`, `unnamed`, `unparseable` and `outside_deployment` count files.
     pub not_read: BTreeMap<String, usize>,
 }
 
@@ -291,7 +293,19 @@ pub fn get_format_impact(
             dir: dir.display().to_string(),
             reason: e.to_string(),
         })?;
-        let ty = candidate.manifest().message_type.clone();
+        let manifest = candidate.manifest();
+        if manifest.fv != fv
+            || !ty
+                .file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&manifest.message_type)
+        {
+            return Err(ImpactError::Invalid {
+                dir: dir.display().to_string(),
+                reason: "manifest identity differs from its catalogue location".to_owned(),
+            });
+        }
+        let ty = manifest.message_type.clone();
         if candidates.insert(ty, candidate).is_some() {
             return Err(ImpactError::Invalid {
                 dir: dir.display().to_string(),
@@ -329,6 +343,7 @@ pub fn get_format_impact(
             to: iso(today),
         },
         revalidated: 0,
+        affected_messages: 0,
         refusals: Vec::new(),
         pid_changes: Vec::new(),
         not_revalidated: BTreeMap::new(),
@@ -348,11 +363,11 @@ pub fn get_format_impact(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        if name.ends_with(".gz") {
-            if archived(name.trim_end_matches(".gz"))
-                .is_some_and(|a| a.date >= from && a.date <= today)
-            {
-                not_read("compressed");
+        if let Some(stem) = name.strip_suffix(".gz") {
+            match archived(stem) {
+                Some(a) if a.date >= from && a.date <= today => not_read("compressed"),
+                None => not_read("unnamed"),
+                _ => {}
             }
             continue;
         }
@@ -366,6 +381,14 @@ pub fn get_format_impact(
         read.push((path, name, a));
     }
     for (path, name, a) in read {
+        let ausgang = state.own_mp_ids.contains(&a.sender);
+        if !ausgang && !state.own_mp_ids.contains(&a.receiver) {
+            *impact
+                .not_read
+                .entry("outside_deployment".to_owned())
+                .or_default() += 1;
+            continue;
+        }
         let Some(candidate) = candidates.get(&a.message_type) else {
             *impact
                 .message_types_not_covered
@@ -373,14 +396,13 @@ pub fn get_format_impact(
                 .or_default() += 1;
             continue;
         };
-        let Ok(messages) = std::fs::read(&path)
-            .map_err(|e| e.to_string())
-            .and_then(|b| interchange_messages(&b).map_err(|e| e.to_string()))
+        let Ok(messages) = std::fs::File::open(&path)
+            .map_err(edi_energy::Error::from)
+            .and_then(read_interchange)
         else {
             *impact.not_read.entry("unparseable".to_owned()).or_default() += 1;
             continue;
         };
-        let ausgang = state.own_mp_ids.contains(&a.sender);
         let (richtung, counterparty) = if ausgang {
             ("ausgang", a.receiver.clone())
         } else {
@@ -399,6 +421,22 @@ pub fn get_format_impact(
                     .or_default() += 1;
                 continue;
             };
+            let track_suffix = if binding.mig.track.as_deref() == Some("Gas") {
+                "_gas"
+            } else {
+                ""
+            };
+            let baseline = format!(
+                "fv{}{track_suffix}",
+                binding.mig.valid_from.replace('-', "")
+            );
+            if message.message_type != a.message_type || baseline != candidate.manifest().against {
+                *impact
+                    .not_read
+                    .entry("baseline_mismatch".to_owned())
+                    .or_default() += 1;
+                continue;
+            }
             let change = |pid, change| PidChange {
                 pid,
                 change,
@@ -416,11 +454,13 @@ pub fn get_format_impact(
                 Comparison::PidAdded { pid } => impact.pid_changes.push(change(pid, "added")),
                 Comparison::Unchanged => impact.revalidated += 1,
                 Comparison::Worse(refusals) => {
+                    impact.affected_messages += 1;
                     impact.revalidated += 1;
+                    let pid = message.pid_for(binding);
                     for refusal in refusals {
                         impact.refusals.push(ImpactRow {
                             message_type: message.message_type.clone(),
-                            pid: message.pid,
+                            pid,
                             richtung,
                             counterparty: counterparty.clone(),
                             date: iso(a.date),
@@ -464,6 +504,9 @@ fn row(refusal: NewRefusal) -> ImpactRow {
 }
 
 fn archive_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    if !std::fs::symlink_metadata(dir)?.is_dir() {
+        return Err(std::io::Error::other("archive root must be a directory"));
+    }
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let kind = entry.file_type()?;
@@ -480,40 +523,121 @@ fn archive_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The report as CSV for the IT provider or the counterparty: one row per new
-/// refusal, `;`-separated as a German spreadsheet reads it.
+/// Export the comparison window, coverage and individual findings in one table.
 #[must_use]
 pub fn csv(impact: &Impact) -> String {
-    let field = |s: &str| {
-        if s.contains([';', '"', '\n']) {
-            format!("\"{}\"", s.replace('"', "\"\""))
-        } else {
-            s.to_owned()
-        }
-    };
     let mut out = String::from(
-        "Nachrichtentyp;PID;Richtung;Marktpartner;Datum;Datei;Nachrichtenreferenz;Regel;Segment;Position;Meldung;Ersteller\n",
+        "Satzart;Kandidat;Von;Bis;Kategorie;Einheit;Anzahl;Nachrichtentyp;PID;Richtung;Marktpartner;Datum;Datei;Nachrichtenreferenz;Regel;Segment;Position;Meldung;Ersteller\n",
     );
-    for r in &impact.refusals {
+    let mut record = |kind: &str, category: &str, unit: &str, count: usize, details: [&str; 12]| {
+        let n = count.to_string();
         let cells = [
-            r.message_type.clone(),
-            r.pid.map(|p| p.to_string()).unwrap_or_default(),
-            r.richtung.to_owned(),
-            r.counterparty.clone(),
-            r.date.clone(),
-            r.file.clone(),
-            r.message_ref.clone(),
-            r.rule_id.clone().unwrap_or_default(),
-            r.segment.clone().unwrap_or_default(),
-            r.segment_position
-                .map(|p| p.to_string())
-                .unwrap_or_default(),
-            r.message.clone(),
-            r.builder.clone().unwrap_or_default(),
+            kind,
+            &impact.fv,
+            &impact.window.from,
+            &impact.window.to,
+            category,
+            unit,
+            &n,
         ];
-        let line: Vec<String> = cells.iter().map(|c| field(c)).collect();
-        out.push_str(&line.join(";"));
+        let line = cells
+            .into_iter()
+            .chain(details)
+            .map(|v| mako_service::spreadsheet_cell(v, ';'))
+            .collect::<Vec<_>>()
+            .join(";");
+        out.push_str(&line);
         out.push('\n');
+    };
+    let blank = [""; 12];
+    record(
+        "Umfang",
+        "geprüft",
+        "Nachrichten",
+        impact.revalidated,
+        blank,
+    );
+    record(
+        "Umfang",
+        "betroffen",
+        "Nachrichten",
+        impact.affected_messages,
+        blank,
+    );
+    record(
+        "Umfang",
+        "neue Befunde",
+        "Befunde",
+        impact.refusals.len(),
+        blank,
+    );
+    for (reason, &n) in &impact.not_read {
+        let unit = if matches!(reason.as_str(), "no_binding_profile" | "baseline_mismatch") {
+            "Nachrichten"
+        } else {
+            "Dateien"
+        };
+        record("Ungelesen", reason, unit, n, blank);
+    }
+    for (ty, &n) in &impact.message_types_not_covered {
+        let mut detail = blank;
+        detail[0] = ty;
+        record("Ohne Kandidat", "", "Interchanges", n, detail);
+    }
+    for (pid, &n) in &impact.not_revalidated {
+        let mut detail = blank;
+        detail[1] = pid;
+        record("PID unverändert", "", "Nachrichten", n, detail);
+    }
+    for change in &impact.pid_changes {
+        let pid = change.pid.to_string();
+        record(
+            "PID-Änderung",
+            change.change,
+            "Nachrichten",
+            1,
+            [
+                "",
+                &pid,
+                change.richtung,
+                &change.counterparty,
+                &change.date,
+                &change.file,
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+            ],
+        );
+    }
+    for r in &impact.refusals {
+        let pid = r.pid.map(|p| p.to_string()).unwrap_or_default();
+        let pos = r
+            .segment_position
+            .map(|p| p.to_string())
+            .unwrap_or_default();
+        record(
+            "Befund",
+            "",
+            "Befunde",
+            1,
+            [
+                &r.message_type,
+                &pid,
+                r.richtung,
+                &r.counterparty,
+                &r.date,
+                &r.file,
+                &r.message_ref,
+                r.rule_id.as_deref().unwrap_or_default(),
+                r.segment.as_deref().unwrap_or_default(),
+                &pos,
+                &r.message,
+                r.builder.as_deref().unwrap_or_default(),
+            ],
+        );
     }
     out
 }
@@ -601,7 +725,7 @@ mod tests {
         time::Date::from_calendar_date(2026, time::Month::November, 17).expect("a date")
     }
 
-    /// The binding UTILMD AHB with the first choice of codes on 55001 cut.
+    /// The binding UTILMD AHB with code 9 removed from both 55001 NAD agency rules.
     fn tightened() -> String {
         let mut ahb: Value = serde_json::from_str(AHB).expect("parses");
         let af = ahb["anwendungsfaelle"]
@@ -610,22 +734,18 @@ mod tests {
             .iter_mut()
             .find(|a| a["pid"] == 55001)
             .expect("55001");
-        let rule = af["elements"]
-            .as_array_mut()
-            .expect("elements")
-            .iter_mut()
-            .find(|e| {
-                e["operands"]
-                    .as_array()
-                    .is_some_and(|o| o.iter().filter(|o| o["code"].is_string()).count() >= 2)
-            })
-            .expect("a choice of codes");
-        let ops = rule["operands"].as_array_mut().expect("operands");
-        let at = ops
-            .iter()
-            .position(|o| o["code"].is_string())
-            .expect("a code");
-        ops.remove(at);
+        for nr in ["00008", "00009"] {
+            let rule = af["elements"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|e| e["nr"] == nr && e["de"] == "3055")
+                .unwrap();
+            rule["operands"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|o| o["code"] != "9");
+        }
         ahb.to_string()
     }
 
@@ -758,12 +878,69 @@ mod tests {
         );
 
         let csv = csv(&impact);
-        assert_eq!(csv.lines().count(), 1 + impact.refusals.len());
-        assert!(
+        assert_eq!(impact.affected_messages, 1);
+        assert_eq!(impact.refusals.len(), 2);
+        assert_eq!(
             csv.lines()
-                .nth(1)
-                .is_some_and(|l| l.starts_with("UTILMD;55001;ausgang;9900000000003;2026-11-10;"))
+                .filter(|line| line.starts_with("Befund;"))
+                .count(),
+            impact.refusals.len()
         );
+        assert!(csv.contains(";betroffen;Nachrichten;1;"));
+        assert!(csv.contains(";compressed;Dateien;1;"));
+    }
+
+    #[test]
+    fn an_empty_archive_exports_its_window_and_zero_assessed_messages() {
+        let (root, mut state) = setup("empty");
+        state.config.archive_dir = root.path().join("empty");
+        std::fs::create_dir(&state.config.archive_dir).unwrap();
+        let empty = get_format_impact(&state, "fv20270401", today()).unwrap();
+        assert!(empty.not_read.is_empty());
+        assert!(csv(&empty).contains(";geprüft;Nachrichten;0;"));
+        std::fs::write(state.config.archive_dir.join("unknown.gz"), []).unwrap();
+        let impact = get_format_impact(&state, "fv20270401", today()).unwrap();
+        let export = csv(&impact);
+        assert!(export.contains("Umfang;fv20270401;2026-10-18;2026-11-17;geprüft;Nachrichten;0;"));
+        assert!(export.contains(";unnamed;Dateien;1;"));
+        assert!(!export.lines().any(|l| l.starts_with("Befund;")));
+    }
+
+    #[test]
+    fn exported_message_references_remain_literal_spreadsheet_cells() {
+        let (_root, state) = setup("csv");
+        let mut impact = get_format_impact(&state, "fv20270401", today()).unwrap();
+        impact.refusals[0].message_ref = "+REF;A".into();
+        assert!(csv(&impact).contains(";\"'+REF;A\";"));
+    }
+
+    #[test]
+    fn only_archive_traffic_naming_a_deployment_party_can_be_assessed() {
+        let (_root, state) = setup("participants");
+        let file = state
+            .config
+            .archive_dir
+            .join("UTILMD_9900000000003_4012345000023_261110_0700_9.txt");
+        std::fs::write(file, []).unwrap();
+        let impact = get_format_impact(&state, "fv20270401", today()).unwrap();
+        assert_eq!(impact.not_read["outside_deployment"], 1);
+        assert_eq!(impact.revalidated, 1);
+    }
+
+    #[test]
+    fn a_baseline_outside_the_comparison_is_unassessed() {
+        let (_root, state) = setup("baseline");
+        let file = state
+            .config
+            .candidates_dir
+            .join("utilmd/fv20270401/candidate.json");
+        let mut manifest: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        manifest["against"] = json!("fv20251001");
+        std::fs::write(file, manifest.to_string()).unwrap();
+        let impact = get_format_impact(&state, "fv20270401", today()).unwrap();
+        assert_eq!(impact.revalidated, 0);
+        assert_eq!(impact.not_read["baseline_mismatch"], 2);
+        assert!(csv(&impact).contains(";baseline_mismatch;Nachrichten;2;"));
     }
 
     #[test]
@@ -793,6 +970,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(root.path(), root.path().join("linked")).unwrap();
         assert!(archive_files(root.path(), &mut Vec::new()).is_err());
+        let empty = tempfile::tempdir().unwrap();
+        let alias = root.path().join("alias");
+        std::os::unix::fs::symlink(empty.path(), &alias).unwrap();
+        assert!(archive_files(&alias, &mut Vec::new()).is_err());
     }
 
     #[test]

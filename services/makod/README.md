@@ -44,7 +44,7 @@ For a local Strom NB rehearsal, `makod shadow` opens its own SlateDB and capture
 | `POST /api/v1/probe/{command}` | Rehearse a command — an Anmeldung or any Freigabe answer; writes nothing |
 | `POST /edifact` | Raw EDIFACT interchange |
 | `POST /as4/inbox/<MP-ID>` (`:4080`) | AS4 inbox per `[[party]]`, signed and encrypted |
-| `GET /api/v1/format-candidates/{fv}/impact` | Compare a consultation profile with the operator’s local archive. The response reports findings by rule and separates unread files from messages without a binding profile. |
+| `GET /api/v1/format-candidates/{fv}/impact` | Compare a consultation profile with the operator’s local archive. JSON and CSV distinguish assessed messages, affected messages, individual findings and skipped input. |
 | `GET /api/v1/invoic/{process_id}/rechnung` | BO4E billing data of an INVOIC process |
 | `/admin/partners`, `/admin/malo`, `/admin/migrations` | Partner registry, MaLo cache, live format-version migration |
 | `GET /admin/einrichtung`, `GET /api/v1/policy` | Configuration findings and policy report |

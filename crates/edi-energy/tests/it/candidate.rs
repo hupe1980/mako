@@ -206,3 +206,19 @@ fn only_a_konsultationsfassung_loads_as_a_candidate() {
     m["sources"][0]["sha256"] = json!("not-a-digest");
     assert!(Candidate::from_json(&m.to_string(), MIG, AHB).is_err());
 }
+
+#[test]
+fn a_numeric_invoice_reference_does_not_replace_the_profile_pid() {
+    let wire = include_str!("../fixtures/invoic/valid/beispiel_31001_abschlagsrechnung.edi")
+        .replace("DOK31001", "54321");
+    let message = interchange_messages(wire.as_bytes()).unwrap().remove(0);
+    let profile = ReleaseRegistry::global()
+        .all_profiles()
+        .iter()
+        .copied()
+        .find(|p| {
+            p.message_type() == MessageType::Invoic && p.release().as_str() == message.release
+        })
+        .unwrap();
+    assert_eq!(message.pid_for(profile), Some(31001));
+}

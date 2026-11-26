@@ -4,6 +4,10 @@ Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+- **Breaking.** The Formatwechsel CSV carries typed coverage and finding rows, including the window and units for an empty archive. JSON adds `affected_messages`. Messages outside the declared baseline are counted separately. Shared MIG changes select all retained PIDs for replay.
+- `cargo xtask profile-diff --interchange` compares a local interchange under two published profiles and reports additional rule occurrences by position.
+- **Breaking.** In `edi-energy`, `InterchangeMessage::pid_for(profile)` resolves the PID in profile order. Serialized `Comparison` values with a payload use `details`.
+
 - The browser validator applies its 2 MiB UTF-8 limit to pasted text, files and shared links. It stops reading over-limit compressed input and explains how to recover from unreadable files in English and German. Results fit a 320 px screen, highlight Unicode values correctly and list installed formats when a message names an unavailable profile.
 
 ## [0.47.0] — 2026-11-25

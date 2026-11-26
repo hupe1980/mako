@@ -29,7 +29,7 @@ export const STAND: Record<string, Stand> = {
   },
   "makod": {
     "version": "0.47.0",
-    "abdruck": "68aecaa5"
+    "abdruck": "fdbb8328"
   },
   "marktd": {
     "version": "0.47.0",

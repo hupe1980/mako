@@ -18,7 +18,7 @@
 //! ```text
 //! cargo xtask profile-diff utilmd fv20251001 fv20261001
 //! cargo xtask profile-diff mscons fv20260401 fv20261001 --pid 13002
-//! cargo xtask profile-diff utilmd fv20261001 fv20270401 --candidate --json
+//! cargo xtask profile-diff utilmd fv20251001 fv20261001 --interchange sample.edi
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -162,6 +162,7 @@ pub struct PidDelta {
 /// One profile directory (`mig.json`, `ahb.json`), read for comparison.
 pub struct Loaded {
     ahb: Ahb,
+    wire_rules: serde_json::Map<String, serde_json::Value>,
     places: BTreeMap<String, String>,
 }
 
@@ -177,10 +178,20 @@ pub fn load(dir: &Path) -> Result<Loaded, String> {
     };
     let ahb: Ahb = serde_json::from_str(&read("ahb.json")?)
         .map_err(|e| format!("{}/ahb.json: {e}", dir.display()))?;
-    let mig: Mig = serde_json::from_str(&read("mig.json")?)
+    let mut wire_rules: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&read("mig.json")?)
+            .map_err(|e| format!("{}/mig.json: {e}", dir.display()))?;
+    wire_rules.retain(|key, _| {
+        matches!(
+            key.as_str(),
+            "structure" | "envelope" | "pid_source" | "pid_exempt"
+        )
+    });
+    let mig: Mig = serde_json::from_value(serde_json::Value::Object(wire_rules.clone()))
         .map_err(|e| format!("{}/mig.json: {e}", dir.display()))?;
     Ok(Loaded {
         places: places(&mig),
+        wire_rules,
         ahb,
     })
 }
@@ -232,13 +243,17 @@ pub fn pid_delta(old: &Loaded, new: &Loaded) -> PidDelta {
             .collect::<Vec<_>>()
     })
     .collect();
+    let shared_rules_changed = old.wire_rules != new.wire_rules;
     let mut delta = PidDelta::default();
     for pid in a.keys().chain(b.keys()).copied().collect::<BTreeSet<u32>>() {
         match (a.get(&pid), b.get(&pid)) {
             (None, Some(_)) => delta.added_pids.push(pid),
             (Some(_), None) => delta.removed_pids.push(pid),
             (Some((fa, ca)), Some((fb, cb))) => {
-                if !fa.diff(fb).is_empty() || ca.union(cb).any(|id| rewritten.contains(id)) {
+                if shared_rules_changed
+                    || !fa.diff(fb).is_empty()
+                    || ca.union(cb).any(|id| rewritten.contains(id))
+                {
                     delta.changed_pids.push(pid);
                 }
             }
@@ -248,25 +263,87 @@ pub fn pid_delta(old: &Loaded, new: &Loaded) -> PidDelta {
     delta
 }
 
+/// Compare every message in one local interchange under two published profiles.
+fn replay(
+    from: &Path,
+    to: &Path,
+    input: &Path,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    use edi_energy::{Profile, candidate::read_interchange, profile::Parteirollen};
+
+    let profile = |dir: &Path| -> Result<Profile, Box<dyn std::error::Error>> {
+        Ok(Profile::from_json(
+            &std::fs::read_to_string(dir.join("mig.json"))?,
+            &std::fs::read_to_string(dir.join("ahb.json"))?,
+        )?)
+    };
+    let baseline = profile(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    let target = profile(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    if baseline.message_type() != target.message_type() || baseline.mig.track != target.mig.track {
+        return Err("select profiles of the same message type and track".into());
+    }
+    let mut messages = Vec::new();
+    for message in read_interchange(std::fs::File::open(input)?)? {
+        if message.message_type != baseline.message_type().as_str()
+            || message.release != baseline.release().as_str()
+        {
+            return Err(format!(
+                "message {} declares {} {}, expected {} {}",
+                message.message_ref,
+                message.message_type,
+                message.release,
+                baseline.message_type(),
+                baseline.release()
+            )
+            .into());
+        }
+        let verdict = target.compare_message(&baseline, &message, &Parteirollen::unbekannt());
+        messages.push(serde_json::json!({
+            "message_ref": message.message_ref, "pid": message.pid_for(&baseline), "comparison": verdict,
+        }));
+    }
+    Ok(serde_json::json!({
+        "from": from.file_name().and_then(|s| s.to_str()), "to": to.file_name().and_then(|s| s.to_str()),
+        "message_type": baseline.message_type().as_str(), "messages": messages
+    }))
+}
+
 /// Entry point.
 pub fn run(workspace_root: &str, args: &[String]) -> bool {
     let mut positional: Vec<&str> = Vec::new();
     let mut only_pid: Option<u32> = None;
+    let mut interchange = None;
     let mut candidate = false;
     let mut as_json = false;
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
-            "--pid" => only_pid = rest.next().and_then(|p| p.parse().ok()),
+            "--pid" => {
+                let Some(pid) = rest.next().and_then(|p| p.parse().ok()) else {
+                    eprintln!("--pid requires a numeric Prüfidentifikator");
+                    return false;
+                };
+                only_pid = Some(pid);
+            }
+            "--interchange" => {
+                let Some(file) = rest.next().filter(|p| !p.starts_with("--")) else {
+                    eprintln!("--interchange requires a file");
+                    return false;
+                };
+                interchange = Some(Path::new(file));
+            }
             "--candidate" => candidate = true,
             "--json" => as_json = true,
-            other if other.starts_with("--") => {}
+            other if other.starts_with("--") => {
+                eprintln!("unknown option {other}");
+                return false;
+            }
             other => positional.push(other),
         }
     }
     let [ty, from, to] = positional[..] else {
         eprintln!(
-            "usage: cargo xtask profile-diff <type> <from-fv> <to-fv> [--candidate] [--json] [--pid <n>]"
+            "usage: cargo xtask profile-diff <type> <from-fv> <to-fv> [--candidate] [--json] [--pid <n>] | --interchange <file>"
         );
         return false;
     };
@@ -278,6 +355,25 @@ pub fn run(workspace_root: &str, args: &[String]) -> bool {
     } else {
         root.join(PROFILES_DIR).join(ty).join(to)
     };
+    if let Some(file) = interchange {
+        if candidate || only_pid.is_some() {
+            eprintln!("--interchange compares every message between two published profiles");
+            return false;
+        }
+        return match replay(&from_dir, &to_dir, file) {
+            Ok(report) => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).expect("JSON value")
+                );
+                true
+            }
+            Err(e) => {
+                eprintln!("{}: {e:#}", file.display());
+                false
+            }
+        };
+    }
     let (old_doc, new_doc) = match (load(&from_dir), load(&to_dir)) {
         (Ok(a), Ok(b)) => (a, b),
         (Err(e), _) | (_, Err(e)) => {
@@ -286,9 +382,15 @@ pub fn run(workspace_root: &str, args: &[String]) -> bool {
         }
     };
     if as_json {
+        let mut delta = pid_delta(&old_doc, &new_doc);
+        if let Some(pid) = only_pid {
+            delta.added_pids.retain(|p| *p == pid);
+            delta.removed_pids.retain(|p| *p == pid);
+            delta.changed_pids.retain(|p| *p == pid);
+        }
         println!(
             "{}",
-            serde_json::to_string_pretty(&pid_delta(&old_doc, &new_doc)).unwrap_or_default()
+            serde_json::to_string_pretty(&delta).unwrap_or_default()
         );
         return true;
     }
@@ -311,6 +413,10 @@ pub fn run(workspace_root: &str, args: &[String]) -> bool {
     let new_falls = falls(new, new_places);
 
     let mut changed = 0usize;
+    if old_doc.wire_rules != new_doc.wire_rules {
+        println!("Shared MIG rules differ. Replay traffic for every retained PID.");
+        changed += 1;
+    }
     let pids: BTreeSet<u32> = old_falls
         .keys()
         .chain(new_falls.keys())
@@ -484,6 +590,34 @@ mod tests {
 
     const DIR: &str = "../crates/edi-energy/profiles/utilmd/fv20261001";
 
+    #[test]
+    fn replay_names_the_published_change_at_its_occurrence() {
+        use std::path::Path;
+        let profiles = Path::new("../crates/edi-energy/profiles/utilmd");
+        let file = Path::new(
+            "../crates/edi-energy/tests/fixtures/utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi",
+        );
+        let old = profiles.join("fv20251001");
+        let new = profiles.join("fv20261001");
+        let report = super::replay(&old, &new, file).unwrap();
+        assert_eq!(report["messages"].as_array().unwrap().len(), 1);
+        let result = &report["messages"][0];
+        assert_eq!(result["pid"], 55043);
+        let findings = result["comparison"]["details"].as_array().unwrap();
+        assert_eq!(findings.len(), 37, "the published runbook fixture");
+        for position in [40, 42] {
+            assert!(findings.iter().any(|f| f["rule_id"] == "MIG-STRUCTURE"
+                && f["segment"] == "CCI"
+                && f["segment_position"] == position));
+        }
+        assert_eq!(
+            super::replay(&old, &old, file).unwrap()["messages"][0]["comparison"]["kind"],
+            "unchanged"
+        );
+        assert!(super::replay(&new, &old, file).is_err());
+        assert!(super::replay(&old, &profiles.join("fv20261001_gas"), file).is_err());
+    }
+
     fn write(name: &str, ahb: &Value) -> std::path::PathBuf {
         let dir =
             std::env::temp_dir().join(format!("xtask-pid-delta-{name}-{}", std::process::id()));
@@ -491,6 +625,19 @@ mod tests {
         std::fs::copy(format!("{DIR}/mig.json"), dir.join("mig.json")).expect("copy");
         std::fs::write(dir.join("ahb.json"), ahb.to_string()).expect("write");
         dir
+    }
+
+    #[test]
+    fn shared_mig_constraints_select_every_retained_pid_for_replay() {
+        let dir = write("mig", &binding());
+        let old = load(&dir).unwrap();
+        let path = dir.join("mig.json");
+        let mut mig: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        mig["structure"][0]["max"] = Value::from(2);
+        std::fs::write(path, mig.to_string()).unwrap();
+        let delta = pid_delta(&old, &load(&dir).unwrap());
+        assert!(delta.changed_pids.contains(&55001));
+        assert_eq!(delta.changed_pids.len(), super::by_pid(&old).len());
     }
 
     fn binding() -> Value {

@@ -46428,6 +46428,7 @@
           "candidates",
           "window",
           "revalidated",
+          "affected_messages",
           "refusals",
           "pid_changes",
           "not_revalidated",
@@ -46435,6 +46436,11 @@
           "not_read"
         ],
         "properties": {
+          "affected_messages": {
+            "type": "integer",
+            "description": "Revalidated messages with at least one new refusal.",
+            "minimum": 0
+          },
           "candidates": {
             "type": "array",
             "items": {
@@ -46459,7 +46465,7 @@
           },
           "not_read": {
             "type": "object",
-            "description": "Unassessed input by reason. `compressed`, `unnamed` and `unparseable`\ncount files. `no_binding_profile` counts messages.",
+            "description": "Unassessed input by reason. `no_binding_profile` and `baseline_mismatch` count\nmessages. `compressed`, `unnamed`, `unparseable` and `outside_deployment` count files.",
             "additionalProperties": {
               "type": "integer",
               "minimum": 0
@@ -46491,7 +46497,7 @@
             "items": {
               "$ref": "#/components/schemas/makod.ImpactRow"
             },
-            "description": "Each new refusal, one row per rule."
+            "description": "Each new refusal, one row per rule occurrence."
           },
           "revalidated": {
             "type": "integer",

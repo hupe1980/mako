@@ -30405,6 +30405,10 @@ export interface MakodCommandAccepted {
  */
 export interface MakodImpact {
   /**
+   * Revalidated messages with at least one new refusal.
+   */
+  affected_messages: number;
+  /**
    * Every message type the candidate covers.
    */
   candidates: MakodCandidateInfo[];
@@ -30419,8 +30423,8 @@ export interface MakodImpact {
     [k: string]: number | undefined;
   };
   /**
-   * Unassessed input by reason. `compressed`, `unnamed` and `unparseable`
-   * count files. `no_binding_profile` counts messages.
+   * Unassessed input by reason. `no_binding_profile` and `baseline_mismatch` count
+   * messages. `compressed`, `unnamed`, `unparseable` and `outside_deployment` count files.
    */
   not_read: {
     [k: string]: number | undefined;
@@ -30437,7 +30441,7 @@ export interface MakodImpact {
    */
   pid_changes: MakodPidChange[];
   /**
-   * Each new refusal, one row per rule.
+   * Each new refusal, one row per rule occurrence.
    */
   refusals: MakodImpactRow[];
   /**

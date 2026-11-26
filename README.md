@@ -254,7 +254,7 @@ serves it locally with live reload.
 | [Reference](https://hupe1980.github.io/mako/docs/reference/) | Parsing, validation, builders, process catalogue, AS4, operator policy, the HTTP APIs, the event catalog, `makotest` |
 | [Services](https://hupe1980.github.io/mako/docs/services/) | One operator guide per daemon |
 | [Regulatory](https://hupe1980.github.io/mako/docs/regulatory/) | Festlegungen and the Prüfidentifikator catalogue |
-| [Release & Compliance](https://hupe1980.github.io/mako/docs/compliance/) | Format releases, licences, what a release carries |
+| [Release & Compliance](https://hupe1980.github.io/mako/docs/compliance/) | [Rehearse a Formatwechsel on a local interchange](https://hupe1980.github.io/mako/docs/compliance/annual-release-workflow/#rehearse-a-published-change-locally), release contents and licences |
 | [docs.rs](https://docs.rs/edi-energy) | Rustdoc for the published crates |
 
 ## Releases

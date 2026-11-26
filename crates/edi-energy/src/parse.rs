@@ -165,12 +165,14 @@ pub struct ParseConfig {
     pub reference_date: Option<time::Date>,
 }
 
+pub(crate) const DEFAULT_MAX_INPUT_BYTES: usize = 10 * 1024 * 1024;
+
 impl Default for ParseConfig {
     fn default() -> Self {
         Self {
             max_segment_bytes: DEFAULT_MAX_SEGMENT_BYTES,
             max_segments: None,
-            max_input_bytes: Some(10 * 1024 * 1024),
+            max_input_bytes: Some(DEFAULT_MAX_INPUT_BYTES),
             max_messages_per_interchange: Some(1_000),
             max_message_bytes: None,
             max_messages: None,

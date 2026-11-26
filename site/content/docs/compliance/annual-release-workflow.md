@@ -64,57 +64,25 @@ Release of the published crate, and a Konsultationsfassung is never binding.
 Candidates live in `candidates/` at the workspace root and are read at runtime
 only.
 
-1. Name it in `candidates/sources.json` — the same fields as a profile entry,
-   plus `status` and `against`:
-
-   ```json
-   {
-     "candidates": {
-       "utilmd/fv20270401": {
-         "status": "Konsultationsfassung",
-         "against": "fv20261001",
-         "release": "S2.3",
-         "valid_from": "2027-04-01",
-         "ahb_version": "2.3",
-         "mig": "<the consultation MIG PDF in the mirror>",
-         "ahb": "<the consultation AHB PDF in the mirror>"
-       }
-     }
-   }
-   ```
-
-2. Import it with the binding importer:
+1. Add the consultation to `candidates/sources.json` under `candidates`, keyed by
+   `<message-type>/<fv>`. Use the document's MIG and AHB filenames, versions,
+   track and application date. Set `status` to `Konsultationsfassung` and
+   `against` to the binding profile directory for that track.
+2. Set `candidate_fv` and `binding_fv` to those directory names. For UTILMD, run
 
    ```bash
-   cargo xtask import-profiles --candidate utilmd/fv20270401
+   cargo xtask import-profiles --candidate "utilmd/$candidate_fv"
+   cargo xtask profile-diff utilmd "$binding_fv" "$candidate_fv" --candidate --json
+   cargo xtask validate-profiles
    ```
 
-   This writes `candidates/utilmd/fv20270401/{mig,ahb,candidate}.json`.
-   `candidate.json` records the SHA-256 of each consultation PDF and the
-   Prüfidentifikatoren that changed, appeared and went away against `against`
-   — the list `cargo xtask profile-diff utilmd fv20261001 fv20270401
-   --candidate --json` prints. A column counts as changed when a status or an
-   operand differs, or when it cites a Bedingung or Paket whose text differs.
-
-3. `cargo xtask validate-profiles` holds the line: it refuses a
-   `candidate.json` under `profiles/`, a binding entry carrying `status` or
-   `against`, a candidate whose `<type>/<fv>` is also binding, and one
-   without its status or a SHA-256 per PDF.
-
-4. Read which of the operator's own messages the candidate would refuse. makod
-   keeps no full copy of an exchanged interchange, so the report reads the
-   operator's interchange archive — one interchange per file, named per
-   Allgemeine Festlegungen 6.1d Kap. 2.12
-   (`<MsgType>_<Sender>_<Receiver>_<YYMMDD>_<HHMM>_<Ref>.txt`) — over the last
-   `window_days` (default 90). Each message of a changed PID is validated
-   under its binding profile and under the candidate, and only a refusal the
-   candidate adds is listed: PID, direction, counterparty, date, file, the
-   rule with the candidate AHB's status and Bedingung text, the segment and
-   its position, and for an outbound message the builder in mako that must
-   change. Compressed or unnamed files, messages without a binding profile
-   and PIDs the candidate does not change are counted, not listed. makod's
-   `format_impact` module computes the report, as JSON or as a `;`-separated
-   CSV for the IT provider or the counterparty.
+   The import writes `mig.json`, `ahb.json` and `candidate.json` under
+   `candidates/utilmd/$candidate_fv/`. The manifest records the source PDF
+   hashes and the added, removed and changed PIDs. A shared MIG structure or
+   PID-rule change selects every retained PID for replay.
+3. Read the [candidate preview](#read-the-candidate-preview) on the operator's
+   interchange archive. Each file holds one interchange and follows the naming
+   convention in Allgemeine Festlegungen 6.1d, Kap. 2.12.
 
 When the binding documents are published, the release runs through Step 1
 onwards like any other, and the candidate directory is deleted.
@@ -123,19 +91,21 @@ onwards like any other, and the candidate directory is deleted.
 
 ## Step 1 — Name the profile
 
-Add one entry per moving message type (Strom and Gas are separate entries for
-UTILMD) under the `profiles` object of
-`crates/edi-energy/profiles/sources.json`:
+Add one entry per moving message type and track under `profiles` in
+`crates/edi-energy/profiles/sources.json`. The commands below use the published
+October 2026 UTILMD Strom profile as their example.
 
 ```json
-"utilmd/fv20271001": {
-  "release": "S2.3",
-  "track": "Strom",
-  "valid_from": "2027-10-01",
-  "publikationsdatum": "2027-04-01",
-  "ahb_version": "2.3",
-  "mig": "UTILMD_MIG_Strom_S2.3.pdf",
-  "ahb": "UTILMD_AHB_Strom_2.3.pdf"
+{
+  "utilmd/fv20261001": {
+    "release": "S2.2",
+    "track": "Strom",
+    "valid_from": "2026-10-01",
+    "publikationsdatum": "2026-04-01",
+    "ahb_version": "2.2",
+    "mig": "UTILMD_MIG_Strom_S2.2_-_konsolidierte_Lesefassung_mit_Fehlerkorrekturen_Stand_06.08.2026.pdf",
+    "ahb": "UTILMD_AHB_Strom_2.2_-_konsolidierte_Lesefassung_mit_Fehlerkorrekturen_Stand_29.06.2026.pdf"
+  }
 }
 ```
 
@@ -154,7 +124,7 @@ without it, and a `publikation_quelle` that names no Mitteilung.
 ## Step 2 — Import it from the PDFs
 
 ```bash
-cargo xtask import-profiles --profile utilmd/fv20271001
+cargo xtask import-profiles --profile utilmd/fv20261001
 ```
 
 The importer reads the MIG's Nachrichtenstruktur and every Segmentlayout, and
@@ -164,8 +134,8 @@ two columns, an AHB row naming a segment `Nr` the MIG has no place for, a column
 without `UNH`. When it refuses:
 
 ```bash
-BDEW_DEBUG=1 cargo xtask import-profiles --profile utilmd/fv20271001   # every row, its columns and cells
-cargo xtask pdf-grid path/to/UTILMD_AHB_Strom_2.3.pdf                   # the grid the reader sees
+BDEW_DEBUG=1 cargo xtask import-profiles --profile utilmd/fv20261001   # every row, its columns and cells
+cargo xtask pdf-grid path/to/consultation-AHB.pdf                   # the grid the reader sees
 ```
 
 The fix belongs in `xtask/src/bdew/`, never in the JSON.
@@ -180,8 +150,8 @@ text, fails the import.
 Then read the delta against the predecessor:
 
 ```bash
-cargo xtask profile-diff utilmd fv20261001 fv20271001
-cargo xtask profile-diff utilmd fv20261001 fv20271001 --pid 55001
+cargo xtask profile-diff utilmd fv20251001 fv20261001
+cargo xtask profile-diff utilmd fv20251001 fv20261001 --pid 55001
 ```
 
 It lists Prüfidentifikatoren that appeared or were withdrawn and, per PID, the
@@ -210,7 +180,7 @@ skeleton and findings. The fixture snapshot names every verdict that moved.
 ```bash
 cargo xtask validate-profiles            # sources ↔ files, dates and continuity, PIDs, AHB rows ↔ MIG, cited Bedingungen
 cargo xtask check-pid-coverage           # the shipped columns against the Anwendungsübersicht
-cargo xtask check-release-coverage --date 2027-10-01
+cargo xtask check-release-coverage --date 2026-10-01
 ```
 
 `validate-profiles` also counts status expressions the extraction cut in half;
@@ -245,7 +215,7 @@ states differently; it never takes a value from it. Then run
 ## Step 5 — What the senders must now fill
 
 ```bash
-cargo run -p edi-energy --all-features --example 07_resolve -- --pruefschablone UTILMD S2.3 55001
+cargo run -p edi-energy --all-features --example 07_resolve -- --pruefschablone UTILMD S2.2 55001
 ```
 
 prints the column: every segment the Anmeldung must carry and every data
@@ -435,9 +405,9 @@ calendar date, because a Formatversion takes effect at German midnight.
 
 | Profile directory | Wire release code | Rule |
 |---|---|---|
-| `fv20271001` | e.g. `S2.3` | UTILMD Strom |
-| `fv20271001_gas` | e.g. `G1.3` | UTILMD Gas |
-| `fv20271001` | e.g. `2.5b` | MSCONS |
+| `fv20261001` | `S2.2` | UTILMD Strom |
+| `fv20261001_gas` | `G1.2` | UTILMD Gas |
+| `fv20261001` | `2.5` | MSCONS |
 
 The wire release code is `UNH` DE 0057 and must match `release` in `mig.json`.
 
@@ -460,6 +430,37 @@ shallow clone is refused: it has no first commit to find.
 
 ## Read the candidate preview
 
-Use makod’s authorized `GET /api/v1/format-candidates/{fv}/impact` to compare the candidate with binding profiles on the local interchange archive. `revalidated` counts messages, and `refusals` contains one row per new rule finding. In `not_read`, compressed, unnamed and unparseable input counts files. A missing binding profile counts messages. A truncated interchange counts as one unread file, even when a complete message precedes the truncation. A sample with zero assessed messages supplies no evidence about changed verdicts.
+Request `GET /api/v1/format-candidates/{fv}/impact` with the deployment’s
+`ReadFormatImpact` grant. Read the window and three counts together. Of
+`revalidated` messages, `affected_messages` gained at least one refusal.
+`refusals` lists each additional rule occurrence with its file, message
+reference and segment position. For an outbound message, inspect the named
+renderer. For an inbound message, use the counterparty and message reference.
 
-An unavailable catalogue returns `503 candidate_catalog_unavailable`. An incomplete import returns `422 candidate_invalid`. The archive must contain regular files and directories. An unreadable tree, including a link or special file in it, returns `503 archive_unavailable`.
+Add `?format=csv` for a semicolon-delimited handoff. The `Umfang` rows carry
+the three counts even for an empty archive. `Befund` rows carry the findings.
+Coverage rows give a reason, count and unit. Files naming neither deployment
+party count under `outside_deployment`. Unread files, messages without
+the expected baseline, unchanged PIDs and uncovered interchanges have distinct
+units or categories. Zero assessed messages leaves the impact unknown.
+
+A truncated interchange counts as one unread file. An unavailable catalogue
+returns `503 candidate_catalog_unavailable`, an incomplete import returns
+`422 candidate_invalid`, and an unreadable archive tree or a link inside it
+returns `503 archive_unavailable`.
+
+### Rehearse a published change locally
+
+From the repository root, replay the synthetic PID 55043 interchange:
+
+```bash
+cargo xtask profile-diff utilmd fv20251001 fv20261001 --interchange \
+  crates/edi-energy/tests/fixtures/utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi
+```
+
+The fixture contains one message (`00001`). The comparator reports 37 additional
+rule occurrences under the target, including `MIG-STRUCTURE` at CCI positions
+40 and 42. Repeating the command with `fv20251001` in both positions yields
+`unchanged`. The CLI checks the source wire release and the two profiles’ track
+before returning results. The October 2026 target uses the published UTILMD Strom
+S2.2 MIG and 2.2 AHB. [BNetzA Mitteilung Nr. 56, EDIFACT-Dokumente](https://www.bundesnetzagentur.de/DE/Beschlusskammern/BK06/BK6_83_Zug_Mess/835_mitteilungen_datenformate/Mitteilung_56/Mitteilung_Nr_56.html)

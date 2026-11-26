@@ -521,16 +521,7 @@ pub fn csv(record: &CounterpartyRecord) -> String {
 /// line break is quoted with its quotes doubled (RFC 4180 Section 2).
 #[must_use]
 pub fn zelle(text: &str) -> String {
-    let neutral = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
-        format!("'{text}")
-    } else {
-        text.to_owned()
-    };
-    if neutral.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", neutral.replace('"', "\"\""))
-    } else {
-        neutral
-    }
+    mako_service::spreadsheet_cell(text, ',')
 }
 
 /// The counterparty Marktrollen a page is kept for.

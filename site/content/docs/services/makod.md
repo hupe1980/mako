@@ -669,8 +669,12 @@ go to the MaLo-ID sender.
 | `format_impact.window_days` | `90` | How many days back from today the report reads |
 
 Without the section, `GET /api/v1/format-candidates/{fv}/impact` and MCP
-`get_format_impact` answer `format_impact_not_configured`. Nothing read from the
-archive leaves the deployment. The archive must contain regular files and directories. A truncated interchange counts as one unread file, including when a complete message precedes its missing trailer. Messages without a binding profile have their own count. See the [release workflow](@/docs/compliance/annual-release-workflow.md#read-the-candidate-preview) for the report units and input errors.
+`get_format_impact` answer `format_impact_not_configured`. makod reads regular files in the local archive.
+JSON and CSV report assessed messages, affected messages and new findings
+separately. A file with a missing interchange trailer is unread. A message
+outside the candidate’s declared baseline is unassessed. See the
+[release workflow](@/docs/compliance/annual-release-workflow.md#read-the-candidate-preview)
+for the CSV record types and a reproducible sample.
 
 ### `[webdienste]` — BDEW API-Webdienste Strom
 

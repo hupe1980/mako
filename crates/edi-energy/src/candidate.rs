@@ -15,7 +15,7 @@
 //! ingest under its binding profile and under the candidate, and only a
 //! refusal the candidate adds is reported.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use edifact::{OwnedSegment, ValidationIssue};
@@ -23,7 +23,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::profile::Parteirollen;
 use crate::profile::validate::bars_sending;
-use crate::registry::PidSource;
 use crate::{Error, Profile, ProfileError};
 
 /// The one status a candidate carries.
@@ -176,13 +175,43 @@ impl Candidate {
         message: &InterchangeMessage,
         rollen: &Parteirollen,
     ) -> Comparison {
-        let pid = message.pid;
+        let pid = message.pid_for(binding);
+        self.profile.compare(
+            binding,
+            message,
+            rollen,
+            pid,
+            binding.mig.pid_exempt || pid.is_some_and(|p| self.manifest.changed_pids.contains(&p)),
+        )
+    }
+}
+
+impl Profile {
+    /// Replay one message against two explicitly selected profiles, including unchanged PIDs.
+    #[must_use]
+    pub fn compare_message(
+        &self,
+        binding: &Self,
+        message: &InterchangeMessage,
+        rollen: &Parteirollen,
+    ) -> Comparison {
+        self.compare(binding, message, rollen, message.pid_for(binding), true)
+    }
+
+    fn compare(
+        &self,
+        binding: &Self,
+        message: &InterchangeMessage,
+        rollen: &Parteirollen,
+        pid: Option<u32>,
+        revalidate: bool,
+    ) -> Comparison {
         // Read off the two profiles, not the manifest's lists: a column the
         // candidate lacks has no verdict to compare.
         if let Some(p) = pid {
             let (was, is) = (
                 binding.anwendungsfall(p).is_some(),
-                self.profile.anwendungsfall(p).is_some(),
+                self.anwendungsfall(p).is_some(),
             );
             if was && !is {
                 return Comparison::PidRemoved { pid: p };
@@ -191,7 +220,7 @@ impl Candidate {
                 return Comparison::PidAdded { pid: p };
             }
         }
-        if !pid.is_some_and(|p| self.manifest.changed_pids.contains(&p)) {
+        if !revalidate {
             return Comparison::NotRevalidated { pid };
         }
         let typed = pid.and_then(|p| crate::Pruefidentifikator::new(p).ok());
@@ -202,11 +231,21 @@ impl Candidate {
                 .filter(bars_sending)
                 .collect()
         };
-        let before: BTreeSet<(Option<String>, Option<String>)> =
-            verdict(binding).iter().map(key).collect();
-        let refusals: Vec<NewRefusal> = verdict(&self.profile)
+        let mut before = BTreeMap::<_, usize>::new();
+        for issue in verdict(binding) {
+            *before.entry(key(&issue)).or_default() += 1;
+        }
+        let refusals: Vec<NewRefusal> = verdict(self)
             .into_iter()
-            .filter(|i| !before.contains(&key(i)))
+            .filter(|issue| {
+                if let Some(count) = before.get_mut(&key(issue))
+                    && *count > 0
+                {
+                    *count -= 1;
+                    return false;
+                }
+                true
+            })
             .map(|i| self.refusal(pid, i))
             .collect();
         if refusals.is_empty() {
@@ -237,7 +276,7 @@ impl Candidate {
             .strip_prefix(&format!("AHB-{pid}-"))?
             .split('-')
             .next()?;
-        let af = self.profile.anwendungsfall(pid)?;
+        let af = self.anwendungsfall(pid)?;
         let status: Vec<String> = af
             .rows
             .iter()
@@ -253,7 +292,7 @@ impl Candidate {
         let mut bedingungen = BTreeMap::new();
         for expr in &status {
             for id in cited(expr) {
-                if let Some(text) = self.profile.ahb.conditions.get(&id) {
+                if let Some(text) = self.ahb.conditions.get(&id) {
                     bedingungen.insert(id, text.clone());
                 }
             }
@@ -265,8 +304,22 @@ impl Candidate {
     }
 }
 
-fn key(issue: &ValidationIssue) -> (Option<String>, Option<String>) {
-    (issue.rule_id.clone(), issue.segment_tag.clone())
+type FindingLocation = (
+    Option<String>,
+    Option<String>,
+    Option<u32>,
+    Option<u16>,
+    Option<u16>,
+);
+
+fn key(issue: &ValidationIssue) -> FindingLocation {
+    (
+        issue.rule_id.clone(),
+        issue.segment_tag.clone(),
+        issue.segment_position,
+        issue.element_index,
+        issue.component_index,
+    )
 }
 
 /// The `[n]` a status expression cites.
@@ -284,7 +337,7 @@ fn cited(expr: &str) -> Vec<String> {
 
 /// What a candidate says about one message, compared with its binding profile.
 #[derive(Debug, Clone, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", content = "details", rename_all = "snake_case")]
 pub enum Comparison {
     /// The candidate does not change the message's Prüfidentifikator: not
     /// re-validated.
@@ -343,12 +396,42 @@ pub struct InterchangeMessage {
     pub release: String,
     /// `UNH` DE 0062, the message reference.
     pub message_ref: String,
-    /// The Prüfidentifikator, where the message carries one.
-    pub pid: Option<u32>,
     /// The decimal mark the interchange's `UNA` declares.
     pub decimal_mark: char,
     /// The message's segments, `UNH` … `UNT`.
     pub segments: Vec<OwnedSegment>,
+}
+
+impl InterchangeMessage {
+    /// The Prüfidentifikator in the location declared by the baseline profile.
+    #[must_use]
+    pub fn pid_for(&self, binding: &Profile) -> Option<u32> {
+        if binding.mig.pid_exempt {
+            return None;
+        }
+        crate::pid_scan::detect(&self.segments, binding.pid_source())
+    }
+}
+
+/// Read one local archive file within the parser's input budget.
+///
+/// # Errors
+///
+/// An unreadable, oversized or incomplete interchange.
+#[must_use = "unread interchanges must be accounted for"]
+pub fn read_interchange(reader: impl std::io::Read) -> Result<Vec<InterchangeMessage>, Error> {
+    use std::io::Read;
+    let limit = crate::parse::DEFAULT_MAX_INPUT_BYTES;
+    let mut bytes = Vec::new();
+    reader.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("interchange exceeds the {limit}-byte limit"),
+        )
+        .into());
+    }
+    interchange_messages(&bytes)
 }
 
 /// Every message of an interchange, for comparison.
@@ -392,12 +475,10 @@ pub fn interchange_messages(bytes: &[u8]) -> Result<Vec<InterchangeMessage>, Err
 fn message(segments: Vec<OwnedSegment>, decimal_mark: char) -> InterchangeMessage {
     let unh = &segments[0];
     let part = |e: usize, c: usize| unh.component_str(e, c).unwrap_or_default().to_owned();
-    let pid = crate::pid_scan::detect(&segments, PidSource::BgmDe1004);
     InterchangeMessage {
         message_type: part(1, 0),
         release: part(1, 4),
         message_ref: unh.element_str(0).unwrap_or_default().to_owned(),
-        pid,
         decimal_mark,
         segments,
     }
