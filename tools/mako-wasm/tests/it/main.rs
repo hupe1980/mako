@@ -54,3 +54,37 @@ fn escaped_text_is_measured_after_json_decoding() {
         assert_eq!(answer["refused"]["code"], code);
     }
 }
+
+#[test]
+fn inspector_spans_index_the_original_browser_text() {
+    let answer = mako_wasm::call(r#"{"op":"sample","name":"utilmd-55001"}"#);
+    let sample: serde_json::Value = serde_json::from_str(&answer).unwrap();
+    let sample = sample["ok"]["text"].as_str().unwrap();
+    for (repertoire, value) in [("UNOC", "Prüfung"), ("UNOY", "𝄞 Prüfung")] {
+        let text = format!(
+            "\u{feff}{}",
+            sample
+                .replace("UNB+UNOC", &format!("UNB+{repertoire}"))
+                .replace("UNT+", &format!("FTX+AAI+++{value}'UNT+"))
+        );
+        let request = serde_json::json!({"op": "check", "text": text});
+        let result: serde_json::Value =
+            serde_json::from_str(&mako_wasm::call(&request.to_string())).unwrap();
+        let segments = result["ok"]["nachrichten"][0]["segmente"]
+            .as_array()
+            .unwrap();
+        let units: Vec<u16> = text.encode_utf16().collect();
+        for segment in segments {
+            let start = segment["start"].as_u64().unwrap() as usize;
+            let end = segment["end"].as_u64().unwrap() as usize;
+            let raw = String::from_utf16(&units[start..end]).unwrap();
+            assert!(raw.starts_with(segment["tag"].as_str().unwrap()), "{raw}");
+            assert!(raw.ends_with('\''), "{raw}");
+        }
+    }
+    let text = sample.replace("UNT+", "FTX+AAI+++𝄞'UNT+");
+    let request = serde_json::json!({"op":"check", "text":text});
+    let result: serde_json::Value =
+        serde_json::from_str(&mako_wasm::call(&request.to_string())).unwrap();
+    assert_eq!(result["refused"]["code"], "zeichenrepertoire_ungueltig");
+}

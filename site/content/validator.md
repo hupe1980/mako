@@ -68,6 +68,7 @@ warnung = "Warning"
 hinweis = "Note"
 
 [extra.ui.refusals]
+zeichenrepertoire_ungueltig = "The message contains a character outside its declared character set"
 eingabe_leer = "Paste a message first"
 eingabe_zu_gross = "The message is larger than 2 MiB"
 keine_edifact_nachricht = "This is not an EDIFACT message"

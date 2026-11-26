@@ -40,11 +40,20 @@ pub(crate) fn check(text: &str, empfangen: Option<&str>) -> Value {
             );
         }
     };
-    let wire = Wire::new(text);
+    let (bom, source) = text.strip_prefix('\u{feff}').map_or((0, text), |s| (1, s));
+    let charset = match edifact::sniff_charset(source.as_bytes()) {
+        Ok(charset) => charset.unwrap_or(edifact::Charset::UnoY),
+        Err(e) => return refused("keine_edifact_nachricht", e.to_string()),
+    };
+    let bytes = match charset.encode(source) {
+        Ok(bytes) => bytes,
+        Err(e) => return refused("zeichenrepertoire_ungueltig", e.to_string()),
+    };
+    let offsets = BrowserOffsets::new(source, bom);
     let mut nachrichten = Vec::new();
-    for parsed in edi_energy::parse_interchange(wire.bytes.as_slice()) {
+    for parsed in edi_energy::parse_interchange(bytes.as_ref()) {
         match parsed {
-            Ok(msg) => nachrichten.push(nachricht(&msg, empfangen, &wire)),
+            Ok(msg) => nachrichten.push(nachricht(&msg, empfangen, &offsets)),
             Err(e) if nachrichten.is_empty() => {
                 return refused("keine_edifact_nachricht", e.to_string());
             }
@@ -63,25 +72,15 @@ pub(crate) fn check(text: &str, empfangen: Option<&str>) -> Value {
     json!({ "ok": { "nachrichten": nachrichten } })
 }
 
-/// Wire bytes and their offsets in the browser's UTF-16 string.
-struct Wire {
-    bytes: Vec<u8>,
+/// The parser reports UTF-8 offsets after decoding the declared wire repertoire.
+struct BrowserOffsets {
+    bom: usize,
     // End byte and cumulative UTF-8 bytes in excess of UTF-16 code units.
     offsets: Vec<(usize, usize)>,
 }
 
-impl Wire {
-    fn new(text: &str) -> Self {
-        let latin1: Option<Vec<u8>> = text
-            .chars()
-            .map(|c| u8::try_from(u32::from(c)).ok())
-            .collect();
-        if let Some(bytes) = latin1 {
-            return Self {
-                bytes,
-                offsets: Vec::new(),
-            };
-        }
+impl BrowserOffsets {
+    fn new(text: &str, bom: usize) -> Self {
         let mut excess = 0;
         let offsets = text
             .char_indices()
@@ -91,20 +90,21 @@ impl Wire {
                 (byte + c.len_utf8(), excess)
             })
             .collect();
-        Self {
-            bytes: text.as_bytes().to_vec(),
-            offsets,
-        }
+        Self { bom, offsets }
     }
 
     fn at(&self, byte: usize) -> usize {
         let n = self.offsets.partition_point(|&(end, _)| end <= byte);
-        byte - self.offsets[..n].last().map_or(0, |&(_, excess)| excess)
+        self.bom + byte - self.offsets[..n].last().map_or(0, |&(_, excess)| excess)
     }
 }
 
 /// One message, checked.
-fn nachricht(msg: &AnyMessage, empfangen: Option<OffsetDateTime>, wire: &Wire) -> Value {
+fn nachricht(
+    msg: &AnyMessage,
+    empfangen: Option<OffsetDateTime>,
+    offsets: &BrowserOffsets,
+) -> Value {
     let typ = msg.try_message_type();
     let release = msg.detect_release().ok();
     let profile = typ
@@ -119,7 +119,7 @@ fn nachricht(msg: &AnyMessage, empfangen: Option<OffsetDateTime>, wire: &Wire) -
     let befunde: Vec<Value> = match &report {
         Ok(r) => r
             .iter_issues()
-            .map(|i| befund(i, segments, profile, wire))
+            .map(|i| befund(i, segments, profile, offsets))
             .collect(),
         Err(e) => vec![json!({
             "schwere": "fehler",
@@ -160,7 +160,7 @@ fn nachricht(msg: &AnyMessage, empfangen: Option<OffsetDateTime>, wire: &Wire) -
         "gueltig": gueltig,
         "sparte": ist_gas(release.map(|r| r.track()), msg.nad_sender()).map(|g| if g { "Gas" } else { "Strom" }),
         "aperak": aperak(typ, ist_gas(release.map(|r| r.track()), msg.nad_sender()), gueltig),
-        "segmente": segmente(segments, profile, af, wire),
+        "segmente": segmente(segments, profile, af, offsets),
         "befunde": befunde,
         "antworten": antworten,
         "route": pid.and_then(route),
@@ -174,7 +174,7 @@ fn segmente(
     segments: &[OwnedSegment],
     profile: Option<&Profile>,
     af: Option<&edi_energy::profile::model::Anwendungsfall>,
-    wire: &Wire,
+    offsets: &BrowserOffsets,
 ) -> Vec<Value> {
     let resolution = profile.map(|p| p.resolve(segments));
     segments
@@ -192,11 +192,11 @@ fn segmente(
                 }
             });
             let werte = place
-                .map(|(_, _, layout)| werte(seg, layout, wire))
+                .map(|(_, _, layout)| werte(seg, layout, offsets))
                 .unwrap_or_default();
             json!({
-                "start": wire.at(seg.span.start),
-                "end": wire.at(seg.span.end),
+                "start": offsets.at(seg.span.start),
+                "end": offsets.at(seg.span.end),
                 "tag": seg.tag,
                 "name": place.map(|(n, _, _)| n.name.as_str()),
                 "status": place.and_then(|(_, nr, _)| af.and_then(|a| a.segment_status(nr))),
@@ -211,7 +211,7 @@ fn segmente(
 fn werte(
     seg: &OwnedSegment,
     layout: &edi_energy::profile::model::SegmentNode,
-    wire: &Wire,
+    offsets: &BrowserOffsets,
 ) -> Vec<Value> {
     let mut out = Vec::new();
     for (ei, el) in seg.elements.iter().enumerate() {
@@ -237,8 +237,8 @@ fn werte(
                 .find(|c| c.code == value)
                 .map(|c| c.name.as_str());
             out.push(json!({
-                "start": wire.at(span.start),
-                "end": wire.at(span.end),
+                "start": offsets.at(span.start),
+                "end": offsets.at(span.end),
                 "de": comp.id,
                 "name": comp.name,
                 "bedeutung": bedeutung,
@@ -254,7 +254,7 @@ fn befund(
     issue: &ValidationIssue,
     segments: &[OwnedSegment],
     profile: Option<&Profile>,
-    wire: &Wire,
+    offsets: &BrowserOffsets,
 ) -> Value {
     let schwere = match issue.severity {
         ValidationSeverity::Critical | ValidationSeverity::Error => "fehler",
@@ -300,8 +300,8 @@ fn befund(
         "text": issue.message,
         "regel": issue.rule_id,
         "segment": segment,
-        "start": issue.span.map(|s| wire.at(s.start)),
-        "end": issue.span.map(|s| wire.at(s.end)),
+        "start": issue.span.map(|s| offsets.at(s.start)),
+        "end": issue.span.map(|s| offsets.at(s.end)),
         "bedingungen": bedingungen,
     })
 }

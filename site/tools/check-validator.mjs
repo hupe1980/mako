@@ -60,7 +60,9 @@ async function exercise(browser, lang, colorScheme) {
     const scripts = policy.match(/(?:^|;)\s*script-src ([^;]+)/)[1].trim().split(/\s+/);
     assert.ok(scripts.includes("'self'") && scripts.every(s => ["'self'", "'unsafe-inline'", "'wasm-unsafe-eval'"].includes(s)));
     const ui = await page.locator("#ps-ui").evaluate(n => JSON.parse(n.textContent));
-    const status = page.locator("#ps-status");
+    const waitStatus = expected => page.waitForFunction(
+      value => document.querySelector("#ps-status").textContent === value, expected,
+    );
     const editor = page.locator("#ps-text");
     const share = page.getByRole("button", { name: ui.share, exact: true });
     const dialog = page.getByRole("dialog", { name: ui.share_title });
@@ -75,11 +77,12 @@ async function exercise(browser, lang, colorScheme) {
     await editor.fill(unknown);
     await page.getByText(ui.available_formats.split("{formats}")[0], { exact: false }).waitFor();
     assert.match(await page.locator(".ps-finding").first().textContent(), /S2\.2/);
-    const privateText = sample.replace("UNT+", "FTX+AAI+++" + marker + "'UNT+");
+    const privateText = sample.replace("UNB+UNOC", "UNB+UNOY").replace("UNT+", "FTX+AAI+++" + marker + "'UNT+");
     assert.notEqual(privateText, sample);
     await editor.fill(privateText);
     await page.locator(".ps-raw").filter({ hasText: marker }).waitFor();
     assert.equal(await page.locator(".ps-raw b").count(), 0);
+    assert.equal(await page.locator(".ps-raw").last().textContent(), sample.match(/UNT\+[^']+'/)[0]);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320, lang + " result overflows");
     assert.equal(page.url(), url);
     await share.focus();
@@ -92,21 +95,27 @@ async function exercise(browser, lang, colorScheme) {
     await dialog.getByRole("button", { name: ui.share_confirm }).click();
     await page.waitForFunction(() => location.hash.startsWith("#nachricht="));
     const fragment = new URL(page.url()).hash;
+    await editor.fill(privateText.replace(marker, marker + "2"));
+    await page.locator(".ps-raw").filter({ hasText: marker + "2" }).waitFor();
+    await share.click();
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(page.url(), url);
     await open(fragment);
-    await page.waitForFunction(expected => document.querySelector("#ps-status").textContent === expected, ui.from_link);
+    await waitStatus(ui.from_link);
     assert.equal(await editor.inputValue(), privateText);
     const file = page.locator("#ps-file");
     await file.setInputFiles({ name: "sample.gz", mimeType: "application/gzip", buffer: gzipSync(sample) });
     await page.waitForFunction(expected => document.querySelector("#ps-text").value === expected, sample);
     assert.equal(page.url(), url);
     await file.setInputFiles({ name: "large.gz", mimeType: "application/gzip", buffer: gzipSync(Buffer.alloc(MAX + 1, 32)) });
-    await page.waitForFunction(expected => document.querySelector("#ps-status").textContent === expected, ui.too_big);
+    await waitStatus(ui.too_big);
     assert.equal(await editor.inputValue(), sample);
     // A fragment exactly at the limit is accepted; the next byte is refused.
     for (const size of [MAX, MAX + 1]) {
       const data = deflateRawSync(Buffer.alloc(size, 32)).toString("base64url");
       await open("#nachricht=" + data);
-      assert.equal(await status.textContent(), size === MAX ? ui.from_link : ui.too_big);
+      await waitStatus(size === MAX ? ui.from_link : ui.too_big);
       assert.equal((await editor.inputValue()).length, size === MAX ? MAX : 0);
     }
     assert.deepEqual(requests, []);

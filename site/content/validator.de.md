@@ -5,7 +5,7 @@ template = "validator.html"
 
 [extra]
 translated_from = "content/validator.md"
-source_sha256 = "41bd3a2b201cd1240745b0fe1f614d6e47c9f3e0ffc4aa5ebccb39d4cb15f194"
+source_sha256 = "6001fe8e825faff81a7d88f2c3c75a53f97d0e3826685ba29c2c42a23b628376"
 
 [extra.ui]
 title = "Warum wurde meine Nachricht abgelehnt?"
@@ -72,6 +72,7 @@ warnung = "Warnung"
 hinweis = "Hinweis"
 
 [extra.ui.refusals]
+zeichenrepertoire_ungueltig = "Ein Zeichen passt nicht zum angegebenen Zeichensatz"
 eingabe_leer = "Füg zuerst eine Nachricht ein"
 eingabe_zu_gross = "Die Nachricht ist größer als 2 MiB"
 keine_edifact_nachricht = "Das ist keine EDIFACT-Nachricht"
