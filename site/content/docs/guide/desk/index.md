@@ -25,7 +25,11 @@ In production the Desk is the `mako-desk` image — the static bundle on port
 8080 — behind [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/) as
 the gateway. The browser uses one origin. The gateway authenticates the
 person through OIDC and forwards requests to the service paths listed in
-`desk/deploy/gateway.yaml` with the person's access token.
+`desk/deploy/gateway.yaml` with the person's access token. Set
+`DESK_OIDC_ISSUER_URL`, `DESK_OIDC_CLIENT_ID` and `DESK_OIDC_CLIENT_SECRET_FILE`
+(the mounted secret file). Set the allowed email domains, cookie secret and
+public redirect URL in OAuth2 Proxy. A service request after session expiry
+returns HTTP 401.
 `desk/deploy/oauth2-proxy.cfg` enables Secure, HttpOnly and SameSite=Strict
 for the session cookie. Signing out opens `/oauth2/sign_out`. The operator's
 gateway and identity provider determine effective session lifetimes and
@@ -359,6 +363,8 @@ Use the source filter to narrow the queue. When more than 100 items are loaded,
 for a handoff. The range counts loaded items. Each source reports its own
 coverage.
 
+As Lieferant, open **Arbeitsvorrat → Anmeldungen**. **Weiter** reads up to 50 more processes in Frist order. A bookmark resumes after the same boundary. Open a process and use browser Back to return. **Zum Anfang** shows newly arrived work with an earlier Frist. Completed processes disappear from this live list.
+
 Each item is something a service holds open for this Rolle:
 
 | Rolle | What Heute lists |
@@ -370,8 +376,9 @@ Each item is something a service holds open for this Rolle:
 
 The list is read in bands — **Überfällig**, **Heute**, **Nächste 7 Tage**,
 **Später**, **Ohne Frist** — by the Frist each service returned; the Desk
-computes none. A row reads like a mail: what is to be done first, then the
-customer or MaLo and the PID, the Frist in one column on the right. A state or
+computes none. The mixed list leads with the task. In **Anmeldungen**, the
+customer or MaLo leads the row. On narrow screens the Frist sits below the
+subject. A state or
 family a service returns is said in the Desk's words („läuft", „GPKE"), never
 as its code; an overdue process opens in **Fristen**, where its Fundstelle
 stands. A Hinweis that names a process sits under that process's row only.

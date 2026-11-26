@@ -12,7 +12,7 @@ import { FristUhr } from "../design/FristUhr";
 import { Icon } from "../design/Icon";
 import { Kbd } from "../design/Kbd";
 import { Page } from "../design/Page";
-import { EmptyState, Panel } from "../design/Panel";
+import { EmptyState, Notice, Panel } from "../design/Panel";
 import type { BusinessDate } from "../format/brands";
 import { formatCount } from "../format/count";
 import { epochMs, formatBusinessDate, formatInstantDay } from "../format/date";
@@ -134,6 +134,7 @@ function VorschlagZeile({ a, befund }: { a: Answer; befund?: string | undefined 
 
 function Zeile({
   e,
+  subjectFirst,
   hinweise,
   vorschlag,
   sofort,
@@ -148,6 +149,7 @@ function Zeile({
   zeilen,
 }: {
   e: Eintrag;
+  subjectFirst: boolean;
   hinweise: Hinweis[];
   /** The proposal waiting on a Freigabe, Disput or geparkte Buchung row. */
   vorschlag: Answer | undefined;
@@ -172,7 +174,7 @@ function Zeile({
   const ding = entscheidbar(e);
   const anker = warumAnker(e);
   return (
-    <li data-quelle={e.quelle} className="border-b border-separator last:border-b-0">
+    <li data-quelle={e.quelle} className="@container border-b border-separator last:border-b-0">
       <div
         data-aktiv={aktiv}
         className="group relative flex items-start hover:bg-fill data-[aktiv=true]:bg-[color-mix(in_srgb,var(--accent)_9%,transparent)]"
@@ -196,20 +198,25 @@ function Zeile({
             if (ding) onOeffnen(offen ? null : e.id);
             else if (e.ziel) router.navigate(e.ziel);
           }}
-          className="focus-ring flex min-w-0 flex-1 cursor-default items-start gap-4 border-0 bg-transparent py-2.5 pl-5 text-left outline-none"
+          className="focus-ring flex min-w-0 flex-1 cursor-default flex-col items-start gap-1 @md:flex-row @md:gap-4 border-0 bg-transparent py-2.5 pl-5 text-left outline-none"
         >
-          {/* Task first, the subject under it — Mail's sender and subject. */}
-          <span className="min-w-0 flex-1">
+          <span className="w-full min-w-0 @md:flex-1">
             <span className="flex items-center gap-1.5 text-headline text-text">
               {ai && <Icon name="sparkle" size={12} className="shrink-0 text-ai" />}
-              <span className="truncate">{ai ? e.titel : e.grund}</span>
+              <span className="wrap-anywhere @md:truncate">
+                {ai || subjectFirst ? e.titel : e.grund}
+              </span>
             </span>
             <span className="mt-0.5 block text-body text-text-2">
-              {ai ? e.grund : [e.titel, e.detail].filter(Boolean).join(" · ")}
+              {ai
+                ? e.grund
+                : subjectFirst
+                  ? e.detail
+                  : [e.titel, e.detail].filter(Boolean).join(" · ")}
             </span>
           </span>
           {/* The trailing column has one width in every row, so the Fristen align. */}
-          <span className="flex w-32 shrink-0 flex-col items-end gap-1 text-right">
+          <span className="flex flex-wrap items-baseline gap-x-2 gap-y-1 @md:w-32 @md:shrink-0 @md:flex-col @md:items-end @md:text-right">
             {e.frist ? (
               <FristUhr due={e.frist} />
             ) : (
@@ -224,7 +231,7 @@ function Zeile({
           </span>
         </button>
         {/* Every row keeps the slot, so „Warum?" never moves the Frist column. */}
-        <span className="mt-2 mr-3 ml-2 flex w-20 shrink-0 justify-end">
+        <span className="mt-2 mr-3 ml-2 flex shrink-0 justify-end @md:w-20">
           {onWarum && (
             <AriaButton
               onPress={onWarum}
@@ -382,17 +389,26 @@ function Arbeitsvorrat({ staende, agent }: { staende: Stand[]; agent: string | n
  * asks it anything about the item in focus.
  */
 export function HeuteView() {
-  const { quelle, seite = 1 } = useSearch({ from: "/heute" });
+  const { quelle, seite = 1, nach } = useSearch({ from: "/heute" });
   const { rolle } = useRolle();
-  return <InboxPage key={JSON.stringify([rolle, quelle, seite])} />;
+  const pageKey = JSON.stringify([rolle, quelle, seite, nach]);
+  const previousPage = useRef(pageKey);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (previousPage.current !== pageKey) titleRef.current?.focus();
+    previousPage.current = pageKey;
+  }, [pageKey]);
+  return <InboxPage key={pageKey} titleRef={titleRef} />;
 }
 
-function InboxPage() {
+function InboxPage({ titleRef }: { titleRef: RefObject<HTMLHeadingElement | null> }) {
   const t = useT();
   const k = t.heute;
   const { rolle } = useRolle();
-  const { quelle: nur, seite = 1 } = useSearch({ from: "/heute" });
-  const staende = useQuellen(rolle);
+  const { quelle: nur, seite = 1, nach } = useSearch({ from: "/heute" });
+  const anmeldungen = nur === "anmeldungen";
+  const staende = useQuellen(rolle, anmeldungen ? [nur] : undefined, nach);
+  const quelle = anmeldungen ? staende[0] : undefined;
   const { hinweise, fehler: agentFehler } = useHinweise();
   const now = useNow();
   const gemischt = useMemo(() => zusammenfuehren(staende, hinweise), [staende, hinweise]);
@@ -412,9 +428,11 @@ function InboxPage() {
   const zeilen = useRef<(HTMLButtonElement | null)[]>([]);
   const scope = nur ? staende.filter((s) => s.quelle === nur) : staende;
   const laedt = scope.some((s) => s.laedt) && sichtbar.length === 0;
-  const fullyRead = scope.every(
-    (s) => !s.fehler && (s.quelle !== "abrechnungen" || s.discovery?.status === "completed"),
-  );
+  const fullyRead =
+    (nur === "hinweise" ? !agentFehler : scope.length > 0) &&
+    scope.every(
+      (s) => !s.fehler && (s.quelle !== "abrechnungen" || s.discovery?.status === "completed"),
+    );
   const vorschlaege = useVorschlaege({
     freigabe: sichtbar.flatMap((e) => (e.freigabe ? [e.freigabe.id] : [])),
     disput: sichtbar.flatMap((e) => (e.disput ? [e.disput.id] : [])),
@@ -478,18 +496,39 @@ function InboxPage() {
   useEffect(() => fokussieren(imBlick));
   useEffect(() => () => fokussieren(null), []);
 
+  const nextRegistrationPage = quelle?.weiter && !quelle.fehler && (
+    <Link
+      to="/heute"
+      search={{ quelle: "anmeldungen", nach: quelle.weiter }}
+      className="focus-ring rounded-control text-accent underline"
+    >
+      {k.nextPage}
+    </Link>
+  );
+
   return (
-    <Page width="reading" title={k.titel}>
-      {rolle === "lieferant" && (
+    <Page
+      width="reading"
+      titleRef={titleRef}
+      title={anmeldungen ? t.quellen.anmeldungen : k.titel}
+      subtitle={
+        quelle && !quelle.laedt && !quelle.fehler && sichtbar.length > 0 ? (
+          <span role="status">{k.onPage(formatCount(sichtbar.length))}</span>
+        ) : undefined
+      }
+    >
+      {rolle === "lieferant" && !anmeldungen && (
         <Suspense fallback={null}>
           <Lage />
         </Suspense>
       )}
 
-      <Arbeitsvorrat staende={staende} agent={agentFehler} />
+      {!anmeldungen && <Arbeitsvorrat staende={staende} agent={agentFehler} />}
       {nur && (
         <p className="m-0 flex items-center gap-3 px-1 text-body text-text-2">
-          <span>{k.nurQuelle(staende.find((s) => s.quelle === nur)?.label ?? nur)}</span>
+          {!anmeldungen && (
+            <span>{k.nurQuelle(staende.find((s) => s.quelle === nur)?.label ?? nur)}</span>
+          )}
           <Link
             to="/heute"
             search={{}}
@@ -500,6 +539,15 @@ function InboxPage() {
         </p>
       )}
 
+      {anmeldungen && !quelle && <p>{k.registrationRole}</p>}
+      {quelle?.fehler && (
+        <Notice tone="failure" title={k.registrationReadFailed}>
+          <details>
+            <summary className="focus-ring cursor-pointer">{t.refusal.details}</summary>
+            {quelle.fehler}
+          </details>
+        </Notice>
+      )}
       {pages > 1 && (
         <nav aria-label={k.pages} className="flex flex-wrap items-center gap-3 px-1 text-body">
           <span role="status">
@@ -530,6 +578,21 @@ function InboxPage() {
         </nav>
       )}
 
+      {quelle && (nach || quelle.weiter) && (
+        <nav aria-label={k.pages} className="flex flex-wrap items-center gap-3 px-1 text-body">
+          {nach && (
+            <Link
+              to="/heute"
+              search={{ quelle: "anmeldungen" }}
+              className="focus-ring rounded-control text-accent underline"
+            >
+              {k.firstPage}
+            </Link>
+          )}
+          {nextRegistrationPage}
+        </nav>
+      )}
+
       {laedt && (
         <Panel className="flex flex-col gap-3 p-5">
           <span className="sr-only">{k.laedt}</span>
@@ -541,8 +604,11 @@ function InboxPage() {
 
       {!laedt && fullyRead && sichtbar.length === 0 && (
         <Panel>
-          <EmptyState glyph="check" title={k.erledigt}>
-            {k.erledigtText}
+          <EmptyState
+            glyph={anmeldungen ? "tray" : "check"}
+            title={anmeldungen ? k.noRegistrations : k.erledigt}
+          >
+            {anmeldungen ? null : k.erledigtText}
           </EmptyState>
         </Panel>
       )}
@@ -562,6 +628,7 @@ function InboxPage() {
                 <Zeile
                   key={e.id}
                   e={e}
+                  subjectFirst={anmeldungen}
                   hinweise={zu.get(e.id) ?? []}
                   vorschlag={wartend(e)}
                   sofort={sofort === e.id}
@@ -587,7 +654,13 @@ function InboxPage() {
         </section>
       ))}
 
-      {fokus?.anker && !offen && (
+      {nextRegistrationPage && (
+        <nav aria-label={k.pagesEnd} className="px-1 text-body">
+          {nextRegistrationPage}
+        </nav>
+      )}
+
+      {fokus?.anker && !offen && (!anmeldungen || focusedId === fokus.id) && (
         <section aria-label={k.fragenZu(fokus.titel)} className="flex flex-col gap-2">
           <h2 className="m-0 px-1 text-headline">
             {k.fragenZuKopf} <span>{fokus.titel}</span>
@@ -596,7 +669,11 @@ function InboxPage() {
         </section>
       )}
 
-      <p className="m-0 px-1 text-caption text-text-2">{k.hilfe}</p>
+      {(!anmeldungen || sichtbar.length > 0) && (
+        <p className="m-0 px-1 text-caption text-text-2">
+          {anmeldungen ? k.registrationKeys : k.hilfe}
+        </p>
+      )}
     </Page>
   );
 }

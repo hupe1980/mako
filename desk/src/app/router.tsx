@@ -6,6 +6,7 @@ import {
   type RouterHistory,
 } from "@tanstack/react-router";
 import { lazy, type ReactNode } from "react";
+import { inboxPage } from "../format/count";
 
 const ZustellungenView = lazy(() =>
   import("../views/Zustellungen").then((m) => ({ default: m.ZustellungenView })),
@@ -98,15 +99,22 @@ const prozess = createRoute({
 const heute = createRoute({
   getParentRoute: () => root,
   path: "/heute",
-  validateSearch: (search: Record<string, unknown>): { quelle?: QuelleId; seite?: number } => ({
-    ...(typeof search.quelle === "string" &&
-    (QUELLE_IDS as readonly string[]).includes(search.quelle)
-      ? { quelle: search.quelle as QuelleId }
-      : {}),
-    ...(typeof search.seite === "number" && Number.isSafeInteger(search.seite) && search.seite > 1
-      ? { seite: search.seite }
-      : {}),
-  }),
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { quelle?: QuelleId; seite?: number; nach?: string } => {
+    const quelle =
+      typeof search.quelle === "string" && (QUELLE_IDS as readonly string[]).includes(search.quelle)
+        ? (search.quelle as QuelleId)
+        : undefined;
+    if (quelle === "anmeldungen") {
+      return {
+        quelle,
+        ...(typeof search.nach === "string" && search.nach && { nach: search.nach }),
+      };
+    }
+    const seite = inboxPage(search.seite);
+    return { ...(quelle && { quelle }), ...(seite && { seite }) };
+  },
   component: HeuteView,
 });
 

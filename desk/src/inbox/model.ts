@@ -107,6 +107,7 @@ export function warumAnker(e: Eintrag): Anker | null {
 
 /** One source's answer this refresh. */
 export interface Stand {
+  weiter?: string | null;
   discovery?: Discovery | null;
   quelle: QuelleId;
   /** `Freigaben`, `Überfällige Prozesse` — what the footer names. */

@@ -1,6 +1,7 @@
 // Recorded staff journeys through the production router and the real service clients.
 import assert from "node:assert/strict";
-import { type BrowserContext, chromium, type Page } from "playwright";
+import AxeBuilder from "@axe-core/playwright";
+import { type BrowserContext, chromium, type Locator, type Page } from "playwright";
 import billingWatch from "../fixtures/billing-watch.json" with { type: "json" };
 import caseFile from "../fixtures/klaerfall-lf.json" with { type: "json" };
 import { beantworten, FREIGABE } from "./antworten.ts";
@@ -53,6 +54,25 @@ async function tools(
       json: { ...envelope, result: { content: [], structuredContent: result } },
     });
   });
+}
+
+async function openWithKeyboard(page: Page, target: Locator) {
+  await target.waitFor();
+  const stops: string[] = [];
+  for (let i = 0; i < 40; i++) {
+    if (await target.evaluate((element) => element === document.activeElement)) {
+      await page.keyboard.press("Enter");
+      return;
+    }
+    stops.push(
+      await page.evaluate(() => {
+        const el = document.activeElement;
+        return el?.getAttribute("aria-label") ?? el?.textContent?.trim().slice(0, 60) ?? "";
+      }),
+    );
+    await page.keyboard.press("Tab");
+  }
+  throw new Error(`Keyboard could not reach the destination: ${stops.join("\n")}`);
 }
 
 async function palette(page: Page) {
@@ -284,7 +304,10 @@ try {
   const records = Array.from({ length: 150 }, (_, i) => {
     const stem = String(5123860000 + i);
     const sum = [...stem].reduce((n, d, j) => n + Number(d) * (j % 2 === 0 ? 1 : 2), 0);
-    return { id: String(i), malo_id: stem + ((10 - (sum % 10)) % 10) };
+    return {
+      id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+      malo_id: stem + ((10 - (sum % 10)) % 10),
+    };
   });
   await tools(queue.context(), (name, args) => {
     if (name === "kunden_zu_malos") {
@@ -331,6 +354,162 @@ try {
   await pages.getByText(/1–100 von/).waitFor();
   assert(batches.includes(100) && Math.max(...batches) <= 100, JSON.stringify(batches));
   process.stdout.write(`Visible-page customer lookup batch sizes: ${batches.join(", ")}\n`);
+  const cursor = "2026-11-26T10:00:00.123456+01:00~00000000-0000-4000-8000-000000000050";
+  const tailRecord = records[50];
+  const arrival = records[51];
+  assert(tailRecord && arrival);
+  const customer = "Energiegenossenschaft am Musterstädter Bürgerpark";
+  const boundaries: unknown[] = [];
+  let earlier = false;
+  await tools(queue.context(), (name, args, recorded) => {
+    if (
+      name === "kunden_zu_malos" &&
+      Array.isArray(args.malos) &&
+      args.malos.length === 1 &&
+      args.malos[0] === tailRecord.malo_id
+    ) {
+      return {
+        kunden: [
+          {
+            malo_id: tailRecord.malo_id,
+            kunden_id: tailRecord.id,
+            kunden_nr: "K-51",
+            name: customer,
+          },
+        ],
+      };
+    }
+    if (
+      name === "get_process" &&
+      args.business_key === tailRecord.malo_id &&
+      recorded &&
+      typeof recorded === "object" &&
+      "processes" in recorded &&
+      Array.isArray(recorded.processes)
+    ) {
+      return {
+        ...recorded,
+        business_key: tailRecord.malo_id,
+        processes: [
+          {
+            ...recorded.processes[0],
+            process_id: tailRecord.id,
+            stream_id: `process/buehne/${tailRecord.id}`,
+          },
+        ],
+      };
+    }
+    if (name !== "list_open_processes" || !args.pids) return undefined;
+    assert.equal(args.limit, 50);
+    boundaries.push(args.nach);
+    const page = !args.nach
+      ? records.slice(0, 50)
+      : args.nach === cursor
+        ? records.slice(50, 51)
+        : [];
+    if (earlier && !args.nach) page.unshift(arrival);
+    return {
+      prozesse: page.slice(0, 50).map((r) => ({
+        process_id: r.id,
+        malo_id: r.malo_id,
+        pid: 55001,
+        started_at: FREIGABE.created_at,
+        deadline_at: FREIGABE.expires_at,
+      })),
+      weiter: args.nach ? null : cursor,
+    };
+  });
+  await queue.reload();
+  await queue
+    .getByRole("list", { name: "Arbeitsvorrat" })
+    .getByRole("link", { name: /^Anmeldungen/ })
+    .click();
+  const next = pages.getByRole("link", { name: "Weiter" });
+  await next.waitFor();
+  assert.equal(await queue.locator('li[data-quelle="anmeldungen"]').count(), 50);
+  const end = queue.getByRole("navigation", { name: "Weiter am Listenende" });
+  await end.getByRole("link", { name: "Weiter" }).click();
+  await queue.getByRole("button", { name: new RegExp(tailRecord.malo_id) }).waitFor();
+  assert.equal(await end.count(), 0);
+  await queue.goBack();
+  await next.waitFor();
+  earlier = true;
+  await openWithKeyboard(queue, next);
+  const last = queue.getByRole("button", { name: new RegExp(tailRecord.malo_id) });
+  await last.waitFor();
+  assert(
+    await queue
+      .getByRole("heading", { level: 1, name: "Anmeldungen" })
+      .evaluate((heading) => heading === document.activeElement),
+  );
+  await queue.getByText("Einträge auf dieser Seite: 1").waitFor();
+  assert.equal(new URL(queue.url()).searchParams.get("nach"), cursor);
+  const continuationUrl = queue.url();
+  assert.equal(await queue.locator('li[data-quelle="anmeldungen"]').count(), 1);
+  assert.equal(await next.count(), 0);
+  await queue.setViewportSize({ width: 320, height: 800 });
+  const subject = last.getByText(customer, { exact: true });
+  await subject.waitFor();
+  assert(
+    await subject.evaluate(
+      (el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight,
+    ),
+  );
+  assert(await queue.evaluate(() => document.documentElement.scrollWidth === innerWidth));
+  const audit = await new AxeBuilder({ page: queue })
+    .include("main")
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+    .analyze();
+  assert.deepEqual(
+    audit.violations.map(({ id }) => id),
+    [],
+  );
+  await openWithKeyboard(queue, last);
+  await queue.waitForURL(
+    (url) => url.pathname === "/prozess" && url.searchParams.get("p") === tailRecord.id,
+  );
+  await queue.getByRole("heading", { name: /Lieferantenwechsel/, level: 1 }).waitFor();
+  await queue.goBack();
+  await last.waitFor();
+  assert.equal(queue.url(), continuationUrl);
+  await queue.reload();
+  await last.waitFor();
+  assert.equal(queue.url(), continuationUrl);
+  assert.equal(boundaries.at(-1), cursor);
+  await openWithKeyboard(queue, pages.getByRole("link", { name: "Zum Anfang" }));
+  await queue.getByRole("button", { name: new RegExp(arrival.malo_id) }).waitFor();
+  assert.equal(new URL(queue.url()).searchParams.has("nach"), false);
+
+  await queue.goto(`${stage.base}heute?quelle=anmeldungen&nach=empty`);
+  await queue.getByText("Keine offenen Anmeldungen auf dieser Seite.").waitFor();
+  await pages.getByRole("link", { name: "Zum Anfang" }).waitFor();
+  await queue.context().route("**/mcp", (route) => {
+    const rpc = route.request().postDataJSON();
+    if (rpc.params?.name !== "list_open_processes" || rpc.params.arguments.nach !== "invalid")
+      return route.fallback();
+    return route.fulfill({
+      json: {
+        jsonrpc: "2.0",
+        id: rpc.id,
+        error: { code: -32602, message: "nach is not a weiter" },
+      },
+    });
+  });
+  await queue.goto(`${stage.base}heute?quelle=anmeldungen&nach=invalid`);
+  await queue.getByText("Die Anmeldungen konnten nicht geladen werden.").waitFor();
+  assert.equal(await queue.getByText("Keine offenen Anmeldungen auf dieser Seite.").count(), 0);
+  await pages.getByRole("link", { name: "Zum Anfang" }).click();
+  await queue.getByRole("button", { name: new RegExp(arrival.malo_id) }).waitFor();
+  const otherRole = await tab("NB", true);
+  let registrationReads = 0;
+  await tools(otherRole.context(), (name, args) => {
+    if (name === "list_open_processes" && args.pids) registrationReads++;
+    return undefined;
+  });
+  await otherRole.goto(`${stage.base}heute?quelle=anmeldungen&nach=empty`);
+  await otherRole.getByText("Diese Arbeitsliste gehört zur Rolle Lieferant.").waitFor();
+  assert.equal(registrationReads, 0);
+  await otherRole.context().close();
   await queue.context().close();
   process.stdout.write(
     "Four personas, exact case handoff, browser Back, mobile drill-down and customer lookup passed.\n",

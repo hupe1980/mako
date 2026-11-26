@@ -4,7 +4,11 @@ Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 
 ## [Unreleased]
 
+- Lieferant staff can follow Anmeldungen past the first 50 and share a link to the current page. Reloading a merged inbox page preserves its position. Deep Anmeldungen pages seek directly to the Frist and process ID even with a generic PostgreSQL plan.
+
 - Desk worklists page through loaded items in groups of 100 and look up customer names only for the visible page. Command search includes each role’s navigation destinations. Staff can copy a Klärfall link for a colleague. An approval opens its exact process, stale record links give a recovery path, and customer search clears obsolete results while the next query runs.
+- **Breaking for Desk gateway deployments.** Supply the OIDC issuer, client ID and mounted secret path through `DESK_OIDC_ISSUER_URL`, `DESK_OIDC_CLIENT_ID` and `DESK_OIDC_CLIENT_SECRET_FILE`. Expired service requests return HTTP 401.
+- Webhook verification tests both edges of the clock-skew allowance against a fixed receipt time.
 - Customer search has a stable page boundary for customers with the same display name and Kundennummer.
 
 - **Breaking.** The Formatwechsel CSV carries typed coverage and finding rows, including the window and units for an empty archive. JSON adds `affected_messages`. Messages outside the declared baseline are counted separately. Shared MIG changes select all retained PIDs for replay.

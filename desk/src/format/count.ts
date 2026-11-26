@@ -8,3 +8,12 @@ const GROUPED = perSprache((locale) => new Intl.NumberFormat(locale, { maximumFr
 export function formatCount(n: number, atLeast = false): string {
   return `${GROUPED().format(n)}${atLeast ? "+" : ""}`;
 }
+
+/** The first inbox page has no parameter; later pages use canonical positive integers. */
+export function inboxPage(value: unknown): number | undefined {
+  if (typeof value !== "number" && typeof value !== "string") return undefined;
+  const page = Number(value);
+  return Number.isSafeInteger(page) && page > 1 && String(page) === String(value)
+    ? page
+    : undefined;
+}

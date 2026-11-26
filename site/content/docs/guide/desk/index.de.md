@@ -5,7 +5,7 @@ weight = 3
 
 [extra]
 translated_from = "content/docs/guide/desk/index.md"
-source_sha256 = "d5400aabf92eba9f04432b3f444208e39f2c33c136412cae155d11c488ae8db2"
+source_sha256 = "700327aaec7d04b929c993e2b5f8f4498a8959a8c7b65268c9eb33ab391f5385"
 
 +++
 **mako Desk** ist deine Arbeitsoberfläche im Betrieb. Er liest die MCP-Tools
@@ -31,7 +31,11 @@ In Produktion ist der Desk das Image `mako-desk` — das statische Bundle auf Po
 8080 — hinter [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/) als
 Gateway. Der Browser verwendet einen Origin. Das Gateway meldet dich über OIDC
 an und leitet die Anfragen mit deinem Access-Token an die Dienstpfade aus
-`desk/deploy/gateway.yaml` weiter. Für das Sitzungscookie setzt
+`desk/deploy/gateway.yaml` weiter. Setze `DESK_OIDC_ISSUER_URL`,
+`DESK_OIDC_CLIENT_ID` und `DESK_OIDC_CLIENT_SECRET_FILE` (Pfad zur eingebundenen
+Secret-Datei). Hinterlege die erlaubten E-Mail-Domänen, das Cookie-Secret und
+die öffentliche Redirect-URL im OAuth2 Proxy. Ein Dienstaufruf nach Ablauf der
+Sitzung erhält HTTP 401. Für das Sitzungscookie setzt
 `desk/deploy/oauth2-proxy.cfg` Secure, HttpOnly und SameSite=Strict. Beim
 Abmelden öffnet der Desk `/oauth2/sign_out`. Wie lange deine Sitzung gilt und
 wie du beim Identity-Provider abgemeldet wirst, hängt von der Konfiguration
@@ -402,6 +406,9 @@ Grenze die Liste über die Quelle ein. Sind mehr als 100 Einträge geladen,
 blätterst du mit **Weiter** und **Zurück**. Der Link enthält Quelle und Seite.
 Der angezeigte Bereich zählt die geladenen Einträge. Den Umfang jeder Quelle
 siehst du im Arbeitsvorrat.
+
+Öffne als Lieferant **Arbeitsvorrat → Anmeldungen**. Mit **Weiter** lädst du bis zu 50 weitere Prozesse in Fristreihenfolge. Ein Lesezeichen setzt die Liste an derselben Stelle fort. Aus dem Prozess kommst du mit der Zurück-Taste des Browsers zur Liste. **Zum Anfang** zeigt neue Eingänge mit früherer Frist. Abgeschlossene Prozesse verschwinden aus der Liste.
+
 Jeder Eintrag ist etwas, das ein Dienst für diese Rolle offen hält:
 
 | Rolle | Was Heute listet |
@@ -413,9 +420,9 @@ Jeder Eintrag ist etwas, das ein Dienst für diese Rolle offen hält:
 
 Die Liste ist in Bänder gegliedert — **Überfällig**, **Heute**, **Nächste 7
 Tage**, **Später**, **Ohne Frist** — nach der Frist, die jeder Dienst geliefert
-hat; der Desk errechnet keine. Eine Zeile liest sich wie eine Mail: zuerst, was
-zu tun ist, dann der Kunde oder die MaLo und die PID, die Frist in einer Spalte
-rechts. Einen Zustand oder eine Prozessfamilie, die ein Dienst liefert, nennt
+hat; der Desk errechnet keine. In der gemischten Liste steht die Aufgabe zuerst. Unter
+**Anmeldungen** steht der Kunde oder die MaLo am Anfang der Zeile. Auf kleinen
+Bildschirmen steht die Frist darunter. Einen Zustand oder eine Prozessfamilie, die ein Dienst liefert, nennt
 der Desk in seinen eigenen Worten („läuft", „GPKE"), nie als Code; ein
 überfälliger Prozess öffnet in **Fristen**, wo seine Fundstelle steht. Ein
 Hinweis, der einen Prozess benennt, steht nur unter der Zeile dieses Prozesses.

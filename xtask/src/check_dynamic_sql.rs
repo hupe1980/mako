@@ -45,6 +45,11 @@ const SITES: &[(&str, usize, &str)] = &[
     ("services/outputd/src/delivery/store.rs", 2, SPLICE),
     ("services/processd/src/obs/mcp.rs", 1, SPLICE),
     ("services/processd/src/obs/pg.rs", 5, SPLICE),
+    (
+        "services/processd/tests/it/obs/worker_integration.rs",
+        1,
+        "EXPLAIN of the repository's prepared worklist statement in the isolated test connection",
+    ),
     ("services/processd/src/obs/rest.rs", 2, SPLICE),
     ("services/processd/src/obs/worker.rs", 2, SPLICE),
     ("services/processd/src/klaerfall.rs", 2, SPLICE),

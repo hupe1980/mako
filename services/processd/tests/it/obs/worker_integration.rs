@@ -1,7 +1,7 @@
 //! Real-PostgreSQL integration tests for the `de.mako.obs.*` sweep producers.
 //!
-//! Uses testcontainers (self-managing Docker) — runs under `cargo test` when a
-//! Docker daemon is available, skipped gracefully otherwise.
+//! Uses testcontainers (self-managing Docker). Tests are ignored by default;
+//! the worklist paging and plan guards refuse an unavailable fixture.
 
 use std::sync::Arc;
 
@@ -14,6 +14,10 @@ use uuid::Uuid;
 type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
 
 async fn pg_pool() -> Option<(sqlx::PgPool, PgContainer)> {
+    pg_pool_with_connections(4).await
+}
+
+async fn pg_pool_with_connections(max_connections: u32) -> Option<(sqlx::PgPool, PgContainer)> {
     use testcontainers::ImageExt;
     use testcontainers::runners::AsyncRunner;
     use testcontainers_modules::postgres::Postgres;
@@ -27,7 +31,7 @@ async fn pg_pool() -> Option<(sqlx::PgPool, PgContainer)> {
     let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
 
     let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(4)
+        .max_connections(max_connections)
         .connect(&url)
         .await
         .ok()?;
@@ -591,12 +595,10 @@ async fn open_processes_page_by_frist_without_gaps_or_repeats() {
     use processd::obs::pg::PgProcessProjectionRepository;
     use processd::obs::repository::{OpenCursor, ProcessProjectionRepository as _};
 
-    let Some((pool, _pg)) = pg_pool().await else {
-        return;
-    };
+    let (pool, _pg) = pg_pool().await.expect("isolated PostgreSQL");
     let now = OffsetDateTime::now_utc();
     let mut expected = Vec::new();
-    for hours in [5_i64, 1, 3, 2, 4] {
+    for hours in [5_i64, 1, 2, 2, 2, 4] {
         expected.push((
             Some(now + Duration::hours(hours)),
             insert_projection(
@@ -610,23 +612,37 @@ async fn open_processes_page_by_frist_without_gaps_or_repeats() {
             .await,
         ));
     }
-    let ohne = insert_projection(&pool, "t1", 44001, "running", None, false).await;
+    let mut undated = Vec::new();
+    for _ in 0..3 {
+        undated.push(insert_projection(&pool, "t1", 44001, "running", None, false).await);
+    }
+    undated.sort();
     insert_projection(&pool, "t1", 55001, "completed", Some(now), false).await;
     insert_projection(&pool, "t1", 55007, "running", Some(now), false).await;
     insert_projection(&pool, "t2", 55001, "running", Some(now), false).await;
     expected.sort();
     let mut expected: Vec<Uuid> = expected.into_iter().map(|(_, id)| id).collect();
-    expected.push(ohne);
+    expected.extend(undated);
 
     let repo = PgProcessProjectionRepository::new(pool);
     let mut seen = Vec::new();
     let mut after: Option<OpenCursor> = None;
+    let mut arrival = None;
     loop {
         let page = repo
             .open_processes("t1", &[55001, 44001], &[], after.as_ref(), 2)
             .await
             .expect("page");
         let Some(last) = page.last() else { break };
+        assert!(page.len() <= 2);
+        // A broken continuation must fail instead of repeating pages forever.
+        assert!(seen.len() + page.len() <= expected.len(), "{seen:?}");
+        if after.is_none() {
+            // New work before this boundary belongs on the first page.
+            arrival = Some(
+                insert_projection(repo.pool(), "t1", 55001, "running", Some(now), false).await,
+            );
+        }
         after = Some(OpenCursor {
             frist: last.deadline_at,
             process_id: last.process_id,
@@ -634,6 +650,14 @@ async fn open_processes_page_by_frist_without_gaps_or_repeats() {
         seen.extend(page.iter().map(|p| p.process_id));
     }
     assert_eq!(seen, expected);
+    let first_page = repo
+        .open_processes("t1", &[55001, 44001], &[], None, 2)
+        .await
+        .expect("return to start");
+    assert_eq!(
+        first_page.iter().map(|p| p.process_id).collect::<Vec<_>>(),
+        vec![arrival.expect("earlier arrival"), expected[0]]
+    );
 
     // A customer view asks by its Lieferstellen instead: only processes on
     // those MaLos, whatever their PID.
@@ -650,6 +674,68 @@ async fn open_processes_page_by_frist_without_gaps_or_repeats() {
     assert_eq!(
         by_malo.iter().map(|p| p.process_id).collect::<Vec<_>>(),
         vec![on_malo]
+    );
+}
+
+/// A bound cursor must appear in the index condition even when PostgreSQL
+/// reuses a generic plan. A filter on the same key reads every earlier page.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_generic_worklist_plan_seeks_to_the_continuation() {
+    use processd::obs::pg::PgProcessProjectionRepository;
+    use processd::obs::repository::{OpenCursor, ProcessProjectionRepository as _};
+
+    let (pool, _pg) = pg_pool_with_connections(1)
+        .await
+        .expect("isolated PostgreSQL");
+    sqlx::query(
+        "INSERT INTO process_projections (process_id, pid, tenant, started_at, last_event_at, deadline_at)
+         SELECT md5(i::text)::uuid, CASE WHEN i % 3 = 0 THEN 55001 ELSE 55007 END,
+                't1', now(), now(), now() + i * interval '1 second'
+         FROM generate_series(1, 50000) i",
+    )
+    .execute(&pool).await.expect("seed worklist");
+    sqlx::query("ANALYZE process_projections")
+        .execute(&pool)
+        .await
+        .expect("analyze");
+    let repo = PgProcessProjectionRepository::new(pool);
+    let cursor = OpenCursor {
+        frist: Some(OffsetDateTime::now_utc()),
+        process_id: Uuid::nil(),
+    };
+    repo.open_processes("t1", &[55001], &[], Some(&cursor), 51)
+        .await
+        .expect("page");
+    // One connection retains the exact bound statement that served the page.
+    let statement: String = sqlx::query_scalar(
+        "SELECT statement FROM pg_prepared_statements
+         WHERE starts_with(statement, 'SELECT process_id, pid,')
+           AND statement LIKE '%FROM process_projections%ORDER BY%LIMIT%'",
+    )
+    .fetch_one(repo.pool())
+    .await
+    .expect("worklist statement");
+    use sqlx::Row as _;
+    let plan = sqlx::raw_sql(mako_service::sql::dynamic(format!(
+        "EXPLAIN (GENERIC_PLAN) {statement}"
+    )))
+    .fetch_all(repo.pool())
+    .await
+    .expect("generic plan")
+    .into_iter()
+    .map(|row| row.get::<String, _>(0))
+    .collect::<Vec<_>>();
+    assert!(
+        plan.iter()
+            .any(|line| line.split_once(" > ").is_some_and(|(keys, bound)| {
+                keys.contains("Index Cond:")
+                    && keys.contains("COALESCE(deadline_at,")
+                    && keys.ends_with(", process_id)")
+                    && bound.contains("$3")
+                    && bound.contains("$4")
+            })),
+        "{plan:#?}"
     );
 }
 

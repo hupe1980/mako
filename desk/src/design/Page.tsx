@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 
 /**
  * The one container every view sits in: leading-aligned, the same gutter in
@@ -10,6 +10,7 @@ import type { ReactNode } from "react";
 export function Page({
   width,
   title,
+  titleRef,
   subtitle,
   trailing,
   children,
@@ -17,6 +18,7 @@ export function Page({
   width: "reading" | "work";
   /** The view's title; omitted where the content brings its own `h1`. */
   title?: ReactNode;
+  titleRef?: Ref<HTMLHeadingElement>;
   /** One quiet line under the title, never larger than a row. */
   subtitle?: ReactNode;
   /** Beside the title, trailing: a view's one action. */
@@ -33,7 +35,13 @@ export function Page({
       {title !== undefined && (
         <header className="flex items-start gap-4">
           <div className="min-w-0 flex-1">
-            <h1 className="m-0 text-large-title font-semibold">{title}</h1>
+            <h1
+              ref={titleRef}
+              tabIndex={titleRef ? -1 : undefined}
+              className="m-0 text-large-title font-semibold"
+            >
+              {title}
+            </h1>
             {subtitle && <p className="measure m-0 mt-1 text-body text-text-2">{subtitle}</p>}
           </div>
           {trailing}

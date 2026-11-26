@@ -162,7 +162,12 @@ describe("the Desk image", () => {
     expect(cfg).toMatch(/^cookie_samesite\s*=\s*"strict"$/m);
     expect(cfg).toMatch(/^cookie_secure\s*=\s*true$/m);
     expect(cfg).toMatch(/^cookie_httponly\s*=\s*true$/m);
-    expect(read("deploy/gateway.yaml")).toContain("--config=oauth2-proxy.cfg");
+    expect(cfg).toMatch(/^api_routes\s*=\s*\["\^\/svc\/"\]$/m);
+    const gateway = read("deploy/gateway.yaml");
+    expect(gateway).toContain("--config=oauth2-proxy.cfg");
+    expect(gateway).toMatch(/^ +issuerURL: \$\{DESK_OIDC_ISSUER_URL\}$/m);
+    expect(gateway).toMatch(/^ +clientID: \$\{DESK_OIDC_CLIENT_ID\}$/m);
+    expect(gateway).toMatch(/^ +clientSecretFile: \$\{DESK_OIDC_CLIENT_SECRET_FILE\}$/m);
   });
 
   it("cannot be framed, so no other site overlays a decision (clickjacking)", () => {

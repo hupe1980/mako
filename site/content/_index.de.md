@@ -5,7 +5,7 @@ template = "home.html"
 
 [extra]
 translated_from = "templates/index.html"
-source_sha256 = "8a2e0b9ceaa6b3c1329746fd16b0f1ec38d5dfbc5eeb99d7c04ff7ed49be226a"
+source_sha256 = "e07dd16fc766e52712f09db23ab52581d7be9693c29c225e53f5a8cfb6be8c38"
 
 eyebrow = "Rust · MIT oder Apache-2.0 · BDEW EDI@Energy"
 hero_title = "Marktkommunikation und Abrechnung<br>für Strom und Gas."
@@ -155,10 +155,10 @@ link = "billingd · invoicd · accountingd · outputd →"
 
 [[extra.cards]]
 title = "Betrieb und Aufsicht"
-text = """Der [Desk](@/docs/guide/desk/index.de.md) für deine Sachbearbeitung: jede Frist in \
-Berliner Zeit, jeder Antwortcode im Wortlaut des BDEW und ein Assistent, der für jeden Satz \
-seine Quelle nennt. Dazu BNetzA-Kennzahlen, ein Kundenportal und eine Agentenebene, deren \
-Spezialisten nur beraten: Kein aktives Manifest gewährt ein schreibendes Werkzeug."""
+text = """Im [Desk](@/docs/guide/desk/index.de.md) arbeitest du als Lieferant Anmeldungen in \
+Fristreihenfolge ab. Für die Übergabe teilst du den Link zum einzelnen Prozess. Vorschläge \
+zu Freigaben, strittigen Rechnungen und geparkten Buchungen prüfst du direkt am Vorgang. \
+Hinzu kommen BNetzA-Kennzahlen, ein Kundenportal und beratende Assistenten. Kein aktives Manifest gewährt ein schreibendes Werkzeug."""
 path = "@/docs/guide/desk/index.md"
 lang = "de"
 link = "Der Desk →"

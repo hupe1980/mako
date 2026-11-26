@@ -153,11 +153,17 @@ function useKlaerfaelle(aktiv: boolean): Stand {
  * The Lieferant's open Anmeldungen in processd's Frist order; their customers'
  * names come with every other item's, from `useBenannt`.
  */
-function useAnmeldungen(aktiv: boolean): Stand {
+function useAnmeldungen(aktiv: boolean, nach?: string): Stand {
   const { rolle } = useRolle();
   const q = useQuery({
-    queryKey: [rolle, "processd", "list_open_processes", ANMELDUNG_PIDS],
-    queryFn: () => call("processd", "list_open_processes", { pids: ANMELDUNG_PIDS, limit: SEITE }),
+    queryKey: [rolle, "processd", "list_open_processes", ANMELDUNG_PIDS, nach ?? null],
+    queryFn: () =>
+      call("processd", "list_open_processes", {
+        pids: ANMELDUNG_PIDS,
+        limit: SEITE,
+        ...(nach && { nach }),
+      }),
+    staleTime: 0,
     enabled: aktiv,
     refetchInterval: TAKT,
   });
@@ -178,7 +184,10 @@ function useAnmeldungen(aktiv: boolean): Stand {
       ziel: { to: "/prozess", search: { key: id, p: p.process_id } },
     };
   });
-  return stand("anmeldungen", wort().anmeldungen, q, eintraege, Boolean(q.data?.weiter));
+  return {
+    ...stand("anmeldungen", wort().anmeldungen, q, eintraege, Boolean(q.data?.weiter)),
+    weiter: q.data?.weiter ?? null,
+  };
 }
 
 /** Angemeldet in vertragd, but no makod process carries it yet — so no Frist. */
@@ -749,10 +758,10 @@ export function useBenannt(eintraege: Eintrag[], aktiv: boolean): Eintrag[] {
  * Every source of the active Rolle, in the order its table names them — or
  * only those in `nur`, the rest asking nothing.
  */
-export function useQuellen(rolle: Rolle, nur?: readonly QuelleId[]): Stand[] {
+export function useQuellen(rolle: Rolle, nur?: readonly QuelleId[], nach?: string): Stand[] {
   const liest = new Set(QUELLEN[rolle].filter((q) => !nur || nur.includes(q)));
   const alle = [
-    useAnmeldungen(liest.has("anmeldungen")),
+    useAnmeldungen(liest.has("anmeldungen"), nach),
     useFreigaben(liest.has("freigaben")),
     useKlaerfaelle(liest.has("klaerfaelle")),
     useNichtUebermittelt(liest.has("nicht_uebermittelt")),

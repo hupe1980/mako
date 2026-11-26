@@ -8,11 +8,17 @@
 # every service). Cedar decides what the person may do.
 #
 # Run it with: oauth2-proxy --alpha-config=gateway.yaml --config=oauth2-proxy.cfg
-# (provider, client id/secret, cookie secret and redirect URL live in the
-# legacy config or the environment, as oauth2-proxy expects).
+# Supply the issuer, client ID and mounted client secret path in the environment.
 #
 # The session cookie settings (SameSite=Strict, Secure, HttpOnly) are in
 # oauth2-proxy.cfg beside this file: the alpha config has no cookie section.
+providers:
+  - id: staff
+    provider: oidc
+    clientID: ${DESK_OIDC_CLIENT_ID}
+    clientSecretFile: ${DESK_OIDC_CLIENT_SECRET_FILE}
+    oidcConfig:
+      issuerURL: ${DESK_OIDC_ISSUER_URL}
 injectRequestHeaders:
   - name: Authorization
     values:
@@ -89,4 +95,4 @@ upstreamConfig:
       rewriteTarget: /$1
       uri: http://agentd:9580
 server:
-  BindAddress: 0.0.0.0:4180
+  bindAddress: 0.0.0.0:4180

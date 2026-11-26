@@ -432,6 +432,9 @@ impl ProcessProjectionRepository for PgProcessProjectionRepository {
         limit: i64,
     ) -> Result<Vec<ProcessProjection>, ObsError> {
         let pids: Vec<i32> = pids.iter().filter_map(|p| i32::try_from(*p).ok()).collect();
+        // Every stored Frist is a finite instant. Start before it on the first
+        // page, and place an undated cursor after every finite Frist. Keeping
+        // both cases on the bound side lets a generic plan seek into the index.
         let rows = sqlx::query(mako_service::sql::dynamic(format!(
             "SELECT {PROJECTION_COLUMNS}
               FROM process_projections
@@ -439,16 +442,16 @@ impl ProcessProjectionRepository for PgProcessProjectionRepository {
                 AND state NOT IN ({TERMINAL_STATE_SQL})
                 AND (cardinality($2::int[]) = 0 OR pid = ANY($2))
                 AND (cardinality($6::text[]) = 0 OR malo_id = ANY($6))
-                AND ($4::uuid IS NULL
-                     OR ({FRIST_ORDER}, process_id)
-                        > (COALESCE($3::timestamptz, 'infinity'::timestamptz), $4::uuid))
+                AND ({FRIST_ORDER}, process_id) >
+                    (COALESCE($3::timestamptz, CASE WHEN $4::uuid IS NULL
+                         THEN '-infinity'::timestamptz ELSE 'infinity'::timestamptz END), $4::uuid)
               ORDER BY {FRIST_ORDER}, process_id
               LIMIT $5"
         )))
         .bind(require_tenant(tenant)?)
         .bind(&pids)
-        .bind(after.and_then(|c| c.frist))
-        .bind(after.map(|c| c.process_id))
+        .bind(after.and_then(|cursor| cursor.frist))
+        .bind(after.map(|cursor| cursor.process_id))
         .bind(limit)
         .bind(malos)
         .fetch_all(&self.pool)

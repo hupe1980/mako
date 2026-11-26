@@ -265,6 +265,20 @@ pub fn verify_request(
     headers: &axum::http::HeaderMap,
     body: &[u8],
 ) -> Result<Option<WebhookId>, WebhookError> {
+    verify_request_at(
+        secret,
+        headers,
+        body,
+        time::OffsetDateTime::now_utc().unix_timestamp(),
+    )
+}
+
+fn verify_request_at(
+    secret: Option<&[u8]>,
+    headers: &axum::http::HeaderMap,
+    body: &[u8],
+    now: i64,
+) -> Result<Option<WebhookId>, WebhookError> {
     let header = |name: &'static str| -> Result<&str, WebhookError> {
         headers
             .get(name)
@@ -294,8 +308,7 @@ pub fn verify_request(
         .parse()
         .map_err(|_| WebhookError::MissingHeader(TIMESTAMP_HEADER))?;
 
-    let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    let skew = now.saturating_sub(timestamp).unsigned_abs();
+    let skew = now.abs_diff(timestamp);
     if skew > TOLERANCE.as_secs() {
         return Err(WebhookError::StaleTimestamp);
     }
@@ -442,7 +455,8 @@ mod tests {
     #[test]
     fn a_stale_timestamp_is_refused() {
         let (secret, body) = (b"s3cr3t".as_slice(), b"{}".as_slice());
-        let old = now() - tolerance_secs() - 1;
+        let received_at = 1_780_000_000;
+        let old = received_at - tolerance_secs() - 1;
         let h = signed(secret, "msg_1", old, body);
 
         // The signature itself still verifies — which is exactly why the
@@ -455,7 +469,7 @@ mod tests {
             h[SIGNATURE_HEADER].to_str().unwrap()
         ));
         assert_eq!(
-            verify_request(Some(secret), &h, body),
+            verify_request_at(Some(secret), &h, body, received_at),
             Err(WebhookError::StaleTimestamp)
         );
     }
@@ -465,9 +479,15 @@ mod tests {
     #[test]
     fn a_future_timestamp_is_refused() {
         let (secret, body) = (b"s3cr3t".as_slice(), b"{}".as_slice());
-        let ahead = now() + tolerance_secs() + 1;
+        let received_at = 1_780_000_000;
+        let ahead = received_at + tolerance_secs() + 1;
         assert_eq!(
-            verify_request(Some(secret), &signed(secret, "m", ahead, body), body),
+            verify_request_at(
+                Some(secret),
+                &signed(secret, "m", ahead, body),
+                body,
+                received_at
+            ),
             Err(WebhookError::StaleTimestamp)
         );
     }
@@ -476,10 +496,17 @@ mod tests {
     #[test]
     fn skew_inside_the_tolerance_is_accepted() {
         let (secret, body) = (b"s3cr3t".as_slice(), b"{}".as_slice());
-        for offset in [-120_i64, -1, 0, 1, 120] {
-            let ts = now() + offset;
+        let received_at = 1_780_000_000;
+        for offset in [-tolerance_secs(), -1, 0, 1, tolerance_secs()] {
+            let ts = received_at + offset;
             assert!(
-                verify_request(Some(secret), &signed(secret, "m", ts, body), body).is_ok(),
+                verify_request_at(
+                    Some(secret),
+                    &signed(secret, "m", ts, body),
+                    body,
+                    received_at
+                )
+                .is_ok(),
                 "offset {offset}s must verify"
             );
         }
