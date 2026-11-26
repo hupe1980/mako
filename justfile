@@ -638,11 +638,12 @@ test-netzbilanzd-db:
 # And the webhook subscriptions on it: fan-out, ordered signed delivery,
 # rotation, partner binding, replay and the event feed.
 #
-# The shared transactional outbox and the webhook subscriptions on it
+# Subscription receivers and Docker database forwards both allocate host ports.
+# Run each real receiver alongside its own database before starting the next pair.
 [group('database')]
 test-outbox-db:
     {{ just_executable() }} suite mako-service outbox_integration --include-ignored --test-threads=1
-    CARGO_ARGS="--features cedar,oidc" {{ just_executable() }} suite mako-service subscriptions --include-ignored --test-threads=4
+    CARGO_ARGS="--features cedar,oidc" {{ just_executable() }} suite mako-service subscriptions --include-ignored --test-threads=1
 
 # The runner's `service_policy_log`: a changed operator setting appends a row,
 # an unchanged boot appends none. And `[database] migration_url`: the owner
