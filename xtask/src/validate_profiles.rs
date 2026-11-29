@@ -21,7 +21,7 @@
 //!   bar the truncations [`crate::profile_expressions::ALLOWLIST_FILE`] records;
 //! - every Formatbedingung `[9xx]` and Zeitpunktangabe `[UBn]` a binding
 //!   operand cites has an evaluator in `edi_energy::profile::formatbedingung`,
-//!   except certificate names ([967]), which mako carries as free text;
+//!   except certificate names (`[967]`), which mako carries as free text;
 //! - every profile on a regular Anwendungszeitpunkt states the
 //!   `publikationsdatum` Allgemeine Festlegungen 6.1d Kap. 2.5 expects for it; a
 //!   date off that timetable is admitted only with a `publikation_quelle` that
