@@ -69,7 +69,7 @@ fn receipt(process_id: Uuid) -> ReceiptRow {
         outcome: "Ok".to_owned(),
         findings: serde_json::json!([]),
         pay_by: Some(datetime!(2026-03-01 00:00 UTC)),
-        received_at: OffsetDateTime::now_utc(),
+        received_at: datetime!(2026-01-31 23:30 UTC),
         checked_at: OffsetDateTime::now_utc(),
         dispatched_at: None,
         tenant: TENANT.to_owned(),
@@ -249,6 +249,40 @@ async fn a_redispatch_finds_the_message_reference_and_pid() {
     );
 }
 
+/// A Storno can refer only to an answer sent between the same market parties.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_storno_uses_its_parties_dispatched_original_answer() {
+    let (pool, _guard) = pool_or_skip!();
+    let mut row = receipt(Uuid::new_v4());
+    let sender = row.sender_mp_id.clone();
+    let receiver = row.receiver_gln.clone();
+    let number = row.rechnungsnummer.clone().unwrap();
+    upsert_receipt(&pool, &row).await.unwrap();
+    let lookup = || invoicd::pg::receipt_outcome(&pool, TENANT, &sender, &receiver, &number);
+    assert!(
+        lookup().await.unwrap().is_none(),
+        "a receipt with no dispatched answer"
+    );
+    row.process_id = Uuid::new_v4();
+    row.dispatched_at = Some(datetime!(2026-04-01 12:00 UTC));
+    row.sender_mp_id = "9900077000006".into();
+    upsert_receipt(&pool, &row).await.unwrap();
+    row.process_id = Uuid::new_v4();
+    row.sender_mp_id.clone_from(&sender);
+    row.receiver_gln = "9900077000006".into();
+    upsert_receipt(&pool, &row).await.unwrap();
+    assert!(
+        lookup().await.unwrap().is_none(),
+        "a different sender or receiver"
+    );
+    row.process_id = Uuid::new_v4();
+    row.receiver_gln.clone_from(&receiver);
+    row.outcome = "Dispute".into();
+    upsert_receipt(&pool, &row).await.unwrap();
+    assert_eq!(lookup().await.unwrap().as_deref(), Some("Dispute"));
+}
+
 /// A dispute resolution has its time and its decider or neither — a
 /// `Resolved` outcome without them loses when, and by whom, it was closed.
 #[tokio::test]
@@ -326,6 +360,11 @@ async fn the_receipt_event_survives_an_erp_outage_and_is_delivered_once() {
     invoicd::pg::receipts::conclude(&pool, TENANT, id, Some(OffsetDateTime::now_utc()), &ce)
         .await
         .expect("conclude");
+
+    let replay = ce.clone().with_id(Uuid::new_v4().to_string());
+    invoicd::pg::receipts::conclude(&pool, TENANT, id, Some(OffsetDateTime::now_utc()), &replay)
+        .await
+        .expect("repeated conclusion");
 
     // The ERP answers 503 until it is back up.
     let up = Arc::new(AtomicBool::new(false));

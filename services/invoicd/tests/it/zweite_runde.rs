@@ -24,6 +24,8 @@ use invoicd::pg::feststellungen::{Feststellungen, feststellen, gehaltene_rechnun
 type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
 
 const TENANT: &str = "9900111000002";
+const SIGNING_KEY: &str = "test-invoice-delivery";
+const RECEIVED_AT: &str = "2026-03-31T22:30:00Z";
 const MSB: &str = "9900357000004";
 
 async fn pg_pool() -> Option<(sqlx::PgPool, PgContainer)> {
@@ -121,7 +123,7 @@ fn partei(name: &str) -> Option<Box<Geschaeftspartner>> {
 /// An ESA invoice stating every § 14 Abs. 4 UStG Angabe: one position, 10 EUR
 /// at 19 %.
 fn rechnung() -> Rechnung {
-    let heute = mako_fristen::heute();
+    let heute = time::macros::date!(2026 - 04 - 01);
     let von = heute - time::Duration::days(40);
     let bis = heute - time::Duration::days(10);
     let zeitraum = Some(Zeitraum {
@@ -173,24 +175,46 @@ fn rechnung() -> Rechnung {
 }
 
 async fn webhook(state: &HandlerState, process_id: Uuid, data: serde_json::Value) {
+    let received = if data["pid"] == 29001 {
+        "2026-04-21T20:00:00Z"
+    } else {
+        RECEIVED_AT
+    };
+    let status = webhook_at(state, process_id, data, received).await;
+    assert!(status.is_success(), "{status}");
+}
+
+async fn webhook_at(
+    state: &HandlerState,
+    process_id: Uuid,
+    data: serde_json::Value,
+    received: &str,
+) -> axum::http::StatusCode {
     let body = serde_json::to_vec(&serde_json::json!({
         "specversion": "1.0",
         "id": Uuid::new_v4(),
         "source": "/marktd/test",
         "type": mako_events::mako::PROCESS_INITIATED,
         "subject": process_id,
+        "time": received,
         "data": data,
     }))
     .unwrap();
-    let status = handle_webhook(
-        State(state.clone()),
-        axum::http::HeaderMap::new(),
-        axum::body::Bytes::from(body),
+    let mut headers = axum::http::HeaderMap::new();
+    for (name, value) in mako_service::webhook::configured_headers(
+        SIGNING_KEY,
+        &Uuid::new_v4().to_string(),
+        time::OffsetDateTime::now_utc().unix_timestamp(),
+        &body,
     )
-    .await
-    .into_response()
-    .status();
-    assert!(status.is_success(), "{status}");
+    .unwrap()
+    {
+        headers.insert(name, value.parse().unwrap());
+    }
+    handle_webhook(State(state.clone()), headers, axum::body::Bytes::from(body))
+        .await
+        .into_response()
+        .status()
 }
 
 async fn receipt(pool: &sqlx::PgPool, process_id: Uuid) -> (Uuid, String, serde_json::Value) {
@@ -227,7 +251,7 @@ async fn a_comdis_opens_the_second_round_and_a_judgement_decides_it() {
         ),
         makod: mako_markt::makod_client::MakodClient::new(peer.clone(), key),
         check_config: Arc::new(invoic_checker::CheckConfig::default()),
-        inbound_secret: Arc::new(None),
+        inbound_secret: Arc::new(Some(SecretString::from(SIGNING_KEY))),
         auto_dispute_threshold_raw: 0,
         pool: pool.clone(),
         tenant: TENANT.to_owned(),
@@ -243,21 +267,30 @@ async fn a_comdis_opens_the_second_round_and_a_judgement_decides_it() {
 
     // Round one: the invoice arrives and the walk holds at 310 and 320.
     let process_id = Uuid::new_v4();
-    webhook(
-        &state,
-        process_id,
-        serde_json::json!({
-            "pid": 31009,
-            "invoice_ref": "RE-ESA-0001",
-            "sender_mp_id": MSB,
-            "receiver_gln": TENANT,
-            "bestellung_ref": "ORDERS-17007-1",
-            "rechnungstyp": "KON",
-            "rechnung": serde_json::to_value(rechnung()).unwrap(),
-        }),
-    )
-    .await;
+    let invoice = serde_json::json!({
+        "pid": 31009,
+        "invoice_ref": "RE-ESA-0001",
+        "sender_mp_id": MSB,
+        "receiver_gln": TENANT,
+        "bestellung_ref": "ORDERS-17007-1",
+        "rechnungstyp": "KON",
+        "rechnung": serde_json::to_value(rechnung()).unwrap(),
+    });
+    webhook(&state, process_id, invoice.clone()).await;
     let (id, outcome, offen) = receipt(&pool, process_id).await;
+    let held = invoicd::pg::feststellungen::gehaltene_rechnung(&pool, TENANT, id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        held.received_at,
+        time::macros::datetime!(2026-03-31 22:30 UTC)
+    );
+    assert_eq!(
+        mako_fristen::berlin_date(held.received_at),
+        time::macros::date!(2026 - 04 - 01)
+    );
+
     assert_eq!(outcome, "Offen");
     assert_eq!(schritte(&offen), vec![310, 320], "{offen}");
 
@@ -342,6 +375,17 @@ async fn a_comdis_opens_the_second_round_and_a_judgement_decides_it() {
     .fetch_one(&pool)
     .await
     .unwrap();
+    let count = commands.lock().unwrap().len();
+    webhook(&state, process_id, invoice.clone()).await;
+    assert_eq!(
+        webhook_at(&state, process_id, invoice, "2026-05-03T00:00:00Z").await,
+        axum::http::StatusCode::CONFLICT
+    );
+    assert_eq!(
+        commands.lock().unwrap().len(),
+        count,
+        "a later delivery does not issue another market answer"
+    );
     assert_eq!(runde, 2);
     assert!(erste.is_some(), "the first round's answer stays on record");
 }
@@ -364,7 +408,7 @@ async fn objections_not_rebutted_refuse_with_a25() {
         ),
         makod: mako_markt::makod_client::MakodClient::new(peer.clone(), key),
         check_config: Arc::new(invoic_checker::CheckConfig::default()),
-        inbound_secret: Arc::new(None),
+        inbound_secret: Arc::new(Some(SecretString::from(SIGNING_KEY))),
         auto_dispute_threshold_raw: 0,
         pool: pool.clone(),
         tenant: TENANT.to_owned(),

@@ -323,6 +323,9 @@ pub enum PublishError {
     /// The envelope could not be serialised — a bug in the payload, not transport.
     #[error("CloudEvent serialisation failed: {0}")]
     Serialise(String),
+    /// Webhook signing failed before the first delivery attempt.
+    #[error("CloudEvent signing failed: {0}")]
+    Signing(#[from] crate::webhook::WebhookError),
     /// Delivery failed. `permanent` distinguishes a receiver rejection the caller
     /// should **dead-letter immediately** (a 3xx/4xx — retrying identical bytes
     /// cannot help) from an exhausted transient failure (5xx/429/network) the
@@ -339,8 +342,7 @@ pub enum PublishError {
 }
 
 impl PublishError {
-    /// `true` when delivery failed permanently (a 3xx/4xx the receiver will never
-    /// accept on retry) — dead-letter immediately instead of rescheduling.
+    /// Whether the outbox should dead-letter the delivery immediately.
     #[must_use]
     pub fn is_permanent(&self) -> bool {
         matches!(
@@ -376,12 +378,8 @@ pub(crate) fn is_transient_status(status: reqwest::StatusCode) -> bool {
 ///   two: a receiver deduplicating on `webhook-id` is deduplicating on the
 ///   CloudEvent id it would have used anyway.
 ///
-///   **The timestamp is stamped once, before the retry loop.** The three retries
-///   below re-send byte-identical requests, headers included — a fresh timestamp
-///   per attempt would produce three distinct `webhook-id`-plus-signature pairs
-///   for one event and defeat the receiver's deduplication at the moment it is
-///   most needed. The tolerance window is minutes and the back-off is under a
-///   second, so one stamp covers every attempt.
+///   Inline retries reuse the signed headers and body. Receivers deduplicate on
+///   the CloudEvent ID across all delivery attempts.
 /// - **Retries** up to 3 attempts with exponential back-off (200 ms, 400 ms) on
 ///   transient failures (transport errors, HTTP 408, 429, and 5xx). A permanent
 ///   4xx (except 408 and 429) is returned immediately without wasting retries — the receiver
@@ -395,7 +393,7 @@ pub(crate) fn is_transient_status(status: reqwest::StatusCode) -> bool {
 /// # Errors
 ///
 /// [`PublishError::Serialise`] if the envelope cannot be encoded;
-/// [`PublishError::Delivery`] if all attempts fail.
+/// [`PublishError::Signing`] if signing fails, or [`PublishError::Delivery`] if delivery fails.
 pub async fn post_ce_with_retry(
     client: &reqwest::Client,
     url: &str,
@@ -426,14 +424,16 @@ pub async fn post_ce_for_reply(
         .map_err(|e| PublishError::Serialise(e.to_string()))?;
     // Stamped once: every retry must be the same signed request. See the note
     // on the timestamp above.
-    let signed = secret.map(|s| {
-        crate::webhook::headers(
-            s,
-            &event.id,
-            time::OffsetDateTime::now_utc().unix_timestamp(),
-            &body,
-        )
-    });
+    let signed = secret
+        .map(|s| {
+            crate::webhook::headers(
+                s,
+                &event.id,
+                time::OffsetDateTime::now_utc().unix_timestamp(),
+                &body,
+            )
+        })
+        .transpose()?;
 
     let mut last = String::new();
     for attempt in 0u32..3 {
@@ -698,18 +698,12 @@ mod tests {
 #[cfg(test)]
 mod publish_tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
     #[derive(Default)]
     struct Captured {
-        calls: AtomicUsize,
-        statuses: Mutex<Vec<u16>>,
-        sig: Mutex<Option<String>>,
-        webhook_id: Mutex<Option<String>>,
-        webhook_ts: Mutex<Option<String>>,
-        content_type: Mutex<Option<String>>,
-        body: Mutex<Vec<u8>>,
+        statuses: Vec<u16>,
+        requests: Mutex<Vec<(axum::http::HeaderMap, axum::body::Bytes)>>,
     }
 
     async fn handler(
@@ -717,28 +711,21 @@ mod publish_tests {
         headers: axum::http::HeaderMap,
         body: axum::body::Bytes,
     ) -> axum::http::StatusCode {
-        let n = cap.calls.fetch_add(1, Ordering::SeqCst);
-        let hv = |k: &str| {
-            headers
-                .get(k)
-                .and_then(|v| v.to_str().ok())
-                .map(String::from)
-        };
-        *cap.sig.lock().unwrap() = hv(crate::webhook::SIGNATURE_HEADER);
-        *cap.webhook_id.lock().unwrap() = hv(crate::webhook::ID_HEADER);
-        *cap.webhook_ts.lock().unwrap() = hv(crate::webhook::TIMESTAMP_HEADER);
-        *cap.content_type.lock().unwrap() = hv("content-type");
-        *cap.body.lock().unwrap() = body.to_vec();
-        let statuses = cap.statuses.lock().unwrap();
-        let code = *statuses.get(n).unwrap_or_else(|| statuses.last().unwrap());
+        let mut requests = cap.requests.lock().unwrap();
+        let n = requests.len();
+        requests.push((headers, body));
+        let code = *cap
+            .statuses
+            .get(n)
+            .unwrap_or_else(|| cap.statuses.last().unwrap());
         axum::http::StatusCode::from_u16(code).unwrap()
     }
 
     /// Spawn a one-route test server that replies with `statuses[call]` (clamped
-    /// to the last) on each POST and records the last request.
+    /// to the last) on each POST and records each request.
     async fn spawn(statuses: Vec<u16>) -> (String, Arc<Captured>) {
         let cap = Arc::new(Captured {
-            statuses: Mutex::new(statuses),
+            statuses,
             ..Default::default()
         });
         let app = axum::Router::new()
@@ -769,88 +756,55 @@ mod publish_tests {
         post_ce_with_retry(&crate::http::default_client(), &url, &ce, Some(b"secret"))
             .await
             .unwrap();
-        assert_eq!(cap.calls.load(Ordering::SeqCst), 1);
+        let requests = cap.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let (headers, body) = &requests[0];
+        assert_eq!(headers["content-type"], "application/cloudevents+json");
+        assert_eq!(body.as_ref(), expected_body);
         assert_eq!(
-            cap.content_type.lock().unwrap().as_deref(),
-            Some("application/cloudevents+json")
-        );
-        // The CloudEvent id *is* the webhook id: replay protection and mako's
-        // idempotency key are one fact, not two headers that can disagree.
-        assert_eq!(
-            cap.webhook_id.lock().unwrap().as_deref(),
-            Some(ce.id.as_str())
-        );
-        assert_eq!(*cap.body.lock().unwrap(), expected_body);
-
-        // What was sent verifies against the same shared verifier a receiver
-        // uses — asserting the emitter's own output would prove only that it is
-        // self-consistent.
-        let mut headers = axum::http::HeaderMap::new();
-        for (name, value) in [
-            (
-                crate::webhook::ID_HEADER,
-                cap.webhook_id.lock().unwrap().clone(),
-            ),
-            (
-                crate::webhook::TIMESTAMP_HEADER,
-                cap.webhook_ts.lock().unwrap().clone(),
-            ),
-            (
-                crate::webhook::SIGNATURE_HEADER,
-                cap.sig.lock().unwrap().clone(),
-            ),
-        ] {
-            headers.insert(
-                axum::http::HeaderName::from_static(name),
-                value.expect("header sent").parse().expect("ascii"),
-            );
-        }
-        assert_eq!(
-            crate::webhook::verify_request(Some(b"secret"), &headers, &expected_body),
+            crate::webhook::verify_request(Some(b"secret"), headers, body),
             Ok(Some(crate::webhook::WebhookId(ce.id.clone())))
         );
-        assert!(crate::webhook::verify_request(Some(b"other"), &headers, &expected_body).is_err());
+        assert!(crate::webhook::verify_request(Some(b"other"), headers, body).is_err());
     }
 
-    /// Every retry must be the **same** signed request.
-    ///
-    /// Re-stamping the timestamp per attempt would produce three distinct
-    /// signatures for one event and defeat the receiver's deduplication at the
-    /// moment it is most needed — a 5xx followed by a success is exactly when
-    /// the receiver may already have processed the first attempt.
     #[tokio::test]
     async fn every_retry_sends_the_identical_signed_request() {
         let (url, cap) = spawn(vec![503, 503, 200]).await;
         let ce = sample();
-        let first = Arc::new(Mutex::new(None::<(String, String, String)>));
 
         post_ce_with_retry(&crate::http::default_client(), &url, &ce, Some(b"secret"))
             .await
             .unwrap();
-        assert_eq!(cap.calls.load(Ordering::SeqCst), 3);
+        let requests = cap.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        for (headers, body) in requests.iter() {
+            assert_eq!(headers[crate::webhook::ID_HEADER], ce.id.as_str());
+            assert_eq!(
+                headers[crate::webhook::TIMESTAMP_HEADER],
+                requests[0].0[crate::webhook::TIMESTAMP_HEADER]
+            );
+            assert_eq!(
+                headers[crate::webhook::SIGNATURE_HEADER],
+                requests[0].0[crate::webhook::SIGNATURE_HEADER]
+            );
+            assert_eq!(body, &requests[0].1);
+            crate::webhook::verify_request(Some(b"secret"), headers, body).unwrap();
+        }
+    }
 
-        // The handler records the last request; it must equal the first, which
-        // it can only do if nothing was re-stamped.
-        let last = (
-            cap.webhook_id.lock().unwrap().clone().unwrap(),
-            cap.webhook_ts.lock().unwrap().clone().unwrap(),
-            cap.sig.lock().unwrap().clone().unwrap(),
-        );
-        *first.lock().unwrap() = Some(last.clone());
-        assert_eq!(
-            last.0, ce.id,
-            "the id is the CloudEvent's, on every attempt"
-        );
-        assert!(
-            crate::webhook::verify_signature(
-                b"secret",
-                &last.0,
-                last.1.parse().unwrap(),
-                &ce.to_bytes().unwrap(),
-                &last.2
-            ),
-            "the surviving attempt is still the signed one"
-        );
+    #[tokio::test]
+    async fn an_empty_configured_key_stops_delivery_before_the_post() {
+        let (url, capture) = spawn(vec![200]).await;
+        let result =
+            post_ce_with_retry(&crate::http::default_client(), &url, &sample(), Some(b"")).await;
+        assert!(matches!(
+            result,
+            Err(PublishError::Signing(crate::webhook::WebhookError(
+                standardwebhooks::WebhookError::EmptySecret
+            )))
+        ));
+        assert_eq!(capture.requests.lock().unwrap().len(), 0);
     }
 
     #[tokio::test]
@@ -860,13 +814,11 @@ mod publish_tests {
         post_ce_with_retry(&crate::http::default_client(), &url, &ce, None)
             .await
             .unwrap();
-        assert!(cap.sig.lock().unwrap().is_none());
-        // …but the id still travels, so a receiver deduplicates the same way in
-        // dev mode as in production.
-        assert_eq!(
-            cap.webhook_id.lock().unwrap().as_deref(),
-            Some(ce.id.as_str())
-        );
+        let requests = cap.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let (headers, _) = &requests[0];
+        assert!(!headers.contains_key(crate::webhook::SIGNATURE_HEADER));
+        assert_eq!(headers[crate::webhook::ID_HEADER], ce.id.as_str());
     }
 
     #[tokio::test]
@@ -875,7 +827,7 @@ mod publish_tests {
         post_ce_with_retry(&crate::http::default_client(), &url, &sample(), None)
             .await
             .unwrap();
-        assert_eq!(cap.calls.load(Ordering::SeqCst), 3);
+        assert_eq!(cap.requests.lock().unwrap().len(), 3);
     }
 
     #[tokio::test]
@@ -889,7 +841,7 @@ mod publish_tests {
             !err.is_permanent(),
             "exhausted transient failure is not permanent"
         );
-        assert_eq!(cap.calls.load(Ordering::SeqCst), 3);
+        assert_eq!(cap.requests.lock().unwrap().len(), 3);
     }
 
     #[tokio::test]
@@ -900,7 +852,7 @@ mod publish_tests {
             .unwrap_err();
         assert!(matches!(err, PublishError::Delivery { attempts: 1, .. }));
         assert!(err.is_permanent(), "a 4xx must be classified permanent");
-        assert_eq!(cap.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(cap.requests.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -909,6 +861,6 @@ mod publish_tests {
         post_ce_with_retry(&crate::http::default_client(), &url, &sample(), None)
             .await
             .unwrap();
-        assert_eq!(cap.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(cap.requests.lock().unwrap().len(), 2);
     }
 }

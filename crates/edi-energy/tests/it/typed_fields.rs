@@ -25,7 +25,17 @@
     feature = "pricat",
     feature = "utilts",
 ))]
-use edi_energy::{AnyMessage, EdiEnergyMessage, EdifactDeserialize, Platform};
+use edi_energy::EdiEnergyMessage;
+#[cfg(feature = "utilmd")]
+use edi_energy::EdifactDeserialize;
+#[cfg(any(
+    feature = "utilmd",
+    feature = "mscons",
+    feature = "contrl",
+    feature = "aperak",
+    feature = "ordrsp"
+))]
+use edi_energy::{AnyMessage, Platform};
 
 // ── UTILMD typed fields ───────────────────────────────────────────────────────
 

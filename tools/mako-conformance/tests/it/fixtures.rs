@@ -53,7 +53,9 @@ async fn defective(
                     "t1",
                     now,
                     ce.as_bytes(),
-                ) {
+                )
+                .expect("sign fixture")
+                {
                     req = req.header(h, v);
                 }
                 let _ = req.send().await;

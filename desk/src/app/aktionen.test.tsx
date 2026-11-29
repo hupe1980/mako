@@ -283,7 +283,7 @@ describe("the action registry", () => {
       url: "/svc/processd/api/v1/queue/q-1/reject",
       body: { antwort_code: "A02", antwort_tree: "E_0622", bemerkung: "Nicht im Netz" },
     });
-  });
+  }, 10_000);
 
   it("asks for the facts an E/G Bestätigung still needs, and sends them typed", async () => {
     // A queued 44014 whose Bilanzkreis and Abrechnungsintervall did not

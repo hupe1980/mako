@@ -1,8 +1,4 @@
-{#- What happens to a message: the path every inbound message takes, shown
-    as six stages. Without JavaScript it is the static path; with it, a
-    sample or a dropped file travels through it and each stage shows what
-    the validator module (static/validator/) computes for that message.
-    The module loads on the first click only. -#}
+{# The static stages also work without the on-demand validator module. #}
 <section class="trace-section section-pad alt" aria-labelledby="trace-title">
   <div class="wrap">
     <h2 id="trace-title">{{ trans(key="trace_title", lang=lang) }}</h2>
@@ -52,6 +48,9 @@
   "not_edifact": {{ trans(key="trace_not_edifact", lang=lang) | json_encode | safe }},
   "segments": {{ trans(key="trace_segments", lang=lang) | json_encode | safe }},
   "no_findings": {{ trans(key="trace_no_findings", lang=lang) | json_encode | safe }},
+  "findings": {{ trans(key="trace_findings", lang=lang) | json_encode | safe }},
+  "blocked": {{ trans(key="trace_blocked", lang=lang) | json_encode | safe }},
+  "batch": {{ trans(key="trace_batch", lang=lang) | json_encode | safe }},
   "errors": {{ trans(key="trace_errors", lang=lang) | json_encode | safe }},
   "no_route": {{ trans(key="trace_no_route", lang=lang) | json_encode | safe }},
   "answers_by": {{ trans(key="trace_answers_by", lang=lang) | json_encode | safe }},

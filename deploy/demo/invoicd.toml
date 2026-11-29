@@ -16,6 +16,9 @@ addr = "0.0.0.0:8280"
 [database]
 url = "postgres://mako:mako@postgres:5432/invoicd"
 
+[webhook]
+inbound_secret = "dev-invoicd-webhook-secret"
+
 [identity]
 tenant = "stadtwerke-musterstadt"
 

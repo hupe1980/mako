@@ -114,6 +114,8 @@ pub struct ProcessdMcpState {
     pub pool: PgPool,
     pub tenant: String,
     pub auth: mako_service::mcp_auth::McpAuth,
+    /// Client shared with the REST case detail for transport receipts.
+    pub makod: mako_markt::makod_client::MakodClient,
     /// makod base URL — required for approve/reject dispatch.
     pub makod_url: String,
     /// makod API key for command dispatch.
@@ -256,12 +258,6 @@ pub struct ListQueueParams {
     /// `offset` plus its `count` (default 0).
     #[serde(default)]
     pub offset: Option<u32>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListKlaerfaelleParams {
-    /// At most this many cases (default 50, at most 200).
-    pub limit: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -691,23 +687,24 @@ first, those without a Frist last. Each names its cause as a code in the list th
 (`bedeutung` — quote it, never paraphrase a code), the tabulated `aktion` with its `hinweis`, the \
 correcting `befehl` where a table names one, and `due_at` (the business Antwortfrist, null is \
 „keine Frist“) with `overdue`. Every field is a table lookup; nothing here is model output. \
-Read-only.",
+Pass `originating_process_id` to retrieve only the process’s operator-decision case in any state. Read-only.",
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::klaerfall::Klaerfaelle>()
     )]
     async fn list_klaerfaelle(
         &self,
-        Parameters(params): Parameters<ListKlaerfaelleParams>,
+        Parameters(params): Parameters<crate::klaerfall::ListKlaerfaelleParams>,
         rmcp::handler::server::tool::Extension(parts): rmcp::handler::server::tool::Extension<
             axum::http::request::Parts,
         >,
     ) -> Result<CallToolResult, McpError> {
         let rollen = self.state.caller_roles(&parts.headers)?;
         let limit = params.limit.unwrap_or(50).clamp(1, 200);
-        let cases = crate::klaerfall::list_open(
+        let cases = crate::klaerfall::list(
             &self.state.pool,
             &self.state.tenant,
             &rollen,
+            params.originating_process_id,
             i64::from(limit),
             time::OffsetDateTime::now_utc(),
         )
@@ -745,6 +742,7 @@ instead; null escalates. Every field is a table lookup. Read-only.",
             id,
             &rollen,
             time::OffsetDateTime::now_utc(),
+            Some(&self.state.makod),
         )
         .await
         {
@@ -958,11 +956,11 @@ hour — check it with `list_pending_approvals` first.",
             .send()
             .await
         {
-            Ok(resp) if resp.status().is_success() || resp.status() == 204 => {
+            Ok(resp) if resp.status().is_success() => {
                 ContentBlock::json(serde_json::json!({
                     "id": p.id,
                     "status": "Approved",
-                    "note": "answer dispatched to makod; queue entry marked Approved.",
+                    "note": if resp.status() == 202 { "Approval recorded. Delivery pending. Read get_queue_entry for the current stage." } else { "Approval recorded and dispatched to makod." },
                 }))
                 .map(|b| CallToolResult::success(vec![b]))
                 .map_err(|e| McpError::internal_error(e.message, None))

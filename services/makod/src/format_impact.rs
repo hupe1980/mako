@@ -755,12 +755,16 @@ mod tests {
         std::fs::create_dir_all(&cand).expect("dir");
         std::fs::write(cand.join("mig.json"), MIG).expect("write");
         std::fs::write(cand.join("ahb.json"), tightened()).expect("write");
+        let sources = [MIG, AHB].map(|text| {
+            let doc: serde_json::Value = serde_json::from_str(text).unwrap();
+            json!({"file": doc["source"]["file"], "sha256": doc["source"]["sha256"]})
+        });
         std::fs::write(
             cand.join("candidate.json"),
             json!({
                 "message_type": "UTILMD", "fv": "fv20270401",
                 "status": "Konsultationsfassung", "against": "fv20261001",
-                "sources": [{ "file": "UTILMD_AHB_Konsultation.pdf", "sha256": "b".repeat(64) }],
+                "sources": sources,
                 "changed_pids": [55001], "added_pids": [], "removed_pids": [],
             })
             .to_string(),

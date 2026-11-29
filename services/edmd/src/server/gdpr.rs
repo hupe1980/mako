@@ -262,36 +262,48 @@ pub(crate) async fn post_gdpr_erasure(
     purge!("delete_delivery_surveillance", "delivery_surveillance");
     purge!("delete_cert_expiry_alerts", "smgw_cert_expiry_alerts");
 
-    // Virtual meter configuration names MaLos in two places and neither is a
-    // `malo_id` column, so it survived an erasure that covered every other table:
-    // `virtual_malo_id` is the derived point's own ID, and `rule_json` carries the
-    // **source** MaLo-IDs of the aggregation. A community member erased under
-    // Art. 17 stayed named, in clear text, inside the § 42b rule of every virtual
-    // meter that drew on their meter.
-    //
-    // Configuration is derived and operational — no retention duty — so both go.
-    // Deleting a rule that referenced the subject is also the only coherent
-    // outcome: its readings are unattributable after the mapping is destroyed, so
-    // the virtual meter can no longer be computed either way.
-    //
-    // The source match is `jsonb_path_exists` with the ID as a **bound variable**,
-    // not a `LIKE '%…%'` over the serialised JSON: the rule variants nest their
-    // IDs under different keys (`subtract_malo_ids`, `generation_malo_id`,
-    // `plant_melo_id`), so the recursive wildcard is what makes one statement
-    // cover all of them — while still comparing whole values, so an 11-digit ID
-    // cannot match as a substring of some other field and delete a stranger's
-    // community.
+    // The derived MaLo and the source MaLos both establish a subject link.
+    // Surviving peers keep only the dates when the removed rules influenced
+    // their credits. An explicit weight or fraction naming an erased MeLo
+    // must be scrubbed even if its plant never registered that participant.
     erasure_step!(
         "delete_virtual_meter_configs",
         sqlx::query(
-            r"DELETE FROM virtual_meter_configs
-               WHERE tenant = $2
-                 AND (virtual_malo_id = $1
-                      OR jsonb_path_exists(
-                             rule_json,
-                             '$.** ? (@ == $mid)',
-                             jsonb_build_object('mid', $1::text)
-                         ))",
+            r"WITH removed AS (
+                 DELETE FROM virtual_meter_configs WHERE tenant = $2 AND
+                    (virtual_malo_id = $1 OR jsonb_path_exists(rule_json, '$.** ? (@ == $mid)',
+                                                              jsonb_build_object('mid', $1::text)))
+                 RETURNING id, virtual_malo_id, rule_type, rule_json, valid_from, valid_to
+               ), subject_melos AS (
+                 SELECT array_agg(DISTINCT source.key) AS ids
+                 FROM removed CROSS JOIN LATERAL jsonb_each_text(rule_json->rule_type->'sources') source
+                 WHERE source.value = $1 OR (virtual_malo_id = $1 AND source.key = rule_json->'COMMUNITY_SHARE'->>'tenant')
+               ), gaps AS (
+                 SELECT rule_json->'COMMUNITY_SHARE'->>'plant' AS plant,
+                        COALESCE(range_agg(daterange(valid_from, LEAST(COALESCE(valid_to, heute()), heute()), '[]'))
+                                 FILTER (WHERE valid_from <= heute()), datemultirange()) AS days
+                 FROM removed WHERE rule_type = 'COMMUNITY_SHARE' GROUP BY 1
+               ), affected AS (
+                 SELECT peer.id, gaps.days, subject_melos.ids,
+                        CASE WHEN (peer.rule_json->'COMMUNITY_SHARE'->'key'->'fractions') ?| subject_melos.ids THEN 'fractions'
+                             WHEN (peer.rule_json->'COMMUNITY_SHARE'->'key'->'weights') ?| subject_melos.ids THEN 'weights'
+                        END AS key_field
+                 FROM virtual_meter_configs peer CROSS JOIN subject_melos
+                 LEFT JOIN gaps ON peer.rule_json->'COMMUNITY_SHARE'->>'plant' = gaps.plant
+                 WHERE peer.tenant = $2 AND peer.rule_type = 'COMMUNITY_SHARE'
+                   AND NOT EXISTS (SELECT 1 FROM removed WHERE removed.id = peer.id)
+               )
+               UPDATE virtual_meter_configs AS peer
+               SET rule_json = CASE WHEN affected.key_field IS NULL THEN peer.rule_json ELSE
+                      jsonb_set(peer.rule_json, ARRAY['COMMUNITY_SHARE','key',affected.key_field],
+                                (peer.rule_json #> ARRAY['COMMUNITY_SHARE','key',affected.key_field]) - affected.ids)
+                   END,
+                   sharing_unavailable = peer.sharing_unavailable
+                      + CASE WHEN affected.key_field IS NOT NULL THEN datemultirange(daterange(peer.valid_from, peer.valid_to, '[]'))
+                             ELSE affected.days * datemultirange(daterange(peer.valid_from, peer.valid_to, '[]'))
+                        END
+               FROM affected WHERE affected.id = peer.id AND peer.tenant = $2
+                 AND (affected.key_field IS NOT NULL OR daterange(peer.valid_from, peer.valid_to, '[]') && affected.days)",
         )
         .bind(&malo_id)
         .bind(resource_tenant)

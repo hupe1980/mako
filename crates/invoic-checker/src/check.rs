@@ -222,20 +222,10 @@ pub enum FindingKind {
     ZahlungszielUeberschritten,
     /// `faelligkeitsdatum` (DTM+265) is in the past or before `rechnungsdatum`.
     ZahlungszielInvalid,
-    /// A WiM-Dienstleistungsrechnung (31003) was issued more than 20 Werktage
-    /// after the period it bills.
-    ///
-    /// Basis: WiM Strom Teil 1 Kap. 3.7.2 Nr. 1 — „Unverzüglich, jedoch
-    /// spätester ÜT ist der 20. WT nach …". The SD names four anchors, one per
-    /// Abrechnungsart (Beendigung der temporären Fortführung, Überlassung der
-    /// Einrichtung, Ende des Abrechnungszeitraums, Versand der Ablesung); all
-    /// four are the end of the thing being billed, which on the wire is the
-    /// invoice's own `rechnungsperiode`.
-    ///
-    /// A `Warn`, not a `Dispute`: the window binds the **sender**, and no
-    /// REMADV tree publishes a code for lateness, so refusing on it would
-    /// invent one.
+    /// The original receipt exceeds the applicable 31003 transmission deadline.
     RechnungZuSpaet,
+    /// The sector, service trigger or representable deadline is missing for 31003.
+    DienstleistungsfristUngeklaert,
     /// The invoice states no Umsatzsteuer at all.
     ///
     /// §14 Abs. 4 Nr. 8 UStG requires the rate and the tax amount, or a note
@@ -480,7 +470,8 @@ impl FindingKind {
             Self::ZahlungszielInvalid => "Zahlungsziel ungültig",
             Self::ZahlungszielUnterschritten => "Zahlungsziel unterschritten",
             Self::ZahlungszielUeberschritten => "Zahlungsziel der Rückerstattung überschritten",
-            Self::RechnungZuSpaet => "Rechnung zu spät gestellt",
+            Self::RechnungZuSpaet => "Rechnung zu spät eingegangen",
+            Self::DienstleistungsfristUngeklaert => "Übermittlungsfrist ungeklärt",
             Self::SteuerMissing => "Umsatzsteuer fehlt",
             Self::SteuerMismatch => "Brutto ist nicht Netto plus Steuer",
             Self::WaehrungMismatch => "Währungen passen nicht zusammen",
@@ -506,7 +497,10 @@ impl FindingKind {
     /// answer cannot state.
     #[must_use]
     pub const fn escalates_with_value(self) -> bool {
-        !matches!(self, Self::RechnungZuSpaet)
+        !matches!(
+            self,
+            Self::RechnungZuSpaet | Self::DienstleistungsfristUngeklaert
+        )
     }
 }
 
@@ -608,7 +602,13 @@ impl InvoicCheckEngine {
         // ── Stage 3a: the WiM 31003 send window ───────────────────────────────
         // Only this PID: the 20 Werktage are WiM Teil 1 Kap. 3.7.2's, and no
         // other invoice family publishes them.
-        Self::check_wim_dienstleistung_frist(pid, rechnung, findings);
+        Self::check_wim_dienstleistung_frist(
+            pid,
+            rechnung,
+            eingangsdatum,
+            config.empfaenger_sparte,
+            findings,
+        );
 
         // ── Stage 4: Currency agreement ───────────────────────────────────────
         // Before the arithmetic, which would otherwise read a CHF `Betrag` as
@@ -782,8 +782,7 @@ impl InvoicCheckEngine {
     /// - INVOIC AHB 1.0b `[24]`, counted from the **Rechnungsdatum**
     ///   (`DTM+137`), where [`Self::ahb_mindestfrist_gilt`] says so.
     ///
-    /// The receipt is never before the Rechnungsdatum, so where both apply the
-    /// receipt floor is the later date and is checked first. Ten Werktage is a
+    /// The receipt floor is checked first when both apply. Ten Werktage is a
     /// date the Zahlungsziel may equal: both rules forbid falling *short* of it.
     fn check_zahlungsziel_mindestfrist(
         pid: u32,
@@ -798,7 +797,23 @@ impl InvoicCheckEngine {
         let cal = mako_fristen::HolidayCalendar::BdewMaKo;
         let nicht_negativ = crate::rechnung::faelliger_betrag_nicht_negativ(rechnung);
         if nicht_negativ && Self::ZAHLUNGSZIEL_MINDEST_PIDS.contains(&pid) {
-            let frueheste = mako_fristen::add_werktage(eingangsdatum, mindest_wt, cal);
+            let Some(frueheste) =
+                mako_fristen::checked_add_werktage(eingangsdatum, mindest_wt, cal)
+            else {
+                let message = format!(
+                    "Die Mindestfrist von {mindest_wt} Werktagen ab {} endet nach dem Zahlungsziel {}.",
+                    datum(eingangsdatum),
+                    datum(faellig),
+                );
+                findings.push(Finding::dispute(
+                    FindingKind::ZahlungszielUnterschritten,
+                    message,
+                    None,
+                    None,
+                    None,
+                ));
+                return;
+            };
             if faellig < frueheste {
                 findings.push(Finding::dispute(
                     FindingKind::ZahlungszielUnterschritten,
@@ -822,7 +837,22 @@ impl InvoicCheckEngine {
         if !Self::ahb_mindestfrist_gilt(pid, sparte, nicht_negativ) || is_stornierung(rechnung) {
             return;
         }
-        let frueheste = mako_fristen::add_werktage(rechnungs_datum, mindest_wt, cal);
+        let Some(frueheste) = mako_fristen::checked_add_werktage(rechnungs_datum, mindest_wt, cal)
+        else {
+            let message = format!(
+                "Die Mindestfrist von {mindest_wt} Werktagen ab {} endet nach dem Zahlungsziel {}.",
+                datum(rechnungs_datum),
+                datum(faellig),
+            );
+            findings.push(Finding::dispute(
+                FindingKind::ZahlungszielUnterschritten,
+                message,
+                None,
+                None,
+                None,
+            ));
+            return;
+        };
         if faellig >= frueheste {
             return;
         }
@@ -918,11 +948,14 @@ impl InvoicCheckEngine {
             return;
         }
         let hoechst_wt = mako_fristen::vorlauf::RUECKERSTATTUNG_ZAHLUNGSZIEL_HOECHST_WT;
-        let spaeteste = mako_fristen::add_werktage(
+        let Some(spaeteste) = mako_fristen::checked_add_werktage(
             rechnungs_datum,
             hoechst_wt,
             mako_fristen::HolidayCalendar::BdewMaKo,
-        );
+        ) else {
+            // Every representable due date lies before this upper bound.
+            return;
+        };
         if faellig <= spaeteste {
             return;
         }
@@ -948,77 +981,74 @@ impl InvoicCheckEngine {
     /// Zahlungsziel rather than forward from a period end.
     const WIM_DIENSTLEISTUNG_PID: u32 = 31_003;
 
-    /// Stage 3a: a WiM-Dienstleistungsrechnung issued too long after the period
-    /// it bills.
-    ///
-    /// WiM Strom Teil 1 Kap. 3.7.2 Nr. 1 gives the sender „unverzüglich, jedoch
-    /// spätester ÜT ist der 20. WT nach" the end of what is being billed. The SD
-    /// names that end four ways — Beendigung der temporären Fortführung des
-    /// Messstellenbetriebes, Überlassung der Einrichtung, Ende des jeweiligen
-    /// Abrechnungszeitraums, Versand der Zusatz-/Kontrollablesung — and a
-    /// recipient cannot tell which Abrechnungsart it holds. All four are the end
-    /// of the billed thing, so the invoice's own `rechnungsperiode` end is the
-    /// anchor for every one of them.
-    ///
-    /// # Why it is a `Warn`
-    ///
-    /// The window binds the **sender**. Kap. 3.7.2 Nr. 2 gives the recipient one
-    /// answer, „zum angegebenen Zahlungsziel", and the trees behind it publish
-    /// no Antwortcode for a late invoice — so a `Dispute` here would refuse a
-    /// document with a reason no REMADV can carry. What lateness does change is
-    /// the recipient's own planning, which is what a warning is for.
-    ///
-    /// # Why the window is read rather than written
-    ///
-    /// `mako_fristen::vorlauf` publishes it as `wim.rechnung-dienstleistungen`
-    /// with its Fundstelle. Restating `20` here would be a second copy of a
-    /// published window with nothing holding the two together — the defect this
-    /// crate exists to catch, one level up.
-    fn check_wim_dienstleistung_frist(pid: u32, rechnung: &Rechnung, findings: &mut Vec<Finding>) {
+    /// WiM Strom Teil 1 ch. 3.7.2 no. 1, pp. 80–81 measures equipment rental
+    /// from period end (INVOIC AHB 1.0b ch. 3.1.1, pp. 8–9, condition [2]).
+    /// Gas uses the service-specific triggers in AWH WiM Gas 2.0 ch. 4.7.2, pp. 68–70.
+    fn check_wim_dienstleistung_frist(
+        pid: u32,
+        rechnung: &Rechnung,
+        eingangsdatum: time::Date,
+        sparte: Option<EmpfaengerSparte>,
+        findings: &mut Vec<Finding>,
+    ) {
+        use mako_fristen::vorlauf::{VorlaufVerdict, vorlauf};
         if pid != Self::WIM_DIENSTLEISTUNG_PID {
             return;
         }
-        let (Some(period_end), Some(rechnungs_datum)) =
-            (rechnung.period_end(), rechnung.rechnungsdatum_date())
-        else {
-            // No period or no invoice date: stage 2 and the § 14 UStG checks own
-            // those defects. Nothing to measure from is not lateness.
-            return;
-        };
-
-        let obligation = mako_fristen::vorlauf::vorlauf("wim.rechnung-dienstleistungen")
-            .expect("wim.rechnung-dienstleistungen is catalogued in mako_fristen::vorlauf");
-        let werktage = match obligation.shape {
-            mako_fristen::vorlauf::VorlaufShape::LatestWerktageAfter(n) => n,
-            other => unreachable!("the catalogued shape is LatestWerktageAfter, not {other:?}"),
-        };
-        let spaetester = mako_fristen::add_werktage(
-            period_end,
-            werktage,
-            mako_fristen::HolidayCalendar::BdewMaKo,
-        );
-        if rechnungs_datum <= spaetester {
-            return;
-        }
-        let ueberschritten = mako_fristen::werktage_between(
-            spaetester,
-            rechnungs_datum,
-            mako_fristen::HolidayCalendar::BdewMaKo,
-        );
-        findings.push(Finding::warn(
-            FindingKind::RechnungZuSpaet,
-            format!(
-                "Das Rechnungsdatum {} liegt {ueberschritten} Werktage nach dem \
-                 spätesten Übermittlungstag {} ({werktage} Werktage nach dem Ende des \
-                 Abrechnungszeitraums am {}) — WiM Teil 1 Kap. 3.7.2 Nr. 1.",
-                datum(rechnungs_datum),
-                datum(spaetester),
-                datum(period_end),
+        let rental = rechnung
+            .billing_period()
+            .filter(|period| !period.is_empty());
+        let unknown = FindingKind::DienstleistungsfristUngeklaert;
+        let (kind, message) = match (sparte, rental) {
+            (Some(EmpfaengerSparte::Strom), Some(period)) => {
+                let ende = *period.end();
+                let obligation =
+                    vorlauf("wim.rechnung-dienstleistungen").expect("catalogued WiM window");
+                let verdict = obligation.shape.check(
+                    eingangsdatum,
+                    ende,
+                    mako_fristen::HolidayCalendar::BdewMaKo,
+                );
+                match verdict {
+                    VorlaufVerdict::Ok => return,
+                    VorlaufVerdict::ReportOverdue { latest_uet, .. } => {
+                        let message = format!(
+                            "Die Rechnung ist am {} eingegangen. Bei einer Geräteüberlassung mit \
+                             Periodenende {} war der späteste Übermittlungstag der {} \
+                             (WiM Teil 1 Kap. 3.7.2 Nr. 1, S. 80–81).",
+                            datum(eingangsdatum),
+                            datum(ende),
+                            datum(latest_uet),
+                        );
+                        (FindingKind::RechnungZuSpaet, message)
+                    }
+                    _ => (
+                        unknown,
+                        "Der späteste Übermittlungstag ist im Kalender nicht darstellbar.".into(),
+                    ),
+                }
+            }
+            (None, _) => (
+                unknown,
+                "Klär die Sparte des Rechnungsempfängers und die abgerechnete Dienstleistung."
+                    .into(),
             ),
-            None,
-            None,
-            None,
-        ));
+            (Some(EmpfaengerSparte::Gas), _) => (
+                unknown,
+                "Prüf je nach Dienstleistung das Ende der Fortführung, die Geräteüberlassung \
+                 oder bei einer Zwischen- oder Kontrollablesung das Zahlungsziel \
+                 (AWH WiM Gas 2.0 Kap. 4.7.2, S. 68–70)."
+                    .into(),
+            ),
+            (Some(EmpfaengerSparte::Strom), None) => (
+                unknown,
+                "Prüf je nach Dienstleistung das Ende der Fortführung, die Geräteüberlassung, \
+                 das Periodenende oder den Versand der Ablesung \
+                 (WiM Teil 1 Kap. 3.7.2 Nr. 1, S. 80–81)."
+                    .into(),
+            ),
+        };
+        findings.push(Finding::warn(kind, message, None, None, None));
     }
 
     /// Stage 2: Verify that every billing period is orientated forwards.
@@ -2250,6 +2280,7 @@ mod tests {
             K::ZahlungszielUnterschritten,
             K::ZahlungszielUeberschritten,
             K::RechnungZuSpaet,
+            K::DienstleistungsfristUngeklaert,
             K::SteuerMissing,
             K::SteuerMismatch,
             K::WaehrungMismatch,
@@ -3386,9 +3417,14 @@ mod tests {
         r
     }
 
-    fn late_findings(pid: u32, r: &Rechnung) -> Vec<Finding> {
+    fn late_findings(
+        pid: u32,
+        r: &Rechnung,
+        receipt: time::Date,
+        sector: Option<EmpfaengerSparte>,
+    ) -> Vec<Finding> {
         let mut f = Vec::new();
-        InvoicCheckEngine::check_wim_dienstleistung_frist(pid, r, &mut f);
+        InvoicCheckEngine::check_wim_dienstleistung_frist(pid, r, receipt, sector, &mut f);
         f
     }
 
@@ -3412,14 +3448,14 @@ mod tests {
         let last = spaetester_uet(end);
         let ok = wim_dienstleistung(end, &last.to_string());
         assert!(
-            late_findings(31_003, &ok).is_empty(),
+            late_findings(31_003, &ok, last, Some(EmpfaengerSparte::Strom)).is_empty(),
             "the 20th Werktag itself is still inside the window"
         );
 
         let day_after =
             mako_fristen::add_werktage(last, 1, mako_fristen::HolidayCalendar::BdewMaKo);
-        let late = wim_dienstleistung(end, &day_after.to_string());
-        let f = late_findings(31_003, &late);
+        let late = wim_dienstleistung(end, &last.to_string());
+        let f = late_findings(31_003, &late, day_after, Some(EmpfaengerSparte::Strom));
         assert_eq!(f.len(), 1);
         assert_eq!(f[0].kind, FindingKind::RechnungZuSpaet);
         assert!(
@@ -3448,7 +3484,7 @@ mod tests {
             "WiM Teil 1 Kap. 3.7.2 Nr. 1 states 20 Werktage"
         );
         assert_eq!(row.pid, Some(31_003));
-        assert_eq!(row.pid_gas, Some(31_003), "beide Sparten");
+        assert_eq!(row.pid_gas, None);
     }
 
     /// `invoicd` checks an inbound 31003 on the `PreisblattMessung` path,
@@ -3463,8 +3499,8 @@ mod tests {
             &late,
             None,
             &[],
-            EINGANG,
-            &CheckConfig::default(),
+            parse_date("2027-01-15"),
+            &mit_sparte(Some(EmpfaengerSparte::Strom)),
         );
         assert!(
             report
@@ -3510,29 +3546,40 @@ mod tests {
     #[test]
     fn only_31003_is_measured() {
         let very_late = wim_dienstleistung("2026-06-30", "2027-01-15");
-        assert_eq!(late_findings(31_003, &very_late).len(), 1);
+        assert_eq!(
+            late_findings(
+                31_003,
+                &very_late,
+                parse_date("2027-01-15"),
+                Some(EmpfaengerSparte::Strom)
+            )
+            .len(),
+            1
+        );
         for pid in [31_001, 31_002, 31_004, 31_005, 31_009, 31_011] {
             assert!(
-                late_findings(pid, &very_late).is_empty(),
+                late_findings(pid, &very_late, EINGANG, Some(EmpfaengerSparte::Strom)).is_empty(),
                 "PID {pid} does not publish the Kap. 3.7.2 window"
             );
         }
     }
 
-    /// Nothing to measure from is not lateness.
-    ///
-    /// A missing period or invoice date is a defect stage 2 and the § 14 UStG
-    /// checks already name; reporting it again as "too late" would be a second
-    /// finding for one cause, and a wrong one.
     #[test]
-    fn a_missing_anchor_is_not_reported_as_late() {
-        let mut no_period = wim_dienstleistung("2026-06-30", "2027-01-15");
-        no_period.rechnungsperiode = None;
-        assert!(late_findings(31_003, &no_period).is_empty());
-
-        let mut no_date = wim_dienstleistung("2026-06-30", "2027-01-15");
-        no_date.rechnungsdatum = None;
-        assert!(late_findings(31_003, &no_date).is_empty());
+    fn a_missing_or_sector_specific_trigger_needs_review() {
+        let mut invoice = wim_dienstleistung("2026-06-30", "2027-01-15");
+        for sector in [None, Some(EmpfaengerSparte::Gas)] {
+            let findings = late_findings(31_003, &invoice, EINGANG, sector);
+            assert_eq!(
+                findings[0].kind,
+                FindingKind::DienstleistungsfristUngeklaert
+            );
+            assert!(!findings[0].kind.escalates_with_value());
+        }
+        invoice.rechnungsperiode = None;
+        assert_eq!(
+            late_findings(31_003, &invoice, EINGANG, Some(EmpfaengerSparte::Strom))[0].kind,
+            FindingKind::DienstleistungsfristUngeklaert
+        );
     }
 
     /// A breakdown that does add up passes — including one split across rates.
@@ -4011,6 +4058,20 @@ mod tests {
             "{}",
             finding.message
         );
+    }
+
+    #[test]
+    fn a_payment_floor_beyond_the_calendar_cannot_be_met() {
+        let r = mit_zahlungsziel("2026-07-01", "2026-07-14");
+        let report = InvoicCheckEngine::check(
+            31002,
+            SENDER,
+            &r,
+            &empty_store(),
+            time::Date::MAX,
+            &CheckConfig::default(),
+        );
+        assert!(unterschritten(&report).is_some());
     }
 
     /// Ten Werktage is the floor itself, which the Zahlungsziel may equal.

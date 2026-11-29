@@ -1158,8 +1158,15 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
         dispatch: cmd_wim_ersteinbau_vorabinformation_senden,
     },
     CommandDescriptor {
-        name: "wim.ersteinbau.beantworten",
+        name: "wim.ersteinbau.marktpartner-informieren",
         permitted_roles: &[Marktrolle::Msb],
+        primary_pid: pid(21029),
+        workflow: Some("wim-ersteinbau"),
+        dispatch: cmd_wim_ersteinbau_marktpartner_informieren,
+    },
+    CommandDescriptor {
+        name: "wim.ersteinbau.beantworten",
+        permitted_roles: &[Marktrolle::Msb, Marktrolle::Nmsb, Marktrolle::Amsb],
         primary_pid: pid(21030),
         workflow: Some("wim-ersteinbau"),
         dispatch: cmd_wim_ersteinbau_beantworten,
@@ -1168,7 +1175,7 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
     // gMSB and the NB, 21025 to the LF (IFTSTA AHB 2.1 Kap. 6.4, S. 24).
     CommandDescriptor {
         name: "wim.ersteinbau.scheitern-melden",
-        permitted_roles: &[Marktrolle::Msb],
+        permitted_roles: &[Marktrolle::Msb, Marktrolle::Nmsb, Marktrolle::Amsb],
         primary_pid: pid(21027),
         workflow: Some("wim-ersteinbau"),
         dispatch: cmd_wim_ersteinbau_scheitern_melden,

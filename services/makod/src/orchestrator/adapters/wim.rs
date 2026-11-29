@@ -152,6 +152,62 @@ pub fn wim_invoic_comdis_registry() -> AdapterRegistry<WimInvoicWorkflow> {
 
 // ── WiM Ersteinbau eines iMS (PIDs 21029, 21030, 21031) ──────────────────────
 
+/// The receiving stream belongs to one addressed copy of a document/Vorgang.
+pub(crate) fn ersteinbau_receipt_key(
+    role: &str,
+    gmsb: &str,
+    receiver: &str,
+    melo: &str,
+    doc: &str,
+    cni: &str,
+) -> String {
+    use sha2::{Digest as _, Sha256};
+    let mut digest = Sha256::new();
+    for part in [role, gmsb, receiver, melo, doc, cni] {
+        digest.update((part.len() as u64).to_be_bytes());
+        digest.update(part.as_bytes());
+    }
+    format!("ersteinbau-receipt:{:x}", digest.finalize())
+}
+
+fn single_iftsta_segment<'a>(
+    msg: &'a edi_energy::messages::iftsta::IftstaMessage,
+    tag: &str,
+    qualifier: Option<&str>,
+) -> Option<&'a edifact::OwnedSegment> {
+    let mut segments = msg
+        .segments()
+        .iter()
+        .filter(|s| s.tag == tag && qualifier.is_none_or(|q| s.component_str(0, 0) == Some(q)));
+    let one = segments.next()?;
+    segments.next().is_none().then_some(one)
+}
+
+pub(crate) fn ersteinbau_parties(
+    msg: &edi_energy::messages::iftsta::IftstaMessage,
+) -> Option<(&str, &str)> {
+    let party = |q| {
+        single_iftsta_segment(msg, "NAD", Some(q))?
+            .component_str(1, 0)
+            .filter(|id| !id.is_empty())
+    };
+    Some((party("MS")?, party("MR")?))
+}
+
+pub(crate) fn ersteinbau_answer_ref(
+    msg: &edi_energy::messages::iftsta::IftstaMessage,
+) -> Option<mako_wim::geraetewechsel::IftstaReferenz> {
+    let value = |q| {
+        single_iftsta_segment(msg, "RFF", Some(q))?
+            .component_str(0, 1)
+            .filter(|v| !v.is_empty())
+    };
+    Some(mako_wim::geraetewechsel::IftstaReferenz {
+        dokumentennummer: value("ACW")?.to_owned(),
+        vorgangsnummer: value("ADY")?.to_owned(),
+    })
+}
+
 /// Build an [`AdapterRegistry`] for [`mako_wim::ersteinbau::WimErsteinbauWorkflow`].
 ///
 /// WiM Strom Teil 1 Kap. 3.5. Three IFTSTA Prüfidentifikatoren, and the
@@ -165,13 +221,15 @@ pub fn wim_invoic_comdis_registry() -> AdapterRegistry<WimInvoicWorkflow> {
 /// which — an answer whose code we cannot read is a `ReceiveAntwort` with the
 /// PID's own meaning and nothing more.
 #[must_use]
-pub fn wim_ersteinbau_registry() -> AdapterRegistry<mako_wim::ersteinbau::WimErsteinbauWorkflow> {
+pub fn wim_ersteinbau_registry(
+    rolle: &'static str,
+) -> AdapterRegistry<mako_wim::ersteinbau::WimErsteinbauWorkflow> {
     use mako_wim::ersteinbau::{ErsteinbauCommand, VORABINFORMATION_PID};
 
     let mut registry = AdapterRegistry::new();
     registry.register(FnAdapter::new(
         is_known_fv,
-        |raw: &dyn Any, _fv: &FormatVersion| {
+        move |raw: &dyn Any, fv: &FormatVersion| {
             let msg = raw.downcast_ref::<AnyMessage>().ok_or_else(|| {
                 EngineError::Deserialization(
                     "expected AnyMessage for WiM Ersteinbau adapter".into(),
@@ -190,20 +248,84 @@ pub fn wim_ersteinbau_registry() -> AdapterRegistry<mako_wim::ersteinbau::WimErs
                     ))
                 })
                 .and_then(convert_pid)?;
-            let (validation_passed, validation_errors) = super::ahb_verdict(msg);
-            let sender =
-                MarktpartnerCode::new(i.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""));
-            let receiver = MarktpartnerCode::new(
-                i.receiver()
-                    .and_then(|n| n.party_id.as_deref())
-                    .unwrap_or(""),
-            );
+            let (sender, receiver) = ersteinbau_parties(i).ok_or_else(|| {
+                EngineError::Deserialization("Ersteinbau requires one NAD+MS and one NAD+MR".into())
+            })?;
+            let sender = MarktpartnerCode::new(sender);
+            let receiver = MarktpartnerCode::new(receiver);
 
             if pid.as_u32() == VORABINFORMATION_PID {
+                use mako_wim::ersteinbau::Informationsempfaenger;
+                let information_an = match rolle {
+                    "LF" => {
+                        let rff = |q| {
+                            single_iftsta_segment(i, "RFF", Some(q))?
+                                .component_str(0, 1)
+                                .filter(|s| !s.is_empty())
+                        };
+                        let malo = rff("AVE")
+                            .and_then(|s| s.parse::<rubo4e::identifiers::MaloId>().ok())
+                            .ok_or_else(|| {
+                                EngineError::Deserialization(
+                                    "LF notice requires one RFF+AVE Marktlokation".into(),
+                                )
+                            })?;
+                        let mut prices = i.segments().iter().filter(|s| {
+                            s.tag == "RFF" && matches!(s.component_str(0, 0), Some("Z17" | "Z45"))
+                        });
+                        let price = prices
+                            .next()
+                            .filter(|_| prices.next().is_none())
+                            .ok_or_else(|| {
+                                EngineError::Deserialization(
+                                    "LF notice requires one Z17 or Z45 price reference".into(),
+                                )
+                            })?;
+                        let value = price
+                            .component_str(0, 1)
+                            .filter(|v| !v.is_empty())
+                            .ok_or_else(|| {
+                                EngineError::Deserialization(
+                                    "LF notice price reference is empty".into(),
+                                )
+                            })?;
+                        let preisreferenz = if price.component_str(0, 0) == Some("Z17") {
+                            mako_engine::types::Preisreferenz::Preisschluesselstamm(value.into())
+                        } else {
+                            mako_engine::types::Preisreferenz::ArtikelId(value.into())
+                        };
+                        Some(Informationsempfaenger::Lieferant {
+                            malo: mako_engine::types::MaLo::new(malo.to_string()),
+                            preisreferenz,
+                        })
+                    }
+                    "NB" => Some(Informationsempfaenger::Netzbetreiber),
+                    "MSB" => None,
+                    _ => {
+                        return Err(EngineError::Deserialization(
+                            "unsupported Ersteinbau recipient".into(),
+                        ));
+                    }
+                };
+                let roles = edi_energy::profile::Parteirollen {
+                    absender: Some("MSB".into()),
+                    empfaenger: Some(rolle.into()),
+                };
+                let report = msg
+                    .validate_on_date_with_rollen(
+                        fv.date().ok_or_else(|| {
+                            EngineError::Deserialization("missing profile date".into())
+                        })?,
+                        &roles,
+                    )
+                    .map_err(|e| EngineError::Deserialization(e.to_string()))?;
+                let validation_passed = report.is_valid();
+                let validation_errors = report.errors().iter().map(ToString::to_string).collect();
                 return Ok(ErsteinbauCommand::ReceiveVorabinformation {
                     pid,
                     gmsb: sender,
-                    wmsb: receiver,
+                    empfaenger: receiver,
+                    information_an,
                     melo_id: mako_engine::types::MeLo::new(
                         super::iftsta_location(i).unwrap_or_default(),
                     ),
@@ -214,12 +336,38 @@ pub fn wim_ersteinbau_registry() -> AdapterRegistry<mako_wim::ersteinbau::WimErs
                         .dtm()
                         .iter()
                         .find(|d| d.qualifier == "76")
-                        .and_then(|d| d.value.clone())
-                        .unwrap_or_default(),
+                        .and_then(|d| d.value.as_deref())
+                        .and_then(|v| {
+                            time::Date::parse(
+                                v,
+                                time::macros::format_description!("[year][month][day]"),
+                            )
+                            .ok()
+                        })
+                        .ok_or_else(|| {
+                            EngineError::Deserialization(
+                                "21029 requires a valid DTM+76 date".into(),
+                            )
+                        })?,
                     message_ref: MessageRef::new(msg.message_ref()),
                     // `BGM` DE 1004 and `SG14 CNI` DE 1490 — what the
                     // 21030/21031 name in `SG15 RFF+ACW` / `RFF+ADY`.
-                    referenz: super::iftsta_referenz(i),
+                    referenz: {
+                        let value = |tag, pos| {
+                            single_iftsta_segment(i, tag, None)?
+                                .component_str(pos, 0)
+                                .filter(|v| !v.is_empty())
+                        };
+                        let (Some(doc), Some(cni)) = (value("BGM", 1), value("CNI", 0)) else {
+                            return Err(EngineError::Deserialization(
+                                "21029 requires one BGM and CNI reference".into(),
+                            ));
+                        };
+                        mako_wim::geraetewechsel::IftstaReferenz {
+                            dokumentennummer: doc.into(),
+                            vorgangsnummer: cni.into(),
+                        }
+                    },
                     validation_passed,
                     validation_errors,
                 });
@@ -234,12 +382,47 @@ pub fn wim_ersteinbau_registry() -> AdapterRegistry<mako_wim::ersteinbau::WimErs
             // The `E_0233` code is the whole answer, and three of the four ride
             // one PID: an answer without one is refused, never read as a
             // default Zustimmung or Ablehnung.
-            let antwort_code = super::iftsta_antwortcode(i).ok_or_else(|| {
-                EngineError::Deserialization(format!(
-                    "IFTSTA {pid} carries no Antwortcode (STS DE 9013, E_0233)"
-                ))
-            })?;
+            let expected = if pid.as_u32() == mako_wim::ersteinbau::ZUSTIMMUNG_PID {
+                "Z30"
+            } else {
+                "Z31"
+            };
+            let antwort_code = super::ersteinbau_status(i, expected)
+                .filter(|s| s.component_str(2, 1) == Some("E_0233"))
+                .and_then(|s| s.component_str(2, 0))
+                .filter(|code| !code.is_empty())
+                .ok_or_else(|| {
+                    EngineError::Deserialization(format!(
+                        "IFTSTA {pid} requires one iMS Antwortcode from E_0233"
+                    ))
+                })?
+                .to_owned();
+            let roles = edi_energy::profile::Parteirollen {
+                absender: Some("MSB".into()),
+                empfaenger: Some("MSB".into()),
+            };
+            let report = msg
+                .validate_on_date_with_rollen(
+                    fv.date().ok_or_else(|| {
+                        EngineError::Deserialization("missing answer profile date".into())
+                    })?,
+                    &roles,
+                )
+                .map_err(|e| EngineError::Deserialization(e.to_string()))?;
+            if !report.is_valid() {
+                return Err(EngineError::Deserialization(format!(
+                    "invalid Ersteinbau answer: {:?}",
+                    report.errors()
+                )));
+            }
             Ok(ErsteinbauCommand::ReceiveAntwort {
+                referenz: ersteinbau_answer_ref(i).ok_or_else(|| {
+                    EngineError::Deserialization(
+                        "Ersteinbau answer requires one ACW and ADY reference".into(),
+                    )
+                })?,
+                wmsb: sender,
+                gmsb: receiver,
                 pid,
                 antwort_code,
                 message_ref: MessageRef::new(msg.message_ref()),
@@ -296,19 +479,13 @@ pub fn wim_registry(received_at: time::OffsetDateTime) -> AdapterRegistry<WimDev
                     // `SG4 DTM` on an answer that moves the date — `Z01` on a
                     // Bestätigung, `Z12` on a Kündigungsablehnung. It replaces
                     // the requested Zuordnungsbeginn for everything downstream.
-                    bestaetigter_termin: u
-                        .transactions()
-                        .first()
-                        .and_then(|t| {
-                            t.dtm
-                                .iter()
-                                .find(|d| {
-                                    d.qualifier
-                                        == edi_energy::utilmd_codes::dtm::LEISTUNGSBEGINN_GEPLANT
-                                })
-                                .and_then(|d| d.value_str())
-                        })
-                        .map(ToOwned::to_owned),
+                    bestaetigter_termin: super::prozesstag(
+                        super::sg4_dtm(
+                            u.transactions().first(),
+                            edi_energy::utilmd_codes::dtm::LEISTUNGSBEGINN_GEPLANT,
+                        ),
+                        super::utilmd_sparte(u),
+                    )?,
                 });
             }
 
@@ -341,11 +518,16 @@ pub fn wim_registry(received_at: time::OffsetDateTime) -> AdapterRegistry<WimDev
                     .and_then(|t| t.messlokation().or_else(|| t.marktlokation()))
                     .unwrap_or(""),
             );
-            // Device ID from the first transaction reference (EIC / AGS).
+            // RFF+MG identifies the meter. RFF+Z13 identifies the process.
             let device_id = DeviceId::new(
                 u.transactions()
                     .first()
-                    .and_then(|t| t.references.first())
+                    .and_then(|t| {
+                        t.sequences
+                            .iter()
+                            .flat_map(|seq| &seq.references)
+                            .find(|r| r.qualifier == "MG")
+                    })
                     .and_then(|r| r.reference.as_deref())
                     .unwrap_or(""),
             );
@@ -448,6 +630,8 @@ pub fn wim_geraeteubernahme_registry(
     received_at: time::OffsetDateTime,
     sparte: mako_engine::types::Sparte,
 ) -> AdapterRegistry<WimGeraeteubernahmeWorkflow> {
+    use mako_wim::geraeteubernahme::Bestellbezug;
+
     let mut registry = AdapterRegistry::new();
     registry.register(FnAdapter::new(
         is_known_fv,
@@ -499,25 +683,33 @@ pub fn wim_geraeteubernahme_registry(
                 .unwrap_or("")
                 .to_owned();
 
-            // MeLo from the IDE segment (element 1, component 0 = object ID).
-            let melo_id = MeLo::new(
+            let references = |qualifier| {
                 o.segments()
                     .iter()
-                    .find(|s| s.tag == "IDE")
-                    .and_then(|s| s.component_str(1, 0))
-                    .unwrap_or(""),
-            );
-
-            // `SG10 CAV+Z30` carries the Gerätenummer; the first `RFF` value
-            // is the fallback the ORDERS AHB allows where the order names the
-            // device by reference instead.
-            let device_id = DeviceId::new(
-                o.segments()
-                    .iter()
-                    .find(|s| s.tag == "RFF")
-                    .and_then(|s| s.component_str(0, 1))
-                    .unwrap_or(""),
-            );
+                    .filter(move |s| s.tag == "RFF" && s.component_str(0, 0) == Some(qualifier))
+                    .filter_map(|s| s.component_str(0, 1).filter(|v| !v.is_empty()))
+            };
+            let bezug = match pid.as_u32() {
+                17001 => Bestellbezug::Angebot {
+                    angebotsnummer: references("AAG").next().map(str::to_owned),
+                    positionen: references("Z03").map(str::to_owned).collect(),
+                },
+                17009 => Bestellbezug::Wechsel {
+                    melo_id: o
+                        .segments()
+                        .iter()
+                        .find(|s| s.tag == "LOC" && s.element_str(0) == Some("172"))
+                        .and_then(|s| s.component_str(1, 0))
+                        .filter(|v| !v.is_empty())
+                        .map(MeLo::new),
+                    geraetenummern: references("Z09").map(DeviceId::new).collect(),
+                },
+                other => {
+                    return Err(EngineError::Deserialization(format!(
+                        "unsupported Geräteübernahme PID {other}"
+                    )));
+                }
+            };
             // The date the order turns on: the Übernahmezeitpunkt on a 17001,
             // the Gerätewechseltermin on a 17009. Both ride `DTM+203`
             // („Ausführungsdatum/-zeit"), a `303` day boundary — `[UB3]` on
@@ -535,8 +727,7 @@ pub fn wim_geraeteubernahme_registry(
                 pid,
                 sender,
                 receiver,
-                melo_id,
-                device_id,
+                bezug,
                 document_date,
                 termin,
                 message_ref,
@@ -615,23 +806,6 @@ pub fn wim_preisanfrage_registry() -> AdapterRegistry<WimPreisanfrageWorkflow> {
 
 // ── WiM ESA Wertebestellung (REQOTE 35003 / ORDERS 17007 / ORDCHG 39002) ─────
 
-/// Build an [`AdapterRegistry`] for the ESA Wertebestellung workflow.
-///
-/// Covers the inbound ESA→MSB leg of WiM Teil 2 Kapitel 4:
-///
-/// | PID | Message | Command |
-/// |---|---|---|
-/// | 35003 | REQOTE | `ReceiveAnfrage` (UC 4.1 Nr. 1) |
-/// | 17007 | ORDERS | `ReceiveBestellung` (UC 4.1 Nr. 3) |
-/// | 39002 | ORDCHG | `ReceiveStornierung` (UC 4.1 Nr. 5) |
-///
-/// Every command carries a [`Zustellquittung`]. makod issues its positive AS4
-/// Receipt for an inbound message in the same request, so the adapter stamps the
-/// acknowledgement at parse time — the ÜT that GPKE Teil 1 requires the Frist to
-/// be counted from.
-///
-/// [`Zustellquittung`]: mako_wim::wertebestellung::Zustellquittung
-#[must_use]
 /// Read `SG27 PIA+5+<Produkt-Code>:Z11` — the ordered Messprodukt.
 ///
 /// Also the second half of the subscription's business key: several
@@ -650,6 +824,67 @@ pub fn extract_messprodukt(msg: &AnyMessage) -> Option<String> {
             let code = s.component_str(1, 0)?;
             (s.component_str(1, 1) == Some("Z11")).then(|| code.to_owned())
         })
+}
+
+/// Read the selected Z68 line's delivery target (REQOTE MIG 1.3c, pp. 44–50).
+fn smgw_target(
+    segments: &[edifact::OwnedSegment],
+    product: &str,
+) -> Option<mako_wim::esa::SmgwZiel> {
+    use mako_wim::esa::{Schwellwert, SmgwZiel};
+    let mut lines = segments
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.tag == "LIN" && s.element_str(1) == Some("Z68"));
+    let (start, _) = lines.next()?;
+    if lines.next().is_some() {
+        return None;
+    }
+    let rest = &segments[start + 1..];
+    let line = &rest[..rest
+        .iter()
+        .position(|s| s.tag == "LIN")
+        .unwrap_or(rest.len())];
+    if !line.iter().any(|s| {
+        s.tag == "PIA"
+            && s.element_str(0) == Some("5")
+            && s.component_str(1, 0) == Some(product)
+            && s.component_str(1, 1) == Some("Z11")
+    }) {
+        return None;
+    }
+    let text = |qualifier: &str| {
+        let mut found = line
+            .iter()
+            .filter(|s| s.tag == "FTX" && s.element_str(0) == Some(qualifier));
+        let value = found.next()?;
+        found.next().is_none().then_some(value)
+    };
+    let endpoints = text("Z17")?.get_element(3)?;
+    let mut parts = endpoints.components();
+    let ipv4 = parts.next().filter(|s| !s.trim().is_empty())?;
+    let ipv6 = parts.next().filter(|s| !s.trim().is_empty())?;
+    if parts.any(|part| !part.is_empty()) {
+        return None;
+    }
+    let schwellwerte = line
+        .iter()
+        .filter(|s| s.tag == "CCI" && s.element_str(0) == Some("Z60"))
+        .map(|s| {
+            Some(Schwellwert {
+                position_code: s.component_str(2, 0).filter(|s| !s.is_empty())?.to_owned(),
+                oberer: s.component_str(2, 3).filter(|s| !s.is_empty())?.to_owned(),
+                unterer: s.component_str(2, 4).filter(|s| !s.is_empty())?.to_owned(),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(SmgwZiel {
+        uri_ipv4: ipv4.to_owned(),
+        uri_ipv6: ipv6.to_owned(),
+        zertifikat_aussteller: edi_energy::messages::segments::certificate_name(text("Z24")?)?,
+        zertifikat_nutzer: edi_energy::messages::segments::certificate_name(text("Z23")?)?,
+        schwellwerte,
+    })
 }
 
 /// Read `SG2 AJT` — the published Antwortcode and the EBD it came from.
@@ -866,7 +1101,11 @@ fn extract_abonnement(msg: &AnyMessage) -> Option<mako_wim::esa::Abonnement> {
         .find_map(|s| mako_wim::esa::Abonnement::from_imd_code(s.component_str(1, 0)?))
 }
 
-pub fn wim_wertebestellung_registry() -> AdapterRegistry<WimWertebestellungWorkflow> {
+/// Decode the order with the receipt instant captured at the ingest boundary.
+#[must_use]
+pub fn wim_wertebestellung_registry(
+    received_at: time::OffsetDateTime,
+) -> AdapterRegistry<WimWertebestellungWorkflow> {
     use mako_wim::wertebestellung::{
         ABBESTELLUNG_PID, ANFRAGE_PID, BESTELLUNG_PID, Lokationsebene, STORNIERUNG_PID,
         WertebestellungCommand, Zustellquittung,
@@ -874,7 +1113,7 @@ pub fn wim_wertebestellung_registry() -> AdapterRegistry<WimWertebestellungWorkf
     let mut registry = AdapterRegistry::new();
     registry.register(FnAdapter::new(
         is_known_fv,
-        |raw: &dyn Any, _fv: &FormatVersion| {
+        move |raw: &dyn Any, _fv: &FormatVersion| {
             let msg = raw.downcast_ref::<AnyMessage>().ok_or_else(|| {
                 EngineError::Deserialization(
                     "expected AnyMessage for WiM Wertebestellung adapter".into(),
@@ -889,9 +1128,7 @@ pub fn wim_wertebestellung_registry() -> AdapterRegistry<WimWertebestellungWorkf
                 })
                 .and_then(convert_pid)?;
             let message_ref = MessageRef::new(msg.message_ref());
-            // The positive AS4 Receipt for this message is issued in the same
-            // request, so "now" is the ÜT.
-            let quittung = Zustellquittung::positive(time::OffsetDateTime::now_utc());
+            let quittung = Zustellquittung::positive(received_at);
 
             match pid {
                 ANFRAGE_PID => {
@@ -905,7 +1142,7 @@ pub fn wim_wertebestellung_registry() -> AdapterRegistry<WimWertebestellungWorkf
                     let lokations_id = r
                         .segments()
                         .iter()
-                        .find(|s| s.tag == "LOC")
+                        .find(|s| s.tag == "LOC" && s.element_str(0) == Some("172"))
                         .and_then(|s| s.component_str(1, 0))
                         .unwrap_or("")
                         .to_owned();
@@ -922,12 +1159,13 @@ pub fn wim_wertebestellung_registry() -> AdapterRegistry<WimWertebestellungWorkf
                         },
                         |p| p.ebene,
                     );
-                    // `DTM+76` — der Wunschtermin für die erstmalige
-                    // Übermittlung. Muss on 35003; absent only on a
-                    // non-conformant message, where "today" is the honest
-                    // reading of "as soon as possible".
-                    let wunschtermin =
-                        extract_dtm_date(msg, "76").unwrap_or_else(mako_fristen::heute);
+                    // REQOTE AHB 1.2, Kap. 4.3, p. 11.
+                    let wunschtermin = extract_dtm_date(msg, "76").ok_or_else(|| {
+                        EngineError::Deserialization(
+                            "35003 requires a valid DTM+76 Leistungsbeginn".into(),
+                        )
+                    })?;
+                    let smgw = smgw_target(r.segments(), &messprodukt);
                     let gegenstand = Box::new(mako_wim::esa::Bestellgegenstand {
                         messprodukt,
                         wunschtermin,
@@ -935,7 +1173,7 @@ pub fn wim_wertebestellung_registry() -> AdapterRegistry<WimWertebestellungWorkf
                         // The REQOTE carries no `IMD`; the Abo mode is stated
                         // on the ORDERS that follows.
                         abonnement: mako_wim::esa::Abonnement::StartAbo,
-                        smgw: None,
+                        smgw,
                     });
                     Ok(WertebestellungCommand::ReceiveAnfrage {
                         pid,
@@ -973,9 +1211,13 @@ pub fn wim_wertebestellung_registry() -> AdapterRegistry<WimWertebestellungWorkf
                     // date is `DTM+203` Ausführungsdatum — **Muss** on 17008
                     // (ORDERS AHB 1.1b Kap. 4.15); `Z11` is not a qualifier this
                     // message uses.
-                    let beendigung_zum = extract_dtm_date(msg, "203")
-                        .map(|d| d.midnight().assume_utc())
-                        .unwrap_or_else(time::OffsetDateTime::now_utc);
+                    let day = extract_dtm_date(msg, "203").ok_or_else(|| {
+                        EngineError::Deserialization(
+                            "17008 requires a valid DTM+203 Ausführungsdatum".into(),
+                        )
+                    })?;
+                    let beendigung_zum =
+                        mako_fristen::tagesbeginn_utc(day, mako_fristen::Sparte::Strom);
                     Ok(WertebestellungCommand::ReceiveAbbestellung {
                         pid,
                         message_ref,

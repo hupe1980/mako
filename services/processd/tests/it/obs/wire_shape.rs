@@ -26,6 +26,7 @@ fn projection() -> ProcessProjection {
         malo_id: None,
         partner_mp_id: None,
         mdm_role: None,
+        answer_context: None,
         eingriff: None,
         deadline_at: Some(OffsetDateTime::UNIX_EPOCH),
         deadline_source: None,
@@ -33,6 +34,7 @@ fn projection() -> ProcessProjection {
         started_at: OffsetDateTime::UNIX_EPOCH,
         last_event_at: OffsetDateTime::UNIX_EPOCH,
         erc_code: None,
+        answered_at: Some(OffsetDateTime::UNIX_EPOCH),
         antwort_code: None,
         antwort_codeliste: None,
         initiator_is_affiliate: false,
@@ -46,7 +48,7 @@ fn every_instant_on_the_rest_surface_is_rfc_3339() {
         .format(&Rfc3339)
         .expect("epoch formats");
 
-    for field in ["deadline_at", "started_at", "last_event_at"] {
+    for field in ["deadline_at", "started_at", "last_event_at", "answered_at"] {
         let served = value
             .get(field)
             .and_then(serde_json::Value::as_str)

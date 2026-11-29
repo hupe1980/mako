@@ -116,3 +116,54 @@ def test_the_binding_boundary_table_names_only_real_crates():
         claimed = set(re.findall(r"Rust\s+[—-]?\s*`([a-z0-9-]+)(?:::[a-z_:]+)?`", text))
         unknown = {c for c in claimed if c not in linked}
         assert not unknown, f"{path.name} credits unlinked crate(s) {sorted(unknown)}"
+
+
+def test_published_python_receiver_verifies_the_mako_delivery(monkeypatch):
+    """Run the receiver's SDK construction and raw-body check on the sender's vector."""
+    import ast
+    import json
+    import os
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    from standardwebhooks.webhooks import Webhook, WebhookVerificationError
+
+    guide = _read(_REPO / "site/content/docs/architecture/erp-integration.md")
+    snippet = (
+        guide.split("### Python (FastAPI)", 1)[1]
+        .split("```python\n", 1)[1]
+        .split("```", 1)[0]
+    )
+    nodes = ast.walk(ast.parse(snippet))
+    setup, verify = sorted(
+        (
+            n
+            for n in nodes
+            if isinstance(n, ast.Assign)
+            and isinstance(n.value, ast.Call)
+            and ast.unparse(n.value.func) in {"Webhook", "webhook.verify"}
+        ),
+        key=lambda n: n.lineno,
+    )
+    vector = json.loads(_read(_REPO / "crates/mako-service/tests/fixtures/webhook.json"))
+
+    class AtDelivery(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fromtimestamp(vector["timestamp"], tz=tz)
+
+    monkeypatch.setattr("standardwebhooks.webhooks.datetime", AtDelivery)
+    monkeypatch.setenv("MAKOD_ERP_WEBHOOK_SECRET", vector["credential"])
+    headers = {
+        "webhook-id": vector["id"],
+        "webhook-timestamp": str(vector["timestamp"]),
+        "webhook-signature": vector["signature"],
+    }
+    scope = {"os": os, "Webhook": Webhook, "request": SimpleNamespace(headers=headers)}
+    scope["body"] = vector["body"].encode()
+    exec(ast.unparse(setup), scope)
+    exec(ast.unparse(verify), scope)
+    assert scope["event"] == json.loads(vector["body"])
+    scope["body"] += b" "
+    with pytest.raises(WebhookVerificationError):
+        exec(ast.unparse(verify), scope)

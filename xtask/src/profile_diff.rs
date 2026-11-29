@@ -176,11 +176,14 @@ pub fn load(dir: &Path) -> Result<Loaded, String> {
         std::fs::read_to_string(dir.join(file))
             .map_err(|e| format!("{}/{file}: {e}", dir.display()))
     };
-    let ahb: Ahb = serde_json::from_str(&read("ahb.json")?)
-        .map_err(|e| format!("{}/ahb.json: {e}", dir.display()))?;
+    from_documents(dir, &read("mig.json")?, &read("ahb.json")?)
+}
+
+pub(super) fn from_documents(dir: &Path, mig: &str, ahb: &str) -> Result<Loaded, String> {
+    let ahb: Ahb =
+        serde_json::from_str(ahb).map_err(|e| format!("{}/ahb.json: {e}", dir.display()))?;
     let mut wire_rules: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(&read("mig.json")?)
-            .map_err(|e| format!("{}/mig.json: {e}", dir.display()))?;
+        serde_json::from_str(mig).map_err(|e| format!("{}/mig.json: {e}", dir.display()))?;
     wire_rules.retain(|key, _| {
         matches!(
             key.as_str(),

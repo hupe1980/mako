@@ -3,21 +3,24 @@
 // Prozess page share). Loaded when first opened, so the first paint does not
 // carry the list or the Verlauf.
 
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter, useSearch } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { Button as AriaButton, GridList, GridListItem } from "react-aria-components";
 import { fokussieren } from "../app/aktionen";
+import { freigabeGrund } from "../app/codes";
 import { DIENST, nichtErreichbar } from "../app/dienste";
 import { Entscheidungsstand } from "../app/Entscheidungsstand";
 import { NAECHSTE, VORIGE } from "../app/keys";
+import { ROLLEN, useRolle } from "../app/rollen";
 import type { Freigabe } from "../data/gen/processd";
-import { ServiceUnavailable } from "../data/mcp";
+import { call, ServiceUnavailable } from "../data/mcp";
 import { FristUhr } from "../design/FristUhr";
 import { Icon } from "../design/Icon";
 import { Page } from "../design/Page";
 import { EmptyState, Notice, Panel } from "../design/Panel";
 import { formatCount } from "../format/count";
+import { formatInstant } from "../format/date";
 import { eintrag, useT } from "../i18n";
 import { useVorschlaege } from "../inbox/quellen";
 import { Entscheiden, ROW, useFreigaben } from "./Freigaben";
@@ -28,12 +31,29 @@ function Detail({ f }: { f: Freigabe }) {
   const k = t.freigabenAnsicht;
   const client = useQueryClient();
   const router = useRouter();
+  const grund = freigabeGrund(f.grund);
   const [erledigt, setErledigt] = useState(false);
-  if (erledigt) {
+  if (erledigt || f.status !== "Pending") {
     return (
       <Panel>
         <EmptyState title={k.entschieden}>
-          {k.entschiedenText(DIENST.processd, DIENST.makod)}
+          {f.pending_delivery ? (
+            <div className="flex flex-col gap-3">
+              <p className="m-0">{k.versand[f.pending_delivery]}</p>
+              {f.last_delivery_failure && (
+                <p className="m-0 text-soon">
+                  {k.versuchFehler(formatInstant(f.last_delivery_failure))}
+                </p>
+              )}
+              {f.notice_deadline && (
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {k.meldefrist} <FristUhr due={f.notice_deadline} />
+                </div>
+              )}
+            </div>
+          ) : (
+            k.entschiedenText
+          )}
         </EmptyState>
       </Panel>
     );
@@ -46,7 +66,13 @@ function Detail({ f }: { f: Freigabe }) {
             <p className="m-0 text-caption font-semibold text-text-2">
               {eintrag(k.art, f.art)} · PID <span>{f.pid}</span>
             </p>
-            <h2 className="m-0 mt-1 text-title2 font-semibold">{f.grund}</h2>
+            <h2 className="m-0 mt-1 text-title2 font-semibold">{grund}</h2>
+            {grund !== f.grund && (
+              <details className="mt-2 text-callout text-text-2">
+                <summary className="focus-ring cursor-pointer">{t.refusal.details}</summary>
+                <p lang="en">{f.grund}</p>
+              </details>
+            )}
           </div>
           <span className="flex flex-col items-end gap-1 text-caption text-text-2">
             {k.entscheidenBis}
@@ -72,6 +98,7 @@ function Detail({ f }: { f: Freigabe }) {
         f={f}
         onDone={() => {
           setErledigt(true);
+          void router.navigate({ to: "/freigaben", search: { id: f.id } });
           void client.invalidateQueries({ queryKey: ["processd", "list_pending_approvals"] });
           void client.invalidateQueries();
         }}
@@ -96,7 +123,24 @@ export function FreigabenView() {
   const { id } = useSearch({ from: "/freigaben" });
   const list = useFreigaben();
   const rows = list.data?.freigaben ?? [];
-  const selected = id ? rows.find((f) => f.id === id) : rows[0];
+  const { rolle } = useRolle();
+  const inQueue = id ? rows.find((f) => f.id === id) : rows[0];
+  const decided = useQuery({
+    queryKey: [rolle, "processd", "get_queue_entry", id],
+    queryFn: () => call("processd", "get_queue_entry", { id: id ?? "" }),
+    enabled: Boolean(id && list.data && !inQueue),
+    retry: false,
+    refetchInterval: (query) => (query.state.data?.pending_delivery ? 5_000 : false),
+  });
+  const recorded = decided.data;
+  const selected =
+    inQueue ??
+    (id &&
+    recorded?.id === id &&
+    recorded.status !== "Pending" &&
+    recorded.marktrolle === ROLLEN[rolle].marktrolle
+      ? recorded
+      : undefined);
   const vorschlaege = useVorschlaege({ freigabe: rows.slice(0, 100).map((f) => f.id) }).freigabe;
 
   // The selected Freigabe is what ⌘K opens on.
@@ -106,7 +150,7 @@ export function FreigabenView() {
         ? {
             titel: selected.malo_id ?? k.prozess(selected.process_id),
             kennung: true,
-            grund: selected.grund,
+            grund: freigabeGrund(selected.grund),
             frist: selected.expires_at,
             ding: { art: "freigabe", f: selected },
           }
@@ -144,8 +188,11 @@ export function FreigabenView() {
         </Notice>
       )}
       {list.isPending && <div className="skeleton h-40" />}
-      {id && list.data && !selected && <Notice tone="refusal" title={k.missing} />}
-      {list.data && rows.length === 0 && (
+      {id && list.data && !selected && !decided.isPending && (
+        <Notice tone="refusal" title={k.missing} />
+      )}
+      {rows.length === 0 && selected && <Detail key={selected.id} f={selected} />}
+      {list.data && rows.length === 0 && !selected && !id && (
         <Panel>
           <EmptyState title={k.leer}>{k.leerText(DIENST.processd)}</EmptyState>
         </Panel>
@@ -169,9 +216,16 @@ export function FreigabenView() {
                 className="outline-none"
               >
                 {rows.map((f) => (
-                  <GridListItem key={f.id} id={f.id} textValue={f.grund} className={ROW}>
+                  <GridListItem
+                    key={f.id}
+                    id={f.id}
+                    textValue={freigabeGrund(f.grund)}
+                    className={ROW}
+                  >
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-body text-text">{f.grund}</span>
+                      <span className="block truncate text-body text-text">
+                        {freigabeGrund(f.grund)}
+                      </span>
                       <span className="block text-caption text-text-2">
                         {eintrag(k.art, f.art)} · PID <span>{f.pid}</span>
                         {f.malo_id && (

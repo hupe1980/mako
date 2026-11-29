@@ -188,8 +188,7 @@ impl<S, R> OrdrespBuilder<S, R> {
         self
     }
 
-    /// Set the Prüfidentifikator (BGM DE 1004) — the routing key of the answer
-    /// (e.g. 19011 Bestätigung, 19012 Ablehnung for ESA Wertebestellung).
+    /// Set the answer’s Prüfidentifikator in `SG1 RFF+Z13`.
     pub fn pruefidentifikator(mut self, pid: u32) -> Self {
         self.inner.pruefidentifikator = Some(pid);
         self
@@ -399,10 +398,7 @@ impl<S, R> OrdrespBuilder<S, R> {
         let mut buf = Vec::new();
         let mut w = Writer::new(&mut buf);
 
-        // BGM DE 1004 carries the Prüfidentifikator (profile pid_source =
-        // BgmDe1004); fall back to `document_id` for non-MaKo callers.
-        // BGM DE 1004 is the **Dokumentennummer** (ORDRSP AHB 1.1b); the
-        // Prüfidentifikator has its own `SG1 RFF+Z13`.
+        // DE 1004 carries the Dokumentennummer.
         let bgm_1004 = self
             .inner
             .document_id
@@ -414,8 +410,6 @@ impl<S, R> OrdrespBuilder<S, R> {
             [&self.inner.message_ref],
             ["ORDRSP", "D", "10A", "UN", self.inner.release.as_str()]
         );
-        // ORDRSP BGM: DE 1001 = 7 (the only value the MIG permits), DE 1004 =
-        // the Prüfidentifikator, and no third element.
         emit_seg!(
             w,
             "BGM",

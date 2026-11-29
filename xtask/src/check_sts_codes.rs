@@ -39,6 +39,10 @@ const RAW_STS_READERS: &[(&str, &str)] = &[
         "UTILTS 25010 `STS+E01++<code>:E_0218::<Zeitraum>` — reads C556 (element 2) by position",
     ),
     (
+        "ersteinbau_status",
+        "IFTSTA 21029–21031, AHB 2.1 Kap. 6.7: the single iMS SG15 group has C601 Z19 and a leg-specific C555",
+    ),
+    (
         "iftsta_datenstatus",
         "IFTSTA `STS+Z04+A03:E_0026` — the IFTSTA MIG's Datenstatus rides C555 itself",
     ),

@@ -36,7 +36,7 @@ async fn pg_pool() -> Option<(sqlx::PgPool, PgContainer)> {
         .connect(&url)
         .await
         .ok()?;
-    sqlx::migrate!("./migrations")
+    processd::pg::MIGRATOR
         .run(&pool)
         .await
         .expect("apply processd schema");

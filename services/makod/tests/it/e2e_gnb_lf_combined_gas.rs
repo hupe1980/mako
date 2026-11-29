@@ -586,6 +586,7 @@ fn abmeldungsanfrage() -> serde_json::Value {
         "process_date": "2026-04-01",
         "transaktionsgrund": "E03",
         "anmeldung_process_id": ANMELDUNG,
+        "anmeldung_vorgangsnummer": "VG-LFN",
         "anmeldung_eingang": "2026-03-02T08:00:00Z",
         "kunde_name": "Mustermann",
         "kunde_namensformat": "Z01",
@@ -653,6 +654,119 @@ async fn geli_beendigung_zuordnung_anfragen_renders_a_44010_its_profile_accepts(
     );
 }
 
+/// fristen-and-deadlines/SR-025: a 44036 must name the LFN's original application on the wire.
+#[tokio::test]
+async fn gas_information_queues_once_for_its_original_application_reference() {
+    use edi_energy::EdiEnergyMessage as _;
+    let c = combined().await;
+    let actor = mako_engine::envelope::Akteur::System;
+    let DispatchOutcome::Spawned { process_id } = dispatch_command(
+        &c.state,
+        actor.clone(),
+        "geli.beendigung-zuordnung.anfragen",
+        &abmeldungsanfrage(),
+    )
+    .await
+    .unwrap() else {
+        panic!("expected a GNB inquiry");
+    };
+    let mut notice = serde_json::json!({
+        "malo_id": MALO, "anmeldung_process_id": ANMELDUNG, "empfaenger_mp_id": LFN_MP,
+        "transaktionsgrund": "Z26", "beteiligte_marktpartner": [LF_MP],
+    });
+    let stream = StreamId::for_process(c.state.tenant_id, &process_id);
+    let before = c.store.load(&stream).await.unwrap().len();
+    for reference in [serde_json::Value::Null, serde_json::json!("VG-OTHER")] {
+        notice["referenz_vorgangsnummer"] = reference;
+        let error = dispatch_command(
+            &c.state,
+            actor.clone(),
+            "geli.zuordnung.informieren",
+            &notice,
+        )
+        .await
+        .expect_err("unmatched application");
+        assert!(
+            matches!(&error, makod::commands_api::DispatchError::InvalidPayload(reason) if reason.contains("originating Anmeldung")),
+            "{error:?}"
+        );
+        assert_eq!(c.store.load(&stream).await.unwrap().len(), before);
+    }
+    notice["referenz_vorgangsnummer"] = serde_json::json!("VG-LFN");
+    let mut unrenderable = notice.clone();
+    unrenderable["bilanzierungsende"] = serde_json::json!("invalid-date");
+    let render_failure = dispatch_command(
+        &c.state,
+        actor.clone(),
+        "geli.zuordnung.informieren",
+        &unrenderable,
+    )
+    .await
+    .expect_err("the date cannot render");
+    assert!(
+        matches!(&render_failure, makod::commands_api::DispatchError::InvalidPayload(reason) if reason.contains("does not render")),
+        "{render_failure:?}"
+    );
+    assert_eq!(c.store.load(&stream).await.unwrap().len(), before);
+    assert!(
+        !c.store
+            .pending_now(100)
+            .await
+            .unwrap()
+            .iter()
+            .any(|m| m.payload["pid"] == 44_036)
+    );
+    crate::support::assert_notice_append_rollback(
+        &c.state,
+        process_id,
+        "geli.zuordnung.informieren",
+        &notice,
+    )
+    .await;
+    for _ in 0..2 {
+        assert!(
+            matches!(dispatch_command(&c.state, actor.clone(), "geli.zuordnung.informieren", &notice)
+            .await.unwrap(), DispatchOutcome::Dispatched { process_id: id } if id == process_id)
+        );
+    }
+    let mut changed = notice.clone();
+    changed["bilanzierungsende"] = serde_json::json!("20261201");
+    let error = dispatch_command(&c.state, actor, "geli.zuordnung.informieren", &changed)
+        .await
+        .expect_err("conflicting replay");
+    assert!(
+        matches!(&error, makod::commands_api::DispatchError::InvalidPayload(reason) if reason.contains("different notice")),
+        "{error:?}"
+    );
+    let pending = OutboxStore::pending(
+        &*c.store,
+        100,
+        time::OffsetDateTime::now_utc() + time::Duration::days(1),
+    )
+    .await
+    .unwrap();
+    let information: Vec<_> = pending
+        .iter()
+        .filter(|om| om.payload["pid"] == 44_036)
+        .collect();
+    let [om] = information.as_slice() else {
+        panic!("expected exactly one Information");
+    };
+    assert_eq!(om.process_id, process_id);
+    assert_eq!(om.recipient.as_ref(), LFN_MP);
+    assert_eq!(om.payload["referenz_vorgangsnummer"], "VG-LFN");
+    let events = c.store.load(&stream).await.unwrap();
+    assert_eq!(events.len(), before + 1);
+    assert_eq!(om.causation_event_id, events.last().unwrap().event_id);
+    assert_eq!(
+        gated(om, &c.registry)
+            .detect_pruefidentifikator()
+            .unwrap()
+            .as_u32(),
+        44_036
+    );
+}
+
 /// **The LFA's Widerspruch resumes the Anmeldung.** On a combined deployment
 /// the 44010 reaches the LF side, the LF refuses it out of `E_3020`, and the
 /// 44012 resumes the GNB's process, which hands `processd` the
@@ -712,4 +826,247 @@ async fn the_lfa_widerspruch_resumes_the_gas_anmeldung() {
         matches!(c.state_of(gnb).await, GasSupplierChangeState::Completed(_)),
         "an answered Abmeldungsanfrage is complete"
     );
+}
+
+/// fristen-and-deadlines/SR-025. The confirmation and the notice have one commit
+/// and distinct causal events even when the incumbent is also the applicant.
+#[tokio::test]
+async fn confirmed_gas_application_commits_both_wire_messages_or_neither() {
+    use time::macros::{date, datetime};
+    for (version, received, requested) in [
+        (
+            "G1.1",
+            datetime!(2026-09-01 09:00 UTC),
+            date!(2026 - 10 - 01),
+        ),
+        (
+            "G1.2",
+            datetime!(2026-11-02 09:00 UTC),
+            date!(2026 - 12 - 01),
+        ),
+    ] {
+        assert_confirmed_pair(version, received, requested).await;
+    }
+}
+
+async fn assert_confirmed_pair(
+    version: &str,
+    receipt: time::OffsetDateTime,
+    requested: time::Date,
+) {
+    use edi_energy::EdiEnergyMessage as _;
+    use mako_engine::envelope::Akteur;
+    use time::macros::format_description;
+    let c = combined().await;
+    let end = requested - time::Duration::days(10);
+    let boundary = |d| {
+        mako_fristen::tagesbeginn_utc(d, mako_fristen::Sparte::Gas)
+            .format(format_description!("[year][month][day][hour][minute]"))
+            .unwrap()
+    };
+    let document = receipt
+        .format(format_description!("[year][month][day][hour][minute]"))
+        .unwrap();
+    let wire = include_str!("../../../../crates/edi-energy/tests/fixtures/utilmd/valid/beispiel_44001_lieferbeginn_gas.edi")
+        .replace("4012345000023:14", &format!("{LF_MP}:502"))
+        .replace("4012345000023::9", &format!("{LF_MP}::332"))
+        .replace("51238696781", MALO)
+        .replace("202610010000", &document)
+        .replace("202610010400", &boundary(requested))
+        .replace("G1.1", version)
+        .replace("Z20:2026:802", "Z20:12:802");
+    let msg = edi_energy::parse(wire.as_bytes()).unwrap();
+    let IngestOutcome::Spawned {
+        process_id: parent, ..
+    } = c
+        .dispatcher
+        .dispatch(&msg, mako_geli_gas::WORKFLOW_NAME, 44_001, receipt)
+        .await
+        .unwrap()
+    else {
+        panic!("44001 opens the application");
+    };
+    let mut inquiry = abmeldungsanfrage();
+    inquiry["lfn_mp_id"] = LF_MP.into();
+    inquiry["process_date"] = requested.to_string().into();
+    inquiry["anmeldung_eingang"] = receipt
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap()
+        .into();
+    inquiry["transaktionsgrund"] = "E01".into();
+    inquiry["anmeldung_process_id"] = serde_json::json!(parent);
+    inquiry["anmeldung_vorgangsnummer"] = "VORGANG0001".into();
+    let DispatchOutcome::Spawned {
+        process_id: inquiry_id,
+    } = dispatch_command(
+        &c.state,
+        Akteur::System,
+        "geli.beendigung-zuordnung.anfragen",
+        &inquiry,
+    )
+    .await
+    .unwrap()
+    else {
+        panic!("44010 opens the inquiry");
+    };
+    let pending = c.store.pending_now(100).await.unwrap();
+    let request = pending.iter().find(|m| m.payload["pid"] == 44_010).unwrap();
+    let reference = request.payload["vorgangsnummer"].as_str().unwrap();
+    assert!(
+        matches!(c.loopback().await.as_slice(), [(44_010, IngestOutcome::Spawned {process_id, ..})] if *process_id != parent && *process_id != inquiry_id)
+    );
+    let confirm = "geli.lieferbeginn.bestaetigen";
+    let decision = serde_json::json!({"malo_id":MALO,"process_id":parent,"antwort_code":"E15","antwort_tree":"E_3007"});
+    assert!(
+        dispatch_command(&c.state, Akteur::System, confirm, &decision)
+            .await
+            .is_err()
+    );
+    let reply = |reference: &str| {
+        let end = boundary(end);
+        let wire = format!(
+            "UNB+UNOC:3+{LF_MP}:502+{GNB_MP}:502+260901:0900+3'\
+            UNH+3+UTILMD:D:11A:UN:G1.2'BGM+E02+3'DTM+137:{document}?+00:303'\
+            NAD+MS+{LF_MP}::332'NAD+MR+{GNB_MP}::332'IDE+24+FREIGABE'\
+            DTM+93:{end}?+00:303'STS+7++E01'STS+E01++Z01:G_0010'LOC+172+{MALO}'\
+            RFF+Z13:44011'RFF+TN:{reference}'UNT+13+3'UNZ+1+3'"
+        );
+        edi_energy::parse(wire.as_bytes()).unwrap()
+    };
+    let count = c.events_of(inquiry_id).await.len();
+    let _ = c
+        .dispatcher
+        .dispatch(
+            &reply("FREMD"),
+            mako_geli_gas::WORKFLOW_NAME,
+            44_011,
+            receipt,
+        )
+        .await;
+    assert_eq!(c.events_of(inquiry_id).await.len(), count);
+    assert!(
+        matches!(c.dispatcher.dispatch(&reply(reference), mako_geli_gas::WORKFLOW_NAME, 44_011, receipt).await.unwrap(),
+        IngestOutcome::Dispatched {process_id, ..} if process_id == inquiry_id)
+    );
+    use mako_engine::deadline::DeadlineStore as _;
+    let stream = StreamId::for_process(c.state.tenant_id, &parent);
+    let before = c
+        .store
+        .as_deadline_store()
+        .for_stream(&stream)
+        .await
+        .unwrap()
+        .len();
+    let mut changed = decision.clone();
+    changed["lfa_lieferende"] = "20260922".into();
+    assert!(
+        dispatch_command(&c.state, Akteur::System, confirm, &changed)
+            .await
+            .is_err()
+    );
+    support::assert_notice_append_rollback(&c.state, parent, confirm, &decision).await;
+    assert_eq!(
+        c.store
+            .as_deadline_store()
+            .for_stream(&stream)
+            .await
+            .unwrap()
+            .len(),
+        before
+    );
+    dispatch_command(&c.state, Akteur::System, confirm, &decision)
+        .await
+        .unwrap();
+    dispatch_command(&c.state, Akteur::System, confirm, &decision)
+        .await
+        .expect("confirmation replay");
+    assert!(
+        dispatch_command(&c.state, Akteur::System, confirm, &changed)
+            .await
+            .is_err()
+    );
+    let events = c.events_of(parent).await;
+    let pending = c.store.pending_now(100).await.unwrap();
+    let deadlines = c
+        .store
+        .as_deadline_store()
+        .for_stream(&stream)
+        .await
+        .unwrap();
+    assert_eq!(deadlines.len(), before + 1);
+    let due = deadlines
+        .iter()
+        .find(|d| d.label() == mako_geli_gas::lieferbeginn::MELDEPFLICHT_BEENDIGUNG_LABEL)
+        .unwrap()
+        .due_at();
+    assert_eq!(
+        mako_fristen::berlin_date(due),
+        mako_fristen::berlin_date(events[events.len() - 2].timestamp)
+    );
+    let release = pending
+        .iter()
+        .find(|m| m.message_type.as_ref() == "LfaAntwortAufAbmeldeanfrage")
+        .unwrap();
+    assert_eq!(
+        release.payload["antwort_eingang_tag"],
+        mako_fristen::berlin_date(receipt).to_string()
+    );
+    for (i, pid) in [44_002, 44_037].into_iter().enumerate() {
+        let messages: Vec<_> = pending
+            .iter()
+            .filter(|m| m.payload["pid"] == pid && m.message_type.as_ref() == "UTILMD")
+            .collect();
+        let [message] = messages.as_slice() else {
+            panic!("one {pid}");
+        };
+        let wire = makod::edifact_renderer::render_to_wire_bytes(message, &c.registry).unwrap();
+        let wire = String::from_utf8(wire.bytes.to_vec()).unwrap();
+        if pid == 44_002 {
+            assert_eq!(wire.contains("DTM+155:"), version == "G1.1");
+            assert!(wire.contains("DTM+Z20:12:802"));
+            assert!(wire.contains("CAV+Z74:::Z08"));
+        } else {
+            assert!(wire.contains(&format!("DTM+93:{}?+00:303", boundary(end))));
+            assert!(!wire.contains("Mustermann"));
+            assert!(!wire.contains("DTM+Z20"));
+        }
+        assert_eq!(message.process_id, parent);
+        assert_eq!(
+            message.causation_event_id,
+            events[events.len() - 2 + i].event_id
+        );
+        assert_eq!(message.recipient.as_ref(), LF_MP);
+        assert_eq!(
+            gated(message, &c.registry)
+                .detect_pruefidentifikator()
+                .unwrap()
+                .as_u32(),
+            pid
+        );
+    }
+    let mut replay = serde_json::json!({"malo_id":MALO,"empfaenger_mp_id":LF_MP,"transaktionsgrund":"ZC8",
+        "process_date":end.to_string().replace('-', ""),"anmeldung_process_id":parent});
+    dispatch_command(&c.state, Akteur::System, "geli.zuordnung.beenden", &replay)
+        .await
+        .unwrap();
+    let mut malformed = replay.clone();
+    malformed["beteiligte_marktpartner"] = serde_json::json!(false);
+    assert!(
+        dispatch_command(
+            &c.state,
+            Akteur::System,
+            "geli.zuordnung.beenden",
+            &malformed
+        )
+        .await
+        .is_err()
+    );
+    replay["process_date"] = "2026-09-22".into();
+    assert!(
+        dispatch_command(&c.state, Akteur::System, "geli.zuordnung.beenden", &replay)
+            .await
+            .is_err()
+    );
+    assert_eq!(c.events_of(parent).await.len(), events.len());
+    assert_eq!(c.store.pending_now(100).await.unwrap().len(), pending.len());
 }

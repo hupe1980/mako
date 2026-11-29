@@ -4,7 +4,7 @@
 //! receiver, so they are `#[ignore]`d by default (Docker required):
 //!
 //! ```bash
-//! cargo test -p mako-service --test outbox_integration -- --include-ignored --test-threads=1
+//! just test-outbox-db
 //! ```
 //!
 //! What they pin:
@@ -130,7 +130,6 @@ async fn committed_event_is_delivered_and_signed() {
     let (pool, _postgres) = boot().await;
     let (url, rx) = spawn_receiver(vec![200]).await;
     let ce = sample_event();
-    let expected_body = ce.to_bytes().unwrap();
 
     let mut tx = pool.begin().await.unwrap();
     outbox::enqueue(&mut tx, &ce).await.unwrap();
@@ -142,19 +141,17 @@ async fn committed_event_is_delivered_and_signed() {
     assert_eq!(n, 1);
 
     assert_eq!(rx.calls.load(Ordering::SeqCst), 1);
+    // JSONB preserves the envelope and can reorder object keys. The signature covers the delivered bytes.
+    let body = rx.last_body.lock().unwrap().clone();
     assert_eq!(
-        *rx.last_body.lock().unwrap(),
-        expected_body,
-        "exact CE bytes delivered"
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+        serde_json::to_value(&ce).unwrap()
     );
-    // Asserted through the shared **verifier** a real receiver would use — and
-    // it checks the timestamp too, so this also pins that the outbox stamps a
-    // fresh one rather than replaying an old row's.
     assert_eq!(
         mako_service::webhook::verify_request(
             Some(b"s3cr3t"),
             &rx.last_headers.lock().unwrap(),
-            &expected_body
+            &body
         ),
         Ok(Some(mako_service::webhook::WebhookId(ce.id.clone()))),
         "the delivered request verifies, and its webhook-id is the CloudEvent id"

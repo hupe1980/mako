@@ -80,7 +80,7 @@ use mako_engine::{
     types::{DeviceId, MarktpartnerCode, MeLo, MessageRef, Pruefidentifikator, Sparte},
     workflow::{CommandPayload, EventPayload, PendingDeadline, Workflow, WorkflowOutput},
 };
-use mako_fristen::{HolidayCalendar, deadline_at_werktage};
+use mako_fristen::HolidayCalendar;
 use time::OffsetDateTime;
 
 // ── PID constants ─────────────────────────────────────────────────────────────
@@ -238,6 +238,26 @@ const fn ordrsp_dokumentcode(antwort_pid: u32) -> Option<&'static str> {
 
 // ── Domain events ─────────────────────────────────────────────────────────────
 
+/// References from ORDERS AHB 1.1b, ch. 4.9.2 (pp. 75–76) and 4.10 (pp. 79–80).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "art", rename_all = "snake_case")]
+pub enum Bestellbezug {
+    /// 17001 references an offer and its ordered positions.
+    Angebot {
+        /// SG1 RFF+AAG.
+        angebotsnummer: Option<String>,
+        /// RFF+Z03, in line order.
+        positionen: Vec<String>,
+    },
+    /// 17009 identifies the Messlokation and the devices involved.
+    Wechsel {
+        /// LOC+172.
+        melo_id: Option<MeLo>,
+        /// RFF+Z09, in line order.
+        geraetenummern: Vec<DeviceId>,
+    },
+}
+
 /// Events emitted by the WiM Geräteübernahme workflow.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", content = "data")]
@@ -250,10 +270,8 @@ pub enum GeraeteubernahmeEvent {
         msbn: MarktpartnerCode,
         /// MP-ID of this party, the abgebender MSB (MSBA) — the receiver.
         msba: MarktpartnerCode,
-        /// Messlokation the devices sit at.
-        melo_id: MeLo,
-        /// Gerätenummer, where the order names one.
-        device_id: DeviceId,
+        /// References from the selected ORDERS column.
+        bezug: Bestellbezug,
         /// Document date from `DTM+137` (YYYYMMDD).
         document_date: String,
         /// The date the order asks for: the Übernahmezeitpunkt on a 17001, the
@@ -370,10 +388,10 @@ pub struct GeraeteubernahmeData {
     pub msbn: MarktpartnerCode,
     /// MP-ID of this party, the abgebender MSB (MSBA).
     pub msba: MarktpartnerCode,
-    /// Messlokation the devices sit at.
-    pub melo_id: MeLo,
-    /// Gerätenummer, where the order names one.
-    pub device_id: DeviceId,
+    /// References from the selected ORDERS column.
+    pub bezug: Bestellbezug,
+    /// Device confirmed at transfer.
+    pub uebernommenes_geraet: Option<DeviceId>,
     /// EDIFACT document date (YYYYMMDD).
     pub document_date: String,
     /// Übernahmezeitpunkt (17001) or Gerätewechseltermin (17009).
@@ -599,10 +617,8 @@ pub enum GeraeteubernahmeCommand {
         sender: MarktpartnerCode,
         /// MP-ID of the message receiver (this party, MSBA).
         receiver: MarktpartnerCode,
-        /// Messlokation the devices sit at.
-        melo_id: MeLo,
-        /// Gerätenummer, where the order names one.
-        device_id: DeviceId,
+        /// References from the selected ORDERS column.
+        bezug: Bestellbezug,
         /// Document date from `DTM+137`.
         document_date: String,
         /// Übernahmezeitpunkt (17001) or Gerätewechseltermin (17009), YYYYMMDD.
@@ -710,8 +726,7 @@ impl Workflow for WimGeraeteubernahmeWorkflow {
                 pid,
                 msbn,
                 msba,
-                melo_id,
-                device_id,
+                bezug,
                 document_date,
                 termin,
                 message_ref,
@@ -721,8 +736,8 @@ impl Workflow for WimGeraeteubernahmeWorkflow {
                 pid: *pid,
                 msbn: msbn.clone(),
                 msba: msba.clone(),
-                melo_id: melo_id.clone(),
-                device_id: device_id.clone(),
+                bezug: bezug.clone(),
+                uebernommenes_geraet: None,
                 document_date: document_date.clone(),
                 termin: termin.clone(),
                 message_ref: message_ref.clone(),
@@ -759,7 +774,7 @@ impl Workflow for WimGeraeteubernahmeWorkflow {
             },
             GeraeteubernahmeEvent::Abgeschlossen { device_id } => match state {
                 GeraeteubernahmeState::Beantwortet(mut data) => {
-                    data.device_id = device_id.clone();
+                    data.uebernommenes_geraet = Some(device_id.clone());
                     GeraeteubernahmeState::Abgeschlossen(data)
                 }
                 other => other,
@@ -793,8 +808,7 @@ impl Workflow for WimGeraeteubernahmeWorkflow {
                 pid,
                 sender,
                 receiver,
-                melo_id,
-                device_id,
+                bezug,
                 document_date,
                 termin,
                 message_ref,
@@ -813,6 +827,14 @@ impl Workflow for WimGeraeteubernahmeWorkflow {
                         pid.as_u32(),
                     )));
                 }
+                if !matches!(
+                    (pid.as_u32(), &bezug),
+                    (17001, Bestellbezug::Angebot { .. }) | (17009, Bestellbezug::Wechsel { .. })
+                ) {
+                    return Err(WorkflowError::rejected(
+                        "ORDERS references disagree with the PID".to_owned(),
+                    ));
+                }
                 // Clones for the APERAK, which travels back the other way and
                 // names the ORDERS it acknowledges (`SG2 RFF+ACE`, Muss).
                 let absender = sender.clone();
@@ -823,8 +845,7 @@ impl Workflow for WimGeraeteubernahmeWorkflow {
                     pid,
                     msbn: sender,
                     msba: receiver,
-                    melo_id,
-                    device_id,
+                    bezug,
                     document_date,
                     termin: termin.clone(),
                     message_ref: message_ref.clone(),
@@ -860,11 +881,24 @@ impl Workflow for WimGeraeteubernahmeWorkflow {
                 // (EBD 4.3 Kap. 8.4.1; ORDRSP AHB 1.1b Kap. 4.10 `[39]`). The
                 // ORDERS is processable, so the APERAK is the Anerkennung; the
                 // operator reads the earliest Termin the MSBN could still reach.
-                if pid.as_u32() == 17_009
-                    && let Some(mako_fristen::vorlauf::VorlaufVerdict::TooLate {
-                        shortfall_wt,
-                        earliest_possible,
-                    }) = vorlauf_verdict(termin.as_deref(), received_at)
+                let eingang = mako_fristen::checked_in_berlin(received_at)
+                    .ok_or_else(|| WorkflowError::rejected("receipt outside the Berlin calendar"))?
+                    .date();
+                let verdict = (pid.as_u32() == 17_009)
+                    .then(|| vorlauf_verdict(termin.as_deref(), eingang))
+                    .flatten();
+                if matches!(
+                    verdict,
+                    Some(mako_fristen::vorlauf::VorlaufVerdict::Unavailable(_))
+                ) {
+                    return Err(WorkflowError::rejected(
+                        "the Gerätewechsel notice window cannot be calculated",
+                    ));
+                }
+                if let Some(mako_fristen::vorlauf::VorlaufVerdict::TooLate {
+                    shortfall_wt,
+                    earliest_possible,
+                }) = verdict
                 {
                     let begruendung = format!(
                         "Mindestvorlaufzeit nicht eingehalten — der Gerätewechseltermin \
@@ -902,11 +936,7 @@ impl Workflow for WimGeraeteubernahmeWorkflow {
                 // The business answer is the ORDRSP, and its window depends on
                 // which Use-Case the PID opens. The APERAK window beside it is
                 // the ingest door's, derived from the message.
-                let deadlines = vec![antwort_deadline(
-                    pid.as_u32(),
-                    termin.as_deref(),
-                    received_at,
-                )?];
+                let deadlines = vec![antwort_deadline(pid.as_u32(), termin.as_deref(), eingang)?];
 
                 Ok(WorkflowOutput::with_outbox_and_deadlines(
                     events,
@@ -1023,7 +1053,7 @@ fn ordrsp_antwort(
                 "",
                 serde_json::json!({
                     "pid":         antwort_pid,
-                    "melo_id":     data.melo_id.as_str(),
+                    "bestellbezug": data.bezug,
                     "msbn_mp_id":  data.msbn.as_str(),
                     "accepted":    false,
                     "outcome":     "rejected",
@@ -1172,34 +1202,39 @@ fn aperak(
 /// its own message, and reporting them twice would say the same thing two ways.
 fn vorlauf_verdict(
     termin: Option<&str>,
-    received_at: OffsetDateTime,
+    eingang: time::Date,
 ) -> Option<mako_fristen::vorlauf::VorlaufVerdict> {
-    let datum = termin.and_then(parse_yyyymmdd)?;
+    let datum = termin.and_then(crate::parse_yyyymmdd)?;
     let obligation = mako_fristen::vorlauf::vorlauf(GERAETEWECHSEL_TERMIN_VORLAUF_KEY)
         .expect("the Gerätewechseltermin Vorlauffrist is catalogued");
-    Some(obligation.shape.check(
-        mako_fristen::berlin_date(received_at),
-        datum,
-        HolidayCalendar::BdewMaKo,
-    ))
+    Some(
+        obligation
+            .shape
+            .check(eingang, datum, HolidayCalendar::BdewMaKo),
+    )
 }
 
 fn antwort_deadline(
     orders_pid: u32,
     termin: Option<&str>,
-    received_at: OffsetDateTime,
+    eingang: time::Date,
 ) -> Result<PendingDeadline, WorkflowError> {
     match orders_pid {
         17001 => Ok(PendingDeadline::new(
             ORDRSP_DEADLINE_LABEL,
-            deadline_at_werktage(
-                received_at,
-                BESTAETIGUNG_FRIST_WT,
-                HolidayCalendar::BdewMaKo,
+            mako_fristen::end_of_day_berlin(
+                mako_fristen::checked_add_werktage(
+                    eingang,
+                    BESTAETIGUNG_FRIST_WT,
+                    HolidayCalendar::BdewMaKo,
+                )
+                .ok_or_else(|| {
+                    WorkflowError::rejected("answer deadline outside the supported calendar")
+                })?,
             ),
         )),
         17009 => {
-            let Some(datum) = termin.and_then(parse_yyyymmdd) else {
+            let Some(datum) = termin.and_then(crate::parse_yyyymmdd) else {
                 return Err(WorkflowError::rejected(
                     "eine Anzeige der Gerätewechselabsicht muss den Gerätewechseltermin nennen — \
                      die Antwortfrist wird von ihm aus zurückgerechnet (WiM Teil 1 Kap. 3.1.2 Nr. 2)"
@@ -1213,7 +1248,10 @@ fn antwort_deadline(
             else {
                 unreachable!("{GERAETEWECHSELABSICHT_ANTWORT_KEY} is a LatestWerktageBefore window")
             };
-            let due = mako_fristen::sub_werktage(datum, wt, HolidayCalendar::BdewMaKo);
+            let due = mako_fristen::checked_sub_werktage(datum, wt, HolidayCalendar::BdewMaKo)
+                .ok_or_else(|| {
+                    WorkflowError::rejected("answer deadline outside the supported calendar")
+                })?;
             Ok(PendingDeadline::new(
                 GERAETEWECHSELABSICHT_DEADLINE_LABEL,
                 mako_fristen::end_of_day_berlin(due),
@@ -1223,18 +1261,6 @@ fn antwort_deadline(
             "ORDERS {other} has no ORDRSP answer window in this workflow"
         ))),
     }
-}
-
-/// `YYYYMMDD` → a calendar date; `None` on anything else.
-fn parse_yyyymmdd(raw: &str) -> Option<time::Date> {
-    let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
-    if digits.len() != 8 {
-        return None;
-    }
-    let year: i32 = digits[0..4].parse().ok()?;
-    let month = time::Month::try_from(digits[4..6].parse::<u8>().ok()?).ok()?;
-    let day: u8 = digits[6..8].parse().ok()?;
-    time::Date::from_calendar_date(year, month, day).ok()
 }
 
 // ── Read-model projection ─────────────────────────────────────────────────────
@@ -1251,14 +1277,14 @@ pub enum GeraeteubernahmeRecord {
     Active {
         /// Current lifecycle stage.
         status: &'static str,
-        /// Messlokation the devices sit at.
-        melo_id: MeLo,
+        /// References from the selected ORDERS column.
+        bezug: Bestellbezug,
         /// MP-ID of the incoming Messstellenbetreiber.
         msbn: MarktpartnerCode,
         /// MP-ID of this party (the abgebender MSB).
         msba: MarktpartnerCode,
-        /// Gerätenummer (updated on `Abgeschlossen`).
-        device_id: DeviceId,
+        /// Device confirmed at transfer.
+        uebernommenes_geraet: Option<DeviceId>,
         /// ORDERS PID that opened the process.
         pid: Pruefidentifikator,
         /// Sparte of the interchange.
@@ -1292,18 +1318,18 @@ impl GeraeteubernahmeRecord {
         match self {
             Self::New { .. } => None,
             Self::Active {
-                melo_id,
+                bezug,
                 msbn,
                 msba,
-                device_id,
+                uebernommenes_geraet,
                 pid,
                 sparte,
                 ..
             } => Some(GeraeteubernahmeRecordData {
-                melo_id,
+                bezug,
                 msbn,
                 msba,
-                device_id,
+                uebernommenes_geraet: uebernommenes_geraet.as_ref(),
                 pid,
                 sparte: *sparte,
             }),
@@ -1314,14 +1340,14 @@ impl GeraeteubernahmeRecord {
 /// Borrowed view of the domain fields in an `Active` [`GeraeteubernahmeRecord`].
 #[derive(Debug, Clone, Copy)]
 pub struct GeraeteubernahmeRecordData<'a> {
-    /// Messlokation the devices sit at.
-    pub melo_id: &'a MeLo,
+    /// References from the selected ORDERS column.
+    pub bezug: &'a Bestellbezug,
     /// MP-ID of the incoming Messstellenbetreiber.
     pub msbn: &'a MarktpartnerCode,
     /// MP-ID of this party (the abgebender MSB).
     pub msba: &'a MarktpartnerCode,
-    /// Gerätenummer.
-    pub device_id: &'a DeviceId,
+    /// Device confirmed at transfer.
+    pub uebernommenes_geraet: Option<&'a DeviceId>,
     /// ORDERS PID that opened the process.
     pub pid: &'a Pruefidentifikator,
     /// Sparte of the interchange.
@@ -1369,8 +1395,7 @@ impl Projection for GeraeteubernahmeProjection {
                 pid,
                 msbn,
                 msba,
-                melo_id,
-                device_id,
+                bezug,
                 sparte,
                 ..
             } => {
@@ -1380,8 +1405,8 @@ impl Projection for GeraeteubernahmeProjection {
                     pid,
                     msbn,
                     msba,
-                    melo_id,
-                    device_id,
+                    bezug,
+                    uebernommenes_geraet: None,
                     sparte,
                     event_count: count,
                 };
@@ -1403,12 +1428,12 @@ impl Projection for GeraeteubernahmeProjection {
             GeraeteubernahmeEvent::Abgeschlossen { device_id } => {
                 if let GeraeteubernahmeRecord::Active {
                     status,
-                    device_id: d,
+                    uebernommenes_geraet: d,
                     ..
                 } = record
                 {
                     *status = "Abgeschlossen";
-                    *d = device_id;
+                    *d = Some(device_id);
                 }
             }
             GeraeteubernahmeEvent::Abgelehnt { .. } => {
@@ -1438,8 +1463,17 @@ mod tests {
             pid: Pruefidentifikator::new(pid).expect("valid PID"),
             sender: MarktpartnerCode::new("4012345000023"),
             receiver: MarktpartnerCode::new("9900357000004"),
-            melo_id: MeLo::new(MELO),
-            device_id: DeviceId::new("1ESY1161234567"),
+            bezug: if pid == 17001 {
+                Bestellbezug::Angebot {
+                    angebotsnummer: Some("AN-1".into()),
+                    positionen: vec!["1".into()],
+                }
+            } else {
+                Bestellbezug::Wechsel {
+                    melo_id: Some(MeLo::new(MELO)),
+                    geraetenummern: vec![DeviceId::new("1ESY1161234567")],
+                }
+            },
             document_date: "20260302".to_owned(),
             termin: termin.map(str::to_owned),
             message_ref: MessageRef::new("ORD-1"),
@@ -1709,6 +1743,20 @@ mod tests {
         );
         // …and it is nowhere near „2 Werktage after arrival" on 2026-03-02.
         assert!(dl.due_at > time::macros::datetime!(2026-03-04 00:00 UTC));
+    }
+
+    #[test]
+    fn an_unparseable_termin_cannot_open_an_answer_window() {
+        for raw in ["x20260401", "2026/04/01", "2026-02-30"] {
+            assert!(
+                WimGeraeteubernahmeWorkflow::handle(
+                    &GeraeteubernahmeState::default(),
+                    orders(17009, Sparte::Strom, Some(raw))
+                )
+                .is_err(),
+                "{raw}"
+            );
+        }
     }
 
     /// A 17009 that names no Termin has no answer window at all. Defaulting to

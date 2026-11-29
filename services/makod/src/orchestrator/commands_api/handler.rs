@@ -77,6 +77,9 @@ pub fn routes<S: Clone + Send + Sync + 'static>(
     let max_body = state.max_body_bytes;
     utoipa_axum::router::OpenApiRouter::new()
         .routes(utoipa_axum::routes!(handle_command))
+        .routes(utoipa_axum::routes!(
+            super::lieferbeginn_receipts::get_receipts
+        ))
         .routes(utoipa_axum::routes!(super::probe::handle_probe))
         .layer(DefaultBodyLimit::max(max_body))
         .with_state(state)
@@ -95,6 +98,7 @@ pub fn routes<S: Clone + Send + Sync + 'static>(
         (status = 401, description = "Missing or invalid bearer token"),
         (status = 403, description = "Cedar policy denied this command"),
         (status = 404, description = "No active process for the referenced business key"),
+        (status = 412, description = "The incumbent notice awaits a verified confirmation receipt"),
         (status = 409, description = "duplicate_process (adopt the returned process_id) or invalid_state"),
         (status = 422, description = "Unknown command, missing marktrolle, missing or reused Idempotency-Key, or an invalid payload"),
         (status = 501, description = "Command registered but not dispatchable in this release"),
@@ -313,6 +317,36 @@ pub(crate) async fn handle_command(
                 ),
                 serde_json::json!({ "code": "malo_not_found", "malo_id": malo_id }),
             )
+            .into_response();
+        }
+        Err(DispatchError::NoticeWindowClosed { latest_send }) => {
+            return ApiError::unprocessable(
+                "The LF/NB notice window for the approved changeover has closed.",
+            )
+            .with_code("notice_window_closed")
+            .with_fields(serde_json::json!({ "latest_send_date": latest_send.to_string() }))
+            .into_response();
+        }
+        Err(DispatchError::InsufficientLeadTime {
+            earliest_possible,
+            source,
+        }) => {
+            return ApiError::unprocessable(
+                "The planned Umstellungszeitpunkt leaves insufficient lead time.",
+            )
+            .with_code("insufficient_lead_time")
+            .with_fields(serde_json::json!({
+                "field": "umstellungszeitpunkt",
+                "earliest_possible": earliest_possible.to_string(),
+                "source": source,
+            }))
+            .into_response();
+        }
+        Err(DispatchError::ConfirmationReceiptPending) => {
+            return ApiError::precondition_failed(
+                "The originating confirmation awaits its positive AS4 receipt",
+            )
+            .with_code("confirmation_receipt_pending")
             .into_response();
         }
         Err(DispatchError::InvalidPayload(msg)) => {

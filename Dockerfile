@@ -19,7 +19,7 @@
 #
 # Runtime library notes
 # ─────────────────────
-#  OpenSSL (asx-rs / AS4 WS-Security)
+#  OpenSSL (asx / AS4 WS-Security)
 #    Built with OPENSSL_STATIC=1 — libssl + libcrypto compiled into the binary.
 #    No libssl.so needed at runtime.
 #
@@ -30,7 +30,7 @@
 #    Included in distroless/cc. Required by Rust's linux-gnu target.
 #
 #  ca-certificates
-#    Included in distroless/cc. Consumed by openssl-probe (asx-rs) and rustls.
+#    Included in distroless/cc. Consumed by openssl-probe (asx) and rustls.
 #
 #  tzdata (CET/CEST deadline arithmetic)
 #    distroless/cc does not ship tzdata. Required zone files are copied from

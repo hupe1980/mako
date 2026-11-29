@@ -214,10 +214,19 @@ pub enum DispatchOutcome {
 
 #[derive(Debug)]
 pub enum DispatchError {
+    /// The linked notice awaits the partner's positive step-5 AS4 receipt.
+    ConfirmationReceiptPending,
     /// Required `malo_id` not in the cache — ERP must seed it first.
     MaloNotFound(String),
     /// Payload is missing a required field or carries a malformed value.
     InvalidPayload(String),
+    /// The intended send date leaves insufficient Vorlauf for the planned Umstellungszeitpunkt.
+    InsufficientLeadTime {
+        earliest_possible: time::Date,
+        source: &'static str,
+    },
+    /// The approved changeover is immutable and the regular LF/NB notice window has ended.
+    NoticeWindowClosed { latest_send: time::Date },
     /// Engine error (version conflict, storage failure, …).
     Engine(mako_engine::error::EngineError),
     /// No active process found for the given business key.

@@ -39,6 +39,9 @@ use crate::types::{MaLo, MarktpartnerCode, Pruefidentifikator};
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LfVorgangsdaten {
+    /// LF statements from 44001 that the GNB must restate on 44002 (UTILMD AHB Gas 1.2, chapter 5.6, pp. 46–65).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gas_anmeldung: Option<Box<GasAnmeldefakten>>,
     /// `SG4 STS+7` DE 9013 element 2 — `Z33`, `ZQ7`, `ZT0`, `E01`, `E03`, …
     pub transaktionsgrund: Option<String>,
     /// `SG4 STS+7` DE 9013 element 3 — `ZW3` / `ZW4` / `ZW5` / `ZAP`.
@@ -95,6 +98,15 @@ pub struct LfVorgangsdaten {
     /// (Bedingung `[79]`), `YYYYMMDD`. The LF's 55008 restates it: the same
     /// Bedingung makes it Muss there.
     pub geraeteausbaudatum: Option<String>,
+}
+
+/// Facts supplied by the LF on its Gas 44001.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GasAnmeldefakten {
+    /// DTM+93 or STS+Z17 declares a fixed end.
+    pub befristet: bool,
+    /// The LF's groups restated on the confirmation.
+    pub stammdaten: crate::payload::Stammdaten,
 }
 
 impl LfVorgangsdaten {
@@ -211,6 +223,7 @@ mod tests {
     fn every_branching_fact_is_carried() {
         let p = outbox(
             &LfVorgangsdaten {
+                gas_anmeldung: None,
                 transaktionsgrund: Some("E03".into()),
                 transaktionsgrund_ergaenzung: Some("ZW4".into()),
                 vorgangsnummer: Some("NNV1234".into()),

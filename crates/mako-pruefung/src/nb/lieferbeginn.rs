@@ -198,6 +198,18 @@ fn geschaeftsvorfall_3(
     if matches!(anfrage.abmeldeanfrage, Abmeldeanfrage::Erforderlich { .. }) {
         return anfrage_erforderlich(anfrage);
     }
+    if matches!(anfrage.abmeldeanfrage, Abmeldeanfrage::NichtErforderlich)
+        && anfrage
+            .erzeugung
+            .as_ref()
+            .and_then(|e| e.gewuenschter_prozentsatz)
+            .is_some_and(|share| {
+                share > rust_decimal::Decimal::ZERO && share <= rust_decimal::Decimal::ONE_HUNDRED
+            })
+    {
+        // E_0623 step 500 goes straight to 600 when no inquiry is required.
+        return NbEntscheidung::accept(EBD_LIEFERBEGINN, code(EBD_LIEFERBEGINN, "A56"));
+    }
     let Some(lage) = tranchen else {
         return NbEntscheidung::Escalate {
             reason: format!(

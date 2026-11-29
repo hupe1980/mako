@@ -4,7 +4,7 @@
 //!
 //! * Every finding is counted per class — the rule-id family `MIG-`, `AHB-`,
 //!   `FMT-` — and message type, and a Formatbedingung finding also by its
-//!   number, so a class's inbound count can be explained before it is refused.
+//!   number, including when the door refuses the message.
 //! * A Formatbedingung finding is answered `Z35` „Format nicht eingehalten"
 //!   (APERAK AHB 1.1 Kap. 4.3, S. 45: „Der im Geschäftsvorfall angegebene Wert
 //!   eines Datenelements erfüllt nicht die dafür festgelegte
@@ -86,13 +86,13 @@ fn utilmd_utc_midnight() -> String {
     wire.replace(&format!("{dtm}'"), "DTM+92:202701010000?+00:303'")
 }
 
-/// An MSCONS 13018 whose Muss `DTM+137` is missing — a `Z29` AHB-Fehler.
-fn mscons_without_nachrichtendatum() -> String {
-    let wire = skeleton(edi_energy::MessageType::Mscons, 13018);
+/// An MSCONS whose Muss `DTM+137` is missing — a `Z29` AHB-Fehler.
+fn mscons_without_nachrichtendatum(pid: u32) -> String {
+    let wire = skeleton(edi_energy::MessageType::Mscons, pid);
     let dtm = wire
         .split('\'')
         .find(|s| s.starts_with("DTM+137:"))
-        .expect("a 13018 carries its Nachrichtendatum")
+        .expect("the MSCONS carries its Nachrichtendatum")
         .to_owned();
     recount(
         &wire
@@ -216,7 +216,7 @@ fn assert_passes_the_aperak_ahb(payload: &mako_engine::payload::AperakPayload) -
         }])
         .expect("valid registry");
     let rendered = makod::edifact_renderer::render_to_wire_bytes(&msg, &registry).expect("renders");
-    let wire = String::from_utf8(rendered.bytes.clone()).expect("UTF-8");
+    let wire: String = rendered.bytes.iter().copied().map(char::from).collect();
     let report = edi_energy::parse(&rendered.bytes)
         .expect("parses")
         .validate()
@@ -304,7 +304,7 @@ async fn a_formatbedingung_finding_is_answered_z35_with_its_ortsangabe() {
 /// the door — `Z29` naming the segment — and reaches no workflow.
 #[tokio::test]
 async fn a_refused_class_reaches_no_workflow() {
-    let msg = edi_energy::parse(mscons_without_nachrichtendatum().as_bytes()).expect("parses");
+    let msg = edi_energy::parse(mscons_without_nachrichtendatum(13018).as_bytes()).expect("parses");
     let store = SlateDbStore::open_in_memory().await.expect("store");
     let outcome = dispatcher(&store, &[Fehlerklasse::Ahb])
         .dispatch(
@@ -332,16 +332,50 @@ async fn a_refused_class_reaches_no_workflow() {
     assert_passes_the_aperak_ahb(&sent[0]);
 }
 
-/// With no class refused — the shipped default — the same message reaches
+/// The 55240 Prüfschablone excludes BGM E01. Its assigned ERC is Z39
+/// (APERAK AHB 1.1 Kap. 4.3, S. 46).
+#[tokio::test]
+async fn an_excluded_bgm_code_is_answered_z39_at_the_door() {
+    let wire = include_bytes!(
+        "../../../../crates/edi-energy/tests/fixtures/utilmd/invalid/55240_falsches_bgm.edi"
+    );
+    let msg = edi_energy::parse(wire).expect("UTILMD");
+    let store = SlateDbStore::open_in_memory().await.expect("store");
+    let outcome = dispatcher(&store, &[Fehlerklasse::Ahb])
+        .dispatch(
+            &msg,
+            "emob-zuordnungsende",
+            55240,
+            time::OffsetDateTime::now_utc(),
+        )
+        .await
+        .expect("dispatch");
+    assert!(matches!(
+        outcome,
+        IngestOutcome::Skipped {
+            reason: makod::ingest_dispatcher::SKIP_REFUSED_AT_DOOR,
+            ..
+        }
+    ));
+    let sent = aperaks(&store).await;
+    let [answer] = sent.as_slice() else {
+        panic!("expected one APERAK: {sent:?}")
+    };
+    assert_eq!(answer.error_code.as_deref(), Some("Z39"));
+    assert!(answer.ortsangabe.as_deref().is_some_and(|s| !s.is_empty()));
+    assert_passes_the_aperak_ahb(answer);
+}
+
+/// With class refusal disabled the same message reaches
 /// its workflow, and the `AHB` class counter rises.
 #[tokio::test]
 async fn a_class_not_refused_reaches_its_workflow_and_is_counted() {
     let before = snapshot();
     let (_, body) = post(
-        mscons_without_nachrichtendatum(),
+        mscons_without_nachrichtendatum(13018),
         13018,
         "gpke-messwerte",
-        makod::ingest_dispatcher::ABGEWIESENE_KLASSEN,
+        &[],
     )
     .await;
     let after = snapshot();
@@ -357,10 +391,51 @@ async fn a_class_not_refused_reaches_its_workflow_and_is_counted() {
     );
 }
 
-/// No class is refused until its inbound count is explained.
+/// The shipped door stops coded format and AHB findings before workflow dispatch.
 #[test]
-fn no_class_is_refused_by_default() {
-    assert!(makod::ingest_dispatcher::ABGEWIESENE_KLASSEN.is_empty());
+fn coded_classes_are_refused_by_default() {
+    assert_eq!(
+        makod::ingest_dispatcher::ABGEWIESENE_KLASSEN,
+        &[Fehlerklasse::Fmt, Fehlerklasse::Ahb]
+    );
+}
+
+/// Delivery of a process-free Gas refusal is watched on the outbox stream that
+/// the worker retires after delivery (APERAK AHB 1.1 Kap. 2.3.1, S. 22).
+#[tokio::test]
+async fn a_door_refusal_watches_delivery_from_the_received_instant() {
+    use mako_engine::deadline::DeadlineStore as _;
+
+    let msg = edi_energy::parse(mscons_without_nachrichtendatum(13008).as_bytes()).expect("MSCONS");
+    let store = SlateDbStore::open_in_memory().await.expect("store");
+    let received = time::macros::datetime!(2026-07-07 10:00 UTC);
+    let outcome = dispatcher(&store, &[Fehlerklasse::Ahb])
+        .dispatch(&msg, "geli-gas-mscons", 13008, received)
+        .await
+        .expect("dispatch");
+    assert!(matches!(
+        outcome,
+        IngestOutcome::Skipped {
+            reason: makod::ingest_dispatcher::SKIP_REFUSED_AT_DOOR,
+            ..
+        }
+    ));
+    let messages = store.pending_now(10).await.expect("outbox");
+    let [answer] = messages.as_slice() else {
+        panic!("expected one refusal: {messages:?}")
+    };
+    assert_eq!(answer.payload["error_code"], "Z29");
+    let windows = store
+        .as_deadline_store()
+        .for_stream(&answer.stream_id)
+        .await
+        .expect("deadlines");
+    let [window] = windows.as_slice() else {
+        panic!("expected one window: {windows:?}")
+    };
+    let (label, due_at) = mako_fristen::aperak_gas_due_at(13008, received);
+    assert_eq!((window.label(), window.due_at()), (label, due_at));
+    assert_eq!(window.process_id(), answer.process_id);
 }
 
 // ── The day boundary ───────────────────────────────────────────────────

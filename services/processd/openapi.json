@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.47.0"
+    "version": "0.48.0"
   },
   "paths": {
     "/api/v1/audit/gleichbehandlung": {
@@ -313,7 +313,7 @@
           "supply"
         ],
         "summary": "`POST /api/v1/end-supply-gas` — ERP initiates a GeLi Gas Lieferende (44004).",
-        "description": "Forwards to makod `geli.lieferende.anmelden`, which is licensed to the\n**Gas** supplier (`LFG`) and reads the Marktlokation, the `YYYYMMDD`\n`process_date` and the Transaktionsgrund.",
+        "description": "Forwards to makod `geli.lieferende.anmelden`, which is licensed to the\n**Gas** supplier (`LFG`) and reads the Marktlokation, the `YYYYMMDD`\n`process_date` and the Transaktionsgrund. For a Wechsel (`E03`), the\nearliest exclusive DTM+93 end follows the seventh Werktag. A late\nrequest returns the usable `process_date` in the 422 `earliest_possible`\nfield (AWH GeLi Gas 1.2 ch. 1.7, pp. 16–17).",
         "operationId": "end_supply_gas",
         "requestBody": {
           "content": {
@@ -355,7 +355,7 @@
             }
           },
           "422": {
-            "description": "A refusal naming the missing field",
+            "description": "An invalid request or an E03 end before the earliest exclusive DTM+93 boundary",
             "content": {
               "application/json": {
                 "schema": {
@@ -496,12 +496,44 @@
         ],
         "summary": "`GET /api/v1/klaerfaelle` — the open Klärfälle, the earliest due date\nfirst (`crate::klaerfall`).",
         "operationId": "list_klaerfaelle",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum number of cases (default 200, range 1 to 200)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "originating_process_id",
+            "in": "query",
+            "description": "Only the original operator-decision case of this process, including after closure",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "The open Klärfälle of the caller's Marktrollen, the earliest due first",
+            "description": "Role-visible open cases, or the original case of the requested process",
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid case-list query",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
               }
             }
           },
@@ -1170,6 +1202,9 @@
           "required": true
         },
         "responses": {
+          "202": {
+            "description": "Approval persisted, delivery of the confirmation or dependent notice is pending"
+          },
           "204": {
             "description": "Claimed and dispatched"
           },
@@ -1987,7 +2022,7 @@
           "supply"
         ],
         "summary": "`POST /api/v1/start-supply-gas` — ERP initiates a GeLi Gas Lieferbeginn (Gas 44001).",
-        "description": "Dispatches `geli.lieferbeginn.anmelden` to `makod` with the body\n[`mako_markt::commands::GeliLieferbeginnAnmelden`].\n\n## Request body (JSON) — [`StartSupplyGasRequest`]\n\n| Field | Required | Segment (UTILMD AHB Gas 1.2 Kap. 5.6) |\n|---|---|---|\n| `malo_id` | ✓ | `SG5 LOC+172` under `IMD++Z36+Z12` |\n| `process_date` | ✓ | `SG4 DTM+92`, `YYYYMMDD` |\n| `transaktionsgrund` | ✓ | `SG4 STS+7` — a code the column admits, else `TRANSAKTIONSGRUND_UNZULAESSIG` |\n| `bilanzkreis` | config | `SG10 CCI+Z19`; else the single `standard` `[[lf.bilanzkreise]]` entry |\n| `abrechnungsintervall_monate` | ✓ | `SG6 DTM+Z20` |\n| `haushaltskunde` | ✓ | `SG10 CCI+++Z15`/`Z18` |\n| `netznutzungsvertrag`, `netznutzung_zahler` | ✓ | `CCI+++Z88` `CAV+Z74`/`CAV+Z73` |\n| `gemeinderabatt_prozent` | ✓ | `SG8 SEQ+Z12 QTY+Z16` |\n| `kunde` | ✓ | `SG12 NAD+Z09`, `NAD+Z04` |\n| `ablesekarte` | ✓ | `SG12 NAD+Z05` |\n\nEvery missing fact is named in one `422` `ANMELDEDATEN_UNVOLLSTAENDIG`\n(`fehlend`), every malformed one in `ANMELDEDATEN_UNGUELTIG`\n(`maengel`). There is no Gas equivalent of API-Webdienste Strom — the\nERP must supply the Gas-MaLo-ID upfront.\n\n## Mindestvorlauffrist\n\n**10 Werktage** for a Lieferantenwechsel (`E03`, AWH GeLi Gas 2.0 Kap.\n2.5.2 SD „Lieferbeginn\" Nr. 1), enforced here. For an Einzug the NB\ncorrects the date instead of rejecting, so those pass with a\n`vorlauffrist_hinweis`.",
+        "description": "Dispatches `geli.lieferbeginn.anmelden` to `makod` with the body\n[`mako_markt::commands::GeliLieferbeginnAnmelden`].\n\n## Request body (JSON) — [`StartSupplyGasRequest`]\n\n| Field | Required | Segment (UTILMD AHB Gas 1.2 Kap. 5.6) |\n|---|---|---|\n| `malo_id` | ✓ | `SG5 LOC+172` under `IMD++Z36+Z12` |\n| `process_date` | ✓ | `SG4 DTM+92`, `YYYYMMDD` |\n| `transaktionsgrund` | ✓ | `SG4 STS+7` — a code the column admits, else `TRANSAKTIONSGRUND_UNZULAESSIG` |\n| `bilanzkreis` | config | `SG10 CCI+Z19`; else the single `standard` `[[lf.bilanzkreise]]` entry |\n| `abrechnungsintervall_monate` | ✓ | `SG6 DTM+Z20` |\n| `haushaltskunde` | ✓ | `SG10 CCI+++Z15`/`Z18` |\n| `netznutzungsvertrag`, `netznutzung_zahler` | ✓ | `CCI+++Z88` `CAV+Z74`/`CAV+Z73` |\n| `gemeinderabatt_prozent` | ✓ | `SG8 SEQ+Z12 QTY+Z16` |\n| `kunde` | ✓ | `SG12 NAD+Z09`, `NAD+Z04` |\n| `ablesekarte` | ✓ | `SG12 NAD+Z05` |\n\nEvery missing fact is named in one `422` `ANMELDEDATEN_UNVOLLSTAENDIG`\n(`fehlend`), every malformed one in `ANMELDEDATEN_UNGUELTIG`\n(`maengel`). There is no Gas equivalent of API-Webdienste Strom — the\nERP must supply the Gas-MaLo-ID upfront.\n\n## Mindestvorlauffrist\n\nA Wechsel (`E03`) requires ten full Werktage between submission and supply\n(AWH GeLi Gas 1.2 ch. 1.7, pp. 16–17 and ch. 2.5.2 step 1). An Einzug\nproceeds with a `vorlauffrist_hinweis` on the GNB’s possible correction\nfor hourly balancing (ch. 5.2, p. 122).",
         "operationId": "start_supply_gas",
         "requestBody": {
           "content": {

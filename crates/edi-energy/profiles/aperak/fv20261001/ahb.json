@@ -1117,6 +1117,7 @@
   "schema_version": 2,
   "source": {
     "file": "APERAK_AHB_1.1.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "6c1aef9365d3cb05ef59b698fe8564819709a120059973885a4c6d5131f1dfc0",
     "title": "APERAK AHB 1.1"
   }

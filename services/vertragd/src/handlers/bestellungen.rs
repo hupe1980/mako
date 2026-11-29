@@ -193,8 +193,8 @@ pub async fn bestellen(
         return wiederholen(&b, &request_sha256);
     }
 
-    let (angebot, angebot_json) = pruefe_bestellung(&ctx, &input).await?;
     let jetzt = OffsetDateTime::now_utc();
+    let (angebot, angebot_json) = pruefe_bestellung(&ctx, &input, jetzt).await?;
 
     let mut tx = ctx.pool.begin().await.map_err(internal)?;
     // A concurrent request under the same key waits on the unique index; past
@@ -378,6 +378,7 @@ fn wiederholen(
 async fn pruefe_bestellung(
     ctx: &Ctx,
     input: &BestellungInput,
+    jetzt: OffsetDateTime,
 ) -> ApiResult<(EndkundenAngebot, serde_json::Value)> {
     let fehlend = fehlende_angaben(input);
     if !fehlend.is_empty() {
@@ -436,12 +437,16 @@ async fn pruefe_bestellung(
     if !preisblatt_falsch.is_empty() {
         return Err(dokument_unbekannt(preisblatt_falsch));
     }
+    let vertragsschluss = mako_fristen::berlin_date(jetzt);
+    let fruehestens = fruehestens_fuer(ctx, input, &angebot.sparte, vertragsschluss)?
+        .datum
+        .max(angebot.lieferbeginn_fruehestens);
     if let Some(a) = endkunden_angebot::pruefe(
         &angebot,
         &input.angebot_ref.sha256,
         input.kunde.malo_id.as_deref(),
         input.gewuenschter_lieferbeginn,
-        OffsetDateTime::now_utc(),
+        jetzt,
     ) {
         return Err(match a {
             Abweichung::Hash => ApiError::unprocessable(
@@ -457,15 +462,14 @@ async fn pruefe_bestellung(
             Abweichung::MaloId => ApiError::unprocessable("the order's MaLo-ID is not the offer's")
                 .with_code("malo_id_abweichend")
                 .with_fields(serde_json::json!({ "angebot_malo_id": angebot.malo_id })),
-            Abweichung::LieferbeginnZuFrueh(d) => lieferbeginn_zu_frueh(d),
+            Abweichung::LieferbeginnZuFrueh(_) => lieferbeginn_zu_frueh(fruehestens),
         });
     }
-    let fruehestens = fruehestens_fuer(ctx, input, &angebot.sparte, mako_fristen::heute()).datum;
     if input.gewuenschter_lieferbeginn < fruehestens {
         return Err(lieferbeginn_zu_frueh(fruehestens));
     }
     komponente(input, &angebot)
-        .pruefe_vertriebsangaben("SONDERVERTRAG", mako_fristen::heute())
+        .pruefe_vertriebsangaben("SONDERVERTRAG", vertragsschluss)
         .map_err(|a| ApiError::unprocessable(a.message).with_code(a.code))?;
     let fehlend = anmeldung_fehlend(input, &angebot);
     if !fehlend.is_empty() {
@@ -518,7 +522,7 @@ pub struct Fruehestens {
 ///   and without the express request, the day after the Widerrufsfrist ends
 ///   (§ 357a Abs. 2 Satz 1 Nr. 1 BGB), computed as if the contract came about
 ///   on `vertragsschluss`.
-#[must_use]
+#[must_use = "the earliest date or its calculation error must be handled"]
 pub fn fruehester_lieferbeginn(
     policy: LieferbeginnInWiderrufsfrist,
     sparte: &str,
@@ -527,46 +531,52 @@ pub fn fruehester_lieferbeginn(
     verlangt: bool,
     belehrung_angezeigt: bool,
     vertragsschluss: Date,
-) -> Fruehestens {
-    let mako_sparte = if sparte == "GAS" {
-        mako_fristen::Sparte::Gas
-    } else {
-        mako_fristen::Sparte::Strom
+) -> ApiResult<Fruehestens> {
+    let mako_sparte = match sparte {
+        "GAS" => mako_fristen::Sparte::Gas,
+        "STROM" => mako_fristen::Sparte::Strom,
+        _ => {
+            return Err(ApiError::unprocessable("sparte must be STROM or GAS")
+                .with_code("sparte_ungueltig"));
+        }
     };
-    let mut grenzen = vec![Grenze {
+    let outside_calendar = || {
+        ApiError::unprocessable("The supply start lies outside the supported calendar")
+            .with_code("lieferbeginn_nicht_berechenbar")
+    };
+    let vorlauf = Grenze {
         regel: "vorlauf",
         datum: mako_fristen::vorlauf::fruehester_lieferbeginn(
             mako_sparte,
             wechsel,
             vertragsschluss,
             CAL,
-        ),
+        )
+        .ok_or_else(outside_calendar)?,
         quelle: if mako_sparte == mako_fristen::Sparte::Gas {
-            "AWH GeLi Gas 2.0 Kap. 2.5.2 SD Lieferbeginn Nr. 1"
+            "AWH GeLi Gas 1.2 Kap. 1.7 S. 16–17 und Kap. 2.5.2 Nr. 1 S. 38–39"
         } else {
             "BK6-24-174 GPKE Teil 2 Kap. 2.1.2 SD Lieferbeginn Nr. 1"
         },
-    }];
+    };
+    let mut datum = vorlauf.datum;
+    let mut grenzen = vec![vorlauf];
     if verbraucher && !verlangt && policy != LieferbeginnInWiderrufsfrist::Immer {
-        let frist = mako_fristen::vorlauf::widerrufsfrist(
+        let frist = mako_fristen::vorlauf::checked_widerrufsfrist(
             vertragsschluss,
             belehrung_angezeigt.then_some(vertragsschluss),
             CAL,
-        );
-        if let Some(tag) = frist.ende.next_day() {
-            grenzen.push(Grenze {
-                regel: "widerrufsfrist",
-                datum: tag,
-                quelle: "§ 357a Abs. 2 Satz 1 Nr. 1 BGB",
-            });
-        }
+        )
+        .ok_or_else(outside_calendar)?;
+        let tag = frist.ende.next_day().ok_or_else(outside_calendar)?;
+        datum = datum.max(tag);
+        grenzen.push(Grenze {
+            regel: "widerrufsfrist",
+            datum: tag,
+            quelle: "§ 357a Abs. 2 Satz 1 Nr. 1 BGB",
+        });
     }
-    let datum = grenzen
-        .iter()
-        .map(|g| g.datum)
-        .max()
-        .unwrap_or(vertragsschluss);
-    Fruehestens { datum, grenzen }
+    Ok(Fruehestens { datum, grenzen })
 }
 
 /// [`fruehester_lieferbeginn`] for an order, with this deployment's policy.
@@ -575,7 +585,7 @@ fn fruehestens_fuer(
     input: &BestellungInput,
     sparte: &str,
     vertragsschluss: Date,
-) -> Fruehestens {
+) -> ApiResult<Fruehestens> {
     fruehester_lieferbeginn(
         ctx.cfg.policy.lieferbeginn_in_widerrufsfrist.get(),
         sparte,
@@ -993,7 +1003,15 @@ pub async fn annehmen(
         .ok_or_else(|| internal(anyhow::anyhow!("Bestellnachweis of {id} missing")))?;
     // The Frist starts at this acceptance, so the Lieferbeginn bound is
     // decided against it.
-    let fruehestens = fruehestens_fuer(&ctx, &input, &angebot.sparte, mako_fristen::heute()).datum;
+    let angenommen_am = OffsetDateTime::now_utc();
+    let fruehestens = fruehestens_fuer(
+        &ctx,
+        &input,
+        &angebot.sparte,
+        mako_fristen::berlin_date(angenommen_am),
+    )?
+    .datum
+    .max(angebot.lieferbeginn_fruehestens);
     if input.gewuenschter_lieferbeginn < fruehestens {
         return Err(lieferbeginn_zu_frueh(fruehestens));
     }
@@ -1004,7 +1022,7 @@ pub async fn annehmen(
         &input,
         &angebot,
         &nachweis,
-        OffsetDateTime::now_utc(),
+        angenommen_am,
         body.bonitaet_ref.as_deref(),
     )
     .await?;
@@ -1579,13 +1597,44 @@ mod fruehestens_tests {
                 false,
                 true,
                 FREITAG,
-            );
+            )
+            .unwrap();
             assert_eq!(
                 f.datum,
-                mako_fristen::vorlauf::fruehester_lieferbeginn(ms, wechsel, FREITAG, CAL),
+                mako_fristen::vorlauf::fruehester_lieferbeginn(ms, wechsel, FREITAG, CAL).unwrap(),
                 "{sparte} {wechsel}"
             );
             assert_eq!(f.grenzen.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_gas_order_observes_the_ten_full_werktage_in_the_published_example() {
+        let submitted = time::macros::date!(2016 - 07 - 04);
+        let day = |wechsel| {
+            fruehester_lieferbeginn(
+                LieferbeginnInWiderrufsfrist::Immer,
+                "GAS",
+                wechsel,
+                false,
+                false,
+                true,
+                submitted,
+            )
+            .unwrap()
+            .datum
+        };
+        assert_eq!(day(true), time::macros::date!(2016 - 07 - 19));
+        assert_eq!(day(false), submitted);
+    }
+
+    #[test]
+    fn a_missing_sparte_or_unrepresentable_bound_offers_no_date() {
+        let policy = LieferbeginnInWiderrufsfrist::NurAufVerlangen;
+        for (sparte, day) in [("OTHER", FREITAG), ("GAS", Date::MAX), ("STROM", Date::MAX)] {
+            assert!(
+                fruehester_lieferbeginn(policy, sparte, false, true, false, false, day).is_err()
+            );
         }
     }
 
@@ -1594,11 +1643,13 @@ mod fruehestens_tests {
     #[test]
     fn a_consumer_waits_for_the_widerrufsfrist_unless_asked() {
         let policy = LieferbeginnInWiderrufsfrist::NurAufVerlangen;
-        let ohne = fruehester_lieferbeginn(policy, "STROM", true, true, false, true, FREITAG);
+        let ohne =
+            fruehester_lieferbeginn(policy, "STROM", true, true, false, true, FREITAG).unwrap();
         let frist = mako_fristen::vorlauf::widerrufsfrist(FREITAG, Some(FREITAG), CAL);
         assert_eq!(Some(ohne.datum), frist.ende.next_day());
         assert_eq!(ohne.grenzen.len(), 2);
-        let mit = fruehester_lieferbeginn(policy, "STROM", true, true, true, true, FREITAG);
+        let mit =
+            fruehester_lieferbeginn(policy, "STROM", true, true, true, true, FREITAG).unwrap();
         assert_eq!(mit.datum, date!(2026 - 11 - 24), "LFW24 from a Friday");
         let immer = fruehester_lieferbeginn(
             LieferbeginnInWiderrufsfrist::Immer,
@@ -1608,7 +1659,8 @@ mod fruehestens_tests {
             false,
             true,
             FREITAG,
-        );
+        )
+        .unwrap();
         assert_eq!(immer.datum, mit.datum);
     }
 }

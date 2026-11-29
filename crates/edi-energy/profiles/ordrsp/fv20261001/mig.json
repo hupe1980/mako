@@ -8,6 +8,7 @@
   "schema_version": 2,
   "source": {
     "file": "ORDRSP_MIG_1.4c.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "947756afccc6cc3c2c306bb0340a65f1508d2cd37485cc59f272721fef3747f4",
     "title": "ORDRSP MIG 1.4c"
   },

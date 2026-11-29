@@ -16,21 +16,14 @@ use mako_engine::{ids::TenantId, store_slatedb::SlateDbStore};
 use makod::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};
 
 const OWN_MP: &str = "9900357000004";
-const MALO: &str = "51238696012";
 
 /// A minimal QUOTES Angebot for `pid` carrying the MaLo in a LOC segment.
 fn quotes(pid: u32) -> String {
-    format!(
-        "UNB+UNOC:3+4012345000023:14+9900357000004:500+230101:0000+1'\
-UNH+1+QUOTES:D:10A:UN:1.3c'\
-BGM+310+000{pid}'\
-DTM+137:202301010000?+00:303'\
-RFF+Z13:{pid}'\
-NAD+MS+4012345000023::293'\
-NAD+MR+9900357000004::293'\
-LOC+172+{MALO}'\
-UNT+8+1'\
-UNZ+1+1'"
+    super::support::profile_wire(
+        edi_energy::MessageType::Quotes,
+        pid,
+        "4012345000023",
+        OWN_MP,
     )
 }
 

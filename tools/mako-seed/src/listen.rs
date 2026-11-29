@@ -64,8 +64,8 @@ fn parse(args: &[String]) -> anyhow::Result<Args> {
 
 /// The event in `body`, if it carries a valid signature under `secret`; else
 /// why not.
-fn verified(secret: &[u8], headers: &HeaderMap, body: &[u8]) -> Result<Value, String> {
-    mako_service::webhook::verify_request(Some(secret), headers, body)
+fn verified(secret: &str, headers: &HeaderMap, body: &[u8]) -> Result<Value, String> {
+    mako_service::webhook::verify_configured_request(Some(secret), headers, body)
         .map_err(|e| e.to_string())?;
     serde_json::from_slice(body).map_err(|e| format!("not a JSON CloudEvent: {e}"))
 }
@@ -76,11 +76,7 @@ struct Receiver {
 }
 
 async fn receive(State(r): State<Arc<Receiver>>, headers: HeaderMap, body: Bytes) -> StatusCode {
-    match verified(
-        &mako_service::webhook::signing_key(&r.secret),
-        &headers,
-        &body,
-    ) {
+    match verified(&r.secret, &headers, &body) {
         Ok(event) => {
             let field = |k: &str| event.get(k).and_then(Value::as_str).unwrap_or("");
             println!(
@@ -210,7 +206,9 @@ mod tests {
     fn signed(secret: &[u8], body: &[u8]) -> HeaderMap {
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         let mut h = HeaderMap::new();
-        for (name, value) in mako_service::webhook::headers(secret, "evt-1", now, body) {
+        for (name, value) in
+            mako_service::webhook::headers(secret, "evt-1", now, body).expect("sign fixture")
+        {
             h.insert(
                 HeaderName::from_static(name),
                 HeaderValue::from_str(&value).expect("header value"),
@@ -222,7 +220,7 @@ mod tests {
     #[test]
     fn a_delivery_signed_with_the_subscription_secret_is_printed() {
         let body = br#"{"type":"de.mako.markt.malo.updated","subject":"51238696012","data":{}}"#;
-        let event = verified(b"s3cret", &signed(b"s3cret", body), body).expect("verifies");
+        let event = verified("s3cret", &signed(b"s3cret", body), body).expect("verifies");
         assert_eq!(event["type"], "de.mako.markt.malo.updated");
     }
 
@@ -231,19 +229,19 @@ mod tests {
     #[test]
     fn a_delivery_signed_with_the_issued_secret_verifies() {
         let secret = "whsec_c2VjcmV0LWtleS1ieXRlcw==";
-        let key = mako_service::webhook::signing_key(secret);
+        let key = mako_service::webhook::signing_key(secret).expect("issued key");
         assert_eq!(key, b"secret-key-bytes");
         let body = br#"{"type":"de.mako.markt.malo.updated","data":{}}"#;
-        assert!(verified(&key, &signed(&key, body), body).is_ok());
+        assert!(verified(secret, &signed(&key, body), body).is_ok());
     }
 
     #[test]
     fn a_tampered_body_or_another_secret_is_refused() {
         let body = br#"{"type":"de.mako.markt.malo.updated","data":{}}"#;
         let headers = signed(b"s3cret", body);
-        assert!(verified(b"s3cret", &headers, br#"{"type":"forged"}"#).is_err());
-        assert!(verified(b"other", &headers, body).is_err());
-        assert!(verified(b"s3cret", &HeaderMap::new(), body).is_err());
+        assert!(verified("s3cret", &headers, br#"{"type":"forged"}"#).is_err());
+        assert!(verified("other", &headers, body).is_err());
+        assert!(verified("s3cret", &HeaderMap::new(), body).is_err());
     }
 
     #[test]

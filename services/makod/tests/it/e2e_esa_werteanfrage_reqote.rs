@@ -27,7 +27,7 @@ fn registry() -> MpIdRegistry {
     .expect("registry")
 }
 
-fn render(payload: serde_json::Value) -> Result<String, String> {
+fn render_bytes(payload: serde_json::Value) -> Result<Vec<u8>, String> {
     let msg = OutboxMessage::new(
         StreamId::new("process/esa-werteanfrage"),
         ProcessId::new(),
@@ -40,8 +40,12 @@ fn render(payload: serde_json::Value) -> Result<String, String> {
         payload,
     );
     render_to_wire_bytes(&msg, &registry())
-        .map(|out| String::from_utf8(out.bytes).expect("UTF-8 wire"))
+        .map(|out| out.bytes)
         .map_err(|e| e.to_string())
+}
+
+fn render(payload: serde_json::Value) -> Result<String, String> {
+    render_bytes(payload).map(|wire| String::from_utf8(wire).expect("ASCII fixture"))
 }
 
 fn werteanfrage() -> serde_json::Value {
@@ -55,6 +59,32 @@ fn werteanfrage() -> serde_json::Value {
         "contact": "Acme ESA Service",
         "contact_comm": "mako@acme-esa.example",
     })
+}
+
+#[test]
+fn the_msb_uses_the_ingress_instant_and_requires_the_requested_start() {
+    use mako_wim::wertebestellung::WertebestellungCommand;
+
+    let received = time::macros::datetime!(2026-08-28 22:30 UTC);
+    let adapter = makod::adapters::wim_wertebestellung_registry(received);
+    let fv = mako_engine::version::FormatVersion::new("FV2026-04-01");
+    let wire = render(werteanfrage()).expect("35003 renders");
+    let message = edi_energy::parse(wire.as_bytes()).unwrap();
+    let WertebestellungCommand::ReceiveAnfrage {
+        quittung,
+        gegenstand,
+        ..
+    } = adapter.dispatch(&message, &fv).unwrap()
+    else {
+        panic!("expected a Werteanfrage");
+    };
+    assert_eq!(quittung.received_at, received);
+    assert_eq!(gegenstand.wunschtermin, time::macros::date!(2026 - 09 - 01));
+
+    let without_start = wire.replace("DTM+76:", "DTM+999:");
+    let incomplete = edi_energy::parse(without_start.as_bytes()).unwrap();
+    let error = adapter.dispatch(&incomplete, &fv).unwrap_err();
+    assert!(error.to_string().contains("DTM+76"), "{error}");
 }
 
 #[test]
@@ -128,4 +158,75 @@ fn the_pruefidentifikator_travels_in_rff_z13_not_bgm() {
         !wire.contains("BGM+Z57+35003"),
         "BGM DE 1004 must be a Dokumentennummer, not the PID:\n{wire}"
     );
+}
+
+#[test]
+fn the_msb_receives_the_complete_smgw_target_from_the_requested_line() {
+    use mako_wim::wertebestellung::WertebestellungCommand;
+
+    let mut payload = werteanfrage();
+    let issuer = format!("CN={} + Stadtwerk", "A".repeat(508));
+    let subject = format!("CN={}?:EMT", "B".repeat(510));
+    payload["messprodukt"] = "9991000001216".into();
+    payload["location"] = "DE00056266802AO6G56M11SN51G21M24S".into();
+    payload["smgw"] = serde_json::json!({
+        "uri_ipv4": "https://192.0.2.1:443",
+        "uri_ipv6": "https://[2001:db8::1]:443",
+        "zertifikat_aussteller": issuer, "zertifikat_nutzer": subject,
+        "schwellwerte": [{"position_code": "9991000001042", "oberer": "207.22", "unterer": "168.81"}]
+    });
+    let adapter = makod::adapters::wim_wertebestellung_registry(
+        time::macros::datetime!(2026-08-28 22:30 UTC),
+    );
+    let fv = mako_engine::version::FormatVersion::new("FV2026-10-01");
+    let dispatch = |wire: &str| {
+        let message = edi_energy::parse(wire.as_bytes()).unwrap();
+        let WertebestellungCommand::ReceiveAnfrage { gegenstand, .. } =
+            adapter.dispatch(&message, &fv).unwrap()
+        else {
+            panic!("expected Werteanfrage")
+        };
+        gegenstand
+    };
+    let wire = render(payload.clone()).unwrap();
+    let report =
+        edi_energy::EdiEnergyMessage::validate(&edi_energy::parse(wire.as_bytes()).unwrap())
+            .unwrap();
+    assert!(
+        report.is_sendable(),
+        "{:?}",
+        report.sending_refusals().collect::<Vec<_>>()
+    );
+    let order = dispatch(&wire);
+    let target = order.smgw.unwrap();
+    assert_eq!(serde_json::to_value(target).unwrap(), payload["smgw"]);
+
+    // Moving the delivery group to another LIN must not attach it to the order.
+    let other_line = wire.replace("LIN+1+Z68", "LIN+1+Z67");
+    assert!(dispatch(&other_line).smgw.is_none());
+    let invalid_name = wire.replace("FTX+Z23+++", "FTX+Z23+++a:b:c:d:e:");
+    assert!(dispatch(&invalid_name).smgw.is_none());
+
+    let start = wire.find("FTX+Z17+++").unwrap() + "FTX+Z17+++".len();
+    let end = start + wire[start..].find('\'').unwrap();
+    for incomplete in [":v6", "v4:", "v4", " :v6", "v4: "] {
+        let mut changed = wire.clone();
+        changed.replace_range(start..end, incomplete);
+        assert!(dispatch(&changed).smgw.is_none(), "{incomplete:?}");
+    }
+
+    let latin1 = format!("CN={}", "ä".repeat(512));
+    payload["smgw"]["zertifikat_nutzer"] = latin1.clone().into();
+    let bytes = render_bytes(payload.clone()).unwrap();
+    assert!(bytes.contains(&0xe4));
+    let message = edi_energy::parse(&bytes).unwrap();
+    let WertebestellungCommand::ReceiveAnfrage { gegenstand, .. } =
+        adapter.dispatch(&message, &fv).unwrap()
+    else {
+        panic!("expected Werteanfrage")
+    };
+    assert_eq!(gegenstand.smgw.unwrap().zertifikat_nutzer, latin1);
+
+    payload["smgw"]["zertifikat_nutzer"] = "B".repeat(2561).into();
+    assert!(render(payload).unwrap_err().contains("FTX+Z23"));
 }

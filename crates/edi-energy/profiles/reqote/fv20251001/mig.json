@@ -8,6 +8,7 @@
   "schema_version": 2,
   "source": {
     "file": "REQOTE_MIG_1.3c.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "6447176dbec93c80a750de98c81cd0d6168c345119c39d8054ad85d66279c631",
     "title": "REQOTE MIG 1.3c"
   },
@@ -598,6 +599,7 @@
           "status": "R"
         }
       ],
+      "example": "FTX+Z13++KWH!200_22!KW+https?://www.stadtwerke-xy.de/Vollmacht_asd3dgfjh2esdf!?+_23e8rodfhjewrqretgf:X:X:X:X'",
       "max": 1,
       "name": "Vollmacht des Kunden",
       "nr": "00010",
@@ -2220,6 +2222,7 @@
               "status": "R"
             }
           ],
+          "example": "FTX+Z23+++L = Stadt, SERIALNUMBER = 1, C = DE,OU = Firma GmbH, O = SM-PKI-DE,CN = Firma.EMT.Erweiterung:X:X:X:X'",
           "max": 1,
           "name": "Zertifikatsnutzer (Subject)",
           "nr": "00042",

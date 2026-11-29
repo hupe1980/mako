@@ -61,6 +61,8 @@
 pub mod mako {
     /// A MaKo market process was started (first outbound message built).
     pub const PROCESS_INITIATED: &str = "de.mako.engine.process.initiated";
+    /// The counterparty answered and the process still has work to complete.
+    pub const PROCESS_ANSWERED: &str = "de.mako.engine.process.answered";
     /// Happy path finished — the process reached its terminal success state.
     pub const PROCESS_COMPLETED: &str = "de.mako.engine.process.completed";
     /// Unrecoverable failure — the process was cancelled/failed.
@@ -714,6 +716,7 @@ pub fn all() -> &'static [&'static str] {
     &[
         // de.mako.engine.*
         mako::PROCESS_INITIATED,
+        mako::PROCESS_ANSWERED,
         mako::PROCESS_COMPLETED,
         mako::PROCESS_FAILED,
         mako::APERAK_ACCEPTED,

@@ -147,6 +147,8 @@ pub enum ErpEventType {
     AntwortfristAbgelaufen,
     /// A CONTRL syntax acknowledgement was received.
     ContrlReceived,
+    /// A business answer arrived and follow-up work remains.
+    ProcessAnswered,
     /// The process reached its terminal success state
     /// (e.g. Lieferbeginn/Lieferende confirmed).
     ProcessCompleted,
@@ -220,6 +222,7 @@ impl ErpEventType {
             Self::AperakRejected { .. } => "aperak_rejected",
             Self::AntwortfristAbgelaufen => "antwortfrist_abgelaufen",
             Self::ContrlReceived => "contrl_received",
+            Self::ProcessAnswered => "process_answered",
             Self::ProcessCompleted => "process_completed",
             Self::MaloIdentified => "malo_identified",
             Self::ProcessFailed { .. } => "process_failed",
@@ -246,6 +249,7 @@ impl ErpEventType {
             Self::AperakRejected { .. } => mako_events::mako::APERAK_REJECTED,
             Self::AntwortfristAbgelaufen => mako_events::mako::ANTWORTFRIST_ABGELAUFEN,
             Self::ContrlReceived => mako_events::mako::CONTRL_RECEIVED,
+            Self::ProcessAnswered => mako_events::mako::PROCESS_ANSWERED,
             Self::ProcessCompleted => mako_events::mako::PROCESS_COMPLETED,
             Self::MaloIdentified => mako_events::mako::MALO_IDENTIFIED,
             Self::ProcessFailed { .. } => mako_events::mako::PROCESS_FAILED,

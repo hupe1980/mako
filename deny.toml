@@ -25,7 +25,7 @@ allow = [
     "CDLA-Permissive-2.0",
     "MIT-0",
     # 0BSD: public-domain-like permissive license, used by mailparse and quoted_printable
-    # (transitive deps via asx-rs). Acceptable for commercial use — effectively no conditions.
+    # (transitive deps via asx). Acceptable for commercial use — effectively no conditions.
     "0BSD",
     # bzip2-1.0.6: bzip2 compression library license — BSD-like, no restrictions.
     # Introduced as a transitive dep via parquet/iceberg compression codecs.
@@ -63,7 +63,7 @@ allow-wildcard-paths = true
 deny = [
     # openssl-sys (and its peers openssl, openssl-macros) is banned for general
     # TLS use. The workspace uses rustls-tls for its HTTP clients (reqwest,
-    # object_store). openssl is an ACCEPTED exception inside asx-rs, the AS4
+    # object_store). openssl is an ACCEPTED exception inside asx, the AS4
     # layer: its WS-Security XML cryptography (ECDSA signing, ECDH-ES, X.509
     # handling) and, since 0.17, its built-in AS4 HTTPS client — mutual TLS on
     # BrainpoolP256r1 under BSI TR-03116-3 (BDEW AS4-Profil 1.2 Kap. 2.2.6.1),
@@ -71,13 +71,13 @@ deny = [
     #
     # The `wrappers` field permits a banned crate when it is pulled only by the
     # listed direct parents.  Provenance chain:
-    #   asx-rs → openssl → openssl-sys
-    #   asx-rs → tokio-openssl → openssl, openssl-sys (the client's async TLS stream)
-    #   asx-rs → openssl → openssl-macros (proc-macro companion)
+    #   asx → openssl → openssl-sys
+    #   asx → tokio-openssl → openssl, openssl-sys (the client's async TLS stream)
+    #   asx → openssl → openssl-macros (proc-macro companion)
     # If any OTHER crate pulls openssl into the tree, cargo deny will still fail.
-    { name = "openssl",        wrappers = ["asx-rs", "tokio-openssl"], reason = "C-linked OpenSSL forbidden for general TLS; permitted only inside asx-rs — WS-Security crypto and the AS4 Brainpool mutual-TLS client" },
-    { name = "openssl-sys",    wrappers = ["openssl", "tokio-openssl"], reason = "C-binding companion to openssl 0.10; same asx-rs exception" },
-    { name = "openssl-macros", wrappers = ["openssl"],      reason = "proc-macro companion to openssl 0.10; same asx-rs exception" },
+    { name = "openssl",        wrappers = ["asx", "tokio-openssl"], reason = "C-linked OpenSSL forbidden for general TLS; permitted only inside asx — WS-Security crypto and the AS4 Brainpool mutual-TLS client" },
+    { name = "openssl-sys",    wrappers = ["openssl", "tokio-openssl"], reason = "C-binding companion to openssl 0.10; same asx exception" },
+    { name = "openssl-macros", wrappers = ["openssl"],      reason = "proc-macro companion to openssl 0.10; same asx exception" },
 ]
 
 # ── Skip entries for unavoidable transitive duplicates ───────────────────────
@@ -88,7 +88,7 @@ deny = [
 # ── jsonwebtoken (mako-service OIDC) on the 2022 RustCrypto generation ──────
 # jsonwebtoken 11.1 verifies on p256 0.13 / ed25519-dalek 2 / rsa 0.9, which
 # pull the sha2 0.10 / digest 0.10 chain; energy-api signs on the patched p256
-# 0.14, asx-rs, lopdf and agentplane are on sha2 0.11 / digest 0.11. The two
+# 0.14, asx, lopdf and agentplane are on sha2 0.11 / digest 0.11. The two
 # chains share no key material. Resolves when jsonwebtoken moves to
 # elliptic-curve 0.14.
 [[bans.skip-tree]]
@@ -124,12 +124,12 @@ reason  = "jsonwebtoken 11 (mako-service JWT/OIDC) pins pem 3; reqsign-azure-sto
 [[bans.skip]]
 name    = "sha2"
 version = "0.10"
-reason  = "sqlx, jsonwebtoken, krafka, meterstore and mako's own crates use sha2 0.10; asx-rs, lopdf, agentplane and p256 0.14 use 0.11."
+reason  = "sqlx, jsonwebtoken, meterstore and mako's own crates use sha2 0.10. Krafka, asx, lopdf, agentplane and p256 0.14 use 0.11."
 
 [[bans.skip]]
 name    = "sha2"
 version = "0.11"
-reason  = "asx-rs, lopdf, agentplane and p256 0.14 (RustCrypto 2024 generation) use sha2 0.11 — see the sha2 0.10 entry."
+reason  = "asx, lopdf, agentplane and p256 0.14 (RustCrypto 2024 generation) use sha2 0.11 — see the sha2 0.10 entry."
 
 [[bans.skip]]
 name    = "digest"
@@ -154,7 +154,7 @@ reason  = "sha2 0.10, sha1 0.10, aes 0.8 and curve25519-dalek 4 use cpufeatures 
 [[bans.skip]]
 name    = "hmac"
 version = "0.12"
-reason  = "jsonwebtoken, krafka, meterstore, mako-service and rfc6979 0.4 (p256 0.13) use hmac 0.12; sqlx-postgres 0.9, reqsign, agentplane and rfc6979 0.6 (p256 0.14) use 0.13."
+reason  = "jsonwebtoken, meterstore and rfc6979 0.4 (p256 0.13) use hmac 0.12. Krafka, sqlx-postgres 0.9, reqsign, agentplane and rfc6979 0.6 (p256 0.14) use 0.13."
 
 [[bans.skip]]
 name    = "hmac"
@@ -184,7 +184,7 @@ reason  = "syntect (via typst-library) pins fancy-regex 0.16; jsonschema uses 0.
 
 [[bans.skip]]
 name    = "roxmltree"
-reason  = "fontdb → fontconfig-parser (Typst's font discovery) is on roxmltree 0.20; asx-rs, en16931-formats and usvg use 0.21."
+reason  = "fontdb → fontconfig-parser (Typst's font discovery) is on roxmltree 0.20; asx, en16931-formats and usvg use 0.21."
 
 [[bans.skip]]
 name    = "fearless_simd"
@@ -218,7 +218,7 @@ reason  = "The version redispatch-xml, sepa, object_store and opendal-core share
 [[bans.skip]]
 name    = "synstructure"
 version = "0.13"
-reason  = "asn1-rs-derive (asx-rs → x509-parser) pins synstructure 0.13; yoke-derive and zerofrom-derive (ICU, via typst) use 0.14. Proc-macro only — never linked into a binary."
+reason  = "asn1-rs-derive (asx → x509-parser) pins synstructure 0.13; yoke-derive and zerofrom-derive (ICU, via typst) use 0.14. Proc-macro only — never linked into a binary."
 
 [[bans.skip]]
 name    = "miniz_oxide"
@@ -229,7 +229,7 @@ reason  = "apache-avro (iceberg → meterstore → edmd) and png (Typst's image 
 [[bans.skip]]
 name    = "sqlx"
 version = "=0.8"
-reason  = "mako is on sqlx 0.9; meterstore 0.16 and iceberg-catalog-sql 0.11 (the cold-tier SQL catalogue, its own pool) still pull 0.8. No sqlx type crosses meterstore's API."
+reason  = "MeterStore's Iceberg SQL catalogue uses sqlx 0.8. MeterStore and mako services use sqlx 0.9 for their own tables."
 
 [[bans.skip]]
 name    = "sqlx-core"
@@ -374,32 +374,32 @@ reason  = "foyer 0.22 (slatedb, makod's engine store) uses asyncband 0.7; reqsig
 [[bans.skip]]
 name    = "aes-gcm"
 version = "=0.10"
-reason  = "iceberg 0.11 pins aes-gcm 0.10; asx-rs (AS4) uses 0.11. Resolves when iceberg updates its aes-gcm dependency."
+reason  = "iceberg 0.11 pins aes-gcm 0.10; asx (AS4) uses 0.11. Resolves when iceberg updates its aes-gcm dependency."
 
 [[bans.skip]]
 name    = "aead"
 version = "=0.5"
-reason  = "Companion of aes-gcm 0.10 (iceberg); asx-rs uses the aead 0.6 stack."
+reason  = "Companion of aes-gcm 0.10 (iceberg); asx uses the aead 0.6 stack."
 
 [[bans.skip]]
 name    = "ctr"
 version = "=0.9"
-reason  = "Companion of aes-gcm 0.10 (iceberg); asx-rs uses ctr 0.10."
+reason  = "Companion of aes-gcm 0.10 (iceberg); asx uses ctr 0.10."
 
 [[bans.skip]]
 name    = "ghash"
 version = "=0.5"
-reason  = "Companion of aes-gcm 0.10 (iceberg); asx-rs uses ghash 0.6."
+reason  = "Companion of aes-gcm 0.10 (iceberg); asx uses ghash 0.6."
 
 [[bans.skip]]
 name    = "polyval"
 version = "=0.6"
-reason  = "Companion of aes-gcm 0.10 (iceberg); asx-rs uses polyval 0.7."
+reason  = "Companion of aes-gcm 0.10 (iceberg); asx uses polyval 0.7."
 
 [[bans.skip]]
 name    = "universal-hash"
 version = "=0.5"
-reason  = "Companion of aes-gcm 0.10 (iceberg); asx-rs uses universal-hash 0.6."
+reason  = "Companion of aes-gcm 0.10 (iceberg); asx uses universal-hash 0.6."
 
 [[bans.skip]]
 name    = "aes"
@@ -502,7 +502,7 @@ reason  = "ring, jsonwebtoken, rand_core 0.6 and const-random-macro use getrando
 [[bans.skip]]
 name    = "getrandom"
 version = "0.3"
-reason  = "rand_core 0.9, ahash, asx-rs, doubleentry and jsonschema use getrandom 0.3; rand 0.10, uuid and tempfile use 0.4."
+reason  = "rand_core 0.9, ahash, asx, doubleentry and jsonschema use getrandom 0.3; rand 0.10, uuid and tempfile use 0.4."
 
 [[bans.skip]]
 name    = "rand"
@@ -597,7 +597,7 @@ reason  = "lalrpop (cedar-policy-core's build) uses petgraph 0.7; datafusion use
 [[bans.skip]]
 name    = "nom"
 version = "7"
-reason  = "x509-parser (via asx-rs, the AS4 layer) depends on nom 7 through asn1-rs/der-parser; lopdf (en16931-formats) is on nom 8."
+reason  = "x509-parser (via asx, the AS4 layer) depends on nom 7 through asn1-rs/der-parser; lopdf (en16931-formats) is on nom 8."
 
 [[bans.skip]]
 name    = "unicode-width"
@@ -736,7 +736,7 @@ ignore = [
     # → opendal → reqsign-google signs a service-account JWT with the operator's
     # key, locally, about once per access-token lifetime, over a request no
     # attacker shapes or times — and not at all under workload identity. AS4
-    # cryptography runs on OpenSSL through asx-rs. Resolve when rsa ships a
+    # cryptography runs on OpenSSL through asx. Resolve when rsa ships a
     # constant-time implementation.
     { id = "RUSTSEC-2023-0071", reason = "rsa Marvin timing attack; jsonwebtoken verifies with public keys only, and edmd's GCS cold tier signs a service-account JWT locally on a schedule no attacker can trigger or time" },
     # RUSTSEC-2024-0449: unsafe-libyaml unmaintained (no fixed version).

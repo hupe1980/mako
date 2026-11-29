@@ -60,21 +60,24 @@ function Zeile({ e }: { e: Eintrag }) {
     queryKey: [rolle, "processd", "get_queue_entry", freigabe],
     queryFn: () => call("processd", "get_queue_entry", { id: freigabe ?? "" }),
     enabled: freigabe !== null,
+    refetchInterval: (query) => (query.state.data?.pending_delivery ? 5_000 : false),
     retry: false,
   });
+  const entry = q.data?.marktrolle === ROLLEN[rolle].marktrolle ? q.data : undefined;
   const ausgang = !freigabe
     ? k.inDerListe
     : q.isPending
       ? k.fragt
-      : q.isError || !q.data
+      : q.isError || !entry
         ? k.unbekannt
-        : k.status(q.data.status, q.data.decided_by);
+        : k.status(entry.status, entry.decided_by);
   return (
     <li className="text-body text-text">
       <span className="font-semibold">
         {eintrag(t.aktionen.art, e.key.split("/")[0] ?? "", t.prozessAnsicht.entscheidung)}
       </span>{" "}
       — {ausgang}
+      {entry?.pending_delivery && ` ${t.freigabenAnsicht.versand[entry.pending_delivery]}`}
     </li>
   );
 }

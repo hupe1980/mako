@@ -1,4 +1,4 @@
-//! One local MP-ID and the `asx-rs` client built for it.
+//! One local MP-ID and the `asx` client built for it.
 //!
 //! A receiving MSH checks that the signing certificate's subject OU carries
 //! the `eb:From` MP-ID (BDEW AS4-Profil 1.2 Kap. 2.3.2, 2.3.4.4; Regelungen zum
@@ -34,7 +34,7 @@ pub struct LocalIdentity {
     pub tls: asx::KeyPair,
 }
 
-/// The `asx-rs` builder for `identity`: `Profile::bdew()` capped at
+/// The `asx` builder for `identity`: `Profile::bdew()` capped at
 /// [`MAX_MESSAGE_BYTES`](crate::constants::MAX_MESSAGE_BYTES), the SM-PKI root
 /// as the only trust anchor, the CCRL-S(Root) as CRL signer, the TLS key pair
 /// as the client identity and every partner of `partners`.

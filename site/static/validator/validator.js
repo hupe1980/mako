@@ -155,13 +155,17 @@ function show(answer, source) {
   const messages = answer.ok.nachrichten;
   if (current >= messages.length) current = 0;
   if (messages.length > 1) {
+    const passed = messages.filter(m => m.sendbar).length;
     result.append(
+      el("p", { class: `ps-batch ${answer.ok.sendbar ? "ok" : "blocked"}` },
+        fill(UI.interchange_ready, { passed, n: messages.length })),
       el("div", { class: "ps-tabs", role: "tablist", "aria-label": UI.messages },
         messages.map((m, i) =>
           el("button", {
             role: "tab",
             "aria-selected": String(i === current),
-            class: `ps-tab ${m.gueltig ? "ok" : "bad"}`,
+            class: `ps-tab ${verdictState(m)}`,
+            "aria-label": [`${i + 1} · ${m.typ ?? "?"} ${m.pid ?? ""}`, m.gueltig && !m.sendbar && (m.ahb_geprueft ? UI.fix_format : UI.no_column)].filter(Boolean).join(" · "),
             onclick: () => { current = i; run(); },
           }, `${i + 1} · ${m.typ ?? "?"} ${m.pid ?? ""}`),
         ),
@@ -176,16 +180,21 @@ function show(answer, source) {
   result.append(verdict(m), body(m, source));
 }
 
-function verdict(m) {
+function verdictState(m) {
+  if (!m.gueltig) return "bad";
+  return m.sendbar ? "ok" : "format";
+}
+
+export function verdict(m) {
   const counts = { fehler: 0, warnung: 0, hinweis: 0 };
   for (const b of m.befunde) counts[b.schwere]++;
-  const ok = m.gueltig;
-  const headline = ok
-    ? UI.valid
-    : [
-        counts.fehler && fill(counts.fehler === 1 ? UI.one_error : UI.errors, { n: counts.fehler }),
-        counts.warnung && fill(counts.warnung === 1 ? UI.one_warning : UI.warnings, { n: counts.warnung }),
-      ].filter(Boolean).join(" · ") || UI.invalid;
+  const state = verdictState(m);
+  const summary = [
+    counts.fehler && fill(counts.fehler === 1 ? UI.one_error : UI.errors, { n: counts.fehler }),
+    counts.warnung && fill(counts.warnung === 1 ? UI.one_warning : UI.warnings, { n: counts.warnung }),
+    counts.hinweis && fill(counts.hinweis === 1 ? UI.one_note : UI.notes, { n: counts.hinweis }),
+  ].filter(Boolean).join(" · ");
+  const headline = state === "format" ? (m.ahb_geprueft ? UI.fix_format : UI.no_column) : summary || (m.gueltig ? UI.valid : UI.invalid);
 
   const superseded = m.gilt_bis && new Date(m.gilt_bis) < new Date();
   const fv = m.formatversion &&
@@ -198,10 +207,12 @@ function verdict(m) {
   const party = (id) => id && el("span", { class: "ps-party" },
     codeArt(id) && el("span", { class: "ps-party-art" }, codeArt(id)), id);
 
-  return el("div", { class: `ps-verdict ${ok ? "is-ok" : "is-bad"}` },
-    el("div", { class: "ps-verdict-icon", "aria-hidden": "true" }, ok ? "✓" : "✗"),
+  return el("div", { class: `ps-verdict is-${state}` },
+    el("div", { class: "ps-verdict-icon", "aria-hidden": "true" }, { ok: "✓", format: "!", bad: "✗" }[state]),
     el("div", { class: "ps-verdict-main" },
       el("h2", {}, headline),
+      state === "format" && el("p", { class: "ps-note" }, summary),
+      state === "bad" && m.ahb && !m.ahb_geprueft && el("p", { class: "ps-note" }, UI.no_column),
       el("p", { class: "ps-identity" },
         m.typ && el("span", { class: "ps-chip is-strong" }, m.typ),
         m.pid && el("span", { class: "ps-chip is-strong" }, `PID ${m.pid}`),
@@ -251,7 +262,7 @@ function body(m, source) {
       code.append(source.slice(at, v.start));
       code.append(el("span", {
         class: `ps-v ${v.bedeutung ? "is-coded" : ""}`,
-        tabindex: "0",
+        tabindex: "0", "data-start": v.start,
         onmouseenter: () => inspect(seg, v),
         onfocus: () => inspect(seg, v),
       }, source.slice(v.start, v.end)));
@@ -285,19 +296,20 @@ function body(m, source) {
   return el("div", { class: "ps-grid" }, message, aside(m));
 }
 
-function focusSegment(i) {
-  const row = $(`ps-seg-${i}`);
+function focusSegment(finding) {
+  const row = $(`ps-seg-${finding.segment}`);
   if (!row) return;
-  row.scrollIntoView({ block: "center", behavior: "smooth" });
+  row.scrollIntoView({ block: "center" });
   row.classList.remove("is-flash");
   void row.offsetWidth;
   row.classList.add("is-flash");
-  row.querySelector(".ps-v")?.focus({ preventScroll: true });
+  const value = row.querySelector(`.ps-v[data-start="${finding.start}"]`) || row.querySelector(".ps-v");
+  value?.focus({ preventScroll: true });
 }
 
 function focusFinding(i) {
   const f = $(`ps-finding-${i}`);
-  f?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  f?.scrollIntoView({ block: "nearest" });
   f?.focus({ preventScroll: true });
 }
 
@@ -311,7 +323,7 @@ function aside(m) {
               el("span", { class: "ps-chip" }, b.herkunft),
               el("span", { class: "sr-only" }, UI.severity[b.schwere]),
               b.segment != null
-                ? el("button", { class: "ps-link", type: "button", onclick: () => focusSegment(b.segment) },
+                ? el("button", { class: "ps-link", type: "button", onclick: () => focusSegment(b) },
                     fill(UI.line, { n: b.segment + 1 }))
                 : el("span", { class: "ps-note" }, UI.whole_message),
             ),

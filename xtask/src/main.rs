@@ -174,7 +174,7 @@ Commands:
   dep-age             Report each direct dependency's pin against crates.io (network; a
                         report, never a failure; --recorded <file> reads a saved response)
   import-profiles     Regenerate the profiles from the mirrored BDEW documents
-                        (--profile <type>/<fv>, --check to prove the committed files)
+                        ([--profile DIR | --candidate DIR], --check to compare without writing)
   profile-diff        Per Prüfidentifikator, what changed between two Formatversionen
                         (usage: profile-diff <type> <from-fv> <to-fv> [--candidate] [--json] [--pid <n>] | --interchange <file>)
   pdf-grid            Print a BDEW PDF on the character grid the importer reads

@@ -19,18 +19,22 @@ const OWN_NB: &str = "9900001000001";
 const OWN_LF: &str = "9900001000002";
 
 /// Build an `MpIdRegistry` where both NB and LF MP-IDs are our own.
-fn viu_registry() -> makod::party_registry::MpIdRegistry {
+pub(super) fn viu_registry() -> makod::party_registry::MpIdRegistry {
+    hosted_registry(OWN_NB, OWN_LF)
+}
+
+fn hosted_registry(nb: &str, lf: &str) -> makod::party_registry::MpIdRegistry {
     use makod::config::PartyConfig;
     makod::party_registry::MpIdRegistry::from_config(&[
         PartyConfig {
-            mp_id: OWN_NB.to_owned(),
+            mp_id: nb.to_owned(),
             roles: vec!["NB".to_owned()],
             primary: true,
             agency: None,
             as4: None,
         },
         PartyConfig {
-            mp_id: OWN_LF.to_owned(),
+            mp_id: lf.to_owned(),
             roles: vec!["LF".to_owned()],
             primary: false,
             agency: None,
@@ -40,24 +44,11 @@ fn viu_registry() -> makod::party_registry::MpIdRegistry {
     .expect("valid VIU registry")
 }
 
-/// The full loopback round-trip: a UTILMD outbox message addressed to our own
-/// NB MP-ID is rendered, re-parsed, and dispatched in-process; afterwards the
-/// process registry holds the spawned process for the MaLo.
-#[tokio::test]
-async fn loopback_round_trip_spawns_process() {
-    use mako_engine::ids::TenantId;
-    use mako_engine::registry::ProcessRegistry as _;
-    use mako_engine::store_slatedb::SlateDbStore;
-
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter("info,makod=debug")
-        .try_init();
-    let registry = Arc::new(viu_registry());
-    let store = SlateDbStore::open_in_memory()
-        .await
-        .expect("in-memory store");
-    let tenant = TenantId::from_tenant(registry.primary_mp_id());
-
+pub(super) fn local_sender(
+    store: &mako_engine::store_slatedb::SlateDbStore,
+    registry: &Arc<makod::party_registry::MpIdRegistry>,
+) -> makod::as4_sender::BdewAs4Sender {
+    let tenant = mako_engine::ids::TenantId::from_tenant(registry.primary_mp_id());
     // Dispatcher + loopback state, mirroring `main.rs` wiring.
     let dispatcher = Arc::new(makod::ingest_dispatcher::EdifactIngestDispatcher::new(
         Arc::new(store.clone()),
@@ -68,11 +59,13 @@ async fn loopback_round_trip_spawns_process() {
     let mut pid_router = mako_engine::pid_router::PidRouter::new();
     // 55001 — Anmeldung Lieferbeginn (LF → NB), spawn-capable on the NB side.
     pid_router.register(55001, "gpke-supplier-change");
+    pid_router.register(55002, "gpke-lf-anmeldung");
+    pid_router.register(55037, "gpke-zuordnungsmeldung");
     let platform = Arc::new(edi_energy::Platform::with_all_profiles());
     let loopback = Arc::new(makod::edifact_api::EdifactApiState {
         platform: Arc::clone(&platform),
         pid_router,
-        mp_id_registry: Arc::clone(&registry),
+        mp_id_registry: Arc::clone(registry),
         cedar: Arc::new(
             makod::cedar_authz::CedarAuthorizer::unauthenticated().expect("infallible"),
         ),
@@ -117,14 +110,35 @@ async fn loopback_round_trip_spawns_process() {
         // present one to.
         None,
     );
-    let sender = makod::as4_sender::BdewAs4Sender::new(
+    makod::as4_sender::BdewAs4Sender::new(
         clients,
-        makod::as4_evidence::As4Evidence::new(store.clone()),
+        makod::as4_evidence::As4Evidence::new(store.clone(), tenant),
         malo_sender,
-        Arc::clone(&registry),
+        Arc::clone(registry),
         Some(loopback),
         platform,
-    );
+    )
+}
+
+/// The full loopback round-trip: a UTILMD outbox message addressed to our own
+/// NB MP-ID is rendered, re-parsed, and dispatched in-process; afterwards the
+/// process registry holds the spawned process for the MaLo.
+#[tokio::test]
+async fn loopback_round_trip_spawns_process() {
+    use mako_engine::ids::TenantId;
+    use mako_engine::registry::ProcessRegistry as _;
+    use mako_engine::store_slatedb::SlateDbStore;
+
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter("info,makod=debug")
+        .try_init();
+    let registry = Arc::new(viu_registry());
+    let store = SlateDbStore::open_in_memory()
+        .await
+        .expect("in-memory store");
+    let tenant = TenantId::from_tenant(registry.primary_mp_id());
+
+    let sender = local_sender(&store, &registry);
 
     // A UTILMD 55001 addressed to OUR OWN NB MP-ID.
     let malo = "51238696781";
@@ -248,4 +262,163 @@ fn unknown_fv_is_a_structured_error() {
         result.is_err(),
         "an unregistered FV must produce a structured dispatch error"
     );
+}
+
+/// A hosted LF must accept the matching application before local delivery is evidenced.
+#[tokio::test]
+async fn a_local_lieferbeginn_confirmation_requires_its_matching_recipient_commit() {
+    use mako_engine::{
+        builder::As4Sender as _,
+        ids::{ProcessIdentity, TenantId},
+        registry::ProcessRegistry as _,
+        store_slatedb::SlateDbStore,
+        version::WorkflowId,
+    };
+    use makod::as4_evidence::{As4Evidence, DeliveryKind};
+    let nb = "9900357000004";
+    let lf = "4012345000023";
+    let malo = "51238696012";
+    let tenant = TenantId::from_tenant(nb);
+    let store = SlateDbStore::open_in_memory().await.unwrap();
+    let registry = Arc::new(hosted_registry(nb, lf));
+    let sender = local_sender(&store, &registry);
+    let ledger = As4Evidence::new(store.clone(), tenant);
+    let mut payload = super::e2e_gpke_antwort_conformance::antwort_payload(55_002, true);
+    payload["sender"] = nb.into();
+    payload["receiver"] = lf.into();
+    payload["malo"] = malo.into();
+    let mut msg = support::outbox_message("UTILMD", lf, payload);
+    msg.tenant_id = tenant;
+    msg.workflow_name = "gpke-supplier-change".into();
+    assert!(sender.send(&msg).await.is_err());
+    assert!(
+        ledger
+            .lieferbeginn_leg(msg.process_id, 55_002)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let process =
+        super::erp_response_dispatch::initiate_lf_anmeldung(&store, tenant, malo, 55_001).await;
+    store
+        .as_process_registry()
+        .register_correlated(
+            tenant,
+            malo,
+            process,
+            ProcessIdentity::new(
+                process,
+                tenant,
+                WorkflowId::new("gpke-lf-anmeldung", "FV2025-10-01"),
+            ),
+        )
+        .await
+        .unwrap();
+    sender.send(&msg).await.unwrap();
+    let leg = ledger
+        .lieferbeginn_leg(msg.process_id, 55_002)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(leg.kind, DeliveryKind::Local);
+    assert_eq!(leg.recipient, lf);
+    assert_eq!(leg.cause_event_id, msg.causation_event_id);
+    assert!(leg.receipt_id.is_none());
+}
+
+/// A recipient commit can survive a crash before the sender records local delivery.
+#[tokio::test]
+async fn a_local_lieferbeginn_notice_recovers_the_original_commit_after_restart() {
+    use mako_engine::{
+        builder::As4Sender as _,
+        ids::{ProcessId, TenantId},
+        registry::ProcessRegistry as _,
+        store_slatedb::{KvNamespace, SlateDbStore},
+    };
+    use makod::as4_evidence::{As4Evidence, DeliveryKind};
+
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Arc::new(viu_registry());
+    let tenant = TenantId::from_tenant(OWN_NB);
+    let parent = ProcessId::new();
+    let mut msg = support::outbox_message(
+        "UTILMD",
+        OWN_LF,
+        serde_json::json!({
+            "pid": 55037, "document_code": "E02", "sender": OWN_NB, "receiver": OWN_LF,
+            "malo": "51238696012", "lokationstyp": "Z16", "transaktionsgrund": "ZC8",
+            "process_date": "20261101", "anmeldung_process_id": parent,
+        }),
+    );
+    msg.tenant_id = tenant;
+    msg.workflow_name = "gpke-beendigung-zuordnung".into();
+    let store = SlateDbStore::open_local(dir.path()).await.unwrap();
+    let evidence = As4Evidence::new(store.clone(), tenant);
+    let wire = makod::edifact_renderer::render_to_wire_bytes(&msg, &registry).unwrap();
+    assert!(
+        !String::from_utf8(wire.bytes)
+            .unwrap()
+            .contains(&parent.to_string())
+    );
+    local_sender(&store, &registry).send(&msg).await.unwrap();
+    let original = evidence
+        .lieferbeginn_leg(parent, 55037)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(original.kind, DeliveryKind::Local);
+    assert_eq!(original.receipt_id, None);
+    assert_eq!(original.outbox_id, msg.message_id);
+    assert_eq!(original.cause_event_id, msg.causation_event_id);
+    assert_eq!(original.recipient, OWN_LF);
+    assert!(
+        evidence
+            .outbound(&msg.message_id.to_string())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        As4Evidence::new(store.clone(), TenantId::new())
+            .lieferbeginn_leg(parent, 55037)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Recreate the boundary just after the recipient commits its receipt key.
+    store
+        .kv_delete(
+            KvNamespace::new("as4ev/"),
+            &format!("{tenant}/lieferbeginn/{parent}/55037/local"),
+        )
+        .await
+        .unwrap();
+    drop(evidence);
+    store.close().await.unwrap();
+    drop(store);
+    let store = SlateDbStore::open_local(dir.path()).await.unwrap();
+    local_sender(&store, &registry).send(&msg).await.unwrap();
+    let evidence = As4Evidence::new(store.clone(), tenant);
+    assert_eq!(
+        evidence.lieferbeginn_leg(parent, 55037).await.unwrap(),
+        Some(original)
+    );
+    let recipients = store
+        .as_process_registry()
+        .lookup_correlated(tenant, "51238696012")
+        .await
+        .unwrap();
+    assert_eq!(recipients.len(), 1);
+    store
+        .as_process_registry()
+        .remove_correlated(
+            tenant,
+            &format!("local-delivery:{}", msg.message_id),
+            recipients[0].process_id,
+        )
+        .await
+        .unwrap();
+    assert!(evidence.lieferbeginn_leg(parent, 55037).await.is_err());
+    store.close().await.unwrap();
 }

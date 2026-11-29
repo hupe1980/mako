@@ -16699,8 +16699,8 @@
     "4": "Wenn SG7 STS+Z02 nicht vorhanden.",
     "43": "Wenn STS+Z01+Z07 vorhanden, dann sind nur Codes aus dem EBD-Cluster \"Zustimmung\" möglich.",
     "44": "Wenn STS+Z01+Z08 vorhanden, dann sind nur Codes aus dem EBD-Cluster \"Ablehnung\" möglich.",
-    "45": "Wenn STS+Z03+Z07 vorhanden, dann sind nur Codes aus dem EBD- Cluster \"Zustimmung\" möglich.",
-    "46": "Wenn STS+Z03+Z08 vorhanden, dann sind nur Codes aus dem EBD- Cluster \"Ablehnung\" möglich.",
+    "45": "Wenn STS+Z03+Z07 vorhanden, dann sind nur Codes aus dem EBD-Cluster \"Zustimmung\" möglich.",
+    "46": "Wenn STS+Z03+Z08 vorhanden, dann sind nur Codes aus dem EBD-Cluster \"Ablehnung\" möglich.",
     "47": "Es sind nur Codes aus dem EBD-Cluster \"Ablehnung\" möglich.",
     "48": "Es sind nur Codes aus dem EBD-Cluster \"Zustimmung\" möglich.",
     "49": "Wenn STS+Z25+Z30 vorhanden, dann sind nur Codes aus dem EBD- Cluster \"Zustimmung\" möglich.",
@@ -16777,7 +16777,7 @@
     "931": "Format: ZZZ = +00",
     "94": "Wenn STS+Z37+Z14 vorhanden, dann sind nur Codes aus dem EBD- Cluster \"erfolgreich\" möglich.",
     "95": "Wenn in diesem STS DE1131 = E_0499",
-    "950": "Format: Marktlokations- ID",
+    "950": "Format: Marktlokations-ID",
     "951": "Format: Zählpunktbezeichnung",
     "96": "Wenn in diesem STS DE1131 = E_0487",
     "960": "Format: Netzlokations-ID",
@@ -16794,6 +16794,7 @@
   "schema_version": 2,
   "source": {
     "file": "IFTSTA_AHB_2.1.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "884ddab1323cf559b46a32ac246591a2e12d46acd195bbaa94ec166005291818",
     "title": "IFTSTA AHB 2.1"
   }

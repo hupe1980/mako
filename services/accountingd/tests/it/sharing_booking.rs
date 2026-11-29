@@ -1,35 +1,20 @@
-//! The § 42c Energy-Sharing credit billingd puts on an invoice is the amount
-//! accountingd books.
-//!
-//! billingd's `the_allocated_share_is_the_credit_accountingd_books` bills a
-//! SHARING period from edmd's allocation and pins the
-//! `de.mako.billing.rechnung.erstellt` fields accountingd reads in
-//! `services/billingd/tests/fixtures/sharing_rechnung_erstellt.json`. This
-//! books that fixture through the webhook, the way the event arrives, so a
-//! credit lost on either side of the seam fails one of the two tests.
+//! The webhook books the gross amount from billingd's SHARING invoice fixture.
 
-use testcontainers::{ContainerAsync, ImageExt as _, runners::AsyncRunner as _};
+use sqlx::ConnectOptions as _;
+use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
 
-/// The demo configuration's tenant.
+#[path = "../../../../crates/mako-service/tests/it/support/mod.rs"]
+mod support;
+
 const TENANT: &str = "stadtwerke-musterstadt";
 
 const FIXTURE: &str =
     include_str!("../../../billingd/tests/fixtures/sharing_rechnung_erstellt.json");
 
-async fn app() -> Option<(axum::Router, sqlx::PgPool, ContainerAsync<Postgres>)> {
-    let pg = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = pg.get_host_port_ipv4(5432).await.expect("port");
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test connects straight to its throwaway container; pool sizing is a deployment concern"
-    )]
-    let pool = sqlx::PgPool::connect(&url).await.expect("connect");
+async fn app() -> (axum::Router, sqlx::PgPool, ContainerAsync<Postgres>) {
+    let (pool, pg) = support::postgres(4).await;
+    let url = pool.connect_options().to_url_lossy().to_string();
     let mut cfg: toml::Value =
         toml::from_str(include_str!("../../../../deploy/demo/accountingd.toml"))
             .expect("the demo configuration parses");
@@ -41,7 +26,7 @@ async fn app() -> Option<(axum::Router, sqlx::PgPool, ContainerAsync<Postgres>)>
     let app = mako_service::build_for_test_on::<accountingd::Accountingd>(cfg, pool.clone())
         .await
         .expect("the router builds");
-    Some((app, pool, pg))
+    (app, pool, pg)
 }
 
 /// **Invariant: the receivable booked for a SHARING invoice is the invoice's
@@ -50,9 +35,7 @@ async fn app() -> Option<(axum::Router, sqlx::PgPool, ContainerAsync<Postgres>)>
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_sharing_invoice_is_booked_at_its_gross() {
     use tower::ServiceExt as _;
-    let Some((app, pool, _pg)) = app().await else {
-        return;
-    };
+    let (app, pool, _pg) = app().await;
     let mut data: serde_json::Value = serde_json::from_str(FIXTURE).expect("the fixture");
     data["record_id"] = serde_json::json!(uuid::Uuid::new_v4());
     let malo = data["malo_id"].as_str().expect("malo_id").to_owned();

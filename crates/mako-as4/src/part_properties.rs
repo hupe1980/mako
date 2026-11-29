@@ -335,7 +335,7 @@ mod tests {
         ));
     }
 
-    /// The properties reach the payload `asx-rs` sends.
+    /// The properties reach the payload `asx` sends.
     #[test]
     fn the_properties_are_set_on_the_payload() {
         let p = props("UNB+UNOC:3+A:500+B:500+261001:1200+D1'UNH+1+UTILMD'").unwrap();

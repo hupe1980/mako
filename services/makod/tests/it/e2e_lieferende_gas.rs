@@ -70,11 +70,11 @@ UNB+UNOC:3+4012345000023:14+9900357000004:500+250115:0900+GAS-2025-002'\
 UNH+MSG-002+UTILMD:D:11A:UN:G1.1'\
 BGM+E03:::+00044004::+9'\
 DTM+137:202501150900?+00:303'\
-RFF+Z13:GAS-REF-002'\
 NAD+MS+4012345000023::293'\
 NAD+MR+9900357000004::293'\
 IDE+24+VORGANG-0001'\
 LOC+Z16+52695662076'\
+RFF+Z13:44004'\
 UNT+9+MSG-002'\
 UNZ+1+GAS-2025-002'";
 
@@ -172,6 +172,8 @@ impl MockGnb {
             .process
             .run(
                 GasSupplierChangeCommand::SendAntwort {
+                    bilanzierungsbeginn: None,
+                    beendigung: None,
                     accepted: positive,
                     antwort_code: if positive { "E15" } else { "E17" }.to_owned(),
                     antwort_ebd: None,

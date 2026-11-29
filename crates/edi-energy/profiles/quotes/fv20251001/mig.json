@@ -8,6 +8,7 @@
   "schema_version": 2,
   "source": {
     "file": "QUOTES_MIG_1.3b_-_konsolidierte_Lesefassung_Stand_30.01.2026.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "192abbdfdee1efdf18555e2cef2c5dcbb836cb9acd7e52b224d8608dd9b320eb",
     "title": "QUOTES MIG 1.3b - konsolidierte Lesefassung mit Fehlerkorrekturen Stand: 30.01.2026"
   },

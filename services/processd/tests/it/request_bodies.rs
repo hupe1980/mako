@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
+const SUBMISSION_DAY: time::Date = time::macros::date!(2026 - 11 - 20);
+
 /// A `marktd` that accepts any subscription.
 async fn marktd() -> String {
     let app = axum::Router::new().fallback(|| async { axum::http::StatusCode::OK });
@@ -50,6 +52,10 @@ async fn serve(app: axum::Router) -> String {
 /// processd with the demo configuration, a stand-in `makod` and a pool with no
 /// database behind it.
 async fn processd(received: Arc<Mutex<Vec<Value>>>) -> String {
+    processd_on(received, SUBMISSION_DAY).await
+}
+
+async fn processd_on(received: Arc<Mutex<Vec<Value>>>, submission_day: time::Date) -> String {
     let mut cfg: toml::Value =
         toml::from_str(include_str!("../../../../deploy/demo/processd.toml"))
             .expect("the demo configuration parses");
@@ -61,7 +67,10 @@ async fn processd(received: Arc<Mutex<Vec<Value>>>) -> String {
     )
     .await
     .expect("the router builds");
-    serve(app).await
+    serve(app.layer(axum::Extension(processd::server::SubmissionDay(
+        submission_day,
+    ))))
+    .await
 }
 
 async fn send(method: reqwest::Method, url: String, body: &Value) -> (u16, Value) {
@@ -165,7 +174,36 @@ async fn start_supply_body_is_typed() {
         "a refusal reached makod"
     );
 
-    let (status, body) = send(reqwest::Method::POST, url, &valid).await;
+    let on = |date: &str| with(&valid, "lieferbeginn_datum", Some(json!(date)));
+    let (status, bad) = send(reqwest::Method::POST, url.clone(), &on("bad-date")).await;
+    assert_eq!(status, 422, "{bad}");
+    assert!(bad.get("earliest_lieferbeginn").is_none());
+    let (status, early) = send(
+        reqwest::Method::POST,
+        url.clone(),
+        &on(&SUBMISSION_DAY.to_string()),
+    )
+    .await;
+    assert_eq!(status, 422, "{early}");
+    assert_eq!(early["code"], "VORLAUFFRIST_VIOLATION");
+    let offered = early["earliest_lieferbeginn"].as_str().unwrap();
+    assert_eq!(offered, "2026-11-24");
+    assert_eq!(early["berlin_date"], "2026-11-20");
+    let parsed = time::Date::parse(
+        offered,
+        time::macros::format_description!("[year]-[month]-[day]"),
+    )
+    .unwrap();
+    let (status, previous) = send(
+        reqwest::Method::POST,
+        url.clone(),
+        &on(&parsed.previous_day().unwrap().to_string()),
+    )
+    .await;
+    assert_eq!(status, 422, "{previous}");
+    assert_eq!(previous["earliest_lieferbeginn"], offered);
+    assert!(received.lock().unwrap().is_empty());
+    let (status, body) = send(reqwest::Method::POST, url, &on(offered)).await;
     assert_eq!(status, 202, "{body}");
     let sent = received.lock().unwrap();
     assert_eq!(sent.len(), 1);
@@ -285,7 +323,7 @@ async fn start_supply_gas_refuses_a_transaktionsgrund_outside_the_column() {
     let received = Arc::new(Mutex::new(Vec::new()));
     let base = processd(Arc::clone(&received)).await;
     let url = format!("{base}/api/v1/start-supply-gas");
-    let admitted = processd::server::transaktionsgruende_44001();
+    let admitted = processd::server::transaktionsgruende_44001(SUBMISSION_DAY);
     assert_eq!(
         admitted,
         ["E01", "E02", "E03", "ZD2"],
@@ -304,26 +342,29 @@ async fn start_supply_gas_refuses_a_transaktionsgrund_outside_the_column() {
             "{code:?}: {body}"
         );
     }
-    // `E03` keeps the binding 10-WT Mindestvorlauffrist.
-    let tomorrow = mako_fristen::heute() + time::Duration::days(1);
-    let kurz = format!(
-        "{:04}{:02}{:02}",
-        tomorrow.year(),
-        u8::from(tomorrow.month()),
-        tomorrow.day()
-    );
-    let (status, body) = send(
-        reqwest::Method::POST,
-        url.clone(),
-        &with(&gas_anmeldung(), "process_date", Some(json!(kurz))),
-    )
-    .await;
+    // AWH GeLi Gas 1.2 ch. 1.7 pp. 16–17: both endpoints are excluded.
+    // Submitted Fri 20.11.2026, the ten full WT end Fri 04.12.
+    let submit = async |date: &str, grund: &str| {
+        let mut body = gas_anmeldung();
+        body["process_date"] = json!(date);
+        body["transaktionsgrund"] = json!(grund);
+        send(reqwest::Method::POST, url.clone(), &body).await
+    };
+    let (status, body) = submit("20261204", "E03").await;
     assert_eq!(status, 422, "{body}");
     assert_eq!(body["code"], "VORLAUFFRIST_VIOLATION", "{body}");
-    assert!(
-        received.lock().unwrap().is_empty(),
-        "a refusal reached makod"
-    );
+    let offered = body["earliest_lieferbeginn"].as_str().unwrap();
+    assert_eq!(offered, "2026-12-05");
+    assert!(received.lock().unwrap().is_empty());
+    let (status, accepted) = submit(&offered.replace('-', ""), "E03").await;
+    assert_eq!(status, 202, "{accepted}");
+    assert!(accepted["vorlauffrist_hinweis"].is_null());
+    let (status, move_in) = submit("20261121", "E01").await;
+    assert_eq!(status, 202, "{move_in}");
+    assert!(move_in["vorlauffrist_hinweis"].as_str().is_some());
+    let (status, eog) = submit("20261121", "ZD2").await;
+    assert_eq!(status, 202, "{eog}");
+    assert!(eog["vorlauffrist_hinweis"].is_null());
 }
 
 #[tokio::test]
@@ -390,6 +431,49 @@ async fn end_supply_gas_body_is_typed() {
     assert_eq!(sent[0]["command"], "geli.lieferende.anmelden");
     assert_eq!(sent[0]["marktrolle"], "LFG");
     assert_eq!(sent[0]["payload"], valid);
+}
+
+/// AWH GeLi Gas 1.2 ch. 1.7 pp. 16–17: seven Werktage include the last supplied Gastag.
+#[tokio::test]
+async fn end_supply_gas_returns_the_first_exclusive_wechsel_end() {
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let base = processd_on(Arc::clone(&received), time::macros::date!(2016 - 07 - 04)).await;
+    let url = format!("{base}/api/v1/end-supply-gas");
+    let submit = async |date: &str, grund: &str| {
+        send(
+            reqwest::Method::POST,
+            url.clone(),
+            &json!({"malo_id":"51238696012","process_date":date,"transaktionsgrund":grund}),
+        )
+        .await
+    };
+    let (status, invalid_location) = send(
+        reqwest::Method::POST,
+        url.clone(),
+        &json!({"malo_id":"wrong","process_date":"20160713","transaktionsgrund":"E03"}),
+    )
+    .await;
+    assert_eq!(status, 422, "{invalid_location}");
+    assert_eq!(invalid_location["code"], "INVALID_MALO_ID");
+    assert!(invalid_location.get("earliest_possible").is_none());
+    let (status, invalid) = submit("201607xx", "E03").await;
+    assert_eq!(status, 422, "{invalid}");
+    assert!(invalid.get("earliest_possible").is_none());
+    let (status, early) = submit("20160713", "E03").await;
+    assert_eq!(status, 422, "{early}");
+    assert_eq!(early["code"], "VORLAUFFRIST_VIOLATION");
+    assert_eq!(early["field"], "process_date");
+    assert_eq!(early["berlin_date"], "2016-07-04");
+    assert_eq!(early["earliest_possible"], "20160714");
+    assert!(received.lock().unwrap().is_empty());
+    let (status, accepted) = submit(early["earliest_possible"].as_str().unwrap(), "E03").await;
+    assert_eq!(status, 202, "{accepted}");
+    let (status, cancellation) = submit("20160705", "ZG9").await;
+    assert_eq!(status, 202, "{cancellation}");
+    let sent = received.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["payload"]["process_date"], "20160714");
+    assert_eq!(sent[1]["payload"]["process_date"], "20160705");
 }
 
 /// The identification is refused before the database; a well-formed one gets

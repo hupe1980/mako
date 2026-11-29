@@ -171,14 +171,11 @@ pub fn init_tracing(service_name: &str, log_level: &str, otel: Option<&OtelConfi
     init_tracing_with(service_name, log_level, LogFormat::default(), otel, None)
 }
 
-/// `RUST_LOG`, else `log_level` — with `rmcp` capped at `info` whatever
-/// either says. rmcp logs every MCP request and response whole at `debug`,
-/// tool arguments and answers included, and those carry personal data (a
-/// payer's IBAN, a customer's name) that no log line may hold.
-fn log_filter(log_level: &str) -> EnvFilter {
-    EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new(log_level))
-        .add_directive("rmcp=info".parse().expect("a valid directive"))
+/// rmcp debug events contain complete tool requests and responses, including personal data.
+fn rmcp_privacy_filter() -> tracing_subscriber::filter::Targets {
+    tracing_subscriber::filter::Targets::new()
+        .with_default(tracing::Level::TRACE)
+        .with_target("rmcp", tracing::Level::INFO)
 }
 
 /// [`init_tracing`], plus one daemon-supplied layer.
@@ -201,7 +198,11 @@ pub fn init_tracing_with(
     // Read only by the OTLP exporter, which exists with the `otel` feature.
     #[cfg(not(feature = "otel"))]
     let _ = (service_name, otel);
-    let filter = log_filter(log_level);
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(log_level));
+    let registry = tracing_subscriber::registry()
+        .with(extra)
+        .with(filter)
+        .with(rmcp_privacy_filter());
 
     // Boxed because the three builders are three different types; the
     // subscriber stack below is then written once for all of them.
@@ -239,12 +240,7 @@ pub fn init_tracing_with(
                     let otel_layer =
                         tracing_opentelemetry::layer().with_tracer(provider.tracer(svc_name));
 
-                    tracing_subscriber::registry()
-                        .with(extra)
-                        .with(filter)
-                        .with(fmt_layer)
-                        .with(otel_layer)
-                        .init();
+                    registry.with(fmt_layer).with(otel_layer).init();
 
                     tracing::info!(
                         service = service_name,
@@ -259,11 +255,7 @@ pub fn init_tracing_with(
                 }
                 Err(e) => {
                     // Fall through to plain logging — never block startup on OTel
-                    tracing_subscriber::registry()
-                        .with(extra)
-                        .with(filter)
-                        .with(fmt_layer)
-                        .init();
+                    registry.with(fmt_layer).init();
                     tracing::warn!(error = %e, "OTel pipeline init failed — falling back to plain logging");
                     // We need to return a guard even without provider
                     return OtelGuard {
@@ -276,11 +268,7 @@ pub fn init_tracing_with(
     }
 
     // Plain JSON logging (no OTel)
-    tracing_subscriber::registry()
-        .with(extra)
-        .with(filter)
-        .with(fmt_layer)
-        .init();
+    registry.with(fmt_layer).init();
 
     OtelGuard {
         #[cfg(feature = "otel")]
@@ -456,15 +444,20 @@ mod tests {
         let buf = Buf(Arc::new(Mutex::new(Vec::new())));
         let writer = buf.clone();
         let subscriber = tracing_subscriber::registry()
-            .with(super::log_filter("trace"))
+            .with(super::EnvFilter::new(
+                "warn,accountingd=debug,rmcp::service=trace",
+            ))
+            .with(super::rmcp_privacy_filter())
             .with(tracing_subscriber::fmt::layer().with_writer(move || writer.clone()));
         tracing::subscriber::with_default(subscriber, || {
             tracing::debug!(target: "rmcp::service", "received request DE89370400440532013000");
+            tracing::info!(target: "rmcp::service", "connection ready");
             tracing::debug!(target: "accountingd", "own debug line");
         });
         let log = String::from_utf8(buf.0.lock().expect("buffer").clone()).expect("utf-8");
         assert!(!log.contains("DE89370400440532013000"), "{log}");
         assert!(log.contains("own debug line"), "{log}");
+        assert!(log.contains("connection ready"), "{log}");
     }
 
     /// JSON is the default, because a container's logs are read by a pipeline

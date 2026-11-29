@@ -393,7 +393,7 @@ pub fn de0004_befunde(as4: &As4Config) -> Vec<Befund> {
 pub const MIN_ZERTIFIKAT_WARNFENSTER_TAGE: u32 = 14;
 
 /// The AS4 setting Regelungen zum Übertragungsweg für AS4 2.6 speaks to that
-/// `asx-rs` leaves to the operator: a warning window that cannot report an own
+/// `asx` leaves to the operator: a warning window that cannot report an own
 /// certificate before its successor is due blocks (Kap. 5.3, S. 6). The
 /// certificate and endpoint rules of Kap. 2, 3 and 5.2 are `build()`'s.
 #[must_use]

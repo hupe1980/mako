@@ -1,7 +1,4 @@
-// The landing page's trace: a sample or a dropped file travels the six
-// stages of the path, and each stage shows what the validator module computes
-// for it. The module loads on the first click, from the Validator's URL, so
-// the two pages share one cached download.
+// Load the validator on demand so both pages share the cached module.
 
 import { MessageTooLarge, el, load, readFile } from "./module.js";
 
@@ -50,20 +47,23 @@ function start(root) {
       s.classList.remove("is-on", "is-bad");
       s.querySelector(".trace-live").replaceChildren();
     }
-    if (answer.refused || answer.ok.nachrichten[0].fehler) {
+    const messages = answer.ok?.nachrichten;
+    if (!messages?.length || messages[0].fehler) {
       status.textContent = UI.not_edifact;
       return;
     }
-    status.textContent = "";
-    const m = answer.ok.nachrichten[0];
+    status.textContent = messages.length > 1
+      ? fill(UI.batch, { n: messages.length, ready: messages.filter(m => m.sendbar).length })
+      : "";
+    const m = messages[0];
     const lines = view(m);
     for (const [i, key] of ["in", "check", "route", "frist", "answer", "out"].entries()) {
       if (!still) await new Promise((r) => setTimeout(r, i === 0 ? 0 : 260));
       if (mine !== run) return; // a newer message took over
       const stage = stages[key];
-      stage.querySelector(".trace-live").replaceChildren(...(lines[key] ?? []));
+      stage.querySelector(".trace-live").replaceChildren(...lines[key].filter(Boolean));
       stage.classList.add("is-on");
-      if (key === "check" && !m.gueltig) stage.classList.add("is-bad");
+      if (key === "check" && !m.sendbar) stage.classList.add("is-bad");
     }
   }
 
@@ -74,9 +74,13 @@ function start(root) {
     const contrl = (m.fristen ?? []).find((f) => f.was === "CONTRL");
     return {
       in: [el("span", { class: "trace-mono" }, `${m.absender ?? "?"} → ${m.empfaenger ?? "?"}`), el("span", {}, `${m.typ ?? ""} ${m.formatversion ?? ""}`)],
-      check: m.gueltig
-        ? [el("span", {}, `AHB ${m.ahb ?? "?"} · ${fill(UI.segments, { n: m.segmente.length })}`), el("span", { class: "trace-ok" }, `✓ ${UI.no_findings}`)]
-        : [el("span", { class: "trace-err" }, `✗ ${fill(UI.errors, { n: errors || m.befunde.length })}`), el("span", {}, m.befunde[0]?.text ?? "")],
+      check: [
+        el("span", {}, `AHB ${m.ahb ?? "?"} · ${fill(UI.segments, { n: m.segmente.length })}`),
+        m.sendbar
+          ? el("span", { class: "trace-ok" }, m.befunde.length ? fill(UI.findings, { n: m.befunde.length }) : `✓ ${UI.no_findings}`)
+          : el("span", { class: "trace-err" }, errors ? fill(UI.errors, { n: errors }) : UI.blocked),
+        m.befunde.length ? el("span", {}, m.befunde[0].text) : null,
+      ],
       route: [
         el("span", {}, `PID ${m.pid ?? "—"}${m.anwendungsfall ? ` · ${m.anwendungsfall}` : ""}`),
         m.route

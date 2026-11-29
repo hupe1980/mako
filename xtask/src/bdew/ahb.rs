@@ -8,9 +8,8 @@
 //! the column it is printed under; the rightmost column holds the Bedingungen
 //! the statuses cite by number.
 //!
-//! The parser works on `pdftotext -layout` output, where a column keeps its
-//! character offset across rows, and reads each token by the column its
-//! offset falls into. It needs the MIG for one decision only: whether the
+//! The parser reads the grid reconstructed from PDF word coordinates. A column keeps its
+//! character offset across rows, which assigns each token to its column. It needs the MIG for one decision only: whether the
 //! token after a data-element number is a code (`137`) or the start of a
 //! description (`ID der Marktlokation`), which the AHB typesets identically.
 
@@ -273,6 +272,7 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
                 }
                 collect_condition(
                     line,
+                    source.reaches_right_edge,
                     pt.bed.saturating_sub(2),
                     &cond_id,
                     &mut cur_cond,
@@ -347,18 +347,6 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
 
         // ── Table header: names, roles, Prüfidentifikatoren ──────────────
         if !tb.header_done {
-            // The Bedingung column keeps printing next to the repeated header
-            // a page break inserts: the text there continues the entry the
-            // break interrupted, or opens the next ones.
-            if tb.bedingung_x != usize::MAX && t != "Bedingung" {
-                collect_condition(
-                    line,
-                    tb.bedingung_x,
-                    &cond_id,
-                    &mut cur_cond,
-                    &mut doc.conditions,
-                );
-            }
             if t == "Bedingung" || t.ends_with(" Bedingung") {
                 if let Some(x) = char_pos(line, "Bedingung") {
                     tb.bedingung_x = x;
@@ -368,6 +356,14 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
                 }
             }
             if t.starts_with("Prüfidentifikator") {
+                collect_condition(
+                    line,
+                    source.reaches_right_edge,
+                    tb.bedingung_x,
+                    &cond_id,
+                    &mut cur_cond,
+                    &mut doc.conditions,
+                );
                 // The header line — a segment-group name that happens to read
                 // „Prüfidentifikator" carries no five-digit codes.
                 if tokens(line)
@@ -539,6 +535,14 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
                 }
                 // fall through: the row itself is parsed below
             } else {
+                collect_condition(
+                    line,
+                    source.reaches_right_edge,
+                    tb.bedingung_x,
+                    &cond_id,
+                    &mut cur_cond,
+                    &mut doc.conditions,
+                );
                 // Column names sit under their columns; a line that starts in
                 // the description area is a segment-group caption, not a name.
                 let starts_right = tokens(line).first().is_some_and(|k| k.x >= tb.desc_x + 10);
@@ -570,6 +574,7 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
                 column_cells(tb, line, metrics, c.get(3).map_or(0, |m| m.end()));
             collect_condition(
                 line,
+                source.reaches_right_edge,
                 tb.bedingung_x.saturating_sub(1).max(expr_end),
                 &cond_id,
                 &mut cur_cond,
@@ -624,6 +629,7 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
             let (cells, expr_end) = column_cells(tb, line, metrics, cell_start);
             collect_condition(
                 line,
+                source.reaches_right_edge,
                 tb.bedingung_x.saturating_sub(1).max(expr_end),
                 &cond_id,
                 &mut cur_cond,
@@ -655,6 +661,7 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
                 column_cells(tb, line, metrics, c.get(1).map_or(0, |m| m.end()));
             collect_condition(
                 line,
+                source.reaches_right_edge,
                 tb.bedingung_x.saturating_sub(1).max(expr_end),
                 &cond_id,
                 &mut cur_cond,
@@ -689,6 +696,7 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
         if first.x >= tb.bedingung_x.saturating_sub(1) {
             collect_condition(
                 line,
+                source.reaches_right_edge,
                 tb.bedingung_x.saturating_sub(1),
                 &cond_id,
                 &mut cur_cond,
@@ -712,6 +720,7 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
             );
             collect_condition(
                 line,
+                source.reaches_right_edge,
                 tb.bedingung_x.saturating_sub(1).max(expr_end),
                 &cond_id,
                 &mut cur_cond,
@@ -774,6 +783,7 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
         {
             collect_condition(
                 line,
+                source.reaches_right_edge,
                 tb.bedingung_x.saturating_sub(1),
                 &cond_id,
                 &mut cur_cond,
@@ -788,6 +798,7 @@ pub fn parse(lines: &[Line], mig: &MigDoc) -> Result<AhbDoc, String> {
         let (cells, expr_end) = column_cells(tb, line, metrics, 0);
         collect_condition(
             line,
+            source.reaches_right_edge,
             tb.bedingung_x.saturating_sub(1).max(expr_end),
             &cond_id,
             &mut cur_cond,
@@ -862,6 +873,12 @@ fn rejoin_split_words(doc: &mut AhbDoc, lines: &[Line]) {
             }
         }
     }
+    // Preserve EDIFACT punctuation in codes and permanent hyphens in compounds.
+    let mut printed = BTreeMap::<&str, usize>::new();
+    for word in lines.iter().flat_map(|line| line.split_whitespace()) {
+        let word = word.trim_matches(|c: char| matches!(c, '(' | ')' | ',' | '.' | ';' | '"'));
+        *printed.entry(word).or_default() += 1;
+    }
     let joined_is_the_word = |a: &str, b: &str| -> Option<String> {
         let (a_pre, a_core, a_post) = peel(a);
         let (b_pre, b_core, b_post) = peel(b);
@@ -887,7 +904,46 @@ fn rejoin_split_words(doc: &mut AhbDoc, lines: &[Line]) {
             .then(|| format!("{a_pre}{joined}{b_post}"))
     };
     for text in doc.conditions.values_mut() {
-        let words: Vec<&str> = text.split_whitespace().collect();
+        let mut repaired = String::new();
+        for line in text.lines() {
+            let left = repaired.rsplit(' ').next().unwrap_or_default();
+            let Some(right) = line.split_whitespace().next() else {
+                continue;
+            };
+            let (prefix, stem, tail) = peel(left);
+            let right_core = right.trim_end_matches(|c: char| !c.is_alphanumeric());
+            let merged = format!("{stem}{right_core}");
+            let soft = stem.strip_suffix('-').map(|s| format!("{s}{right_core}"));
+            let word = [Some(merged), soft]
+                .into_iter()
+                .flatten()
+                .filter_map(|word| printed.get(word.as_str()).map(|count| (*count, word)))
+                .max_by_key(|(count, _)| *count)
+                .map(|(_, word)| word)
+                .or_else(|| {
+                    // A wrapped plural can be the handbook's only plural spelling.
+                    (right_core == "e"
+                        && stem.ends_with("räum")
+                        && printed.contains_key(stem.replace("räum", "raum").as_str()))
+                    .then(|| format!("{stem}e"))
+                });
+            if (stem.chars().count() >= 4 || stem.ends_with('-'))
+                && tail.is_empty()
+                && !right_core.is_empty()
+                && let Some(word) = word
+            {
+                let keep = repaired.len() - left.len() + prefix.len();
+                repaired.truncate(keep);
+                repaired.push_str(&word);
+                repaired.push_str(&line[right_core.len()..]);
+            } else {
+                if !repaired.is_empty() {
+                    repaired.push(' ');
+                }
+                repaired.push_str(line);
+            }
+        }
+        let words: Vec<&str> = repaired.split_whitespace().collect();
         let mut out: Vec<String> = Vec::with_capacity(words.len());
         let mut i = 0;
         while i < words.len() {
@@ -1796,6 +1852,7 @@ fn element_rule_index(af: &mut Anwendungsfall, nr: &str, de: &str, occ: u8) -> u
 /// (UTILMD AHB Strom 2.2, `[2010]`).
 fn collect_condition(
     line: &str,
+    reaches_right_edge: bool,
     from_x: usize,
     cond_id: &Regex,
     cur: &mut Option<(String, String)>,
@@ -1838,6 +1895,9 @@ fn collect_condition(
     }
     if !buf.trim().is_empty() {
         append_condition(buf.trim(), cur);
+        if reaches_right_edge && let Some((_, text)) = cur {
+            text.push('\n');
+        }
     }
 }
 
@@ -1850,7 +1910,7 @@ struct PackageTable {
 
 fn append_condition(text: &str, cur: &mut Option<(String, String)>) {
     let Some((_, acc)) = cur else { return };
-    if !acc.is_empty() {
+    if !acc.is_empty() && !acc.ends_with('\n') {
         acc.push(' ');
     }
     acc.push_str(text);
@@ -1904,6 +1964,14 @@ fn content_words(text: &str) -> usize {
 fn better_reading(new: &str, old: &str) -> bool {
     if old.is_empty() {
         return true;
+    }
+    // Among otherwise identical readings, a wrap can insert a space inside one word.
+    if new
+        .split_whitespace()
+        .flat_map(str::chars)
+        .eq(old.split_whitespace().flat_map(str::chars))
+    {
+        return new.split_whitespace().count() < old.split_whitespace().count();
     }
     let (new_words, old_words) = (content_words(new), content_words(old));
     if new_words != old_words {
@@ -2525,7 +2593,7 @@ mod tests {
             "[479] an der Segmentgruppe erfüllt ist",
             "[480] Wenn SG4 STS+7++xxx+ZW4 vorhanden, wie Bedingung [479] es sagt",
         ] {
-            super::collect_condition(line, 0, &cond_id, &mut cur, &mut conditions);
+            super::collect_condition(line, false, 0, &cond_id, &mut cur, &mut conditions);
         }
         super::commit_condition(&mut cur, &mut conditions);
         assert!(
@@ -2550,6 +2618,42 @@ mod tests {
         assert!(super::better_reading("anything", ""));
     }
 
+    #[test]
+    fn a_code_joins_only_at_a_verified_wrap_with_a_printed_spelling() {
+        let mut doc = super::AhbDoc {
+            anwendungsfaelle: Vec::new(),
+            conditions: BTreeMap::new(),
+            packages: BTreeMap::new(),
+        };
+        let cond_id = Regex::new(r"^\[(\d+)\]$").unwrap();
+        for (key, edge, continuation, expected) in [
+            ("1", true, "W vorhanden", "CAV+MIW/MPW/MUW vorhanden"),
+            ("2", false, "W vorhanden", "CAV+MIW/MPW/MU W vorhanden"),
+            ("3", true, "X vorhanden", "CAV+MIW/MPW/MU X vorhanden"),
+        ] {
+            let mut cur = None;
+            super::collect_condition(
+                &format!("[{key}] CAV+MIW/MPW/MU"),
+                edge,
+                0,
+                &cond_id,
+                &mut cur,
+                &mut doc.conditions,
+            );
+            super::collect_condition(
+                continuation,
+                false,
+                0,
+                &cond_id,
+                &mut cur,
+                &mut doc.conditions,
+            );
+            super::commit_condition(&mut cur, &mut doc.conditions);
+            super::rejoin_split_words(&mut doc, &[super::Line::from("CAV+MIW/MPW/MUW")]);
+            assert_eq!(doc.conditions[key], expected);
+        }
+    }
+
     /// The corpus decides, so both directions need pinning: a real split is
     /// joined and an ordinary word sequence is left alone.
     #[test]
@@ -2562,7 +2666,7 @@ mod tests {
         .iter()
         .map(|t| super::Line {
             text: (*t).to_string(),
-            metrics: Vec::new(),
+            ..super::Line::default()
         })
         .collect();
         let mut doc = super::AhbDoc {

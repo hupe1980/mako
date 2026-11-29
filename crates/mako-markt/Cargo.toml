@@ -15,7 +15,7 @@ categories       = ["data-structures"]
 ## Enables `MakodClient` — the typed HTTP client for the `makod` admin and
 ## command APIs.  Pulls in `reqwest` (TLS, JSON).  Enable this only in
 ## binaries that call `makod` directly (e.g. `marktd`).
-makod-client = ["dep:reqwest"]
+makod-client = ["dep:reqwest", "dep:schemars"]
 ## Enables `MarktdClient` — the typed HTTP client for the `marktd` data hub APIs.
 ## Pulls in `reqwest`.  Enable in binaries that read from `marktd`
 ## (e.g. `processd`, `invoicd`).
@@ -27,6 +27,7 @@ mako-events  = { workspace = true }
 
 rubo4e      = { workspace = true }
 serde       = { workspace = true }
+schemars    = { workspace = true, optional = true }
 serde_json  = { workspace = true }
 thiserror   = { workspace = true }
 time        = { workspace = true }

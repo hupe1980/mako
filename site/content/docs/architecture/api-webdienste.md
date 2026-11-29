@@ -62,7 +62,7 @@ Use these crates for:
 - Parsing and validating EDIFACT messages received over AS4 (`edi-energy`).
 - Building outgoing EDIFACT messages (`edi-energy` builders).
 - Running long-lived market processes with event sourcing, regulatory deadlines, and atomic outbox enqueue (`mako-engine` + domain crates).
-- Production AS4 inbound reception with WSS verification and deduplication (`makod` via `asx-rs`).
+- Production AS4 inbound reception with WSS verification and deduplication (`makod` via `asx`).
 
 See the [Process Engine Guide](@/docs/architecture/engine.md) for `mako-engine` architecture and the [Getting Started guide](@/docs/guide/getting-started.md) for a first workflow example.
 

@@ -55,21 +55,25 @@ pub const BKV_DEAKTIVIERUNG_SPAETESTER_WT_IM_MONAT: u32 = 5;
 /// the month of `im_monat` — the
 /// [`BKV_DEAKTIVIERUNG_SPAETESTER_WT_IM_MONAT`]. Werktag of that month.
 ///
-/// The 1st counts when it is itself a Werktag.
-///
-/// # Panics
-///
-/// Only if date arithmetic overflows the Gregorian calendar.
+/// Counts the first day when it is a Werktag. Returns `None` outside the calendar.
 #[must_use]
-pub fn bkv_deaktivierung_spaetester_uet(im_monat: Date, cal: HolidayCalendar) -> Date {
-    let monatserster = im_monat
-        .replace_day(1)
-        .expect("day 1 exists in every month");
-    crate::add_werktage(
-        crate::next_werktag(monatserster, cal),
-        BKV_DEAKTIVIERUNG_SPAETESTER_WT_IM_MONAT - 1,
-        cal,
-    )
+pub fn bkv_deaktivierung_spaetester_uet(im_monat: Date, cal: HolidayCalendar) -> Option<Date> {
+    let first = crate::checked_next_werktag(im_monat.replace_day(1).ok()?, cal)?;
+    crate::checked_add_werktage(first, BKV_DEAKTIVIERUNG_SPAETESTER_WT_IM_MONAT - 1, cal)
+}
+
+/// The information available at E_0609 Prüfschritt 40 or 520.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbmeldungCheck {
+    /// The applicable published rule was evaluated.
+    Evaluated(VorlaufVerdict),
+    /// The information needed to select a rule is missing.
+    Unknown {
+        /// Missing information in the Festlegung’s terminology.
+        grund: &'static str,
+    },
+    /// The separately measured ZQ7 deadline belongs to Prüfschritt 120 / 600.
+    DelegatedToStep120,
 }
 
 /// Which of the four windows applies to a Vorgang.
@@ -127,38 +131,45 @@ impl AbmeldungVorlauf {
         }
     }
 
-    /// The shape, where one applies.
+    /// The calendar rule, where this step has a measurable window.
     #[must_use]
     pub const fn shape(self) -> Option<VorlaufShape> {
-        match self {
-            Self::TagVorDemLetztenWerktag => Some(VorlaufShape::TagVorDemLetztenWerktagVor),
-            Self::EinMonat => Some(VorlaufShape::LatestMonateBefore(1)),
-            Self::Unbestimmt { .. } | Self::AnPruefschritt120 => None,
+        match self.rule() {
+            Ok(shape) => Some(shape),
+            Err(_) => None,
         }
     }
 
-    /// `true` when Prüfschritt 40 has nothing to evaluate because the Frist for
-    /// this Grund lives at Prüfschritt 120.
-    ///
-    /// Distinguishes [`Self::AnPruefschritt120`] from [`Self::Unbestimmt`]:
-    /// both return `None` from [`Self::check`], but only the second is an
-    /// unevaluated window and therefore an escalation.
+    /// Whether the BKV deactivation deadline belongs to Prüfschritt 120 / 600.
     #[must_use]
     pub const fn ist_an_pruefschritt_120(self) -> bool {
         matches!(self, Self::AnPruefschritt120)
     }
 
-    /// Check an Übertragungstag against the Zuordnungsende.
-    ///
-    /// `None` means the window could not be evaluated — never that it passed.
+    #[must_use = "an unresolved or delegated window has no shape at this step"]
+    const fn rule(self) -> Result<VorlaufShape, AbmeldungCheck> {
+        match self {
+            Self::TagVorDemLetztenWerktag => Ok(VorlaufShape::TagVorDemLetztenWerktagVor),
+            Self::EinMonat => Ok(VorlaufShape::LatestMonateBefore(1)),
+            Self::Unbestimmt { grund } => Err(AbmeldungCheck::Unknown { grund }),
+            Self::AnPruefschritt120 => Err(AbmeldungCheck::DelegatedToStep120),
+        }
+    }
+
+    /// Evaluate the window or identify the context that prevents a verdict at this step.
     #[must_use]
     pub fn check(
         self,
         uebertragungstag: Date,
         zuordnungsende: Date,
         cal: HolidayCalendar,
-    ) -> Option<VorlaufVerdict> {
-        Some(self.shape()?.check(uebertragungstag, zuordnungsende, cal))
+    ) -> AbmeldungCheck {
+        match self.rule() {
+            Ok(shape) => {
+                AbmeldungCheck::Evaluated(shape.check(uebertragungstag, zuordnungsende, cal))
+            }
+            Err(context) => context,
+        }
     }
 }
 
@@ -176,13 +187,13 @@ mod tests {
         // Di 01.09.2026 → Mo 07.09.
         assert_eq!(
             bkv_deaktivierung_spaetester_uet(date!(2026 - 09 - 30), CAL),
-            date!(2026 - 09 - 07)
+            Some(date!(2026 - 09 - 07))
         );
         // Fr 01.01.2027 Neujahr → Mo 04. is the 1. WT; Mi 06. Heilige Drei
         // Könige is a Feiertag in one Bundesland, so Mo 11. is the 5.
         assert_eq!(
             bkv_deaktivierung_spaetester_uet(date!(2027 - 01 - 15), CAL),
-            date!(2027 - 01 - 11)
+            Some(date!(2027 - 01 - 11))
         );
     }
 
@@ -193,12 +204,15 @@ mod tests {
         let w = AbmeldungVorlauf::fuer(STILLLEGUNG, Some(false));
         assert_eq!(
             w.check(date!(2026 - 08 - 30), date!(2026 - 09 - 01), CAL),
-            Some(VorlaufVerdict::Ok)
+            AbmeldungCheck::Evaluated(VorlaufVerdict::Ok)
         );
-        let late = w
-            .check(date!(2026 - 08 - 31), date!(2026 - 09 - 01), CAL)
-            .expect("evaluable");
-        assert!(!late.is_ok(), "the last Werktag itself is already too late");
+        assert_eq!(
+            w.check(date!(2026 - 08 - 31), date!(2026 - 09 - 01), CAL),
+            AbmeldungCheck::Evaluated(VorlaufVerdict::TooLate {
+                shortfall_wt: 1,
+                earliest_possible: date!(2026 - 09 - 02)
+            })
+        );
     }
 
     /// The EEG window is a calendar month, not a Werktag count.
@@ -207,13 +221,10 @@ mod tests {
         let w = AbmeldungVorlauf::fuer(STILLLEGUNG, Some(true));
         assert_eq!(
             w.check(date!(2026 - 08 - 01), date!(2026 - 09 - 01), CAL),
-            Some(VorlaufVerdict::Ok)
+            AbmeldungCheck::Evaluated(VorlaufVerdict::Ok)
         );
-        assert!(
-            !w.check(date!(2026 - 08 - 02), date!(2026 - 09 - 01), CAL)
-                .expect("evaluable")
-                .is_ok()
-        );
+        assert!(matches!(w.check(date!(2026-08-02), date!(2026-09-01), CAL),
+            AbmeldungCheck::Evaluated(VorlaufVerdict::TooLate { earliest_possible, .. }) if earliest_possible == date!(2026-09-02)));
     }
 
     /// A 31st clamps to the shorter month rather than overflowing (§ 188 Abs. 3 BGB).
@@ -223,7 +234,7 @@ mod tests {
         // 2026-03-31 minus one month is 2026-02-28.
         assert_eq!(
             w.check(date!(2026 - 02 - 28), date!(2026 - 03 - 31), CAL),
-            Some(VorlaufVerdict::Ok)
+            AbmeldungCheck::Evaluated(VorlaufVerdict::Ok)
         );
     }
 
@@ -236,20 +247,29 @@ mod tests {
         let w = AbmeldungVorlauf::fuer(BKV_DEAKTIVIERUNG, Some(false));
         assert_eq!(w, AbmeldungVorlauf::AnPruefschritt120);
         assert!(w.ist_an_pruefschritt_120());
-        assert!(
-            w.check(date!(2026 - 08 - 31), date!(2026 - 09 - 01), CAL)
-                .is_none(),
-            "there is still no verdict to report from this step"
+        assert_eq!(
+            w.check(date!(2026 - 08 - 31), date!(2026 - 09 - 01), CAL),
+            AbmeldungCheck::DelegatedToStep120
         );
+        assert_eq!(w.shape(), None);
         assert!(!AbmeldungVorlauf::fuer(STILLLEGUNG, None).ist_an_pruefschritt_120());
     }
 
     /// An unknown EEG status is the same kind of unknown.
     #[test]
     fn an_unknown_eeg_status_is_unbestimmt() {
-        assert!(matches!(
-            AbmeldungVorlauf::fuer(ZRT_AENDERUNG, None),
-            AbmeldungVorlauf::Unbestimmt { .. }
-        ));
+        let rule = AbmeldungVorlauf::fuer(ZRT_AENDERUNG, None);
+        let AbmeldungVorlauf::Unbestimmt { grund } = rule else {
+            panic!("missing EEG classification")
+        };
+        assert_eq!(rule.shape(), None);
+        assert_eq!(
+            rule.check(date!(2026 - 08 - 31), date!(2026 - 09 - 01), CAL),
+            AbmeldungCheck::Unknown { grund }
+        );
+        assert_eq!(
+            AbmeldungVorlauf::fuer(BKV_DEAKTIVIERUNG, None).check(Date::MAX, Date::MIN, CAL),
+            AbmeldungCheck::DelegatedToStep120
+        );
     }
 }

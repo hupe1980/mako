@@ -189,6 +189,7 @@ async fn esa_ordrsp_answer_correlates_by_order_reference_not_malo() {
         mako_engine::envelope::Akteur::System,
         "esa.werteanfrage.stellen",
         &serde_json::json!({
+            "contact": "Messservice", "contact_comm": "esa@example.de",
             "msb_mp_id": MSB_MP_ID,
             "malo_id": MALO_ID,
             "messprodukt": "9991000003056",
@@ -218,6 +219,7 @@ async fn esa_ordrsp_answer_correlates_by_order_reference_not_malo() {
         mako_engine::envelope::Akteur::System,
         "wim.wertebestellung.anbieten",
         &serde_json::json!({
+            "contact": "Messservice", "contact_comm": "msb@example.de",
             "malo_id": MALO_ID,
             "obis": ["1-1:1.29.0"],
             "preise": [{ "artikel_id": "9990001100002", "betrag": "0.004500" }],
@@ -339,6 +341,7 @@ async fn two_messprodukte_at_one_marktlokation_are_two_subscriptions() {
 
     let order = |messprodukt: &str| {
         serde_json::json!({
+            "contact": "ESA", "contact_comm": "esa@example.de",
             "msb_mp_id": MSB_MP_ID,
             "malo_id": MALO_ID,
             "messprodukt": messprodukt,
@@ -444,6 +447,7 @@ async fn a_widerruf_stops_every_subscription_at_the_location() {
             mako_engine::envelope::Akteur::System,
             "esa.werteanfrage.stellen",
             &serde_json::json!({
+            "contact": "Messservice", "contact_comm": "esa@example.de",
                 "msb_mp_id": MSB_MP_ID,
                 "malo_id": MALO_ID,
                 "messprodukt": messprodukt,
@@ -460,6 +464,7 @@ async fn a_widerruf_stops_every_subscription_at_the_location() {
             mako_engine::envelope::Akteur::System,
             "wim.wertebestellung.anbieten",
             &serde_json::json!({
+            "contact": "Messservice", "contact_comm": "msb@example.de",
                 "malo_id": MALO_ID,
                 "messprodukt": messprodukt,
                 "obis": ["1-1:1.29.0"],

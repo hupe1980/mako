@@ -3,8 +3,10 @@ import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { vergessen } from "../data/verweigert";
+import { ladeSprache, setSprache } from "../i18n";
 import { OHNE_WARUM, QUELLE_IDS } from "../inbox/model";
 import { QUELLEN } from "../inbox/quellen";
+import { refusalCode } from "./codes";
 import { SHORTCUTS } from "./keys";
 import { RolleProvider } from "./rollen";
 import { createDeskRouter } from "./router";
@@ -46,6 +48,20 @@ const flush = () =>
 const zurueck = () => fireEvent.keyDown(document.body, { key: "z", metaKey: true });
 
 describe("the Desk", () => {
+  it("explains an uppercase billing refusal in the selected language", async () => {
+    const reason = "SHARING_ALLOCATION_INCOMPLETE: missing interval";
+    try {
+      setSprache("de");
+      expect(refusalCode(reason).sentence).toContain("Viertelstunden");
+      await ladeSprache("en");
+      setSprache("en");
+      expect(refusalCode(reason).sentence).toContain("billable quarters");
+      expect(refusalCode("UNKNOWN_BILLING_REASON: upstream detail").sentence).toBeNull();
+    } finally {
+      setSprache("de");
+    }
+  });
+
   it("opens on Heute with the Rolle badge in the toolbar", async () => {
     await open("/");
     expect(await screen.findByRole("heading", { name: "Heute", level: 1 })).toBeTruthy();
@@ -595,10 +611,10 @@ describe("the Desk", () => {
     expect(within(row).getByText(/^vor /)).toBeTruthy();
     expect(within(row).getByText(/Frist abgelaufen/)).toBeTruthy();
     // Selecting the row opens it beside the list: the Fundstelle among its
-    // Angaben, and every process of its MaLo one link away.
+    // Angaben, and its own process record one link away.
     fireEvent.click(row);
-    const link = await screen.findByRole("link", { name: "Alle Prozesse der MaLo öffnen" });
-    expect(link.getAttribute("href")).toBe("/prozess?key=51238696012");
+    const link = await screen.findByRole("link", { name: "Prozessakte öffnen" });
+    expect(link.getAttribute("href")).toBe("/prozess?key=p-1");
     const angaben = screen.getByRole("complementary", { name: "Angaben" });
     expect(
       within(angaben).getByRole("button", { name: "Quelle: BK6-24-174 GPKE Teil 2" }),
@@ -914,6 +930,12 @@ describe("the Desk", () => {
   function freigabeFetch(opts: {
     posts: { url: string; body: unknown }[];
     vorschlag?: Record<string, unknown>;
+    decided?: {
+      marktrolle: string;
+      pending_delivery: string;
+      notice_deadline?: string;
+      last_delivery_failure?: string;
+    };
     /** The proposal agentd computed for q-1 unasked, as `/vorschlaege` answers it. */
     wartend?: Record<string, unknown>;
     /** processd's answer to the decision, when it is not a plain 200. */
@@ -995,15 +1017,45 @@ describe("the Desk", () => {
               },
             }
           : m.method === "tools/call" && m.params.name === "list_pending_approvals"
-            ? { structuredContent: { freigaben: [freigabe], count: 1, saturated: false } }
-            : m.method === "tools/call"
-              ? { structuredContent: { process_id: "p-1", workflow_name: "w", eintraege: [] } }
-              : {};
+            ? {
+                structuredContent: {
+                  freigaben: opts.decided ? [] : [freigabe],
+                  count: opts.decided ? 0 : 1,
+                  saturated: false,
+                },
+              }
+            : m.method === "tools/call" && m.params.name === "get_queue_entry"
+              ? { structuredContent: { ...freigabe, status: "Approved", ...opts.decided } }
+              : m.method === "tools/call"
+                ? { structuredContent: { process_id: "p-1", workflow_name: "w", eintraege: [] } }
+                : {};
       return new Response(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }), {
         headers: { "content-type": "application/json", "mcp-session-id": "s" },
       });
     });
   }
+
+  it("shows an approved incumbent notice after the decision leaves the inbox", async () => {
+    const posts: { url: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      freigabeFetch({
+        posts,
+        decided: {
+          marktrolle: "NB",
+          pending_delivery: "supplier_notice",
+          notice_deadline: "2026-11-03T11:00:00Z",
+          last_delivery_failure: "2026-11-03T08:15:00Z",
+        },
+      }),
+    );
+    await open("/freigaben?id=q-1");
+    expect(await screen.findByText(/Die Bestätigung liegt beim Versanddienst/)).toBeTruthy();
+    expect(await screen.findByText(/Die Übergabe ist am/)).toBeTruthy();
+    expect(screen.getByText("Frist für die Meldung")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Freigeben" })).toBeNull();
+    expect(posts).toEqual([]);
+  });
 
   it("decides a Freigabe with a code its tree defines: no dialog, held, ⌘Z sends nothing, the hold's end sends it", async () => {
     const posts: { url: string; body: unknown }[] = [];

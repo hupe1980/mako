@@ -72,8 +72,8 @@ pub struct Config {
     #[serde(default)]
     pub mcp: mako_service::mcp_auth::McpAuthConfig,
 
-    /// Start without HTTP token verification and without inbound webhook
-    /// signing (dev/test only).
+    /// Allow development startup with incomplete authentication. Invoice processing
+    /// still requires a configured inbound signing key.
     ///
     /// Both doors lead to the § 147 AO receipt store and to the answer this
     /// service sends a market partner, so the posture is asked for by name.
@@ -97,7 +97,7 @@ impl Config {
             tracing::warn!(
                 "invoicd: allow_insecure_no_auth is set — the § 147 AO receipt register, the \
                  Zahlungsstatus of every MaLo and the re-dispatch route are served to any \
-                 caller, and POST /webhook accepts unsigned INVOIC events"
+                 caller without an OIDC configuration; actionable invoice events still require webhook.inbound_secret"
             );
             return Ok(());
         }
@@ -113,9 +113,7 @@ impl Config {
         }
         if self.webhook.inbound_secret.is_none() {
             fehlt.push(
-                "webhook.inbound_secret — without it POST /webhook accepts any unsigned body, \
-                 and a forged INVOIC event writes a Buchungsbeleg and sends the market \
-                 partner an answer in this operator's name"
+                "webhook.inbound_secret — an unsigned invoice cannot establish its original receipt time"
                     .to_owned(),
             );
         }

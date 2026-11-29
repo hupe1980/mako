@@ -50,7 +50,6 @@ impl EdifactIngestDispatcher {
                 }
                 29001 => {
                     // COMDIS — invoicer rejects payer's REMADV.
-                    // Correlation: RFF+Z13 back-reference to original INVOIC message_ref.
                     let cmd = adapters::gabi_gas_comdis_registry().dispatch(raw, &fv)?;
                     let invoice_ref =
                         rechnungsempfaenger_key(&extract_invoice_ref_from_comdis(msg));

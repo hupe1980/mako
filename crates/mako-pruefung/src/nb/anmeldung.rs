@@ -180,53 +180,13 @@ fn gas(c: &'static str, pruefschritt: u16, detail: String) -> NbEntscheidung {
 /// Zuordnungsbeginn": an Anmeldung received on day `a` may carry Zuordnungs-
 /// beginn `b` iff a full Werktag separates them.
 pub(crate) fn has_werktag_strictly_between(a: Date, b: Date, cal: HolidayCalendar) -> bool {
-    // The first Werktag strictly after `a` is the first Werktag on-or-after the
-    // day following `a`. A Werktag lies strictly between iff it precedes `b`.
-    let Some(day_after) = a.next_day() else {
-        return false;
-    };
-    fristen::next_werktag(day_after, cal) < b
+    fristen::checked_add_werktage(a, 1, cal).is_some_and(|wt| wt < b)
 }
 
-/// The date `n` Werktage after `d` under the given holiday calendar.
-fn add_werktage(d: Date, n: u32, cal: HolidayCalendar) -> Date {
-    fristen::add_werktage(d, n, cal)
-}
-
-/// The date `n` Werktage **before** `d` — „spätester ÜT ist der n. WT vor dem
-/// Zuordnungsbeginn".
-fn werktage_before(d: Date, n: u32, cal: HolidayCalendar) -> Date {
-    let mut current = d;
-    let mut remaining = n;
-    while remaining > 0 {
-        let Some(prev) = current.previous_day() else {
-            return current;
-        };
-        current = prev;
-        if fristen::is_werktag(current, cal) {
-            remaining -= 1;
-        }
+pub(super) fn kalendergrenze() -> NbEntscheidung {
+    NbEntscheidung::Escalate {
+        reason: "Die Frist liegt außerhalb des darstellbaren Kalenders.".into(),
     }
-    current
-}
-
-/// The same calendar day `months` whole months earlier, clamped to the length
-/// of the target month (31.03. minus one month is 28./29.02.).
-///
-/// „Spätester ÜT liegt 1 Monat vor dem Zuordnungsbeginn" is a calendar-month
-/// span, not 30 days.
-pub(crate) fn months_before(d: Date, months: u32) -> Date {
-    let mut year = d.year();
-    let mut month = d.month();
-    for _ in 0..months {
-        month = month.previous();
-        if month == time::Month::December {
-            year -= 1;
-        }
-    }
-    let last = time::util::days_in_month(month, year);
-    Date::from_calendar_date(year, month, d.day().min(last))
-        .expect("day is clamped to the month length")
 }
 
 // ── evaluate ──────────────────────────────────────────────────────────────────
@@ -296,7 +256,10 @@ pub fn evaluate(
         };
     }
 
-    let today = mako_fristen::berlin_date(now);
+    let Some(berlin) = mako_fristen::checked_in_berlin(now) else {
+        return kalendergrenze();
+    };
+    let today = berlin.date();
 
     match (anfrage.sparte, anfrage.marktlokationsart) {
         (Sparte::Gas, _) => g_0011(anfrage, versorgung, grid, partner_known, today, *config),
@@ -477,10 +440,23 @@ fn e_0622_erzeugend(
         return entscheidung;
     }
 
-    // ── 270: Liegt bereits eine in Arbeit befindliche Anmeldung vor? ─────────
-    //
-    // A45, not A06: the erzeugende branch has its own code for this condition.
-    if let Some(detail) = andere_anmeldung_in_bearbeitung(anfrage, versorgung) {
+    // GPKE Teil 2 Kap. 2.1.2 Nr. 1, p. 19 limits the competing-registration
+    // refusal to cases 1 and 2. EBD 4.3 Kap. 6.6.1, p. 76 tests it before
+    // selecting the case. A second pending process in case 3 needs NB review.
+    if erz.geschaeftsvorfall == Geschaeftsvorfall::Drei {
+        if let Some(other) = versorgung
+            .into_iter()
+            .flat_map(VersorgungsStatusRecord::angekuendigte)
+            .find(|z| z.process_id != Some(anfrage.process_id))
+        {
+            return NbEntscheidung::Escalate {
+                reason: format!(
+                    "tranche_competing_registration: Another Anmeldung for LF {} is pending on MaLo {}. Review case 3 against GPKE Teil 2 and E_0622 step 270.",
+                    other.lf_mp_id, anfrage.malo_id
+                ),
+            };
+        }
+    } else if let Some(detail) = andere_anmeldung_in_bearbeitung(anfrage, versorgung) {
         return strom("A45", 270, detail);
     }
 
@@ -550,11 +526,13 @@ fn gv1(
     }
     // 420: verkürzter Wechsel? → 440 (5 WT) : 430 (1 Monat)
     if erz.ausfallverguetung {
-        let earliest_ut = werktage_before(
+        let Some(earliest_ut) = fristen::checked_sub_werktage(
             anfrage.process_date,
             EEG_VERKUERZTER_WECHSEL_WT,
             config.holiday_calendar,
-        );
+        ) else {
+            return Some(kalendergrenze());
+        };
         if today > earliest_ut {
             return Some(strom(
                 "A29",
@@ -720,7 +698,9 @@ fn monatsfrist(
     fall: &str,
 ) -> Option<NbEntscheidung> {
     let monate = config.eeg_zuordnung_vorlauf_monate;
-    let latest_ut = months_before(anfrage.process_date, monate);
+    let Some(latest_ut) = fristen::subtract_months(anfrage.process_date, monate) else {
+        return Some(kalendergrenze());
+    };
     (today > latest_ut).then(|| {
         strom(
             reject_code,
@@ -1057,7 +1037,7 @@ fn andere_anmeldung_in_bearbeitung(
     // be registering a second, which is not a duplicate.
     if vs.lieferstatus == LieferStatus::Beliefert
         && vs
-            .aktive()
+            .aktive_am(anfrage.process_date)
             .any(|z| z.lf_mp_id == anfrage.new_supplier_gln.as_str())
         && !vs.ist_tranchiert()
     {
@@ -1154,7 +1134,7 @@ fn g_0011(
         }
         if vs.lieferstatus == LieferStatus::Beliefert
             && vs
-                .aktive()
+                .aktive_am(anfrage.process_date)
                 .any(|z| z.lf_mp_id == anfrage.new_supplier_gln.as_str())
         {
             return gas(
@@ -1184,6 +1164,33 @@ fn g_0011(
     NbEntscheidung::accept(EBD_LIEFERBEGINN_GAS, code(EBD_LIEFERBEGINN_GAS, "E15"))
 }
 
+/// GeLi Gas 3.0 ch. 3.2.1, p. 8. A date on the receipt day also depends on metering.
+pub(super) fn gas_datum_ohne_wechsel(
+    requested: Date,
+    received: Date,
+    metering: Messtyp,
+    config: NetzCheckConfig,
+) -> Option<bool> {
+    if requested > received {
+        return Some(true);
+    }
+    if metering.registrierende_messung() == Some(true) {
+        return Some(false);
+    }
+    let six_weeks = requested.checked_add(Duration::weeks(GAS_RUECKWIRKUNG_WOCHEN))?;
+    let until = fristen::checked_add_werktage(
+        six_weeks,
+        config.gas_bearbeitungsfrist_wt,
+        config.holiday_calendar,
+    )?;
+    if received > until {
+        return Some(false);
+    }
+    metering
+        .registrierende_messung()
+        .map(|registrierend| !registrierend)
+}
+
 /// Gas date rule (Transaktionsgrund-aware) — see module docs. `None` = valid.
 fn gas_date_rule(
     anfrage: &AnmeldungAnfrage,
@@ -1192,65 +1199,36 @@ fn gas_date_rule(
 ) -> Option<NbEntscheidung> {
     let cal = config.holiday_calendar;
     let d = anfrage.process_date;
+    let wechsel_minimum =
+        || fristen::vorlauf::fruehester_lieferbeginn(fristen::Sparte::Gas, true, today, cal);
     match anfrage.transaktionsgrund.as_deref() {
-        // Lieferantenwechsel: future-only, ≥ 10 WT lead.
         Some("E03") => {
-            let earliest = add_werktage(today, GAS_WECHSEL_VORLAUF_WT, cal);
-            (d < earliest).then(|| {
-                gas(
-                    "E17",
-                    10,
-                    format!(
-                        "Fristüberschreitung: Gas Lieferantenwechsel (E03) requires \
-                         ≥ {GAS_WECHSEL_VORLAUF_WT} WT lead — requested Lieferbeginn {d}, \
-                         earliest {earliest} (receipt {today}). Wechsel sind nur in die \
-                         Zukunft gerichtet möglich (AWH GeLi Gas 2.0 Kap. 2.2).",
-                    ),
-                )
-            })
+            let Some(earliest) = wechsel_minimum() else {
+                return Some(NbEntscheidung::Escalate {
+                    reason: "Der früheste Wechseltermin liegt außerhalb des Kalenders.".into(),
+                });
+            };
+            (d < earliest).then(|| gas("E17", 10, format!(
+                "Für den Gas-Lieferantenwechsel zum {d} fehlen ab Eingang {today} die erforderlichen \
+                 {GAS_WECHSEL_VORLAUF_WT} Werktage. Frühester Termin ist der {earliest} \
+                 (AWH GeLi Gas 1.2 Kap. 2.5.2 Nr. 1, S. 39)."
+            )))
         }
-        // Non-Wechsel (Ein-/Auszug E01, Einzug in Neuanlage E02, …):
-        // retroactive permitted for SLP metering within the 6-week window.
-        Some(_) => {
-            if d >= today {
-                return None; // future or same-day non-Wechsel is always plausible
-            }
-            match anfrage.messtyp {
-                Messtyp::Slp => {
-                    let bearbeitungsfrist = config.gas_bearbeitungsfrist_wt;
-                    let window_end = add_werktage(
-                        d.saturating_add(Duration::weeks(GAS_RUECKWIRKUNG_WOCHEN)),
-                        bearbeitungsfrist,
-                        cal,
-                    );
-                    (today > window_end).then(|| {
-                        gas(
-                            "E17",
-                            10,
-                            format!(
-                                "Fristüberschreitung: retroactive Gas Anmeldung {d} is outside \
-                                 the 6-week window (+{bearbeitungsfrist} WT Bearbeitungsfrist, \
-                                 ends {window_end}; receipt {today}). Lieferbeginn kann nur \
-                                 noch für die Zukunft realisiert werden (AWH GeLi Gas 2.0 \
-                                 Kap. 2.2 Grundregel 3b).",
-                            ),
-                        )
-                    })
-                }
-                // Hourly-balanced (RLM) and SMGW-attached metering: dates may
-                // only lie after the receipt date (Grundregel 2).
-                Messtyp::Rlm | Messtyp::Imsys => Some(gas(
-                    "E17",
-                    10,
-                    format!(
-                        "Fristüberschreitung: retroactive Gas Anmeldung {d} is not permitted \
-                         for {} metering — An- und Abmeldedatum können nur nach dem \
-                         Eingangsdatum liegen (AWH GeLi Gas 2.0 Kap. 2.2 Grundregel 2).",
-                        anfrage.messtyp
-                    ),
-                )),
-            }
-        }
+        Some(_) => match gas_datum_ohne_wechsel(d, today, anfrage.messtyp, config) {
+            Some(true) => None,
+            Some(false) => Some(gas(
+                "E17",
+                10,
+                format!(
+                    "Gasanmeldung zum {d} bei Eingang am {today} und Messart {} außerhalb der zulässigen Frist \
+                 (GeLi Gas 3.0 Kap. 3.2.1, S. 8).",
+                    anfrage.messtyp
+                ),
+            )),
+            None => Some(NbEntscheidung::Escalate {
+                reason: "Prüf die Messart und das zulässige Zeitfenster der Gasanmeldung.".into(),
+            }),
+        },
         // No readable Transaktionsgrund: never auto-reject a backdated
         // Anmeldung that may be a lawful move-in (§ 20 EnWG) — escalate. A
         // date inside the Wechsel lead is the same question: lawful for an
@@ -1263,16 +1241,16 @@ fn gas_date_rule(
                  required.",
             ),
         }),
-        None => (d < add_werktage(today, GAS_WECHSEL_VORLAUF_WT, cal)).then(|| {
-            NbEntscheidung::Escalate {
+        None => wechsel_minimum()
+            .is_none_or(|earliest| d < earliest)
+            .then(|| NbEntscheidung::Escalate {
                 reason: format!(
                     "Gas Anmeldung zum {d} (receipt {today}) without a readable SG4 STS \
                      Transaktionsgrund — inside the {GAS_WECHSEL_VORLAUF_WT}-WT lead a \
                      Wechsel (E03) is refused E17 and an Ein-/Auszug is not. Operator \
                      review required.",
                 ),
-            }
-        }),
+            }),
     }
 }
 
@@ -1767,6 +1745,29 @@ mod tests {
     }
 
     #[test]
+    fn a_new_tranche_with_an_independent_pending_registration_needs_review() {
+        let anfrage = make_erz_anfrage(
+            d(2026, Month::September, 1),
+            Geschaeftsvorfall::Drei,
+            Veraeusserungsform::Marktpraemie,
+            Veraeusserungsform::Marktpraemie,
+        );
+        let mut vs = make_versorgung(
+            LieferStatus::Beliefert,
+            Some(anfrage.new_supplier_gln.clone()),
+            Some(anfrage.new_supplier_gln.clone()),
+        );
+        vs.zuordnungen[1].process_id = Some(anfrage.process_id);
+        assert!(run(&anfrage, &vs, NOW).is_accept());
+
+        let mut other = vs.zuordnungen[1].clone();
+        other.process_id = Some(uuid::Uuid::new_v4());
+        vs.zuordnungen.push(other);
+        assert!(matches!(run(&anfrage, &vs, NOW),
+            NbEntscheidung::Escalate { reason } if reason.starts_with("tranche_competing_registration:")));
+    }
+
+    #[test]
     fn reject_unknown_lf_a05() {
         let anfrage = make_anfrage(55001, d(2026, Month::July, 10));
         let vs = make_versorgung(LieferStatus::Grundversorgung, None, None);
@@ -2088,31 +2089,44 @@ mod tests {
     }
 
     #[test]
-    fn months_before_clamps_to_the_month_length() {
-        assert_eq!(
-            months_before(d(2026, Month::March, 31), 1),
-            d(2026, Month::February, 28)
-        );
-        assert_eq!(
-            months_before(d(2026, Month::January, 15), 1),
-            d(2025, Month::December, 15)
-        );
+    fn a_gas_move_on_receipt_day_depends_on_metering() {
+        let receipt = d(2026, Month::July, 4);
+        let config = NetzCheckConfig::default();
+        for (meter, expected) in [
+            (Messtyp::Rlm, Some(false)),
+            (Messtyp::Imsys, Some(false)),
+            (Messtyp::Slp, Some(true)),
+            (Messtyp::Unbekannt, None),
+        ] {
+            assert_eq!(
+                gas_datum_ohne_wechsel(receipt, receipt, meter, config),
+                expected
+            );
+            assert_eq!(
+                gas_datum_ohne_wechsel(receipt.next_day().unwrap(), receipt, meter, config),
+                Some(true)
+            );
+        }
     }
 
     #[test]
-    fn werktage_before_skips_weekends() {
-        // Mon 2026-08-03 minus 1 WT is Fri 2026-07-31.
+    fn a_gas_wechsel_requires_ten_complete_werktage_before_delivery() {
+        let receipt = d(2016, Month::July, 4);
+        let mut request = make_gas_anfrage(Some("E03"), d(2016, Month::July, 18));
+        let config = NetzCheckConfig::default();
         assert_eq!(
-            werktage_before(d(2026, Month::August, 3), 1, CAL),
-            d(2026, Month::July, 31)
+            gas_date_rule(&request, receipt, config)
+                .unwrap()
+                .antwortcode(),
+            Some("E17")
         );
-    }
-
-    #[test]
-    fn months_before_rolls_the_year() {
-        assert_eq!(
-            months_before(d(2027, Month::January, 20), 1),
-            d(2026, Month::December, 20)
+        request.process_date = d(2016, Month::July, 19);
+        assert!(gas_date_rule(&request, receipt, config).is_none());
+        request.process_date = time::Date::MAX;
+        assert!(
+            gas_date_rule(&request, time::Date::MAX, config)
+                .unwrap()
+                .is_escalate()
         );
     }
 }

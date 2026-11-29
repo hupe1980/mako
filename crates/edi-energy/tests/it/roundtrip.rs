@@ -757,11 +757,7 @@ mod partin_roundtrip {
 
 // ── REQOTE round-trip ─────────────────────────────────────────────────────────
 
-/// REQOTE uses the SAME wire release "1.3c" for both fv-dated profiles:
-/// - fv20250401 (AHB 1.1, MIG 1.3c) → wire release "1.3c"
-/// - fv20260401 (AHB 1.2, MIG 1.3c) → wire release "1.3c"
-///
-/// This is the same-release-multiple-fv-date pattern (same as INVOIC).
+/// The October 2025 and October 2026 AHB editions both use REQOTE MIG 1.3c.
 #[cfg(feature = "reqote")]
 const REQOTE_RELEASES: &[&str] = &["1.3c"];
 
@@ -802,9 +798,6 @@ mod reqote_roundtrip {
         }
     }
 
-    /// REQOTE uses the SAME wire code "1.3c" for both fv-dated profiles
-    /// (AHB 1.1 = fv20250401, AHB 1.2 = fv20260401) — same-release pattern.
-    /// Re-parsing with "1.3c" selects the last-registered profile (fv20260401).
     #[test]
     fn reqote_both_fv_dates_same_wire_code() {
         let bytes = ReqoteBuilder::new(Release::new("1.3c"))

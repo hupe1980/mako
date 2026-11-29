@@ -66,7 +66,7 @@ class Submission:
     valid: bool
     accepted: bool
     klaerfall: Klaerfall | None = None
-    #: `False` when the PID had no AHB rules, so `valid` was decided vacuously.
+    #: Whether the selected profile applied an AHB column to the message.
     checked: bool = True
     #: Why a submission was refused outright, when it was not even a Klärfall.
     refused: str | None = None

@@ -106,6 +106,8 @@ $ makotest validate inbound.edi --on 2026-04-01
 
 INVALID on 2026-04-01
 
+$ makotest --json validate outbound.edi --on 2026-10-01 --for-sending
+
 $ makotest frist 55001 --received 2026-03-02T09:00:00Z
 $ makotest id 9900357000004         # → satisfies NEITHER check-digit procedure
 $ makotest pids UTILMD --on 2026-04-01 --sparte STROM
@@ -113,11 +115,11 @@ $ makotest codes --pid 55001        # what a counterparty may answer with
 $ makotest versions
 ```
 
-Exit status is the contract: **0** when the answer is yes, **1** when it is no,
-**2** when the question was malformed. A vacuous pass — an interchange that
-validated because no AHB rule was applied to its Prüfidentifikator — exits **1**,
-because a shell gate that reported success for one would be decoration. `--json`
-emits the same report machine-readably.
+`makotest validate` exits **0** when the interchange passes receiver validation
+and each message has an applied AHB column. Add `--for-sending` to require the
+sender verdict, which also refuses format findings. Either mode exits **1** for
+a failed check and **2** for unparseable input. `--json` includes `valid` and
+`sendable` for the interchange and each message.
 
 ---
 
@@ -461,7 +463,8 @@ from makotest import assert_edifact_valid, assert_rule_fires, validate_edifact
 report = validate_edifact(wire, "2026-04-01")
 report.envelope.sender_qualifier      # '14' — derived from the party ID
 report.envelope.is_structurally_valid # UNZ count and control refs agree
-report.messages[0].rules_applied      # were AHB rules really applied?
+report.messages[0].rules_applied      # did this release apply an AHB column?
+report.is_sendable                    # envelope and every message passed sender checks
 report.errors[0].position             # 'IDE' — plus [element].component when known
 report.errors[0].rule_origin          # 'semantic' — the layer that fired
 
@@ -469,16 +472,14 @@ assert_edifact_valid(wire, on="2026-04-01")
 assert_rule_fires(bad, "SEM-UTILMD-LOKATIONS-ID", on="2026-04-01")
 ```
 
-The report covers the whole interchange: the envelope's structural integrity and
-**every** message inside it. Validating only the first is how a broken second one
-gets shipped. The single-message accessors (`report.pruefidentifikator`, …) raise
-on a multi-message interchange rather than answering for one of them.
+The report covers the envelope and every message. On a multi-message
+interchange, read `report.messages[i]` for the PID and findings.
 
-`rules_applied` is the guard against **vacuous validation**. A Prüfidentifikator
-the profile set has no rules for validates having checked nothing — `is_valid`
-comes back true — so `assert_edifact_valid` refuses such a pass instead of
-reporting success. `assert_rules_applied` is the same check for a message you
-expect to be invalid.
+`rules_applied` records whether the selected profile applied an AHB column to
+that message. Other validation layers can still report errors when the column
+is missing. `assert_edifact_valid` requires receiver validity and an applied
+column for each message. Use `assert_rules_applied` to check coverage even
+when you expect a validation error.
 
 `rule_origin` separates a **syntax** failure (`parse`, `directory`) from an
 **application** one (`mig`, `ahb`, `semantic`, `custom`). That is the distinction
@@ -497,13 +498,9 @@ system defect.
 
 ## CloudEvents
 
-EDIFACT is one wire contract a MaKo platform exposes; the event stream is the
-other. Asserting on it carries the mirror image of vacuous validation: a test
-naming a type the platform does not declare — a typo, or a retired type —
-passes forever as *"no such event was emitted"*, and that is precisely what a missing-event assertion expects to find.
-
-So the catalog is bound rather than copied, and so is the glob matcher every
-subscription mechanism in the platform uses.
+Event assertions check the pattern against the event catalogue before reading
+the stream. A mistyped event name raises `ValueError` even when the assertion
+expects no matching event.
 
 ```python
 from makotest import assert_event_emitted, assert_no_event_emitted, find_events

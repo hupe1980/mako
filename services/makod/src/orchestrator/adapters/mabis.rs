@@ -536,9 +536,7 @@ pub fn mabis_korrekturliste_referenz(msg: &AnyMessage) -> Option<String> {
 ///
 /// The head's `STS+E01` and its `IDE+24` members are mutually exclusive
 /// (Bedingungen `[238]` / `[630]`, UTILMD AHB Strom 2.2 Kap. 13.2, S. 1110 /
-/// 1114): a head code is a whole-list refusal, members are a Korrekturliste —
-/// none at all being the empty one. Which tree the codes must come from is the
-/// workflow's decision, from the list it sent.
+/// 1114). The sent list determines the decision tree for the answer.
 #[must_use]
 pub fn mabis_listenabgleich_korrektur_registry() -> AdapterRegistry<MabisListenabgleichWorkflow> {
     let mut registry = AdapterRegistry::new();
@@ -582,7 +580,10 @@ pub fn mabis_listenabgleich_korrektur_registry() -> AdapterRegistry<MabisListena
                         antwortcode: kopfstatus.code.clone(),
                     }
                 }
-                _ => {
+                Some(_) => return Err(EngineError::Deserialization(
+                    "MaBiS Korrekturliste: a whole-list status excludes member positions".into()
+                )),
+                None => {
                     let mut positionen = Vec::with_capacity(mitglieder.len());
                     for (i, t) in mitglieder.iter().enumerate() {
                         let malo = t.marktlokation().unwrap_or_default().to_owned();
@@ -592,8 +593,14 @@ pub fn mabis_listenabgleich_korrektur_registry() -> AdapterRegistry<MabisListena
                                 i + 1
                             ))
                         })?;
-                        if codeliste.is_none() {
-                            codeliste.clone_from(&status.codeliste);
+                        if let Some(tree) = &status.codeliste {
+                            if codeliste.as_ref().is_some_and(|c| c != tree) {
+                                return Err(EngineError::Deserialization(format!(
+                                    "MaBiS Korrekturliste: IDE+24 #{} names a different decision tree",
+                                    i + 1
+                                )));
+                            }
+                            codeliste.get_or_insert_with(|| tree.clone());
                         }
                         positionen.push((malo, status.code.clone()));
                     }

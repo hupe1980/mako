@@ -1,7 +1,7 @@
 //! BDEW MaKo AS4 values mako decides itself.
 //!
 //! Everything `Profile::bdew()` fixes — algorithms, token references, the
-//! Action, roles, `AgreementRef`, compression — lives in `asx-rs` and is not
+//! Action, roles, `AgreementRef`, compression — lives in `asx` and is not
 //! repeated here. What remains is what a deployment derives: the party type
 //! of an MP-ID, the payload media type, the retry window.
 
@@ -41,7 +41,7 @@ pub const fn party_id_type_for_agency(agency: &str) -> &'static str {
 /// 72 hours.
 ///
 /// Every retry resends the same message id and `eb:Timestamp`, so a receiver
-/// that already holds the message answers it as a duplicate. `asx-rs` 0.19
+/// that already holds the message answers it as a duplicate. `asx` 0.21
 /// accepts an `eb:Timestamp` up to 7 days old, which covers the whole window.
 pub const MAX_RETRY_DURATION_SECS: u64 = 72 * 3600;
 

@@ -1466,8 +1466,7 @@ pub struct FruehestensQuery {
 /// `GET /api/v1/lieferbeginn/fruehestens` — the earliest Lieferbeginn an order
 /// placed today may name, and each bound that sets it.
 ///
-/// The answer is what the order route and processd's Anmeldung check accept
-/// today: both compute it with the same function.
+/// Orders also apply the minimum date on the frozen offer.
 #[utoipa::path(
     get,
     path = "/api/v1/lieferbeginn/fruehestens",
@@ -1477,7 +1476,7 @@ pub struct FruehestensQuery {
         (status = 200, body = serde_json::Value),
         (status = 401, description = "No valid token", body = ApiError),
         (status = 403, description = "Cedar refused the action", body = ApiError),
-        (status = 422, description = "A Sparte other than STROM or GAS", body = ApiError),
+        (status = 422, description = "An unsupported Sparte or an unrepresentable date", body = ApiError),
     )
 )]
 pub async fn fruehester_lieferbeginn(
@@ -1487,11 +1486,6 @@ pub async fn fruehester_lieferbeginn(
     Query(q): Query<FruehestensQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
     authorize(&enforcer, &claims, "read-vertrag", ctx.tenant())?;
-    if !matches!(q.sparte.as_str(), "STROM" | "GAS") {
-        return Err(
-            ApiError::unprocessable("sparte must be STROM or GAS").with_code("sparte_ungueltig")
-        );
-    }
     let heute = heute();
     let f = super::bestellungen::fruehester_lieferbeginn(
         ctx.cfg.policy.lieferbeginn_in_widerrufsfrist.get(),
@@ -1502,7 +1496,7 @@ pub async fn fruehester_lieferbeginn(
         q.lieferung_in_widerrufsfrist_verlangt,
         q.belehrung_angezeigt,
         heute,
-    );
+    )?;
     ok(serde_json::json!({
         "fruehestens": f.datum.to_string(),
         "stand": heute.to_string(),

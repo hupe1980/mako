@@ -95,7 +95,7 @@ pub fn gabi_gas_invoic_registry() -> AdapterRegistry<GaBiGasInvoicWorkflow> {
 /// (Ablehnung der Zahlung).  `makod` resumes the billing process with
 /// [`InvoicCommand::ReceiveComdis`].
 ///
-/// **Correlation**: same `RFF+Z13` back-reference scheme as the REMADV adapter.
+/// The DOC segment identifies the invoice.
 ///
 /// Regulatory basis: COMDIS AHB 1.0, GaBi Gas, BK7.
 #[must_use]

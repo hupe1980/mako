@@ -351,6 +351,52 @@ pub struct ProcessHistory {
     pub eintraege: Vec<HistoryEntry>,
 }
 
+/// The addressed 21029 that a wMSB decision references.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct VorabinformationRef {
+    /// Messlokation from LOC.
+    pub melo_id: String,
+    /// Originating gMSB from NAD+MS.
+    pub gmsb_mp_id: String,
+    /// The addressed local MP-ID from NAD+MR.
+    pub empfaenger_mp_id: String,
+    /// Document number from BGM, used as ACW on the answer.
+    pub vorabinformation_ref: String,
+    /// Vorgangsnummer from CNI, used as ADY on the answer.
+    pub vorgangsnummer: String,
+}
+
+impl VorabinformationRef {
+    fn received(event: &mako_engine::envelope::EventEnvelope) -> Option<Self> {
+        use mako_wim::ersteinbau::{ErsteinbauEvent, WORKFLOW_NAME};
+        if event.workflow_id.name.as_ref() != WORKFLOW_NAME
+            || event.verlauf.as_ref()?.pid != Some(mako_wim::ersteinbau::VORABINFORMATION_PID)
+        {
+            return None;
+        }
+        let (melo, gmsb, recipient, reference) = match event.decode::<ErsteinbauEvent>().ok()? {
+            ErsteinbauEvent::VorabinformationEmpfangen {
+                melo_id,
+                gmsb,
+                wmsb,
+                referenz,
+                ..
+            } => (melo_id, gmsb, wmsb, referenz),
+            ErsteinbauEvent::InformationEmpfangen(info) => {
+                (info.melo_id, info.gmsb, info.empfaenger, info.referenz)
+            }
+            _ => return None,
+        };
+        Some(Self {
+            melo_id: melo.as_str().to_owned(),
+            gmsb_mp_id: gmsb.as_str().to_owned(),
+            empfaenger_mp_id: recipient.as_str().to_owned(),
+            vorabinformation_ref: reference.dokumentennummer,
+            vorgangsnummer: reference.vorgangsnummer,
+        })
+    }
+}
+
 /// One recorded event. `richtung`, `pid` and `message_ref` are present when the
 /// event is a market message, as its workflow states it — never derived from
 /// `event_type`, which is an identifier.
@@ -367,8 +413,11 @@ pub struct HistoryEntry {
     pub richtung: Option<String>,
     /// The message's Prüfidentifikator.
     pub pid: Option<u32>,
-    /// The message's document number (`BGM` C106).
+    /// The message reference recorded by the workflow.
     pub message_ref: Option<String>,
+    /// Received 21029 identification from the original addressed announcement.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vorabinformation: Option<VorabinformationRef>,
     /// DE 9013 — the code the answer gives (`A02`, `E15`, `Z12`, …).
     pub antwortcode: Option<String>,
     /// DE 1131 — the Codeliste or Entscheidungsbaum that defines the code
@@ -426,6 +475,7 @@ fn history(process_id: &str, events: &[mako_engine::envelope::EventEnvelope]) ->
                 }),
                 pid: e.verlauf.as_ref().and_then(|v| v.pid),
                 message_ref: e.verlauf.as_ref().and_then(|v| v.message_ref.clone()),
+                vorabinformation: VorabinformationRef::received(e),
                 antwortcode: e.antwort.as_ref().map(|a| a.code.clone()),
                 codeliste: e.antwort.as_ref().and_then(|a| a.codeliste.clone()),
                 bedeutung: e.antwort.as_ref().and_then(|a| {
@@ -2494,6 +2544,20 @@ pub(crate) fn dispatch_error_to_string(e: crate::commands_api::DispatchError) ->
                 "malo_not_found: MaLo '{id}' is not in the cache. Seed it via PUT /admin/malo/{id}."
             )
         }
+        DispatchError::InsufficientLeadTime {
+            earliest_possible,
+            source,
+        } => {
+            format!(
+                "insufficient_lead_time: The earliest Umstellungszeitpunkt is {earliest_possible} ({source})."
+            )
+        }
+        DispatchError::NoticeWindowClosed { latest_send } => {
+            format!("notice_window_closed: The last regular LF/NB sending day for this approved changeover was {latest_send}.")
+        }
+        DispatchError::ConfirmationReceiptPending => {
+            "confirmation_receipt_pending: the originating confirmation awaits its positive AS4 receipt".into()
+        }
         DispatchError::InvalidPayload(msg) => {
             format!("invalid_payload: {msg}")
         }
@@ -2855,6 +2919,8 @@ mod tool_inventory_tests {
             pruefidentifikator: Pruefidentifikator::const_new(55_001),
         };
         let answered = SupplierChangeEvent::AntwortGesendet {
+            confirmation_digest: None,
+            lfa_lieferende: None,
             response_pid: Some(Pruefidentifikator::const_new(55_002)),
             accepted: true,
             reason: None,
@@ -2958,6 +3024,58 @@ mod tool_inventory_tests {
             h.eintraege[2].bedeutung, None,
             "never another tree's wording"
         );
+    }
+
+    /// The wMSB command names the announcement by BGM and CNI; its UNH
+    /// reference identifies the envelope and cannot substitute for either.
+    #[test]
+    fn the_ersteinbau_history_carries_the_addressed_document_and_vorgang() {
+        use mako_engine::envelope::{Akteur, EventEnvelope, NewEvent};
+        use mako_engine::ids::{ConversationId, CorrelationId, ProcessId, StreamId, TenantId};
+        use mako_engine::types::{MarktpartnerCode, MeLo, MessageRef};
+        use mako_engine::version::WorkflowId;
+        use mako_engine::workflow::EventPayload as _;
+        use mako_wim::ersteinbau::{ErsteinbauEvent, WORKFLOW_NAME};
+        let tenant = TenantId::new();
+        let process = ProcessId::new();
+        let announcement = ErsteinbauEvent::VorabinformationEmpfangen {
+            melo_id: MeLo::new("DE0000000001234567890000000000001"),
+            gmsb: MarktpartnerCode::new("9900000000003"),
+            wmsb: MarktpartnerCode::new("9900000000001"),
+            umstellungszeitpunkt: time::macros::date!(2026 - 12 - 01),
+            message_ref: MessageRef::new("UNH-456"),
+            referenz: mako_wim::geraetewechsel::IftstaReferenz {
+                dokumentennummer: "BGM-123".into(),
+                vorgangsnummer: "CNI-789".into(),
+            },
+        };
+        let entry = EventEnvelope::from_new(
+            NewEvent::new(
+                CorrelationId::new(),
+                None,
+                ConversationId::new(),
+                process,
+                tenant,
+                WorkflowId::new(WORKFLOW_NAME, "FV2026-04-01"),
+                announcement.event_type(),
+                1,
+                serde_json::to_value(&announcement).unwrap(),
+                Akteur::System,
+            )
+            .with_verlauf(announcement.verlauf().unwrap()),
+            StreamId::for_process(tenant, &process),
+            1,
+            time::OffsetDateTime::UNIX_EPOCH,
+        );
+        let view = super::history(&process.to_string(), &[entry]);
+        let row = &view.eintraege[0];
+        assert_eq!(row.message_ref.as_deref(), Some("UNH-456"));
+        let identity = row.vorabinformation.as_ref().unwrap();
+        assert_eq!(identity.vorabinformation_ref, "BGM-123");
+        assert_eq!(identity.vorgangsnummer, "CNI-789");
+        assert_eq!(identity.gmsb_mp_id, "9900000000003");
+        assert_eq!(identity.empfaenger_mp_id, "9900000000001");
+        assert_eq!(identity.melo_id, "DE0000000001234567890000000000001");
     }
 
     /// Each entry names its actor's class — the Verlauf labels who acted —

@@ -774,7 +774,7 @@ pub(crate) async fn spawn_workers(cfg: WorkersConfig) -> anyhow::Result<WorkerHa
     if let Some(clients) = cfg.checked.as4.clone() {
         let sender = BdewAs4Sender::new(
             clients,
-            crate::as4_evidence::As4Evidence::new(cfg.store.clone()),
+            crate::as4_evidence::As4Evidence::new(cfg.store.clone(), cfg.tenant_id),
             malo_sender,
             Arc::clone(&cfg.mp_id_registry),
             Some(Arc::new(crate::edifact_api::EdifactApiState {
@@ -829,6 +829,7 @@ pub(crate) async fn spawn_workers(cfg: WorkersConfig) -> anyhow::Result<WorkerHa
             cfg.http_client.clone(),
             malo_sender,
             cfg.erp_webhook_secret.clone(),
+            crate::as4_evidence::As4Evidence::new(cfg.store.clone(), cfg.tenant_id),
         )
         .with_netzzugang(Arc::clone(&netzzugang_sender));
         info!(
@@ -995,7 +996,7 @@ pub(crate) async fn spawn_workers(cfg: WorkersConfig) -> anyhow::Result<WorkerHa
     // `Idempotency-Key` records behind `POST /api/v1/commands`.
     //
     // An accepted AS4 key is remembered for `as4_ingest::DEDUP_RETENTION`
-    // (8 days): asx-rs 0.19 accepts an `eb:Timestamp` up to 7 days old and
+    // (8 days): asx 0.21 accepts an `eb:Timestamp` up to 7 days old and
     // requires the dedup store to remember accepted keys at least that long.
     // The API-Webdienste request keys share the store and the retention.
     const INBOX_DEDUP_RETENTION: time::Duration = crate::as4_ingest::DEDUP_RETENTION;

@@ -52,8 +52,6 @@ use makod::adapters::wim_geraeteubernahme_registry;
 
 const MSBN_ID: &str = "9900357000004"; // incoming MSB (sender of ORDERS)
 const MSBA_ID: &str = "4012345000023"; // outgoing MSB (receiver, this party)
-const MELO_ID: &str = "E0000000000000000001"; // Messlokation
-const DEVICE_ID: &str = "DEV-001"; // Gerätenummer (from RFF)
 const FV: &str = "FV2025-10-01";
 
 // ── ORDERS 17001 wire fixture ─────────────────────────────────────────────────
@@ -66,14 +64,17 @@ const FV: &str = "FV2025-10-01";
 const ORDERS_17001_BYTES: &[u8] = b"\
 UNB+UNOC:3+9900357000004:500+4012345000023:14+250115:0800+WIM-GT-001'\
 UNH+MSG-001+ORDERS:D:09B:UN:1.4b'\
-BGM+Z55+00017001+9'\
+BGM+Z10+00017001'\
 DTM+137:202501150800?+00:303'\
 DTM+203:202502282300?+00:303'\
-RFF+Z13:DEV-001'\
+RFF+AAG:AN-001'\
+RFF+Z13:17001'\
 NAD+MS+9900357000004::293'\
 NAD+MR+4012345000023::293'\
-IDE+24+E0000000000000000001'\
-UNT+9+MSG-001'\
+LIN+1'\
+RFF+Z03:8'\
+UNS+S'\
+UNT+12+MSG-001'\
 UNZ+1+WIM-GT-001'";
 
 // ── Mock MSBA ERP backend ─────────────────────────────────────────────────────
@@ -118,8 +119,7 @@ impl MockMsba {
                 pid,
                 sender,
                 receiver,
-                melo_id,
-                device_id,
+                bezug,
                 document_date,
                 termin,
                 message_ref,
@@ -131,8 +131,13 @@ impl MockMsba {
                 assert_eq!(pid.as_u32(), 17001, "adapter must extract PID 17001");
                 assert_eq!(sender.as_str(), MSBN_ID, "sender must be the MSBN");
                 assert_eq!(receiver.as_str(), MSBA_ID, "receiver must be the MSBA");
-                assert_eq!(melo_id.as_str(), MELO_ID, "MeLo must match IDE+24");
-                assert_eq!(device_id.as_str(), DEVICE_ID, "Gerätenummer from RFF");
+                assert_eq!(
+                    bezug,
+                    mako_wim::geraeteubernahme::Bestellbezug::Angebot {
+                        angebotsnummer: Some("AN-001".into()),
+                        positionen: vec!["8".into()],
+                    }
+                );
                 assert_eq!(
                     message_ref.as_str(),
                     unh_ref.as_str(),
@@ -144,8 +149,7 @@ impl MockMsba {
                     pid,
                     sender,
                     receiver,
-                    melo_id,
-                    device_id,
+                    bezug,
                     document_date,
                     termin,
                     message_ref,
@@ -154,7 +158,7 @@ impl MockMsba {
                     validation_errors: if validation_passed {
                         vec![]
                     } else {
-                        vec!["missing required IDE".to_owned()]
+                        vec!["missing required offer reference".to_owned()]
                     },
                     sparte,
                     received_at,
@@ -293,6 +297,41 @@ async fn wim_geraeteubernahme_validation_failure_rejects() {
     );
 }
 
+#[test]
+fn a_17009_keeps_each_device_reference_and_the_meldepunkt() {
+    let wire = String::from_utf8(ORDERS_17001_BYTES.to_vec()).unwrap()
+        .replace("BGM+Z10", "BGM+Z13")
+        .replace("RFF+AAG:AN-001'", "")
+        .replace("RFF+Z13:17001", "RFF+Z13:17009")
+        .replace("LIN+1'RFF+Z03:8'", "LOC+172+DE0001000001234567890000000000001'LIN+1'CCI+++Z25'RFF+Z09:GER-A'LIN+2'CCI+++Z25'RFF+Z09:GER-B'")
+        .replace("UNT+12+", "UNT+16+");
+    let msg = edi_energy::parse(wire.as_bytes()).unwrap();
+    let cmd = wim_geraeteubernahme_registry(time::OffsetDateTime::now_utc(), Sparte::Strom)
+        .dispatch(&msg, &FormatVersion::new(FV))
+        .unwrap();
+    let GeraeteubernahmeCommand::ReceiveOrders { bezug, .. } = cmd else {
+        panic!("expected ORDERS")
+    };
+    let mako_wim::geraeteubernahme::Bestellbezug::Wechsel {
+        melo_id,
+        geraetenummern,
+    } = bezug
+    else {
+        panic!("expected Gerätewechsel")
+    };
+    assert_eq!(
+        melo_id.unwrap().as_str(),
+        "DE0001000001234567890000000000001"
+    );
+    assert_eq!(
+        geraetenummern
+            .iter()
+            .map(|id| id.as_str())
+            .collect::<Vec<_>>(),
+        ["GER-A", "GER-B"]
+    );
+}
+
 /// An ORDERS 17001 with `DTM+203` set to `stamp` (`CCYYMMDDHHMM`, UTC).
 fn orders_17001(stamp: &str) -> Vec<u8> {
     String::from_utf8(ORDERS_17001_BYTES.to_vec())
@@ -355,14 +394,59 @@ fn wim_geraeteubernahme_deadline_label_is_canonical() {
     );
 }
 
-/// An ORDRSP answering a Gerätewechselabsicht or a Bestellung reaches no
-/// process at the MSBN: makod sends no ORDERS 17001 or 17009, so nothing waits
-/// for the 19001/19002/19015/19016 that answers one. The answer is therefore a
-/// registered-but-not-received PID — `pid_not_in_*`, which the door
-/// dead-letters as `NotDispatchable` — and not an adapter error claiming the
-/// message has the wrong type.
 #[tokio::test]
-async fn an_inbound_geraetewechselabsicht_answer_is_recorded_as_not_received() {
+async fn distinct_orders_against_one_offer_spawn_separate_processes() {
+    use mako_engine::store_slatedb::SlateDbStore;
+    use makod::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};
+    use std::sync::Arc;
+
+    let store = SlateDbStore::open_in_memory().await.unwrap();
+    let dispatcher = EdifactIngestDispatcher::new(
+        Arc::new(store.clone()),
+        store.as_snapshot_store(),
+        100,
+        TenantId::from_tenant(MSBA_ID),
+    );
+    let profile = edi_energy::ReleaseRegistry::global()
+        .profile(
+            edi_energy::MessageType::Orders,
+            &edi_energy::Release::new("1.4c"),
+        )
+        .unwrap();
+    let wire = profile
+        .skeleton_interchange(
+            profile.anwendungsfall(17001).unwrap(),
+            &edi_energy::SkeletonParties {
+                sender: MSBN_ID.into(),
+                receiver: MSBA_ID.into(),
+            },
+        )
+        .unwrap();
+    let original = String::from_utf8(wire).unwrap();
+    let mut ids = Vec::new();
+    for suffix in ["-A", "-B"] {
+        let wire = original.replace("BGM+Z10+", &format!("BGM+Z10+ORDER{suffix}"));
+        let message = edi_energy::parse(wire.as_bytes()).unwrap();
+        let result = dispatcher
+            .dispatch(
+                &message,
+                "wim-geraeteubernahme",
+                17001,
+                time::macros::datetime!(2026-11-02 09:00 UTC),
+            )
+            .await
+            .unwrap();
+        let IngestOutcome::Spawned { process_id, .. } = result else {
+            panic!("expected new order: {result:?}")
+        };
+        ids.push(process_id);
+    }
+    assert_ne!(ids[0], ids[1]);
+}
+
+/// The MSBA's receiving workflow only handles requests. Replies belong to the MSBN.
+#[tokio::test]
+async fn the_msba_request_workflow_skips_msbn_replies() {
     use std::sync::Arc;
 
     use mako_engine::store_slatedb::SlateDbStore;

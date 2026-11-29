@@ -74,7 +74,7 @@ use mako_pruefung::{
     Vollmacht,
 };
 use secrecy::SecretString;
-use time::{Date, OffsetDateTime};
+use time::Date;
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -604,6 +604,7 @@ impl LfAnfragePayload {
         // decision. A key that is absent, `null` or empty is all the same
         // thing: the message did not carry it.
         let vorgang = LfVorgangsdaten {
+            gas_anmeldung: None,
             transaktionsgrund: str_field("transaktionsgrund"),
             transaktionsgrund_ergaenzung: str_field("transaktionsgrund_ergaenzung"),
             vorgangsnummer: str_field("vorgangsnummer"),
@@ -630,12 +631,7 @@ impl LfAnfragePayload {
             .as_deref()
             .and_then(Lokationsart::from_ergaenzung);
 
-        let event_time = event["time"]
-            .as_str()
-            .and_then(|s| {
-                OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()
-            })
-            .unwrap_or_else(OffsetDateTime::now_utc);
+        let event_time = crate::obs::project::occurrence_time(event).ok()?;
 
         // `SG4 DTM+93` „Ende zum" and `SG4 DTM+471` „Ende zum nächstmöglichen
         // Termin" are mutually exclusive on a 55016 / 44016, and `E_0614`
@@ -738,7 +734,9 @@ pub fn lage_from_versorgung(
 
     // „Beliefert" for these trees means *we* hold the assignment — under one of
     // the Lieferant's own MP-IDs, in any of the three states that are a supply.
-    let ours = vs.aktive().any(|z| identitaet.is_lf(&z.lf_mp_id));
+    let ours = vs
+        .aktive_am(mako_fristen::berlin_date(anfrage.eingang))
+        .any(|z| identitaet.is_lf(&z.lf_mp_id));
     let beliefert = ours
         && matches!(
             vs.lieferstatus,
@@ -813,22 +811,18 @@ fn abmeldung_vorlauffrist(anfrage: &LfAnfrage, termin: Option<Date>) -> Bekannt 
         _ => None,
     };
     let window = AbmeldungVorlauf::fuer(grund, eeg);
-    // `ZQ7` (BKV-Deaktivierung) has no window this step can measure — its
-    // anchor is the ÜT of a Deaktivierungsmeldung between BKV and NB — and
-    // `E_0609` gives the Grund its own Frist at Prüfschritt 120 instead. So
-    // Prüfschritt 40 has nothing to evaluate and the walk continues.
-    if window.ist_an_pruefschritt_120() {
-        return Bekannt::Ja;
+    use mako_fristen::{abmeldung::AbmeldungCheck, vorlauf::VorlaufVerdict};
+    match window.check(
+        mako_fristen::berlin_date(anfrage.eingang),
+        zuordnungsende,
+        mako_fristen::HolidayCalendar::BdewMaKo,
+    ) {
+        // E_0609 evaluates ZQ7 at its own Prüfschritt 120.
+        AbmeldungCheck::DelegatedToStep120 => Bekannt::Ja,
+        AbmeldungCheck::Unknown { .. }
+        | AbmeldungCheck::Evaluated(VorlaufVerdict::Unavailable(_)) => Bekannt::Unbekannt,
+        AbmeldungCheck::Evaluated(verdict) => Bekannt::from_option(Some(verdict.is_ok())),
     }
-    window
-        .check(
-            mako_fristen::berlin_date(anfrage.eingang),
-            zuordnungsende,
-            mako_fristen::HolidayCalendar::BdewMaKo,
-        )
-        .map_or(Bekannt::Unbekannt, |verdict| {
-            Bekannt::from_option(Some(verdict.is_ok()))
-        })
 }
 
 /// Fold the contract facts from `vertragd` into the supply-derived Lage.
@@ -989,7 +983,15 @@ fn gesetzliche_pflicht(
 ) -> Option<bool> {
     let vs = versorgung?;
     let fremd = |z: &&mako_markt::repository::LfZuordnung| !config.identitaet.is_lf(&z.lf_mp_id);
-    if matches!(vs.lieferstatus, LieferStatus::Beliefert) && vs.aktive().any(|z| fremd(&z)) {
+    if matches!(vs.lieferstatus, LieferStatus::Beliefert)
+        && vs
+            .aktive_am(
+                anfrage
+                    .termin
+                    .unwrap_or_else(|| mako_fristen::berlin_date(anfrage.eingang)),
+            )
+            .any(|z| fremd(&z))
+    {
         return Some(false);
     }
     if anfrage.grund_ist("E06") || anfrage.grund_ist("ZZD") {
@@ -1005,7 +1007,7 @@ fn gesetzliche_pflicht(
     // before; one with no stated start is read as holding it.
     let gehalten = vs.zuordnungen.iter().filter(fremd).any(|z| {
         z.zuordnungsbeginn.is_none_or(|b| b <= zuordnungsbeginn)
-            && z.zuordnungsende.is_none_or(|e| e > zuordnungsbeginn)
+            && z.zuordnungsende.is_none_or(|e| e >= zuordnungsbeginn)
     });
     (grundversorger && niederspannung && !gehalten).then_some(true)
 }
@@ -1490,7 +1492,7 @@ mod tests {
             nb_mp_id: "9900000000001".to_owned(),
             eog_seit: None,
             last_process_id: None,
-            updated_at: OffsetDateTime::now_utc(),
+            updated_at: time::OffsetDateTime::now_utc(),
             tenant: "9900000000002".to_owned(),
             version: 1,
         }
@@ -1902,6 +1904,12 @@ mod tests {
         .expect("parses");
         let lage = lage_from_versorgung(&payload.anfrage, Some(&vs), &eigen());
         assert_eq!(lage.vorlauffrist_eingehalten, Bekannt::Ja);
+
+        assert_eq!(
+            abmeldung_vorlauffrist(&payload.anfrage, Some(Date::MIN)),
+            Bekannt::Unbekannt,
+            "an unrepresentable cutoff leaves the decision with the operator"
+        );
 
         // Announced the day before the Zuordnungsende: far too late.
         let late = LfAnfragePayload::parse(&event(
@@ -2347,6 +2355,19 @@ mod tests {
             eog_payload(serde_json::json!({ "process_date": "2026-08-20" })).expect("routed");
         let z = eog_zustaendigkeit(&cfg, Some(&vs), &reached.anfrage, Some("NSP"));
         assert_eq!(z.frist_eingehalten, None);
+
+        let missing = eog_payload(serde_json::json!({ "process_date": null })).expect("routed");
+        let z = eog_zustaendigkeit(&cfg, Some(&vs), &missing.anfrage, Some("NSP"));
+        assert_eq!(z.frist_eingehalten, None);
+        let missing = LfAnfragePayload {
+            eog_zustaendigkeit: z,
+            ..missing
+        };
+        assert!(
+            entscheide(&missing, &LfVertragslage::default(), &Default::default())
+                .as_antwort()
+                .is_none()
+        );
 
         // Mittelspannung, or a contractual ground: the statute does not settle it.
         assert_eq!(

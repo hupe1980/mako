@@ -8,6 +8,7 @@
   "schema_version": 2,
   "source": {
     "file": "ORDCHG_MIG_1.2.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "b0e46ffc40e0ff70ef24634d79d92557405c94eeca1c4f1f2d432db21715f4a6",
     "title": "ORDCHG MIG 1.2"
   },

@@ -36,7 +36,9 @@ let msg = parse(&bytes)?;
 if let Some(mt) = msg.try_message_type() {
     println!("type: {}", mt.as_str());
 }
-println!("pid:  {}", msg.detect_pruefidentifikator()?.as_u32());
+if let Ok(pid) = msg.detect_pruefidentifikator() {
+    println!("PID {pid}");
+}
 ```
 
 ### Error variants
@@ -48,7 +50,7 @@ println!("pid:  {}", msg.detect_pruefidentifikator()?.as_u32());
 | `Error::MissingRelease` | UNH S009 association code absent |
 | `Error::MissingPruefidentifikator` | The PID field is absent or empty |
 | `Error::InvalidPruefidentifikatorRange(n)` | Value outside 10000–99999 |
-| `Error::InvalidPruefidentifikatorFormat { .. }` | Value is not a decimal integer |
+| `Error::InvalidPruefidentifikatorFormat { .. }` | Text must contain exactly five ASCII digits |
 | `Error::UnknownMessageType { .. }` | The UNH type code is not one of the 17 |
 | `Error::FeatureNotEnabled { .. }` | The type is known, but its Cargo feature is not compiled in |
 | `Error::InterchangeCountMismatch { .. }` | `UNZ` DE 0036 disagrees with the UNH…UNT windows found |
@@ -56,18 +58,10 @@ println!("pid:  {}", msg.detect_pruefidentifikator()?.as_u32());
 | `Error::InterchangePartyMismatch { .. }` | A message's `NAD+MS`/`NAD+MR` MP-ID disagrees with the envelope — Allgemeine Festlegungen V6.1d Kap. 2.13, enforced at parse (`crates/edi-energy/src/parse.rs`) |
 | `Error::ProfileNotFound { .. }`, `Error::ProfileNotYetActive { .. }` | No profile covers the message's release, or it is not in force at the reference date |
 
-The Prüfidentifikator does **not** live in the same place in every message type:
-it rides `SG1 RFF+Z13` in fifteen of the seventeen, and `BGM` DE 1004 only in
-APERAK and CONTRL. Each profile records which in its `pid_source`, and that is a
-*hint*, not a rule: `pid_scan::detect` reads the declared location first and the
-other one second, because reading only the declared one makes a conformant
-partner's message undetectable — and an undetectable message is dropped without
-an APERAK. Both demand a plausible five-digit code, since `BGM` DE 1004
-legitimately carries a Dokumentennummer that would otherwise beat the real PID.
-
-Every path — full parse, envelope-only routing, typed deserialization — goes
-through that one function, so routing and parsing cannot resolve different codes
-from the same bytes.
+`detect_pruefidentifikator()` returns a routing hint. It checks `RFF+Z13` and
+BGM DE 1004 in the order declared by the profile. To read the PID selected
+during validation, use `report.pruefidentifikator()`. APERAK selects its
+column by document type, and CONTRL has no PID.
 
 ---
 

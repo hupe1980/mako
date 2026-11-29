@@ -727,9 +727,13 @@ export interface HistoryEntry {
    */
   pid: number | null;
   /**
-   * The message's document number (`BGM` C106).
+   * The message reference recorded by the workflow.
    */
   message_ref: string | null;
+  /**
+   * Received 21029 identification from the original addressed announcement.
+   */
+  vorabinformation?: VorabinformationRef | null;
   /**
    * DE 9013 — the code the answer gives (`A02`, `E15`, `Z12`, …).
    */
@@ -756,6 +760,31 @@ export interface HistoryEntry {
    * its own NB and its own LF, say — delivered in-process.
    */
   intern: boolean;
+}
+/**
+ * The addressed 21029 that a wMSB decision references.
+ */
+export interface VorabinformationRef {
+  /**
+   * Messlokation from LOC.
+   */
+  melo_id: string;
+  /**
+   * Originating gMSB from NAD+MS.
+   */
+  gmsb_mp_id: string;
+  /**
+   * The addressed local MP-ID from NAD+MR.
+   */
+  empfaenger_mp_id: string;
+  /**
+   * Document number from BGM, used as ACW on the answer.
+   */
+  vorabinformation_ref: string;
+  /**
+   * Vorgangsnummer from CNI, used as ADY on the answer.
+   */
+  vorgangsnummer: string;
 }
 /**
  * One message that permanently failed.
@@ -876,4 +905,4 @@ export interface ProbeBefund {
 export const makodUntyped = ["get_format_impact","get_format_version_coverage","get_health","get_malo","get_outbox_status","get_partner","get_policy","list_active_processes","list_commands","list_overdue_deadlines","list_partners","submit_command"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const makodOberflaeche: Record<string, string> = {"einrichtung_checkliste":"b587961a","einrichtung_vorschlag":"63bcbeed","get_process":"b5de52f7","get_process_history":"c9ce8584","list_dead_letters":"cd716fbd","rehearse_command":"5f4a513c"};
+export const makodOberflaeche: Record<string, string> = {"einrichtung_checkliste":"b587961a","einrichtung_vorschlag":"63bcbeed","get_process":"b5de52f7","get_process_history":"2b924533","list_dead_letters":"cd716fbd","rehearse_command":"5f4a513c"};

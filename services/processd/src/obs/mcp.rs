@@ -175,6 +175,11 @@ pub struct ProcessRow {
     pub deadline_at: Option<String>,
     /// The Festlegung the deadline came from.
     pub deadline_source: Option<String>,
+    /// Recipient-specific responsibility for the business answer.
+    pub answer_context: Option<crate::obs::domain::AnswerContext>,
+    /// When the recorded business answer occurred, RFC 3339.
+    #[schemars(extend("format" = "date-time"))]
+    pub answered_at: Option<String>,
 }
 
 use rmcp::{
@@ -200,6 +205,8 @@ impl From<&crate::obs::domain::ProcessProjection> for ProcessRow {
             started_at: rfc3339(p.started_at),
             deadline_at: rfc3339_opt(p.deadline_at),
             deadline_source: p.deadline_source.clone(),
+            answer_context: p.answer_context,
+            answered_at: rfc3339_opt(p.answered_at),
         }
     }
 }
@@ -847,6 +854,11 @@ pub struct ProcessProjectionView {
     pub deadline_at: Option<String>,
     /// The Festlegung the deadline came from.
     pub deadline_source: Option<String>,
+    /// Recipient-specific responsibility for the business answer.
+    pub answer_context: Option<crate::obs::domain::AnswerContext>,
+    /// When the recorded business answer occurred, RFC 3339.
+    #[schemars(extend("format" = "date-time"))]
+    pub answered_at: Option<String>,
     pub deadline_risk: String,
     /// RFC 3339 in UTC.
     #[schemars(extend("format" = "date-time"))]
@@ -881,6 +893,8 @@ impl From<&crate::obs::domain::ProcessProjection> for ProcessProjectionView {
             mdm_role: p.mdm_role.clone(),
             deadline_at: rfc3339_opt(p.deadline_at),
             deadline_source: p.deadline_source.clone(),
+            answer_context: p.answer_context,
+            answered_at: rfc3339_opt(p.answered_at),
             deadline_risk: p.deadline_risk.as_str().to_owned(),
             started_at: rfc3339(p.started_at),
             last_event_at: rfc3339(p.last_event_at),
@@ -1110,8 +1124,8 @@ pub(crate) fn instructions() -> String {
              ## Reading the answers honestly\n\
              - A **null** rate means nothing measurable in the bucket. It is not 0 and not \
              perfect performance.\n\
-             - A missing `deadline_at` means no Festlegung publishes a window for that PID: \
-             unknown, not compliant.\n\
+             - A missing `deadline_at` can indicate an informational leg, unresolved responsibility, \
+             missing receipt time, or a process with no quantified window. Read `answer_context`.\n\
              - `saturated: true` means at least the cap was waiting — never that the cap was \
              all there was.\n\
              - **No BNetzA threshold exists** for STP rate, parity gap or compliance rate. \
@@ -1209,6 +1223,7 @@ mod schema_tests {
             malo_id: None,
             partner_mp_id: None,
             mdm_role: None,
+            answer_context: None,
             eingriff: None,
             deadline_at: None,
             deadline_source: None,
@@ -1216,6 +1231,7 @@ mod schema_tests {
             started_at: time::OffsetDateTime::UNIX_EPOCH,
             last_event_at: time::OffsetDateTime::UNIX_EPOCH,
             erc_code: None,
+            answered_at: Some(time::OffsetDateTime::UNIX_EPOCH),
             antwort_code: Some("A02".into()),
             antwort_codeliste: codeliste.map(str::to_owned),
             initiator_is_affiliate: false,

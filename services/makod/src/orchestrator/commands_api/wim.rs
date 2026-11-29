@@ -511,7 +511,11 @@ pub(super) async fn informationsempfaenger(
         return empfaenger;
     };
     match marktd.get_versorgung(malo).await {
-        Ok(Some(v)) => empfaenger.lf = v.lf_mp_id().map(MarktpartnerCode::new),
+        Ok(Some(v)) => {
+            empfaenger.lf = v
+                .single_assignment_on(stichtag)
+                .map(|z| MarktpartnerCode::new(z.lf_mp_id.as_str()))
+        }
         Ok(None) => {}
         Err(e) => tracing::warn!(malo, error = %e, "marktd: the LF of a 21013 is unresolved"),
     }

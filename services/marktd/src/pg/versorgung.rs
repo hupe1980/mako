@@ -66,7 +66,7 @@ const ZUORDNUNGEN_JSON: &str = r#"COALESCE((
                    'zuordnungsbeginn', to_char(z.zuordnungsbeginn, 'YYYY-MM-DD'),
                    'zuordnungsende',   to_char(z.zuordnungsende, 'YYYY-MM-DD'),
                    'process_id',       z.process_id
-               ) ORDER BY z.status, z.lf_mp_id)
+               ) ORDER BY z.status, z.lf_mp_id, z.tranche_id, z.process_id, z.id)
         FROM lf_zuordnung z
         WHERE z.malo_id = v.malo_id AND z.tenant = v.tenant
     ), '[]'::jsonb) AS zuordnungen"#;
@@ -214,9 +214,119 @@ async fn ensure_root(
     .bind(malo_id.as_ref())
     .bind(tenant)
     .bind(nb_mp_id)
-    .execute(conn)
+    .execute(&mut *conn)
     .await
     .map_err(internal)?;
+    lock_supply(conn, malo_id, tenant).await
+}
+
+/// Serialize assignment changes with the aggregate version and its history snapshot.
+async fn lock_supply(
+    conn: &mut PgConnection,
+    malo_id: &MaloId,
+    tenant: &str,
+) -> Result<(), MdmError> {
+    sqlx::query("SELECT 1 FROM versorgungsstatus WHERE malo_id = $1 AND tenant = $2 FOR UPDATE")
+        .bind(malo_id.as_ref())
+        .bind(tenant)
+        .execute(conn)
+        .await
+        .map_err(internal)?;
+    Ok(())
+}
+
+/// A decision identifies one pending assignment by process and any supplier named on the event.
+async fn pending_assignment(
+    conn: &mut PgConnection,
+    malo_id: &MaloId,
+    tenant: &str,
+    lf_mp_id: Option<&str>,
+    process_id: Option<uuid::Uuid>,
+) -> Result<Option<i64>, MdmError> {
+    lock_supply(conn, malo_id, tenant).await?;
+    let ids = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM lf_zuordnung
+         WHERE malo_id = $1 AND tenant = $2 AND status = 'Angekuendigt'
+           AND process_id = $3
+           AND ($4::text IS NULL OR lf_mp_id = $4)
+         LIMIT 2",
+    )
+    .bind(malo_id.as_ref())
+    .bind(tenant)
+    .bind(process_id)
+    .bind(lf_mp_id)
+    .fetch_all(conn)
+    .await
+    .map_err(internal)?;
+    Ok(match ids.as_slice() {
+        [id] => Some(*id),
+        _ => None,
+    })
+}
+
+/// Install a locked Anmeldung in the effective schedule of its MaLo or Tranche.
+async fn confirm_interval(
+    conn: &mut PgConnection,
+    tenant: &str,
+    id: i64,
+    lfa_lieferende: Option<Date>,
+) -> Result<(), MdmError> {
+    let start: Option<Date> = sqlx::query_scalar(
+        "SELECT zuordnungsbeginn FROM lf_zuordnung WHERE id = $1 AND tenant = $2",
+    )
+    .bind(id)
+    .bind(tenant)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(internal)?;
+    let start = start.ok_or_else(|| MdmError::Unprocessable {
+        reason: "the originating Anmeldung has no Zuordnungsbeginn".into(),
+    })?;
+    let last_day = start
+        .previous_day()
+        .ok_or_else(|| MdmError::Unprocessable {
+            reason: "Zuordnungsbeginn has no preceding civil date".into(),
+        })?;
+    let end = lfa_lieferende.map_or(last_day, |agreed| agreed.min(last_day));
+
+    // A confirmation can arrive after a later switch has already been decided.
+    let successor: Option<Date> = sqlx::query_scalar(
+            "SELECT min(a.zuordnungsbeginn) FROM lf_zuordnung a JOIN lf_zuordnung n
+               ON a.malo_id = n.malo_id AND a.tenant = n.tenant
+             WHERE n.id = $1 AND n.tenant = $3 AND a.status <> 'Angekuendigt' AND a.zuordnungsbeginn > $2
+               AND (a.tranche_id = n.tranche_id OR a.prozent = 100 OR n.prozent = 100)",
+        )
+        .bind(id)
+        .bind(start).bind(tenant)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(internal)?;
+
+    // An assignment displaced at its own start has no effective interval.
+    sqlx::query(
+        "DELETE FROM lf_zuordnung a USING lf_zuordnung n
+             WHERE n.id = $1 AND n.tenant = $4 AND a.malo_id = n.malo_id AND a.tenant = n.tenant
+               AND a.status <> 'Angekuendigt' AND a.zuordnungsbeginn BETWEEN $2::date + 1 AND $3
+               AND (a.tranche_id = n.tranche_id OR n.prozent = 100)",
+    )
+    .bind(id)
+    .bind(end)
+    .bind(start)
+    .bind(tenant)
+    .execute(&mut *conn)
+    .await
+    .map_err(super::write_error)?;
+    sqlx::query(
+            "UPDATE lf_zuordnung a SET status = 'Abgeloest', zuordnungsende = $2, updated_at = now()
+             FROM lf_zuordnung n WHERE n.id = $1 AND n.tenant = $3 AND a.malo_id = n.malo_id AND a.tenant = n.tenant
+               AND a.status <> 'Angekuendigt' AND (a.zuordnungsbeginn IS NULL OR a.zuordnungsbeginn <= $2)
+               AND (a.zuordnungsende IS NULL OR a.zuordnungsende > $2)
+               AND (a.tranche_id = n.tranche_id OR n.prozent = 100)",
+        ).bind(id).bind(end).bind(tenant).execute(&mut *conn).await.map_err(super::write_error)?;
+    sqlx::query(
+            "UPDATE lf_zuordnung SET status = CASE WHEN $2::date IS NULL THEN 'Aktiv' ELSE 'Abgeloest' END,
+                zuordnungsende = least(zuordnungsende, $2::date - 1), updated_at = now() WHERE id = $1 AND tenant = $3",
+        ).bind(id).bind(successor).bind(tenant).execute(&mut *conn).await.map_err(super::write_error)?;
     Ok(())
 }
 
@@ -343,13 +453,9 @@ impl PgVersorgungsStatusRepository {
 
     /// NB received a Lieferbeginn-Anfrage — record the announced assignment.
     ///
-    /// **Several may be pending at once.** A second Anmeldung by a different
-    /// supplier is what `E_0622` Prüfschritt 70 refuses with `A06` „Andere
-    /// Anmeldung in Bearbeitung", and 55038 / 44038 „Aufhebung einer
-    /// zukünftigen Zuordnung" addresses such an LFZ — both decisions need the
-    /// competing announcement to exist.
+    /// The E_0622 check for a competing Anmeldung needs each pending supplier.
     ///
-    /// Re-announcing the same `(lf_mp_id, tranche_id)` updates in place, so an
+    /// Re-announcing the same `(lf_mp_id, tranche_id, process_id)` updates in place, so an
     /// at-least-once redelivery is idempotent rather than cumulative.
     ///
     /// Returns `true` when a row actually changed.
@@ -374,11 +480,13 @@ impl PgVersorgungsStatusRepository {
                (malo_id, tenant, lf_mp_id, prozent, tranche_id, status,
                 zuordnungsbeginn, process_id, updated_at)
                VALUES ($1, $2, $3, $4, $5, 'Angekuendigt', $6, $7, now())
-               ON CONFLICT (tenant, malo_id, lf_mp_id, tranche_id, status) DO UPDATE
+               ON CONFLICT (tenant, malo_id, lf_mp_id, tranche_id, process_id)
+               WHERE status = 'Angekuendigt' DO UPDATE
                SET prozent          = EXCLUDED.prozent,
                    zuordnungsbeginn = EXCLUDED.zuordnungsbeginn,
-                   process_id       = EXCLUDED.process_id,
-                   updated_at       = now()"#,
+                   updated_at       = now()
+               WHERE (lf_zuordnung.prozent, lf_zuordnung.zuordnungsbeginn)
+                  IS DISTINCT FROM (EXCLUDED.prozent, EXCLUDED.zuordnungsbeginn)"#,
         )
         .bind(malo_id.as_ref())
         .bind(tenant)
@@ -399,89 +507,20 @@ impl PgVersorgungsStatusRepository {
         Ok(true)
     }
 
-    /// Promote `lf_mp_id`'s announcement to a running assignment.
-    ///
-    /// `lf_mp_id` names which announcement is confirmed. `None` means „the one
-    /// that is pending" — well defined exactly while there is one, which is
-    /// what a Bestätigung payload naming no supplier can mean. With several
-    /// pending it resolves to none: picking one would assign the Marktlokation
-    /// to a supplier the message never mentioned.
-    ///
-    /// The assignment being confirmed displaces the running one **for the same
-    /// Tranche**, and only that one: an Anmeldung for a 25 % Tranche leaves the
-    /// LFA holding the other 75 % where it is.
-    ///
-    /// No-op (no version bump, no history row) when nothing resolves, which is
-    /// what makes an idempotent re-delivery free.
+    /// Confirm the originating Anmeldung and displace the active share of its own Tranche.
     pub async fn confirm_supply_tx(
         conn: &mut PgConnection,
         malo_id: &MaloId,
         tenant: &str,
         lf_mp_id: Option<&str>,
         process_id: Option<uuid::Uuid>,
+        lfa_lieferende: Option<Date>,
     ) -> Result<bool, MdmError> {
-        // Resolve „the pending one" here rather than in SQL, so the ambiguous
-        // case is a `None` the caller can log instead of a query that silently
-        // matches several rows.
-        let lf_mp_id: Option<String> = match lf_mp_id {
-            Some(lf) => Some(lf.to_owned()),
-            None => {
-                let pending: Vec<String> = sqlx::query_scalar(
-                    r#"SELECT DISTINCT lf_mp_id FROM lf_zuordnung
-                       WHERE malo_id = $1 AND tenant = $2 AND status = 'Angekuendigt'"#,
-                )
-                .bind(malo_id.as_ref())
-                .bind(tenant)
-                .fetch_all(&mut *conn)
-                .await
-                .map_err(internal)?;
-                match <[String; 1]>::try_from(pending) {
-                    Ok([only]) => Some(only),
-                    Err(_) => None,
-                }
-            }
-        };
-        let Some(lf_mp_id) = lf_mp_id else {
+        let Some(id) = pending_assignment(conn, malo_id, tenant, lf_mp_id, process_id).await?
+        else {
             return Ok(false);
         };
-
-        // The displaced assignment is the running one on the same Tranche —
-        // resolved from the announcement rather than passed in, so the two
-        // cannot disagree.
-        let displaced = sqlx::query(
-            r#"DELETE FROM lf_zuordnung a
-               WHERE a.malo_id = $1 AND a.tenant = $2 AND a.status = 'Aktiv'
-                 AND EXISTS (
-                     SELECT 1 FROM lf_zuordnung n
-                     WHERE n.malo_id = a.malo_id AND n.tenant = a.tenant
-                       AND n.status = 'Angekuendigt' AND n.lf_mp_id = $3
-                       AND n.tranche_id IS NOT DISTINCT FROM a.tranche_id
-                 )"#,
-        )
-        .bind(malo_id.as_ref())
-        .bind(tenant)
-        .bind(&lf_mp_id)
-        .execute(&mut *conn)
-        .await
-        .map_err(super::write_error)?;
-
-        let promoted = sqlx::query(
-            r#"UPDATE lf_zuordnung
-               SET status = 'Aktiv', process_id = $4, updated_at = now()
-               WHERE malo_id = $1 AND tenant = $2
-                 AND lf_mp_id = $3 AND status = 'Angekuendigt'"#,
-        )
-        .bind(malo_id.as_ref())
-        .bind(tenant)
-        .bind(&lf_mp_id)
-        .bind(process_id)
-        .execute(&mut *conn)
-        .await
-        .map_err(super::write_error)?;
-
-        if promoted.rows_affected() == 0 && displaced.rows_affected() == 0 {
-            return Ok(false);
-        }
+        confirm_interval(conn, tenant, id, lfa_lieferende).await?;
         resync_lieferstatus(&mut *conn, malo_id, tenant).await?;
         touch(&mut *conn, malo_id, tenant, process_id).await?;
         append_history_snapshot(conn, malo_id, tenant).await?;
@@ -518,14 +557,19 @@ impl PgVersorgungsStatusRepository {
         .fetch_one(&mut *conn)
         .await
         .map_err(internal)?;
+        lock_supply(conn, malo_id, tenant).await?;
         let ended = sqlx::query(
-            r#"DELETE FROM lf_zuordnung
-               WHERE malo_id = $1 AND tenant = $2 AND status = 'Aktiv'
-                 AND ($3::text IS NULL OR lf_mp_id = $3)"#,
+            "UPDATE lf_zuordnung SET status = 'Abgeloest', zuordnungsende = $4, updated_at = now()
+             WHERE malo_id = $1 AND tenant = $2 AND status <> 'Angekuendigt'
+               AND ($3::text IS NULL OR lf_mp_id = $3)
+               AND (zuordnungsbeginn IS NULL OR zuordnungsbeginn <= $4)
+               AND (zuordnungsende IS NULL OR zuordnungsende > $4 OR
+                    (status = 'Aktiv' AND zuordnungsende = $4))",
         )
         .bind(malo_id.as_ref())
         .bind(tenant)
         .bind(lf_mp_id)
+        .bind(lieferende)
         .execute(&mut *conn)
         .await
         .map_err(super::write_error)?;
@@ -585,28 +629,20 @@ impl PgVersorgungsStatusRepository {
         let eog_seit = eog_seit.unwrap_or_else(crate::handlers::malo::today_berlin);
 
         ensure_root(&mut *conn, malo_id, tenant, nb_mp_id).await?;
-        sqlx::query(
-            "DELETE FROM lf_zuordnung WHERE malo_id = $1 AND tenant = $2 AND status = 'Aktiv'",
-        )
-        .bind(malo_id.as_ref())
-        .bind(tenant)
-        .execute(&mut *conn)
-        .await
-        .map_err(super::write_error)?;
-        sqlx::query(
-            r#"INSERT INTO lf_zuordnung
-               (malo_id, tenant, lf_mp_id, prozent, tranche_id, status,
-                zuordnungsbeginn, process_id, updated_at)
-               VALUES ($1, $2, $3, 100, NULL, 'Aktiv', $4, $5, now())"#,
+        lock_supply(conn, malo_id, tenant).await?;
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO lf_zuordnung (malo_id, tenant, lf_mp_id, status, zuordnungsbeginn, process_id)
+             VALUES ($1, $2, $3, 'Angekuendigt', $4, $5) RETURNING id",
         )
         .bind(malo_id.as_ref())
         .bind(tenant)
         .bind(gv_mp_id)
         .bind(eog_seit)
         .bind(process_id)
-        .execute(&mut *conn)
+        .fetch_one(&mut *conn)
         .await
         .map_err(super::write_error)?;
+        confirm_interval(conn, tenant, id, None).await?;
 
         sqlx::query(
             r#"UPDATE versorgungsstatus
@@ -628,12 +664,7 @@ impl PgVersorgungsStatusRepository {
         Ok(true)
     }
 
-    /// Drop a pending announcement — `lf_mp_id = None` drops every one.
-    ///
-    /// Also the write behind 55038 / 44038 „Aufhebung einer zukünftigen
-    /// Zuordnung", which is this operation addressed at an LFZ rather than at
-    /// the sender. Only touches announced assignments, so a duplicate
-    /// cancellation is a genuine no-op (no version bump, no history row).
+    /// Withdraw the single pending assignment of the refused Anmeldung.
     pub async fn clear_lf_next_tx(
         conn: &mut PgConnection,
         malo_id: &MaloId,
@@ -641,21 +672,17 @@ impl PgVersorgungsStatusRepository {
         lf_mp_id: Option<&str>,
         process_id: Option<uuid::Uuid>,
     ) -> Result<bool, MdmError> {
-        let cleared = sqlx::query(
-            r#"DELETE FROM lf_zuordnung
-               WHERE malo_id = $1 AND tenant = $2 AND status = 'Angekuendigt'
-                 AND ($3::text IS NULL OR lf_mp_id = $3)"#,
-        )
-        .bind(malo_id.as_ref())
-        .bind(tenant)
-        .bind(lf_mp_id)
-        .execute(&mut *conn)
-        .await
-        .map_err(super::write_error)?;
-
-        if cleared.rows_affected() == 0 {
+        let Some(id) = pending_assignment(conn, malo_id, tenant, lf_mp_id, process_id).await?
+        else {
             return Ok(false);
-        }
+        };
+        sqlx::query("DELETE FROM lf_zuordnung WHERE malo_id = $1 AND tenant = $2 AND id = $3")
+            .bind(malo_id.as_ref())
+            .bind(tenant)
+            .bind(id)
+            .execute(&mut *conn)
+            .await
+            .map_err(super::write_error)?;
         touch(&mut *conn, malo_id, tenant, process_id).await?;
         append_history_snapshot(conn, malo_id, tenant).await?;
         Ok(true)
@@ -881,16 +908,11 @@ impl PgVersorgungsStatusRepository {
     /// assignment without touching `lieferstatus` or any running one.
     ///
     /// `prozent` is the share the Anmeldung registers — `Decimal::ONE_HUNDRED`
-    /// for an untranchierte Marktlokation, the Aufteilungsfaktor of the
-    /// Tranchengröße product for a Tranche. `tranche_id` names the Tranche
+    /// for an untranchierte Marktlokation, the percentage of a Tranche
+    /// for a partial assignment. `tranche_id` names the Tranche
     /// (`SG5 LOC+Z21`) when there is one.
     ///
-    /// **Several may be pending at once.** A second supplier announcing the
-    /// same Marktlokation is what `E_0622` Prüfschritt 70 refuses with `A06`
-    /// and what 55038 / 44038 addresses; the projection records it either way,
-    /// because a decision the projection has already discarded cannot be made.
-    ///
-    /// Re-announcing the same `(lf_mp_id, tranche_id)` updates that assignment
+    /// Re-announcing the same `(lf_mp_id, tranche_id, process_id)` updates that assignment
     /// in place, so an at-least-once redelivery is idempotent.
     ///
     /// Inserts a new row as `Unbeliefert` if none exists yet for this MaLo.
@@ -926,25 +948,7 @@ impl PgVersorgungsStatusRepository {
         tx.commit().await.map_err(internal)
     }
 
-    /// Promote an announced assignment to a running one.
-    ///
-    /// Called when UTILMD 55002 / 55003 / 44002 (`de.mako.engine.process.completed`,
-    /// NB side) confirms the Anmeldung. Sets that assignment to
-    /// [`ZuordnungsStatus::Aktiv`](mako_markt::repository::ZuordnungsStatus::Aktiv) and `lieferstatus = Beliefert`.
-    ///
-    /// `lf_mp_id` names **which** announcement is confirmed. `None` means „the
-    /// one that is pending", which is well defined exactly while there is one —
-    /// the ordinary case, and what a Bestätigung payload that names no supplier
-    /// can mean. A Marktlokation carrying several pending announcements is
-    /// **not** confirmed by an unnamed Bestätigung: picking one of them would
-    /// assign the Marktlokation to a supplier the message never mentioned.
-    ///
-    /// On a tranchierte Marktlokation the other running assignments stay: an
-    /// Anmeldung for a 25 % Tranche does not displace the LFA holding the other
-    /// 75 %. On an untranchierte one the displaced 100 % assignment is removed.
-    ///
-    /// No-ops when no such announcement exists (idempotent re-delivery).
-    /// Appends to `versorgungsstatus_history` on every successful write.
+    /// Confirm one pending assignment in the originating process.
     pub async fn confirm_supply(
         &self,
         malo_id: &MaloId,
@@ -953,13 +957,13 @@ impl PgVersorgungsStatusRepository {
         process_id: Option<uuid::Uuid>,
     ) -> Result<(), MdmError> {
         let mut tx = self.pool.begin().await.map_err(internal)?;
-        Self::confirm_supply_tx(&mut tx, malo_id, tenant, lf_mp_id, process_id).await?;
+        Self::confirm_supply_tx(&mut tx, malo_id, tenant, lf_mp_id, process_id, None).await?;
         tx.commit().await.map_err(internal)
     }
 
     /// End a running assignment, preserving every pending announcement.
     ///
-    /// Called when UTILMD 55013/44013 (`de.mako.engine.process.completed`) is
+    /// Called when a Lieferende (`de.mako.engine.process.completed`) is
     /// processed. Removes the running assignments named by `lf_mp_id` — or
     /// **all** of them when it is `None`, which is what an untranchierte
     /// Marktlokation's Abmeldung means — and leaves the announced ones intact
@@ -1026,15 +1030,7 @@ impl PgVersorgungsStatusRepository {
         tx.commit().await.map_err(internal)
     }
 
-    /// Drop a pending announcement without touching any running assignment.
-    ///
-    /// Invoked when a Lieferbeginn is cancelled or rejected (GPKE 55003 /
-    /// 55004, GeLi Gas 44003 / 44004), and by 55038 / 44038 „Aufhebung einer
-    /// zukünftigen Zuordnung" — which is the same operation addressed at an
-    /// **LFZ** rather than at the sender.
-    ///
-    /// `lf_mp_id` names whose announcement to drop; `None` drops every pending
-    /// one. Idempotent: a no-op when no such announcement exists.
+    /// Withdraw one pending assignment in the originating process.
     pub async fn clear_lf_next(
         &self,
         malo_id: &MaloId,

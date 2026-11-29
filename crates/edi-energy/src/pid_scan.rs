@@ -1,17 +1,5 @@
-//! The one place a Prüfidentifikator is read out of a segment list.
-//!
-//! The PID lives in `BGM` DE 1004 for most message types and in `SG1 RFF+Z13`
-//! for the rest, and which one a profile declares is only a hint: reading just
-//! the declared location makes a conformant partner's message undetectable, and
-//! an undetectable message is dropped without an APERAK.
-//!
-//! So both are read, the declared one first — and both demand a *plausible*
-//! code, because `BGM` DE 1004 legitimately holds a Dokumentennummer, and a
-//! numeric one would otherwise beat the real PID in `RFF+Z13`.
-//!
-//! Every path that reads a PID goes through here — the full parse, the
-//! envelope-only routing path, and typed deserialization — so a routing decision
-//! can never resolve a different code from the parse of the same bytes.
+//! Read the first plausible PID from the profile’s preferred location, with a fallback
+//! to the other location (`RFF+Z13` or `BGM` DE 1004).
 
 use edifact::Segment;
 
@@ -19,9 +7,12 @@ use crate::{Pruefidentifikator, registry::PidSource};
 
 /// A five-digit code in `10000..=99999`, or nothing.
 fn plausible(raw: &str) -> Option<u32> {
-    raw.parse::<u32>()
+    if raw.len() != 5 {
+        return None;
+    }
+    raw.parse::<Pruefidentifikator>()
         .ok()
-        .filter(|v| (Pruefidentifikator::MIN..=Pruefidentifikator::MAX).contains(v))
+        .map(Pruefidentifikator::as_u32)
 }
 
 /// Segment access shared by the borrowed and owned segment types.
@@ -127,7 +118,9 @@ mod tests {
 
     #[test]
     fn out_of_range_and_non_numeric_values_are_rejected() {
-        for raw in ["9999", "100000", "", "ABCDE", "-55001"] {
+        for raw in [
+            "9999", "100000", "", "ABCDE", "-55001", "+55001", "00029002",
+        ] {
             let segments = vec![seg("BGM", &[&["E01"], &[raw]])];
             assert_eq!(detect(&segments, PidSource::BgmDe1004), None, "{raw:?}");
         }

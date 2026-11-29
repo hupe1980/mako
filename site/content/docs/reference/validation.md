@@ -11,10 +11,9 @@ profiles ([vocabulary](@/docs/reference/_index.md#vocabulary)):
   carry. One per message type.
 - the **AHB** (Anwendungshandbuch) — one column per **Prüfidentifikator**, the
   five-digit number that names the business case. The column narrows the MIG to
-  what *that* case must, may and must not send. It rides `SG1 RFF+Z13` in every
-  message type but APERAK and CONTRL, which carry it in `BGM` DE 1004; the
-  profile records which in its `pid_source`
-  (`crates/edi-energy/src/pid_scan.rs`).
+  what that case must, may and must not send. Process messages identify their
+  column with `RFF+Z13`. APERAK uses the document type in BGM DE 1001.
+  CONTRL uses the column with the fewest findings.
 
 ---
 
@@ -36,8 +35,8 @@ flowchart LR
         L1 --> L2 --> L3
     end
     L3 --> REP["ValidationReport<br/>issues by layer + severity"]
-    REP -->|is_valid| OK["accept"]
-    REP -->|has errors| ERR["reject / route to APERAK"]
+    REP -->|is_sendable| SEND["Outbound gate"]
+    REP -->|coded findings| DOOR["makod inbound APERAK decision"]
 ```
 
 | Layer | Checks | Rule id prefix |
@@ -126,18 +125,11 @@ use edi_energy::{parse, EdiEnergyMessage};
 let msg = parse(bytes)?;
 let report = msg.validate()?;
 
-if report.is_valid() {
-    println!("OK");
-} else {
-    for issue in report.iter_issues() {
-        println!("[{:?}] {}", issue.severity, issue.message);
-    }
+println!("sendable {}", report.is_sendable());
+for issue in report.iter_issues() {
+    println!("[{:?}] {}", issue.severity, issue.message);
 }
 ```
-
-`validate()` selects the profile automatically: the release from `UNH`, and the
-Prüfidentifikator from wherever the profile's `pid_source` says it lives —
-`SG1 RFF+Z13`, or `BGM` DE 1004 for APERAK and CONTRL.
 
 ---
 
@@ -154,21 +146,7 @@ let report = validate_and_check_pid(&msg, pid)?;
 report.into_error_result()?;
 ```
 
-A PID mismatch does **not** return an `Err` — it returns `Ok(report)` where
-`report.is_valid()` is `false` and `report.errors()` contains an issue with
-rule ID `"EE-PID-001"`.  Check for this explicitly when you need to distinguish
-a PID mismatch from other conformance failures:
-
-```rust
-let report = validate_and_check_pid(&msg, pid)?;
-if !report.is_valid() {
-    for issue in report.errors() {
-        if issue.rule_id() == Some("EE-PID-001") {
-            eprintln!("PID mismatch: {}", issue.message);
-        }
-    }
-}
-```
+A mismatch adds an error with rule ID `EE-PID-001` to the report.
 
 ---
 
@@ -179,7 +157,9 @@ if !report.is_valid() {
 ### Status checks
 
 ```rust
-report.is_valid()       // true if no errors or critical issues
+report.is_valid()       // no Error or Critical findings
+report.is_sendable()    // pre-send gate, including format and AHB coverage
+report.ahb_rules_applied() // did the selected profile apply an AHB column?
 report.has_errors()     // true if any Error or Critical issues
 report.has_warnings()   // true if any Warning issues
 report.total_issues()   // total issue count across all severities
@@ -203,13 +183,13 @@ for c in report.criticals() { /* ... */ }  // impl Iterator<Item = &ValidationIs
 
 // Filtered by rule ID prefix — a new report, so the result chains and renders
 // like any other
-let ahb_report = report.filter_by_rule_prefix("AHB-55001-STS");
+let ahb_report = report.filter_by_rule_prefix("AHB-55001-");
 
 // Filtered by an exact rule identifier
-let one_rule = report.filter_by_rule_id("MIG-UTILMD-DTM-137");
+let one_rule = report.filter_by_rule_id("MIG-00050-LOC-3225-FORMAT");
 
 // …or iterate that rule's issues without building a report
-for issue in report.issues_for_rule_id("MIG-UTILMD-DTM-137") { /* ... */ }
+for issue in report.issues_for_rule_id("MIG-00050-LOC-3225-FORMAT") { /* ... */ }
 ```
 
 The rule identifier carries the layer, so a prefix is also how you select one:
@@ -217,16 +197,9 @@ The rule identifier carries the layer, so a prefix is also how you select one:
 
 ### Converting to `Result`
 
-```rust
-// Ok(()) when no errors; Err(report) when errors are present (keeps the report)
-let _ = report.into_result();   // returns Result<(), EdiEnergyReport>
-
-// Ok(report) when valid; Err(report) otherwise — the report is kept in both arms
-let report = report.result()?;
-
-// Ok(()) when no errors; Err(Error::Validation { .. }) otherwise
-report.into_error_result()?;
-```
+`into_result()` returns the report on failure. `result()` retains the report in
+both arms. Use `into_error_result()?` to propagate a validation error through
+an API that returns `edi_energy::Error`.
 
 ---
 
@@ -378,17 +351,20 @@ Allgemeine Festlegungen 6.1d Kap. 6.8.5 prints `X ([951] [503] ∧ [505]) ∨
 `∨` admits either and `∧` demands both, while the Voraussetzungen and Hinweise
 beside them impose no format of their own.
 
-A number mako has no evaluator for permits: the verdict is unknown, never a
-refusal. Which numbers those are is fixed at import rather than left to run
-time — `cargo xtask validate-profiles` refuses a profile citing an
-unregistered `[9xx]` at a binding place, against a list that only shrinks.
+Two checks use the context of a field.
 
-`FMT-` findings are **warnings**: a Formatbedingung verdict alone never makes a
-message invalid. APERAK AHB 1.1 makes a format violation an AHB-Fehler all the
-same — `Z35` „Format nicht eingehalten" (Kap. 2.1.2.1, S. 12) — so makod counts
-every inbound `FMT-` finding by its number and answers it `Z35` where its ingest
-door refuses the `FMT` class ([makod: the door's answers](@/docs/services/makod.md#the-door-s-answers)).
-No class is refused until its inbound count is explained.
+- `[911]` compares the position with its ordinal in the message. PRICAT line numbering continues across price groups. IFTSTA counts consignments and equipment separately. Each finding points to the incorrect field and gives the expected number. [PRICAT MIG 2.1, SG17 and SG36 LIN, pp. 18 and 27](https://www.bdew-mako.de/api/downloadFile/12206) · [IFTSTA MIG 2.1, CNI and EQD, pp. 14 and 25](https://www.bdew-mako.de/api/downloadFile/12166)
+- `[941]` on PRICAT line items checks the price sheet’s use of the article number. For PID 27001 only the MaBiS column applies. For PID 27002 the BGM code and, for Z32, the validity start select the applicable number or identifier. The historic branch ends at midnight on 1 January 2024 in Berlin. [PRICAT AHB 2.0f, ch. 5.1, p. 11](https://www.bdew-mako.de/api/downloadFile/12015) · [PRICAT AHB 2.1, ch. 4.1, p. 10](https://www.bdew-mako.de/api/downloadFile/12203) · [BDEW Codeliste Artikelnummern und Artikel-ID 5.6, ch. 2, pp. 5–10](https://www.bdew-mako.de/api/downloadFile/11908)
+
+For `[952]`, send the 14-character device number without label spaces, for example `7ELS9636042229`. The check covers the sector, manufacturer code, production block and serial number. [UTILMD Strom MIG S2.2, SG10 CAV, p. 351](https://www.bdew-mako.de/api/downloadFile/12305) · [DIN 43863-5 implementation guide, ch. 2, pp. 1–4](https://netze.estw.de/erlangenGips/Erlangen/__attic__20210120_155237__estw1.de/Kopfnavigation/Netze/Messwesen/Messwesen/Herstelleruebergreifende-Identifikationsnummer-fuer-Messeinrichtungen.pdf)
+
+`cargo xtask validate-profiles` counts each binding X/M operand once. For `[967]`, mako carries the certificate issuer and subject as free text in FTX+Z24 and FTX+Z23. Sendability covers EDIFACT transport only for these names. [SMGW delivery targets](@/docs/reference/builders.md)
+
+A `FMT-` warning identifies the Formatbedingung and the affected value. APERAK AHB 1.1, chapter 2.1.2.1, p. 12 assigns format violations ERC Z35 with an Ortsangabe. makod counts the rule and queues the refusal before workflow dispatch. [Ingest responses](@/docs/services/makod.md#the-door-s-answers)
+
+For an outbound message, use `is_sendable()` or the JSON field `sendable`.
+The browser highlights the finding and links to the affected value. The Python
+CLI exposes the same decision through `makotest validate --for-sending`.
 
 **A rule id is only meaningful together with the Formatversion.** The `Nr` is the
 MIG's running number, and BDEW renumbers when a place is inserted: the `SG5 LOC`
@@ -422,8 +398,8 @@ let pid_ahb = report.filter_by_rule_prefix("AHB-55001");
 // All AHB rules inside SG4 for PID 55001
 let sg4 = report.filter_by_rule_prefix("AHB-55001-SG4");
 
-// All MIG rules for DTM
-let dtm = report.filter_by_rule_prefix("MIG-DTM");
+// All MIG rules for LOC at place 00050
+let loc = report.filter_by_rule_prefix("MIG-00050-LOC-");
 
 // The whole AHB layer, regardless of PID
 let ahb = report.filter_by_rule_prefix("AHB-");
@@ -433,18 +409,15 @@ let ahb = report.filter_by_rule_prefix("AHB-");
 
 ## Validate Against a Specific Release Date
 
-To validate against the profiles in force on a given date:
+makod renders and validates a process message with its process edition, even when two AHB editions share the same UNH release code. APERAK and CONTRL use the send date.
+
+To select a reference date in Rust:
 
 ```rust
-use edi_energy::{Parser, ParseConfig, EdiEnergyMessage};
+use edi_energy::{parse, EdiEnergyMessage};
 use time::macros::date;
 
-let config = ParseConfig::default()
-    .with_reference_date(date!(2024-10-01));
-
-let msg = Parser::with_config(config).parse(bytes)?;
-let report = msg.validate()?;
-// profile selection uses Oct 1 2024 as "today"
+let report = parse(bytes)?.validate_on_date(date!(2026-10-01))?;
 ```
 
 ---

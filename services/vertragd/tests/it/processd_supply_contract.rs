@@ -154,7 +154,7 @@ fn every_lieferbeginn_body_is_the_request_processd_reads() {
     assert_eq!(req.ablesekarte.as_ref(), Some(&kunde));
     // The admitted Transaktionsgründe are processd's to read from the profile,
     // and every Anlass vertragd stores is one of them.
-    let admitted = processd::server::transaktionsgruende_44001();
+    let admitted = processd::server::transaktionsgruende_44001(mako_fristen::heute());
     for anlass in Lieferbeginnanlass::ALL {
         assert!(
             admitted.iter().any(|c| c == anlass.transaktionsgrund()),

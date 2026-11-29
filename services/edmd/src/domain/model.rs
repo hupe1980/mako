@@ -38,7 +38,7 @@ pub fn parse_sparte(raw: &str) -> Option<Sparte> {
 /// payload key `herkunft`. A value whose delivery states none has no origin,
 /// and the invoice reports the § 40 Abs. 2 Nr. 6 EnWG Ablesungsart as missing
 /// rather than guessed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum AblesungHerkunft {
     /// `Z83` — „Messwert wurde durch den Kunden am Zähler abgelesen."
@@ -384,7 +384,7 @@ pub struct MeterDataReceipt {
 ///
 /// Stored in the `source` column of `meter_reads` for provenance tracking.
 /// Every interval must be traceable to its origin for § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) compliance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum IngestionSource {
     /// Received via EDIFACT MSCONS → makod → marktd → edmd webhook pipeline.
@@ -468,14 +468,22 @@ impl IngestionSource {
         }
     }
 
-    /// Parse a DB / wire string, or `None` when it names no known source.
-    ///
-    /// Returning `None` rather than falling back is what stops a caller's
-    /// provenance being quietly rewritten. `POST /api/v1/meter-reads/rlm/…`
-    /// documents `"source": "SMGW"` and `"CLS_GATEWAY"` as examples; both fell
-    /// through the old catch-all and were stored as `MSCONS`, so a reading that
-    /// never touched EDIFACT claimed to have arrived by it. § 60 Abs. 1 MsbG
-    /// attribution needs the door a value actually came in by.
+    /// Source labels a delivery may supply without claiming protocol or operator authority.
+    pub const PUSH_SOURCES: [Self; 4] = [
+        Self::DirectPush,
+        Self::DirectGas,
+        Self::ApiImport,
+        Self::IotPush,
+    ];
+
+    #[must_use]
+    pub fn parse_push_source(s: &str) -> Option<Self> {
+        Self::PUSH_SOURCES
+            .into_iter()
+            .find(|source| source.as_str().eq_ignore_ascii_case(s))
+    }
+
+    /// Parse a stored provenance label.
     #[must_use]
     pub fn parse_db_str(s: &str) -> Option<Self> {
         Self::ALL
@@ -487,7 +495,7 @@ impl IngestionSource {
     ///
     /// For **read-back only**, where the column is CHECK-constrained so an
     /// unknown value means enum and schema have diverged and there is nothing
-    /// better to return. Ingest paths use [`Self::parse_db_str`] and refuse.
+    /// better to return. External deliveries use [`Self::parse_push_source`].
     #[must_use]
     pub fn from_db_str(s: &str) -> Self {
         Self::parse_db_str(s).unwrap_or(Self::Mscons)
@@ -1203,17 +1211,13 @@ pub struct CorrectionRecord {
     pub process_id: Option<Uuid>,
     /// MSCONS PID (if applicable).
     pub pid: Option<u32>,
-    /// Tenant data-isolation key.
-    pub tenant: String,
 }
 
-/// A request to correct one or more meter read intervals.
-///
-/// Used by `POST /api/v1/corrections/{malo_id}`.
+/// Corrections for one Marktlokation submitted to `POST /api/v1/corrections/{malo_id}`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CorrectionRequest {
-    /// All corrections to apply atomically.
+    /// Each correction identifies the stored interval and its replacement.
     pub corrections: Vec<CorrectionRecord>,
 }
 

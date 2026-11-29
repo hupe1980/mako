@@ -615,22 +615,24 @@ async fn correction_supersedes_value_and_writes_audit_row() {
         .expect("store original");
 
     let ids = repo
-        .store_corrections(&[CorrectionRecord {
-            malo_id: "51238696012".to_owned(),
-            obis_code: Some("1-0:1.8.0".to_owned()),
-            dtm_from: t,
-            dtm_to: t + Duration::minutes(15),
-            original_kwh: kwh("3.5"),
-            original_quality: QualityFlag::Measured,
-            corrected_kwh: kwh("4.0"),
-            corrected_quality: QualityFlag::Corrected,
-            reason: "meter re-read".to_owned(),
-            source: CorrectionSource::Operator,
-            corrected_by: Some("ops-1".to_owned()),
-            process_id: None,
-            pid: None,
-            tenant: "9910000000010".to_owned(),
-        }])
+        .store_corrections(
+            "9910000000010",
+            &[CorrectionRecord {
+                malo_id: "51238696012".to_owned(),
+                obis_code: Some("1-0:1.8.0".to_owned()),
+                dtm_from: t,
+                dtm_to: t + Duration::minutes(15),
+                original_kwh: kwh("3.5"),
+                original_quality: QualityFlag::Measured,
+                corrected_kwh: kwh("4.0"),
+                corrected_quality: QualityFlag::Corrected,
+                reason: "meter re-read".to_owned(),
+                source: CorrectionSource::Operator,
+                corrected_by: Some("ops-1".to_owned()),
+                process_id: None,
+                pid: None,
+            }],
+        )
         .await
         .expect("store correction");
     assert_eq!(ids.len(), 1, "one correction id returned");
@@ -844,6 +846,14 @@ async fn an_erased_identifier_cannot_be_registered_again() {
         .register(&natural, t, Sparte::Strom)
         .await
         .expect_err("a replaying pipeline must not resurrect an erased linkage");
+    let mut replay = read("51238696012", t, "1.25", Sparte::Strom, "1-1:1.29.0");
+    replay.tenant = "9910000000010".into();
+    let error = repo.store_reads(validated(vec![replay])).await.unwrap_err();
+    assert!(
+        matches!(error, edmd::domain::error::EdmError::Rejected { constraint: Some(ref code), .. } if code == "subject_suppressed"),
+        "{error}"
+    );
+    assert!(!error.to_string().contains("51238696012"));
 }
 
 #[tokio::test]
@@ -1485,22 +1495,24 @@ async fn a_correction_invalidates_the_cached_billing_period() {
             .expect("count");
     assert_eq!(cached, 1, "the read-through path caches its result");
 
-    repo.store_corrections(&[CorrectionRecord {
-        malo_id: "51238696012".to_owned(),
-        obis_code: Some("1-0:1.8.0".to_owned()),
-        dtm_from: t,
-        dtm_to: t + Duration::minutes(15),
-        original_kwh: kwh("10.0"),
-        original_quality: QualityFlag::Measured,
-        corrected_kwh: kwh("4.0"),
-        corrected_quality: QualityFlag::Corrected,
-        reason: "Zählerfehlstand".to_owned(),
-        source: CorrectionSource::Operator,
-        corrected_by: Some("dispatcher@nb.example".to_owned()),
-        process_id: None,
-        pid: None,
-        tenant: "9910000000010".to_owned(),
-    }])
+    repo.store_corrections(
+        "9910000000010",
+        &[CorrectionRecord {
+            malo_id: "51238696012".to_owned(),
+            obis_code: Some("1-0:1.8.0".to_owned()),
+            dtm_from: t,
+            dtm_to: t + Duration::minutes(15),
+            original_kwh: kwh("10.0"),
+            original_quality: QualityFlag::Measured,
+            corrected_kwh: kwh("4.0"),
+            corrected_quality: QualityFlag::Corrected,
+            reason: "Zählerfehlstand".to_owned(),
+            source: CorrectionSource::Operator,
+            corrected_by: Some("dispatcher@nb.example".to_owned()),
+            process_id: None,
+            pid: None,
+        }],
+    )
     .await
     .expect("store correction");
 
@@ -1607,8 +1619,8 @@ async fn a_push_session_id_is_private_to_its_tenant() {
     ] {
         sqlx::query(
             "INSERT INTO direct_push_sessions
-                 (session_id, malo_id, interval_count, status, tenant)
-             VALUES ('SMGW-SN1234-2026-07-12', $1, $2, 'committed', $3)
+                 (session_id, malo_id, interval_count, status, tenant, request_sha256)
+             VALUES ('SMGW-SN1234-2026-07-12', $1, $2, 'committed', $3, repeat('a',64))
              ON CONFLICT (tenant, session_id) DO UPDATE SET status = 'committed'",
         )
         .bind(malo)
@@ -1643,8 +1655,8 @@ async fn a_push_session_claim_is_taken_before_the_work() {
 
     // A claim on a free key succeeds and lands `partial`.
     let claimed: Option<i32> = sqlx::query_scalar(
-        "INSERT INTO direct_push_sessions (session_id, malo_id, source, status, tenant)
-         VALUES ('S-1', '51238696012', 'DIRECT_PUSH', 'partial', '9910000000001')
+        "INSERT INTO direct_push_sessions (session_id, malo_id, source, status, tenant, request_sha256)
+         VALUES ('S-1', '51238696012', 'DIRECT_PUSH', 'partial', '9910000000001', repeat('a',64))
          ON CONFLICT (tenant, session_id) DO NOTHING
          RETURNING 1",
     )
@@ -1655,8 +1667,8 @@ async fn a_push_session_claim_is_taken_before_the_work() {
 
     // A second claim on the same key does not, whatever it carries.
     let second: Option<i32> = sqlx::query_scalar(
-        "INSERT INTO direct_push_sessions (session_id, malo_id, source, status, tenant)
-         VALUES ('S-1', '51238696012', 'DIRECT_PUSH', 'partial', '9910000000001')
+        "INSERT INTO direct_push_sessions (session_id, malo_id, source, status, tenant, request_sha256)
+         VALUES ('S-1', '51238696012', 'DIRECT_PUSH', 'partial', '9910000000001', repeat('a',64))
          ON CONFLICT (tenant, session_id) DO NOTHING
          RETURNING 1",
     )
@@ -2295,22 +2307,24 @@ async fn a_correction_supersedes_a_reading_that_carried_an_mscons_version() {
         .await
         .expect("store original");
 
-    repo.store_corrections(&[CorrectionRecord {
-        malo_id: "51238696012".to_owned(),
-        obis_code: Some("1-0:1.8.0".to_owned()),
-        dtm_from: t,
-        dtm_to: t + Duration::minutes(15),
-        original_kwh: kwh("3.5"),
-        original_quality: QualityFlag::Measured,
-        corrected_kwh: kwh("4.0"),
-        corrected_quality: QualityFlag::Corrected,
-        reason: "meter re-read".to_owned(),
-        source: CorrectionSource::Operator,
-        corrected_by: Some("ops-1".to_owned()),
-        process_id: None,
-        pid: None,
-        tenant: "9910000000010".to_owned(),
-    }])
+    repo.store_corrections(
+        "9910000000010",
+        &[CorrectionRecord {
+            malo_id: "51238696012".to_owned(),
+            obis_code: Some("1-0:1.8.0".to_owned()),
+            dtm_from: t,
+            dtm_to: t + Duration::minutes(15),
+            original_kwh: kwh("3.5"),
+            original_quality: QualityFlag::Measured,
+            corrected_kwh: kwh("4.0"),
+            corrected_quality: QualityFlag::Corrected,
+            reason: "meter re-read".to_owned(),
+            source: CorrectionSource::Operator,
+            corrected_by: Some("ops-1".to_owned()),
+            process_id: None,
+            pid: None,
+        }],
+    )
     .await
     .expect("store correction");
 
@@ -3665,4 +3679,378 @@ async fn a_substitution_runs_on_the_cached_bundesland() {
     .await
     .expect("the audit rows");
     assert_eq!(lands, ["NW"]);
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL + filesystem Iceberg warehouse)"]
+async fn settlement_replay_holds_the_original_assertion_and_each_intervals_provenance() {
+    let (repo, _, _pg, _wh) = setup().await;
+    let t = time::macros::datetime!(2026-07-20 12:00 UTC);
+    let mut initial = read("51238696012", t, "1.12345", Sparte::Strom, "1-0:1.8.0");
+    let tx = t + Duration::days(3);
+    initial.valid_from_tx = Some(tx);
+    initial.mscons_version = Some(20_260_720_000_000);
+    let mut next = initial.clone();
+    next.dtm_from += Duration::minutes(15);
+    next.dtm_to += Duration::minutes(15);
+    next.allocation_version = "FINAL".into();
+    next.ablesung_herkunft = Some(edmd::domain::AblesungHerkunft::Kundenselbstablesung);
+    repo.store_reads(validated(vec![initial.clone(), next.clone()]))
+        .await
+        .unwrap();
+    let mut replay = initial.clone();
+    replay.valid_from_tx = Some(tx + Duration::days(2));
+    repo.store_reads(validated(vec![replay.clone()]))
+        .await
+        .unwrap();
+    let q = window(&initial.malo_id, t);
+    for values in [
+        repo.query(&q).await.unwrap(),
+        repo.query_as_of(&q, tx).await.unwrap(),
+    ] {
+        assert_eq!(values.len(), 2);
+        assert_eq!(values[0].valid_from_tx, Some(tx));
+        assert_eq!(values[0].allocation_version, "INITIAL");
+        assert_eq!(values[0].ablesung_herkunft, None);
+        assert_eq!(values[1].allocation_version, "FINAL");
+        assert_eq!(values[1].ablesung_herkunft, next.ablesung_herkunft);
+    }
+    let gas = TimeSeriesQuery {
+        sparte: Some(Sparte::Gas),
+        ..q.clone()
+    };
+    assert!(repo.query(&gas).await.unwrap().is_empty());
+    assert!(repo.query_as_of(&gas, tx).await.unwrap().is_empty());
+
+    for mutate in 0..5 {
+        let mut conflict = replay.clone();
+        match mutate {
+            0 => conflict.allocation_version = next.allocation_version.clone(),
+            1 => conflict.ablesung_herkunft = next.ablesung_herkunft,
+            2 => conflict.quality = QualityFlag::Estimated,
+            3 => conflict.dtm_to -= Duration::minutes(1),
+            _ => conflict.pid = 13017,
+        }
+        let mut new_slot = next.clone();
+        new_slot.dtm_from += Duration::minutes(15);
+        new_slot.dtm_to += Duration::minutes(15);
+        let err = repo
+            .store_reads(validated(vec![new_slot, conflict]))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, edmd::domain::EdmError::Rejected {constraint: Some(ref name), ..} if name == "version_identifies_one_assertion"),
+            "{err}"
+        );
+        assert_eq!(repo.query(&q).await.unwrap().len(), 2);
+    }
+    // Conflicting rows within a first delivery also have no admissible order.
+    let mut new_slot = next.clone();
+    new_slot.dtm_from += Duration::minutes(15);
+    new_slot.dtm_to += Duration::minutes(15);
+    let mut conflicting = new_slot.clone();
+    conflicting.pid = 13017;
+    let err = repo
+        .store_reads(validated(vec![new_slot.clone(), conflicting]))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, edmd::domain::EdmError::Rejected { constraint: Some(ref name), .. } if name == "version_identifies_one_assertion"),
+        "{err}"
+    );
+    assert_eq!(repo.query(&q).await.unwrap().len(), 2);
+    for bad_value in ["0.000001", "10000000000000"] {
+        let mut bad = new_slot.clone();
+        bad.dtm_from += Duration::minutes(15);
+        bad.dtm_to += Duration::minutes(15);
+        bad.quantity_kwh = kwh(bad_value);
+        let err = repo
+            .store_reads(validated(vec![new_slot.clone(), bad]))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, edmd::domain::EdmError::Rejected { constraint: Some(ref name), .. } if name == "quantity_precision"),
+            "{err}"
+        );
+        assert_eq!(repo.query(&q).await.unwrap().len(), 2);
+    }
+    let boundary = time::macros::datetime!(2026-07-21 00:00 UTC);
+    repo.store()
+        .admin()
+        .archive(boundary + Duration::weeks(1), 4)
+        .await
+        .unwrap();
+    assert_eq!(repo.store().watermark().await.unwrap().get(), boundary);
+    let mut archived_conflict = replay.clone();
+    archived_conflict.quality = QualityFlag::Estimated;
+    let err = repo
+        .store_reads(validated(vec![new_slot, archived_conflict]))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, edmd::domain::EdmError::Rejected { constraint: Some(ref name), .. } if name == "version_identifies_one_assertion"),
+        "{err}"
+    );
+    assert_eq!(repo.query_as_of(&q, tx).await.unwrap().len(), 2);
+    let after = repo.query(&q).await.unwrap();
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[0].quality, initial.quality);
+    assert_eq!(after[0].valid_from_tx, Some(tx));
+    // A real correction may change those same fields when its version increases.
+    replay.mscons_version = Some(20_260_720_000_001);
+    replay.allocation_version = "CORRECTION".into();
+    repo.store_reads(validated(vec![replay])).await.unwrap();
+    assert_eq!(
+        repo.query(&q).await.unwrap()[0].allocation_version,
+        "CORRECTION"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL + filesystem Iceberg warehouse)"]
+async fn settlement_refuses_partial_tier_and_precision_corrections() {
+    let (repo, pool, _pg, _wh) = setup().await;
+    let cold = time::macros::datetime!(2026-07-20 00:00 UTC);
+    let hot = cold + Duration::DAY;
+    let samples =
+        [cold, hot].map(|t| read("51238696012", t, "2.12345", Sparte::Strom, "1-0:1.8.0"));
+    repo.store_reads(validated(samples.to_vec())).await.unwrap();
+    repo.store()
+        .admin()
+        .archive(hot + Duration::weeks(1), 4)
+        .await
+        .unwrap();
+    assert_eq!(repo.store().watermark().await.unwrap().get(), hot);
+    let change = |r: &MeterRead| CorrectionRecord {
+        malo_id: r.malo_id.clone(),
+        obis_code: r.obis_code.clone(),
+        dtm_from: r.dtm_from,
+        dtm_to: r.dtm_to,
+        original_kwh: r.quantity_kwh,
+        original_quality: r.quality,
+        corrected_kwh: kwh("3.12345"),
+        corrected_quality: QualityFlag::Corrected,
+        reason: "meter re-read".into(),
+        source: CorrectionSource::Operator,
+        corrected_by: Some("operator".into()),
+        process_id: None,
+        pid: None,
+    };
+    let mixed = [change(&samples[0]), change(&samples[1])];
+    let err = repo
+        .store_corrections("9910000000010", &mixed)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, edmd::domain::EdmError::MixedTierBatch {watermark} if watermark == hot),
+        "{err}"
+    );
+    for stale_span in [false, true] {
+        let mut bad = mixed.clone();
+        if stale_span {
+            bad[1].dtm_to += Duration::minutes(5);
+        } else {
+            bad[1].original_kwh += Decimal::ONE;
+        }
+        let err = repo
+            .store_corrections("9910000000010", &bad)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, edmd::domain::EdmError::Rejected { .. }),
+            "{err}"
+        );
+    }
+    for value in ["2.123456", "10000000000000"] {
+        let mut bad = mixed.clone();
+        bad[1].corrected_kwh = kwh(value);
+        let err = repo
+            .store_corrections("9910000000010", &bad)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, edmd::domain::EdmError::Rejected {constraint:Some(ref name),..} if name=="quantity_precision"),
+            "{err}"
+        );
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM meter_read_corrections")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    for sample in &samples {
+        assert_eq!(
+            repo.query(&window(&sample.malo_id, sample.dtm_from))
+                .await
+                .unwrap()[0]
+                .quantity_kwh,
+            sample.quantity_kwh
+        );
+    }
+    for correction in &mixed {
+        let ids = repo
+            .store_corrections("9910000000010", std::slice::from_ref(correction))
+            .await
+            .unwrap();
+        assert_eq!(ids.len(), 1);
+        assert_eq!(
+            repo.query(&window(&correction.malo_id, correction.dtm_from))
+                .await
+                .unwrap()[0]
+                .quantity_kwh,
+            correction.corrected_kwh
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL + filesystem Iceberg warehouse)"]
+async fn settlement_register_batch_keeps_each_tenant_and_balancing_month_and_rejects_all_bad_groups()
+ {
+    use edmd::domain::MeterReading;
+    let (repo, _, _pg, _wh) = setup().await;
+    let t = time::macros::datetime!(2026-12-31 22:45 UTC);
+    let one = MeterReading {
+        malo_id: "51238696012".into(),
+        melo_id: Some(TEST_MELO.into()),
+        obis_code: Some("1-0:1.8.0".into()),
+        read_at: t,
+        zaehlerstand: kwh("123.12345"),
+        quality: QualityFlag::Measured,
+        tenant: "one".into(),
+        sparte: Sparte::Strom,
+        source: IngestionSource::Manual,
+        sender_mp_id: Some(OWN_MSB.into()),
+        push_session: None,
+        ablesung_herkunft: None,
+    };
+    let mut two = one.clone();
+    two.tenant = "two".into();
+    two.zaehlerstand = kwh("456.12345");
+    two.source = IngestionSource::DirectPush;
+    let mut january = one.clone();
+    january.read_at += Duration::minutes(15);
+    january.zaehlerstand = kwh("124.00001");
+    let mut bad = two.clone();
+    bad.zaehlerstand = kwh("456.123456");
+    let err = repo
+        .store_readings(&[one.clone(), january.clone(), bad])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, edmd::domain::EdmError::Rejected {constraint:Some(ref name),..} if name=="quantity_precision"),
+        "{err}"
+    );
+    for tenant in ["one", "two"] {
+        assert!(
+            repo.readings(&one.malo_id, t, january.read_at, tenant)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert_eq!(
+        repo.store_readings(&[two.clone(), january.clone(), one.clone()])
+            .await
+            .unwrap(),
+        3
+    );
+    let a = repo
+        .readings(&one.malo_id, t, january.read_at, "one")
+        .await
+        .unwrap();
+    let b = repo
+        .readings(&one.malo_id, t, january.read_at, "two")
+        .await
+        .unwrap();
+    assert_eq!(a.len(), 2);
+    assert_eq!(a[0].zaehlerstand, one.zaehlerstand);
+    assert_eq!(a[1].zaehlerstand, january.zaehlerstand);
+    assert_eq!(b.len(), 1);
+    assert_eq!(b[0].zaehlerstand, two.zaehlerstand);
+    assert_eq!(b[0].source, two.source);
+    let epochs: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT subject_ref) FROM meter_readings_versions WHERE tenant = 'one'",
+    )
+    .fetch_one(repo.pool())
+    .await
+    .unwrap();
+    assert_eq!(epochs, 2);
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL + filesystem Iceberg warehouse)"]
+async fn settlement_typ2_keeps_the_subscription_and_transport_for_each_interval() {
+    let (_, url, warehouse_uri, _pg, _wh) = boot().await;
+    let (_, store, _, _) = build_stores(
+        &url,
+        &warehouse_uri,
+        TieringConfig::default(),
+        &WarehouseAuth::default(),
+        &test_erasure_keys(),
+    )
+    .await
+    .unwrap();
+    let typ2 = MeterStoreTyp2Repository::new(store);
+    let t = time::macros::datetime!(2026-07-20 12:00 UTC);
+    let one = Typ2Read {
+        malo_id: "51238696012".into(),
+        melo_id: Some(TEST_MELO.into()),
+        dtm_from: t,
+        dtm_to: t + Duration::minutes(15),
+        quantity_kwh: kwh("4.12345"),
+        quality: QualityFlag::Measured,
+        pid: 13027,
+        sparte: Sparte::Strom,
+        obis_code: Some("1-0:1.8.0".into()),
+        tenant: "9910000000010".into(),
+        sender_mp_id: Some(OWN_MSB.into()),
+        delivery_path: Typ2DeliveryPath::MsconsBackend,
+        bestellung_ref: Some("order-a".into()),
+        received_at: Some(t + Duration::DAY),
+    };
+    let mut two = one.clone();
+    two.dtm_from += Duration::minutes(15);
+    two.dtm_to += Duration::minutes(15);
+    two.received_at = Some(t + Duration::days(2));
+    two.delivery_path = Typ2DeliveryPath::SmgwDirect;
+    two.bestellung_ref = Some("order-b".into());
+    typ2.store_typ2_reads(&[one.clone(), two.clone()])
+        .await
+        .unwrap();
+    typ2.store_typ2_reads(std::slice::from_ref(&one))
+        .await
+        .unwrap();
+    let q = window(&one.malo_id, t);
+    let fetched = typ2.query_typ2(&q).await.unwrap();
+    assert_eq!(fetched.len(), 2);
+    for (r, origin) in fetched.iter().zip([&one, &two]) {
+        assert_eq!(r.bestellung_ref, origin.bestellung_ref);
+        assert_eq!(r.delivery_path, origin.delivery_path);
+        assert_eq!(r.received_at, origin.received_at);
+    }
+    for mutate_path in [false, true] {
+        let mut conflict = one.clone();
+        if mutate_path {
+            conflict.delivery_path = two.delivery_path;
+        } else {
+            conflict.bestellung_ref = None;
+        }
+        let err = typ2.store_typ2_reads(&[conflict]).await.unwrap_err();
+        assert!(
+            matches!(err, edmd::domain::EdmError::Rejected {constraint:Some(ref name),..} if name=="version_identifies_one_assertion"),
+            "{err}"
+        );
+    }
+    assert!(
+        typ2.query_typ2(&TimeSeriesQuery {
+            sparte: Some(Sparte::Gas),
+            ..q
+        })
+        .await
+        .unwrap()
+        .is_empty()
+    );
 }

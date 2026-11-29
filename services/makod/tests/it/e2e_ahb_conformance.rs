@@ -328,7 +328,8 @@ fn ahb_invalid_utilmd_fails_validation() {
 UNB+UNOC:3+4012345000023:14+9900357000004:500+230101:0000+1'\
 UNH+1+UTILMD:D:11A:UN:S2.1'\
 BGM+E01:::+00055001::+9'\
-UNT+3+1'\
+RFF+Z13:55001'\
+UNT+4+1'\
 UNZ+1+1'";
 
     let platform = Platform::with_all_profiles();

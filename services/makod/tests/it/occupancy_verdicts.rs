@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 enum Verdict {
     /// The workflow's state implements `OccupiesBusinessKey`.
     Trait,
-    /// The state publishes an inherent terminal-state predicate the arm negates.
+    /// The state publishes an inherent terminal or occupancy predicate.
     Closure,
     /// The family is keyed on the message's own reference, so any process on
     /// the key is that message (`occupied_by_own_reference`).
@@ -68,7 +68,7 @@ const EXPECTED: &[(&str, Verdict, usize)] = &[
     ("MabisProfilWorkflow", Verdict::Trait, 2),
     ("MabisZpLifecycleWorkflow", Verdict::Trait, 2),
     ("WimDeviceChangeWorkflow", Verdict::Trait, 1),
-    ("WimErsteinbauWorkflow", Verdict::Trait, 1),
+    ("WimErsteinbauWorkflow", Verdict::Closure, 1),
     ("WimGeraeteubernahmeWorkflow", Verdict::Trait, 1),
     ("WimInsrptWorkflow", Verdict::Closure, 1),
     ("WimTechnikAenderungWorkflow", Verdict::Closure, 1),
@@ -81,7 +81,7 @@ const EXPECTED: &[(&str, Verdict, usize)] = &[
     ("GeliGasStornierungWorkflow", Verdict::Trait, 1),
     ("GpkeAbrechnungsdatenWorkflow", Verdict::Closure, 1),
     ("GpkeAnkuendigungZuordnungLfWorkflow", Verdict::Trait, 1),
-    ("GpkeBeendigungZuordnungWorkflow", Verdict::Trait, 1),
+    ("GpkeBeendigungZuordnungWorkflow", Verdict::OwnReference, 1),
     ("GpkeKuendigungWorkflow", Verdict::Trait, 1),
     ("GpkeMesswerteLieferungWorkflow", Verdict::Trait, 1),
     ("GpkeNeuanlageWorkflow", Verdict::Trait, 1),
@@ -160,7 +160,10 @@ fn observed() -> BTreeMap<String, (Verdict, usize)> {
     for (workflow, args) in call_sites() {
         let verdict = if args.contains("occupies_business_key") {
             Verdict::Trait
-        } else if args.contains("is_terminal") || args.contains("ist_terminal") {
+        } else if args.contains("is_terminal")
+            || args.contains("ist_terminal")
+            || args.contains("occupies_announcement_key")
+        {
             Verdict::Closure
         } else if args.contains("occupied_by_own_reference") {
             Verdict::OwnReference
@@ -220,7 +223,7 @@ fn the_stated_counts_are_the_counts() {
     let claim = format!(
         "{total} of the 65 workflow names dispatched here supply a verdict at \
          all — {trait_impls} through that trait, {closures} through an inherent \
-         terminal-state closure"
+         state predicate"
     );
     let module = std::fs::read_to_string(dispatcher_dir().join("mod.rs")).expect("mod.rs");
     let flat = module
@@ -244,7 +247,7 @@ fn the_stated_counts_are_the_counts() {
     for phrase in [
         format!("**{total}** of the **65** workflow names"),
         format!("{trait_impls} through an `OccupiesBusinessKey`"),
-        format!("{closures} through an inherent terminal-state closure"),
+        format!("{closures} through an inherent state predicate"),
     ] {
         assert!(
             flat.contains(&phrase),

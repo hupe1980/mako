@@ -8,6 +8,7 @@
   "schema_version": 2,
   "source": {
     "file": "QUOTES_MIG_1.3c.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "60d14847dea76940abb415ca482bc2e8eb613bb6db9333bef0330ae80880b362",
     "title": "QUOTES MIG 1.3c"
   },

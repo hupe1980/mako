@@ -350,9 +350,9 @@ pub struct MessageReport {
     pub release: Option<String>,
     /// `True` when this message carries no error-severity finding.
     pub is_valid: bool,
-    /// `False` when the profile set has **no AHB rules** for this PID, so
-    /// `is_valid` was decided vacuously — the message "passed" because nothing
-    /// was checked. An assertion over such a message proves nothing.
+    /// Whether the applicable rules ran and the sender checks passed.
+    pub is_sendable: bool,
+    /// Whether the selected profile applied an AHB column to this message.
     pub rules_applied: bool,
     /// The SG4 Vorgänge this message carries, in wire order. Empty for every
     /// message type that has none.
@@ -456,6 +456,8 @@ pub struct ValidationReport {
     /// `True` when every message is valid **and** the envelope is structurally
     /// sound. A message-level pass over a broken envelope is not a pass.
     pub is_valid: bool,
+    /// Whether the applicable rules ran and the sender checks passed.
+    pub is_sendable: bool,
     /// `None` for a bare message (`UNH`…`UNT`) validated without an envelope.
     pub envelope: Option<Envelope>,
     /// One report per message, in interchange order.
@@ -555,41 +557,24 @@ fn report_for(
 ) -> PyResult<MessageReport> {
     let report = msg
         .validate_on_date(on)
-        .map_err(|e| PyRuntimeError::new_err(format!("validation failed: {e}")))?;
-    let pid = msg.detect_pruefidentifikator().ok();
+        .map_err(|e| PyValueError::new_err(format!("validation failed: {e}")))?;
+    let pid = report.pruefidentifikator();
     let mt = msg.try_message_type();
-    // Vacuous-validation detection: a PID the profile set has no rules for
-    // passes the AHB layer unchecked, so the pass must be reported as unearned.
-    //
-    // A message carrying **no** PID is a different case, and conflating the two
-    // would cry wolf on every acknowledgement: CONTRL is assigned none at all,
-    // and the compiled APERAK profile carries rules only for 29001/29002 (the
-    // REMADV and IFTSTA rejections), so a positive APERAK has none to carry. In
-    // both cases the AHB layer had nothing to apply rather than something it
-    // failed to apply — and a type that *should* carry a PID and does not fails
-    // the MIG layer anyway, on BGM DE 1004.
-    let rules_applied = match (mt, pid) {
-        (Some(mt), Some(pid)) => {
-            edi_energy::registry::ReleaseRegistry::global().pid_has_ahb_rules(mt, pid)
-        }
-        (Some(_), None) => true,
-        (None, _) => false,
-    };
     Ok(MessageReport {
         index,
         message_ref: msg.message_ref().to_owned(),
-        pruefidentifikator: pid.map(Pruefidentifikator::as_u32),
+        pruefidentifikator: pid,
         message_type: mt.map(|t| t.as_str().to_owned()),
         release: msg.detect_release().ok().map(|r| r.as_str().to_owned()),
         is_valid: report.is_valid(),
-        rules_applied,
+        is_sendable: report.is_sendable(),
+        rules_applied: report.ahb_rules_applied(),
         vorgaenge: vorgaenge_of(msg),
         findings: report
             .iter_issues()
             .map(|i| {
                 finding_of(edi_energy::ValidationIssueSummary::from_issue_with_pid(
-                    i,
-                    pid.map(Pruefidentifikator::as_u32),
+                    i, pid,
                 ))
             })
             .collect(),
@@ -630,11 +615,11 @@ pub fn validate_edifact(raw: &[u8], on: &str) -> PyResult<ValidationReport> {
     let date = parse_date(on)?;
     let p = platform();
 
-    // An interchange may open with the `UNA` service string advice before its
-    // `UNB`; read as a bare message it would lose its envelope and all but its
-    // first message.
-    let head = raw.trim_ascii_start();
-    if head.starts_with(b"UNB") || head.starts_with(b"UNA") {
+    // UNA may introduce either a bare message or an interchange.
+    if ::edifact::from_bytes(raw)
+        .next()
+        .is_some_and(|seg| seg.is_ok_and(|s| s.tag == "UNB"))
+    {
         let parsed = p
             .parse_interchange_full(raw)
             .map_err(|e| PyValueError::new_err(format!("EDIFACT parse failed: {e}")))?;
@@ -660,6 +645,9 @@ pub fn validate_edifact(raw: &[u8], on: &str) -> PyResult<ValidationReport> {
         let is_valid = envelope.is_structurally_valid && messages.iter().all(|m| m.is_valid);
         return Ok(ValidationReport {
             is_valid,
+            is_sendable: envelope.is_structurally_valid
+                && !messages.is_empty()
+                && messages.iter().all(|m| m.is_sendable),
             envelope: Some(envelope),
             messages,
         });
@@ -687,6 +675,7 @@ pub fn validate_edifact(raw: &[u8], on: &str) -> PyResult<ValidationReport> {
     let message = report_for(0, &msg, date)?;
     Ok(ValidationReport {
         is_valid: message.is_valid,
+        is_sendable: message.is_sendable,
         envelope: None,
         messages: vec![message],
     })

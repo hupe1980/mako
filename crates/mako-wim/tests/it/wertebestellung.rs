@@ -73,6 +73,10 @@ fn drive(cmds: Vec<C>) -> Result<S, WorkflowError> {
 
 fn angebot() -> C {
     C::SendAngebot {
+        ansprechpartner: mako_wim::esa_wertebestellung::Ansprechpartner {
+            name: "Messservice".into(),
+            kommunikation: "service@example.de".into(),
+        },
         angebot: angebot_terms(),
         fruehester_start: None,
         message_ref: mref("QUO-1"),

@@ -564,6 +564,11 @@ on a 55040 Bestätigung.
 | Bestellung Angebot Änderung Technik | NB/LF → MSB | ORDERS **17011** | — | `mako-wim` ✅ |
 | Geräteübernahme Bestellung | MSBN → MSBA | ORDERS **17001** | ORDRSP 19001 / 19002 | `mako-wim` ✅ |
 
+The MSBA tracks each order by its sender, recipient and BGM document number.
+17001 references the offer in `RFF+AAG` and its positions in `RFF+Z03`.
+17009 names the Messlokation in `LOC+172` and the devices in `RFF+Z09`
+(ORDERS AHB 1.1b, ch. 4.9.2, pp. 75–76 and ch. 4.10, pp. 79–80).
+
 The answer to a Gerätewechselabsicht is chosen by its code, not its
 Codeliste: `ZB4` („Eigenausbau wird erfolgen") and `ZB5` („Kein Eigenausbau
 des MSBA") both let the Gerätewechsel go ahead and ride 19015; the refusals
@@ -1319,7 +1324,7 @@ Sparte-neutral AHBs carrying both, and the Sparte comes from the recipient MP-ID
 
 | Message | Sender → Empfänger | PID | Content | Frist | Crate |
 |---|---|---|---|---|---|
-| WiM Gas Rechnung | MSBA → NB · MSBA → MSBN | INVOIC **31003** | Fortführung Messstellenbetrieb, Geräteübernahme, Zwischen-/Kontrollablesung | 20 WT nach Durchführung; Zahlungsziel ≥ 10 WT | `mako-wim` `wim-invoic` |
+| WiM Gas Rechnung | MSBA → NB · MSBA → MSBN | INVOIC **31003** | Fortführung Messstellenbetrieb, Geräteübernahme, Zwischen-/Kontrollablesung | Fortführung: 20 WT nach Beendigung · Geräteübernahme: 20 WT nach Überlassung · Ablesung: angegebenes Zahlungsziel (AWH WiM Gas 2.0 Kap. 4.7.2, S. 68–70) | `mako-wim` `wim-invoic` |
 | Stornorechnung (universal) | Rechnungssteller → Rechnungsempfänger | INVOIC **31004** | Sparte-neutral Storno of any INVOIC (INVOIC AHB Kap. 3.1.2); checked by `invoic-checker` `check_storno` | Zahlungsziel (DTM+265) | `mako-wim` `wim-invoic` |
 | Zahlungsavis | NB → MSBA · MSBN → MSBA | REMADV **33001/33002** | Payment confirmation/rejection | zum Zahlungsziel | `mako-wim` `wim-invoic` |
 | Ablehnung Zahlungsavis | MSBA → NB | COMDIS **29001** | Invoicer disputes the REMADV | — | `mako-wim` `wim-invoic` |
@@ -1602,7 +1607,7 @@ message could be *processed*. Three different statements on three clocks.
 
 | Level | Message | Scope | Who emits it |
 |---|---|---|---|
-| AS4 transport | `eb:Receipt` (NRR) | The bytes arrived | The MSH (`asx-rs`, configured by `mako-as4`) |
+| AS4 transport | `eb:Receipt` (NRR) | The bytes arrived | The MSH (`asx`, configured by `mako-as4`) |
 | Interchange syntax | CONTRL | `UNB…UNZ` parsed, or did not | `makod` — an outbox message with its own deadline |
 | Application | APERAK | Verarbeitbarkeit / AHB rules | Domain workflow (`mako-gpke`, …) |
 

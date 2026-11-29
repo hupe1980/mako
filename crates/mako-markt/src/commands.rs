@@ -607,6 +607,8 @@ pub struct GeliBeendigungZuordnungAnfragen {
     pub transaktionsgrund: String,
     /// The GNB's process answering the Anmeldung 44001 this Anfrage serves.
     pub anmeldung_process_id: String,
+    /// Original application reference used in the Information to the LFN.
+    pub anmeldung_vorgangsnummer: String,
     /// RFC 3339 — the instant the Anmeldung arrived, which the Information
     /// 44036's window counts from.
     pub anmeldung_eingang: String,

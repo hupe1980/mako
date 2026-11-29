@@ -189,6 +189,7 @@ pub async fn feststellungen_of(
 /// A held receipt as the walk needs it to run again.
 #[derive(Debug)]
 pub struct GehalteneRechnung {
+    pub received_at: time::OffsetDateTime,
     pub process_id: Uuid,
     pub pid: i16,
     /// The `process.initiated` payload the receipt was checked from.
@@ -197,7 +198,7 @@ pub struct GehalteneRechnung {
 
 macro_rules! gehalten_select {
     () => {
-        "SELECT process_id, pid, invoice_ref, sender_mp_id, receiver_gln,
+        "SELECT process_id, received_at, pid, invoice_ref, sender_mp_id, receiver_gln,
                 malo_id, rechnung, bestellung_ref, rechnungstyp
            FROM invoic_receipts
           WHERE tenant = $1 AND outcome = 'Offen' AND dispatched_at IS NULL"
@@ -207,6 +208,7 @@ macro_rules! gehalten_select {
 fn gehalten(r: &sqlx::postgres::PgRow) -> Result<GehalteneRechnung, sqlx::Error> {
     use sqlx::Row as _;
     Ok(GehalteneRechnung {
+        received_at: r.try_get("received_at")?,
         process_id: r.try_get("process_id")?,
         pid: r.try_get("pid")?,
         data: serde_json::json!({

@@ -31,7 +31,7 @@ async fn setup() -> Option<(PgPool, PgContainer)> {
     let port = container.get_host_port_ipv4(5432).await.ok()?;
     let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
     let pool = PgPool::connect(&url).await.ok()?;
-    sqlx::migrate!("./migrations").run(&pool).await.ok()?;
+    processd::pg::MIGRATOR.run(&pool).await.ok()?;
     // `event_outbox` is created by mako-service at startup, not by a migration,
     // so the harness has to create it too — otherwise any path that announces a
     // CloudEvent fails here and works in production.

@@ -42,7 +42,7 @@ pub trait ProcessProjectionRepository: Send + Sync + 'static {
 
     /// Compute a KPI report for one PID over a calendar period.
     ///
-    /// `tenant` is the operator MP-ID (GLN). Filters results to that tenant.
+    /// Returns only rows belonging to the specified deployment tenant.
     async fn kpi_report(
         &self,
         pid: u32,
@@ -53,7 +53,7 @@ pub trait ProcessProjectionRepository: Send + Sync + 'static {
 
     /// Return all non-terminal processes whose `deadline_at` is in the past.
     ///
-    /// `tenant` is the operator MP-ID (GLN). Filters results to that tenant.
+    /// Returns only rows belonging to the specified deployment tenant.
     async fn overdue_processes(
         &self,
         now: time::OffsetDateTime,

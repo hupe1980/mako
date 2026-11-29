@@ -81,6 +81,15 @@ fn key_pair(field: &str, cert: &Path, key: &Path) -> anyhow::Result<asx::KeyPair
 }
 
 impl As4Setup {
+    fn builder(&self, identity: &LocalIdentity) -> asx::Builder<asx::as4::As4> {
+        mako_as4::client_builder(
+            identity,
+            self.trust_anchor.clone(),
+            self.crl_signer.clone(),
+            &self.partners,
+        )
+    }
+
     /// Read the AS4 configuration.
     ///
     /// `Ok(None)` when no `[[party]]` carries `[party.as4]` — AS4 is not
@@ -280,14 +289,8 @@ impl std::fmt::Debug for As4Clients {
 #[derive(Debug)]
 struct Inner {
     clients: BTreeMap<String, asx::as4::As4>,
-    identities: Vec<LocalIdentity>,
-    /// What a rotation compares: the identities' certificates and the
-    /// partner directory.
+    setup: As4Setup,
     fingerprint: String,
-    partners: PartnerDirectory,
-    domain: MessageIdDomain,
-    unbekannte_absender: UnbekannteAbsender,
-    de0004_ausnahmen: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// The certificates of `setup`'s identities and its partner directory, as one
@@ -314,7 +317,7 @@ impl As4Clients {
     ///
     /// # Errors
     ///
-    /// The `asx-rs` `Config` refusal of the first identity that does not build
+    /// The `asx` `Config` refusal of the first identity that does not build
     /// (naming the setting and the profile section), or two of its uses
     /// sharing a key pair.
     pub fn build(setup: As4Setup) -> anyhow::Result<Self> {
@@ -378,12 +381,7 @@ impl As4Clients {
         let fingerprint = fingerprint(&setup);
         let mut clients = BTreeMap::new();
         for identity in &setup.identities {
-            let builder = mako_as4::client_builder(
-                identity,
-                setup.trust_anchor.clone(),
-                setup.crl_signer.clone(),
-                &setup.partners,
-            );
+            let builder = setup.builder(identity);
             let client = configure(builder).build().map_err(|e| {
                 anyhow::anyhow!(
                     "the AS4 identity of [[party]] {} does not build: {e}",
@@ -394,13 +392,23 @@ impl As4Clients {
         }
         Ok(Inner {
             clients,
-            identities: setup.identities,
+            setup,
             fingerprint,
-            partners: setup.partners,
-            domain: setup.domain,
-            unbekannte_absender: setup.unbekannte_absender,
-            de0004_ausnahmen: setup.de0004_ausnahmen,
         })
+    }
+
+    /// Build the receiving client of one configured inbox with durable receipt evidence.
+    pub(crate) fn receiving_client(
+        &self,
+        mp_id: &str,
+        audit: impl asx::AuditSink + 'static,
+    ) -> anyhow::Result<Option<asx::as4::As4>> {
+        let inner = self.inner();
+        let Some(identity) = inner.setup.identities.iter().find(|id| id.mp_id == mp_id) else {
+            return Ok(None);
+        };
+        let builder = inner.setup.builder(identity);
+        Ok(Some((self.0.configure)(builder).audit(audit).build()?))
     }
 
     fn inner(&self) -> Arc<Inner> {
@@ -440,7 +448,12 @@ impl As4Clients {
             return Ok(false);
         }
         for identity in &mut setup.identities {
-            let Some(previous) = old.identities.iter().find(|i| i.mp_id == identity.mp_id) else {
+            let Some(previous) = old
+                .setup
+                .identities
+                .iter()
+                .find(|i| i.mp_id == identity.mp_id)
+            else {
                 continue;
             };
             let current = asx::Decrypter::certificate(&identity.decrypter).clone();
@@ -488,13 +501,13 @@ impl As4Clients {
     /// The partner directory.
     #[must_use]
     pub fn partners(&self) -> PartnerDirectory {
-        self.inner().partners.clone()
+        self.inner().setup.partners.clone()
     }
 
     /// The `eb:MessageId` of outbox entry `outbox_id`.
     #[must_use]
     pub fn message_id(&self, outbox_id: impl std::fmt::Display) -> String {
-        self.inner().domain.message_id(outbox_id)
+        self.inner().setup.domain.message_id(outbox_id)
     }
 
     /// Whether a message from `sender` may be acted on under
@@ -502,8 +515,8 @@ impl As4Clients {
     #[must_use]
     pub fn admits_sender(&self, sender: &str) -> bool {
         let inner = self.inner();
-        match inner.unbekannte_absender {
-            UnbekannteAbsender::NurKonfigurierte => inner.partners.contains(sender),
+        match inner.setup.unbekannte_absender {
+            UnbekannteAbsender::NurKonfigurierte => inner.setup.partners.contains(sender),
             UnbekannteAbsender::BdewOuZulassen => true,
         }
     }
@@ -522,6 +535,7 @@ impl As4Clients {
         from == de0004
             || self
                 .inner()
+                .setup
                 .de0004_ausnahmen
                 .get(from)
                 .is_some_and(|vertreten| vertreten.contains(de0004))

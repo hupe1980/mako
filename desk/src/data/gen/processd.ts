@@ -5,12 +5,40 @@ import type { Instant, BusinessDate } from "../../format/brands";
  * Where one process lands in the Akte.
  */
 export type Kategorie =
-  "fristgerecht" | "verspaetet" | "unbeantwortet" | "offen" | "abgebrochen" | "ohne_frist" | "schuldner_unbestimmt";
+  | "fristgerecht"
+  | "verspaetet"
+  | "unbeantwortet"
+  | "offen"
+  | "abgebrochen"
+  | "ohne_frist"
+  | "eingang_unbestaetigt"
+  | "schuldner_unbestimmt";
 /**
  * Where a case stands.
  */
 export type Zustand = "open" | "resolved" | "dispatched";
+/**
+ * Whether the originating case could read its two delivery legs.
+ */
+export type CaseReceipts =
+  | {
+      status: "available";
+      parties: ReceiptParties;
+      receipts: LieferbeginnReceipts;
+    }
+  | {
+      status: "unavailable";
+      parties: ReceiptParties;
+    };
+/**
+ * The business answer on a recipient-specific IFTSTA 21029 leg.
+ */
+export type AnswerContext = "owed" | "expected" | "informational" | "unresolved";
 export type QueueStatus = "Pending" | "Approved" | "Rejected" | "Expired";
+/**
+ * The first market command in an approved pair still awaiting acknowledgement.
+ */
+export type PendingDelivery = "confirmation" | "supplier_notice";
 /**
  * What the decision route says about a rehearsed decision.
  */
@@ -114,6 +142,10 @@ export interface ProcessdTools {
     output: {
       klaerfall: Klaerfall;
       verlauf: VerlaufEintrag[];
+      /**
+       * Transport evidence on the original case of an approved Strom pair.
+       */
+      delivery_receipts?: CaseReceipts | null;
     };
   };
   get_kpi_report: {
@@ -209,6 +241,14 @@ export interface ProcessdTools {
        * The Festlegung the deadline came from.
        */
       deadline_source: string | null;
+      /**
+       * Recipient-specific responsibility for the business answer.
+       */
+      answer_context: AnswerContext | null;
+      /**
+       * When the recorded business answer occurred, RFC 3339.
+       */
+      answered_at: Instant | null;
       deadline_risk: string;
       /**
        * RFC 3339 in UTC.
@@ -350,6 +390,15 @@ export interface ProcessdTools {
        */
       kann_ablehnen: boolean;
       status: QueueStatus;
+      pending_delivery?: PendingDelivery | null;
+      /**
+       * Latest market receipt of the linked incumbent notice, from the original Anmeldung.
+       */
+      notice_deadline?: Instant | null;
+      /**
+       * Most recent failed attempt on the outstanding handoff.
+       */
+      last_delivery_failure?: Instant | null;
       /**
        * The business Antwortfrist less an hour of headroom, RFC 3339 in UTC.
        */
@@ -422,6 +471,10 @@ export interface ProcessdTools {
   };
   list_klaerfaelle: {
     input: {
+      /**
+       * Only this process’s original operator-decision case, including after closure.
+       */
+      originating_process_id?: string | null;
       /**
        * At most this many cases (default 50, at most 200).
        */
@@ -681,6 +734,7 @@ export interface Ablehnung {
 export interface Ausserhalb {
   ohne_frist: number;
   schuldner_unbestimmt: number;
+  eingang_unbestaetigt: number;
 }
 /**
  * One process behind the figures — a row of the export.
@@ -767,6 +821,10 @@ export interface Klaerfall {
    */
   korrektur: Korrektur | null;
   /**
+   * Approved Freigabe whose unfinished handoff the case follows.
+   */
+  delivery_approval_id?: string | null;
+  /**
    * The business Antwortfrist the case races (`mako_fristen::antwort`, via
    * the read model), RFC 3339; `None` is „keine Frist", never a default.
    */
@@ -836,6 +894,63 @@ export interface VerlaufEintrag {
    * On an assign: who took it (`None` releases it).
    */
   assignee: string | null;
+}
+/**
+ * Intended recipients from the NB decision and its approved dependent notice.
+ */
+export interface ReceiptParties {
+  confirmation: string | null;
+  supplier_notice: string | null;
+}
+/**
+ * Delivery evidence for the two messages of one confirmed Strom Anmeldung.
+ */
+export interface LieferbeginnReceipts {
+  /**
+   * Verified delivery of the confirmation to the applicant.
+   */
+  confirmation: DeliveryReceipt | null;
+  /**
+   * Verified delivery of the 55037 to the incumbent.
+   */
+  supplier_notice: DeliveryReceipt | null;
+}
+/**
+ * Evidence retained by the party responsible for delivery.
+ */
+export interface DeliveryReceipt {
+  /**
+   * How the receiver accepted this message.
+   */
+  kind: "signed_as4" | "local";
+  /**
+   * Prüfidentifikator of this leg.
+   */
+  pid: number;
+  /**
+   * Addressed Marktpartner.
+   */
+  recipient: string;
+  /**
+   * Durable entry that owns this delivery.
+   */
+  outbox_id: string;
+  /**
+   * Event on the workflow stream that caused this message.
+   */
+  cause_event_id: string;
+  /**
+   * Transport message identifier.
+   */
+  message_id: string;
+  /**
+   * Identifier of the signed receipt on an AS4 exchange.
+   */
+  receipt_id: string | null;
+  /**
+   * Time of the verified receipt or accepted local delivery.
+   */
+  received_at: Instant;
 }
 /**
  * How the processes that ended in the month were handled, by their most
@@ -994,6 +1109,14 @@ export interface ProcessRow {
    * The Festlegung the deadline came from.
    */
   deadline_source: string | null;
+  /**
+   * Recipient-specific responsibility for the business answer.
+   */
+  answer_context: AnswerContext | null;
+  /**
+   * When the recorded business answer occurred, RFC 3339.
+   */
+  answered_at: Instant | null;
 }
 /**
  * One approval-queue entry, as a person deciding it sees it.
@@ -1063,6 +1186,15 @@ export interface Freigabe {
    */
   kann_ablehnen: boolean;
   status: QueueStatus;
+  pending_delivery?: PendingDelivery | null;
+  /**
+   * Latest market receipt of the linked incumbent notice, from the original Anmeldung.
+   */
+  notice_deadline?: Instant | null;
+  /**
+   * Most recent failed attempt on the outstanding handoff.
+   */
+  last_delivery_failure?: Instant | null;
   /**
    * The business Antwortfrist less an hour of headroom, RFC 3339 in UTC.
    */
@@ -1240,4 +1372,4 @@ export interface EntscheidungsGrund {
 export const processdUntyped = ["approve_queue_entry","assign_klaerfall","dispatch_klaerfall","get_decision","get_parity_report","get_policy","get_stp_breakdown_by_erc","list_affiliate_decisions","list_decisions","list_processes_by_family","reject_queue_entry","resolve_klaerfall"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const processdOberflaeche: Record<string, string> = {"count_open_processes":"92d1a719","get_counterparty_record":"096e486b","get_klaerfall":"22125977","get_kpi_report":"98fa7379","get_process":"2cd7609c","get_process_stp_rate":"faf231af","get_queue_entry":"4ba460e1","get_stp_rate":"86563b7b","list_counterparties":"091d6f0a","list_klaerfaelle":"1f3c20ab","list_open_processes":"2a99b874","list_overdue_processes":"e8530d9f","list_pending_approvals":"133d36f2","list_webhook_deliveries":"9a6b36b9","list_webhook_endpoints":"5d503a8a","rehearse_decision":"80e7df54"};
+export const processdOberflaeche: Record<string, string> = {"count_open_processes":"92d1a719","get_counterparty_record":"22283eac","get_klaerfall":"baf7f624","get_kpi_report":"98fa7379","get_process":"d8cd26c4","get_process_stp_rate":"faf231af","get_queue_entry":"7846cf9d","get_stp_rate":"86563b7b","list_counterparties":"091d6f0a","list_klaerfaelle":"d8bb3295","list_open_processes":"aaa167c8","list_overdue_processes":"bd463937","list_pending_approvals":"d1ba4704","list_webhook_deliveries":"9a6b36b9","list_webhook_endpoints":"5d503a8a","rehearse_decision":"80e7df54"};

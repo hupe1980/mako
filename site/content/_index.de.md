@@ -5,30 +5,21 @@ template = "home.html"
 
 [extra]
 translated_from = "templates/index.html"
-source_sha256 = "e07dd16fc766e52712f09db23ab52581d7be9693c29c225e53f5a8cfb6be8c38"
+source_sha256 = "1b14ffcb5b9b1dc2e52a5099f4ae8b51ba71162aceb9d6c2712c66ec72382ea7"
 
 eyebrow = "Rust · MIT oder Apache-2.0 · BDEW EDI@Energy"
 hero_title = "Marktkommunikation und Abrechnung<br>für Strom und Gas."
 hero_sub = """Prüfe eine EDIFACT-Nachricht gegen ihr BDEW-Profil. Verfolge einen Lieferantenwechsel von der Anmeldung bis zur Antwort. Im Desk siehst du, welche Regel einen Befund auslöst, und entscheidest, ob du die vorgeschlagene Antwort sendest."""
 
 scope_label = "Umfang"
-scope_note = """Wie viele Prüfidentifikatoren mako importiert und routet, wie viele Workflows, \
-Nachrichtentypen und Dienste es gibt, steht mit seiner Herleitung auf der \
-[englischen Startseite](@/_index.md) — dort hält der Build jede Zahl gegen den Code fest, \
-und eine Version, die eine davon verkleinern würde, baut nicht."""
+scope_note = """Welche Prüfidentifikatoren ein Workflow verarbeitet, zeigt dir die [PID-Referenz](@/docs/regulatory/pid-reference.md). Die aktuellen Zahlen findest du auf der [englischen Startseite](@/_index.md)."""
 
 roles_title = "Wer das betreibt"
-roles_lead = """Jede MaKo-Nachricht nennt an beiden Enden eine Marktrolle. Diese Rollen tragen die \
-Massenprozesse, ihre Bilanzierung und Redispatch 2.0. Eine Installation erklärt, welche Rollen sie spielt, und \
-registriert nur deren Prozesse; welcher Nutzer die Prozesse welcher Rolle lesen darf, regelt \
-eine Cedar-Policy."""
+roles_lead = "Du wählst die Marktrollen für deine Installation. mako registriert deren Prozesse. Cedar-Regeln legen fest, wer die Prozesse einer Rolle lesen darf."
 
 cards_title = "Was du bekommst"
-why_title = "Gebaut für das regulatorische Tempo"
-why_lead = """Die Marktkommunikation ändert sich schnell — LFW24, § 14a, dynamische Tarife nach \
-§ 41a, § 42b Gebäudeversorgung und § 42c Energy Sharing, die API-Webdienste neben EDIFACT, \
-der MaBiS-Hub. mako trennt die Fachlogik bewusst von Transport und Format: Wenn sich der Markt \
-bewegt, zieht die Plattform mit einem Import nach — nicht mit einer Neuentwicklung."""
+why_title = "So läuft ein Formatwechsel ab"
+why_lead = "In jedem datierten Profil findest du die Dateinamen und SHA-256-Prüfsummen der BDEW-Quelldokumente. Laufende Prozesse behalten beim Formatwechsel ihre ursprüngliche Formatversion."
 
 [extra.pill]
 name = "Werkzeuge"
@@ -182,12 +173,12 @@ title = "Prüfbar von Grund auf"
 text = "ereignisbasierte Prozesse, wiederherstellbarer Zustand, hashverkettetes Hauptbuch mit Periodensiegeln nach § 147 AO."
 
 [[extra.why]]
-title = "Viele Marktrollen, eine Engine"
-text = "NB, LF, MSB und ESA antworten nach den veröffentlichten Entscheidungsbäumen, der BKV übernimmt seinen MaBiS-Teil, und eine Installation registriert nur die Prozesse der Rollen, die sie erklärt."
+title = "Die Marktrollen deiner Installation"
+text = "NB, LF, MSB und ESA antworten nach den veröffentlichten Entscheidungsbäumen, der BKV übernimmt seinen MaBiS-Teil und der EIV seine Prozesse für Redispatch 2.0. Du aktivierst nur die Rollen deiner Installation."
 
 [[extra.why]]
-title = "Prüfung, die laut scheitert"
-text = "Ein nicht registrierter Prüfidentifikator wird gemeldet, nie stillschweigend angenommen."
+title = "Validierungsbefunde"
+text = "Du siehst, welches Feld den Versand verhindert. Bei einem Formatfehler im Eingang nennt makod das betroffene Segment in der APERAK mit Z35."
 
 [[extra.why]]
 title = "Fristen, die zueinander passen"

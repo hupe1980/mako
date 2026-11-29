@@ -89,6 +89,14 @@ pub fn pruefe_abmeldung(
         cal,
     ) {
         // Kap. 2.4.2 Nr. 2: the NB *sets* the date rather than refusing.
+        VorlaufVerdict::Unavailable(_) | VorlaufVerdict::OutsideCorridor { .. } => {
+            MsbEntscheidung::Escalate {
+                reason: "Kein erreichbarer Zuordnungstermin".into(),
+            }
+        }
+        VorlaufVerdict::ReportOverdue { latest_uet, .. } => MsbEntscheidung::Escalate {
+            reason: format!("Meldung nach dem spätesten Übertragungstag {latest_uet}"),
+        },
         VorlaufVerdict::TooLate {
             earliest_possible, ..
         } => MsbEntscheidung::Accept(
@@ -158,14 +166,13 @@ mod tests {
     /// it does not refuse the message. `E_0202` has no `E17` for this case.
     #[test]
     fn a_short_lead_time_is_confirmed_to_the_next_possible_date() {
-        let ende = d(2026, Month::September, 1);
-        let uet = mako_fristen::sub_werktage(ende, 5, CAL);
-        let e = pruefe_abmeldung(&a(Abmeldegrund::VertragsEnde, ende), uet, CAL);
-        assert_eq!(e.antwortcode(), Some("Z01"));
-        assert_eq!(
-            e.abweichender_termin(),
-            Some(mako_fristen::add_werktage(uet, 20, CAL))
-        );
+        let uet = d(2026, Month::October, 5);
+        let check = |tag| pruefe_abmeldung(&a(Abmeldegrund::VertragsEnde, tag), uet, CAL);
+        let first = d(2026, Month::October, 31);
+        let decision = check(first.previous_day().unwrap());
+        assert_eq!(decision.antwortcode(), Some("Z01"));
+        assert_eq!(decision.abweichender_termin(), Some(first));
+        assert_eq!(check(first).antwortcode(), Some("E15"));
     }
 
     /// A Stilllegung is reported after the fact — the Zuordnungsende is in the

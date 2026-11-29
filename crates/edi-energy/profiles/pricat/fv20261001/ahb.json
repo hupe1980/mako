@@ -2003,7 +2003,7 @@
     "40": "Es sind nur Werte aus der EDI@Energy Codeliste der Artikelnummern und Artikel-ID erlaubt, die in der Spalte H ein X haben",
     "41": "Es sind nur Werte aus der EDI@Energy Codeliste der Artikelnummern und Artikel-ID erlaubt, die in der Spalte \"PRICAT Codeverwendung\" ein X haben",
     "42": "Es sind nur Werte erlaubt, die die Bildungsvorschrift der EDI@Energy Codeliste der Artikelnummern und Artikel-ID erfüllen, und die in der Spalte \"PRICAT Codeverwendung\" ein X haben",
-    "43": "Wenn BGM DE1001 = Z32 und LIN DE7140 im Format n1- n2-n1-n3, dann muss der hier genannte Zeitpunkt ≥ 01.01.2024 00:00 Uhr gesetzlicher deutscher Zeit sein",
+    "43": "Wenn BGM DE1001 = Z32 und LIN DE7140 im Format n1-n2-n1-n3, dann muss der hier genannte Zeitpunkt ≥ 01.01.2024 00:00 Uhr gesetzlicher deutscher Zeit sein",
     "44": "Wenn BGM DE1001 = Z77, dann muss der hier genannte Zeitpunkt ≥ 01.10.2023 00:00 Uhr gesetzlicher deutscher Zeit sein",
     "45": "Es sind nur Werte aus der EDI@Energy Codeliste der Artikelnummern und Artikel-ID erlaubt, die in dieser in Kapitel \"Abrechnung Messstellenbetrieb für die Sparte Strom\" für die jeweilige Marktrolle genannt sind",
     "46": "Es sind nur Werte aus der EDI@Energy Codeliste der Artikelnummern und Artikel-ID erlaubt, die in dieser in Kapitel \"Artikel-ID für die Bestellprozesse beim MSB\" genannt sind",
@@ -2014,7 +2014,7 @@
     "494": "Das hier genannte Datum muss der Zeitpunkt sein, zu dem das Dokument erstellt wurde, oder ein Zeitpunkt, der davor liegt",
     "495": "Der Zeitpunkt muss ≤ dem Wert im DE2380 des DTM+137 sein",
     "5": "Wenn SG36 IMD+X in diesem IMD vorhanden",
-    "50": "Wenn MP-ID aus RFF+Z56 mit MP- ID aus NAD+MS identisch ist",
+    "50": "Wenn MP-ID aus RFF+Z56 mit MP-ID aus NAD+MS identisch ist",
     "502": "Hinweis: Preis in Euro je MWh",
     "503": "Hinweis: Hier ist immer der Wert 1000 einzutragen, da in DE5118 der Preis in €/MWh angegeben wird.",
     "504": "Hinweis: Dokumentennummer der PRICAT",
@@ -2024,7 +2024,7 @@
     "513": "Hinweis: Die zum Preis gehörende Einheit ist in der Codeliste definiert",
     "52": "Wenn BGM+Z54 nicht vorhanden",
     "520": "Hinweis: Falls der Preis des Artikels gezont ist, ist diese SG40 so oft zu wiederholen, bis alle Preise zu diesem Artikel genannt sind",
-    "521": "Hinweis: Je Artikel-ID muss in einem RNG der Wert dieses DE = 0 sein und in allen anderen RNG zu dieser Artikel- ID muss der Wert dieses DE mit dem Wert des DE6152 eines anderen RNG zu dieser Artikel-ID identisch sein",
+    "521": "Hinweis: Je Artikel-ID muss in einem RNG der Wert dieses DE = 0 sein und in allen anderen RNG zu dieser Artikel-ID muss der Wert dieses DE mit dem Wert des DE6152 eines anderen RNG zu dieser Artikel-ID identisch sein",
     "522": "Hinweis: Hier ist die Leistung zu beschreiben, die mit dieser Artikel-ID in Rechnung gestellt wird, wobei darauf zu achten ist, dass zu erkennen ist, wie sich diese von den Leistungen unterscheiden, bei denen die ersten 13 Stellen der Artikel-ID mit den ersten 13 Stellen dieser Artikel-ID identisch sind",
     "53": "Diese SG40 darf genau einmal in der SG36 angegeben werden",
     "54": "Falls der Preis des Artikels gezont ist",
@@ -2038,7 +2038,7 @@
     "63": "Wenn vorheriges DE7008 zur Beschreibung der Leistung dieser Artikel-ID nicht ausreicht",
     "64": "Wenn der Zeitpunkt im DTM+157 DE2380 ≥ 01.01.2026, 00:00 Uhr gesetzlicher deutscher Zeit",
     "65": "wenn in dieser SG36 der Teil des Codes in LIN DE7140 nach dem \"-\" von \"01\" abweicht",
-    "66": "wenn im DE7140 des LIN dieser SG36 der Teil des Codes nach dem \"-\" den Wert 02 hat, muss dieses DE = 0 sein und in allen anderen RNG zu Artikel- ID, bei denen der Teil des Codes vor dem \"-\" mit dem DE7140 des LIN dieser SG36 übereinstimmt, muss der Wert dieses DE mit dem Wert des DE6152 eines anderen RNG zu einer Artikel-ID bei dem der Teil des Codes vor dem \"-\" mit dem DE7140 des LIN dieser SG36 übereinstimmt, identisch sein",
+    "66": "wenn im DE7140 des LIN dieser SG36 der Teil des Codes nach dem \"-\" den Wert 02 hat, muss dieses DE = 0 sein und in allen anderen RNG zu Artikel-ID, bei denen der Teil des Codes vor dem \"-\" mit dem DE7140 des LIN dieser SG36 übereinstimmt, muss der Wert dieses DE mit dem Wert des DE6152 eines anderen RNG zu einer Artikel-ID bei dem der Teil des Codes vor dem \"-\" mit dem DE7140 des LIN dieser SG36 übereinstimmt, identisch sein",
     "67": "wenn in dieser SG17 ein weiteres LIN vorhanden ist, in dem der Teil des Codes vor dem \"-\" des DE7140 mit dem des DE7140 des LIN dieser SG36 identisch ist und in dem der Wert nach dem \"-\" um eins größer ist, als der Wert nach dem \"-\" im DE7140 des LIN dieser SG36",
     "68": "Der Teil des Codes vor dem \"-\" muss ein Messprodukt-Code sein",
     "69": "Der Teil des Codes vor dem \"-\" muss ein Konfigurationsprodukt-Code sein",
@@ -2072,6 +2072,7 @@
   "schema_version": 2,
   "source": {
     "file": "PRICAT_AHB_2.1.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "4c7e4c4d8a38bbae179d3bcdc4f82dfc57b754f9771e04500e2126580520e655",
     "title": "PRICAT AHB 2.1"
   }

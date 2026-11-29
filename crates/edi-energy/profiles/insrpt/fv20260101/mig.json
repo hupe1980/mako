@@ -7,6 +7,7 @@
   "schema_version": 2,
   "source": {
     "file": "INSRPT_MIG_1.1a_-_ausserordentliche_Veroeffentlichung_Stand_26.07.2024.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "c587cda239639e7d90aa70ef89f2d0f1a3e0b0464519e430f3a05d5bb2bf3534",
     "title": "INSRPT MIG 1.1a -  außerordentliche Veröffentlichung Stand: 26.07.2024"
   },

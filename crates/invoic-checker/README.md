@@ -41,7 +41,7 @@ if report.outcome != CheckOutcome::Ok {
 | 1 | Storno names its `original_rechnungsnummer` (INVOIC AHB 1.0b Kap. 3.1.2) | `Dispute` |
 | 2 | Rechnungsperiode valid | `Dispute` |
 | 3 | Zahlungsziel: not before the Rechnungsdatum, the published 10-WT floor and ceiling, an optional operator ceiling | `Dispute`; operator ceiling `Warn` |
-| 3a | PID 31003 sent within 20 Werktage (WiM Teil 1 Kap. 3.7.2 Nr. 1) | `Warn` |
+| 3a | PID 31003 original receipt against the Strom equipment-rental period end, with a review finding when the service trigger or sector is missing (WiM Teil 1 ch. 3.7.2 no. 1, pp. 80–81) | `Warn` |
 | 4 | One currency across totals, positions and tax entries | `Dispute` |
 | 5 | `menge × einzelpreis ≈ gesamtpreis` per position | `Dispute` |
 | 6 | Positions sum to `gesamtnetto` | `Warn` |

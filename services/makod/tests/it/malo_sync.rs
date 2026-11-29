@@ -161,7 +161,9 @@ impl Harness {
             "evt-1",
             time::OffsetDateTime::now_utc().unix_timestamp(),
             &body,
-        ) {
+        )
+        .expect("sign fixture")
+        {
             req = req.header(name, value);
         }
         makod::malo_sync::router(Arc::clone(&self.sync))

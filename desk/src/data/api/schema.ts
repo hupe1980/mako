@@ -147,6 +147,10 @@ export type MakodStufe = "tuer" | "pruefung";
  */
 export type MakodUrteil = "besteht" | "abgelehnt";
 /**
+ * Source of the delivery evidence.
+ */
+export type MakodDeliveryKind = "signed_as4" | "local";
+/**
  * Routing outcome for this message.
  */
 export type MakodMessageStatus =
@@ -181,9 +185,9 @@ export type MarktdFormat = "generisch" | "smard" | "energy_charts";
 export type MarktdLieferstatus =
   "Beliefert" | "Unbeliefert" | "Grundversorgung" | "Ersatzversorgung" | "Ruhend" | "Stillgelegt";
 /**
- * Whether a Zuordnung is announced (Anmeldung in flight) or running.
+ * The NB's decision state for one supplier assignment.
  */
-export type MarktdZuordnungsstatus = "Angekuendigt" | "Aktiv";
+export type MarktdZuordnungsstatus = "Angekuendigt" | "Aktiv" | "Abgeloest";
 /**
  * `config` or `api`.
  */
@@ -343,6 +347,10 @@ export type InvoicdDeliveryStatus2 = "pending" | "delivered" | "dead_lettered";
  * Who owns an endpoint.
  */
 export type InvoicdOwner2 = "config" | "api";
+/**
+ * How a Lieferbeginn message reached its recipient.
+ */
+export type MakodDeliveryKind1 = "signed_as4" | "local";
 export type MakodMessageStatus1 =
   "routed" | "unknown_pid" | "no_pid" | "missing_party" | "missing_pid" | "parse_error" | "dispatch_failed";
 /**
@@ -6271,6 +6279,14 @@ export interface Api {
               "application/json": EdmdApiError;
             };
           };
+          409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
           422: {
             headers: {
               [k: string]: unknown | undefined;
@@ -6343,6 +6359,14 @@ export interface Api {
               "application/json": EdmdApiError;
             };
           };
+          409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
           422: {
             headers: {
               [k: string]: unknown | undefined;
@@ -6392,6 +6416,14 @@ export interface Api {
             };
           };
           403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
+          409: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -6464,6 +6496,14 @@ export interface Api {
             };
           };
           403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
+          409: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -7291,7 +7331,6 @@ export interface Api {
           query?: {
             from?: string;
             to?: string;
-            as_of?: string;
           };
         };
         responses: {
@@ -7416,7 +7455,6 @@ export interface Api {
           query?: {
             from?: string;
             to?: string;
-            as_of?: string;
           };
         };
         responses: {
@@ -7445,6 +7483,14 @@ export interface Api {
             };
           };
           403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
+          422: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -7930,6 +7976,14 @@ export interface Api {
               "application/json": EdmdApiError;
             };
           };
+          409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
           422: {
             headers: {
               [k: string]: unknown | undefined;
@@ -8012,6 +8066,14 @@ export interface Api {
             };
           };
           403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
+          409: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -8566,6 +8628,14 @@ export interface Api {
             };
           };
           403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": EdmdApiError;
+            };
+          };
+          409: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -11405,6 +11475,11 @@ export interface Api {
               [k: string]: unknown | undefined;
             };
           };
+          412: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
           422: {
             headers: {
               [k: string]: unknown | undefined;
@@ -11592,6 +11667,50 @@ export interface Api {
             };
           };
           422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
+        };
+      };
+    };
+    "/svc/makod/api/v1/processes/{process_id}/lieferbeginn-receipts": {
+      get: {
+        parameters: {
+          path: {
+            process_id: string;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": MakodLieferbeginnReceipts;
+            };
+          };
+          401: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
+          404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
+          500: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -20130,7 +20249,12 @@ export interface Api {
     };
     "/svc/processd/api/v1/klaerfaelle": {
       get: {
-        parameters: {};
+        parameters: {
+          query?: {
+            limit?: number;
+            originating_process_id?: string;
+          };
+        };
         responses: {
           200: {
             headers: {
@@ -20138,6 +20262,14 @@ export interface Api {
             };
             content: {
               "application/json": unknown;
+            };
+          };
+          400: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": ProcessdApiError;
             };
           };
           403: {
@@ -20613,6 +20745,11 @@ export interface Api {
           };
         };
         responses: {
+          202: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
           204: {
             headers: {
               [k: string]: unknown | undefined;
@@ -26491,12 +26628,15 @@ export interface Api {
       "makod.CandidateInfo": MakodCandidateInfo;
       "makod.CommandAccepted": MakodCommandAccepted;
       "makod.DeleteResponse": MakodDeleteResponse;
+      "makod.DeliveryKind": MakodDeliveryKind1;
       "makod.ErpCommand": MakodErpCommand;
       "makod.HealthResponse": MakodHealthResponse;
       "makod.Impact": MakodImpact;
       "makod.ImpactRow": MakodImpactRow;
       "makod.ImportResponse": MakodImportResponse;
       "makod.IngestResponse": MakodIngestResponse;
+      "makod.LieferbeginnLeg": MakodLieferbeginnLeg2;
+      "makod.LieferbeginnReceipts": MakodLieferbeginnReceipts;
       "makod.ListResponse": MakodListResponse;
       "makod.MessageResult": MakodMessageResult;
       "makod.MessageStatus": MakodMessageStatus1;
@@ -30708,6 +30848,78 @@ export interface MakodProbeSegment {
    */
   text: string;
 }
+export interface MakodLieferbeginnReceipts {
+  confirmation?: null | MakodLieferbeginnLeg;
+  supplier_notice?: null | MakodLieferbeginnLeg1;
+}
+/**
+ * The applicant's receipt for 55002 or 55078.
+ */
+export interface MakodLieferbeginnLeg {
+  /**
+   * Sender event committed in the same transaction as the outbox entry.
+   */
+  cause_event_id: string;
+  kind: MakodDeliveryKind;
+  /**
+   * AS4 UserMessage ID or the local UNH message reference.
+   */
+  message_id: string;
+  /**
+   * Sender’s durable outbox entry.
+   */
+  outbox_id: string;
+  /**
+   * Prüfidentifikator carried by the delivered message.
+   */
+  pid: number;
+  /**
+   * Signed AS4 SignalMessage ID.
+   */
+  receipt_id?: string | null;
+  /**
+   * Signed signal timestamp or the local recipient event’s commit timestamp.
+   */
+  received_at: Instant;
+  /**
+   * Receiving market participant.
+   */
+  recipient: string;
+}
+/**
+ * The incumbent's receipt for 55037.
+ */
+export interface MakodLieferbeginnLeg1 {
+  /**
+   * Sender event committed in the same transaction as the outbox entry.
+   */
+  cause_event_id: string;
+  kind: MakodDeliveryKind;
+  /**
+   * AS4 UserMessage ID or the local UNH message reference.
+   */
+  message_id: string;
+  /**
+   * Sender’s durable outbox entry.
+   */
+  outbox_id: string;
+  /**
+   * Prüfidentifikator carried by the delivered message.
+   */
+  pid: number;
+  /**
+   * Signed AS4 SignalMessage ID.
+   */
+  receipt_id?: string | null;
+  /**
+   * Signed signal timestamp or the local recipient event’s commit timestamp.
+   */
+  received_at: Instant;
+  /**
+   * Receiving market participant.
+   */
+  recipient: string;
+}
 export interface MakodIngestResponse {
   /**
    * Number of messages that were parsed and routed (or had a known PID).
@@ -34892,6 +35104,40 @@ export interface InvoicdTotalEstimate3 {
    * The rows counted, at most 10 000.
    */
   count: number;
+}
+/**
+ * First evidenced delivery of one message belonging to the originating Anmeldung.
+ */
+export interface MakodLieferbeginnLeg2 {
+  /**
+   * Sender event committed in the same transaction as the outbox entry.
+   */
+  cause_event_id: string;
+  kind: MakodDeliveryKind;
+  /**
+   * AS4 UserMessage ID or the local UNH message reference.
+   */
+  message_id: string;
+  /**
+   * Sender’s durable outbox entry.
+   */
+  outbox_id: string;
+  /**
+   * Prüfidentifikator carried by the delivered message.
+   */
+  pid: number;
+  /**
+   * Signed AS4 SignalMessage ID.
+   */
+  receipt_id?: string | null;
+  /**
+   * Signed signal timestamp or the local recipient event’s commit timestamp.
+   */
+  received_at: Instant;
+  /**
+   * Receiving market participant.
+   */
+  recipient: string;
 }
 /**
  * The first and last day read.

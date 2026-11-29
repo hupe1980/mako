@@ -8,6 +8,7 @@
   "schema_version": 2,
   "source": {
     "file": "PARTIN_MIG_1.1.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "a90c3fdff2d33244779a85899e2da1013d70b362ef33c078f5cb85597b68f489",
     "title": "PARTIN MIG 1.1"
   },

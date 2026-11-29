@@ -2,20 +2,35 @@
 
 Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.48.0] — 2026-11-29
 
-- Lieferant staff can follow Anmeldungen past the first 50 and share a link to the current page. Reloading a merged inbox page preserves its position. Deep Anmeldungen pages seek directly to the Frist and process ID even with a generic PostgreSQL plan.
+### Breaking changes
 
-- Desk worklists page through loaded items in groups of 100 and look up customer names only for the visible page. Command search includes each role’s navigation destinations. Staff can copy a Klärfall link for a colleague. An approval opens its exact process, stale record links give a recovery path, and customer search clears obsolete results while the next query runs.
-- **Breaking for Desk gateway deployments.** Supply the OIDC issuer, client ID and mounted secret path through `DESK_OIDC_ISSUER_URL`, `DESK_OIDC_CLIENT_ID` and `DESK_OIDC_CLIENT_SECRET_FILE`. Expired service requests return HTTP 401.
-- Webhook verification tests both edges of the clock-skew allowance against a fixed receipt time. The database subscription suite isolates each receiver and its PostgreSQL port.
-- Customer search has a stable page boundary for customers with the same display name and Kundennummer.
+- **Inbound validation.** makod stops coded AHB and format violations before workflow dispatch and atomically persists one APERAK and delivery deadline per AS4 member from its original receipt time. ESA Werteanfragen and MSB Angebote require `contact` and `contact_comm`. MaBiS corrections preserve the time-series version and can name the original `referenz_vorgangsnummer`. A clean assessment completes locally.
+- **EDIFACT.** Outbound validation requires an applied AHB column, sequential positions and the applicable PRICAT article. Validation JSON exposes `sendable`. Use `makotest validate --for-sending` to enforce it in scripts. Certificate issuer and subject names are free text. REQOTE and UTILMD refuse names that cannot fit in five text components. UTILMD checks DIN 43863-5 device numbers in gateway and Steuerbox references.
+- **AHB conditions.** `Voraussetzung::ElementValue` carries a qualified segment pattern instead of a bare tag. PARTIN selects the tax-reference package using the country of the selected party. APERAK validation and expected-PID checks use the BGM document type. Textual PIDs require five ASCII digits, and JSON PIDs must be in range.
+- **Profile provenance.** Register consultation PDFs with `mig_sha256` and `ahb_sha256`. Candidate manifests must match both source filenames and digests. Imports verify the PDF bytes, record the pinned Poppler version and emit deterministic JSON. `import-profiles --check --candidate <type>/<fv>` compares all three generated files byte for byte.
+- **Formatwechsel.** CSV exports use typed coverage and finding rows. JSON adds `affected_messages`. In `edi-energy`, use `InterchangeMessage::pid_for(profile)` and read comparison payloads from `details`.
+- **Webhook integrations.** `mako-service` uses `standardwebhooks` for UTF-8 payloads. Signing is fallible. Use `verify_request` for HTTP and `verify_retained_record` for Kafka. Empty and malformed signing keys fail validation.
+- **AS4.** makod uses `asx` 0.21 and scopes duplicate detection to the recipient. It records signed receipts per delivery leg. Routed deadlines use the first accepted receipt’s millisecond wire timestamp.
+- **Metering and billing.** edmd uses `metering` 0.27 and `meterstore` 0.19.1. Use quantities that fit five decimal places. Split mixed-tier batches at the returned watermark. Gas volume needs both positive conversion factors. Sharing invoices require billable readings for every quarter, including zero allocations.
+- **Meter corrections and replay.** Omit `tenant` from correction bodies. edmd uses the authorized tenant. Replay checks include quality, unit and span. Ingest after erasure returns `422 reading_refused` with `subject_suppressed` when suppression is enabled.
+- **Strom and Gas supplier changes.** Link notices to their originating Anmeldung and original message references. A held 55037 waits for the applicant’s signed receipt. A confirmed Gas change commits the 44002 and 44037 together. An unresolved Gastag or missing conversion evidence goes to operator review.
+- **WiM Geräteübernahme.** Orders are keyed by their parties and document number. PID 17001 carries the offer reference and ordered positions. PID 17009 carries the Messlokation and device references. The completed transfer records the confirmed device separately.
+- **WiM and Fristen.** Ersteinbau commands carry the business date, addressed MP-IDs and original BGM/CNI references. Only the addressed wMSB owes a 21029 answer. Earliest-Lieferbeginn and invoice date helpers return optional dates at the calendar boundary. A late request reports the first admissible date when one exists.
+- **Supply, events and invoices.** marktd records displaced assignments as `Abgeloest` with an inclusive end date. Confirmation events identify the originating process in the subject. processd requires the original occurrence time. PID 31009 needs a configured payer role and the invoice’s own Zahlungsziel.
+- **Desk gateway.** Configure `DESK_OIDC_ISSUER_URL`, `DESK_OIDC_CLIENT_ID` and `DESK_OIDC_CLIENT_SECRET_FILE`. Expired sessions receive HTTP 401.
 
-- **Breaking.** The Formatwechsel CSV carries typed coverage and finding rows, including the window and units for an empty archive. JSON adds `affected_messages`. Messages outside the declared baseline are counted separately. Shared MIG changes select all retained PIDs for replay.
-- `cargo xtask profile-diff --interchange` compares a local interchange under two published profiles and reports additional rule occurrences by position.
-- **Breaking.** In `edi-energy`, `InterchangeMessage::pid_for(profile)` resolves the PID in profile order. Serialized `Comparison` values with a payload use `details`.
+### Other changes
 
-- The browser validator applies its 2 MiB UTF-8 limit to pasted text, files and shared links. It stops reading over-limit compressed input and explains how to recover from unreadable files in English and German. Results fit a 320 px screen, highlight Unicode values correctly and list installed formats when a message names an unavailable profile.
+- Outbound profile checks use the process edition when the UNH release code is shared. UTILMD compares the actual assigned MSB for [403]/[404].
+- MIG imports retain wrapped examples and their spaces. AHB imports preserve condition text across repeated table headers and wrapped EDIFACT codes. Profile checks verify closed-list codes, data-element occurrences and PID columns independently.
+- The browser validator checks plain text, files and shared links locally within a 2 MiB decoded limit. It shows sendability for the whole interchange and links findings to the affected field. `cargo xtask profile-diff --interchange` compares a local file under two profiles.
+- Desk worklists support resumable pages and links to the exact process or Klärfall. Freigaben shows pending command deliveries, and supplier assignments show their effective dates.
+- Krafka 0.32.1 drains buffered Kafka fetches across polls. Identical edmd push retries preserve delivery order, conversion evidence and notifications. The Python and Node webhook examples commit each event with its deduplication record.
+- REQOTE 35003 requires both endpoints on an SMGW delivery target. The MSB receives the complete target and thresholds from the selected product line.
+- WiM device changes use the NB-confirmed date and verify the final assignment. A Werteanfrage requires DTM+76 and an Abbestellung requires DTM+203. Invoice rechecks retain the market receipt time.
+- Crate and Python uploads require the published API compatibility check. The documentation build verifies the search assets before indexing them.
 
 ## [0.47.0] — 2026-11-25
 
@@ -32,7 +47,6 @@ Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 - **Breaking.** Invoice events carry the deployment tenant in `source` and the issuer in `data.lf_mp_id`. accountingd requires both, a nonblank event ID and an account reference before booking. Invalid amounts and deductions return 422. A zero-gross invoice can settle advances.
 - **Breaking.** Billing watch reads require the tenant’s LF role. The feed reports its inclusive discovery range, refusals and issuer-scoped periods. Scheduled settlement deducts the issuing supplier’s paid advances. The billing schema changes in place.
 - Standard Webhooks senders and receivers derive the same signing key from an issued secret. The signed relay retains its configured bearer credential. Replay wakes the delivery worker when the pending row commits.
-- Crate and Python uploads wait for the crates.io API compatibility check. A registry error stops publication.
 - The candidate-format preview counts truncated interchanges as unread. Its API distinguishes unread files from messages without a binding profile.
 - vertragd publishes schemas for all 22 contract events. The HTTP catalogue links each documented operation to its response schemas.
 

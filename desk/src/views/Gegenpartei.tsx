@@ -241,11 +241,14 @@ export function GegenparteiView() {
               zeilenId={(p) => p.process_id}
             />
           </Panel>
-          {(a.ausserhalb.ohne_frist > 0 || a.ausserhalb.schuldner_unbestimmt > 0) && (
+          {(a.ausserhalb.ohne_frist > 0 ||
+            a.ausserhalb.schuldner_unbestimmt > 0 ||
+            a.ausserhalb.eingang_unbestaetigt > 0) && (
             <p className="m-0 px-1 text-caption text-text-2">
               {k.ausserhalb(
                 formatCount(a.ausserhalb.ohne_frist),
                 formatCount(a.ausserhalb.schuldner_unbestimmt),
+                formatCount(a.ausserhalb.eingang_unbestaetigt),
               )}
             </p>
           )}

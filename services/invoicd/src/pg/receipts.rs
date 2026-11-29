@@ -7,11 +7,9 @@
 //!
 //! # Idempotency
 //!
-//! Inserts use `ON CONFLICT (tenant, process_id) DO UPDATE`, so a redelivered
-//! CloudEvent is safe: the second delivery refreshes the check result and
-//! leaves `received_at` alone. The conflict key is the **pair**: `process_id`
-//! is read from the inbound event's `subject`, so on its own it would let one
-//! sender's redelivery overwrite another tenant's receipt.
+//! Each `(tenant, process_id)` has one original receipt instant. Redelivery
+//! resumes an interrupted check. Once handled, only a held-invoice recheck
+//! or a new COMDIS round can update its verdict.
 
 use sqlx::PgPool;
 use time::OffsetDateTime;
@@ -79,9 +77,10 @@ const UPSERT_SQL: &str = r"INSERT INTO invoic_receipts
             (process_id, invoice_ref, rechnungsnummer, pid, sender_mp_id,
              receiver_gln, malo_id, rechnung, bo4e_version, outcome, findings,
              pay_by, received_at, checked_at, dispatched_at, tenant,
-             bestellung_ref, rechnungstyp, offen)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+             bestellung_ref, rechnungstyp, offen, initial_event_handled)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$10 = 'Offen')
           ON CONFLICT (tenant, process_id) DO UPDATE SET
+            initial_event_handled = invoic_receipts.initial_event_handled OR EXCLUDED.initial_event_handled,
             outcome         = EXCLUDED.outcome,
             offen           = EXCLUDED.offen,
             bestellung_ref  = COALESCE(EXCLUDED.bestellung_ref, invoic_receipts.bestellung_ref),
@@ -93,7 +92,9 @@ const UPSERT_SQL: &str = r"INSERT INTO invoic_receipts
             -- COALESCE, not EXCLUDED: a redelivery whose payload has lost the
             -- MaLo must not erase the one already recorded.
             malo_id         = COALESCE(EXCLUDED.malo_id, invoic_receipts.malo_id),
-            rechnungsnummer = COALESCE(EXCLUDED.rechnungsnummer, invoic_receipts.rechnungsnummer)";
+            rechnungsnummer = COALESCE(EXCLUDED.rechnungsnummer, invoic_receipts.rechnungsnummer)
+          WHERE invoic_receipts.received_at = EXCLUDED.received_at
+            AND ($20 OR NOT invoic_receipts.initial_event_handled)";
 
 /// Insert or refresh a receipt, keyed on `(tenant, process_id)`.
 ///
@@ -103,7 +104,27 @@ const UPSERT_SQL: &str = r"INSERT INTO invoic_receipts
 /// the market answer when this fails: an answered invoice missing from the
 /// audit trail is the failure this table exists to prevent.
 pub async fn upsert_receipt(pool: &PgPool, row: &ReceiptRow) -> Result<(), sqlx::Error> {
-    sqlx::query(UPSERT_SQL)
+    match record_check(pool, row, true).await? {
+        CheckWrite::Recorded => Ok(()),
+        CheckWrite::Handled | CheckWrite::ConflictingOccurrence => Err(sqlx::Error::Protocol(
+            "receipt differs from the original invoice occurrence".into(),
+        )),
+    }
+}
+
+pub(crate) enum CheckWrite {
+    Recorded,
+    Handled,
+    ConflictingOccurrence,
+}
+
+/// Recheck a matching original occurrence while its invoice is open.
+pub(crate) async fn record_check(
+    pool: &PgPool,
+    row: &ReceiptRow,
+    recheck: bool,
+) -> Result<CheckWrite, sqlx::Error> {
+    let written = sqlx::query(UPSERT_SQL)
         .bind(row.process_id)
         .bind(&row.invoice_ref)
         .bind(row.rechnungsnummer.as_deref())
@@ -123,26 +144,27 @@ pub async fn upsert_receipt(pool: &PgPool, row: &ReceiptRow) -> Result<(), sqlx:
         .bind(row.bestellung_ref.as_deref())
         .bind(row.rechnungstyp.as_deref())
         .bind(&row.offen)
+        .bind(recheck)
         .execute(pool)
         .await?;
-    Ok(())
+    if written.rows_affected() == 1 {
+        return Ok(CheckWrite::Recorded);
+    }
+    let same: bool = sqlx::query_scalar(
+        "SELECT received_at = $3 FROM invoic_receipts WHERE tenant = $1 AND process_id = $2",
+    )
+    .bind(&row.tenant)
+    .bind(row.process_id)
+    .bind(row.received_at)
+    .fetch_one(pool)
+    .await?;
+    Ok(if same {
+        CheckWrite::Handled
+    } else {
+        CheckWrite::ConflictingOccurrence
+    })
 }
 
-/// Record that the market answer has gone out.
-///
-/// # Errors
-///
-/// Returns `sqlx::Error` on database failure.
-/// The `outcome` recorded for an invoice this tenant answered, by its
-/// **Rechnungsnummer**.
-///
-/// `E_0267` Prüfschritte 70/80 turn on how the original was answered: a Storno
-/// of an invoice the ESA paid is confirmed, one of an invoice it *refused* — or
-/// never answered — needs **no answer at all**. A Stornorechnung names its
-/// predecessor by Rechnungsnummer and nothing else, so that is the key.
-///
-/// `Ok(None)` means „never answered", which is Prüfschritt 80's second branch
-/// and not an error.
 /// **Prüfschritt 50** — has this Rechnungssteller used this Rechnungsnummer
 /// before?
 ///
@@ -188,20 +210,24 @@ pub async fn rechnungsnummer_bereits_verwendet(
     Ok(found.is_some())
 }
 
+/// The latest dispatched answer to this sender's invoice for this recipient.
 pub async fn receipt_outcome(
     pool: &PgPool,
     tenant: &str,
+    sender_mp_id: &str,
+    receiver_gln: &str,
     rechnungsnummer: &str,
 ) -> Result<Option<String>, sqlx::Error> {
-    // Newest first: a Rechnungsnummer is unique per Rechnungssteller, but a
-    // redelivery can leave more than one row and the latest verdict is the one
-    // that went out.
     sqlx::query_scalar(
-        "SELECT outcome FROM invoic_receipts \
-         WHERE tenant = $1 AND rechnungsnummer = $2 \
-         ORDER BY checked_at DESC NULLS LAST LIMIT 1",
+        "SELECT CASE WHEN dispatched_at IS NULL THEN 'Dispute' ELSE outcome END
+           FROM invoic_receipts
+          WHERE tenant = $1 AND sender_mp_id = $2 AND receiver_gln = $3 AND rechnungsnummer = $4
+            AND COALESCE(dispatched_at, erste_runde_dispatched_at) IS NOT NULL
+          ORDER BY COALESCE(dispatched_at, erste_runde_dispatched_at) DESC, id LIMIT 1",
     )
     .bind(tenant)
+    .bind(sender_mp_id)
+    .bind(receiver_gln)
     .bind(rechnungsnummer)
     .fetch_optional(pool)
     .await
@@ -227,10 +253,21 @@ pub async fn conclude(
     event: &mako_service::CloudEvent,
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
-    if let Some(at) = dispatched_at {
-        mark_dispatched(&mut *tx, tenant, process_id, at).await?;
-    }
-    mako_service::outbox::enqueue(&mut tx, event).await?;
+    let (receipt, round): (Uuid, i16) = sqlx::query_as(
+        "UPDATE invoic_receipts SET initial_event_handled = true,
+                dispatched_at = COALESCE(dispatched_at, $3)
+          WHERE tenant = $1 AND process_id = $2 RETURNING id, runde",
+    )
+    .bind(tenant)
+    .bind(process_id)
+    .bind(dispatched_at)
+    .fetch_one(&mut *tx)
+    .await?;
+    let occurrence = format!("{round}/{}/{}", event.ce_type, dispatched_at.is_some());
+    let event = event
+        .clone()
+        .with_id(Uuid::new_v5(&receipt, occurrence.as_bytes()).to_string());
+    mako_service::outbox::enqueue(&mut tx, &event).await?;
     tx.commit().await
 }
 
@@ -263,14 +300,13 @@ pub async fn store_antwort(
     tenant: &str,
     process_id: Uuid,
     antwort: &serde_json::Value,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE invoic_receipts SET antwort = $1 WHERE tenant = $2 AND process_id = $3")
+) -> Result<i16, sqlx::Error> {
+    sqlx::query_scalar("UPDATE invoic_receipts SET antwort = $1 WHERE tenant = $2 AND process_id = $3 RETURNING runde")
         .bind(antwort)
         .bind(tenant)
         .bind(process_id)
-        .execute(pool)
-        .await?;
-    Ok(())
+        .fetch_one(pool)
+        .await
 }
 
 /// What a re-dispatch needs: the answer's routing key and the outcome that

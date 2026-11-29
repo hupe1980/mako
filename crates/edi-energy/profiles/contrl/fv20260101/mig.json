@@ -8,6 +8,7 @@
   "schema_version": 2,
   "source": {
     "file": "CONTRL_MIG_2.0b_-_ausserordentliche_Veroeffentlichung_Stand_11.12.2025.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "1c795e927f8451238df05a0a7ba5ae2ce88b731a5a38ed358446c6760ce3abb9",
     "title": "CONTRL MIG 2.0b - außerordentliche Veröffentlichung Stand: 11.12.2025"
   },

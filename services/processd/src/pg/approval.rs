@@ -38,6 +38,15 @@ impl std::str::FromStr for QueueStatus {
     }
 }
 
+/// Frozen approval facts for a confirmation with a dependent supplier notice.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ApprovedDispatch {
+    /// The exact command body accepted by the operator.
+    pub answer: serde_json::Value,
+    pub actor: mako_engine::envelope::Freigabeauftrag,
+    pub begruendung: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApprovalQueueEntry {
     pub id: Uuid,
@@ -54,20 +63,24 @@ pub struct ApprovalQueueEntry {
     pub reject_command: Option<String>,
     /// Marktrolle forwarded on the dispatched command.
     pub marktrolle: Option<String>,
-    /// A **Meldepflicht** the approved answer carries with it: a second `makod`
-    /// command, dispatched only after the market answer itself went out.
-    ///
-    /// A Meldepflicht is a message a Festlegung obliges the operator to send
-    /// with no answer expected back, and several of them are owed „unverzüglich
-    /// nach dem ÜZ" of an answer an operator may hold. Storing it beside the
-    /// answer is what keeps the two together when the decision is deferred.
-    /// `None` means the approval sends one message.
+    /// The dependent Meldepflicht command, dispatched after makod acknowledges the approved answer.
+    /// Partner transport receipts belong to makod.
     pub followup_command: Option<String>,
     /// The body of [`Self::followup_command`]. Built at enqueue time, because
     /// the facts the Meldung states — the Altlieferant, the Zuordnungsende —
     /// are the ones that were true when the decision was taken, not the ones
     /// the projection holds when an operator gets to it.
     pub followup_payload: Option<serde_json::Value>,
+    #[serde(skip)]
+    pub(crate) followup_deadline: Option<OffsetDateTime>,
+    #[serde(skip)]
+    pub(crate) last_dispatch_failure: Option<OffsetDateTime>,
+    #[serde(skip)]
+    pub(crate) approved_dispatch: Option<ApprovedDispatch>,
+    #[serde(skip)]
+    pub(crate) dispatch_due_at: Option<OffsetDateTime>,
+    #[serde(skip)]
+    pub(crate) confirmation_accepted_at: Option<OffsetDateTime>,
     /// The body [`Self::approve_command`] is dispatched with, frozen at
     /// enqueue: for a held Accept it is exactly what the automatic path would
     /// have sent, so the operator approves the answer they were shown. `None`
@@ -135,6 +148,11 @@ impl ApprovalQueueEntry {
             marktrolle: None,
             followup_command: None,
             followup_payload: None,
+            followup_deadline: None,
+            last_dispatch_failure: None,
+            approved_dispatch: None,
+            dispatch_due_at: None,
+            confirmation_accepted_at: None,
             answer_payload: None,
             reject_payload: None,
             ablehnung_ebd: None,
@@ -207,16 +225,17 @@ impl ApprovalQueueEntry {
         self
     }
 
-    /// Attach a Meldepflicht to the approval: a second command, dispatched
-    /// after the market answer and only if that answer reached `makod`.
-    ///
-    /// Ordering is the point. The Meldungen that hang off an answer are owed
-    /// „unverzüglich nach dem ÜZ" of it, so sending one for an answer that
-    /// never went out states an outcome the market did not see.
+    /// Bind the dependent notice and its market deadline to the original approval.
     #[must_use]
-    pub fn with_followup(mut self, command: &str, payload: serde_json::Value) -> Self {
+    pub fn with_followup(
+        mut self,
+        command: &str,
+        payload: serde_json::Value,
+        deadline: OffsetDateTime,
+    ) -> Self {
         self.followup_command = Some(command.to_owned());
         self.followup_payload = Some(payload);
+        self.followup_deadline = Some(deadline);
         self
     }
 
@@ -282,8 +301,8 @@ pub fn vorschlag_sha256(command: &str, body: &serde_json::Value) -> String {
 
 /// Every column `map_entry` reads.
 const ENTRY_COLUMNS: &str = "id, process_id, pid, malo_id, reason, status, approve_command, \
-                             reject_command, marktrolle, followup_command, followup_payload, \
-                             answer_payload, reject_payload, ablehnung_ebd, \
+                             reject_command, marktrolle, followup_command, followup_payload, followup_deadline, last_dispatch_failure, \
+                             answer_payload, reject_payload, ablehnung_ebd, approved_dispatch, dispatch_due_at, confirmation_accepted_at, \
                              expires_at, created_at, decided_at, decided_by, tenant, \
                              vorschlag_quelle, vorschlag_sha256, gesendet_sha256";
 
@@ -307,6 +326,13 @@ fn map_entry(row: &PgRow) -> Result<ApprovalQueueEntry, sqlx::Error> {
         marktrolle: row.try_get("marktrolle")?,
         followup_command: row.try_get("followup_command")?,
         followup_payload: row.try_get("followup_payload")?,
+        followup_deadline: row.try_get("followup_deadline")?,
+        last_dispatch_failure: row.try_get("last_dispatch_failure")?,
+        dispatch_due_at: row.try_get("dispatch_due_at")?,
+        confirmation_accepted_at: row.try_get("confirmation_accepted_at")?,
+        approved_dispatch: row
+            .try_get::<Option<sqlx::types::Json<ApprovedDispatch>>, _>("approved_dispatch")?
+            .map(|p| p.0),
         answer_payload: row.try_get("answer_payload")?,
         reject_payload: row.try_get("reject_payload")?,
         ablehnung_ebd: row.try_get("ablehnung_ebd")?,
@@ -355,7 +381,7 @@ impl PgApprovalQueue {
     pub async fn enqueue(&self, entry: &ApprovalQueueEntry) -> Result<(), sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         let queued = sqlx::query(
-            "INSERT INTO approval_queue (id, process_id, pid, malo_id, reason, status, approve_command, reject_command, marktrolle, followup_command, followup_payload, answer_payload, reject_payload, ablehnung_ebd, expires_at, created_at, tenant, vorschlag_quelle, vorschlag_sha256) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) ON CONFLICT (process_id, tenant) DO NOTHING",
+            "INSERT INTO approval_queue (id, process_id, pid, malo_id, reason, status, approve_command, reject_command, marktrolle, followup_command, followup_payload, answer_payload, reject_payload, ablehnung_ebd, expires_at, created_at, tenant, vorschlag_quelle, vorschlag_sha256, followup_deadline) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) ON CONFLICT (process_id, tenant) DO NOTHING",
         )
         .bind(entry.id).bind(entry.process_id).bind(entry.pid).bind(&entry.malo_id)
         .bind(&entry.reason).bind(entry.status.to_string())
@@ -365,7 +391,7 @@ impl PgApprovalQueue {
         .bind(&entry.ablehnung_ebd)
         .bind(entry.expires_at).bind(entry.created_at).bind(&entry.tenant)
         .bind(serde_json::to_value(&entry.vorschlag_quelle).map_err(|e| sqlx::Error::Encode(Box::new(e)))?)
-        .bind(entry.proposal_sha256())
+        .bind(entry.proposal_sha256()).bind(entry.followup_deadline)
         .execute(&mut *tx).await?
         .rows_affected() == 1;
         if queued {
@@ -399,9 +425,23 @@ impl PgApprovalQueue {
         decided_by: &str,
         gesendet_sha256: Option<&str>,
     ) -> Result<Option<ApprovalQueueEntry>, sqlx::Error> {
+        self.claim_for_dispatch(id, tenant, status, decided_by, gesendet_sha256, None)
+            .await
+    }
+
+    pub(crate) async fn claim_for_dispatch(
+        &self,
+        id: Uuid,
+        tenant: &str,
+        status: QueueStatus,
+        decided_by: &str,
+        gesendet_sha256: Option<&str>,
+        pending: Option<&ApprovedDispatch>,
+    ) -> Result<Option<ApprovalQueueEntry>, sqlx::Error> {
         let opt = sqlx::query(mako_service::sql::dynamic(format!(
             "UPDATE approval_queue SET status = $3, decided_at = now(), decided_by = $4, \
-             gesendet_sha256 = $5 \
+             gesendet_sha256 = $5, approved_dispatch = $6, \
+             dispatch_due_at = CASE WHEN $6::jsonb IS NOT NULL THEN now() + interval '1 minute' END \
              WHERE id = $1 AND tenant = $2 AND status = 'Pending' RETURNING {ENTRY_COLUMNS}"
         )))
         .bind(id)
@@ -409,16 +449,61 @@ impl PgApprovalQueue {
         .bind(status.to_string())
         .bind(decided_by)
         .bind(gesendet_sha256)
+        .bind(pending.map(sqlx::types::Json))
         .fetch_optional(&self.pool)
         .await?;
         opt.map(|r| map_entry(&r)).transpose()
+    }
+
+    /// Lease one due delivery. A stopped worker's lease expires in PostgreSQL.
+    pub(crate) async fn next_dispatch(
+        &self,
+        tenant: &str,
+    ) -> Result<Option<ApprovalQueueEntry>, sqlx::Error> {
+        let row = sqlx::query(
+            "UPDATE approval_queue SET dispatch_due_at = now() + interval '1 minute' \
+             WHERE tenant = $1 AND id = (SELECT id FROM approval_queue WHERE tenant = $1 \
+             AND dispatch_due_at <= now() ORDER BY dispatch_due_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) \
+             RETURNING approval_queue.*"
+        ).bind(tenant).fetch_optional(&self.pool).await?;
+        row.as_ref().map(map_entry).transpose()
+    }
+
+    pub(crate) async fn dispatch_failed(
+        &self,
+        entry: &ApprovalQueueEntry,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE approval_queue SET last_dispatch_failure = now() WHERE id = $1 AND tenant = $2 AND dispatch_due_at = $3")
+            .bind(entry.id).bind(&entry.tenant).bind(entry.dispatch_due_at).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// A stale worker may have received a reply after its lease was reclaimed.
+    pub(crate) async fn answer_dispatched(
+        &self,
+        entry: &ApprovalQueueEntry,
+    ) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query("UPDATE approval_queue SET confirmation_accepted_at = now(), last_dispatch_failure = NULL \
+                     WHERE id = $1 AND tenant = $2 AND dispatch_due_at = $3 AND confirmation_accepted_at IS NULL")
+            .bind(entry.id).bind(&entry.tenant).bind(entry.dispatch_due_at).execute(&self.pool).await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    pub(crate) async fn notice_dispatched(
+        &self,
+        entry: &ApprovalQueueEntry,
+    ) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query("UPDATE approval_queue SET dispatch_due_at = NULL, last_dispatch_failure = NULL \
+                     WHERE id = $1 AND tenant = $2 AND dispatch_due_at = $3 AND confirmation_accepted_at IS NOT NULL")
+            .bind(entry.id).bind(&entry.tenant).bind(entry.dispatch_due_at).execute(&self.pool).await?;
+        Ok(result.rows_affected() == 1)
     }
 
     /// Release a claim taken by [`Self::claim`] so the operator can retry.
     pub async fn unclaim(&self, id: Uuid, tenant: &str) -> Result<(), sqlx::Error> {
         sqlx::query(
             "UPDATE approval_queue SET status = 'Pending', decided_at = NULL, decided_by = NULL, \
-             gesendet_sha256 = NULL WHERE id = $1 AND tenant = $2",
+             gesendet_sha256 = NULL WHERE id = $1 AND tenant = $2 AND approved_dispatch IS NULL",
         )
         .bind(id)
         .bind(tenant)

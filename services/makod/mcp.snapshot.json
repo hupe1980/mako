@@ -1709,10 +1709,21 @@
               "minimum": 0
             },
             "message_ref": {
-              "description": "The message's document number (`BGM` C106).",
+              "description": "The message reference recorded by the workflow.",
               "type": [
                 "string",
                 "null"
+              ]
+            },
+            "vorabinformation": {
+              "description": "Received 21029 identification from the original addressed announcement.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/VorabinformationRef"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "antwortcode": {
@@ -1763,6 +1774,39 @@
             "bedeutung",
             "akteur",
             "intern"
+          ]
+        },
+        "VorabinformationRef": {
+          "description": "The addressed 21029 that a wMSB decision references.",
+          "type": "object",
+          "properties": {
+            "melo_id": {
+              "description": "Messlokation from LOC.",
+              "type": "string"
+            },
+            "gmsb_mp_id": {
+              "description": "Originating gMSB from NAD+MS.",
+              "type": "string"
+            },
+            "empfaenger_mp_id": {
+              "description": "The addressed local MP-ID from NAD+MR.",
+              "type": "string"
+            },
+            "vorabinformation_ref": {
+              "description": "Document number from BGM, used as ACW on the answer.",
+              "type": "string"
+            },
+            "vorgangsnummer": {
+              "description": "Vorgangsnummer from CNI, used as ADY on the answer.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "melo_id",
+            "gmsb_mp_id",
+            "empfaenger_mp_id",
+            "vorabinformation_ref",
+            "vorgangsnummer"
           ]
         }
       },

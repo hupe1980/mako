@@ -169,7 +169,7 @@ async fn an_unrouted_aperak_gets_no_aperak() {
 /// `Z29` with the MIG name of the segment as Ortsangabe, not an Anerkennungsmeldung.
 #[tokio::test]
 async fn an_ahb_fehler_is_answered_z29() {
-    let wire = skeleton(edi_energy::MessageType::Mscons, 13018)
+    let wire = skeleton(edi_energy::MessageType::Mscons, 13025)
         .replace("DTM+137:202609302200?+00:303'", "")
         .replace("LOC+172'", "LOC+172+51238696781'")
         .replace("UNT+17+1'", "UNT+16+1'");
@@ -185,13 +185,19 @@ async fn an_ahb_fehler_is_answered_z29() {
         .dispatch(
             &msg,
             "gpke-messwerte",
-            13018,
+            13025,
             time::OffsetDateTime::now_utc(),
         )
         .await
         .expect("dispatch");
     assert!(
-        matches!(outcome, IngestOutcome::Spawned { .. }),
+        matches!(
+            outcome,
+            IngestOutcome::Skipped {
+                reason: makod::ingest_dispatcher::SKIP_REFUSED_AT_DOOR,
+                ..
+            }
+        ),
         "{outcome:?}"
     );
     let sent = aperaks(&store).await;

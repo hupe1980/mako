@@ -117,8 +117,20 @@ pub const MELDEPFLICHT_INFORMATION_LABEL: &str = "gpke-beendigung-zuordnung-meld
 /// Deadline label for the Beendigung der Zuordnung (55037) the NB owes the LFA
 /// — „unverzüglich nach dem ÜZ von Nr. 5, jedoch spätester ÜZ ist 12:00 Uhr
 /// des 1. WT nach dem ÜT von Nr. 1" (Nr. 10, S. 22 f.). Owed once the LFA
-/// released the Marktlokation and is not the LFN.
+/// released the old assignment.
 pub const MELDEPFLICHT_BEENDIGUNG_LABEL: &str = "gpke-beendigung-zuordnung-meldepflicht-55037";
+
+/// Exact NB inquiry a 55011 or 55012 answers.
+#[must_use]
+pub fn antwort_key(nb: &str, lfa: &str, reference: &str) -> String {
+    format!("gpke-55010:{nb}:{lfa}:{reference}")
+}
+
+/// The LF's inbound inquiry stream on a combined-role deployment.
+#[must_use]
+pub fn lfa_key(malo: &str) -> String {
+    format!("gpke-lfa-55010:{malo}")
+}
 
 /// The NB-side deadline label of the Meldepflicht `pid` this Anfrage carries.
 #[must_use]
@@ -160,6 +172,8 @@ pub enum BeendigungZuordnungEvent {
         message_ref: MessageRef,
         /// BDEW Prüfidentifikator (55010).
         pruefidentifikator: Pruefidentifikator,
+        /// The inquiry reason echoed in SG4 STS+7 of either reply.
+        transaktionsgrund: Option<String>,
         /// `SG4 IDE+24` DE 7402 — carried into the answer's `SG4 RFF+TN`.
         vorgangsnummer: Option<String>,
     },
@@ -211,8 +225,11 @@ pub enum BeendigungZuordnungEvent {
         /// The Anmeldung this Anfrage serves, so `processd` can resume the
         /// right decision when the answer lands.
         anmeldung_process_id: String,
-        /// The Neulieferant. A Beendigung (55037) is owed to the LFA only when
-        /// it is not also the LFN.
+        /// Original reference on the LFN application.
+        anmeldung_vorgangsnummer: String,
+        /// Whether the NB inquiry identifies a Tranche.
+        tranche: bool,
+        /// The Neulieferant named on the application.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lfn_mp_id: Option<String>,
     },
@@ -220,6 +237,8 @@ pub enum BeendigungZuordnungEvent {
     MeldungGesendet {
         /// 55036 or 55037.
         pid: u32,
+        /// Canonical UTILMD content committed to the outbox.
+        payload: serde_json::Value,
     },
     /// **NB side.** A Meldepflicht's window closed with its Meldung owed and
     /// unsent.
@@ -343,6 +362,8 @@ pub struct BeendigungZuordnungData {
     pub process_date: String,
     /// BDEW Prüfidentifikator (55010).
     pub pruefidentifikator: Pruefidentifikator,
+    /// The inbound inquiry reason for the LF reply (UTILMD AHB Strom 2.2, ch. 8.8, p. 160).
+    pub transaktionsgrund: Option<String>,
     /// `SG4 IDE+24` DE 7402 of the **request**.
     ///
     /// Retained because the answer must carry it back in `SG4 RFF+TN`
@@ -427,10 +448,14 @@ pub enum BeendigungZuordnungState {
 /// the LFN is, and which Meldungen have gone out.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Meldepflichten {
+    /// Original reference on the LFN application.
+    pub anmeldung_vorgangsnummer: String,
+    /// Whether the NB inquiry identifies a Tranche.
+    pub tranche: bool,
     /// The Neulieferant, when the Anfrage named it.
     pub lfn_mp_id: Option<String>,
     /// The Prüfidentifikatoren of the Meldungen sent.
-    pub gesendet: Vec<u32>,
+    pub gesendet: std::collections::BTreeMap<u32, serde_json::Value>,
 }
 
 impl BeendigungZuordnungState {
@@ -438,32 +463,24 @@ impl BeendigungZuordnungState {
     ///
     /// 55036 is owed from the Anfrage on — the two share their condition
     /// (Prüfschritt 4, S. 19 f.). 55037 is owed once the LFA released the
-    /// Marktlokation, silence included, unless the LFA is also the LFN: then
-    /// nothing ends.
+    /// Marktlokation, silence included (GPKE Teil 2, chapter 2.1.2, pp. 21–24).
     #[must_use]
     pub fn meldung_offen(&self, pid: u32) -> bool {
-        let (m, freigegeben, lfa) = match self {
-            Self::AnfrageGesendet {
-                meldepflichten,
-                data,
-                ..
-            } => (meldepflichten, false, &data.receiver),
+        let (m, freigegeben) = match self {
+            Self::AnfrageGesendet { meldepflichten, .. } => (meldepflichten, false),
             Self::LfaAntwort {
                 meldepflichten,
                 zustimmung,
-                data,
                 ..
-            } => (meldepflichten, *zustimmung, &data.receiver),
+            } => (meldepflichten, *zustimmung),
             _ => return false,
         };
-        if m.gesendet.contains(&pid) {
+        if m.gesendet.contains_key(&pid) {
             return false;
         }
         match pid {
             crate::zuordnungsmeldung::INFORMATION_PID => true,
-            crate::zuordnungsmeldung::BEENDIGUNG_PID => {
-                freigegeben && m.lfn_mp_id.as_deref() != Some(lfa.as_str())
-            }
+            crate::zuordnungsmeldung::BEENDIGUNG_PID => freigegeben,
             _ => false,
         }
     }
@@ -583,18 +600,26 @@ pub enum BeendigungZuordnungCommand {
         receiver: MarktpartnerCode,
         /// Marktlokations-ID, or the MaLo-ID of the Tranche.
         location_id: MaLo,
-        /// `SG5 LOC+Z21` instead of `LOC+Z16`.
-        tranche: bool,
+        /// Berlin receipt day of the original Anmeldung.
+        uet_lieferanmeldung: time::Date,
+        /// The reason for the Anmeldung on SG4 STS+7.
+        transaktionsgrund: String,
+        /// The object of this inquiry on SG4 STS+7.
+        ergaenzung: String,
         /// The Zuordnungsende to request, `YYYYMMDD`.
         process_date: String,
         /// `SG4 IDE+24` of the outbound Anfrage.
         vorgangsnummer: String,
         /// The Anmeldung this Anfrage serves.
         anmeldung_process_id: String,
+        /// Original reference on the LFN application.
+        anmeldung_vorgangsnummer: String,
         /// The Letztverbraucher, `SG12 NAD+Z09` („Kundenname aus Anmeldung
         /// Lieferant neu", UTILMD AHB Strom Bedingung `[279]`/`[572]`) — Muss
         /// on a verbrauchende oder ruhende Marktlokation.
         kunde_name: Option<String>,
+        /// SG12 NAD DE 3045 from the same customer as the name.
+        kunde_namensformat: Option<String>,
         /// The Neulieferant, `SG12 NAD+VY` (Bedingung `[567]`).
         lfn_mp_id: Option<String>,
     },
@@ -620,12 +645,8 @@ pub enum BeendigungZuordnungCommand {
     AntwortfristAbgelaufen,
     /// Record that the Zuordnung has ended.
     BeendenBestaetigen,
-    /// **NB side.** The Meldung `pid` (55036 / 55037) went out from its own
-    /// door; the window this Anfrage carries for it is discharged.
-    MeldungGesendet {
-        /// 55036 or 55037.
-        pid: u32,
-    },
+    /// Queue a notice and close its own dispatch window in one append.
+    SendeMeldung(Box<crate::zuordnungsmeldung::ZuordnungsmeldungCommand>),
     /// **NB side.** A Meldepflicht window fired.
     MeldepflichtVerstrichen {
         /// The window's label.
@@ -667,6 +688,115 @@ fn answer_owed(state: &BeendigungZuordnungState) -> bool {
         state,
         BeendigungZuordnungState::Eingegangen(_) | BeendigungZuordnungState::ValidationPassed(_)
     )
+}
+
+fn sende_meldung(
+    state: &BeendigungZuordnungState,
+    nachricht: crate::zuordnungsmeldung::ZuordnungsmeldungCommand,
+) -> Result<WorkflowOutput<BeendigungZuordnungEvent>, WorkflowError> {
+    use crate::zuordnungsmeldung::{
+        GpkeZuordnungsmeldungWorkflow, LOC_MARKTLOKATION, LOC_TRANCHE, ZuordnungsmeldungCommand,
+        ZuordnungsmeldungState,
+    };
+    let ZuordnungsmeldungCommand::Senden {
+        meldung,
+        location_id,
+        sender,
+        receiver,
+        beteiligte,
+        lokationstyp,
+        referenz_vorgangsnummer,
+        ..
+    } = &nachricht
+    else {
+        return Err(WorkflowError::rejected("an outbound notice is required"));
+    };
+    let (d, pflicht, parent) = match state {
+        BeendigungZuordnungState::AnfrageGesendet {
+            data,
+            meldepflichten,
+            anmeldung_process_id,
+            ..
+        }
+        | BeendigungZuordnungState::LfaAntwort {
+            data,
+            meldepflichten,
+            anmeldung_process_id,
+            ..
+        } => (data, meldepflichten, anmeldung_process_id),
+        _ => {
+            return Err(WorkflowError::rejected(
+                "no NB Abmeldeanfrage for this notice",
+            ));
+        }
+    };
+    let pid = meldung.pid();
+    let recipient = match pid {
+        55_036 => pflicht.lfn_mp_id.as_deref(),
+        55_037 => Some(d.receiver.as_str()),
+        _ => None,
+    };
+    if location_id != &d.location_id || sender != &d.sender || recipient != Some(receiver.as_str())
+    {
+        return Err(WorkflowError::rejected(
+            "notice does not match the originating assignment and parties",
+        ));
+    }
+    let expected_location = if pflicht.tranche {
+        LOC_TRANCHE
+    } else {
+        LOC_MARKTLOKATION
+    };
+    if lokationstyp.as_deref().unwrap_or(LOC_MARKTLOKATION) != expected_location {
+        return Err(WorkflowError::rejected(
+            "notice location kind differs from the originating inquiry",
+        ));
+    }
+    if pid == 55_036
+        && (pflicht.anmeldung_vorgangsnummer.trim().is_empty()
+            || referenz_vorgangsnummer.as_deref()
+                != Some(pflicht.anmeldung_vorgangsnummer.as_str()))
+    {
+        return Err(WorkflowError::rejected(
+            "the Information must reference the originating Anmeldung",
+        ));
+    }
+    if pid == 55_036 && beteiligte.as_slice() != std::slice::from_ref(&d.receiver) {
+        return Err(WorkflowError::rejected(
+            "the Information must name the incumbent on this inquiry",
+        ));
+    }
+    let mut notice =
+        GpkeZuordnungsmeldungWorkflow::handle(&ZuordnungsmeldungState::New, nachricht)?;
+    let [message] = notice.outbox.as_mut_slice() else {
+        return Err(WorkflowError::rejected(
+            "an inquiry notice must queue one UTILMD",
+        ));
+    };
+    if pid == 55_037 {
+        message.payload["anmeldung_process_id"] = serde_json::Value::String(parent.clone());
+    }
+    if let Some(committed) = pflicht.gesendet.get(&pid) {
+        return if committed == &message.payload {
+            Ok(Vec::new().into())
+        } else {
+            Err(WorkflowError::rejected(
+                "a different notice is already queued for this duty",
+            ))
+        };
+    }
+    if !state.meldung_offen(pid) {
+        return Err(WorkflowError::rejected(
+            "this process does not owe the notice",
+        ));
+    }
+    Ok(WorkflowOutput::with_outbox(
+        vec![BeendigungZuordnungEvent::MeldungGesendet {
+            pid,
+            payload: message.payload.clone(),
+        }],
+        notice.outbox,
+    ))
 }
 
 impl Workflow for GpkeBeendigungZuordnungWorkflow {
@@ -723,6 +853,7 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                 document_date,
                 process_date,
                 pruefidentifikator,
+                transaktionsgrund,
                 vorgangsnummer,
                 ..
             } => BeendigungZuordnungState::Eingegangen(BeendigungZuordnungData {
@@ -732,6 +863,7 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                 document_date: document_date.clone(),
                 process_date: process_date.clone(),
                 pruefidentifikator: *pruefidentifikator,
+                transaktionsgrund: transaktionsgrund.clone(),
                 vorgangsnummer: vorgangsnummer.clone(),
             }),
             BeendigungZuordnungEvent::ValidationPassed { .. } => match state {
@@ -774,6 +906,8 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                 process_date,
                 vorgangsnummer,
                 anmeldung_process_id,
+                anmeldung_vorgangsnummer,
+                tranche,
                 lfn_mp_id,
                 ..
             } => BeendigungZuordnungState::AnfrageGesendet {
@@ -785,12 +919,15 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                     process_date: process_date.clone(),
                     pruefidentifikator: Pruefidentifikator::new(ANFRAGE_PID)
                         .unwrap_or_else(|_| unreachable!("55010 is a valid Prüfidentifikator")),
+                    transaktionsgrund: None,
                     vorgangsnummer: Some(vorgangsnummer.clone()),
                 },
                 anmeldung_process_id: anmeldung_process_id.clone(),
                 meldepflichten: Meldepflichten {
+                    tranche: *tranche,
+                    anmeldung_vorgangsnummer: anmeldung_vorgangsnummer.clone(),
                     lfn_mp_id: lfn_mp_id.clone(),
-                    gesendet: Vec::new(),
+                    gesendet: std::collections::BTreeMap::new(),
                 },
             },
             BeendigungZuordnungEvent::LfaAntwortErhalten {
@@ -811,13 +948,13 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                 },
                 other => other,
             },
-            BeendigungZuordnungEvent::MeldungGesendet { pid } => match state {
+            BeendigungZuordnungEvent::MeldungGesendet { pid, payload } => match state {
                 BeendigungZuordnungState::AnfrageGesendet {
                     data,
                     anmeldung_process_id,
                     mut meldepflichten,
                 } => {
-                    meldepflichten.gesendet.push(*pid);
+                    meldepflichten.gesendet.insert(*pid, payload.clone());
                     BeendigungZuordnungState::AnfrageGesendet {
                         data,
                         anmeldung_process_id,
@@ -831,7 +968,7 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                     antwortcode,
                     mut meldepflichten,
                 } => {
-                    meldepflichten.gesendet.push(*pid);
+                    meldepflichten.gesendet.insert(*pid, payload.clone());
                     BeendigungZuordnungState::LfaAntwort {
                         data,
                         anmeldung_process_id,
@@ -901,6 +1038,7 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                     process_date,
                     message_ref: message_ref.clone(),
                     pruefidentifikator: pid,
+                    transaktionsgrund: vorgang.transaktionsgrund.clone(),
                     vorgangsnummer: vorgang.vorgangsnummer.clone(),
                 }];
                 if validation_passed {
@@ -969,21 +1107,43 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                 let response_pid = Pruefidentifikator::new(response_code)
                     .map_err(|e| WorkflowError::rejected(e.clone()))?;
 
-                // The outbox entry *is* the answer. Without it the event log
-                // recorded the process as answered while the counterparty saw
-                // nothing but its Frist expire.
-                let outbox = vec![
-                    crate::lf_antwort::antwort_outbox(
-                        response_code,
-                        &antwort,
-                        &data.location_id,
-                        &data.sender,
-                        &data.receiver,
-                        &data.process_date,
-                        data.vorgangsnummer.as_deref(),
-                    )
-                    .caused_by(0),
-                ];
+                // UTILMD AHB Strom 2.2 ch. 8.8, pp. 159–162. Both replies echo
+                // the reason and reference. Only the confirmation carries DTM+93.
+                let reason = data
+                    .transaktionsgrund
+                    .as_deref()
+                    .filter(|r| matches!(*r, "E01" | "E03"))
+                    .ok_or_else(|| {
+                        WorkflowError::rejected("55010 requires an E01 or E03 transaction reason")
+                    })?;
+                let reference = data
+                    .vorgangsnummer
+                    .as_deref()
+                    .filter(|r| !r.trim().is_empty())
+                    .ok_or_else(|| {
+                        WorkflowError::rejected("55010 requires a transaction reference")
+                    })?;
+                let payload = mako_engine::payload::UtilmdPayload {
+                    pid: response_code,
+                    sender: data.receiver.as_str().to_owned(),
+                    receiver: Some(data.sender.as_str().to_owned()),
+                    document_code: Some("E02".into()),
+                    process_date: accepted.then(|| {
+                        antwort
+                            .termin
+                            .as_deref()
+                            .unwrap_or(&data.process_date)
+                            .to_owned()
+                    }),
+                    transaktionsgrund: Some(reason.to_owned()),
+                    referenz_vorgangsnummer: Some(reference.to_owned()),
+                    antwort_code: Some(antwort.antwort_code.clone()),
+                    antwort_codeliste: antwort.ebd.clone(),
+                    bemerkung: antwort.bemerkung.clone(),
+                    ..Default::default()
+                };
+                let outbox =
+                    vec![PendingOutbox::typed(data.sender.as_str(), &payload).caused_by(0)];
                 Ok(WorkflowOutput::with_outbox(
                     vec![BeendigungZuordnungEvent::AntwortGesendet {
                         response_pid,
@@ -998,15 +1158,26 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                 sender,
                 receiver,
                 location_id,
-                tranche,
+                uet_lieferanmeldung,
+                transaktionsgrund,
+                ergaenzung,
                 process_date,
                 vorgangsnummer,
                 anmeldung_process_id,
+                anmeldung_vorgangsnummer,
                 kunde_name,
+                kunde_namensformat,
                 lfn_mp_id,
             } => {
                 if !matches!(state, BeendigungZuordnungState::New) {
                     return Err(WorkflowError::invalid_state("New", state.label()));
+                }
+                if anmeldung_vorgangsnummer.trim().is_empty()
+                    || lfn_mp_id.as_deref().is_none_or(|id| id.trim().is_empty())
+                {
+                    return Err(WorkflowError::rejected(
+                        "the inquiry requires the incoming LF and its original Anmeldung reference",
+                    ));
                 }
                 if process_date.trim().is_empty() {
                     return Err(WorkflowError::rejected(
@@ -1024,6 +1195,35 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                 // the LFA tells an Einzug from a Wechsel, which `E_0624`
                 // Prüfschritt 30 branches on. `SG12 NAD+VY` — the Neulieferant
                 // (Bedingung [567]).
+                // UTILMD AHB Strom 2.2 (29 June 2026), chapter 8.8, pp. 160–162, condition [192].
+                let grund_ok = match transaktionsgrund.as_str() {
+                    "E03" => crate::nb_lieferende::ERGAENZUNGEN.contains(&ergaenzung.as_str()),
+                    "E01" => matches!(ergaenzung.as_str(), "ZW4" | "ZAP"),
+                    _ => false,
+                };
+                if !grund_ok {
+                    return Err(WorkflowError::rejected(
+                        "invalid transaction reason or location kind for 55010",
+                    ));
+                }
+                // UTILMD AHB Strom 2.2 (29 June 2026), chapter 8.8, p. 162, [279]/[572].
+                let (kunde_name, kunde_namensformat) = if matches!(
+                    ergaenzung.as_str(),
+                    "ZW4" | "ZAP"
+                ) {
+                    if kunde_name.as_deref().is_none_or(|s| s.trim().is_empty())
+                        || !matches!(kunde_namensformat.as_deref(), Some("Z01" | "Z02"))
+                    {
+                        return Err(WorkflowError::rejected(
+                            "the inquiry requires the original customer name and its Z01 or Z02 format",
+                        ));
+                    }
+                    (kunde_name, kunde_namensformat)
+                } else {
+                    (None, None)
+                };
+                let lokationstyp = crate::nb_lieferende::lokationstyp(&ergaenzung);
+                let tranche = lokationstyp == crate::zuordnungsmeldung::LOC_TRANCHE;
                 let lfn_fuer_meldung = lfn_mp_id.clone().filter(|m| !m.is_empty());
                 let payload = mako_engine::payload::UtilmdPayload {
                     pid: ANFRAGE_PID,
@@ -1033,8 +1233,12 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                     process_date: Some(process_date.clone()),
                     vorgangsnummer: Some(vorgangsnummer.clone()),
                     document_code: Some("E02".to_owned()),
-                    lokationstyp: Some(if tranche { "Z21" } else { "Z16" }.to_owned()),
-                    kunde_name: kunde_name.filter(|n| !n.is_empty()),
+                    lokationstyp: Some(lokationstyp.to_owned()),
+                    uet_lieferanmeldung: Some(uet_lieferanmeldung.to_string()),
+                    transaktionsgrund: Some(transaktionsgrund),
+                    transaktionsgrund_ergaenzung: Some(ergaenzung),
+                    kunde_name,
+                    kunde_namensformat,
                     beteiligte_marktpartner: lfn_mp_id
                         .filter(|m| !m.is_empty())
                         .into_iter()
@@ -1052,6 +1256,8 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                         vorgangsnummer,
                         anmeldung_process_id,
                         lfn_mp_id: lfn_fuer_meldung,
+                        anmeldung_vorgangsnummer,
+                        tranche,
                     }],
                     outbox,
                 ))
@@ -1140,14 +1346,7 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                 ))
             }
 
-            BeendigungZuordnungCommand::MeldungGesendet { pid } => {
-                if !state.meldung_offen(pid) {
-                    // Not owed here, or already recorded: a redelivered door
-                    // call changes nothing.
-                    return Ok(vec![].into());
-                }
-                Ok(vec![BeendigungZuordnungEvent::MeldungGesendet { pid }].into())
-            }
+            BeendigungZuordnungCommand::SendeMeldung(nachricht) => sende_meldung(state, *nachricht),
 
             BeendigungZuordnungCommand::MeldepflichtVerstrichen { label } => {
                 if !meldepflicht_offen(&label, state) {
@@ -1243,7 +1442,11 @@ mod tests {
             document_date: "20251001".to_owned(),
             process_date: "20260101".to_owned(),
             message_ref: mref("BEEND-001"),
-            vorgang: Box::new(crate::LfVorgangsdaten::default()),
+            vorgang: Box::new(crate::LfVorgangsdaten {
+                transaktionsgrund: Some("E03".into()),
+                vorgangsnummer: Some("NB-INQUIRY".into()),
+                ..Default::default()
+            }),
             validation_passed: ok,
             validation_errors: if ok {
                 vec![]
@@ -1337,6 +1540,8 @@ mod tests {
             process_date: "20260101".to_owned(),
             vorgangsnummer: "V1".to_owned(),
             anmeldung_process_id: "p".to_owned(),
+            anmeldung_vorgangsnummer: "VG-LFN".into(),
+            tranche: false,
             lfn_mp_id: None,
         };
         assert_eq!(
@@ -1461,11 +1666,15 @@ mod nb_initiator_tests {
             sender: mp("9900357000004"),
             receiver: mp("9900111000002"),
             location_id: MaLo::new("51238696781".to_owned()),
-            tranche: false,
+            uet_lieferanmeldung: time::macros::date!(2026 - 10 - 26),
+            transaktionsgrund: "E03".into(),
+            ergaenzung: "ZW4".into(),
             process_date: "20261101".to_owned(),
             vorgangsnummer: "ANF-1".to_owned(),
             anmeldung_process_id: "11111111-1111-1111-1111-111111111111".to_owned(),
+            anmeldung_vorgangsnummer: "ORIGINAL".into(),
             kunde_name: Some("Mustermann".to_owned()),
+            kunde_namensformat: Some("Z01".into()),
             lfn_mp_id: Some("9900555000005".to_owned()),
         }
     }
@@ -1504,6 +1713,38 @@ mod nb_initiator_tests {
         (next, out.events)
     }
 
+    fn send_notice(information: bool) -> BeendigungZuordnungCommand {
+        use crate::zuordnungsmeldung::{Zuordnungsmeldung, ZuordnungsmeldungCommand};
+        let BeendigungZuordnungState::AnfrageGesendet {
+            data: d,
+            meldepflichten,
+            ..
+        } = after_anfrage()
+        else {
+            panic!("NB inquiry");
+        };
+        let lfn = mp(meldepflichten.lfn_mp_id.as_ref().unwrap());
+        BeendigungZuordnungCommand::SendeMeldung(Box::new(ZuordnungsmeldungCommand::Senden {
+            meldung: if information {
+                Zuordnungsmeldung::Information
+            } else {
+                Zuordnungsmeldung::Beendigung
+            },
+            sender: d.sender,
+            receiver: if information { lfn } else { d.receiver.clone() },
+            location_id: d.location_id,
+            lokationstyp: None,
+            transaktionsgrund: if information { "Z26" } else { "ZC8" }.into(),
+            process_date: (!information).then(|| "20261101".to_owned()),
+            beteiligte: if information {
+                vec![d.receiver]
+            } else {
+                vec![]
+            },
+            referenz_vorgangsnummer: information.then(|| "ORIGINAL".into()),
+        }))
+    }
+
     /// GPKE Teil 2 Kap. 2.1.2 (S. 19 f.): the Information über existierende
     /// Zuordnung (Nr. 2) is owed exactly where this Anfrage (Nr. 3, „Parallel zu
     /// Nr. 2") is. Its window fires while it is unsent and is discharged by
@@ -1521,10 +1762,7 @@ mod nb_initiator_tests {
             events[..],
             [BeendigungZuordnungEvent::MeldepflichtVerstrichen { .. }]
         ));
-        let (state, _) = run(
-            state,
-            BeendigungZuordnungCommand::MeldungGesendet { pid: 55_036 },
-        );
+        let (state, _) = run(state, send_notice(true));
         assert!(
             GpkeBeendigungZuordnungWorkflow::on_deadline(
                 &deadline(MELDEPFLICHT_INFORMATION_LABEL),
@@ -1533,19 +1771,11 @@ mod nb_initiator_tests {
             .is_none()
         );
         // A redelivered door call records nothing twice.
-        assert!(
-            run(
-                state,
-                BeendigungZuordnungCommand::MeldungGesendet { pid: 55_036 }
-            )
-            .1
-            .is_empty()
-        );
+        assert!(run(state, send_notice(true)).1.is_empty());
     }
 
-    /// Nr. 10 (S. 22 f.): the Beendigung der Zuordnung (55037) is owed once
-    /// the LFA released the Marktlokation — silence included — and never to an
-    /// LFA that is also the LFN.
+    /// The old assignment ends even when both suppliers share an MP-ID
+    /// (GPKE Teil 2 ch. 2.1.2, steps 2–3, pp. 20–21 and step 10, pp. 23–24).
     #[test]
     fn the_beendigung_is_owed_once_the_lfa_released() {
         let waiting = after_anfrage();
@@ -1559,42 +1789,24 @@ mod nb_initiator_tests {
             )
             .is_some()
         );
-        let (sent, _) = run(
-            released,
-            BeendigungZuordnungCommand::MeldungGesendet { pid: 55_037 },
-        );
+        let (sent, _) = run(released, send_notice(false));
         assert!(!sent.meldung_offen(55_037));
 
+        let mut selbst = anfragen();
         let BeendigungZuordnungCommand::Anfragen {
-            sender,
             receiver,
-            location_id,
-            tranche,
-            process_date,
-            vorgangsnummer,
-            anmeldung_process_id,
-            kunde_name,
+            lfn_mp_id,
             ..
-        } = anfragen()
+        } = &mut selbst
         else {
-            unreachable!("an Anfrage")
+            unreachable!()
         };
-        let selbst = BeendigungZuordnungCommand::Anfragen {
-            lfn_mp_id: Some(receiver.as_str().to_owned()),
-            sender,
-            receiver,
-            location_id,
-            tranche,
-            process_date,
-            vorgangsnummer,
-            anmeldung_process_id,
-            kunde_name,
-        };
+        *lfn_mp_id = Some(receiver.as_str().to_owned());
         let (state, _) = run(BeendigungZuordnungState::New, selbst);
         let (state, _) = run(state, BeendigungZuordnungCommand::AntwortfristAbgelaufen);
         assert!(
-            !state.meldung_offen(55_037),
-            "LFA and LFN are one: nothing ends"
+            state.meldung_offen(55_037),
+            "the old assignment ends even when both suppliers share an MP-ID"
         );
         assert!(
             state.meldung_offen(55_036),
@@ -1617,42 +1829,22 @@ mod nb_initiator_tests {
         // Bedingung [279]/[572]: „Kundenname aus Anmeldung Lieferant neu" —
         // how the LFA tells an Einzug from a Wechsel at `E_0624` Prüfschritt 30.
         assert_eq!(p["kunde_name"], "Mustermann");
+        assert_eq!(p["kunde_namensformat"], "Z01");
         // Bedingung [567]: the Neulieferant in `SG12 NAD+VY`.
         assert_eq!(p["beteiligte_marktpartner"][0], "9900555000005");
     }
 
     #[test]
     fn a_tranche_anfrage_names_the_tranche_qualifier() {
-        let BeendigungZuordnungCommand::Anfragen {
-            sender,
-            receiver,
-            location_id,
-            process_date,
-            vorgangsnummer,
-            anmeldung_process_id,
-            kunde_name,
-            lfn_mp_id,
-            ..
-        } = anfragen()
-        else {
+        let mut request = anfragen();
+        let BeendigungZuordnungCommand::Anfragen { ergaenzung, .. } = &mut request else {
             unreachable!()
         };
-        let out = GpkeBeendigungZuordnungWorkflow::handle(
-            &BeendigungZuordnungState::New,
-            BeendigungZuordnungCommand::Anfragen {
-                sender,
-                receiver,
-                location_id,
-                tranche: true,
-                process_date,
-                vorgangsnummer,
-                anmeldung_process_id,
-                kunde_name,
-                lfn_mp_id,
-            },
-        )
-        .expect("accepted");
+        *ergaenzung = "ZW5".into();
+        let out = GpkeBeendigungZuordnungWorkflow::handle(&BeendigungZuordnungState::New, request)
+            .expect("accepted");
         assert_eq!(out.outbox[0].payload["lokationstyp"], "Z21");
+        assert!(out.outbox[0].payload.get("kunde_name").is_none());
     }
 
     /// „Verstreicht die Frist … gilt dies als Bestätigung nach Fall a)."
@@ -1768,35 +1960,13 @@ mod nb_initiator_tests {
     /// `SG4 DTM+93` Muss on a 55010.
     #[test]
     fn an_anfrage_without_a_zuordnungsende_is_refused() {
-        let BeendigungZuordnungCommand::Anfragen {
-            sender,
-            receiver,
-            location_id,
-            tranche,
-            vorgangsnummer,
-            anmeldung_process_id,
-            kunde_name,
-            lfn_mp_id,
-            ..
-        } = anfragen()
-        else {
+        let mut request = anfragen();
+        let BeendigungZuordnungCommand::Anfragen { process_date, .. } = &mut request else {
             unreachable!()
         };
-        let err = GpkeBeendigungZuordnungWorkflow::handle(
-            &BeendigungZuordnungState::New,
-            BeendigungZuordnungCommand::Anfragen {
-                sender,
-                receiver,
-                location_id,
-                tranche,
-                process_date: String::new(),
-                vorgangsnummer,
-                anmeldung_process_id,
-                kunde_name,
-                lfn_mp_id,
-            },
-        )
-        .expect_err("55010 must name a Zuordnungsende");
+        process_date.clear();
+        let err = GpkeBeendigungZuordnungWorkflow::handle(&BeendigungZuordnungState::New, request)
+            .expect_err("55010 must name a Zuordnungsende");
         assert!(format!("{err}").contains("Zuordnungsende"), "{err}");
     }
 

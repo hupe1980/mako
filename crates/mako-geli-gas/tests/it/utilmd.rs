@@ -39,36 +39,17 @@ use mako_geli_gas::{
 
 // ── UTILMD G PID 44001 test fixture ──────────────────────────────────────────
 
-/// A minimal UTILMD Lieferbeginn Gas message (PID 44001) in EDIFACT format.
-///
-/// Follows the G1.1 schema (`fv20251001_gas`):
-///
-/// - UNB  — interchange header (sender 4012345000023, receiver 9900357000004)
-/// - UNH  — message header (UTILMD:D:11A:UN:G1.1)
-/// - BGM  — document type E01, PID 44001
-/// - DTM  — document date 2025-01-15
-/// - RFF  — Z13 reference (Auftragsreferenz)
-/// - NAD+MS — new gas supplier (LF, sender)
-/// - NAD+MR — gas grid operator (NB, receiver)
-/// - IDE  — `24` Vorgang plus the Vorgangsnummer
-/// - LOC  — `Z16` Marktlokation (the MaLo lives here, not in IDE)
-/// - UNT  — message trailer
-/// - UNZ  — interchange trailer
-///
-/// # Regulatory context
-///
-/// Gas APERAK: negative only, nächster Werktag 12:00 (APERAK AHB 1.1 Kap. 2.3.1).
-/// Saturdays, Sundays and federal public holidays are not Werktage.
+/// UTILMD fixture for the parse-to-workflow boundary.
 const UTILMD_44001_BYTES: &[u8] = b"\
 UNB+UNOC:3+4012345000023:14+9900357000004:500+250115:0800+GAS-2025-001'\
 UNH+MSG-001+UTILMD:D:11A:UN:G1.1'\
 BGM+E01:::+00044001::+9'\
 DTM+137:202501150800?+00:303'\
-RFF+Z13:GAS-REF-001'\
 NAD+MS+4012345000023::293'\
 NAD+MR+9900357000004::293'\
 IDE+24+VORGANG-0001'\
 LOC+Z16+52695662076'\
+RFF+Z13:44001'\
 UNT+9+MSG-001'\
 UNZ+1+GAS-2025-001'";
 

@@ -41,6 +41,8 @@ Every `GET` returns `rubo4e::current` types and every `PUT` passes the BO4E
 gate. The full table is the operator guide's [Endpoints](https://hupe1980.github.io/mako/docs/services/marktd/#endpoints);
 OpenAPI 3.1 at `/api/v1/openapi.json`, committed as `openapi.json`.
 
+Supply events identify the originating process in the CloudEvent subject. A confirmed supplier switch retains the outgoing LF through its inclusive end date. For event routing and dated Gas billing data, see the [operator guide](../../site/content/docs/services/marktd.md).
+
 ## Configuration
 
 - `[markt] tenant`, `[database] url`.

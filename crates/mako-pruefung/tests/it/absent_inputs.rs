@@ -147,12 +147,15 @@ fn check<T: Serialize + DeserializeOwned>(case: &Case<T>) -> Vec<String> {
     {
         // `UNBEKANNT` on a free-text field is a value, not an absence.
         if label.contains("UNBEKANNT") {
-            let free: Value = serde_json::from_str(
-                &mutated
-                    .to_string()
-                    .replace("UNBEKANNT", "kein Variantenname"),
-            )
-            .expect("still JSON");
+            let mut free = mutated.clone();
+            let replacement = free.pointer_mut(&path).expect("the mutated path exists");
+            // Keep any unknown values in the original input intact. Only the
+            // value under test decides whether this field accepts free text.
+            let tag = match replacement {
+                Value::Object(fields) => fields.values_mut().next().expect("one enum tag"),
+                value => value,
+            };
+            *tag = Value::from("kein Variantenname");
             if parses(free).is_some() {
                 continue;
             }
@@ -231,6 +234,28 @@ fn a_walk_reading_none_as_yes_is_caught() {
     assert!(check(&strict).is_empty());
 }
 
+#[cfg(feature = "role-nb")]
+#[test]
+fn an_unknown_sibling_preserves_the_free_text_probe() {
+    #[derive(Serialize, serde::Deserialize)]
+    struct Facts {
+        metering: mako_pruefung::Messtyp,
+        description: String,
+    }
+    assert!(
+        check(&Case {
+            name: "unknown sibling",
+            input: Facts {
+                metering: mako_pruefung::Messtyp::Unbekannt,
+                description: "known".into()
+            },
+            accepts: |_| true,
+            exempt: &[],
+        })
+        .is_empty()
+    );
+}
+
 // ── LF ────────────────────────────────────────────────────────────────────────
 
 #[cfg(feature = "role-lf")]
@@ -278,6 +303,7 @@ mod lf {
             keine_stilllegung: Bekannt::Nein,
             zrt_wechsel_mit_ermaechtigung: Bekannt::Nein,
             zuordnungsermaechtigung_deaktiviert: Bekannt::Ja,
+            zuordnungsermaechtigung_letzter_tag: None,
             vorlauffrist_eingehalten: Bekannt::Ja,
             vollmacht: Vollmacht::Wirksam,
             eigene_abmeldung_offen: false,
@@ -405,7 +431,10 @@ mod lf {
         f.extend(zwei(
             "E_0609 pruefe_abmeldung",
             anfrage(55_007, mako_pruefung::BKV_DEAKTIVIERUNG),
-            lage(),
+            LfVertragslage {
+                zuordnungsermaechtigung_letzter_tag: Some(date!(2026 - 07 - 31)),
+                ..lage()
+            },
             |z| ja(&mako_pruefung::pruefe_abmeldung(&z.anfrage, &z.lage)),
             &[UET],
         ));
@@ -883,7 +912,7 @@ mod nb {
             bilanzierungsgebiet: Some("11YB-TENNET----U".to_owned()),
             process_date,
             sparte: Sparte::Strom,
-            messtyp: Messtyp::Slp,
+            messtyp: Messtyp::Unbekannt,
             transaktionsgrund: Some("E03".to_owned()),
             marktlokationsart: Marktlokationsart::Verbrauchend,
             erzeugung: None,
@@ -1072,7 +1101,7 @@ mod nb {
                     grid_operator_gln: NB.to_owned(),
                     abmeldedatum: date!(2026 - 04 - 01),
                     sparte: Sparte::Strom,
-                    messtyp: Messtyp::Slp,
+                    messtyp: Messtyp::Unbekannt,
                     transaktionsgrund: Some("E03".to_owned()),
                     marktlokationsart: Marktlokationsart::Verbrauchend,
                     erzeugung: None,

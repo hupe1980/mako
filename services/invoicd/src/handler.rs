@@ -17,9 +17,7 @@
 //!
 //! A received INVOIC is a Buchungsbeleg (§ 147 Abs. 3 AO, § 14b UStG, 8-year
 //! retention). The receipt is written before the answer is sent, and a write
-//! failure **aborts the dispatch**: the event is dead-lettered and redelivered
-//! rather than answered off the record. The REMADV deadline is days; the audit
-//! obligation is eight years.
+//! failure aborts dispatch and asks for redelivery.
 //!
 //! # Nothing is dropped silently
 //!
@@ -39,7 +37,7 @@ use invoic_checker::{CheckConfig, CheckOutcome, CheckReport, InvoicCheckEngine};
 use mako_markt::makod_client::{ForwardCommand, MakodClient};
 use rubo4e::current::Rechnung;
 use secrecy::{ExposeSecret, SecretString};
-use time::OffsetDateTime;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
@@ -72,28 +70,22 @@ pub struct HandlerState {
 /// recorded in `invoic_dlq` rather than bounced back as an HTTP error that would
 /// be retried forever with the same result.
 ///
-/// The one exception is `503`, for the case where a redelivery *would* have a
-/// different result: reference data this service must have to check the invoice
-/// — a Preisblatt, the Mehr-/Mindermengenpreise, the accepted ESA-Angebot —
-/// could not be read. Then nothing is recorded and nothing is answered, and the
-/// sender's outbox retries with backoff (it dead-letters a 4xx and retries a
-/// 5xx). The alternative is a plausibility verdict reached without the price
-/// basis, which reads exactly like one reached with it.
+/// An invoice requires an authenticated occurrence and process UUID. A replay
+/// with a conflicting occurrence is refused. Storage and reference-data
+/// failures ask the sender's outbox for redelivery.
 pub async fn handle_webhook(
     State(state): State<HandlerState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    // The shared verifier also refuses a stale `webhook-timestamp`, so a
-    // captured POST cannot be replayed into the receipt store.
+    // Redelivery signs the original body with fresh transport headers.
     let secret = (*state.inbound_secret).as_ref().map(|s| s.expose_secret());
     if let Err(err) = mako_service::webhook::verify_configured_request(secret, &headers, &body) {
         warn!(%err, "invoicd: inbound webhook refused");
         return StatusCode::from(err).into_response();
     }
 
-    // `MarktEvent` implements only `Serialize`, so the envelope is read as
-    // generic JSON rather than coupling to an internal `Deserialize`.
+    // The subscription also receives other workflows. Require invoice fields only after routing.
     let Ok(event) = serde_json::from_slice::<serde_json::Value>(&body) else {
         warn!("invoicd: inbound webhook body is not JSON");
         return mako_service::ApiError::bad_request("invalid JSON").into_response();
@@ -101,7 +93,10 @@ pub async fn handle_webhook(
 
     let ce_type = event["type"].as_str().unwrap_or_default();
     let data = &event["data"];
-    let pid = data["pid"].as_u64().unwrap_or(0) as u32;
+    let pid = data["pid"]
+        .as_u64()
+        .and_then(|value| u32::try_from(value).ok())
+        .unwrap_or(0);
 
     if ce_type != mako_events::mako::PROCESS_INITIATED {
         debug!(
@@ -110,20 +105,17 @@ pub async fn handle_webhook(
         );
         return StatusCode::NO_CONTENT.into_response();
     }
-    if pid == mako_invoic::COMDIS_ABLEHNUNG_PID.as_u32() {
-        let Some(process_id) = event["subject"]
-            .as_str()
-            .and_then(|s| s.parse::<Uuid>().ok())
-        else {
-            warn!("invoicd: COMDIS 29001 has no parseable UUID subject — cannot correlate");
-            return StatusCode::NO_CONTENT.into_response();
-        };
-        return zweite_runde(&state, process_id, data).await.into_response();
-    }
     let disposition = disposition_for(pid);
-    if disposition == Disposition::NotInvoic {
-        debug!(pid, "invoicd: PID not answered by this service");
+    let comdis = pid == mako_invoic::COMDIS_ABLEHNUNG_PID.as_u32();
+    if !comdis && disposition == Disposition::NotInvoic {
         return StatusCode::NO_CONTENT.into_response();
+    }
+    if secret.is_none() {
+        return mako_service::ApiError::unauthorized(
+            "an invoice receipt requires a configured inbound webhook signing key",
+        )
+        .with_code("invoice_receipt_unverified")
+        .into_response();
     }
     let Some(process_id) = event["subject"]
         .as_str()
@@ -134,19 +126,39 @@ pub async fn handle_webhook(
             subject = event["subject"].as_str(),
             "invoicd: process.initiated has no parseable UUID subject — cannot correlate"
         );
-        return StatusCode::NO_CONTENT.into_response();
+        return mako_service::ApiError::unprocessable(
+            "invoice requires its process UUID in subject",
+        )
+        .with_code("invoice_identity_invalid")
+        .into_response();
     };
 
+    if comdis {
+        return zweite_runde(&state, process_id, data).await.into_response();
+    }
+    let Some(received_at) = event["time"]
+        .as_str()
+        .and_then(|value| OffsetDateTime::parse(value, &Rfc3339).ok())
+    else {
+        return mako_service::ApiError::bad_request(
+            "invoice event requires the original RFC 3339 receipt time",
+        )
+        .with_code("invoice_receipt_time_invalid")
+        .into_response();
+    };
     match disposition {
-        Disposition::Check(route) => process_invoic(&state, route, process_id, data)
-            .await
-            .into_response(),
+        Disposition::Check(route) => {
+            process_invoic(&state, route, process_id, data, received_at, false)
+                .await
+                .into_response()
+        }
         // An INVOIC this service cannot answer is recorded where the operator
         // looks for INVOICs that need a human, not acknowledged and dropped.
         Disposition::Refuse(reason) => {
             warn!(pid, %process_id, reason, "invoicd: INVOIC refused");
-            dead_letter(&state, process_id, pid, data, reason).await;
-            StatusCode::NO_CONTENT.into_response()
+            dead_letter(&state, process_id, pid, data, reason)
+                .await
+                .into_response()
         }
         Disposition::NotInvoic => StatusCode::NO_CONTENT.into_response(),
     }
@@ -170,8 +182,7 @@ struct Incoming {
     /// Kap. 4.5 stated on the wire; `MSB` is the Messstellenbetrieb billed
     /// toward NB or LF. One PID, three Use-Cases.
     rechnungstyp: Option<String>,
-    /// The day the invoice was received — what every „n WT nach Empfang der
-    /// Rechnung" counts from: the 10-Werktage Zahlungsziel floor and
+    /// The Berlin day of the authenticated original receipt anchors the 10-Werktage Zahlungsziel floor and
     /// `E_0264` Prüfschritte 20 and 70.
     eingangsdatum: time::Date,
 }
@@ -202,18 +213,23 @@ async fn process_invoic(
     route: &'static PidRoute,
     process_id: Uuid,
     data: &serde_json::Value,
+    received_at: OffsetDateTime,
+    recheck: bool,
 ) -> StatusCode {
     let pid = route.pid;
-    let incoming = match extract(state, route, process_id, data).await {
+    let Some(eingangsdatum) =
+        mako_fristen::checked_in_berlin(received_at).map(|local| local.date())
+    else {
+        return StatusCode::BAD_REQUEST;
+    };
+    let incoming = match extract(state, route, process_id, data, eingangsdatum).await {
         Ok(i) => i,
         Err(reason) => {
             warn!(pid, %process_id, %reason, "invoicd: INVOIC dead-lettered");
-            dead_letter(state, process_id, pid, data, &reason).await;
-            return StatusCode::NO_CONTENT;
+            return dead_letter(state, process_id, pid, data, &reason).await;
         }
     };
 
-    let received_at = OffsetDateTime::now_utc();
     let Checked {
         report,
         markt_antwort,
@@ -260,7 +276,7 @@ async fn process_invoic(
     //
     // A write failure aborts the dispatch. Answering an invoice that is not in
     // the audit trail trades an eight-year obligation for a deadline measured
-    // in days; the event is dead-lettered and `marktd` redelivers it.
+    // in days; a 503 asks `marktd` to redeliver it.
     let row = pg::ReceiptRow {
         process_id,
         invoice_ref: incoming.invoice_ref.clone(),
@@ -288,21 +304,17 @@ async fn process_invoic(
         ))
         .unwrap_or_else(|_| serde_json::json!([])),
     };
-    if let Err(err) = pg::upsert_receipt(&state.pool, &row).await {
-        warn!(
-            %err, %process_id, pid,
-            "invoicd: receipt persist failed — refusing to answer an invoice that is not in \
-             the § 147 AO audit trail; dead-lettering for redelivery"
-        );
-        dead_letter(
-            state,
-            process_id,
-            pid,
-            data,
-            &format!("receipt persist failed: {err}"),
-        )
-        .await;
-        return StatusCode::NO_CONTENT;
+    match pg::receipts::record_check(&state.pool, &row, recheck).await {
+        Ok(pg::receipts::CheckWrite::Recorded) => {}
+        Ok(pg::receipts::CheckWrite::Handled) => return StatusCode::NO_CONTENT,
+        Ok(pg::receipts::CheckWrite::ConflictingOccurrence) => {
+            warn!(%process_id, pid, %received_at, "invoicd: receipt conflicts with the original occurrence");
+            return StatusCode::CONFLICT;
+        }
+        Err(err) => {
+            warn!(%err, %process_id, pid, "invoicd: receipt not persisted, requesting redelivery");
+            return StatusCode::SERVICE_UNAVAILABLE;
+        }
     }
 
     // ── Answer the market partner — or deliberately do not ──────────────────
@@ -418,7 +430,13 @@ async fn process_invoic(
             serde_json::json!({ "invoice_ref": incoming.invoice_ref }),
         )
     };
-    let dispatched_at = dispatch(state, process_id, route, command, payload).await;
+    let dispatched_at = match dispatch(state, process_id, route, command, payload).await {
+        Ok(at) => at,
+        Err(err) => {
+            warn!(%err, %process_id, "invoicd: could not persist the answer, requesting redelivery");
+            return StatusCode::SERVICE_UNAVAILABLE;
+        }
+    };
 
     // Accepted or disputed: the ERP hears about every checked invoice. A
     // dispute is the outcome an accounts-payable team most needs.
@@ -455,7 +473,7 @@ async fn zweite_runde(
 ) -> StatusCode {
     let pid = mako_invoic::COMDIS_ABLEHNUNG_PID.as_u32();
     let Some(comdis_ref) = data["comdis_ref"].as_str().filter(|s| !s.is_empty()) else {
-        dead_letter(
+        return dead_letter(
             state,
             process_id,
             pid,
@@ -463,7 +481,6 @@ async fn zweite_runde(
             "COMDIS 29001 without its message reference",
         )
         .await;
-        return StatusCode::NO_CONTENT;
     };
     match pg::feststellungen::zweite_runde_eroeffnen(
         &state.pool,
@@ -494,8 +511,7 @@ async fn zweite_runde(
                 data,
                 "COMDIS 29001 for a process with no receipt — no invoice of ours to check again",
             )
-            .await;
-            StatusCode::NO_CONTENT
+            .await
         }
         Ok(pg::feststellungen::ZweiteRunde::KeineAbweisung(outcome)) => {
             dead_letter(
@@ -508,8 +524,7 @@ async fn zweite_runde(
                      went out (outcome {outcome})"
                 ),
             )
-            .await;
-            StatusCode::NO_CONTENT
+            .await
         }
         Err(err) => {
             warn!(%err, %process_id, "invoicd: second round not opened — asking for redelivery");
@@ -524,6 +539,7 @@ async fn extract(
     route: &PidRoute,
     process_id: Uuid,
     data: &serde_json::Value,
+    eingangsdatum: time::Date,
 ) -> Result<Incoming, String> {
     // The EDIFACT message reference is the business key `makod` routes the
     // answer command by. Without it the invoice can be checked but never
@@ -594,12 +610,16 @@ async fn extract(
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_owned),
-        sender_mp_id: data["sender_mp_id"].as_str().unwrap_or_default().to_owned(),
+        sender_mp_id: data["sender_mp_id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("sender_mp_id missing from invoice (NAD+MS)")?
+            .to_owned(),
         receiver_gln,
         malo_id,
         rechnung,
         rechnung_json,
-        eingangsdatum: mako_fristen::heute(),
+        eingangsdatum,
     })
 }
 
@@ -664,6 +684,16 @@ struct ReferenceDataUnavailable {
     what: String,
     /// What the client reported.
     detail: String,
+}
+
+impl From<sqlx::Error> for ReferenceDataUnavailable {
+    fn from(error: sqlx::Error) -> Self {
+        Self {
+            upstream: "invoicd",
+            what: "invoice receipt register".into(),
+            detail: error.to_string(),
+        }
+    }
 }
 
 impl std::fmt::Display for ReferenceDataUnavailable {
@@ -738,7 +768,7 @@ async fn run_check(
         });
     }
     if route.check == CheckKind::Messung && !invoic_checker::is_stornierung(&inc.rechnung) {
-        let billing_date = billing_date_of(&inc.rechnung);
+        let billing_date = billing_date_of(inc);
         let agreed = esa_preise(state, inc, billing_date).await?;
         // **The wire states the Use-Case.** `IMD+7081` = `KON` („Abrechnung von
         // Konfigurationen (Universalbestellprozess)") is the ESA billing of WiM
@@ -761,7 +791,7 @@ async fn run_check(
             // receipt store for every family, so it is answered here rather
             // than left defaulted.
             fakten.rechnungsnummer_bereits_verwendet =
-                rechnungsnummer_bereits_verwendet(state, inc, process_id).await;
+                rechnungsnummer_bereits_verwendet(state, inc, process_id).await?;
             // **Prüfschritt 40 is answerable, not assumed.** WiM Teil 2
             // UC 4.5.1: „Eine Rechnung referenziert auf die zugrundeliegende
             // Bestellung", and INVOIC AHB 1.0b makes `SG1 RFF+ACE` Muss on the
@@ -790,7 +820,7 @@ async fn run_check(
                     .is_some(),
                 None => false,
             };
-            feststellungen_einlesen(state, inc, process_id, &mut fakten).await;
+            feststellungen_einlesen(state, inc, process_id, &mut fakten).await?;
             return Ok(Checked {
                 report: InvoicCheckEngine::check_esa_rechnung(
                     &inc.sender_mp_id,
@@ -808,7 +838,7 @@ async fn run_check(
                         &agreed,
                         &fakten,
                     )
-                    .await,
+                    .await?,
                 ),
                 storno_antwort: None,
             });
@@ -826,12 +856,12 @@ async fn run_check(
             familie_fuer(route.pid, state.marktrolle, inc.rechnungstyp.as_deref())
             && familie != mako_pruefung::rechnung::ESA
         {
-            let mut fakten = preisblatt_b_fakten(state, inc, process_id).await;
-            feststellungen_einlesen(state, inc, process_id, &mut fakten).await;
+            let mut fakten = preisblatt_b_fakten(state, inc, process_id).await?;
+            feststellungen_einlesen(state, inc, process_id, &mut fakten).await?;
             return Ok(Checked {
                 report: run_report(state, route, inc).await?,
                 markt_antwort: Some(
-                    rechnungspruefung(state, process_id, familie, inc, &agreed, &fakten).await,
+                    rechnungspruefung(state, process_id, familie, inc, &agreed, &fakten).await?,
                 ),
                 storno_antwort: None,
             });
@@ -849,9 +879,6 @@ async fn run_check(
 /// with a COMDIS 29001 — the second (`E_0266`/`E_0276`/`E_0277`), whose
 /// Prüfschritt 1 reads [`invoic_checker::EmpfaengerFakten::einwaende_entkraeftet`].
 ///
-/// A round that cannot be read is the first: the second needs a COMDIS on
-/// record, and walking the first refuses nothing the second would accept
-/// without a judgement it does not have.
 async fn rechnungspruefung(
     state: &HandlerState,
     process_id: Uuid,
@@ -859,26 +886,21 @@ async fn rechnungspruefung(
     inc: &Incoming,
     agreed: &[(String, invoic_checker::amount::EuroAmount)],
     fakten: &invoic_checker::EmpfaengerFakten,
-) -> mako_pruefung::esa::RechnungsAntwort {
-    let runde = pg::feststellungen::runde_of(&state.pool, &state.tenant, process_id)
-        .await
-        .unwrap_or_else(|err| {
-            warn!(%err, %process_id, "invoicd: round unreadable — walking the first");
-            1
-        });
+) -> Result<mako_pruefung::esa::RechnungsAntwort, ReferenceDataUnavailable> {
+    let runde = pg::feststellungen::runde_of(&state.pool, &state.tenant, process_id).await?;
     let walk = if runde == 2 {
         invoic_checker::antwort_auf_erneute_rechnung
     } else {
         invoic_checker::antwort_auf_rechnung
     };
-    walk(
+    Ok(walk(
         familie,
         &inc.rechnung,
         agreed,
         fakten,
         &check_config_for(state, inc),
         mako_pruefung::HolidayCalendar::BdewMaKo,
-    )
+    ))
 }
 
 /// What the recipient's own records contribute to a **Preisblatt-B** invoice.
@@ -899,7 +921,7 @@ async fn preisblatt_b_fakten(
     state: &HandlerState,
     inc: &Incoming,
     process_id: Uuid,
-) -> invoic_checker::EmpfaengerFakten {
+) -> Result<invoic_checker::EmpfaengerFakten, ReferenceDataUnavailable> {
     let mut fakten = invoic_checker::EmpfaengerFakten::neu(inc.eingangsdatum);
     // Prüfschritt 40 — „Basiert die Rechnung auf einer Bestellung des
     // Rechnungsempfängers?" A Preisblatt-B Leistung is always billed against a
@@ -907,22 +929,20 @@ async fn preisblatt_b_fakten(
     // an invoice naming no order fails the step on the wire alone.
     fakten.bestellung_bekannt = inc.bestellung_ref.is_some();
     fakten.rechnungsnummer_bereits_verwendet =
-        rechnungsnummer_bereits_verwendet(state, inc, process_id).await;
-    fakten
+        rechnungsnummer_bereits_verwendet(state, inc, process_id).await?;
+    Ok(fakten)
 }
 
 /// Read what a person recorded for the Prüfschritte no INVOIC answers into
 /// `fakten`: the Leistungsnachweise of the invoice's order (310), and the
 /// statements made on this held invoice (310, 320, 330, 80).
 ///
-/// A store that does not answer leaves the steps as they were — open, which
-/// is the outcome an unanswered step already has; it never passes one.
 async fn feststellungen_einlesen(
     state: &HandlerState,
     inc: &Incoming,
     process_id: Uuid,
     fakten: &mut invoic_checker::EmpfaengerFakten,
-) {
+) -> Result<(), ReferenceDataUnavailable> {
     let mut nachweise = std::collections::HashMap::new();
     if let Some(bestellung) = inc.bestellung_ref.as_deref() {
         let kopf = inc
@@ -942,7 +962,7 @@ async fn feststellungen_einlesen(
                 (None, None) => kopf,
             };
             let Some((von, bis)) = zeitraum else { continue };
-            match pg::feststellungen::leistung_erbracht(
+            if let Some(erbracht) = pg::feststellungen::leistung_erbracht(
                 &state.pool,
                 &state.tenant,
                 &inc.sender_mp_id,
@@ -951,25 +971,16 @@ async fn feststellungen_einlesen(
                 von,
                 bis,
             )
-            .await
+            .await?
             {
-                Ok(Some(erbracht)) => {
-                    nachweise.insert(nr, erbracht);
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    warn!(%err, %process_id, "invoicd: Leistungsnachweise unreadable — Prüfschritt 310 stays open");
-                }
+                nachweise.insert(nr, erbracht);
             }
         }
     }
-    let festgestellt = pg::feststellungen::feststellungen_of(&state.pool, &state.tenant, process_id)
-        .await
-        .unwrap_or_else(|err| {
-            warn!(%err, %process_id, "invoicd: Feststellungen unreadable — their Prüfschritte stay open");
-            pg::feststellungen::Feststellungen::default()
-        });
+    let festgestellt =
+        pg::feststellungen::feststellungen_of(&state.pool, &state.tenant, process_id).await?;
     ergaenze_fakten(fakten, &nachweise, &festgestellt);
+    Ok(())
 }
 
 /// Merge the recorded answers into `fakten`. A statement on the invoice itself
@@ -1010,9 +1021,17 @@ pub async fn erneut_pruefen(
             gehalten.pid
         ));
     };
-    let status = process_invoic(state, route, gehalten.process_id, &gehalten.data).await;
-    if status == StatusCode::SERVICE_UNAVAILABLE {
-        return Err("the reference data the invoice is checked against is unavailable".to_owned());
+    let status = process_invoic(
+        state,
+        route,
+        gehalten.process_id,
+        &gehalten.data,
+        gehalten.received_at,
+        true,
+    )
+    .await;
+    if !status.is_success() {
+        return Err(format!("could not check the stored invoice ({status})"));
     }
     pg::feststellungen::outcome_of(&state.pool, &state.tenant, gehalten.process_id)
         .await
@@ -1022,46 +1041,32 @@ pub async fn erneut_pruefen(
 
 /// **Prüfschritt 50** — `A05`, „Rechnungsnummer wurde bereits verwendet".
 ///
-/// Answered from this service's own receipt store, which is the only place that
-/// knows. A lookup failure answers `false`: a database blip is not evidence
-/// that a number was reused, and `A05` on a correct invoice is a binding
-/// refusal to the market.
 async fn rechnungsnummer_bereits_verwendet(
     state: &HandlerState,
     inc: &Incoming,
     process_id: Uuid,
-) -> bool {
+) -> Result<bool, ReferenceDataUnavailable> {
     let Some(nummer) = inc.rechnung.rechnungsnummer.as_deref() else {
-        return false;
+        return Ok(false);
     };
-    match pg::receipts::rechnungsnummer_bereits_verwendet(
+    Ok(pg::receipts::rechnungsnummer_bereits_verwendet(
         &state.pool,
         &state.tenant,
         &inc.sender_mp_id,
         nummer,
         process_id,
     )
-    .await
-    {
-        Ok(v) => v,
-        Err(err) => {
-            warn!(%err, "invoicd: Rechnungsnummer-Dublettenprüfung fehlgeschlagen — Prüfschritt 50 wird nicht geprüft");
-            false
-        }
-    }
+    .await?)
 }
 
 /// The period an invoice settles decides which price sheet version applies.
 ///
-/// Falling back to today rather than a fixed date keeps a Rechnung with no
-/// dates at all comparing against the sheet in force now, instead of one from a
-/// hard-coded year that quietly stops existing.
-fn billing_date_of(rechnung: &Rechnung) -> time::Date {
-    rechnung
+fn billing_date_of(inc: &Incoming) -> time::Date {
+    inc.rechnung
         .billing_period()
         .map(|p| *p.start())
-        .or_else(|| rechnung.rechnungsdatum_date())
-        .unwrap_or_else(mako_fristen::heute)
+        .or_else(|| inc.rechnung.rechnungsdatum_date())
+        .unwrap_or(inc.eingangsdatum)
 }
 
 /// How this ESA answered the invoice a Stornorechnung cancels — `E_0267`
@@ -1077,7 +1082,7 @@ async fn esa_storno_fakten(
     state: &HandlerState,
     inc: &Incoming,
 ) -> Result<Option<invoic_checker::StornoEmpfaengerFakten>, ReferenceDataUnavailable> {
-    let billing_date = billing_date_of(&inc.rechnung);
+    let billing_date = billing_date_of(inc);
     if esa_preise(state, inc, billing_date).await?.is_empty() {
         return Ok(None);
     }
@@ -1087,18 +1092,18 @@ async fn esa_storno_fakten(
     // The receipt of the original carries the outcome we sent: `Ok` means a
     // Zahlungsavis went out, `Dispute` a Nicht-Zahlungsavis, and no row at all
     // means we never answered it.
-    let ursprungsantwort = match pg::receipt_outcome(&state.pool, &state.tenant, original).await {
-        Ok(Some(outcome)) if outcome == "Dispute" => {
-            mako_pruefung::esa::UrsprungsAntwort::Abgelehnt
-        }
-        Ok(Some(_)) => mako_pruefung::esa::UrsprungsAntwort::Zugestimmt,
-        Ok(None) => mako_pruefung::esa::UrsprungsAntwort::Unbeantwortet,
-        Err(e) => {
-            // Not a guess: without the original's outcome the tree cannot reach
-            // 70 or 80, and answering either way is wrong half the time.
-            warn!(error = %e, original, "invoicd: original receipt lookup failed — E_0267 skipped");
-            return Ok(None);
-        }
+    let ursprungsantwort = match pg::receipt_outcome(
+        &state.pool,
+        &state.tenant,
+        &inc.sender_mp_id,
+        &inc.receiver_gln,
+        original,
+    )
+    .await?
+    {
+        Some(outcome) if outcome == "Dispute" => mako_pruefung::esa::UrsprungsAntwort::Abgelehnt,
+        Some(_) => mako_pruefung::esa::UrsprungsAntwort::Zugestimmt,
+        None => mako_pruefung::esa::UrsprungsAntwort::Unbeantwortet,
     };
     Ok(Some(invoic_checker::StornoEmpfaengerFakten {
         ursprungsrechnung_bekannt: !matches!(
@@ -1165,7 +1170,7 @@ async fn run_report(
         ));
     }
 
-    let billing_date = billing_date_of(rechnung);
+    let billing_date = billing_date_of(inc);
 
     if route.check == CheckKind::Messung {
         // The ESA branch is decided in `run_check`, before this function runs:
@@ -1452,20 +1457,10 @@ async fn dispatch(
     route: &PidRoute,
     command: &str,
     payload: serde_json::Value,
-) -> Option<OffsetDateTime> {
-    // The payload is recorded before the attempt: a re-dispatch sends exactly
-    // it, and a market answer nobody could reproduce is not sent.
-    if let Err(err) =
-        pg::receipts::store_antwort(&state.pool, &state.tenant, process_id, &payload).await
-    {
-        warn!(%err, %process_id, "invoicd: answer not recorded — not sent; the receipt stays undispatched");
-        return None;
-    }
-    // One key per round: the second answer is a second command for the same
-    // process, not a replay of the first.
-    let runde = pg::feststellungen::runde_of(&state.pool, &state.tenant, process_id)
-        .await
-        .unwrap_or(1);
+) -> Result<Option<OffsetDateTime>, sqlx::Error> {
+    // Record precisely the answer to dispatch and read its round in the same write.
+    let runde =
+        pg::receipts::store_antwort(&state.pool, &state.tenant, process_id, &payload).await?;
     let key = if runde == 2 {
         Uuid::new_v5(&process_id, &[route.salt, b"/E_0266"].concat())
     } else {
@@ -1480,13 +1475,13 @@ async fn dispatch(
         payload,
     };
     match state.makod.post_command(&key, &cmd).await {
-        Ok(_) => Some(OffsetDateTime::now_utc()),
+        Ok(_) => Ok(Some(OffsetDateTime::now_utc())),
         Err(err) => {
             warn!(
                 %err, %process_id, pid = route.pid, command,
                 "invoicd: answer dispatch failed — receipt stays undispatched for re-dispatch"
             );
-            None
+            Ok(None)
         }
     }
 }
@@ -1502,7 +1497,7 @@ async fn dead_letter(
     pid: u32,
     data: &serde_json::Value,
     reason: &str,
-) {
+) -> StatusCode {
     let malo_id = data["malo_id"].as_str();
     let res = sqlx::query(
         r"INSERT INTO invoic_dlq (process_id, pid, malo_id, raw_event, failure_reason, tenant)
@@ -1528,7 +1523,9 @@ async fn dead_letter(
             %e, %process_id, pid, %reason, event = %data,
             "invoicd: dead-letter write failed — this INVOIC is recorded nowhere"
         );
+        return StatusCode::SERVICE_UNAVAILABLE;
     }
+    StatusCode::NO_CONTENT
 }
 
 // ── ERP notification ──────────────────────────────────────────────────────────
@@ -2011,6 +2008,21 @@ mod tests {
 
     /// A `HandlerState` whose only live upstream is the `marktd` at `url`.
     ///
+    fn signed_invoice_headers(body: &[u8]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in mako_service::webhook::configured_headers(
+            "test-invoice-key",
+            &Uuid::new_v4().to_string(),
+            OffsetDateTime::now_utc().unix_timestamp(),
+            body,
+        )
+        .unwrap()
+        {
+            headers.insert(name, value.parse().unwrap());
+        }
+        headers
+    }
+
     /// The pool is lazy and points nowhere: these paths run before anything is
     /// persisted, and a test that needed a database to prove a lookup failure
     /// would be testing the harness.
@@ -2023,7 +2035,7 @@ mod tests {
             ),
             makod: MakodClient::new("http://127.0.0.1:1", SecretString::from("k")),
             check_config: Arc::new(CheckConfig::default()),
-            inbound_secret: Arc::new(None),
+            inbound_secret: Arc::new(Some(SecretString::from("test-invoice-key"))),
             auto_dispute_threshold_raw: 0,
             pool: sqlx::PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none")
                 .expect("a lazy pool connects to nothing"),
@@ -2128,6 +2140,7 @@ mod tests {
         let event = serde_json::json!({
             "type": mako_events::mako::PROCESS_INITIATED,
             "subject": Uuid::new_v4().to_string(),
+            "time": "2026-03-31T22:30:00Z",
             "data": {
                 "pid": 31002,
                 "invoice_ref": "MSG-0001",
@@ -2136,10 +2149,11 @@ mod tests {
                 "rechnung": serde_json::to_value(Rechnung::default()).expect("a BO4E Rechnung"),
             },
         });
+        let body = serde_json::to_vec(&event).unwrap();
         let status = handle_webhook(
             axum::extract::State(state),
-            axum::http::HeaderMap::new(),
-            axum::body::Bytes::from(serde_json::to_vec(&event).expect("json")),
+            signed_invoice_headers(&body),
+            axum::body::Bytes::from(body),
         )
         .await
         .into_response()
@@ -2150,6 +2164,49 @@ mod tests {
             "an unchecked invoice is not a finished one — a 204 here drops it"
         );
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn invoice_receipt_requires_a_signed_representable_original_occurrence() {
+        let state = state_with_marktd("http://127.0.0.1:1");
+        let mut event = serde_json::json!({
+            "type": mako_events::mako::PROCESS_INITIATED,
+            "subject": Uuid::new_v4(), "data": {"pid": 31002}
+        });
+        for value in [None, Some("2026-04-01"), Some("9999-12-31T23:59:59Z")] {
+            if let Some(v) = value {
+                event["time"] = v.into();
+            }
+            let body = serde_json::to_vec(&event).unwrap();
+            let status = handle_webhook(
+                State(state.clone()),
+                signed_invoice_headers(&body),
+                body.into(),
+            )
+            .await
+            .into_response()
+            .status();
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+        event["time"] = "2026-03-31T22:30:00Z".into();
+        let body = serde_json::to_vec(&event).unwrap();
+        let auth = signed_invoice_headers(&body);
+        event["time"] = "2026-04-01T22:30:00Z".into();
+        let tampered = serde_json::to_vec(&event).unwrap();
+        let refused = handle_webhook(State(state.clone()), auth, tampered.into())
+            .await
+            .into_response()
+            .status();
+        assert_eq!(refused, StatusCode::UNAUTHORIZED);
+        let mut insecure = state;
+        insecure.inbound_secret = Arc::new(None);
+        assert_eq!(
+            handle_webhook(State(insecure), HeaderMap::new(), body.into())
+                .await
+                .into_response()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
     }
 
     /// An inbound INVOIC always names its receiver (NAD+MR); a payload without
@@ -2165,7 +2222,15 @@ mod tests {
             "sender_mp_id": "9900077000006",
             "rechnung": serde_json::to_value(Rechnung::default()).expect("a BO4E Rechnung"),
         });
-        let Err(reason) = extract(&state, route, Uuid::new_v4(), &data).await else {
+        let Err(reason) = extract(
+            &state,
+            route,
+            Uuid::new_v4(),
+            &data,
+            time::macros::date!(2026 - 04 - 01),
+        )
+        .await
+        else {
             panic!("an INVOIC without NAD+MR must not be checked");
         };
         assert!(reason.contains("receiver_gln"), "{reason}");

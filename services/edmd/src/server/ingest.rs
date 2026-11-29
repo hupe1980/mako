@@ -5,7 +5,7 @@ use super::*;
 // ── iMSys / SMGW 15-min direct push ─────────────────────────────────────────
 
 /// One 15-min (or other fixed-length) metered interval in a direct-push batch.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DirectInterval {
     /// Interval start (RFC 3339 UTC).  Must be an exact quarter-hour for iMSys.
@@ -30,6 +30,21 @@ pub struct DirectInterval {
 
 pub(crate) fn default_unit_kwh() -> String {
     "kWh".to_owned()
+}
+
+#[must_use = "an invalid delivery source must be refused before storage"]
+pub(super) fn push_source(
+    raw: Option<&str>,
+    default: IngestionSource,
+) -> ApiResult<IngestionSource> {
+    let Some(label) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(default);
+    };
+    IngestionSource::parse_push_source(label).ok_or_else(|| {
+        ApiError::unprocessable(format!("invalid delivery source `{label}`"))
+            .with_code("invalid_reading_source")
+            .with_fields(serde_json::json!({ "expected": IngestionSource::PUSH_SOURCES.map(IngestionSource::as_str) }))
+    })
 }
 
 /// Request body for `POST /api/v1/meter-reads/rlm/{malo_id}`
@@ -57,20 +72,15 @@ pub(crate) fn default_unit_kwh() -> String {
 ///
 /// For Gas, set `unit = "m3"` and supply `brennwert_kwh_per_m3` + `zustandszahl`
 /// for the Hs-based conversion.  The handler stores converted kWh_Hs values.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DirectPushRequest {
     /// Caller-supplied idempotency key (e.g. SMGW SN + timestamp).
     /// Re-submitting the same key returns 200 with the original result.
+    #[serde(skip_serializing)]
     pub session_id: Option<String>,
-    /// Ingestion source, from the [`IngestionSource`] vocabulary — `DIRECT_PUSH`
-    /// (Strom iMSys/SMGW), `DIRECT_GAS`, `IOT_PUSH`, `API_IMPORT`, `MANUAL`.
-    ///
-    /// Omit it and the endpoint's own default applies: `DIRECT_PUSH` for
-    /// `/rlm/{malo_id}`, `DIRECT_GAS` for `/gas/{malo_id}`. A value outside the
-    /// vocabulary is refused rather than coerced — a free-text label like `SMGW`
-    /// coerced to `MSCONS` would stamp EDIFACT provenance on a reading that
-    /// never went near it.
+    /// Delivery source (DIRECT_PUSH, DIRECT_GAS, IOT_PUSH or API_IMPORT).
+    /// Defaults to the endpoint's source.
     #[serde(default)]
     pub source: Option<String>,
     /// OBIS-Kennzahl (e.g. `"1-0:1.8.0"` for Wirkarbeit Tarif 1 + 2).
@@ -86,7 +96,7 @@ pub struct DirectPushRequest {
     // ── Gas-specific fields ─────────────────────────────────────────────────
     /// Brennwert (superior calorific value) in kWh/m³ — required when `unit = "m3"`.
     pub brennwert_kwh_per_m3: Option<Decimal>,
-    /// Zustandszahl (volume correction factor) — default 1.0 when absent.
+    /// Positive Zustandszahl, required for gas volume.
     pub zustandszahl: Option<Decimal>,
 
     /// MSCONS correction version this batch is delivered under (≥ 14 digits).
@@ -138,6 +148,7 @@ pub struct DirectPushRequest {
         (status = 400, description = "Malformed request", body = mako_service::ApiError),
         (status = 401, description = "No or unverifiable token", body = mako_service::ApiError),
         (status = 403, description = "Cedar refused the action", body = mako_service::ApiError),
+        (status = 409, description = "Session ID already bound to another request", body = mako_service::ApiError),
         (status = 422, description = "Refused on its content", body = mako_service::ApiError),
     )
 )]
@@ -180,6 +191,7 @@ pub async fn post_direct_reads_rlm(
         (status = 400, description = "Malformed request", body = mako_service::ApiError),
         (status = 401, description = "No or unverifiable token", body = mako_service::ApiError),
         (status = 403, description = "Cedar refused the action", body = mako_service::ApiError),
+        (status = 409, description = "Session ID already bound to another request", body = mako_service::ApiError),
         (status = 422, description = "Refused on its content", body = mako_service::ApiError),
     )
 )]
@@ -249,50 +261,29 @@ pub(crate) async fn post_direct_reads_inner(
     }
 
     let pool = state.repo.pool();
-    // The endpoint's own default applies when the caller states nothing, so the
-    // gas door records `DIRECT_GAS`. It could not before: `source` carried a
-    // serde default of `"DIRECT_PUSH"`, which is never empty, so `source_default`
-    // was unreachable and every gas push was filed as an electricity one.
-    let ingestion_source = match req
-        .source
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        None => source_default,
-        Some(raw) => match IngestionSource::parse_db_str(raw) {
-            Some(s) => s,
-            None => {
-                return ApiError::unprocessable_with(
-                    format!("unknown source `{raw}`"),
-                    serde_json::json!({ "expected": IngestionSource::ALL
-                            .iter().map(|s| s.as_str()).collect::<Vec<_>>() }),
-                )
-                .into_response();
-            }
-        },
+    let ingestion_source = match push_source(req.source.as_deref(), source_default) {
+        Ok(source) => source,
+        Err(error) => return error.into_response(),
     };
     let source = ingestion_source.as_str();
 
     // ── Claim the session ───────────────────────────────────────────────────
-    let session_id = req.session_id.clone().unwrap_or_else(|| {
-        // Auto-generate from malo_id + first interval timestamp
-        req.intervals
-            .first()
-            .map(|iv| format!("{malo_id}-{}", iv.from))
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
-    });
+    let digest =
+        match super::session::fingerprint(&state.tenant, malo_id, source_default.as_str(), &req) {
+            Ok(digest) => digest,
+            Err(error) => return error.into_response(),
+        };
+    let session_id = req.session_id.clone().unwrap_or_else(|| digest.clone());
 
-    // Claim the key before any work: the claim *is* the insert, so two
-    // simultaneous requests carrying one session id cannot both read "new".
     let session = super::session::Session {
+        request_sha256: &digest,
         tenant: &state.tenant,
         session_id: &session_id,
         malo_id,
         source,
     };
-    match super::session::claim(pool, session).await {
-        Ok(super::session::Claim::Claimed | super::session::Claim::Resumed) => {}
+    let arrival = match super::session::claim(pool, session).await {
+        Ok(super::session::Claim::Pending(arrival)) => arrival,
         Ok(super::session::Claim::Committed {
             quality_summary, ..
         }) => {
@@ -307,15 +298,13 @@ pub(crate) async fn post_direct_reads_inner(
             )
                 .into_response();
         }
-        Ok(super::session::Claim::MaloMismatch { recorded }) => {
-            return super::session::malo_mismatch(&session_id, malo_id, &recorded);
-        }
+        Ok(super::session::Claim::Conflict) => return super::session::conflict(),
         // A failed claim is not evidence that the session is new. Re-ingesting on
         // a transient database error would be safe for the readings, which
         // upsert, but it would also re-emit the CloudEvents that trigger a
         // billing recompute downstream.
         Err(e) => return super::session::unverifiable(malo_id, "rlm-direct-push", &e),
-    }
+    };
 
     // ── Interval validation + kWh conversion ────────────────────────────────
     // Gas m³ → kWh_Hs via `metering::gas::conversion::gas_m3_to_kwh_hs`
@@ -327,7 +316,6 @@ pub(crate) async fn post_direct_reads_inner(
         "GAS" => metering::Sparte::Gas,
         _ => metering::Sparte::Strom,
     };
-    let z = req.zustandszahl.unwrap_or(Decimal::ONE);
 
     // Each accepted interval with the value it is stored as — the unit
     // rescaled and gas converted to kWh_Hs — so the scorer and the store see
@@ -385,15 +373,14 @@ pub(crate) async fn post_direct_reads_inner(
             continue;
         }
         let converts = msparte.requires_conversion() && scale.unit() == msparte.measured_unit();
-        if converts && req.brennwert_kwh_per_m3.is_none() {
-            validation_errors.push(format!(
-                "interval from={}: brennwert_kwh_per_m3 is required when submitting gas in m³ \
-                 (§25 Nr. 4 MessEV); submit unit=kWh to supply pre-converted values",
-                iv.from
-            ));
-            rejected_count += 1;
-            continue;
-        }
+        let factors = if converts {
+            match super::convert::gas_factors(req.brennwert_kwh_per_m3, req.zustandszahl) {
+                Ok(pair) => Some(pair),
+                Err(error) => return error.into_response(),
+            }
+        } else {
+            None
+        };
         if let Some(q) = iv.quality.as_deref()
             && quality_flag_from_wire(q).is_none()
         {
@@ -409,14 +396,10 @@ pub(crate) async fn post_direct_reads_inner(
         // required rather than defaulted, since it varies by supply area and
         // month and a national average would systematically mis-bill an L-Gas
         // network.
-        let stored = scale
-            .apply(iv.value)
-            .and_then(|rescaled| match req.brennwert_kwh_per_m3 {
-                Some(hs) if converts => {
-                    metering::gas::conversion::gas_m3_to_kwh_hs(rescaled, hs, z)
-                }
-                _ => Some(rescaled),
-            });
+        let stored = scale.apply(iv.value).and_then(|rescaled| match factors {
+            Some((hs, z)) => metering::gas::conversion::gas_m3_to_kwh_hs(rescaled, hs, z),
+            None => Some(rescaled),
+        });
         let Some(stored) = stored else {
             validation_errors.push(format!(
                 "interval from={}: value {} {} leaves the decimal range once converted",
@@ -529,7 +512,11 @@ pub(crate) async fn post_direct_reads_inner(
             .with_capacity_kw(req.max_plant_power_kw),
     );
 
-    if let Err(e) = state.repo.store_reads(validated).await {
+    if let Err(e) = state
+        .repo
+        .store_reads(validated.with_arrival(arrival))
+        .await
+    {
         tracing::warn!(malo_id, error = %e, "edmd: direct push batch not stored");
         return crate::handler::ingest_refusal(e, format!("direct push for MaLo {malo_id}"))
             .into_response();
@@ -550,29 +537,13 @@ pub(crate) async fn post_direct_reads_inner(
     .await;
 
     // ── Commit the session ──────────────────────────────────────────────────
-    if let Err(e) = super::session::commit(
-        pool,
-        session,
-        super::session::Committed {
-            obis_code,
-            interval_count: i32::try_from(accepted.len()).unwrap_or(i32::MAX),
-            period_from: Some(period_start),
-            period_to: Some(period_end),
-            quality_summary: Some(quality_json.clone()),
-            ..Default::default()
-        },
-    )
-    .await
-    {
-        return super::session::commit_failed(malo_id, "rlm-direct-push", &e);
-    }
 
     // ── Recompute billing period aggregates ─────────────────────────────────
     // After a direct push, the cached meter_billing_periods aggregate for the
     // affected period is refreshed by `store_reads` (cache invalidation) plus the
     // read-through `billing_period()` path, so billingd picks up the new data.
-    let period_from_date = period_start.date();
-    let period_to_date = period_end.date();
+    let period_from_date = mako_fristen::berlin_date(period_start);
+    let period_to_date = mako_fristen::berlin_date(period_end - time::Duration::NANOSECOND);
 
     // No manual recompute here: `store_reads` above already invalidated the
     // cached `meter_billing_periods` aggregate for the affected window, and
@@ -592,13 +563,11 @@ pub(crate) async fn post_direct_reads_inner(
         correlation_id: &correlation_id,
         causation_id: &session_id,
         sparte: Some(sparte_str),
-        period_from: accepted.first().map(|(r, _)| r.from),
-        period_to: accepted.last().map(|(r, _)| r.to),
+        period_from: Some(period_start),
+        period_to: Some(period_end),
         validation: &validation,
         hampel: Some(quality_json.clone()),
     };
-    crate::server::quality_alert::raise_quality_warning(state.repo.pool(), &state.tenant, &alert)
-        .await;
 
     // `de.mako.messwert.reading.direct.stored` is what tells `billingd` to recompute,
     // so it is enqueued for every stored batch — not only when a webhook happens
@@ -624,7 +593,23 @@ pub(crate) async fn post_direct_reads_inner(
     .extension("tenantid", state.tenant.clone())
     .extension("correlationid", correlation_id.clone())
     .extension("causationid", session_id.clone());
-    state.emit(&stored_ce).await;
+    if let Err(e) = super::session::commit(
+        pool,
+        session,
+        super::session::Committed {
+            obis_code,
+            interval_count: i32::try_from(accepted.len()).unwrap_or(i32::MAX),
+            period_from: Some(period_start),
+            period_to: Some(period_end),
+            quality_summary: Some(quality_json.clone()),
+            ..Default::default()
+        },
+        &[alert.event(session.tenant), Some(stored_ce)],
+    )
+    .await
+    {
+        return super::session::commit_failed(session, &e);
+    }
 
     let status = if alert.is_warning() {
         StatusCode::ACCEPTED // 202 — stored but with quality warnings
@@ -980,7 +965,11 @@ pub async fn post_corrections(
         }
     }
 
-    match state.repo.store_corrections(&req.corrections).await {
+    match state
+        .repo
+        .store_corrections(resource_tenant, &req.corrections)
+        .await
+    {
         Ok(correction_ids) => {
             let count = correction_ids.len();
             tracing::info!(
@@ -1023,11 +1012,12 @@ pub async fn post_corrections(
 /// through [`crate::domain::ValidatedReads`]) before it is stored, and the
 /// findings are written to `quality_warnings` on the intervals they name, in
 /// the same statement as the readings themselves.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BulkReadRequest {
     /// Idempotency key — re-submitting the same `session_id` is a no-op if already committed.
     #[serde(default)]
+    #[serde(skip_serializing)]
     pub session_id: Option<String>,
     /// Energy commodity (STROM or GAS).
     pub sparte: String,
@@ -1040,8 +1030,7 @@ pub struct BulkReadRequest {
     /// the caller says which it is.
     #[serde(default)]
     pub obis_code: Option<String>,
-    /// Ingestion source from the [`IngestionSource`] vocabulary. Default:
-    /// `API_IMPORT`. A value outside it is refused rather than coerced.
+    /// Delivery source (DIRECT_PUSH, DIRECT_GAS, IOT_PUSH or API_IMPORT). Defaults to API_IMPORT.
     #[serde(default)]
     pub source: Option<String>,
     /// The interval readings.
@@ -1071,7 +1060,7 @@ pub struct BulkReadRequest {
 }
 
 /// One interval in a bulk read batch.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BulkReadEntry {
     /// Interval start (RFC 3339 UTC).
@@ -1092,9 +1081,8 @@ pub struct BulkReadEntry {
 ///
 /// Batch ingestion endpoint. Accepts up to 50 000 intervals per request.
 ///
-/// The whole batch is validated, register by register, and then written in one statement, so
-/// `stored_count` reflects rows that actually committed and a failure leaves
-/// nothing behind for the caller to reconcile.
+/// A mixed-tier refusal returns the split instant and a zero stored count. A storage
+/// failure returns the session ID for retry and leaves the committed count unknown.
 ///
 /// Returns a summary of stored intervals and any validation issues.
 #[utoipa::path(
@@ -1110,6 +1098,7 @@ pub struct BulkReadEntry {
         (status = 400, description = "Malformed request", body = mako_service::ApiError),
         (status = 401, description = "No or unverifiable token", body = mako_service::ApiError),
         (status = 403, description = "Cedar refused the action", body = mako_service::ApiError),
+        (status = 409, description = "Session ID already bound to another request", body = mako_service::ApiError),
         (status = 422, description = "Refused on its content", body = mako_service::ApiError),
     )
 )]
@@ -1148,40 +1137,26 @@ pub async fn post_bulk_reads(
             .into_response();
     };
     let sparte = sparte_enum.as_str();
-    let ingestion_source = match req
-        .source
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        None => IngestionSource::ApiImport,
-        Some(raw) => match IngestionSource::parse_db_str(raw) {
-            Some(s) => s,
-            None => {
-                return ApiError::unprocessable(format!("unknown source `{raw}`"))
-                    .with_fields(serde_json::json!({ "expected": IngestionSource::ALL
-                            .iter().map(|s| s.as_str()).collect::<Vec<_>>() }))
-                    .into_response();
-            }
-        },
+    let ingestion_source = match push_source(req.source.as_deref(), IngestionSource::ApiImport) {
+        Ok(source) => source,
+        Err(error) => return error.into_response(),
     };
     let source = ingestion_source.as_str();
-    let session_id = req
-        .session_id
-        .clone()
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let digest = match super::session::fingerprint(&state.tenant, &malo_id, "bulk-import", &req) {
+        Ok(digest) => digest,
+        Err(error) => return error.into_response(),
+    };
+    let session_id = req.session_id.clone().unwrap_or_else(|| digest.clone());
 
-    // Claim the key before any work. Only a committed session is a duplicate:
-    // an attempt that never committed stays `partial` and is taken over here,
-    // so a wholly failed import remains retryable under its own key.
     let session = super::session::Session {
+        request_sha256: &digest,
         tenant: &state.tenant,
         session_id: &session_id,
         malo_id: &malo_id,
         source,
     };
-    match super::session::claim(state.repo.pool(), session).await {
-        Ok(super::session::Claim::Claimed | super::session::Claim::Resumed) => {}
+    let arrival = match super::session::claim(state.repo.pool(), session).await {
+        Ok(super::session::Claim::Pending(arrival)) => arrival,
         Ok(super::session::Claim::Committed { interval_count, .. }) => {
             return (
                 StatusCode::OK,
@@ -1193,11 +1168,9 @@ pub async fn post_bulk_reads(
             )
                 .into_response();
         }
-        Ok(super::session::Claim::MaloMismatch { recorded }) => {
-            return super::session::malo_mismatch(&session_id, &malo_id, &recorded);
-        }
+        Ok(super::session::Claim::Conflict) => return super::session::conflict(),
         Err(e) => return super::session::unverifiable(&malo_id, "bulk-import", &e),
-    }
+    };
 
     let mut batch: Vec<MeterRead> = Vec::with_capacity(req.reads.len());
 
@@ -1286,15 +1259,18 @@ pub async fn post_bulk_reads(
 
     // One batched statement, so the count reported is the count committed.
     let stored = validated.len();
-    if let Err(e) = state.repo.store_reads(validated).await {
-        // Nothing committed: the batch is one statement. The body says so, so
-        // the caller resubmits under the same `session_id`.
-        return crate::handler::ingest_refusal(
-            e,
-            format!("bulk import batch for MaLo {malo_id} not stored"),
-        )
-        .with_fields(serde_json::json!({ "stored_count": 0, "session_id": session_id }))
-        .into_response();
+    if let Err(e) = state
+        .repo
+        .store_reads(validated.with_arrival(arrival))
+        .await
+    {
+        let refused = crate::handler::ingest_refusal(e, format!("bulk import for MaLo {malo_id}"));
+        let fields = if refused.code() == Some("mixed_tier_batch") {
+            serde_json::json!({ "stored_count": 0, "session_id": session_id })
+        } else {
+            serde_json::json!({ "session_id": session_id })
+        };
+        return refused.with_fields(fields).into_response();
     }
 
     if let Some(q) = &hampel {
@@ -1310,22 +1286,6 @@ pub async fn post_bulk_reads(
     });
 
     // Persist session record
-    if let Err(e) = super::session::commit(
-        state.repo.pool(),
-        session,
-        super::session::Committed {
-            obis_code: req.obis_code.as_deref(),
-            interval_count: i32::try_from(stored).unwrap_or(i32::MAX),
-            period_from,
-            period_to,
-            quality_summary: Some(issues_summary.clone()),
-            ..Default::default()
-        },
-    )
-    .await
-    {
-        return super::session::commit_failed(&malo_id, "bulk-import", &e);
-    }
 
     // The V-rule verdict has to reach the operator: a bare 201 would report a
     // month of corrected readings the same way whether the file is clean or
@@ -1343,8 +1303,23 @@ pub async fn post_bulk_reads(
             .as_ref()
             .map(|q| crate::server::hampel_summary(&q.report)),
     };
-    crate::server::quality_alert::raise_quality_warning(state.repo.pool(), &state.tenant, &alert)
-        .await;
+    if let Err(e) = super::session::commit(
+        state.repo.pool(),
+        session,
+        super::session::Committed {
+            obis_code: req.obis_code.as_deref(),
+            interval_count: i32::try_from(stored).unwrap_or(i32::MAX),
+            period_from,
+            period_to,
+            quality_summary: Some(issues_summary.clone()),
+            ..Default::default()
+        },
+        &[alert.event(session.tenant)],
+    )
+    .await
+    {
+        return super::session::commit_failed(session, &e);
+    }
 
     (
         if alert.is_warning() {

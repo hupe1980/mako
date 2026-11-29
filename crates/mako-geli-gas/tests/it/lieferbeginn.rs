@@ -89,6 +89,8 @@ async fn happy_path_full_lifecycle() {
     // Step 2: Send positive Antwort → AntwortGesendet
     p.run(
         GasSupplierChangeCommand::SendAntwort {
+            bilanzierungsbeginn: None,
+            beendigung: None,
             accepted: true,
             antwort_code: "E15".to_owned(),
             antwort_ebd: None,
@@ -150,6 +152,8 @@ async fn negative_antwort_rejects_process() {
 
     p.run(
         GasSupplierChangeCommand::SendAntwort {
+            bilanzierungsbeginn: None,
+            beendigung: None,
             accepted: false,
             antwort_code: "E17".to_owned(),
             antwort_ebd: None,
@@ -286,6 +290,8 @@ async fn deadline_on_active_is_absorbed() {
         .unwrap();
     p.run(
         GasSupplierChangeCommand::SendAntwort {
+            bilanzierungsbeginn: None,
+            beendigung: None,
             accepted: true,
             antwort_code: "E15".to_owned(),
             antwort_ebd: None,
@@ -332,6 +338,8 @@ async fn send_antwort_from_new_is_rejected() {
     let result = p
         .run(
             GasSupplierChangeCommand::SendAntwort {
+                bilanzierungsbeginn: None,
+                beendigung: None,
                 accepted: true,
                 antwort_code: "E15".to_owned(),
                 antwort_ebd: None,
@@ -363,6 +371,8 @@ async fn projection_tracks_full_lifecycle() {
         .unwrap();
     p.run(
         GasSupplierChangeCommand::SendAntwort {
+            bilanzierungsbeginn: None,
+            beendigung: None,
             accepted: true,
             antwort_code: "E15".to_owned(),
             antwort_ebd: None,

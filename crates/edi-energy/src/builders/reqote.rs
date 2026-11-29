@@ -265,7 +265,7 @@ impl<S, R> ReqoteBuilder<S, R> {
         self
     }
 
-    /// Set the SG14 contact — emits `CTA+IC+:<name>` and `COM+<comm>:EM`.
+    /// Set the SG14 contact — emits `CTA+IC+:<name>` and the matching EM or TE channel.
     pub fn contact(mut self, name: impl Into<String>, comm: impl Into<String>) -> Self {
         self.inner.contact = Some((name.into(), comm.into()));
         self
@@ -315,7 +315,33 @@ impl<S, R> ReqoteBuilder<S, R> {
         self
     }
 
+    #[must_use = "a configured delivery target requires a product line"]
+    fn check_smgw_line(&self) -> Result<(), Error> {
+        let Some((ipv4, ipv6, _, _)) = &self.inner.smgw_delivery else {
+            return Ok(());
+        };
+        if ipv4.trim().is_empty() || ipv6.trim().is_empty() {
+            return Err(Error::Serialize(
+                "FTX+Z17 requires both the IPv4 and the IPv6 endpoint".into(),
+            ));
+        }
+        if self
+            .inner
+            .products
+            .iter()
+            .filter(|(qualifier, _)| qualifier == "Z68")
+            .count()
+            != 1
+        {
+            return Err(Error::Serialize(
+                "SMGW delivery requires exactly one Z68 product line".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn to_bytes(&self) -> Result<Vec<u8>, Error> {
+        self.check_smgw_line()?;
         // `DTM+137` is DE 2379 format `303` on every REQOTE Anwendungsfall the
         // AHB defines (1.1 Kap. 4.2 for PID 35002, Kap. 4.3 for 35003), with condition
         // `[931]` fixing the zone to `+00`.
@@ -388,7 +414,7 @@ impl<S, R> ReqoteBuilder<S, R> {
         // sender's `SG11`.
         if let Some((name, comm)) = &self.inner.contact {
             emit_comp!(w, "CTA", ["IC"], ["", name]);
-            emit_comp!(w, "COM", [comm, "EM"]);
+            emit_comp!(w, "COM", [comm, super::contact_channel(comm)?]);
         }
         if let Some(id) = &self.inner.receiver_id {
             emit_comp!(
@@ -437,8 +463,8 @@ impl<S, R> ReqoteBuilder<S, R> {
                 && let Some((ipv4, ipv6, issuer, subject)) = &self.inner.smgw_delivery
             {
                 emit_comp!(w, "FTX", ["Z17"], [""], [""], [ipv4, ipv6]);
-                emit_seg!(w, "FTX", "Z24", "", "", issuer);
-                emit_seg!(w, "FTX", "Z23", "", "", subject);
+                super::write_free_text(&mut w, "Z24", issuer)?;
+                super::write_free_text(&mut w, "Z23", subject)?;
                 // ── SG28: Schwellwerte ───────────────────────────────────────
                 // `CCI+Z60++<7037>:::<oberer 7036>:<unterer 7036>` — C240's
                 // 1131 and 3055 are unused, which is what the `:::` skips.

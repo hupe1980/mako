@@ -50,26 +50,49 @@ pub(crate) fn check(text: &str, empfangen: Option<&str>) -> Value {
         Err(e) => return refused("zeichenrepertoire_ungueltig", e.to_string()),
     };
     let offsets = BrowserOffsets::new(source, bom);
-    let mut nachrichten = Vec::new();
-    for parsed in edi_energy::parse_interchange(bytes.as_ref()) {
-        match parsed {
-            Ok(msg) => nachrichten.push(nachricht(&msg, empfangen, &offsets)),
-            Err(e) if nachrichten.is_empty() => {
+    let input = bytes.as_ref();
+    let wrapped = edifact::from_bytes(input)
+        .next()
+        .is_some_and(|seg| seg.is_ok_and(|s| s.tag == "UNB"));
+    let nachrichten: Vec<Value> = if wrapped {
+        match edi_energy::Parser::new().parse_interchange_full(input) {
+            Ok(envelope) if envelope.is_structurally_valid() => envelope
+                .messages
+                .iter()
+                .map(|m| nachricht(&m.message, empfangen, &offsets))
+                .collect(),
+            Ok(_) => {
+                return refused(
+                    "umschlag_ungueltig",
+                    "Prüfe Anzahl und Kontrollreferenz in UNB und UNZ.",
+                );
+            }
+            Err(e) => return refused("umschlag_ungueltig", e.to_string()),
+        }
+    } else {
+        let mut parsed = edi_energy::parse_interchange(input);
+        match (parsed.next(), parsed.next()) {
+            (Some(Ok(msg)), None) => vec![nachricht(&msg, empfangen, &offsets)],
+            (Some(Err(e)), _) | (_, Some(Err(e))) => {
                 return refused("keine_edifact_nachricht", e.to_string());
             }
-            Err(e) => {
-                nachrichten.push(json!({ "fehler": e.to_string() }));
-                break;
+            (_, Some(Ok(_))) => {
+                return refused(
+                    "umschlag_ungueltig",
+                    "Mehrere Nachrichten brauchen einen gemeinsamen UNB/UNZ-Umschlag.",
+                );
             }
+            (None, None) => Vec::new(),
         }
-    }
+    };
     if nachrichten.is_empty() {
         return refused(
             "keine_edifact_nachricht",
             "Die Eingabe enthält keine Nachricht (UNH … UNT).",
         );
     }
-    json!({ "ok": { "nachrichten": nachrichten } })
+    let sendbar = nachrichten.iter().all(|msg| msg["sendbar"] == true);
+    json!({ "ok": { "sendbar": sendbar, "nachrichten": nachrichten } })
 }
 
 /// The parser reports UTF-8 offsets after decoding the declared wire repertoire.
@@ -110,11 +133,11 @@ fn nachricht(
     let profile = typ
         .zip(release)
         .and_then(|(t, r)| ReleaseRegistry::global().profile(t, r).ok());
-    let pid = msg.detect_pruefidentifikator().ok().map(|p| p.as_u32());
+    let report = msg.validate();
+    let pid = report.as_ref().ok().and_then(|r| r.pruefidentifikator());
     let af = profile.zip(pid).and_then(|(p, pid)| p.anwendungsfall(pid));
     let segments = msg.segments();
 
-    let report = msg.validate();
     let gueltig = report.as_ref().is_ok_and(|r| r.is_valid());
     let befunde: Vec<Value> = match &report {
         Ok(r) => r
@@ -158,6 +181,8 @@ fn nachricht(
         "empfaenger": msg.nad_receiver(),
         "nachrichtenreferenz": msg.message_ref(),
         "gueltig": gueltig,
+        "sendbar": report.as_ref().is_ok_and(|r| r.is_sendable()),
+        "ahb_geprueft": report.as_ref().is_ok_and(|r| r.ahb_rules_applied()),
         "sparte": ist_gas(release.map(|r| r.track()), msg.nad_sender()).map(|g| if g { "Gas" } else { "Strom" }),
         "aperak": aperak(typ, ist_gas(release.map(|r| r.track()), msg.nad_sender()), gueltig),
         "segmente": segmente(segments, profile, af, offsets),
@@ -281,6 +306,14 @@ fn befund(
             let pos = usize::try_from(issue.segment_position?).ok()?;
             Some(unh + pos - 1).filter(|i| *i < segments.len())
         });
+    let span = segment
+        .and_then(|idx| {
+            segments
+                .get(idx)?
+                .get_element(usize::from(issue.element_index?))?
+                .component_span(usize::from(issue.component_index?))
+        })
+        .or(issue.span);
     let bedingungen: Vec<Value> = profile
         .map(|p| {
             bedingung_nummern(&issue.message)
@@ -300,8 +333,8 @@ fn befund(
         "text": issue.message,
         "regel": issue.rule_id,
         "segment": segment,
-        "start": issue.span.map(|s| offsets.at(s.start)),
-        "end": issue.span.map(|s| offsets.at(s.end)),
+        "start": span.map(|s| offsets.at(s.start)),
+        "end": span.map(|s| offsets.at(s.end)),
         "bedingungen": bedingungen,
     })
 }

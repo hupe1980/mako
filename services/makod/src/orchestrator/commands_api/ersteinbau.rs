@@ -1,11 +1,5 @@
-//! WiM Strom Teil 1 Kap. 3.5 — Ersteinbau eines iMS in eine bestehende
-//! Messlokation, the two outbound legs (IFTSTA 21029, 21030/21031).
-//!
-//! The gMSB opens the Vorgang with its Vorabinformation 21029 to the wMSB and
-//! waits for the `E_0233` answer; the wMSB answers an inbound 21029 with 21030
-//! (Zustimmung) or 21031 (Bestandsschutz / Eigenausbau). Both are keyed on the
-//! **Messlokation** — the `LOC+172` the inbound leg is resumed by
-//! (`extract_malo_from_msg`).
+//! Ersteinbau eines iMS: gMSB announcements, wMSB decisions and LF/NB notices.
+//! WiM Strom Teil 1, Kap. 3.5.2, pp. 61–64.
 
 use mako_wim::ersteinbau::{ErsteinbauCommand, WimErsteinbauWorkflow};
 
@@ -29,6 +23,12 @@ struct VorabinformationBody {
 struct AntwortBody {
     /// The Messlokation the Vorabinformation named.
     melo_id: String,
+    /// Announcing gMSB from NAD+MS.
+    gmsb_mp_id: String,
+    /// BGM document number of the addressed 21029.
+    vorabinformation_ref: String,
+    /// CNI Vorgangsnummer within that document.
+    vorgangsnummer: String,
     /// The `E_0233` code — `A03` rides 21030, `A01`/`A02`/`A04` ride 21031.
     antwortcode: String,
 }
@@ -39,6 +39,12 @@ struct AntwortBody {
 struct ScheiternBody {
     /// The Messlokation of the failed Eigenausbau.
     melo_id: String,
+    /// Announcing gMSB from NAD+MS.
+    gmsb_mp_id: String,
+    /// BGM document number of the addressed 21029.
+    vorabinformation_ref: String,
+    /// CNI Vorgangsnummer within that document.
+    vorgangsnummer: String,
     /// `SG15 STS` DE 9013 — `Z74` kein Zugang or `Z75` Kommunikationsstörung.
     grund: String,
     /// Why, for the audit trail.
@@ -59,11 +65,11 @@ fn melo(raw: &str) -> Result<MeLo, DispatchError> {
 
 /// `YYYY-MM-DD` or `YYYYMMDD` in, the date out.
 fn umstellungsdatum(raw: &str) -> Result<time::Date, DispatchError> {
-    let compact: String = raw.chars().filter(|c| *c != '-').collect();
     time::Date::parse(
-        &compact,
-        time::macros::format_description!("[year][month][day]"),
+        raw,
+        time::macros::format_description!("[year]-[month]-[day]"),
     )
+    .or_else(|_| time::Date::parse(raw, time::macros::format_description!("[year][month][day]")))
     .map_err(|e| {
         DispatchError::InvalidPayload(format!(
             "\"umstellungszeitpunkt\" {raw:?} is not a date as YYYY-MM-DD or YYYYMMDD: {e}"
@@ -77,7 +83,11 @@ pub(super) fn cmd_wim_ersteinbau_vorabinformation_senden<'a>(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
 > {
-    Box::pin(dispatch_wim_ersteinbau_vorabinformation(s, p))
+    Box::pin(dispatch_wim_ersteinbau_vorabinformation(
+        s,
+        p,
+        time::OffsetDateTime::now_utc(),
+    ))
 }
 
 pub(super) fn cmd_wim_ersteinbau_beantworten<'a>(
@@ -89,30 +99,23 @@ pub(super) fn cmd_wim_ersteinbau_beantworten<'a>(
     Box::pin(dispatch_wim_ersteinbau_antwort(s, p))
 }
 
-/// The gMSB sends IFTSTA 21029 „Vorabinformation zum Gerätewechsel" to the
-/// wMSB and opens the Vorgang the wMSB's 21030/21031 resumes.
-///
-/// The Vorlauffrist — „spätester ÜT liegt 3 Monate und 3 WT vor dem geplanten
-/// Zeitpunkt der Ausstattung der Messlokation" (Kap. 3.5.2 Nr. 1) — is checked
-/// here, against today's Berlin date, because the workflow cannot know the
-/// date. A Vorabinformation sent too late is refused rather than sent: the wMSB
-/// could not lawfully be held to an answer window that ends after the rollout.
-///
-/// The wMSB's answer window (3 WT nach dem ÜT, Kap. 3.5.2 Nr. 2) is registered
-/// in the same write, so the gMSB sees an unanswered Vorabinformation lapse.
-async fn dispatch_wim_ersteinbau_vorabinformation(
+/// Check the planned sending day and open the gMSB's Vorgang for the wMSB answer.
+pub(super) async fn dispatch_wim_ersteinbau_vorabinformation(
     state: &CommandsApiState,
     payload: &serde_json::Value,
+    now: time::OffsetDateTime,
 ) -> Result<DispatchOutcome, DispatchError> {
     let body: VorabinformationBody = parse_body(payload)?;
     let melo_id = melo(&body.melo_id)?;
-    let wmsb = body.wmsb_mp_id.trim();
-    if wmsb.is_empty() {
+    let wmsb = recipient(&body.wmsb_mp_id)?;
+    let umstellung = umstellungsdatum(&body.umstellungszeitpunkt)?;
+
+    let gmsb = strom_msb(state)?;
+    if wmsb.as_str() == gmsb {
         return Err(DispatchError::InvalidPayload(
-            "\"wmsb_mp_id\" must name the wettbewerblicher MSB".to_owned(),
+            "the gMSB and wMSB need distinct MP-IDs".into(),
         ));
     }
-    let umstellung = umstellungsdatum(&body.umstellungszeitpunkt)?;
 
     let obligation = mako_fristen::vorlauf::vorlauf("wim.vorabinformation-ersteinbau-ims")
         .ok_or_else(|| {
@@ -122,18 +125,25 @@ async fn dispatch_wim_ersteinbau_vorabinformation(
                     .to_owned(),
             )
         })?;
-    if let mako_fristen::vorlauf::VorlaufVerdict::TooLate {
-        earliest_possible, ..
-    } = obligation.shape.check(
-        mako_fristen::heute(),
+    match obligation.shape.check(
+        mako_fristen::berlin_date(now),
         umstellung,
         mako_fristen::HolidayCalendar::BdewMaKo,
     ) {
-        return Err(DispatchError::InvalidPayload(format!(
-            "the Vorabinformation for an Umstellungszeitpunkt on {umstellung} is late — {} \
-             ({}); the earliest Umstellungszeitpunkt still reachable is {earliest_possible}",
-            obligation.name, obligation.source
-        )));
+        mako_fristen::vorlauf::VorlaufVerdict::Ok => {}
+        mako_fristen::vorlauf::VorlaufVerdict::TooLate {
+            earliest_possible, ..
+        } => {
+            return Err(DispatchError::InsufficientLeadTime {
+                earliest_possible,
+                source: obligation.source,
+            });
+        }
+        _ => {
+            return Err(DispatchError::InvalidPayload(
+                "the notice window cannot be calculated".into(),
+            ));
+        }
     }
 
     let occupancy = find_occupying_process::<WimErsteinbauWorkflow>(
@@ -149,34 +159,23 @@ async fn dispatch_wim_ersteinbau_vorabinformation(
         });
     }
 
-    let now = time::OffsetDateTime::now_utc();
-    let due_at =
-        mako_fristen::antwort::antwort_deadline(mako_wim::ersteinbau::VORABINFORMATION_PID, now)
-            .ok_or_else(|| {
-                DispatchError::InvalidPayload(
-                    "IFTSTA 21029 has no published answer window in mako_fristen::antwort"
-                        .to_owned(),
-                )
-            })?;
+    let reference = uuid::Uuid::new_v4().simple().to_string();
+    let key = mako_wim::ersteinbau::vorabinformation_key(melo_id.as_str(), gmsb, &reference);
     let command = ErsteinbauCommand::SendVorabinformation {
-        gmsb: MarktpartnerCode::new(state.own_mp_id(&["MSB"], "")?),
-        wmsb: MarktpartnerCode::new(wmsb),
+        gmsb: MarktpartnerCode::new(gmsb),
+        wmsb,
         melo_id: melo_id.clone(),
-        umstellungszeitpunkt: format!(
-            "{:04}{:02}{:02}",
-            umstellung.year(),
-            u8::from(umstellung.month()),
-            umstellung.day()
-        ),
-        message_ref: MessageRef::new(format!("WIM-ERSTEINBAU-{}", uuid::Uuid::new_v4())),
+        umstellungszeitpunkt: umstellung,
+        message_ref: MessageRef::new(reference),
     };
     let process_id = spawn_process::<WimErsteinbauWorkflow>(
         &state.store,
         state.tenant_id,
         WorkflowId::new(mako_wim::ersteinbau::WORKFLOW_NAME, latest_format_version()),
         command,
-        &[(mako_wim::ersteinbau::ANTWORT_WINDOW_LABEL, due_at)],
-        &[melo_id.as_str()],
+        // The three-WT answer clock starts at receipt by the wMSB (WiM Teil 1, Kap. 3.5.2 Nr. 2, S. 62).
+        &[],
+        &[melo_id.as_str(), &key],
     )
     .await?;
     drop(occupancy);
@@ -203,6 +202,13 @@ async fn dispatch_wim_ersteinbau_scheitern(
 ) -> Result<DispatchOutcome, DispatchError> {
     let body: ScheiternBody = parse_body(payload)?;
     let melo_id = melo(&body.melo_id)?;
+    let key = received_announcement(
+        state,
+        &melo_id,
+        &body.gmsb_mp_id,
+        &body.vorabinformation_ref,
+        &body.vorgangsnummer,
+    )?;
     let grund = body.grund.trim().to_owned();
     if !mako_wim::ersteinbau::SCHEITERN_GRUENDE.contains(&grund.as_str()) {
         return Err(DispatchError::InvalidPayload(format!(
@@ -214,7 +220,7 @@ async fn dispatch_wim_ersteinbau_scheitern(
     let (nb, lf) = nb_und_lf(state.marktd_client.as_deref(), melo_id.as_str()).await;
     dispatch_to_process::<WimErsteinbauWorkflow, _>(
         state,
-        melo_id.as_str(),
+        &key,
         mako_wim::ersteinbau::WORKFLOW_NAME,
         move || ErsteinbauCommand::MeldeScheitern {
             grund: grund.clone(),
@@ -232,52 +238,223 @@ async fn nb_und_lf(
     marktd: Option<&mako_markt::marktd_client::MarktdClient>,
     melo_id: &str,
 ) -> (Option<MarktpartnerCode>, Option<MarktpartnerCode>) {
-    use mako_markt::domain::Lokationstyp;
     let Some(marktd) = marktd else {
-        tracing::warn!(
-            melo_id,
-            "no [marktd] client — the NB and LF of a Scheitermeldung are unresolved"
-        );
         return (None, None);
     };
-    let tag = mako_fristen::heute().to_string();
-    let mut malos: Vec<String> = match marktd.get_lokationen(melo_id, "melo", Some(&tag)).await {
-        Ok(edges) => edges
-            .into_iter()
-            .filter_map(|e| match (e.von_typ, e.nach_typ) {
-                (Lokationstyp::Malo, Lokationstyp::Melo) if e.nach_id == melo_id => Some(e.von_id),
-                (Lokationstyp::Melo, Lokationstyp::Malo) if e.von_id == melo_id => Some(e.nach_id),
-                _ => None,
-            })
-            .collect(),
-        Err(e) => {
-            tracing::warn!(melo_id, error = %e, "marktd: the Marktlokation of a Scheitermeldung is unresolved");
-            return (None, None);
-        }
-    };
-    malos.sort();
-    malos.dedup();
-    let [malo] = malos.as_slice() else {
-        tracing::warn!(
-            melo_id,
-            ?malos,
-            "marktd links the Messlokation to no single Marktlokation — no NB or LF for a Scheitermeldung"
-        );
-        return (None, None);
-    };
-    match marktd.get_versorgung(malo).await {
-        Ok(Some(v)) => (
-            Some(v.nb_mp_id.as_str())
-                .filter(|s| !s.is_empty())
-                .map(MarktpartnerCode::new),
-            v.lf_mp_id().map(MarktpartnerCode::new),
+    let day = mako_fristen::heute();
+    match versorgung_der_messlokation(marktd, melo_id, day).await {
+        Ok(v) => (
+            (!v.nb_mp_id.is_empty()).then(|| MarktpartnerCode::new(v.nb_mp_id.as_str())),
+            v.single_assignment_on(day)
+                .map(|z| MarktpartnerCode::new(z.lf_mp_id.as_str())),
         ),
-        Ok(None) => (None, None),
-        Err(e) => {
-            tracing::warn!(malo, error = %e, "marktd: the NB and LF of a Scheitermeldung are unresolved");
+        Err(error) => {
+            tracing::warn!(
+                melo_id,
+                ?error,
+                "could not resolve the NB and LF of the Scheitermeldung"
+            );
             (None, None)
         }
     }
+}
+
+async fn versorgung_der_messlokation(
+    marktd: &mako_markt::marktd_client::MarktdClient,
+    melo_id: &str,
+    tag: time::Date,
+) -> Result<mako_markt::repository::VersorgungsStatusRecord, DispatchError> {
+    use mako_markt::domain::Lokationstyp;
+    let edges = marktd
+        .get_lokationen(melo_id, "melo", Some(&tag.to_string()))
+        .await
+        .map_err(|e| DispatchError::MarktdUnavailable(e.to_string()))?;
+    let malos: std::collections::BTreeSet<_> = edges
+        .into_iter()
+        .filter_map(|e| match (e.von_typ, e.nach_typ) {
+            (Lokationstyp::Malo, Lokationstyp::Melo) if e.nach_id == melo_id => Some(e.von_id),
+            (Lokationstyp::Melo, Lokationstyp::Malo) if e.von_id == melo_id => Some(e.nach_id),
+            _ => None,
+        })
+        .collect();
+    let mut linked = malos.iter();
+    let malo = linked
+        .next()
+        .filter(|_| linked.next().is_none())
+        .ok_or_else(|| {
+            DispatchError::InvalidPayload("the notice requires one linked Marktlokation".into())
+        })?;
+    marktd
+        .get_versorgung(malo)
+        .await
+        .map_err(|e| DispatchError::MarktdUnavailable(e.to_string()))?
+        .filter(|v| v.malo_id.as_ref() == malo.as_str())
+        .ok_or_else(|| {
+            DispatchError::InvalidPayload(
+                "missing supply record for the linked Marktlokation".into(),
+            )
+        })
+}
+
+/// Operator input for a regular new start after the wMSB's approval.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MarktpartnerinformationBody {
+    melo_id: String,
+    vorabinformation_ref: String,
+    preisreferenz: mako_engine::types::Preisreferenz,
+}
+
+pub(super) fn cmd_wim_ersteinbau_marktpartner_informieren<'a>(
+    state: &'a CommandsApiState,
+    payload: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    Box::pin(dispatch_wim_ersteinbau_information(
+        state,
+        payload,
+        time::OffsetDateTime::now_utc(),
+    ))
+}
+
+pub(super) async fn dispatch_wim_ersteinbau_information(
+    state: &CommandsApiState,
+    payload: &serde_json::Value,
+    now: time::OffsetDateTime,
+) -> Result<DispatchOutcome, DispatchError> {
+    let body: MarktpartnerinformationBody = parse_body(payload)?;
+    let melo = melo(&body.melo_id)?;
+    let versandtag = mako_fristen::berlin_date(now);
+    let marktd = state
+        .marktd_client
+        .as_deref()
+        .ok_or_else(|| DispatchError::MarktdUnavailable("no marktd client configured".into()))?;
+    let supply = versorgung_der_messlokation(marktd, melo.as_str(), versandtag).await?;
+    let information = marktpartnerinformation(&supply, body.preisreferenz, versandtag)?;
+    let gmsb = MarktpartnerCode::new(strom_msb(state)?);
+    let key = mako_wim::ersteinbau::vorabinformation_key(
+        melo.as_str(),
+        gmsb.as_str(),
+        &body.vorabinformation_ref,
+    );
+    dispatch_to_process_in_version::<WimErsteinbauWorkflow, _>(
+        state,
+        &key,
+        mako_wim::ersteinbau::WORKFLOW_NAME,
+        move |current, fv| {
+            use mako_engine::workflow::Workflow as _;
+            let latest_send = current
+                .information_deadline()
+                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+            if versandtag > latest_send {
+                return Err(DispatchError::NoticeWindowClosed { latest_send });
+            }
+            let nb = information.nb.clone();
+            let cmd = ErsteinbauCommand::InformiereMarktpartner {
+                gmsb,
+                information,
+                versandtag,
+            };
+            let output = WimErsteinbauWorkflow::handle(current, cmd.clone())
+                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+            for notice in output
+                .outbox
+                .iter()
+                .filter(|entry| entry.message_type.as_ref() == "IFTSTA")
+            {
+                let role = if notice.recipient.as_ref() == nb.as_str() {
+                    "NB"
+                } else {
+                    "LF"
+                };
+                let findings = super::eog_stammdaten::edifact_findings_for_roles(
+                    state,
+                    notice,
+                    fv,
+                    versandtag,
+                    &edi_energy::profile::Parteirollen {
+                        absender: Some("MSB".into()),
+                        empfaenger: Some(role.into()),
+                    },
+                )
+                .map_err(DispatchError::InvalidPayload)?;
+                if !findings.is_empty() {
+                    return Err(DispatchError::InvalidPayload(format!(
+                        "IFTSTA 21029 for {role}: {}",
+                        findings.join("; ")
+                    )));
+                }
+            }
+            Ok(cmd)
+        },
+    )
+    .await
+}
+
+fn recipient(mp: &str) -> Result<MarktpartnerCode, DispatchError> {
+    rubo4e::identifiers::MarktpartnerId::new(mp).map_err(|e| {
+        DispatchError::InvalidPayload(format!("invalid notice recipient {mp:?}: {e}"))
+    })?;
+    if edi_energy::AgencyCode::for_mp_id(mp).is_none() {
+        return Err(DispatchError::InvalidPayload(format!(
+            "no NAD agency for {mp:?}"
+        )));
+    }
+    Ok(MarktpartnerCode::new(mp))
+}
+
+fn marktpartnerinformation(
+    supply: &mako_markt::repository::VersorgungsStatusRecord,
+    preisreferenz: mako_engine::types::Preisreferenz,
+    versandtag: time::Date,
+) -> Result<mako_wim::ersteinbau::Marktpartnerinformation, DispatchError> {
+    use mako_engine::types::Preisreferenz;
+    let (Preisreferenz::Preisschluesselstamm(code) | Preisreferenz::ArtikelId(code)) =
+        &preisreferenz;
+    // RFF DE 1154 is an..70. Empty or padded input must not turn into a different reference.
+    if code.trim().is_empty()
+        || code.trim() != code
+        || code.len() > 70
+        || !code.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err(DispatchError::InvalidPayload(
+            "invalid LF price reference".into(),
+        ));
+    }
+    // A pending Anmeldung is not a confirmed assignment. Neither an applicant
+    // nor a former supplier is entitled to receive the LF's MaLo and price.
+    let confirmed = || supply.bestaetigte_ab(versandtag);
+    if confirmed().any(|z| {
+        z.zuordnungsbeginn.is_none()
+            || z.zuordnungsende
+                .zip(z.zuordnungsbeginn)
+                .is_some_and(|(end, start)| end < start)
+    }) {
+        return Err(DispatchError::InvalidPayload(
+            "confirmed LF assignment has no valid effective period".into(),
+        ));
+    }
+    if !confirmed().any(|z| z.zuordnungsbeginn.is_some_and(|start| start <= versandtag)) {
+        return Err(DispatchError::InvalidPayload(
+            "no current Lieferant for the linked Marktlokation".into(),
+        ));
+    }
+    let lieferanten: std::collections::BTreeSet<_> = confirmed()
+        .map(|z| recipient(&z.lf_mp_id))
+        .collect::<Result<_, _>>()?;
+    let nb = recipient(&supply.nb_mp_id)?;
+    if lieferanten.contains(&nb) {
+        return Err(DispatchError::InvalidPayload(
+            "the NB and LF require separate MP-IDs".into(),
+        ));
+    }
+    Ok(mako_wim::ersteinbau::Marktpartnerinformation {
+        malo: mako_engine::types::MaLo::new(supply.malo_id.as_ref()),
+        nb,
+        lieferanten,
+        preisreferenz,
+    })
 }
 
 /// The wMSB answers an inbound 21029 with its `E_0233` code; the code's
@@ -288,12 +465,61 @@ async fn dispatch_wim_ersteinbau_antwort(
 ) -> Result<DispatchOutcome, DispatchError> {
     let body: AntwortBody = parse_body(payload)?;
     let melo_id = melo(&body.melo_id)?;
+    let key = received_announcement(
+        state,
+        &melo_id,
+        &body.gmsb_mp_id,
+        &body.vorabinformation_ref,
+        &body.vorgangsnummer,
+    )?;
     let antwort_code = body.antwortcode.trim().to_owned();
     dispatch_to_process::<WimErsteinbauWorkflow, _>(
         state,
-        melo_id.as_str(),
+        &key,
         mako_wim::ersteinbau::WORKFLOW_NAME,
         move || ErsteinbauCommand::DispatchAntwort { antwort_code },
     )
     .await
+}
+
+fn strom_msb(state: &CommandsApiState) -> Result<&str, DispatchError> {
+    state.parties.mp_id_for_role("MSB").ok_or_else(|| {
+        DispatchError::InvalidPayload("Ersteinbau requires a configured Strom MSB".into())
+    })
+}
+
+fn received_announcement(
+    state: &CommandsApiState,
+    melo: &MeLo,
+    gmsb: &str,
+    doc: &str,
+    cni: &str,
+) -> Result<String, DispatchError> {
+    let sender = recipient(gmsb)?;
+    if doc.trim().is_empty() || cni.trim().is_empty() {
+        return Err(DispatchError::InvalidPayload(
+            "the received 21029 requires a BGM and CNI reference".into(),
+        ));
+    }
+    // The envelope role identifies the exact party when a deployment operates several Strom MSBs.
+    let own = ROLLE
+        .try_with(|role| state.parties.mp_id_for_role(role))
+        .unwrap_or_else(|_| state.parties.mp_id_for_role("MSB"))
+        .filter(|id| {
+            state.parties.sparte_of(id) == Some(crate::party_registry::RoleSparte::Strom)
+                && state.parties.ahb_rolle(id) == Some("MSB")
+        })
+        .ok_or_else(|| {
+            DispatchError::InvalidPayload(
+                "the answering role must identify the addressed Strom MSB".into(),
+            )
+        })?;
+    Ok(crate::adapters::ersteinbau_receipt_key(
+        "MSB",
+        sender.as_str(),
+        own,
+        melo.as_str(),
+        doc,
+        cni,
+    ))
 }

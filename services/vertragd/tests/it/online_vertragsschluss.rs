@@ -612,7 +612,8 @@ async fn without_the_request_supply_cannot_start_inside_the_widerrufsfrist() {
         true,
         heute,
         mako_fristen::HolidayCalendar::BdewMaKo,
-    );
+    )
+    .expect("supply start");
     assert!(
         innerhalb <= frist.ende,
         "the lead time ends inside the Widerrufsfrist"
@@ -621,7 +622,7 @@ async fn without_the_request_supply_cannot_start_inside_the_widerrufsfrist() {
 
     let mut ohne = order(Uuid::new_v4(), &docs);
     ohne["lieferung_in_widerrufsfrist_verlangt"] = json!({ "verlangt": false });
-    ohne["gewuenschter_lieferbeginn"] = json!(innerhalb);
+    ohne["gewuenschter_lieferbeginn"] = json!(heute.to_string());
     let (status, body) = post_order(&http, &base, Some("k-ohne"), &ohne).await;
     assert_eq!(
         (status, body["code"].as_str()),
@@ -636,6 +637,29 @@ async fn without_the_request_supply_cannot_start_inside_the_widerrufsfrist() {
         count(&pool, "SELECT count(*) FROM bestellnachweise").await,
         0
     );
+
+    let offered = body["fruehestens"].clone();
+    let proposal = http.get(format!("{base}/api/v1/lieferbeginn/fruehestens?sparte=STROM&verbraucher=true&belehrung_angezeigt=true"))
+        .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
+    assert_eq!(proposal["fruehestens"], offered);
+    let invalid = http
+        .get(format!(
+            "{base}/api/v1/lieferbeginn/fruehestens?sparte=UNKNOWN"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid.status().as_u16(), 422);
+    let invalid = invalid.json::<Value>().await.unwrap();
+    assert_eq!(invalid["code"], "sparte_ungueltig");
+    assert!(invalid.get("fruehestens").is_none());
+    ohne["gewuenschter_lieferbeginn"] = json!(frist.ende.to_string());
+    let (status, previous) = post_order(&http, &base, Some("k-ohne"), &ohne).await;
+    assert_eq!(status, 422, "{previous}");
+    assert_eq!(previous["fruehestens"], offered);
+    ohne["gewuenschter_lieferbeginn"] = offered;
+    let (status, accepted) = post_order(&http, &base, Some("k-ohne"), &ohne).await;
+    assert_eq!(status, 201, "{accepted}");
 
     let mut mit = order(Uuid::new_v4(), &docs);
     mit["gewuenschter_lieferbeginn"] = json!(innerhalb);

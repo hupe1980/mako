@@ -41,9 +41,13 @@ async fn receiver(secret: Arc<Mutex<String>>, seen: Arc<Mutex<Seen>>) -> String 
         move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
             let (secret, seen) = (Arc::clone(&secret), Arc::clone(&seen));
             async move {
-                let key = mako_service::webhook::signing_key(&secret.lock().await);
+                let secret = secret.lock().await.clone();
                 let mut seen = seen.lock().await;
-                match mako_service::webhook::verify_request(Some(&key), &headers, &body) {
+                match mako_service::webhook::verify_configured_request(
+                    Some(&secret),
+                    &headers,
+                    &body,
+                ) {
                     Ok(_) => {
                         seen.verified
                             .push(serde_json::from_slice(&body).expect("a JSON CloudEvent"));

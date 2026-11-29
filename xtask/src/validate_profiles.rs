@@ -3,7 +3,7 @@
 //! `import-profiles --check` proves a profile against its source PDF, but only
 //! where the document mirror is. This runs everywhere: it holds the profile
 //! files against `sources.json`, against each other and against the mirror's
-//! manifest when that is present.
+//! tracked document manifest.
 //!
 //! - every `sources.json` entry has a directory with `mig.json` and `ahb.json`,
 //!   and every profile directory is in `sources.json`;
@@ -21,13 +21,13 @@
 //!   bar the truncations [`crate::profile_expressions::ALLOWLIST_FILE`] records;
 //! - every Formatbedingung `[9xx]` and Zeitpunktangabe `[UBn]` a binding
 //!   operand cites has an evaluator in `edi_energy::profile::formatbedingung`,
-//!   bar the [`UNEVALUATED_FORMATBEDINGUNGEN`] ratchet;
+//!   except certificate names ([967]), which mako carries as free text;
 //! - every profile on a regular Anwendungszeitpunkt states the
 //!   `publikationsdatum` Allgemeine Festlegungen 6.1d Kap. 2.5 expects for it; a
 //!   date off that timetable is admitted only with a `publikation_quelle` that
 //!   names the BNetzA Mitteilung, and no publication falls on or after its
 //!   `valid_from`;
-//! - the `source.sha256` matches the mirrored document when the mirror is here.
+//! - each source names the pinned extractor and the tracked PDF digest.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -177,12 +177,7 @@ struct Ahb {
     anwendungsfaelle: Vec<Anwendungsfall>,
 }
 
-#[derive(Deserialize)]
-struct FileSource {
-    file: String,
-    #[serde(default)]
-    sha256: Option<String>,
-}
+use edi_energy::profile::model::Source as FileSource;
 
 #[derive(Deserialize)]
 struct Anwendungsfall {
@@ -211,103 +206,118 @@ struct ManifestEntry {
     sha256: Option<String>,
 }
 
-/// Formatbedingungen a binding place cites and
-/// [`edi_energy::profile::formatbedingung`] does not yet answer.
-///
-/// Each needs something its number alone does not give — a document outside the
-/// mirror, or state the single value does not carry. The list is a ratchet: it
-/// may only shrink, and [`unregistered_formatbedingungen`] refuses both a new
-/// number that is not here and a row here that has since gained an evaluator.
-const UNEVALUATED_FORMATBEDINGUNGEN: &[(&str, &str)] = &[
-    (
-        "911",
-        "„1 bis n, je Nachricht oder Segmentgruppe bei 1 beginnend und fortlaufend \
-         aufsteigend“ — the ascending half is a property of the whole message, and a \
-         per-value evaluator that checked only ≥ 1 would report a broken sequence as sound",
-    ),
-    (
-        "941",
-        "„Format: Artikelnummer“ — unlike [942]/[943]/[959] this names no shape, so what \
-         it admits is the Codeliste der Artikelnummern und Artikel-ID itself; that is a \
-         code-list import rather than an evaluator",
-    ),
-    (
-        "952",
-        "Gerätenummer nach DIN 43863-5 — the standard is sold by Beuth and is not in the \
-         mirror, so its shape cannot be sourced here",
-    ),
-    (
-        "967",
-        "Zertifikatskörper gemäß X.509.1 / BSI TR-03109-4 — a certificate parser, not a \
-         format screen",
-    ),
-];
-
-/// Every `[9xx]` a binding operand cites has an evaluator, or a reason not to.
-///
-/// A Formatbedingung or Zeitpunktangabe nothing evaluates is a silent permit
-/// on every message:
-/// [`edi_energy::profile::formatbedingung::evaluate`] returns `Unregistered`,
-/// the validator reads it as `Unknown`, and the place is admitted whatever it
-/// carries. Catching it here means it is refused once, at import, against the
-/// profile that introduced it — rather than never.
-fn unregistered_formatbedingungen(dir: &str, ahb: &serde_json::Value) -> Vec<String> {
-    use edi_energy::profile::formatbedingung;
-
-    let mut cited: BTreeMap<String, String> = BTreeMap::new();
-    for af in ahb
-        .get("anwendungsfaelle")
-        .and_then(|v| v.as_array())
-        .into_iter()
-        .flatten()
+pub(super) fn check_source_stamp(
+    version: Option<&str>,
+    sha: Option<&str>,
+    expected: Option<&str>,
+) -> Result<(), String> {
+    let pin = crate::import_profiles::PDFTOTEXT_VERSION;
+    if version != Some(pin) {
+        return Err(format!(
+            "recorded pdftotext {}; workspace requires {pin}",
+            version.unwrap_or("<missing>")
+        ));
+    }
+    let digest = sha.ok_or("missing PDF SHA-256")?;
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     {
-        let pid = af
-            .get("pid")
-            .map_or_else(|| "?".to_owned(), std::string::ToString::to_string);
-        for el in af
-            .get("elements")
-            .and_then(|v| v.as_array())
-            .into_iter()
-            .flatten()
-        {
-            let de = el.get("de").and_then(|v| v.as_str()).unwrap_or("?");
-            for op in el
-                .get("operands")
-                .and_then(|v| v.as_array())
-                .into_iter()
-                .flatten()
-            {
-                let Some(text) = op.get("operand").and_then(|v| v.as_str()) else {
-                    continue;
-                };
-                // Only a place the receiver may refuse: a `Soll` or `Kann`
-                // column states a format nobody checks either way.
-                if !matches!(text.split_whitespace().next(), Some("X" | "M")) {
-                    continue;
-                }
-                for id in format_ids(text) {
-                    cited.entry(id).or_insert_with(|| format!("{pid} DE {de}"));
+        return Err("invalid PDF SHA-256".into());
+    }
+    if digest != expected.ok_or("missing expected PDF digest")? {
+        return Err("PDF SHA-256 differs from the registered digest".into());
+    }
+    Ok(())
+}
+
+/// Each X/M operand counts once, even if its expression cites several conditions.
+#[derive(Default)]
+struct FormatCoverage {
+    operands: usize,
+    incomplete: usize,
+    free_text: usize,
+    by_id: BTreeMap<String, usize>,
+    unchecked: BTreeMap<String, usize>,
+}
+
+impl FormatCoverage {
+    fn record(
+        &mut self,
+        dir: &str,
+        ahb: &serde_json::Value,
+        tags: &BTreeMap<String, String>,
+    ) -> BTreeSet<String> {
+        use edi_energy::profile::formatbedingung::{
+            is_message_sequence, is_registered, supports_pricat_article,
+        };
+        let kind = ahb["message_type"].as_str().unwrap_or_default();
+        let release = ahb["release"].as_str().unwrap_or_default();
+        let ahb_version = ahb["ahb_version"].as_str().unwrap_or_default();
+        let mut errors = BTreeSet::new();
+        for af in ahb["anwendungsfaelle"].as_array().into_iter().flatten() {
+            let pid = af["pid"].as_u64().and_then(|p| u32::try_from(p).ok());
+            for el in af["elements"].as_array().into_iter().flatten() {
+                let nr = el["nr"].as_str().unwrap_or("?");
+                let de = el["de"].as_str().unwrap_or("?");
+                let tag = tags.get(nr).map_or("?", String::as_str);
+                for op in el["operands"].as_array().into_iter().flatten() {
+                    let text = op["operand"].as_str().unwrap_or_default();
+                    if !matches!(text.split_whitespace().next(), Some("X" | "M")) {
+                        continue;
+                    }
+                    let ids = format_ids(text);
+                    if ids.is_empty() {
+                        continue;
+                    }
+                    self.operands += 1;
+                    let mut complete = true;
+                    for id in ids {
+                        *self.by_id.entry(id.clone()).or_default() += 1;
+                        let supported = match id.as_str() {
+                            "911" => is_message_sequence(kind, release, ahb_version, tag, de),
+                            "941" => {
+                                supports_pricat_article(kind, release, ahb_version, pid, tag, de)
+                            }
+                            _ => is_registered(&id),
+                        };
+                        if supported {
+                            continue;
+                        }
+                        complete = false;
+                        if id == "967"
+                            && tag == "FTX"
+                            && de == "4440"
+                            && matches!(kind, "ORDERS" | "REQOTE" | "UTILMD")
+                        {
+                            self.free_text += 1;
+                        } else {
+                            *self.unchecked.entry(id.clone()).or_default() += 1;
+                            errors.insert(format!(
+                                "{dir}: PID {} Nr {nr} {tag} DE {de} has no evaluator for Formatbedingung [{id}]",
+                                af["pid"]
+                            ));
+                        }
+                    }
+                    self.incomplete += usize::from(!complete);
                 }
             }
         }
+        errors
     }
 
-    let mut out = Vec::new();
-    for (id, whence) in &cited {
-        if formatbedingung::is_registered(id) {
-            continue;
+    fn report(&self) {
+        eprintln!(
+            "Formatbedingungen: {}/{} binding operands fully evaluated; {} certificate-name operands carried as free text [967]",
+            self.operands - self.incomplete,
+            self.operands,
+            self.free_text,
+        );
+        for (id, count) in &self.unchecked {
+            eprintln!("  [{id}] {count} binding operands without an evaluator");
         }
-        if UNEVALUATED_FORMATBEDINGUNGEN.iter().any(|(n, _)| n == id) {
-            continue;
-        }
-        out.push(format!(
-            "{dir}: Formatbedingung [{id}] is cited by a binding place ({whence}) and \
-             `formatbedingung::evaluate` does not answer it, so the value it \
-             constrains is admitted unchecked. Register an evaluator, or add [{id}] \
-             to `UNEVALUATED_FORMATBEDINGUNGEN` with the reason it cannot have one"
-        ));
     }
-    out
 }
 
 /// The Formatbedingungen and Zeitpunktangaben an operand expression cites.
@@ -727,7 +737,11 @@ fn date(s: &str) -> Option<time::Date> {
 /// (`Konsultationsfassung`, a SHA-256 per consultation PDF), and every
 /// candidate directory is in `candidates/sources.json`. Candidates are exempt
 /// from the binding checks above by being named here and nowhere else.
-fn candidate_errors(profiles: &Path, candidates: &Path) -> Vec<String> {
+fn candidate_errors(
+    profiles: &Path,
+    candidates: &Path,
+    mirror: &BTreeMap<String, ManifestEntry>,
+) -> Vec<String> {
     let mut errors = Vec::new();
     let mut binding: BTreeSet<String> = BTreeSet::new();
     match load::<serde_json::Value>(&profiles.join("sources.json")) {
@@ -760,31 +774,76 @@ fn candidate_errors(profiles: &Path, candidates: &Path) -> Vec<String> {
     if !candidates.exists() {
         return errors;
     }
-    let listed: BTreeMap<String, serde_json::Value> =
-        match load::<serde_json::Value>(&candidates.join("sources.json")) {
-            Ok(v) => v["candidates"]
-                .as_object()
-                .map(|m| m.clone().into_iter().collect())
-                .unwrap_or_default(),
-            Err(e) => {
-                errors.push(e);
+    let listed =
+        match load::<crate::import_profiles::CandidateSources>(&candidates.join("sources.json")) {
+            Ok(sources) => sources.candidates,
+            Err(error) => {
+                errors.push(error);
                 BTreeMap::new()
             }
         };
     for (dir, entry) in &listed {
+        let (message, fv) = match crate::import_profiles::profile_directory(dir) {
+            Ok(parts) => parts,
+            Err(error) => {
+                errors.push(error);
+                continue;
+            }
+        };
         if binding.contains(dir) {
             errors.push(format!(
                 "candidates/{dir}: is also a binding profile — a Formatversion is a candidate or binding, never both"
             ));
         }
-        if entry["status"] != edi_energy::candidate::KONSULTATIONSFASSUNG {
+        if entry.status != edi_energy::candidate::KONSULTATIONSFASSUNG {
             errors.push(format!(
                 "candidates/sources.json {dir}: status {} — a candidate is a Konsultationsfassung",
-                entry["status"]
+                entry.status
             ));
         }
-        if let Err(e) = edi_energy::candidate::Candidate::load_dir(&candidates.join(dir)) {
-            errors.push(format!("candidates/{dir}: {e}"));
+        match edi_energy::candidate::Candidate::load_dir(&candidates.join(dir)) {
+            Err(error) => errors.push(format!("candidates/{dir}: {error}")),
+            Ok(candidate) => {
+                let manifest = candidate.manifest();
+                if manifest.fv != fv
+                    || manifest.message_type != message.to_ascii_uppercase()
+                    || manifest.against != entry.against
+                    || !binding.contains(&format!("{message}/{}", manifest.against))
+                {
+                    errors.push(format!("candidates/{dir}: candidate.json must identify the listed consultation and binding comparison target"));
+                }
+                let profile = candidate.profile();
+                for (kind, source, filename, digest) in [
+                    (
+                        "mig",
+                        &profile.mig.source,
+                        &entry.source.mig,
+                        &entry.mig_sha256,
+                    ),
+                    (
+                        "ahb",
+                        &profile.ahb.source,
+                        &entry.source.ahb,
+                        &entry.ahb_sha256,
+                    ),
+                ] {
+                    if let Some(entry) = mirror.get(filename)
+                        && entry.sha256.as_deref() != Some(digest.as_str())
+                    {
+                        errors.push(format!("candidates/{dir}/{kind}.json: {filename} has a different digest in the mirror manifest"));
+                    }
+                    if &source.file != filename {
+                        errors.push(format!("candidates/{dir}: {kind} source filename differs from candidates/sources.json"));
+                    }
+                    if let Err(error) = check_source_stamp(
+                        source.pdftotext.as_deref(),
+                        source.sha256.as_deref(),
+                        Some(digest),
+                    ) {
+                        errors.push(format!("candidates/{dir}/{kind}.json: {error}"));
+                    }
+                }
+            }
         }
     }
     for ty in std::fs::read_dir(candidates)
@@ -818,16 +877,22 @@ pub fn run(workspace_root: &str) -> bool {
             return false;
         }
     };
-    let manifest: BTreeMap<String, ManifestEntry> = load::<Manifest>(&root.join(MIRROR_MANIFEST))
-        .map(|m| m.files)
-        .unwrap_or_default();
+    let manifest = match load::<Manifest>(&root.join(MIRROR_MANIFEST)) {
+        Ok(manifest) => manifest.files,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return false;
+        }
+    };
     let allowed = crate::profile_expressions::allowlist(root);
     let bless = std::env::var_os("BLESS_PROFILE_EXPRESSIONS").is_some();
     let mut found_expressions = crate::profile_expressions::Ledger::new();
+    let mut coverage = FormatCoverage::default();
 
     errors.extend(candidate_errors(
         &profiles,
         &root.join(crate::import_profiles::CANDIDATES_DIR),
+        &manifest,
     ));
 
     // Directories ↔ sources.json.
@@ -856,10 +921,10 @@ pub fn run(workspace_root: &str) -> bool {
     let mut chains: BTreeMap<(String, String), Vec<Span>> = BTreeMap::new();
 
     for (dir, src) in &sources.profiles {
-        let (ty, fv) = match dir.split_once('/') {
-            Some(p) => p,
-            None => {
-                errors.push(format!("{dir}: profile directory must be <type>/<fv>"));
+        let (ty, fv) = match crate::import_profiles::profile_directory(dir) {
+            Ok(p) => p,
+            Err(error) => {
+                errors.push(error);
                 continue;
             }
         };
@@ -914,7 +979,10 @@ pub fn run(workspace_root: &str) -> bool {
                     &raw,
                     mig.structure.iter().chain(&mig.envelope),
                 ));
-                errors.extend(unregistered_formatbedingungen(dir, &raw));
+                let mut tags = BTreeMap::new();
+                collect_tags(&mig.structure, &mut tags);
+                collect_tags(&mig.envelope, &mut tags);
+                errors.extend(coverage.record(dir, &raw, &tags));
             }
             Err(e) => errors.push(format!("{dir}: {e}")),
         }
@@ -968,16 +1036,16 @@ pub fn run(workspace_root: &str) -> bool {
                 src.valid_from
             ));
         }
-        for (what, file, sha) in [
-            ("mig", &src.mig, &mig.source.sha256),
-            ("ahb", &src.ahb, &ahb.source.sha256),
+        for (what, file, stamp) in [
+            ("mig", &src.mig, &mig.source),
+            ("ahb", &src.ahb, &ahb.source),
         ] {
-            if let (Some(entry), Some(sha)) = (manifest.get(file), sha)
-                && entry.sha256.as_deref().is_some_and(|m| m != sha)
-            {
-                e(format!(
-                    "{what}.json was imported from a different {file} than the mirror holds (sha256 differs)"
-                ));
+            if let Err(error) = check_source_stamp(
+                stamp.pdftotext.as_deref(),
+                stamp.sha256.as_deref(),
+                manifest.get(file).and_then(|entry| entry.sha256.as_deref()),
+            ) {
+                e(format!("{what}.json source {file}: {error}"));
             }
         }
 
@@ -1075,6 +1143,7 @@ pub fn run(workspace_root: &str) -> bool {
         }
     }
 
+    coverage.report();
     for e in &errors {
         eprintln!("error   {e}");
     }
@@ -1097,9 +1166,30 @@ pub fn run(workspace_root: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn offline_provenance_requires_the_pin_and_a_matching_lowercase_digest() {
+        let pin = crate::import_profiles::PDFTOTEXT_VERSION;
+        let sha = "a".repeat(64);
+        assert!(super::check_source_stamp(Some(pin), Some(&sha), Some(&sha)).is_ok());
+        for (version, digest, manifest) in [
+            (None, Some(sha.as_str()), Some(sha.as_str())),
+            (Some("older"), Some(&sha), Some(&sha)),
+            (Some(pin), None, Some(&sha)),
+            (Some(pin), Some(&sha), None),
+            (Some(pin), Some(&sha), Some("stale")),
+            (Some(pin), Some(""), Some("")),
+            (
+                Some(pin),
+                Some(&sha.to_uppercase()),
+                Some(&sha.to_uppercase()),
+            ),
+        ] {
+            assert!(super::check_source_stamp(version, digest, manifest).is_err());
+        }
+    }
     use super::{
-        RETIRED_PIDS, UNEVALUATED_FORMATBEDINGUNGEN, elements_sit_in_their_segment,
-        entailed_publikationsdatum, format_ids, publication_errors, vanished_pid_errors,
+        RETIRED_PIDS, elements_sit_in_their_segment, entailed_publikationsdatum, format_ids,
+        publication_errors, vanished_pid_errors,
     };
 
     /// An element rule under a data element its segment does not have is a
@@ -1168,62 +1258,71 @@ mod tests {
         assert!(unlisted[0].contains("import regression"), "{unlisted:?}");
     }
 
-    /// The exemption list only shrinks.
-    ///
-    /// `unregistered_formatbedingungen` catches a number that gains no
-    /// evaluator; this catches the other direction, which no run of the guard
-    /// can see — a row left standing after its evaluator was written. Without
-    /// it the list becomes a place a registered number can hide.
     #[test]
-    fn an_exemption_whose_evaluator_exists_is_refused() {
-        for (id, _) in UNEVALUATED_FORMATBEDINGUNGEN {
-            assert!(
-                !edi_energy::profile::formatbedingung::is_registered(id),
-                "[{id}] has an evaluator now — delete its row from \
-                 UNEVALUATED_FORMATBEDINGUNGEN"
-            );
-        }
-    }
-
-    /// A reason is worth nothing if it describes a number no AHB cites.
-    #[test]
-    fn every_exemption_is_still_cited_by_a_binding_place() {
+    fn every_binding_operand_counts_once_and_every_unchecked_rule_is_visible() {
         let profiles = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
-            .expect("workspace root")
+            .unwrap()
             .join(super::PROFILES_DIR);
-        let mut cited = std::collections::BTreeSet::new();
-        let mut seen_profiles = 0;
-        for ty in std::fs::read_dir(&profiles).into_iter().flatten().flatten() {
-            for fv in std::fs::read_dir(ty.path()).into_iter().flatten().flatten() {
-                let Ok(text) = std::fs::read_to_string(fv.path().join("ahb.json")) else {
-                    continue;
-                };
-                seen_profiles += 1;
-                let Ok(raw) = serde_json::from_str::<serde_json::Value>(&text) else {
-                    continue;
-                };
-                for af in raw["anwendungsfaelle"].as_array().into_iter().flatten() {
-                    for el in af["elements"].as_array().into_iter().flatten() {
-                        for op in el["operands"].as_array().into_iter().flatten() {
-                            let Some(t) = op["operand"].as_str() else {
-                                continue;
-                            };
-                            if matches!(t.split_whitespace().next(), Some("X" | "M")) {
-                                cited.extend(format_ids(t));
-                            }
-                        }
-                    }
-                }
-            }
+        let sources: super::Sources = super::load(&profiles.join("sources.json")).unwrap();
+        let mut coverage = super::FormatCoverage::default();
+        for dir in sources.profiles.keys() {
+            let raw = super::load(&profiles.join(dir).join("ahb.json")).unwrap();
+            let mig: super::Mig = super::load(&profiles.join(dir).join("mig.json")).unwrap();
+            let mut tags = std::collections::BTreeMap::new();
+            super::collect_tags(&mig.structure, &mut tags);
+            super::collect_tags(&mig.envelope, &mut tags);
+            assert!(coverage.record(dir, &raw, &tags).is_empty(), "{dir}");
         }
-        assert!(seen_profiles > 20, "read only {seen_profiles} profiles");
-        for (id, _) in UNEVALUATED_FORMATBEDINGUNGEN {
-            assert!(
-                cited.contains(*id),
-                "[{id}] is exempted but no binding place cites it — delete the row"
-            );
+        assert_eq!(coverage.by_id.len(), 53);
+        assert_eq!(coverage.operands, 6966);
+        for (id, expected) in [("911", 140), ("941", 4), ("952", 86), ("967", 24)] {
+            assert_eq!(coverage.by_id[id], expected, "[{id}]");
         }
+        assert_eq!(coverage.incomplete, 24);
+        assert_eq!(coverage.free_text, 24);
+        assert!(coverage.unchecked.is_empty());
+    }
+
+    #[test]
+    fn coverage_distinguishes_fully_evaluated_operands_from_partial_ones() {
+        let mut coverage = super::FormatCoverage::default();
+        let ahb = serde_json::json!({"anwendungsfaelle":[{"pid":1,"elements":[{
+            "nr":"00001","de":"7140","operands":[
+                {"operand":"X [950] ∧ [950] ∧ [952] ∨ [967]"},
+                {"operand":"M [950]"}, {"operand":"Soll [952]"}, {"operand":"X [1]"}
+            ]
+        }]}]});
+        assert_eq!(coverage.record("test", &ahb, &Default::default()).len(), 1);
+        assert_eq!(coverage.free_text, 0);
+        assert_eq!(coverage.operands, 2);
+        assert_eq!(coverage.incomplete, 1);
+        assert_eq!(coverage.by_id["950"], 2);
+        assert_eq!(coverage.by_id["952"], 1);
+        assert!(!coverage.unchecked.contains_key("952"));
+        assert_eq!(coverage.unchecked["967"], 1);
+    }
+
+    #[test]
+    fn a_registered_context_rule_at_an_unsupported_place_fails_the_import() {
+        let mut coverage = super::FormatCoverage::default();
+        let ahb = serde_json::json!({
+            "message_type": "PRICAT", "release": "unknown", "ahb_version": "2.1",
+            "anwendungsfaelle": [{"pid": 27001, "elements": [{
+                "nr": "00001", "de": "7140", "operands": [{"operand": "X [941] ∧ [911]"}]
+            }]}]
+        });
+        let tags = [("00001".to_owned(), "LIN".to_owned())].into();
+        assert_eq!(coverage.record("pricat/unknown", &ahb, &tags).len(), 2);
+        assert_eq!(coverage.incomplete, 1);
+        let mut new_edition = ahb;
+        new_edition["anwendungsfaelle"][0]["elements"][0]["de"] = "1082".into();
+        new_edition["anwendungsfaelle"][0]["elements"][0]["operands"][0]["operand"] =
+            "X [911]".into();
+        assert_eq!(
+            coverage.record("pricat/unknown", &new_edition, &tags).len(),
+            1
+        );
     }
 
     #[test]
@@ -1388,14 +1487,18 @@ mod tests {
         fn candidate(root: &Path, dir: &str, status: &str, sha: &str) {
             let out = root.join("candidates").join(dir);
             std::fs::create_dir_all(&out).expect("dir");
-            std::fs::write(out.join("mig.json"), MIG).expect("write");
-            std::fs::write(out.join("ahb.json"), AHB).expect("write");
+            for (kind, filename, document) in [("mig", "km.pdf", MIG), ("ahb", "ka.pdf", AHB)] {
+                let mut doc: serde_json::Value = serde_json::from_str(document).unwrap();
+                doc["source"]["file"] = filename.into();
+                doc["source"]["sha256"] = sha.into();
+                std::fs::write(out.join(format!("{kind}.json")), doc.to_string()).unwrap();
+            }
             std::fs::write(
                 out.join("candidate.json"),
                 serde_json::json!({
                     "message_type": "UTILMD", "fv": dir.split('/').nth(1),
                     "status": status, "against": "fv20261001",
-                    "sources": [{ "file": "k.pdf", "sha256": sha }],
+                    "sources": [{ "file": "km.pdf", "sha256": sha }, { "file": "ka.pdf", "sha256": sha }],
                     "changed_pids": [55001], "added_pids": [], "removed_pids": [],
                 })
                 .to_string(),
@@ -1406,7 +1509,7 @@ mod tests {
                 serde_json::json!({ "candidates": { dir: {
                     "status": status, "against": "fv20261001", "release": "S2.2",
                     "valid_from": "2027-04-01", "ahb_version": "2.3",
-                    "mig": "km.pdf", "ahb": "ka.pdf",
+                    "mig": "km.pdf", "ahb": "ka.pdf", "mig_sha256": sha, "ahb_sha256": sha,
                 }}})
                 .to_string(),
             )
@@ -1414,7 +1517,11 @@ mod tests {
         }
 
         fn errors(root: &Path) -> Vec<String> {
-            candidate_errors(&root.join("profiles"), &root.join("candidates"))
+            candidate_errors(
+                &root.join("profiles"),
+                &root.join("candidates"),
+                &Default::default(),
+            )
         }
 
         #[test]
@@ -1427,6 +1534,39 @@ mod tests {
                 &"a".repeat(64),
             );
             assert_eq!(errors(&root), Vec::<String>::new());
+        }
+
+        #[test]
+        fn a_candidate_requires_the_reviewed_hashes_and_target() {
+            let root = tree("registered-digests");
+            candidate(
+                &root,
+                "utilmd/fv20270401",
+                "Konsultationsfassung",
+                &"a".repeat(64),
+            );
+            let mirror = std::collections::BTreeMap::from([(
+                "ka.pdf".into(),
+                super::super::ManifestEntry {
+                    sha256: Some("b".repeat(64)),
+                },
+            )]);
+            let conflicts =
+                candidate_errors(&root.join("profiles"), &root.join("candidates"), &mirror);
+            assert!(
+                conflicts
+                    .iter()
+                    .any(|error| error.contains("ka.pdf") && error.contains("mirror manifest"))
+            );
+            let registry = root.join("candidates/sources.json");
+            let original = std::fs::read(&registry).unwrap();
+            for field in ["mig_sha256", "ahb_sha256", "against"] {
+                let mut doc: serde_json::Value = serde_json::from_slice(&original).unwrap();
+                doc["candidates"]["utilmd/fv20270401"][field] = "other".into();
+                std::fs::write(&registry, doc.to_string()).unwrap();
+                assert!(!errors(&root).is_empty(), "{field}");
+            }
+            std::fs::remove_dir_all(root).unwrap();
         }
 
         #[test]

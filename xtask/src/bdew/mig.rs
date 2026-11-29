@@ -107,6 +107,71 @@ struct StructureRow {
     name: String,
 }
 
+// Bounding boxes retain words but lose spaces at line breaks. The printed
+// text runs retain those spaces, including one at the start of a continuation.
+type WrappedExamples = BTreeMap<Vec<String>, String>;
+
+fn wire_start(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.get(3) == Some(&b'+') && b[..3].iter().all(u8::is_ascii_uppercase)
+}
+
+fn printed_segment_ends(text: &str) -> bool {
+    let Some(body) = text.trim_end().strip_suffix(['\'', '’']) else {
+        return false;
+    };
+    body.bytes()
+        .rev()
+        .take_while(|&b| b == b'?')
+        .count()
+        .is_multiple_of(2)
+}
+
+fn wrapped_examples(xml: &str) -> Result<WrappedExamples, String> {
+    let doc = roxmltree::Document::parse_with_options(
+        xml,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| format!("invalid Poppler text runs: {e}"))?;
+    let mut examples = WrappedExamples::new();
+    for page in doc.descendants().filter(|n| n.has_tag_name("page")) {
+        let mut fragments = Vec::new();
+        let mut wire = String::new();
+        let mut font = None;
+        for node in page.children().filter(|n| n.has_tag_name("text")) {
+            let raw = node.text().unwrap_or_default();
+            if raw.trim().is_empty() {
+                continue;
+            }
+            if wire_start(raw) || font != node.attribute("font") {
+                fragments.clear();
+                wire.clear();
+            }
+            if fragments.is_empty() && !wire_start(raw) {
+                continue;
+            }
+            font = node.attribute("font");
+            fragments.push(collapse(raw));
+            wire.push_str(raw);
+            if printed_segment_ends(raw) {
+                if fragments.len() > 1
+                    && let Some(other) =
+                        examples.insert(std::mem::take(&mut fragments), wire.clone())
+                    && other != wire
+                {
+                    return Err("ambiguous spacing in wrapped MIG example".into());
+                }
+                fragments.clear();
+                wire.clear();
+            }
+        }
+    }
+    Ok(examples)
+}
+
 /// Parse a MIG.
 ///
 /// # Errors
@@ -114,9 +179,18 @@ struct StructureRow {
 /// When the Nachrichtenstruktur or the Segmentlayout section cannot be found.
 /// `message_type` names the document (`UTILMD`): the `UNH` DE 0065 code
 /// entry is printed at the note column, where a code is otherwise prose.
-pub fn parse<S: AsRef<str>>(lines: &[S], message_type: &str) -> Result<MigDoc, String> {
+pub fn parse<S: AsRef<str>>(lines: &[S], message_type: &str, pdf: &[u8]) -> Result<MigDoc, String> {
     let rows = structure_rows(lines)?;
-    let mut layouts = layouts(lines, message_type)?;
+    let examples = if lines.iter().any(|line| {
+        let text = line.as_ref().trim();
+        wire_start(text) && !printed_segment_ends(text)
+    }) {
+        let xml = super::poppler_text("pdftohtml", pdf, &["-xml", "-i", "-nomerge", "-stdout"])?;
+        wrapped_examples(&xml)?
+    } else {
+        WrappedExamples::new()
+    };
+    let mut layouts = layouts(lines, message_type, &examples)?;
     let mut structure = build_tree(&rows, &mut layouts);
     // Some MIGs list the interchange envelope in the structure; the message
     // runs from UNH to UNT, the envelope is validated on its own.
@@ -275,6 +349,7 @@ fn build_tree(rows: &[StructureRow], layouts: &mut BTreeMap<String, SegmentNode>
 fn layouts<S: AsRef<str>>(
     lines: &[S],
     message_type: &str,
+    examples: &WrappedExamples,
 ) -> Result<BTreeMap<String, SegmentNode>, String> {
     // Zähler Nr Bez St MaxWdh St MaxWdh Ebene Name
     // The segment tag of a layout header is typeset slightly above the row and
@@ -416,21 +491,40 @@ fn layouts<S: AsRef<str>>(
         }
         match mode {
             Mode::Example => {
-                // Every example line is a segment string and ends with the
-                // segment terminator; prose that follows one does not.
                 if t.is_empty() {
                     continue;
                 }
-                if !t.ends_with('\'') {
+                let sample = if printed_segment_ends(t) {
+                    t
+                } else if wire_start(t) {
+                    let start = idx - 1;
+                    let (parts, wire) = examples
+                        .iter()
+                        .find(|(parts, _)| {
+                            lines.get(start..start + parts.len()).is_some_and(|rows| {
+                                rows.iter()
+                                    .zip(*parts)
+                                    .all(|(row, part)| collapse(row.as_ref()) == *part)
+                            })
+                        })
+                        .ok_or_else(|| {
+                            format!(
+                                "{} Nr {}: unresolved example starting {t:?}",
+                                seg.tag, seg.nr
+                            )
+                        })?;
+                    idx = start + parts.len();
+                    wire
+                } else {
                     mode = Mode::Remark;
                     continue;
-                }
+                };
                 match &mut seg.example {
                     Some(e) => {
                         e.push('\n');
-                        e.push_str(t);
+                        e.push_str(sample);
                     }
-                    None => seg.example = Some(t.to_owned()),
+                    None => seg.example = Some(sample.to_owned()),
                 }
                 continue;
             }
@@ -771,7 +865,7 @@ LOC+Z16+20072281644:::2'
     #[test]
     fn layout_reads_elements_formats_and_codes() {
         let lines: Vec<String> = LAYOUT.lines().map(str::to_owned).collect();
-        let l = layouts(&lines, "UTILMD").unwrap();
+        let l = layouts(&lines, "UTILMD", &WrappedExamples::new()).unwrap();
         let loc = &l["00047"];
         assert_eq!(loc.tag, "LOC");
         assert_eq!(loc.elements.len(), 2);
@@ -791,11 +885,41 @@ LOC+Z16+20072281644:::2'
         assert_eq!(loc.example.as_deref(), Some("LOC+Z16+20072281644:::2'"));
     }
 
+    #[test]
+    fn wrapped_examples_preserve_word_splits_and_published_spaces() {
+        let xml = r#"<pdf2xml><page>
+          <text font="1">LOC+Z16+Muster</text><text font="2"> </text><text font="1">stadt'</text>
+          <text font="1">LOC+Z16+mit </text><text font="2"> </text><text font="1">Abstand'</text>
+          <text font="1">LOC+Z16+noch</text><text font="1"> ein</text><text font="1"> Wort'</text>
+        </page></pdf2xml>"#;
+        assert!(!printed_segment_ends("FTX+AAI+++Meyer?'"));
+        assert!(printed_segment_ends("FTX+AAI+++Wie bitte??'"));
+        let ambiguous = xml.replace(
+            "</page>",
+            r#"<text font="1">LOC+Z16+Muster </text><text font="1">stadt'</text></page>"#,
+        );
+        assert!(
+            wrapped_examples(&ambiguous)
+                .unwrap_err()
+                .contains("ambiguous spacing")
+        );
+        let examples = wrapped_examples(xml).unwrap();
+        let layout = LAYOUT.replace(
+            "LOC+Z16+20072281644:::2'",
+            "LOC+Z16+Muster\nstadt'\nLOC+Z16+mit\nAbstand'\nLOC+Z16+noch\nein\nWort'",
+        );
+        let lines: Vec<_> = layout.lines().collect();
+        let read = layouts(&lines, "UTILMD", &examples).unwrap();
+        assert_eq!(
+            read["00047"].example.as_deref(),
+            Some("LOC+Z16+Musterstadt'\nLOC+Z16+mit Abstand'\nLOC+Z16+noch ein Wort'")
+        );
+        assert!(layouts(&lines, "UTILMD", &WrappedExamples::new()).is_err());
+    }
+
     /// A code too wide for its column wraps at its hyphen — `GABi-` beside the
     /// start of the description, `RLMmT` on the next line (UTILMD MIG Gas
-    /// G1.2, `CCI+++Z17` DE 1131). Read as two lines, the code reduced to its
-    /// tail and the next ones vanished into a description, so the profile
-    /// admitted a code the MIG restricts to Liefermonate before 01.10.2016.
+    /// G1.2, `CCI+++Z17` DE 1131). The tail belongs to the same code, and the following code starts its own entry.
     #[test]
     fn a_code_wrapped_at_its_hyphen_is_read_whole() {
         let mut el = Element {

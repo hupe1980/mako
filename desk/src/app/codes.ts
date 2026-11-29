@@ -40,10 +40,13 @@ export const runStatus = (code: string): string => eintrag(katalog().values.run,
  * service's own text for „Details". Text with no code prefix has none.
  */
 export function refusalCode(text: string): { code: string | null; sentence: string | null } {
-  const m = /^([a-z][a-z0-9_]*): /.exec(text);
+  const m = /^([a-z][a-z0-9_]*): /i.exec(text);
   const code = m?.[1] ?? null;
   return {
     code,
     sentence: code && Object.hasOwn(katalog().codes, code) ? (katalog().codes[code] ?? null) : null,
   };
 }
+
+/** A coded approval reason uses the active catalogue; free-form operator text is preserved. */
+export const freigabeGrund = (raw: string): string => refusalCode(raw).sentence ?? raw;

@@ -65,6 +65,14 @@ because their messages are the ones mako both sends and has to read back:
   `.contact()` (`CTA+COM`), `.free_text()` (`FTX`), `.characteristic()` (`CCI`),
   `.product()` (SG27 `LIN+<n>+<Z67|Z68>` + `PIA+5`), `.line_item()` (`LIN`).
 
+For a Z68 product, pass both nonblank endpoint URIs and the issuer and subject as free text
+to `.smgw_delivery()`. UTILMD accepts the names through `.free_text("Z24", issuer)`
+and `.free_text("Z23", subject)`. Each name can occupy five components of up to
+512 decoded characters. A space may reduce the usable capacity at a split.
+Serialization returns an error if the name cannot fit. The MSB reads the names,
+both endpoints and the thresholds from the requested product line.
+[REQOTE MIG 1.3c, SG27–28, pp. 44–50](https://www.bdew-mako.de/api/downloadFile/11623) · [Allgemeine Festlegungen 6.1d, ch. 6.10, pp. 79–81](https://www.bdew-mako.de/api/downloadFile/12145)
+
 **INSRPT** is likewise AHB-conformant: `.doc_reference()` → SG3 `DOC`,
 `.pruefidentifikator()` → SG4 `RFF+Z13`, `.position()` → SG7 `LIN`, `.status()`
 → `STS`, `.location()` → SG8 `LOC+172`. Its AHB marks

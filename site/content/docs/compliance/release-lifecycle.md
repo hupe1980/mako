@@ -1,6 +1,6 @@
 +++
 title = "Release Lifecycle"
-description = "The BDEW format-version lifecycle — active, upcoming and archived — and how mako-engine runs two Formatversionen side by side without splitting a process."
+description = "How mako selects dated BDEW profiles, handles cutovers and publishes a release."
 weight = 11
 +++
 How a BDEW release enters `edi-energy`, which gates hold it, and what a mako release ships.
@@ -41,36 +41,24 @@ crates/edi-energy/profiles/
     └── fv20261001_gas/    # Gas G1.2, from Oct 2026
 ```
 
-Every profile subdirectory follows the naming convention `fv<YYYYMMDD>`, where the date is the **Anwendungszeitpunkt** — never the Publikationsdatum printed on the document. The files are generated from the PDFs and never edited by hand; see [Profile Files](@/docs/compliance/schema-versioning.md).
+Directory names use the Anwendungszeitpunkt in `fvYYYYMMDD` form. UTILMD Gas adds `_gas`.
+The importer generates both JSON files from the published PDFs. See [Profile Files](@/docs/compliance/schema-versioning.md).
 
 ---
 
 ## Adding a Release
 
+Register the successor and close its predecessor in `sources.json`. Follow the
+[Annual Release Workflow](@/docs/compliance/annual-release-workflow.md) to mirror the PDFs,
+import the profile and test the cutover.
+
+To verify the October 2026 UTILMD Strom import against the mirrored PDFs and
+inspect the changes for Anmeldung Lieferbeginn, run:
+
 ```bash
-# 1. Mirror the new BDEW documents into the local document mirror
-cargo xtask sync-regulatories --download
-
-# 2. Name the profile: release, dates, AHB version, the two PDFs
-$EDITOR crates/edi-energy/profiles/sources.json
-
-# 3. Generate it from the PDFs, then read the delta against the predecessor
-cargo xtask import-profiles --profile utilmd/fv20271001
-cargo xtask profile-diff utilmd fv20261001 fv20271001
-
-# 4. The generated profile validates its own skeletons — every column's minimal
-#    message against its own Prüfschablone — and the corpus still holds
-cargo test -p edi-energy --all-features
-
-# 5. The committed profiles are consistent, and the inventory is covered
-cargo xtask validate-profiles
-cargo xtask check-pid-coverage
-cargo xtask check-release-coverage --date 2027-10-01
+cargo xtask import-profiles --check --profile utilmd/fv20261001
+cargo xtask profile-diff utilmd fv20251001 fv20261001 --pid 55001
 ```
-
-`import-profiles` fails on a table it cannot read rather than guessing: a row whose statuses land between columns, a segment the AHB names that the MIG structure lacks, a column without `UNH`, a Bedingung a status expression cites but whose text the reader did not find. `BDEW_DEBUG=1` traces every row the AHB reader assigns and `cargo xtask pdf-grid <pdf>` dumps the character grid it reads, which is how a new layout quirk is found. A Prüfidentifikator that leaves between two releases is an import regression unless `validate-profiles`' `RETIRED_PIDS` records BDEW's retirement.
-
-The predecessor gets its `valid_until` (the day before the successor's `valid_from`) in `sources.json`; `validate-profiles` refuses a gap, an overlap and a chain whose newest profile is not open-ended. Nothing is archived: a profile stays compiled for as long as it is in `sources.json`, and is deleted when no deployment can still receive its format.
 
 ---
 
@@ -80,8 +68,8 @@ The predecessor gets its `valid_until` (the day before the successor's `valid_fr
 |---|---|
 | `tests/it/skeletons.rs` | every Anwendungsfall's skeleton validates against its own Prüfschablone |
 | `tests/it/validation_snapshot.rs` | the verdict of every fixture, rule id by rule id |
-| `validate-profiles` | `sources.json` ↔ files, dates and continuity, Prüfidentifikatoren, AHB rows ↔ MIG structure, every cited Bedingung has its text |
-| `import-profiles --check` | a committed profile against its PDF — SKIPs where the mirror is absent |
+| `validate-profiles` | registered source hashes and Poppler pin, date continuity, PID coverage across releases, AHB rows against the MIG, text for cited Bedingungen |
+| `import-profiles --check` | compares generated files byte for byte. An empty mirror permits a metadata-only check of the full set. A selected profile requires both PDFs |
 | `check-pid-coverage` | the shipped columns against BDEW's Anwendungsübersicht |
 | `check-release-coverage` | a profile covers the reference date for every message type |
 
@@ -226,7 +214,7 @@ the release workflow, so every pack reads `not measured` for them.
 **A section without its producer reads `not measured`, never a zero**, with a
 `reason` and no figure. `cargo xtask evidence-pack --check` refuses
 a pack with a section absent, a status other than `measured` or `not measured`,
-a `measured` section without its figures, a fidelity figure over budget, or a
+a `measured` section without its figures, a fidelity figure that differs from its pinned value, or a
 guard that exited non-zero — and the GitHub Release is not created from a
 refused pack. The verdicts themselves are taken before anything is published:
 `publish`, `makotest-publish` and `docker-bake` need the `guards` job, which

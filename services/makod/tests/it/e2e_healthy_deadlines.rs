@@ -153,6 +153,8 @@ async fn a_healthy_gas_anmeldung_survives_every_deadline() {
     process
         .run(
             GasSupplierChangeCommand::SendAntwort {
+                bilanzierungsbeginn: None,
+                beendigung: None,
                 accepted: true,
                 antwort_code: "E15".to_owned(),
                 antwort_ebd: None,

@@ -463,13 +463,14 @@ pub struct WebhookConfig {
 ///
 /// - `PROCESS_INITIATED` drives the NB/LF/MSB STP modules, opens a Sperrauftrag
 ///   for ORDERS 17115/17117 and opens a row in the process read model;
-/// - the four other `de.mako.engine.*` lifecycle types advance that row;
+/// - subsequent engine lifecycle events advance that row;
 /// - the versorgung events drive the EoG gap-closure automation (§38 EnWG) —
 ///   CHANGED closes a case once regular supply resumes.
 #[must_use]
 pub fn read_event_types() -> Vec<String> {
     [
         mako_events::mako::PROCESS_INITIATED,
+        mako_events::mako::PROCESS_ANSWERED,
         mako_events::mako::PROCESS_COMPLETED,
         mako_events::mako::PROCESS_FAILED,
         mako_events::mako::APERAK_ACCEPTED,

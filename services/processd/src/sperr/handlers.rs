@@ -109,6 +109,11 @@ pub async fn create_order(
     req.validate().map_err(ApiError::unprocessable)?;
     let created = match create_order_pg(&pool, &tenant, &req).await {
         Err(e) if e.is::<ExternalRefTaken>() => return Err(external_ref_taken()),
+        Err(e) if e.is::<super::pg::SperrterminOutOfRange>() => {
+            return Err(
+                ApiError::unprocessable(e.to_string()).with_code("sperrtermin_nicht_berechenbar")
+            );
+        }
         other => other?,
     };
     let Some(id) = created else {
@@ -551,8 +556,12 @@ pub async fn ingest(
     pool: &PgPool,
     tenant: &str,
     event: &serde_json::Value,
+    received_at: time::OffsetDateTime,
 ) -> ApiResult<Option<Response>> {
-    let Some(req) = crate::sperr::ingest::order_from_process_initiated(event) else {
+    let Some(req) = crate::sperr::ingest::order_from_process_initiated(event)
+        .transpose()
+        .map_err(|e| ApiError::unprocessable(e).with_code("sperrauftrag_ungueltig"))?
+    else {
         // Not ours. Every other process kind lands here too, so this is the
         // normal case, not a failure.
         return Ok(None);
@@ -562,7 +571,16 @@ pub async fn ingest(
         return Err(ApiError::unprocessable(e));
     }
 
-    match create_order_pg(pool, tenant, &req).await? {
+    let created = super::pg::create_order_at(pool, tenant, &req, received_at)
+        .await
+        .map_err(|e| {
+            if e.is::<super::pg::SperrterminOutOfRange>() {
+                ApiError::unprocessable(e.to_string()).with_code("sperrtermin_nicht_berechenbar")
+            } else {
+                ApiError::internal(e)
+            }
+        })?;
+    match created {
         Some(id) => {
             tracing::info!(
                 order_id = %id, malo_id = %req.malo_id, pid = req.order_type.pid(),

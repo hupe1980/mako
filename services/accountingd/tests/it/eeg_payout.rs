@@ -37,8 +37,20 @@ async fn app_with(
         .with_tag("17-alpine")
         .start()
         .await
-        .ok()?;
-    let port = pg.get_host_port_ipv4(5432).await.expect("port");
+        .expect("start PostgreSQL");
+    // Docker can publish its ephemeral host port after reporting the container ready.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let port = loop {
+        match pg.get_host_port_ipv4(5432).await {
+            Ok(port) => break port,
+            Err(testcontainers::TestcontainersError::PortNotExposed { .. })
+                if tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            Err(e) => panic!("PostgreSQL host port: {e}"),
+        }
+    };
     let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
     #[expect(
         clippy::disallowed_methods,

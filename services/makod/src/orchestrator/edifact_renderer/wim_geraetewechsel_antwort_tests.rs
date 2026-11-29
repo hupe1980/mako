@@ -56,8 +56,17 @@ fn receive_orders(
             pid: Pruefidentifikator::new(pid).expect("pid"),
             sender: MarktpartnerCode::new(msbn),
             receiver: MarktpartnerCode::new(msba),
-            melo_id: MeLo::new(MELO),
-            device_id: DeviceId::new("1ESY1161234567"),
+            bezug: if pid == 17001 {
+                mako_wim::geraeteubernahme::Bestellbezug::Angebot {
+                    angebotsnummer: Some("AN-1".into()),
+                    positionen: vec!["1".into()],
+                }
+            } else {
+                mako_wim::geraeteubernahme::Bestellbezug::Wechsel {
+                    melo_id: Some(MeLo::new(MELO)),
+                    geraetenummern: vec![DeviceId::new("1ESY1161234567")],
+                }
+            },
             document_date: "20261109".to_owned(),
             termin: Some(termin.to_owned()),
             message_ref: MessageRef::new("UNH-17009"),

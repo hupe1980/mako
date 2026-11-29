@@ -1,6 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate, useSearch } from "@tanstack/react-router";
-import { Link } from "react-aria-components";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { family, zustand } from "../app/codes";
 import { DIENST, nichtErreichbar } from "../app/dienste";
 import { useRolle } from "../app/rollen";
@@ -27,6 +26,20 @@ function Kopf() {
   return <h1 className="m-0 text-title2 font-semibold">{t.fristen.titel}</h1>;
 }
 
+function ProcessLink({ id }: { id: string }) {
+  const t = useT();
+  return (
+    <Link
+      to="/prozess"
+      search={{ key: id }}
+      className="focus-ring inline-flex w-fit items-center gap-1 rounded-[6px] text-body text-accent no-underline hover:underline"
+    >
+      {t.fristen.prozessOeffnen}
+      <Icon name="chevron" size={14} />
+    </Link>
+  );
+}
+
 /** The selected process: what it is, its Frist, and its Verlauf. */
 function Detail({ p }: { p: ProcessRow }) {
   const t = useT();
@@ -43,15 +56,7 @@ function Detail({ p }: { p: ProcessRow }) {
           </span>
           {p.deadline_at && <FristUhr due={p.deadline_at} />}
         </p>
-        {p.malo_id && (
-          <Link
-            href={`/prozess?key=${p.malo_id}`}
-            className="focus-ring inline-flex w-fit items-center gap-1 rounded-[6px] text-body text-accent no-underline data-[hovered]:underline"
-          >
-            {t.fristen.prozessOeffnen}
-            <Icon name="chevron" size={14} />
-          </Link>
-        )}
+        <ProcessLink id={p.process_id} />
       </header>
       <Verlauf processId={p.process_id} deadlines={[]} />
     </article>
@@ -67,6 +72,11 @@ function Angaben({ p }: { p: ProcessRow }) {
       <Angabe name={f.malo}>{p.malo_id}</Angabe>
       <Angabe name={f.pid}>{p.pid}</Angabe>
       <Angabe name={f.zustand}>{zustand(p.state)}</Angabe>
+      {p.answer_context && (
+        <Angabe name={t.prozessAnsicht.antwortpflicht}>
+          {t.prozessAnsicht.antwortkontext[p.answer_context]}
+        </Angabe>
+      )}
       <Angabe name={f.frist}>{p.deadline_at && t.zeit.uhr(formatInstant(p.deadline_at))}</Angabe>
       <Angabe name={f.fundstelle}>
         {p.deadline_source && <SourceChip quelle={{ dokument: p.deadline_source }} />}
@@ -98,6 +108,12 @@ export function FristenView() {
   const rows = overdue.data?.overdue ?? [];
   const gewaehlt = rows.find((p) => p.process_id === id) ?? null;
 
+  const missing = id && overdue.data && !gewaehlt && (
+    <Notice tone="info" title={t.fristen.missingSelection}>
+      <ProcessLink id={id} />
+    </Notice>
+  );
+
   if (rows.length === 0) {
     return (
       <Page width="reading" title={t.fristen.titel} subtitle={t.fristen.untertitel}>
@@ -114,10 +130,10 @@ export function FristenView() {
           </Notice>
         )}
         {overdue.isPending && <div className="skeleton h-24" />}
-        {id && overdue.data && <Notice tone="refusal" title={t.fristen.missingSelection} />}
+        {missing}
         {overdue.data && (
           <Panel>
-            <EmptyState title={t.fristen.leer}>{t.fristen.leerText}</EmptyState>
+            <EmptyState title={t.fristen.leer} />
           </Panel>
         )}
       </Page>
@@ -130,7 +146,7 @@ export function FristenView() {
       kopf={
         <>
           <Kopf />
-          {id && !gewaehlt && <Notice tone="refusal" title={t.fristen.missingSelection} />}
+          {missing}
         </>
       }
       initiallyOpen={Boolean(gewaehlt)}

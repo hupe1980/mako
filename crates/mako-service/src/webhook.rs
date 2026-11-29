@@ -1,80 +1,20 @@
-//! [Standard Webhooks] signing and verification — the one scheme every mako
-//! outbound carries and every mako receiver checks.
-//!
-//! ## The wire format
-//!
-//! ```text
-//! webhook-id:        de.mako.engine.process.initiated/3f2b…      ← also the dedup key
-//! webhook-timestamp: 1786012800                           ← seconds since epoch
-//! webhook-signature: v1,K5oT9r…                           ← base64, space-separated list
-//! ```
-//!
-//! The signature is `base64(HMAC-SHA256(secret, "{id}.{timestamp}.{body}"))`.
-//!
-//! ## Why not a bare HMAC over the body
-//!
-//! The `sha256=<hex>`-over-the-body shape is simpler and worse on three counts:
-//!
-//! - **It authenticates bytes, not freshness.** A captured POST replays forever
-//!   and stays valid, and the only defence is whatever each receiver happens to
-//!   do about the message id. Binding the id and the timestamp *into the signed
-//!   material* makes replay protection part of the contract, and
-//!   [`verify_request`] enforces it so no receiver gets the choice.
-//! - **Key rotation is inexpressible.** One header holding one signature means a
-//!   secret can only change by breaking every receiver at once. This header is a
-//!   **space-separated list**, so a rollover presents both and either verifies.
-//! - **Every integrator writes the verifier themselves.** Standard Webhooks is a
-//!   published spec with off-the-shelf implementations, which is worth more to
-//!   an ERP team than a header only we document.
-//!
-//! ## What a receiver must not do itself
-//!
-//! Refusing a stale timestamp and deduplicating on the id are the interesting
-//! half of the check, and the half a second implementation gets wrong. Both are
-//! here: [`verify_request`] refuses outside [`TOLERANCE`] and hands the caller
-//! back the [`WebhookId`] to deduplicate on, so the only way to skip either is
-//! to ignore a return value.
-//!
-//! ## Constant-time comparison
-//!
-//! Signature comparison uses [`subtle::ConstantTimeEq`] to prevent timing
-//! side-channels.
-//!
-//! [Standard Webhooks]: https://www.standardwebhooks.com/
+//! Standard Webhooks for UTF-8 event bodies. HTTP receivers check freshness
+//! and deduplicate on the returned ID. Retained Kafka records use detached
+//! signature verification because their delivery can outlast the HTTP window.
 
+use axum::http::HeaderMap;
 use base64::Engine as _;
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
-use subtle::ConstantTimeEq;
+use standardwebhooks::{Webhook, WebhookError as SdkError};
 
-type HmacSha256 = Hmac<Sha256>;
+pub use standardwebhooks::{
+    HEADER_WEBHOOK_ID as ID_HEADER, HEADER_WEBHOOK_SIGNATURE as SIGNATURE_HEADER,
+    HEADER_WEBHOOK_TIMESTAMP as TIMESTAMP_HEADER,
+};
 
-/// The unique message id, and the key a receiver deduplicates on.
-pub const ID_HEADER: &str = "webhook-id";
-/// Seconds since the Unix epoch, as a decimal string.
-pub const TIMESTAMP_HEADER: &str = "webhook-timestamp";
-/// One or more space-separated `v1,<base64>` signatures.
-pub const SIGNATURE_HEADER: &str = "webhook-signature";
-
-/// The only signature version this implementation produces or accepts.
-///
-/// `v1` is symmetric HMAC-SHA256. The spec reserves `v1a` for asymmetric
-/// signatures; an unknown version in the list is skipped rather than refused, so
-/// a sender that offers several is not rejected for offering one we do not read.
-const VERSION: &str = "v1";
-
-/// How far a `webhook-timestamp` may be from ours before the request is refused.
-///
-/// Five minutes each way, as the spec recommends. Both directions matter: too
-/// old is a replay, and too far in the future is a sender whose clock is wrong
-/// in a way that would let a captured request stay valid past the window.
+/// Maximum clock skew for an HTTP delivery, in either direction.
 pub const TOLERANCE: std::time::Duration = std::time::Duration::from_mins(5);
 
-/// A verified message id, for the receiver to deduplicate on.
-///
-/// Returned by [`verify_request`] rather than left in the headers, because
-/// "authenticate the request" and "do not process it twice" are one obligation
-/// and separating them is how the second half gets forgotten.
+/// A verified message ID for the receiver to deduplicate on.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct WebhookId(pub String);
 
@@ -92,34 +32,10 @@ impl std::fmt::Display for WebhookId {
     }
 }
 
-/// Why an inbound webhook was refused.
-///
-/// Named variants rather than a bare status so a receiver can log *which* check
-/// failed — "the signature did not match" and "this arrived forty minutes ago"
-/// are different operational problems with the same HTTP code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum WebhookError {
-    /// A required header (named) is absent or not readable.
-    #[error("missing or malformed `{0}` header")]
-    MissingHeader(&'static str),
-    /// The `webhook-timestamp` is outside the tolerance window.
-    #[error(
-        "`webhook-timestamp` is outside the {} s tolerance — a replayed or badly \
-         clocked request",
-        TOLERANCE.as_secs()
-    )]
-    StaleTimestamp,
-    /// No `v1` signature in `webhook-signature` matches the body.
-    #[error("no `v1` signature matched")]
-    SignatureMismatch,
-    /// The configured secret is empty.
-    #[error(
-        "the configured webhook secret is empty — an empty key verifies against \
-         a value anyone can reproduce; unset the field for the dev bypass or set \
-         a real secret"
-    )]
-    EmptySecret,
-}
+/// An SDK error that services render as HTTP 401.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(transparent)]
+pub struct WebhookError(#[from] pub standardwebhooks::WebhookError);
 
 impl From<WebhookError> for axum::http::StatusCode {
     fn from(_: WebhookError) -> Self {
@@ -134,100 +50,106 @@ impl From<WebhookError> for crate::ApiError {
     }
 }
 
-/// The bytes a signature covers: `{id}.{timestamp}.{body}`.
+/// Sign the exact UTF-8 body using raw key bytes.
 ///
-/// Derived here and nowhere else. Signer and verifier agreeing byte for byte
-/// about what is signed is the whole guarantee, and a second place building this
-/// string is a second answer.
-fn signed_payload(id: &str, timestamp: i64, body: &[u8]) -> Vec<u8> {
-    let mut payload = Vec::with_capacity(id.len() + 24 + body.len());
-    payload.extend_from_slice(id.as_bytes());
-    payload.push(b'.');
-    payload.extend_from_slice(timestamp.to_string().as_bytes());
-    payload.push(b'.');
-    payload.extend_from_slice(body);
-    payload
-}
-
-/// Compute the `v1,<base64>` signature for one secret.
-#[must_use]
-pub fn sign(secret: &[u8], id: &str, timestamp: i64, body: &[u8]) -> String {
-    // HMAC accepts keys of any size; new_from_slice never fails.
-    let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC accepts keys of any length");
-    mac.update(&signed_payload(id, timestamp, body));
-    let digest = mac.finalize().into_bytes();
-    format!(
-        "{VERSION},{}",
-        base64::engine::general_purpose::STANDARD.encode(digest)
-    )
+/// # Errors
+///
+/// Refuses an empty key or a non-UTF-8 body.
+#[must_use = "a signing failure must stop delivery"]
+pub fn sign(secret: &[u8], id: &str, timestamp: i64, body: &[u8]) -> Result<String, WebhookError> {
+    Ok(Webhook::from_bytes(secret.to_vec())?.sign(id, timestamp, body)?)
 }
 
 /// The HMAC key a configured or issued secret stands for.
 ///
 /// A Standard Webhooks secret is `whsec_` followed by the key in base64, and
-/// the key is the decoded bytes — what every published verifier library
-/// signs with. Any other secret is its own bytes.
-#[must_use]
-pub fn signing_key(secret: &str) -> Vec<u8> {
-    secret
-        .strip_prefix("whsec_")
-        .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok())
-        .unwrap_or_else(|| secret.as_bytes().to_vec())
+/// unprefixed operator credentials supply their UTF-8 bytes.
+///
+/// # Errors
+///
+/// Refuses empty keys and malformed base64 after `whsec_`.
+#[must_use = "invalid credentials must stop delivery"]
+pub fn signing_key(secret: &str) -> Result<Vec<u8>, WebhookError> {
+    let key = match secret.strip_prefix("whsec_") {
+        Some(encoded) => base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .map_err(SdkError::InvalidSecret)?,
+        None => secret.as_bytes().to_vec(),
+    };
+    if key.is_empty() {
+        return Err(SdkError::EmptySecret.into());
+    }
+    Ok(key)
 }
 
-/// The `webhook-signature` value for several secrets: one `v1,` signature per
-/// secret, space-separated, in the order given.
+/// Sign with each active rotation key in order and join the signatures with spaces.
 ///
-/// A secret rotation keeps the previous secret active for a stated period;
-/// signing with both lets a receiver still holding the old one verify while it
-/// switches over.
-#[must_use]
-pub fn sign_all<S: AsRef<[u8]>>(secrets: &[S], id: &str, timestamp: i64, body: &[u8]) -> String {
-    secrets
+/// # Errors
+///
+/// Refuses an empty key set or any signing failure.
+#[must_use = "a signing failure must stop delivery"]
+pub fn sign_all(
+    secrets: &[&str],
+    id: &str,
+    timestamp: i64,
+    body: &[u8],
+) -> Result<String, WebhookError> {
+    if secrets.is_empty() {
+        return Err(SdkError::EmptySecret.into());
+    }
+    let signatures = secrets
         .iter()
-        .map(|s| sign(s.as_ref(), id, timestamp, body))
-        .collect::<Vec<_>>()
-        .join(" ")
+        .map(|secret| sign(&signing_key(secret)?, id, timestamp, body))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(signatures.join(" "))
 }
 
-/// The three headers an outbound request carries.
+/// Build the ID, timestamp and signature headers for one delivery.
 ///
-/// Returned together because sending two of the three produces a request that
-/// fails verification for a reason nobody can read off the wire.
-#[must_use]
+/// # Errors
+///
+/// Propagates a signing failure from [`sign`].
+#[must_use = "a signing failure must stop delivery"]
 pub fn headers(
     secret: &[u8],
     id: &str,
     timestamp: i64,
     body: &[u8],
-) -> [(&'static str, String); 3] {
-    [
+) -> Result<[(&'static str, String); 3], WebhookError> {
+    Ok([
         (ID_HEADER, id.to_owned()),
         (TIMESTAMP_HEADER, timestamp.to_string()),
-        (SIGNATURE_HEADER, sign(secret, id, timestamp, body)),
-    ]
+        (SIGNATURE_HEADER, sign(secret, id, timestamp, body)?),
+    ])
 }
 
-/// Verify one signature-header value against a secret.
+/// Build delivery headers from a configured or issued secret.
 ///
-/// The header is a **space-separated list**, so a sender rotating a key may
-/// present several. Any matching `v1` entry accepts; entries of another version
-/// are skipped rather than refused.
-#[must_use]
-pub fn verify_signature(
-    secret: &[u8],
+/// # Errors
+///
+/// Propagates key decoding and signing failures.
+#[must_use = "a signing failure must stop delivery"]
+pub fn configured_headers(
+    secret: &str,
     id: &str,
     timestamp: i64,
     body: &[u8],
-    header: &str,
-) -> bool {
-    let expected = sign(secret, id, timestamp, body);
-    let expected = expected.as_bytes();
-    let prefix = format!("{VERSION},");
-    header
-        .split_whitespace()
-        .filter(|entry| entry.starts_with(&prefix))
-        .any(|entry| bool::from(entry.as_bytes().ct_eq(expected)))
+) -> Result<[(&'static str, String); 3], WebhookError> {
+    headers(&signing_key(secret)?, id, timestamp, body)
+}
+
+/// Authenticate a retained Kafka record at its signed timestamp.
+///
+/// # Errors
+///
+/// Refuses missing or invalid headers, keys, payloads and signatures.
+#[must_use = "a failed verification must refuse the record"]
+pub fn verify_retained_record(
+    secret: &[u8],
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<(), WebhookError> {
+    verify_at(secret, headers, body, None)
 }
 
 /// Verify with the configured Standard Webhooks secret and return the authenticated ID.
@@ -238,31 +160,28 @@ pub fn verify_signature(
 #[must_use = "a failed verification must refuse the delivery"]
 pub fn verify_configured_request(
     secret: Option<&str>,
-    headers: &axum::http::HeaderMap,
+    headers: &HeaderMap,
     body: &[u8],
 ) -> Result<Option<WebhookId>, WebhookError> {
-    verify_request(secret.map(signing_key).as_deref(), headers, body)
+    verify_request(
+        secret.map(signing_key).transpose()?.as_deref(),
+        headers,
+        body,
+    )
 }
 
 /// Verify an inbound webhook using raw key bytes and return the id to deduplicate on.
-///
-/// This is the one-call inbound guard every `CloudEvent` handler shares. It
-/// checks all three things a receiver owes: the signature, the timestamp's
-/// freshness, and — by handing the id back — that the caller has what it needs
-/// not to process the same message twice.
 ///
 /// `secret = None` disables verification (dev mode) and yields whatever
 /// `webhook-id` the request carried, or `None` when it carried none.
 ///
 /// # Errors
 ///
-/// [`WebhookError::MissingHeader`] when a required header is absent or
-/// unparseable, [`WebhookError::StaleTimestamp`] outside [`TOLERANCE`], and
-/// [`WebhookError::SignatureMismatch`] when no `v1` entry matches. All three map
-/// to `401`.
+/// Refuses malformed headers, stale timestamps, empty keys, invalid UTF-8 and mismatched signatures.
+#[must_use = "a failed verification must refuse the delivery"]
 pub fn verify_request(
     secret: Option<&[u8]>,
-    headers: &axum::http::HeaderMap,
+    headers: &HeaderMap,
     body: &[u8],
 ) -> Result<Option<WebhookId>, WebhookError> {
     verify_request_at(
@@ -273,68 +192,44 @@ pub fn verify_request(
     )
 }
 
+#[must_use = "a failed verification must refuse the delivery"]
 fn verify_request_at(
     secret: Option<&[u8]>,
-    headers: &axum::http::HeaderMap,
+    headers: &HeaderMap,
     body: &[u8],
     now: i64,
 ) -> Result<Option<WebhookId>, WebhookError> {
-    let header = |name: &'static str| -> Result<&str, WebhookError> {
-        headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .ok_or(WebhookError::MissingHeader(name))
-    };
-
-    let Some(secret) = secret else {
-        // Dev mode verifies nothing, but still surfaces the id: a receiver that
-        // deduplicates only when a secret happens to be configured is a receiver
-        // that behaves differently in the environment nobody tests.
-        return Ok(header(ID_HEADER).ok().map(|id| WebhookId(id.to_owned())));
-    };
-
-    // An empty secret is worse than no secret. `None` is the documented dev
-    // bypass and reads as one; `Some(b"")` runs the whole HMAC against a key
-    // every reader of this repository can reproduce, and answers 200 — so a
-    // forged body is indistinguishable from a signed one. Refuse it rather than
-    // letting a blank config line pass for a configured receiver.
-    if secret.is_empty() {
-        return Err(WebhookError::EmptySecret);
+    if let Some(key) = secret {
+        verify_at(key, headers, body, Some(now))?;
     }
-
-    let id = header(ID_HEADER)?;
-    let timestamp: i64 = header(TIMESTAMP_HEADER)?
-        .trim()
-        .parse()
-        .map_err(|_| WebhookError::MissingHeader(TIMESTAMP_HEADER))?;
-
-    let skew = now.abs_diff(timestamp);
-    if skew > TOLERANCE.as_secs() {
-        return Err(WebhookError::StaleTimestamp);
-    }
-
-    if verify_signature(secret, id, timestamp, body, header(SIGNATURE_HEADER)?) {
-        Ok(Some(WebhookId(id.to_owned())))
-    } else {
-        Err(WebhookError::SignatureMismatch)
-    }
+    Ok(headers
+        .get(ID_HEADER)
+        .and_then(|id| id.to_str().ok())
+        .map(|id| WebhookId(id.to_owned())))
 }
 
-/// [`verify_request`], discarding the id, for a handler that deduplicates
-/// elsewhere (or is genuinely idempotent).
-///
-/// Separate and explicit: dropping the id has to be a decision somebody wrote
-/// down, not the shape of the default call.
-///
-/// # Errors
-///
-/// As [`verify_request`].
-pub fn verify_request_only(
-    secret: Option<&[u8]>,
-    headers: &axum::http::HeaderMap,
+#[must_use = "a failed verification must refuse the delivery"]
+fn verify_at(
+    secret: &[u8],
+    headers: &HeaderMap,
     body: &[u8],
+    received_at: Option<i64>,
 ) -> Result<(), WebhookError> {
-    verify_request(secret, headers, body).map(|_| ())
+    let webhook = Webhook::from_bytes(secret.to_vec())?;
+    let timestamp: i64 = headers
+        .get(TIMESTAMP_HEADER)
+        .ok_or(SdkError::MissingHeader("timestamp"))?
+        .to_str()
+        .map_err(|_| SdkError::InvalidHeader("timestamp"))?
+        .parse()
+        .map_err(|_| SdkError::InvalidTimestamp)?;
+    // The SDK computes now - timestamp and now + tolerance with signed arithmetic.
+    let now = received_at
+        .unwrap_or(timestamp)
+        .min(i64::MAX - TOLERANCE.as_secs().cast_signed());
+    now.checked_sub(timestamp)
+        .ok_or(SdkError::InvalidTimestamp)?;
+    Ok(webhook.verify_with_timestamp(body, headers, now)?)
 }
 
 #[cfg(test)]
@@ -357,46 +252,37 @@ mod tests {
         assert_eq!(verify_request(Some(key), &headers, body), expected);
         assert_eq!(
             verify_configured_request(Some("whsec_AQID"), &headers, body),
-            Err(WebhookError::SignatureMismatch)
+            Err(SdkError::InvalidSignature.into())
         );
     }
 
     /// A `whsec_` secret signs with its decoded key; any other with its bytes.
     #[test]
     fn a_whsec_secret_signs_with_its_decoded_key() {
-        assert_eq!(signing_key("whsec_AQID"), vec![1, 2, 3]);
-        assert_eq!(signing_key("plain"), b"plain".to_vec());
-        assert_eq!(signing_key("whsec_%%"), b"whsec_%%".to_vec());
+        assert_eq!(signing_key("whsec_AQID").unwrap(), vec![1, 2, 3]);
+        assert_eq!(signing_key("plain").unwrap(), b"plain".to_vec());
+        let h = signed(b"whsec_%%", "m", now(), b"{}");
+        assert!(matches!(
+            verify_configured_request(Some("whsec_%%"), &h, b"{}"),
+            Err(WebhookError(SdkError::InvalidSecret(_)))
+        ));
+        for secret in ["", "whsec_"] {
+            assert_eq!(signing_key(secret), Err(SdkError::EmptySecret.into()));
+        }
     }
 
-    /// Two active secrets give two signatures, and a receiver holding either
-    /// one verifies.
     #[test]
     fn two_active_secrets_give_two_signatures() {
-        let header = sign_all(
-            &[b"old".as_slice(), b"new".as_slice()],
-            "id-1",
-            1_700_000_000,
-            b"{}",
-        );
-        assert_eq!(header.split(' ').count(), 2, "{header}");
-        assert!(header.split(' ').all(|s| s.starts_with("v1,")));
-        for secret in [b"old".as_slice(), b"new".as_slice()] {
-            assert!(verify_signature(
-                secret,
-                "id-1",
-                1_700_000_000,
-                b"{}",
-                &header
-            ));
+        let ts = now();
+        let keys = ["old", "new"];
+        let mut h = signed(keys[0].as_bytes(), "id-1", ts, b"{}");
+        let signatures = sign_all(&keys, "id-1", ts, b"{}").unwrap();
+        assert_eq!(signatures.split(' ').count(), 2);
+        h.insert(SIGNATURE_HEADER, signatures.parse().unwrap());
+        for key in keys {
+            assert!(verify_configured_request(Some(key), &h, b"{}").is_ok());
         }
-        assert!(!verify_signature(
-            b"other",
-            "id-1",
-            1_700_000_000,
-            b"{}",
-            &header
-        ));
+        assert!(verify_request(Some(b"other"), &h, b"{}").is_err());
     }
 
     fn now() -> i64 {
@@ -410,7 +296,7 @@ mod tests {
 
     fn signed(secret: &[u8], id: &str, ts: i64, body: &[u8]) -> HeaderMap {
         let mut h = HeaderMap::new();
-        for (name, value) in headers(secret, id, ts, body) {
+        for (name, value) in headers(secret, id, ts, body).unwrap() {
             h.insert(
                 HeaderName::from_static(name),
                 HeaderValue::from_str(&value).expect("ascii"),
@@ -434,7 +320,8 @@ mod tests {
             "msg_p5jXN8AQM9LWM0D4loKWxJek",
             1_614_265_330,
             br#"{"test": 2432232314}"#,
-        );
+        )
+        .unwrap();
         assert_eq!(sig, "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=");
     }
 
@@ -461,16 +348,10 @@ mod tests {
 
         // The signature itself still verifies — which is exactly why the
         // timestamp check has to be the verifier's job and not the caller's.
-        assert!(verify_signature(
-            secret,
-            "msg_1",
-            old,
-            body,
-            h[SIGNATURE_HEADER].to_str().unwrap()
-        ));
+        verify_retained_record(secret, &h, body).expect("retained record");
         assert_eq!(
             verify_request_at(Some(secret), &h, body, received_at),
-            Err(WebhookError::StaleTimestamp)
+            Err(SdkError::TimestampTooOldError.into())
         );
     }
 
@@ -488,7 +369,7 @@ mod tests {
                 body,
                 received_at
             ),
-            Err(WebhookError::StaleTimestamp)
+            Err(SdkError::FutureTimestampError.into())
         );
     }
 
@@ -526,43 +407,15 @@ mod tests {
         );
     }
 
-    /// **Key rotation.** The header is a list, so a sender may present the old
-    /// and the new signature at once and either side of the rollover verifies.
-    #[test]
-    fn either_key_verifies_during_a_rotation() {
-        let (old, new, body, ts) = (
-            b"old-key".as_slice(),
-            b"new-key".as_slice(),
-            b"{}".as_slice(),
-            now(),
-        );
-        let both = format!("{} {}", sign(old, "m", ts, body), sign(new, "m", ts, body));
-
-        for secret in [old, new] {
-            let mut h = HeaderMap::new();
-            h.insert(HeaderName::from_static(ID_HEADER), "m".parse().unwrap());
-            h.insert(
-                HeaderName::from_static(TIMESTAMP_HEADER),
-                ts.to_string().parse().unwrap(),
-            );
-            h.insert(
-                HeaderName::from_static(SIGNATURE_HEADER),
-                both.parse().unwrap(),
-            );
-            assert!(verify_request(Some(secret), &h, body).is_ok());
-        }
-        assert!(!verify_signature(b"third-key", "m", ts, body, &both));
-    }
-
-    /// A version this implementation does not read is skipped, not refused —
-    /// a sender offering `v1a` alongside `v1` must still be accepted.
     #[test]
     fn an_unknown_signature_version_is_skipped() {
-        let (secret, body, ts) = (b"s3cr3t".as_slice(), b"{}".as_slice(), now());
-        let header = format!("v1a,ignored {}", sign(secret, "m", ts, body));
-        assert!(verify_signature(secret, "m", ts, body, &header));
-        // …but a header with *only* an unreadable version matches nothing.
-        assert!(!verify_signature(secret, "m", ts, body, "v1a,ignored"));
+        let ts = now();
+        let mut h = signed(b"key", "m", ts, b"{}");
+        let sig = format!("v1a,ignored {}", h[SIGNATURE_HEADER].to_str().unwrap());
+        h.insert(SIGNATURE_HEADER, sig.parse().unwrap());
+        assert!(verify_request(Some(b"key"), &h, b"{}").is_ok());
+        h.insert(SIGNATURE_HEADER, "v1a,ignored".parse().unwrap());
+        assert!(verify_request(Some(b"key"), &h, b"{}").is_err());
     }
 
     #[test]
@@ -571,11 +424,11 @@ mod tests {
         let h = signed(secret, "m", ts, body);
         assert_eq!(
             verify_request(Some(b"wrong"), &h, body),
-            Err(WebhookError::SignatureMismatch)
+            Err(SdkError::InvalidSignature.into())
         );
         assert_eq!(
             verify_request(Some(secret), &h, b"tampered"),
-            Err(WebhookError::SignatureMismatch)
+            Err(SdkError::InvalidSignature.into())
         );
     }
 
@@ -585,12 +438,16 @@ mod tests {
     fn each_missing_header_names_itself() {
         let (secret, body, ts) = (b"s3cr3t".as_slice(), b"{}".as_slice(), now());
         let full = signed(secret, "m", ts, body);
-        for missing in [ID_HEADER, TIMESTAMP_HEADER, SIGNATURE_HEADER] {
+        for (missing, name) in [
+            (ID_HEADER, "id"),
+            (TIMESTAMP_HEADER, "timestamp"),
+            (SIGNATURE_HEADER, "signature"),
+        ] {
             let mut h = full.clone();
             h.remove(missing);
             assert_eq!(
                 verify_request(Some(secret), &h, body),
-                Err(WebhookError::MissingHeader(missing))
+                Err(SdkError::MissingHeader(name).into())
             );
         }
     }
@@ -605,7 +462,7 @@ mod tests {
         );
         assert_eq!(
             verify_request(Some(secret), &h, body),
-            Err(WebhookError::MissingHeader(TIMESTAMP_HEADER))
+            Err(SdkError::InvalidTimestamp.into())
         );
     }
 
@@ -624,35 +481,19 @@ mod tests {
 
     #[test]
     fn every_refusal_is_a_401() {
-        for e in [
-            WebhookError::MissingHeader(ID_HEADER),
-            WebhookError::StaleTimestamp,
-            WebhookError::SignatureMismatch,
-        ] {
-            assert_eq!(StatusCode::from(e), StatusCode::UNAUTHORIZED);
-        }
+        assert_eq!(
+            StatusCode::from(WebhookError::from(SdkError::InvalidSignature)),
+            StatusCode::UNAUTHORIZED
+        );
     }
 
-    /// `agentd`'s decision deliveries are signed by **agentplane**, not by this
-    /// module, and are verified by mako receivers that use this one.
-    ///
-    /// Two implementations of one spec is exactly where a wire contract drifts,
-    /// so this pins the shape both must produce: the three header names, the
-    /// `v1,` prefix, and the `{id}.{timestamp}.{body}` payload. The reference
-    /// vector above pins the arithmetic; this pins the envelope. If agentplane
-    /// changes either, `agentd`'s audit webhook stops verifying — and it stops
-    /// here instead.
+    /// Agentplane deliveries share these header names and the symmetric signature version.
     #[test]
     fn the_header_names_are_the_spec_s_and_agentplane_s() {
         assert_eq!(ID_HEADER, "webhook-id");
         assert_eq!(TIMESTAMP_HEADER, "webhook-timestamp");
         assert_eq!(SIGNATURE_HEADER, "webhook-signature");
-        assert!(sign(b"k", "m", 0, b"{}").starts_with("v1,"));
-        assert_eq!(
-            signed_payload("m", 42, b"{}"),
-            b"m.42.{}".to_vec(),
-            "the signed payload is `{{id}}.{{timestamp}}.{{body}}`"
-        );
+        assert!(sign(b"k", "m", 0, b"{}").unwrap().starts_with("v1,"));
     }
 
     #[test]
@@ -664,33 +505,42 @@ mod tests {
         );
     }
 
-    /// An empty secret is refused rather than used as a key.
-    ///
-    /// `None` is the documented dev bypass and verifies nothing. `Some(b"")` is
-    /// a different thing: an HMAC against an empty key is one every reader of
-    /// this repository can reproduce, so accepting it would authenticate a
-    /// forged body while reading as verification. Eight services' startup
-    /// posture checks test `is_none()`, so a blank config line arrives here as
-    /// `Some(b"")` and this is where it has to stop.
     #[test]
-    fn an_empty_secret_is_refused_rather_than_used_as_a_key() {
+    fn an_empty_key_refuses_signing_and_verification() {
         let body = b"{}";
-        let ts = time::OffsetDateTime::now_utc().unix_timestamp();
-        // Sign with the empty key, exactly as a forger would.
-        let sig = super::sign(b"", "evt-1", ts, body);
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert(ID_HEADER, "evt-1".parse().expect("valid header"));
-        headers.insert(
-            TIMESTAMP_HEADER,
-            ts.to_string().parse().expect("valid header"),
+        let ts = now();
+        assert_eq!(sign(b"", "m", ts, body), Err(SdkError::EmptySecret.into()));
+        assert_eq!(
+            sign_all(&["key", ""], "m", ts, body),
+            Err(SdkError::EmptySecret.into())
         );
-        headers.insert(SIGNATURE_HEADER, sig.parse().expect("valid header"));
+        assert_eq!(
+            verify_request(Some(b""), &signed(b"key", "m", ts, body), body),
+            Err(SdkError::EmptySecret.into())
+        );
+    }
 
-        let err = verify_request(Some(b""), &headers, body)
-            .expect_err("an empty secret must never authenticate a request");
-        assert!(
-            matches!(err, WebhookError::EmptySecret),
-            "expected EmptySecret, got {err:?}"
+    #[test]
+    fn a_non_utf8_body_refuses_signing_and_verification() {
+        let ts = now();
+        let headers = signed(b"key", "m", ts, b"{}");
+        assert_eq!(
+            sign(b"key", "m", ts, &[0xff]),
+            Err(SdkError::InvalidPayload.into())
         );
+        assert_eq!(
+            verify_request(Some(b"key"), &headers, &[0xff]),
+            Err(SdkError::InvalidPayload.into())
+        );
+    }
+
+    #[test]
+    fn extreme_timestamps_are_stale_on_http_and_verifiable_on_retained_records() {
+        let received_at = 1_780_000_000;
+        for ts in [i64::MIN, i64::MAX] {
+            let h = signed(b"key", "m", ts, b"{}");
+            assert!(verify_request_at(Some(b"key"), &h, b"{}", received_at).is_err());
+            verify_retained_record(b"key", &h, b"{}").unwrap();
+        }
     }
 }

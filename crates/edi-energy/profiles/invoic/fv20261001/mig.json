@@ -8,6 +8,7 @@
   "schema_version": 2,
   "source": {
     "file": "INVOIC_MIG_2.8e.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "ffb74414f77257582133a61f51b943274b5022b65f75efb8ef6cf8511efad8a9",
     "title": "INVOIC MIG 2.8e"
   },

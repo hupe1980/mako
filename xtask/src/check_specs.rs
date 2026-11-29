@@ -213,6 +213,18 @@ fn row_state(roadmap: &str, name: &str) -> Option<String> {
         })
 }
 
+fn starts_with_task_id(rest: &str) -> bool {
+    let Some(token) = rest.split_whitespace().next() else {
+        return false;
+    };
+    let id = token
+        .strip_prefix("**")
+        .and_then(|s| s.strip_suffix("**"))
+        .unwrap_or(token);
+    id.strip_prefix('T')
+        .is_some_and(|digits| digits.len() >= 3 && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// The task lines carrying `marker` — `- [x] **T001** …` — so a checkbox
 /// quoted in prose is never counted as a task. A retired task — its block notes
 /// `(dropped: …)` or `(superseded by …)` — is not counted at all: it keeps its
@@ -226,7 +238,7 @@ fn task_count(tasks: &str, marker: &str) -> usize {
             block
                 .trim_start()
                 .strip_prefix(marker)
-                .is_some_and(|rest| rest.trim_start().starts_with("**T"))
+                .is_some_and(starts_with_task_id)
         })
         .count()
 }
@@ -236,10 +248,9 @@ fn task_count(tasks: &str, marker: &str) -> usize {
 fn task_blocks(tasks: &str) -> Vec<String> {
     let is_task = |l: &str| {
         let t = l.trim_start();
-        ["- [ ]", "- [x]", "- [~]"].iter().any(|m| {
-            t.strip_prefix(m)
-                .is_some_and(|r| r.trim_start().starts_with("**T"))
-        })
+        ["- [ ]", "- [x]", "- [~]"]
+            .iter()
+            .any(|m| t.strip_prefix(m).is_some_and(starts_with_task_id))
     };
     let mut blocks: Vec<String> = Vec::new();
     let mut open = false;
@@ -417,6 +428,11 @@ mod tests {
     #[test]
     fn status_follows_the_markers() {
         assert_eq!(derived_status(""), None);
+        assert_eq!(derived_status("- [ ] Tomorrow"), None);
+        assert_eq!(
+            derived_status("- [x] T001 [US1] done\n- [ ] **T002** open"),
+            Some("In progress")
+        );
         assert_eq!(
             derived_status("- [ ] **T001** a\n- [~] **T002** b"),
             Some("Not started")

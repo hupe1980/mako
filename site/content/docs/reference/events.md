@@ -12,11 +12,12 @@ Every type an integrator can subscribe to, with a webhook endpoint or the
 is emitted through a payload bound to it, and its events carry the schema's
 URL in `dataschema`. A **phantom** is declared and emitted by nothing.
 
-141 types: 35 with a schema, 13 phantoms.
+142 types: 36 with a schema, 13 phantoms.
 
 | Type | Emitted by | Named in | Schema | What it says |
 |---|---|---|---|---|
 | `de.mako.engine.process.initiated` | — | agentd, invoicd, marktd, processd, vertragd | — | A MaKo market process was started (first outbound message built). |
+| `de.mako.engine.process.answered` | makod | makod, processd | [schema](https://hupe1980.github.io/mako/schemas/events/de.mako.engine.process.answered.json) | The counterparty answered and the process still has work to complete. |
 | `de.mako.engine.process.completed` | — | agentd, edmd, marktd, processd, vertragd | — | Happy path finished — the process reached its terminal success state. |
 | `de.mako.engine.process.failed` | — | agentd, processd | — | Unrecoverable failure — the process was cancelled/failed. |
 | `de.mako.engine.aperak.accepted` | — | processd | — | APERAK acknowledged the outbound message. |

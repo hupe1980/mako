@@ -339,17 +339,27 @@ async fn a_lieferantenclearingliste_reaches_the_lf_and_is_answered_by_55066() {
             "{pid}: {outcome:?}"
         );
 
+        let mut command = serde_json::json!({
+            "malo_id": MABIS_ZP,
+            "sender_rolle": "NB",
+            "anforderungsart": "abonnement",
+            "marktrolle": "LFN",
+            "positionen": {"malo": MALO, "grund":"daten_fehlerhaft"},
+        });
+        makod::commands_api::dispatch_command(
+            &state,
+            mako_engine::envelope::Akteur::System,
+            "mabis.liste.korrigieren",
+            &command,
+        )
+        .await
+        .expect_err("a malformed position list must leave the assessment open");
+        command["positionen"] = serde_json::json!([{"malo": MALO, "grund": "daten_fehlerhaft", "referenz_vorgangsnummer": "ORIGINAL-1"}]);
         let answered = makod::commands_api::dispatch_command(
             &state,
             mako_engine::envelope::Akteur::System,
             "mabis.liste.korrigieren",
-            &serde_json::json!({
-                "malo_id": MABIS_ZP,
-                "sender_rolle": "NB",
-                "anforderungsart": "abonnement",
-                "marktrolle": "LFN",
-                "positionen": [],
-            }),
+            &command,
         )
         .await
         .unwrap_or_else(|e| panic!("{pid} is answerable: {e:?}"));
@@ -367,6 +377,7 @@ async fn a_lieferantenclearingliste_reaches_the_lf_and_is_answered_by_55066() {
             .unwrap_or_else(|| panic!("{antwort} is written"));
         let tree = if pid == 55_065 { "E_0049" } else { "E_0096" };
         assert_eq!(reply.payload["antwort_codeliste"], tree);
+        assert_eq!(reply.payload["zeitreihen_version"], "20260930220000+00");
     }
 }
 
@@ -443,7 +454,7 @@ async fn an_nb_sends_a_55065_and_waits_for_the_korrekturliste() {
 
 /// The Lieferant's own rendering of its Korrekturliste, from the receiver's
 /// workflow, as it travels back to the NB.
-fn korrekturliste_der_lf(listennummer: &str, grund: Option<&str>) -> edi_energy::AnyMessage {
+fn korrekturliste_der_lf(listennummer: &str, code: &str) -> edi_energy::AnyMessage {
     let empfangen = MabisListenabgleichWorkflow::handle(
         &ListenabgleichState::New,
         ListenabgleichCommand::ReceiveListe {
@@ -464,14 +475,11 @@ fn korrekturliste_der_lf(listennummer: &str, grund: Option<&str>) -> edi_energy:
         .events
         .iter()
         .fold(ListenabgleichState::New, MabisListenabgleichWorkflow::apply);
-    let positionen = grund
-        .map(|_| {
-            vec![mako_pruefung::mabis::Korrekturposition {
-                malo: MALO.to_owned(),
-                grund: mako_pruefung::mabis::Korrekturgrund::DatenFehlerhaft,
-            }]
-        })
-        .unwrap_or_default();
+    let positionen = vec![mako_pruefung::mabis::Korrekturposition {
+        referenz_vorgangsnummer: Some("ORIGINAL-1".to_owned()),
+        malo: MALO.to_owned(),
+        grund: mako_pruefung::mabis::Korrekturgrund::DatenFehlerhaft,
+    }];
     let out = MabisListenabgleichWorkflow::handle(
         &state,
         ListenabgleichCommand::SendKorrektur {
@@ -505,10 +513,7 @@ fn korrekturliste_der_lf(listennummer: &str, grund: Option<&str>) -> edi_energy:
     let wire = makod::edifact_renderer::render_to_wire_bytes(&msg, &registry)
         .expect("the Korrekturliste renders");
     let text = String::from_utf8_lossy(&wire.bytes).into_owned();
-    let text = match grund {
-        Some(code) => text.replace("STS+E01++A07:E_0047", &format!("STS+E01++{code}:E_0047")),
-        None => text,
-    };
+    let text = text.replace("STS+E01++A07:E_0047", &format!("STS+E01++{code}:E_0047"));
     parse(&text)
 }
 
@@ -525,7 +530,7 @@ async fn a_55066_resumes_the_nbs_list_and_closes_it() {
     .await
     .expect("the NB sends the list");
 
-    let antwort = korrekturliste_der_lf("LCL-A", Some("A07"));
+    let antwort = korrekturliste_der_lf("LCL-A", "A07");
     let outcome = dispatcher
         .dispatch(
             &antwort,
@@ -581,7 +586,7 @@ async fn a_code_outside_e_0047_is_refused() {
     .expect("the NB sends the list");
 
     // `A08` exists in no Clearinglisten tree.
-    let antwort = korrekturliste_der_lf("LCL-B", Some("A08"));
+    let antwort = korrekturliste_der_lf("LCL-B", "A08");
     let outcome = dispatcher
         .dispatch(
             &antwort,

@@ -66,6 +66,7 @@ function stub(
   posts: { url: string; body: unknown; key: string | null }[],
   antwort?: Response | Error,
   fields: Record<string, unknown> = {},
+  receipts?: unknown,
 ) {
   vi.stubGlobal(
     "fetch",
@@ -87,6 +88,7 @@ function stub(
           ? {
               structuredContent: {
                 klaerfall: { ...fall(korrektur), ...fields },
+                delivery_receipts: receipts,
                 verlauf: [
                   {
                     at: "2031-01-01T08:00:00Z",
@@ -119,6 +121,106 @@ const flush = () =>
   });
 
 describe("the Klärfall view", () => {
+  it("links a decided case to its pending delivery without offering another decision", async () => {
+    const posts: { url: string; body: unknown; key: string | null }[] = [];
+    stub(null, posts, undefined, { delivery_approval_id: "q-1" });
+    await open("/klaerfall/k-1");
+    const link = await screen.findByRole("link", { name: "Versandstand der Freigabe öffnen" });
+    expect(link.getAttribute("href")).toBe("/freigaben?id=q-1");
+    expect(screen.queryByRole("button", { name: "Erledigt" })).toBeNull();
+    expect(posts).toEqual([]);
+  });
+
+  it.each(["de", "en"] as const)(
+    "keeps both receipt legs on a completed case, with their distinct assurance, in %s",
+    async (language) => {
+      await ladeSprache(language);
+      setSprache(language);
+      const captions = katalog().klaerfall.zustellbelege;
+      const signed = {
+        kind: "signed_as4",
+        pid: 55002,
+        recipient: "9900000000003",
+        cause_event_id: "confirmation-event",
+        outbox_id: "confirmation-outbox",
+        message_id: "confirmation@nb",
+        receipt_id: "receipt@new-lf",
+        received_at: "2026-11-27T07:00:00Z",
+      };
+      const local = {
+        kind: "local",
+        pid: 55037,
+        recipient: "9900000000004",
+        cause_event_id: "notice-event",
+        outbox_id: "notice-outbox",
+        message_id: "notice@nb",
+        receipt_id: null,
+        received_at: "2026-11-27T08:00:00Z",
+      };
+      stub(
+        null,
+        [],
+        undefined,
+        { zustand: "dispatched" },
+        {
+          status: "available",
+          parties: { confirmation: signed.recipient, supplier_notice: local.recipient },
+          receipts: { confirmation: signed, supplier_notice: local },
+        },
+      );
+      await open("/klaerfall/k-1");
+      const section = await screen.findByRole("region", { name: captions.belege });
+      const [confirmation, notice] = within(section).getAllByRole("listitem");
+      if (!confirmation || !notice) throw new Error("Both delivery legs must be visible");
+      expect(within(confirmation).getByText(captions.signiert)).toBeTruthy();
+      expect(within(confirmation).getByText(signed.receipt_id).closest("details")?.open).toBe(
+        false,
+      );
+      expect(within(notice).getByText(captions.lokal)).toBeTruthy();
+      expect(within(notice).getByText(local.message_id)).toBeTruthy();
+      expect(within(notice).queryByText(captions.quittung)).toBeNull();
+      expect(within(section).queryByText(captions.ausstehend)).toBeNull();
+    },
+  );
+
+  it("withholds another Rolle's case and delivery evidence on a shared link", async () => {
+    const t = katalog();
+    stub(
+      null,
+      [],
+      undefined,
+      { owner_role: "NB", zustand: "dispatched" },
+      {
+        status: "unavailable",
+        parties: { confirmation: "9900000000003", supplier_notice: "9900000000004" },
+      },
+    );
+    await open("/klaerfall/k-1", "lieferant");
+    expect(await screen.findByText(t.klaerfall.keiner)).toBeTruthy();
+    expect(screen.queryByText(t.klaerfall.zustellbelege.belege)).toBeNull();
+    expect(screen.queryByRole("heading", { name: t.verlauf.titel })).toBeNull();
+  });
+
+  it("keeps the case history visible when transport evidence cannot be read", async () => {
+    const t = katalog();
+    stub(
+      null,
+      [],
+      undefined,
+      { zustand: "dispatched" },
+      {
+        status: "unavailable",
+        parties: { confirmation: "9900000000003", supplier_notice: "9900000000004" },
+      },
+    );
+    await open("/klaerfall/k-1");
+    expect(await screen.findByText(t.klaerfall.zustellbelege.unlesbar)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: t.verlauf.titel })).toBeTruthy();
+    expect(screen.queryByText(t.klaerfall.zustellbelege.ausstehend)).toBeNull();
+    expect(screen.getByText(t.klaerfall.zustellbelege.empfaenger("9900000000003"))).toBeTruthy();
+    expect(screen.getByText(t.klaerfall.zustellbelege.empfaenger("9900000000004"))).toBeTruthy();
+  });
+
   it.each(["de", "en"] as const)(
     "undo in %s restores the initiating control and leaves zero writes after pagehide",
     async (language) => {

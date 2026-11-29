@@ -227,7 +227,9 @@ async fn no_outbox_entry_carries_the_principal() {
         // process: the class travels, the principal does not.
         let mut notice = msg.clone();
         notice.message_type = "ProcessInitiated".into();
-        let event = crate::erp_adapter::erp_event(&notice).expect("an ERP notification");
+        let event = crate::erp_adapter::erp_event(&notice)
+            .expect("an ERP notification")
+            .expect("valid occurrence");
         let ce = crate::erp_adapter::cloud_event_json(&event);
         assert_eq!(ce["makoakteur"], "person", "{ce}");
         assert!(!ce.to_string().contains("sachbearbeiterin"), "{ce}");

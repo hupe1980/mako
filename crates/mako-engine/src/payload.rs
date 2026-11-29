@@ -202,6 +202,9 @@ impl AperakPayload {
 pub struct UtilmdPayload {
     /// Prüfidentifikator.
     pub pid: u32,
+    /// Originating NB application for the linked 55037 transport receipt gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anmeldung_process_id: Option<crate::ids::ProcessId>,
     /// Sender MP-ID (our own).
     pub sender: String,
     /// Receiver MP-ID; absent means the outbox entry's recipient.
@@ -222,6 +225,9 @@ pub struct UtilmdPayload {
     /// Process date, `YYYYMMDD` or `YYYY-MM-DD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process_date: Option<String>,
+    /// Berlin receipt day of the LFN application on a 55010, in SG4 DTM+154.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uet_lieferanmeldung: Option<String>,
     /// Document date; absent means the date of dispatch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_date: Option<String>,
@@ -1113,6 +1119,9 @@ pub struct IftstaPayload {
     /// Receiver MP-ID; absent means the outbox entry's recipient.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receiver: Option<String>,
+    /// Price reference of a 21029 addressed to an LF.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preisreferenz: Option<crate::types::Preisreferenz>,
     /// `UNH` DE 0062 source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_ref: Option<String>,

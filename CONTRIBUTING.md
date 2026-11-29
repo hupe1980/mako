@@ -139,7 +139,7 @@ uncomment the `[target.x86_64-unknown-linux-gnu]` section in
 
 ## Changes
 
-- Breaking changes are fine; the project is unreleased and the SQL schema is
+- Pre-1.0 releases allow breaking changes. The SQL schema is
   edited in place.
 - Docs and comments state current truth — no history, no "used to". A change
   someone running or building on mako would notice gets a line in
@@ -148,5 +148,6 @@ uncomment the `[target.x86_64-unknown-linux-gnu]` section in
   makes it unrepresentable, seen to fail before it is trusted.
 - Every regulatory claim cites the primary document, chapter and page.
 - The profiles under `crates/edi-energy/profiles/` are generated from the BDEW
-  PDFs: fix the reader in `xtask/src/bdew/` and run `cargo xtask import-profiles`
-  instead of editing JSON.
+  PDFs. Install Poppler’s `pdftotext` and `pdftohtml` at the version in
+  `xtask/pdftotext-version`. Regenerate the profiles with
+  `cargo xtask import-profiles`. Add `--check` for a read-only comparison.

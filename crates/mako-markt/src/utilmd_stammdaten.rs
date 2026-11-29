@@ -170,6 +170,8 @@ pub struct Netznutzungsdaten {
     pub betriebszustand: Option<Betriebszustand>,
     /// Termin der Netznutzungsabrechnung, `MMDD`.
     pub abrechnungstermin: Option<String>,
+    /// Start of the billing year used by Gas G1.1 DTM+155 on hourly balancing.
+    pub abrechnungsjahresbeginn: Option<Date>,
     /// Jahr der nächsten Netznutzungsabrechnung, `CCYY`.
     pub naechste_abrechnung_jahr: Option<i32>,
     /// Netznutzungsabrechnungsintervall des NB in Monaten (1, 3, 6 or 12).

@@ -238,6 +238,7 @@ pub struct EdiEnergyReport {
     /// an AHB correction without a MIG change (e.g. INSRPT wire `1.1a` but AHB `1.1g`).
     /// Including this in audit records disambiguates which rule set was applied.
     ahb_revision: Option<&'static str>,
+    ahb_rules_applied: bool,
     /// The parsed interchange envelope header (UNB fields), when the message was
     /// validated from a full interchange (UNB…UNZ).
     ///
@@ -260,6 +261,7 @@ impl EdiEnergyReport {
             pruefidentifikator: None,
             release: None,
             ahb_revision: None,
+            ahb_rules_applied: false,
             interchange_header: None,
         }
     }
@@ -276,6 +278,7 @@ impl EdiEnergyReport {
             pruefidentifikator: pid,
             release: None,
             ahb_revision: None,
+            ahb_rules_applied: false,
             interchange_header: None,
         }
     }
@@ -296,8 +299,14 @@ impl EdiEnergyReport {
         release: crate::release::Release,
         ahb_revision: Option<&'static str>,
     ) -> Self {
+        use crate::profile::validate::{AHB_SKIP_NO_PID, AHB_UNKNOWN_PID};
         self.release = Some(release);
         self.ahb_revision = ahb_revision;
+        self.ahb_rules_applied = ahb_revision.is_some()
+            && !self
+                .warnings()
+                .iter()
+                .any(|issue| matches!(issue.rule_id(), Some(AHB_SKIP_NO_PID | AHB_UNKNOWN_PID)));
         self
     }
 
@@ -364,8 +373,13 @@ impl EdiEnergyReport {
         self.inner.is_valid()
     }
 
-    /// The findings that keep the message from being sent: every error and
-    /// every Formatbedingung finding
+    /// Whether the selected profile applied an AHB column to this message.
+    #[must_use]
+    pub fn ahb_rules_applied(&self) -> bool {
+        self.ahb_rules_applied
+    }
+
+    /// Findings that bar sending, including errors, format failures and a skipped AHB column
     /// ([`bars_sending`][crate::profile::validate::bars_sending]).
     pub fn sending_refusals(&self) -> impl Iterator<Item = &ValidationIssue> {
         self.inner
@@ -373,12 +387,10 @@ impl EdiEnergyReport {
             .filter(|i| crate::profile::validate::bars_sending(i))
     }
 
-    /// Returns `true` when nothing keeps the message from being sent — no
-    /// error and no Formatbedingung finding. Stricter than
-    /// [`is_valid`][Self::is_valid], which is the receiver's question.
+    /// Whether the sender can release the message under its selected profile.
     #[must_use]
     pub fn is_sendable(&self) -> bool {
-        self.sending_refusals().next().is_none()
+        self.ahb_rules_applied && self.sending_refusals().next().is_none()
     }
 
     /// Returns `true` if there is at least one error-level issue.
@@ -434,6 +446,7 @@ impl EdiEnergyReport {
             pruefidentifikator: self.pruefidentifikator,
             release: self.release.clone(),
             ahb_revision: self.ahb_revision,
+            ahb_rules_applied: self.ahb_rules_applied,
             interchange_header: self.interchange_header.clone(),
         }
     }
@@ -458,6 +471,7 @@ impl EdiEnergyReport {
             pruefidentifikator: self.pruefidentifikator,
             release: self.release.clone(),
             ahb_revision: self.ahb_revision,
+            ahb_rules_applied: self.ahb_rules_applied,
             interchange_header: self.interchange_header.clone(),
         }
     }
@@ -535,6 +549,10 @@ impl EdiEnergyReport {
         }
     }
 
+    pub(crate) fn add_error(&mut self, issue: ValidationIssue) {
+        self.inner.add_error(issue);
+    }
+
     /// Consume the wrapper and return the underlying [`ValidationReport`].
     #[must_use]
     pub fn into_inner(self) -> ValidationReport {
@@ -575,6 +593,7 @@ impl EdiEnergyReport {
     ///
     /// The PID of `self` is preserved; `other.pruefidentifikator` is ignored.
     pub fn merge(&mut self, other: Self) {
+        self.ahb_rules_applied &= other.ahb_rules_applied;
         self.inner.merge(other.inner);
     }
 }
@@ -604,8 +623,9 @@ impl serde::Serialize for EdiEnergyReport {
             + usize::from(self.release.is_some())
             + usize::from(self.ahb_revision.is_some())
             + usize::from(self.interchange_header.is_some());
-        let mut st = s.serialize_struct("EdiEnergyReport", 5 + opt_field_count)?;
-        st.serialize_field("valid", &self.inner.is_valid())?;
+        let mut st = s.serialize_struct("EdiEnergyReport", 6 + opt_field_count)?;
+        st.serialize_field("valid", &self.is_valid())?;
+        st.serialize_field("sendable", &self.is_sendable())?;
         st.serialize_field(
             "errors",
             &errors
@@ -644,5 +664,49 @@ impl serde::Serialize for EdiEnergyReport {
             st.serialize_field("interchangeHeader", hdr)?;
         }
         st.end()
+    }
+}
+
+#[cfg(all(test, feature = "serde", feature = "pricat"))]
+mod sender_tests {
+    use super::*;
+    use crate::{EdiEnergyMessage, Platform};
+
+    #[test]
+    fn price_sheet_report_preserves_both_verdicts_in_json() {
+        let clean = include_str!("../tests/fixtures/pricat/valid/pid_27001_2_1.edi");
+        for (wire, sendable, applied) in [
+            (clean.to_owned(), true, true),
+            (clean.replace("LIN+1++", "LIN+2++"), false, true),
+            (
+                clean.replace("RFF+Z13:27001", "RFF+Z13:27999"),
+                false,
+                false,
+            ),
+        ] {
+            let msg = Platform::with_all_profiles()
+                .parse(wire.as_bytes())
+                .unwrap();
+            let report = msg.validate().unwrap();
+            assert_eq!(report.ahb_rules_applied(), applied);
+            let json = serde_json::to_value(&report).unwrap();
+            assert_eq!(json["valid"], report.is_valid());
+            assert_eq!(json["sendable"], sendable);
+            if applied {
+                assert!(report.is_valid());
+            }
+        }
+    }
+
+    #[test]
+    fn an_ordinary_advisory_is_sendable() {
+        let mut inner = ValidationReport::default();
+        inner.add_warning(
+            ValidationIssue::new(edifact::ValidationSeverity::Warning, "advisory")
+                .with_rule_id("ADVISORY"),
+        );
+        let report =
+            EdiEnergyReport::new(inner).with_profile_meta(crate::Release::new("2.1"), Some("2.1"));
+        assert!(report.is_valid() && report.is_sendable());
     }
 }

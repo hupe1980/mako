@@ -19,9 +19,9 @@ export type Granularitaet = "JAEHRLICH" | "HALBJAEHRLICH" | "QUARTALSWEISE" | "M
 export type Lieferstatus =
   "Beliefert" | "Unbeliefert" | "Grundversorgung" | "Ersatzversorgung" | "Ruhend" | "Stillgelegt";
 /**
- * Whether a Zuordnung is announced (Anmeldung in flight) or running.
+ * The NB's decision state for one supplier assignment.
  */
-export type Zuordnungsstatus = "Angekuendigt" | "Aktiv";
+export type Zuordnungsstatus = "Angekuendigt" | "Aktiv" | "Abgeloest";
 
 export interface MarktdTools {
   get_lokationsbuendel: {
@@ -502,4 +502,4 @@ export interface PartnerName {
 export const marktdUntyped = ["get_correlation","get_malo","get_melo","get_melo_standorteigenschaften","get_nb_contract","get_nb_energiemix","get_partner","get_policy","get_preisblatt","get_referenzwert","get_rollenzuordnung","get_steuerbare_ressource","get_technische_ressource","get_versorgungsstatus","list_malo","list_partners","list_pricat_versions","list_referenzreihen"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const marktdOberflaeche: Record<string, string> = {"get_lokationsbuendel":"62d812b6","get_versorgung_at":"befc8caa","get_versorgungsstatus_history":"53cfd007","list_webhook_deliveries":"e1d7bb7c","list_webhook_endpoints":"532802a1","partner_namen":"3a65fea4"};
+export const marktdOberflaeche: Record<string, string> = {"get_lokationsbuendel":"62d812b6","get_versorgung_at":"ccaea88c","get_versorgungsstatus_history":"003c1bd9","list_webhook_deliveries":"e1d7bb7c","list_webhook_endpoints":"532802a1","partner_namen":"3a65fea4"};

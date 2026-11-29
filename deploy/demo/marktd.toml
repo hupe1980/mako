@@ -52,6 +52,7 @@ name        = "processd"
 url         = "http://processd:8580/webhook"
 event_types = [
   "de.mako.engine.process.initiated",
+  "de.mako.engine.process.answered",
   "de.mako.engine.process.completed",
   "de.mako.engine.process.failed",
   "de.mako.engine.aperak.accepted",
@@ -74,6 +75,7 @@ event_types = ["de.mako.engine.process.completed", "de.mako.markt.malo.updated"]
 [[subscriptions.endpoints]]
 name        = "invoicd"
 url         = "http://invoicd:8280/webhook"
+secret      = "dev-invoicd-webhook-secret"
 event_types = ["de.mako.engine.process.initiated"]
 
 # The contract layer: an Anmeldung's and a Kündigung's answer, the EoG it

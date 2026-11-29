@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "accountingd"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -136,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "agentd"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "agentplane",
  "anyhow",
@@ -721,10 +721,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "asx-rs"
-version = "0.19.0"
+name = "asx"
+version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e2865a05432c53eab47a019c6f4d0cc4d8eb1e452ac00349c6d8f9f9c86b72b"
+checksum = "be0ed340a1d65c196418b864acc6fd5a386df70515823b199ca4b48debebc7e0"
 dependencies = [
  "aes-gcm 0.11.1",
  "aes-kw",
@@ -1515,7 +1515,7 @@ dependencies = [
 
 [[package]]
 name = "billingd"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3800,7 +3800,7 @@ dependencies = [
 
 [[package]]
 name = "dvgw-edi"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "edifact",
  "rust_decimal",
@@ -3914,7 +3914,7 @@ dependencies = [
 
 [[package]]
 name = "edi-energy"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "criterion",
  "edifact",
@@ -3957,7 +3957,7 @@ dependencies = [
 
 [[package]]
 name = "edmd"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "anyhow",
  "arrow",
@@ -3978,6 +3978,7 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlx 0.9.1",
  "tempfile",
  "testcontainers",
@@ -4008,7 +4009,7 @@ dependencies = [
 
 [[package]]
 name = "eeg-billing"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "billing",
  "grid-billing",
@@ -4023,7 +4024,7 @@ dependencies = [
 
 [[package]]
 name = "einsd"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -4179,7 +4180,7 @@ dependencies = [
 
 [[package]]
 name = "energy-api"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "axum",
  "base64ct",
@@ -4201,7 +4202,7 @@ dependencies = [
 
 [[package]]
 name = "energy-billing"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "billing",
  "eeg-billing",
@@ -5080,7 +5081,7 @@ dependencies = [
 
 [[package]]
 name = "grid-billing"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "billing",
  "mako-markt",
@@ -5420,6 +5421,12 @@ checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
 dependencies = [
  "digest 0.11.3",
 ]
+
+[[package]]
+name = "hmac-sha256"
+version = "1.1.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad320b3b96fb2a455a0726d16efe0a5afdbd34b71dea5bc53b05ea057714d4e"
 
 [[package]]
 name = "home"
@@ -6078,7 +6085,7 @@ dependencies = [
 
 [[package]]
 name = "invoic-checker"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "billing",
  "energy-billing",
@@ -6093,7 +6100,7 @@ dependencies = [
 
 [[package]]
 name = "invoicd"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -6480,9 +6487,9 @@ dependencies = [
 
 [[package]]
 name = "krafka"
-version = "0.28.2"
+version = "0.32.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "60335c5de8ceea70f3673ea707daeba85adc069a04b13fb0046c32cdfbb12eb0"
+checksum = "339c656f3bddd0dcd21664a03eaae5d8eee4d7596ba27296c4d014a4d64156c9"
 dependencies = [
  "ahash",
  "arc-swap",
@@ -6492,14 +6499,15 @@ dependencies = [
  "flate2",
  "futures",
  "futures-core",
- "hmac 0.12.1",
+ "hmac 0.13.0",
  "lz4_flex 0.11.7",
  "parking_lot",
- "pbkdf2",
+ "pbkdf2 0.13.0",
  "rand 0.9.5",
+ "regex-lite",
  "rustls",
  "ruzstd",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "snap",
  "socket2 0.5.10",
  "subtle",
@@ -6941,15 +6949,15 @@ dependencies = [
 
 [[package]]
 name = "mako-as4"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
- "asx-rs",
+ "asx",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "mako-conformance"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -6975,7 +6983,7 @@ dependencies = [
 
 [[package]]
 name = "mako-emob"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "mako-engine",
  "mako-fristen",
@@ -6991,7 +6999,7 @@ dependencies = [
 
 [[package]]
 name = "mako-engine"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "criterion",
  "mako-events",
@@ -7012,11 +7020,11 @@ dependencies = [
 
 [[package]]
 name = "mako-events"
-version = "0.47.0"
+version = "0.48.0"
 
 [[package]]
 name = "mako-fristen"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "time",
  "time-tz",
@@ -7024,7 +7032,7 @@ dependencies = [
 
 [[package]]
 name = "mako-gabi-gas"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "dvgw-edi",
  "mako-engine",
@@ -7041,7 +7049,7 @@ dependencies = [
 
 [[package]]
 name = "mako-geli-gas"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "anyhow",
  "edi-energy",
@@ -7057,7 +7065,7 @@ dependencies = [
 
 [[package]]
 name = "mako-gpke"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "anyhow",
  "edi-energy",
@@ -7067,13 +7075,14 @@ dependencies = [
  "mako-pruefung",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "time",
  "tokio",
 ]
 
 [[package]]
 name = "mako-invoic"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "mako-engine",
  "rubo4e",
@@ -7085,7 +7094,7 @@ dependencies = [
 
 [[package]]
 name = "mako-mabis"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "edi-energy",
  "mako-engine",
@@ -7103,13 +7112,14 @@ dependencies = [
 
 [[package]]
 name = "mako-markt"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "mako-events",
  "mako-fristen",
  "reqwest 0.13.5",
  "rubo4e",
  "rust_decimal",
+ "schemars 1.2.3",
  "secrecy",
  "serde",
  "serde_json",
@@ -7122,7 +7132,7 @@ dependencies = [
 
 [[package]]
 name = "mako-messkonzept"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "eeg-billing",
  "grid-billing",
@@ -7135,7 +7145,7 @@ dependencies = [
 
 [[package]]
 name = "mako-nbw"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "mako-fristen",
  "rubo4e",
@@ -7147,7 +7157,7 @@ dependencies = [
 
 [[package]]
 name = "mako-pruefung"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "edi-energy",
  "mako-fristen",
@@ -7162,7 +7172,7 @@ dependencies = [
 
 [[package]]
 name = "mako-redispatch"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "mako-engine",
  "mako-fristen",
@@ -7175,7 +7185,7 @@ dependencies = [
 
 [[package]]
 name = "mako-seed"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -7193,16 +7203,15 @@ dependencies = [
 
 [[package]]
 name = "mako-service"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "anyhow",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "cedar-policy",
  "figment",
  "figment_file_provider_adapter",
  "governor",
- "hmac 0.12.1",
  "jsonschema",
  "jsonwebtoken",
  "mako-events",
@@ -7222,6 +7231,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sqlx 0.9.1",
+ "standardwebhooks",
  "subtle",
  "testcontainers",
  "testcontainers-modules",
@@ -7242,7 +7252,7 @@ dependencies = [
 
 [[package]]
 name = "mako-wasm"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "edi-energy",
  "edifact",
@@ -7261,7 +7271,7 @@ dependencies = [
 
 [[package]]
 name = "mako-wim"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "anyhow",
  "edi-energy",
@@ -7278,10 +7288,10 @@ dependencies = [
 
 [[package]]
 name = "makod"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "anyhow",
- "asx-rs",
+ "asx",
  "axum",
  "base64 0.22.1",
  "bp256",
@@ -7315,6 +7325,7 @@ dependencies = [
  "mako-wim",
  "object_store 0.14.2",
  "p256 0.14.0",
+ "processd",
  "redispatch-xml",
  "reqwest 0.13.5",
  "rmcp",
@@ -7325,7 +7336,10 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlx 0.9.1",
  "tempfile",
+ "testcontainers",
+ "testcontainers-modules",
  "time",
  "tokio",
  "tokio-util",
@@ -7343,7 +7357,7 @@ dependencies = [
 
 [[package]]
 name = "makotest-native"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "edi-energy",
  "edifact",
@@ -7360,10 +7374,11 @@ dependencies = [
 
 [[package]]
 name = "marktd"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "anyhow",
  "axum",
+ "edi-energy",
  "http-body-util",
  "mako-engine",
  "mako-events",
@@ -7461,10 +7476,11 @@ dependencies = [
 
 [[package]]
 name = "metering"
-version = "0.25.0"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d1da563ccf392b1f489eff0cd949dfa98414c4f4535c24eb91134fd71c1e3e1e"
+checksum = "9a3099e20a80b4cc77c2acc687f6f036fc0a113f66c19378bbfa176402a43bd7"
 dependencies = [
+ "bnum",
  "rust_decimal",
  "serde",
  "thiserror 2.0.21",
@@ -7474,9 +7490,9 @@ dependencies = [
 
 [[package]]
 name = "meterstore"
-version = "0.16.0"
+version = "0.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aacd28efa193eee7563510d218fd4ce15b9f2f4aa4d6dc220f9c7ba2c8f61ed7"
+checksum = "f0dab62f4edeaa183923af2fb357dd274fbedc440ddad1a4c500ab5064b49d52"
 dependencies = [
  "arrow",
  "async-stream",
@@ -7650,7 +7666,7 @@ checksum = "13d2233c9842d08cfe13f9eac96e207ca6a2ea10b80259ebe8ad0268be27d2af"
 
 [[package]]
 name = "netzbilanzd"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -8396,7 +8412,7 @@ dependencies = [
 
 [[package]]
 name = "outputd"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -8634,6 +8650,16 @@ checksum = "f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2"
 dependencies = [
  "digest 0.10.7",
  "hmac 0.12.1",
+]
+
+[[package]]
+name = "pbkdf2"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629"
+dependencies = [
+ "digest 0.11.3",
+ "hmac 0.13.0",
 ]
 
 [[package]]
@@ -8911,7 +8937,7 @@ dependencies = [
  "aes 0.8.4",
  "cbc 0.1.2",
  "der 0.7.10",
- "pbkdf2",
+ "pbkdf2 0.12.2",
  "scrypt",
  "sha2 0.10.9",
  "spki 0.7.3",
@@ -9064,7 +9090,7 @@ dependencies = [
 
 [[package]]
 name = "portald"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -9257,7 +9283,7 @@ dependencies = [
 
 [[package]]
 name = "processd"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -9320,7 +9346,7 @@ dependencies = [
 
 [[package]]
 name = "productd"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -9849,7 +9875,7 @@ dependencies = [
 
 [[package]]
 name = "redispatch-xml"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "quick-xml 0.41.0",
  "serde",
@@ -10634,7 +10660,7 @@ version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0516a385866c09368f0b5bcd1caff3366aace790fcd46e2bb032697bb172fd1f"
 dependencies = [
- "pbkdf2",
+ "pbkdf2 0.12.2",
  "salsa20",
  "sha2 0.10.9",
 ]
@@ -11751,6 +11777,19 @@ dependencies = [
  "libc",
  "psm",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "standardwebhooks"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca0476284408cba80764ef46b87a479225c97b4171b59e7eb89244c7f7cf8c9d"
+dependencies = [
+ "base64 0.23.1",
+ "hmac-sha256",
+ "http",
+ "thiserror 2.0.21",
+ "time",
 ]
 
 [[package]]
@@ -13651,7 +13690,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vertragd"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -14437,12 +14476,14 @@ dependencies = [
  "mako-service",
  "regex",
  "reqwest 0.13.5",
+ "roxmltree 0.21.2",
  "rubo4e",
  "serde",
  "serde-saphyr",
  "serde_json",
  "serde_yaml_ng",
  "sha2 0.10.9",
+ "tempfile",
  "time",
  "toml 0.8.23",
  "zip",

@@ -72,6 +72,52 @@ impl serde::Serialize for ForwardCommand {
     }
 }
 
+/// Delivery evidence for the two messages of one confirmed Strom Anmeldung.
+#[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
+pub struct LieferbeginnReceipts {
+    /// Verified delivery of the confirmation to the applicant.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub confirmation: Option<DeliveryReceipt>,
+    /// Verified delivery of the 55037 to the incumbent.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub supplier_notice: Option<DeliveryReceipt>,
+}
+
+/// Evidence retained by the party responsible for delivery.
+#[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
+pub struct DeliveryReceipt {
+    /// How the receiver accepted this message.
+    pub kind: ReceiptKind,
+    /// Prüfidentifikator of this leg.
+    pub pid: u32,
+    /// Addressed Marktpartner.
+    pub recipient: String,
+    /// Durable entry that owns this delivery.
+    #[schemars(with = "String")]
+    pub outbox_id: uuid::Uuid,
+    /// Event on the workflow stream that caused this message.
+    #[schemars(with = "String")]
+    pub cause_event_id: uuid::Uuid,
+    /// Transport message identifier.
+    pub message_id: String,
+    /// Identifier of the signed receipt on an AS4 exchange.
+    pub receipt_id: Option<String>,
+    /// Time of the verified receipt or accepted local delivery.
+    #[serde(with = "time::serde::rfc3339")]
+    #[schemars(with = "String", extend("format" = "date-time"))]
+    pub received_at: time::OffsetDateTime,
+}
+
+/// Transport assurance of the retained leg.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReceiptKind {
+    /// AS4 verified the partner's signed receipt.
+    SignedAs4,
+    /// The addressed local party accepted the message in this deployment.
+    Local,
+}
+
 /// `202 Accepted` response from `POST /api/v1/commands`.
 ///
 /// makod serialises this in snake_case (`process_id`, `idempotency_key`).
@@ -249,7 +295,7 @@ impl MakodClient {
         idempotency_key: &str,
         cmd: &ForwardCommand,
     ) -> Result<CommandAccepted, MdmError> {
-        self.send_command(idempotency_key, cmd, None).await
+        self.send_command(idempotency_key, cmd, None, true).await
     }
 
     /// Forward a command `makod` attributes to `akteur` — the JSON of a
@@ -269,7 +315,26 @@ impl MakodClient {
         cmd: &ForwardCommand,
         akteur: &serde_json::Value,
     ) -> Result<CommandAccepted, MdmError> {
-        self.send_command(idempotency_key, cmd, Some(akteur)).await
+        self.send_command(idempotency_key, cmd, Some(akteur), true)
+            .await
+    }
+
+    /// Require an acknowledgement for this exact handoff, using its original actor.
+    pub async fn resume_command(
+        &self,
+        idempotency_key: &str,
+        cmd: &ForwardCommand,
+        actor: Option<&serde_json::Value>,
+    ) -> Result<CommandAccepted, MdmError> {
+        let ack = self
+            .send_command(idempotency_key, cmd, actor, false)
+            .await?;
+        if ack.command != cmd.command || ack.idempotency_key.as_deref() != Some(idempotency_key) {
+            return Err(MdmError::MakodSync(
+                "makod acknowledged a different command or idempotency key".into(),
+            ));
+        }
+        Ok(ack)
     }
 
     async fn send_command(
@@ -277,6 +342,7 @@ impl MakodClient {
         idempotency_key: &str,
         cmd: &ForwardCommand,
         akteur: Option<&serde_json::Value>,
+        adopt_existing_process: bool,
     ) -> Result<CommandAccepted, MdmError> {
         let url = format!("{}/api/v1/commands", self.base_url);
         debug!(command = %cmd.command, idempotency_key, "forwarding command to makod");
@@ -299,27 +365,17 @@ impl MakodClient {
                 .await
                 .map_err(|e| MdmError::MakodSync(e.to_string()))
         } else if resp.status() == reqwest::StatusCode::CONFLICT {
-            // `makod` returns 409 for two unrelated reasons, and only one of them
-            // is an idempotent success. Note that `makod` does **not** dedupe on
-            // the `Idempotency-Key` header — it requires the header but never
-            // compares it. Both 409s come from business-level guards, so the
-            // discriminator has to be the body's `code`, not the status code.
-            //
-            //   duplicate_process — an active process already exists for this
-            //     business key. This is the at-least-once redelivery case: the
-            //     command took effect on the first delivery and the body carries
-            //     that process's id. Safe to report as success.
-            //
-            //   invalid_state — the command is not legal in the process's current
-            //     state (e.g. `bestaetigen` on an already-accepted process). The
-            //     body carries no `process_id`. This is a genuine error and must
-            //     reach the caller.
-            //
-            // Treating every 409 as success and substituting `Uuid::nil()` for the
-            // missing id turned `invalid_state` into a silent success whose
-            // process_id pointed at no process — callers persisted the nil UUID as
-            // a correlation handle and every later lookup missed it.
+            // A start can adopt an existing process. A resume needs its own acknowledgement.
             let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            if !adopt_existing_process {
+                return Err(MdmError::MakodConflict {
+                    kind: body["code"].as_str().unwrap_or("unknown").to_owned(),
+                    detail: body["message"]
+                        .as_str()
+                        .unwrap_or("command refused")
+                        .to_owned(),
+                });
+            }
             let outcome = classify_conflict(&body, &cmd.command, idempotency_key);
             if let Ok(ref accepted) = outcome {
                 debug!(
@@ -332,6 +388,12 @@ impl MakodClient {
         } else {
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
+            if status == 412
+                && serde_json::from_str::<serde_json::Value>(&body)
+                    .is_ok_and(|error| error["code"] == "confirmation_receipt_pending")
+            {
+                return Err(MdmError::ConfirmationReceiptPending);
+            }
             warn!(status, %body, "makod POST /api/v1/commands failed");
             Err(MdmError::MakodSync(format!(
                 "POST /api/v1/commands returned HTTP {status}: {body}"
@@ -391,6 +453,61 @@ impl MakodClient {
             cmd.command,
             status.as_u16()
         )))
+    }
+
+    /// Read the delivery receipts bound to the original Strom Anmeldung.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MdmError::MakodSync`] if the evidence cannot be read.
+    #[must_use = "an unreadable evidence store leaves delivery unknown"]
+    pub async fn lieferbeginn_receipts(
+        &self,
+        process_id: uuid::Uuid,
+    ) -> Result<LieferbeginnReceipts, MdmError> {
+        let url = format!(
+            "{}/api/v1/processes/{process_id}/lieferbeginn-receipts",
+            self.base_url
+        );
+        let receipts: LieferbeginnReceipts = self
+            .client
+            .get(url)
+            .bearer_auth(self.api_key.expose_secret())
+            .timeout(std::time::Duration::from_secs(3))
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|e| MdmError::MakodSync(e.to_string()))?
+            .json()
+            .await
+            .map_err(|e| MdmError::MakodSync(e.to_string()))?;
+        for leg in receipts
+            .confirmation
+            .iter()
+            .chain(&receipts.supplier_notice)
+        {
+            let signature_is_identified = match leg.kind {
+                ReceiptKind::SignedAs4 => leg.receipt_id.as_ref().is_some_and(|id| !id.is_empty()),
+                ReceiptKind::Local => leg.receipt_id.is_none(),
+            };
+            if !signature_is_identified || leg.message_id.is_empty() || leg.recipient.is_empty() {
+                return Err(MdmError::MakodSync("incomplete delivery receipt".into()));
+            }
+        }
+        if receipts
+            .confirmation
+            .as_ref()
+            .is_some_and(|leg| !matches!(leg.pid, 55_002 | 55_078))
+            || receipts
+                .supplier_notice
+                .as_ref()
+                .is_some_and(|leg| leg.pid != 55_037)
+        {
+            return Err(MdmError::MakodSync(
+                "delivery receipt belongs to another PID".into(),
+            ));
+        }
+        Ok(receipts)
     }
 
     /// Fetch the BO4E `Rechnung` for a WiM billing process from makod.

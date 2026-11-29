@@ -28,6 +28,7 @@ struct IftstaBuilderInner {
     sts_codeliste: Option<String>,
     meldepunkt: Option<String>,
     marktlokation: Option<String>,
+    preisreferenz: Option<(&'static str, String)>,
     leistungsbeginn: Option<String>,
     vorgangsnummer: Option<String>,
     order_reference: Option<String>,
@@ -90,6 +91,7 @@ impl IftstaBuilder<Unset, Unset> {
                 sts_codeliste: None,
                 meldepunkt: None,
                 marktlokation: None,
+                preisreferenz: None,
                 leistungsbeginn: None,
                 vorgangsnummer: None,
                 order_reference: None,
@@ -226,6 +228,18 @@ impl<S, R> IftstaBuilder<S, R> {
     /// Marktlokation.
     pub fn marktlokation(mut self, malo_id: impl Into<String>) -> Self {
         self.inner.marktlokation = Some(malo_id.into());
+        self
+    }
+
+    /// Set the supplier notice's SG15 RFF+Z17 (Preisschlüsselstamm).
+    pub fn preisschluesselstamm(mut self, code: impl Into<String>) -> Self {
+        self.inner.preisreferenz = Some(("Z17", code.into()));
+        self
+    }
+
+    /// Set the supplier notice's SG15 RFF+Z45 (Artikel-ID).
+    pub fn artikel_id(mut self, code: impl Into<String>) -> Self {
+        self.inner.preisreferenz = Some(("Z45", code.into()));
         self
     }
 
@@ -385,6 +399,9 @@ impl<S, R> IftstaBuilder<S, R> {
         // ── SG15 RFF+AVE — Referenz auf die Marktlokation ────────────────────
         if let Some(malo) = &self.inner.marktlokation {
             emit_comp!(w, "RFF", ["AVE", malo]);
+        }
+        if let Some((qualifier, code)) = &self.inner.preisreferenz {
+            emit_comp!(w, "RFF", [*qualifier, code]);
         }
         // ── SG15 RFF+AGI — Beantragungsnummer (ref to the Bestellung) ────────
         if let Some(order_ref) = &self.inner.order_reference {

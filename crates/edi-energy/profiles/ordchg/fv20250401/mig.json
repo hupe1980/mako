@@ -8,6 +8,7 @@
   "schema_version": 2,
   "source": {
     "file": "ORDCHG_MIG_1.1_-_ausserordentliche_Veroeffentlichung_Stand_26.07.2024.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "044851326cb3fc8257d9ad626bfc35c6e6d0cfc8a224e8c9b16b8bd76202a009",
     "title": "ORDCHG MIG 1.1 -  außerordentliche Veröffentlichung Stand: 26.07.2024"
   },

@@ -105,7 +105,7 @@ Energiesteuer rate.
 | `EEG` | LF-side feed-in Gutschrift (Vergütung, Marktprämie) |
 | `EINSPEISUNG` | Direktvermarktung: Marktwert − Vermarktungsgebühr |
 | `HEMS` · `EMOBILITY` · `ENERGIEDIENSTLEISTUNG` | Platform/operating fees plus per-event or per-kWh charges |
-| `SHARING` | A `STROM` supply under `strom`, and the § 42c Energy-Sharing credit on the allocation `edmd` serves for the MaLo (`/api/v1/sharing/participants/{malo_id}/allocation`); a period without one is refused `SHARING_ALLOCATION_MISSING` |
+| `SHARING` | A `STROM` supply under `strom`, and the § 42c Energy-Sharing credit on the allocation `edmd` serves for the MaLo (`/api/v1/sharing/participants/{malo_id}/allocation`); a missing allocation returns `SHARING_ALLOCATION_MISSING`. A missing quarter or wrong interval count returns `SHARING_ALLOCATION_INCOMPLETE`. Other agreement refusals return `SHARING_ALLOCATION_REFUSED`. A complete zero allocation is valid |
 
 `productd`'s `BUNDLE` is decomposed into its components; it never appears as a
 billed category. `Product` deserialises from productd's JSON on the

@@ -48,6 +48,20 @@ CREATE TABLE approval_queue (
     -- the ones that were true when the decision was taken.
     followup_command TEXT,
     followup_payload JSONB,
+    followup_deadline TIMESTAMPTZ,
+    -- The approval and its ordered delivery intent commit before either HTTP call.
+    approved_dispatch JSONB,
+    dispatch_due_at TIMESTAMPTZ,
+    confirmation_accepted_at TIMESTAMPTZ,
+    last_dispatch_failure TIMESTAMPTZ,
+    CHECK (approved_dispatch IS NOT NULL OR
+           (dispatch_due_at IS NULL AND confirmation_accepted_at IS NULL)),
+    CHECK (approved_dispatch IS NULL OR dispatch_due_at IS NOT NULL OR confirmation_accepted_at IS NOT NULL),
+    CHECK (approved_dispatch IS NULL OR
+           (status = 'Approved' AND approve_command IS NOT NULL
+            AND followup_command IS NOT NULL AND followup_payload IS NOT NULL)),
+    CHECK ((followup_command IS NULL) = (followup_payload IS NULL)),
+    CHECK ((followup_command IS NULL) = (followup_deadline IS NULL)),
     -- The bodies the two commands are dispatched with, frozen at enqueue. A
     -- held Accept carries exactly what the automatic path would have sent; an
     -- escalated decision leaves the Antwortcode to the operator, who states it
@@ -88,6 +102,7 @@ COMMENT ON TABLE approval_queue IS
     'within. A background worker expires Pending rows past expires_at.';
 
 CREATE INDEX aq_tenant_status ON approval_queue (tenant, status, expires_at);
+CREATE INDEX aq_due_dispatch ON approval_queue (tenant, dispatch_due_at, id) WHERE dispatch_due_at IS NOT NULL;
 CREATE INDEX aq_process_id    ON approval_queue (process_id);
 
 -- ── NB Anmeldung decisions ────────────────────────────────────────────────────
@@ -176,9 +191,16 @@ CREATE TABLE abmeldeanfragen (
     -- so the redelivery must send it rather than return.
     anfrage_gesendet_at    TIMESTAMPTZ,
     created_at             TIMESTAMPTZ NOT NULL DEFAULT now(),
-    -- Set when phase two ran, so a redelivered answer is a no-op rather than a
-    -- second Bestätigung. Silence and an answer both resolve it.
+    -- The resolving reply freezes the verdict. Its identity remains available
+    -- for redelivery until the command or operator approval is durable.
     resolved_at            TIMESTAMPTZ,
+    pending_resolution     JSONB,
+    -- The automatic 55037 waits for the applicant's signed receipt.
+    confirmation_payload   JSONB,
+    notice_payload         JSONB,
+    notice_retry_at        TIMESTAMPTZ,
+    CHECK (confirmation_payload IS NULL OR notice_payload IS NOT NULL),
+    CHECK ((notice_payload IS NULL) = (notice_retry_at IS NULL)),
     PRIMARY KEY (anmeldung_process_id, tenant)
 );
 
@@ -187,6 +209,9 @@ COMMENT ON TABLE abmeldeanfragen IS
     'Written when mako-pruefung answers AnfrageErforderlich (GPKE Teil 2 Kap. 2.1.2 '
     'Nr. 1 Prüfschritt 4); resolved when the LFA answers 55011/55012 or its 09:00 '
     'window lapses — which the Festlegung reads as a Zustimmung, not a timeout.';
+
+CREATE INDEX aa_notice_due ON abmeldeanfragen (tenant, notice_retry_at, anmeldung_process_id)
+    WHERE notice_payload IS NOT NULL;
 
 -- The resume path looks the row up by the MaLo the answer names.
 CREATE INDEX aa_tenant_malo ON abmeldeanfragen (tenant, malo_id) WHERE resolved_at IS NULL;
@@ -337,17 +362,14 @@ CREATE TABLE process_projections (
     -- (`marktrole_from_workflow`: `gpke-lf-anmeldung` → LF, `wim-*` → MSB),
     -- not the counterparty's.
     mdm_role            TEXT,
+    answer_context      TEXT CHECK (answer_context IN ('owed','expected','informational','unresolved')),
     -- The most human actor any event of the process named (CloudEvent
     -- `makoakteur`), ordered system < freigabe < freigabe-geaendert < person;
     -- the upsert never lowers it. NULL until an event names one.
     eingriff            TEXT
         CHECK (eingriff IN ('system','freigabe','freigabe-geaendert','person')),
-    -- The BUSINESS Antwortfrist from mako_fristen::antwort — NOT the APERAK
-    -- clock, which is minutes and arrives as its own de.mako.engine.antwortfrist.abgelaufen
-    -- event. NULL means no Festlegung this codebase has read quantifies the
-    -- window for this PID: unknown, never unbounded. Such a process is
-    -- deliberately absent from every breach sweep rather than measured against
-    -- an instant nobody can cite.
+    -- The business Antwortfrist is dated only for an applicable leg with a
+    -- known anchor. An informational copy never enters the deadline sweep.
     deadline_at         TIMESTAMPTZ,
     -- Fundstelle for deadline_at, so an alert and a regulator's question can
     -- both name the Festlegung instead of asserting a number.
@@ -371,10 +393,16 @@ CREATE TABLE process_projections (
     -- UTILMD, SG2 AJT on an ORDRSP) and the tree or Codeliste it named. Not
     -- erc_code: an APERAK refuses the message, this answers the request. The
     -- two move as one pair; a list never stands without its code.
+    -- Occurrence of the business reply, including when notices remain to be sent.
+    answered_at         TIMESTAMPTZ,
     antwort_code        TEXT,
     antwort_codeliste   TEXT,
     tenant              TEXT        NOT NULL,
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT pp_recipient_answer_context
+        CHECK (answer_context IS NULL OR pid = 21029),
+    CONSTRAINT pp_ersteinbau_receipt_deadline
+        CHECK (pid <> 21029 OR deadline_at IS NULL OR answer_context IS NOT DISTINCT FROM 'owed'),
     CONSTRAINT pp_antwort_codeliste_has_code
         CHECK (antwort_codeliste IS NULL OR antwort_code IS NOT NULL)
 );
@@ -384,8 +412,8 @@ COMMENT ON TABLE process_projections IS
     'reporting. Updated on each de.mako.engine.* CloudEvent. One row per business process.';
 
 COMMENT ON COLUMN process_projections.deadline_at IS
-    'Business Antwortfrist (mako_fristen::antwort). NULL = no published window for '
-    'this PID — unknown, never unbounded. A lapse the workflow itself observed '
+    'Business Antwortfrist (mako_fristen::antwort). NULL when no dated obligation '
+    'can be established. A lapse the workflow itself observed '
     'arrives as de.mako.engine.antwortfrist.abgelaufen and lands in state = antwortfrist_abgelaufen.';
 
 COMMENT ON COLUMN process_projections.initiator_is_affiliate IS
@@ -686,6 +714,9 @@ CREATE TABLE klaerfaelle (
 CREATE UNIQUE INDEX klaerfaelle_key ON klaerfaelle (tenant, partner_mp_id, message_ref)
     NULLS NOT DISTINCT WHERE state = 'open';
 CREATE INDEX klaerfaelle_open ON klaerfaelle (tenant, opened_at) WHERE state = 'open';
+-- A Freigabe has one originating case, including after its inbox entry closes.
+CREATE UNIQUE INDEX klaerfaelle_decision_process ON klaerfaelle (tenant, process_id)
+    WHERE partner_mp_id IS NULL AND 'operator_decision' = ANY(origins);
 
 -- Every step taken on a case, by the authenticated principal: assign,
 -- resolve and dispatch each append a row; a dispatch journals the proposed

@@ -73,6 +73,10 @@ pub enum MdmError {
     #[error("makod sync failed: {0}")]
     MakodSync(String),
 
+    /// The dependent notice awaits a signed receipt for its originating confirmation.
+    #[error("the originating confirmation awaits its positive AS4 receipt")]
+    ConfirmationReceiptPending,
+
     /// `makod` rejected a forwarded command with a business-level 409 that is
     /// **not** an idempotent replay.
     ///
@@ -106,7 +110,7 @@ impl MdmError {
             | Self::InvalidMpId { .. }
             | Self::Unprocessable { .. } => 422,
             Self::NotFound { .. } => 404,
-            Self::VersionConflict { .. } => 412,
+            Self::VersionConflict { .. } | Self::ConfirmationReceiptPending => 412,
             Self::MakodConflict { .. } => 409,
             Self::Forbidden { .. } => 403,
             Self::MakodSync(_) | Self::Internal(_) => 500,
@@ -124,6 +128,7 @@ impl MdmError {
             Self::VersionConflict { .. } => "version_conflict",
             Self::Forbidden { .. } => "forbidden",
             Self::Unprocessable { .. } => "unprocessable",
+            Self::ConfirmationReceiptPending => "confirmation_receipt_pending",
             Self::MakodConflict { .. } => "makod_conflict",
             Self::MakodSync(_) => "makod_sync_failed",
             Self::Internal(_) => "internal_error",
@@ -141,6 +146,7 @@ impl MdmError {
             Self::VersionConflict { .. } => "Version Conflict",
             Self::Forbidden { .. } => "Forbidden",
             Self::Unprocessable { .. } => "Unprocessable Content",
+            Self::ConfirmationReceiptPending => "Confirmation Receipt Pending",
             Self::MakodConflict { .. } => "Command Conflict",
             Self::MakodSync(_) | Self::Internal(_) => "Internal Server Error",
         }

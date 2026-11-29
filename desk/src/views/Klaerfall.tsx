@@ -6,15 +6,15 @@ import { klaerfallAktion, klaerfallHerkunft } from "../app/codes";
 import { nichtErreichbar } from "../app/dienste";
 import { useGehalten, useHold } from "../app/Holds";
 import { useImDrift } from "../app/imDrift";
-import { rollenName, useRolle } from "../app/rollen";
-import type { Klaerfall } from "../data/gen/processd";
+import { ROLLEN, rollenName, useRolle } from "../app/rollen";
+import type { Klaerfall, ProcessdTools } from "../data/gen/processd";
 import { KlaerfallAbgelehnt, type KlaerfallTuer, klaerfallSenden } from "../data/klaerfall";
 import { call, ServiceUnavailable } from "../data/mcp";
 import { Verweigert } from "../data/verweigert";
 import { Button } from "../design/Button";
 import { FristUhr } from "../design/FristUhr";
 import { Page } from "../design/Page";
-import { Notice, Panel } from "../design/Panel";
+import { EmptyState, Notice, Panel } from "../design/Panel";
 import { Refusal } from "../design/Refusal";
 import { SourceChip } from "../design/SourceChip";
 import { formatInstant } from "../format/date";
@@ -276,6 +276,78 @@ function CaseLink({ id }: { id: string }) {
   );
 }
 
+type CaseReceipts = NonNullable<ProcessdTools["get_klaerfall"]["output"]["delivery_receipts"]>;
+
+function Zustellbelege({ evidence }: { evidence: CaseReceipts }) {
+  const t = useT().klaerfall.zustellbelege;
+  const heading = useId();
+  return (
+    <Panel className="px-6 py-4">
+      <section aria-labelledby={heading}>
+        <h2 id={heading} className="m-0 text-headline">
+          {t.belege}
+        </h2>
+        {evidence.status === "unavailable" && (
+          <p className="mb-0 text-body text-text-2">{t.unlesbar}</p>
+        )}
+        <ol className="m-0 list-none divide-y divide-separator p-0">
+          {(
+            [
+              ["confirmation", t.bestaetigung],
+              ["supplier_notice", t.beendigung],
+            ] as const
+          ).map(([leg, label]) => {
+            const receipt = evidence.status === "available" ? evidence.receipts[leg] : null;
+            const peer = evidence.parties[leg] ?? receipt?.recipient;
+
+            return (
+              <li key={leg} className="py-3 last:pb-0">
+                <h3 className="m-0 text-body font-semibold">{label}</h3>
+                <p className="m-0 mt-1 text-caption text-text-2">
+                  {peer ? t.empfaenger(peer) : t.unbekannt}
+                </p>
+                {receipt ? (
+                  <>
+                    <p className="m-0 mt-1 flex flex-wrap gap-x-2 text-callout">
+                      <span>{receipt.kind === "signed_as4" ? t.signiert : t.lokal}</span>
+                      <time dateTime={receipt.received_at} className="tabular-nums">
+                        {formatInstant(receipt.received_at)}
+                      </time>
+                    </p>
+                    <details className="mt-2 text-caption text-text-2">
+                      <summary className="focus-ring w-fit cursor-pointer">{t.details}</summary>
+                      <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 [overflow-wrap:anywhere]">
+                        <dt>{t.pid}</dt>
+                        <dd className="m-0">{receipt.pid}</dd>
+                        <dt>{t.outbox}</dt>
+                        <dd className="m-0">{receipt.outbox_id}</dd>
+                        <dt>{t.ereignis}</dt>
+                        <dd className="m-0">{receipt.cause_event_id}</dd>
+                        <dt>{t.nachricht}</dt>
+                        <dd className="m-0">{receipt.message_id}</dd>
+                        {receipt.receipt_id && (
+                          <>
+                            <dt>{t.quittung}</dt>
+                            <dd className="m-0">{receipt.receipt_id}</dd>
+                          </>
+                        )}
+                      </dl>
+                    </details>
+                  </>
+                ) : (
+                  evidence.status === "available" && (
+                    <p className="m-0 mt-1 text-callout text-text-2">{t.ausstehend}</p>
+                  )
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      </section>
+    </Panel>
+  );
+}
+
 /**
  * A Klärfall: the cause in the words of the list that defines its code,
  * where it came from, when it is due, what happened to it — and the one
@@ -286,9 +358,23 @@ export function KlaerfallView() {
   const k = t.klaerfall;
   const { id } = useParams({ from: "/klaerfall/$id" });
   const { rolle } = useRolle();
+  const visible = (entry: Klaerfall) =>
+    entry.id === id &&
+    (!entry.owner_role || entry.owner_role.toUpperCase() === ROLLEN[rolle].marktrolle);
   const q = useQuery({
     queryKey: [rolle, "processd", "get_klaerfall", id],
     queryFn: () => call("processd", "get_klaerfall", { id }),
+    select: (detail) => (visible(detail.klaerfall) ? detail : null),
+    refetchInterval: ({ state: { data } }) => {
+      if (!data || !visible(data.klaerfall)) return false;
+      const evidence = data?.delivery_receipts;
+      return data?.klaerfall.delivery_approval_id ||
+        evidence?.status === "unavailable" ||
+        (evidence?.status === "available" &&
+          (!evidence.receipts.confirmation || !evidence.receipts.supplier_notice))
+        ? 5_000
+        : false;
+    },
   });
   const [geschlossenId, setGeschlossenId] = useState<string | null>(null);
   const verlaufId = useId();
@@ -296,6 +382,7 @@ export function KlaerfallView() {
   return (
     <Page width="work">
       {q.isPending && <div className="skeleton h-40" />}
+      {q.data === null && <EmptyState title={k.keiner} />}
       {q.isError &&
         (q.error instanceof ServiceUnavailable ? (
           <Notice tone="failure" title={nichtErreichbar("processd")}>
@@ -386,12 +473,25 @@ export function KlaerfallView() {
               )}
             </div>
           </Panel>
-          <Entscheidung
-            key={f.id}
-            k={f}
-            geschlossen={geschlossenId === f.id}
-            onGeschlossen={() => setGeschlossenId(f.id)}
-          />
+          {f.delivery_approval_id ? (
+            <Notice tone="info" title={t.freigabenAnsicht.entschieden}>
+              <Link
+                to="/freigaben"
+                search={{ id: f.delivery_approval_id }}
+                className="focus-ring text-accent underline"
+              >
+                {k.versandOeffnen}
+              </Link>
+            </Notice>
+          ) : (
+            <Entscheidung
+              key={f.id}
+              k={f}
+              geschlossen={geschlossenId === f.id}
+              onGeschlossen={() => setGeschlossenId(f.id)}
+            />
+          )}
+          {q.data.delivery_receipts && <Zustellbelege evidence={q.data.delivery_receipts} />}
           <Panel className="overflow-hidden">
             <section aria-labelledby={verlaufId}>
               <h2 id={verlaufId} className="m-0 px-6 pt-5 pb-3 text-headline">

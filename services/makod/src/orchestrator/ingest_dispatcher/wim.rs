@@ -129,16 +129,27 @@ impl EdifactIngestDispatcher {
                     let cmd =
                         adapters::wim_geraeteubernahme_registry(received_at, self.sparte_of(msg))
                             .dispatch(raw, &fv)?;
-                    let melo_id = extract_melo_from_orders(msg);
-                    // **No deadlines passed here.** The answer window depends
-                    // on the Use-Case, and only the workflow knows it: 17001
-                    // answers 2 WT after the arrival ÜT, 17009 by the 2. WT
-                    // *before* the Gerätewechseltermin the message carries. The
-                    // workflow returns it with the `ValidationPassed` event, so
-                    // it is registered on the same transaction.
+                    let key = match &cmd {
+                        mako_wim::GeraeteubernahmeCommand::ReceiveOrders {
+                            sender,
+                            receiver,
+                            orders_nummer,
+                            ..
+                        } if !sender.as_str().is_empty()
+                            && !receiver.as_str().is_empty()
+                            && !orders_nummer.is_empty() =>
+                        {
+                            format!(
+                                "wim-bestellung:{}:{}:{orders_nummer}",
+                                sender.as_str(),
+                                receiver.as_str()
+                            )
+                        }
+                        _ => String::new(),
+                    };
                     self.spawn_or_resume_guarded::<WimGeraeteubernahmeWorkflow>(
                         inbound,
-                        &melo_id,
+                        &key,
                         "wim-geraeteubernahme",
                         cmd,
                         &fv,
@@ -184,30 +195,28 @@ impl EdifactIngestDispatcher {
                 31009 | 31003 | 31004 => {
                     let cmd = adapters::wim_invoic_registry().dispatch(raw, &fv)?;
                     let malo_id = rechnungsempfaenger_key(&extract_invoice_ref_from_invoic(msg));
-                    // The window is anchored on the Zahlungsziel the invoice
-                    // carries in `DTM+265`, not on a fixed Werktage count, and
-                    // where it sits relative to that date depends on who is
-                    // paying: the NB answers the iMS-Rechnung by the 4. WT
-                    // *before* it (WiM Strom Teil 1 Kap. 6.2 Nr. 2), everyone
-                    // else *zum* Zahlungsziel (Kap. 3.6.3.8.2 Nr. 2/4,
-                    // Kap. 3.7.2 Nr. 2/4, AWH WiM Gas 2.0 Kap. 4.7.2 Nr. 2/4/6).
-                    // The 10 Werktage stated beside it is a sender-side floor on
-                    // the Zahlungsziel itself, already baked into that date.
-                    let zahlungsziel = faelligkeitsdatum_from_invoic(msg).unwrap_or_else(|| {
-                        fristen::deadline_at_werktage(
-                            received_at,
-                            fristen::vorlauf::ZAHLUNGSZIEL_MINDEST_WT,
+                    let zahlungsziel = zahlungsziel_due(msg, pid)?;
+                    let due_at = if pid == fristen::vorlauf::MSB_RECHNUNG_PID {
+                        let tag = fristen::berlin_date(zahlungsziel);
+                        let cutoff = fristen::vorlauf::rechnung_antwort_spaetester_uet(
+                            pid,
+                            self.rechnung_empfaenger(msg)?,
+                            tag,
                             HolidayCalendar::BdewMaKo,
                         )
-                    });
-                    let due_at = fristen::vorlauf::rechnung_antwort_spaetester_uet(
-                        pid,
-                        self.rechnung_empfaenger(msg),
-                        zahlungsziel.date(),
-                        HolidayCalendar::BdewMaKo,
-                    )
-                    .with_time(zahlungsziel.time())
-                    .assume_offset(zahlungsziel.offset());
+                        .ok_or_else(|| {
+                            EngineError::Deserialization(
+                                "invoice deadline outside the supported calendar".into(),
+                            )
+                        })?;
+                        if cutoff < tag {
+                            fristen::end_of_day_berlin(cutoff)
+                        } else {
+                            zahlungsziel
+                        }
+                    } else {
+                        zahlungsziel
+                    };
                     self.spawn_or_resume_guarded::<WimInvoicWorkflow>(
                         inbound,
                         malo_id.as_str(),
@@ -319,7 +328,8 @@ impl EdifactIngestDispatcher {
             // stream on content.
             name if name == mako_wim::wertebestellung::WORKFLOW_NAME => {
                 if pid == mako_wim::wertebestellung::ANFRAGE_PID.as_u32() {
-                    let cmd = adapters::wim_wertebestellung_registry().dispatch(raw, &fv)?;
+                    let cmd =
+                        adapters::wim_wertebestellung_registry(received_at).dispatch(raw, &fv)?;
                     // Consent gate: a revoked consent or an unestablished
                     // framework agreement answers the Werteanfrage with a
                     // QUOTES 15003 Ablehnung instead of an Angebot.
@@ -360,7 +370,8 @@ impl EdifactIngestDispatcher {
                     // order is an orphan. Index it under its own Belegnummer
                     // too: our ORDRSP 19013/19014 answer echoes *that* in
                     // `RFF+ACW`, and the ESA keys its process on it.
-                    let cmd = adapters::wim_wertebestellung_registry().dispatch(raw, &fv)?;
+                    let cmd =
+                        adapters::wim_wertebestellung_registry(received_at).dispatch(raw, &fv)?;
                     let key = esa_korrelation_key(msg, pid);
                     let cmd = self.gate_esa_consent(msg, cmd, None).await;
                     let due_at = fristen::deadline_at_werktage(
@@ -380,7 +391,8 @@ impl EdifactIngestDispatcher {
                 } else if pid == mako_wim::wertebestellung::BESTELLUNG_PID.as_u32()
                     || pid == mako_wim::wertebestellung::ABBESTELLUNG_PID.as_u32()
                 {
-                    let cmd = adapters::wim_wertebestellung_registry().dispatch(raw, &fv)?;
+                    let cmd =
+                        adapters::wim_wertebestellung_registry(received_at).dispatch(raw, &fv)?;
                     // A conformant ORDERS 17007/17008 carries **no LOC** —
                     // ORDERS AHB 1.1b Kap. 4.15 lists no Meldepunkt segment for
                     // either PID. It correlates by the reference the PID's own
@@ -709,54 +721,166 @@ impl EdifactIngestDispatcher {
             },
             // ── WiM Ersteinbau eines iMS (WiM Strom Teil 1 Kap. 3.5) ─────────
             //
-            // IFTSTA 21029 opens the Vorgang and arms the wMSB's three-Werktage
-            // answer window; 21030/21031 are that answer and resume it. The
-            // Vorgang is keyed on the **Messlokation**, which is what the
-            // rollout is about — the gMSB may have many open at once.
-            mako_wim::ersteinbau::WORKFLOW_NAME => match pid {
-                mako_wim::ersteinbau::VORABINFORMATION_PID => {
-                    let cmd = adapters::wim_ersteinbau_registry().dispatch(raw, &fv)?;
-                    let melo_id = extract_malo_from_msg(msg);
-                    // Three Werktage, from the same table `processd` sizes its
-                    // operator queue by and raises the breach against.
-                    let process_due_at = mako_fristen::antwort::antwort_deadline(pid, received_at)
-                        .unwrap_or_else(|| {
-                            fristen::deadline_at_werktage(
-                                received_at,
-                                mako_fristen::antwort::ERSTEINBAU_ANTWORT_WERKTAGE,
-                                HolidayCalendar::BdewMaKo,
-                            )
-                        });
-                    self.spawn_or_resume_guarded::<mako_wim::ersteinbau::WimErsteinbauWorkflow>(
-                        inbound,
-                        melo_id.as_str(),
-                        mako_wim::ersteinbau::WORKFLOW_NAME,
-                        cmd,
-                        &fv,
-                        &[(mako_wim::ersteinbau::ANTWORT_WINDOW_LABEL, process_due_at)],
-                        mako_engine::workflow::OccupiesBusinessKey::occupies_business_key,
-                    )
-                    .await
+            // WiM Teil 1 Kap. 3.5.2 distinguishes the answer from the LF/NB notices.
+            mako_wim::ersteinbau::WORKFLOW_NAME => {
+                use mako_wim::ersteinbau::{self, WimErsteinbauWorkflow};
+                let AnyMessage::Iftsta(i) = msg else {
+                    return Err(EngineError::Deserialization("expected IFTSTA".into()));
+                };
+                let Some((sender, receiver)) = adapters::ersteinbau_parties(i) else {
+                    return Ok(IngestOutcome::Skipped {
+                        workflow_name: ersteinbau::WORKFLOW_NAME,
+                        reason: "ambiguous_ersteinbau_parties",
+                    });
+                };
+                if self.mp_id_registry.as_ref().is_some_and(|r| {
+                    r.is_own_mp_id(sender)
+                        && (r.sparte_of(sender) != Some(crate::party_registry::RoleSparte::Strom)
+                            || r.ahb_rolle(sender) != Some("MSB"))
+                }) {
+                    return Ok(IngestOutcome::Skipped {
+                        workflow_name: ersteinbau::WORKFLOW_NAME,
+                        reason: "unsupported_ersteinbau_sender",
+                    });
                 }
-                // 21030/21031 answer a Vorabinformation **we** sent. With no
-                // open Vorgang they are skipped rather than spawning an orphan
-                // — an answer to a rollout nobody announced decides nothing.
-                mako_wim::ersteinbau::ZUSTIMMUNG_PID | mako_wim::ersteinbau::ABLEHNUNG_PID => {
-                    let cmd = adapters::wim_ersteinbau_registry().dispatch(raw, &fv)?;
-                    let melo_id = extract_malo_from_msg(msg);
-                    self.resume_by_key::<mako_wim::ersteinbau::WimErsteinbauWorkflow>(
-                        inbound,
-                        melo_id.as_str(),
-                        mako_wim::ersteinbau::WORKFLOW_NAME,
-                        cmd,
-                    )
-                    .await
+                let role = self
+                    .mp_id_registry
+                    .as_ref()
+                    .filter(|r| {
+                        r.sparte_of(receiver) == Some(crate::party_registry::RoleSparte::Strom)
+                    })
+                    .and_then(|r| r.ahb_rolle(receiver));
+                match pid {
+                    ersteinbau::VORABINFORMATION_PID => {
+                        if sender == receiver {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: ersteinbau::WORKFLOW_NAME,
+                                reason: "ersteinbau_parties_identical",
+                            });
+                        }
+                        let Some(role @ ("LF" | "NB" | "MSB")) = role else {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: ersteinbau::WORKFLOW_NAME,
+                                reason: "unsupported_ersteinbau_recipient",
+                            });
+                        };
+                        if adapters::ersteinbau_status(i, "Z17").is_none() {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: ersteinbau::WORKFLOW_NAME,
+                                reason: "not_single_ims_vorabinformation",
+                            });
+                        }
+                        let cmd = adapters::wim_ersteinbau_registry(role).dispatch(raw, &fv)?;
+                        let melo = extract_malo_from_msg(msg);
+                        if melo
+                            .as_str()
+                            .parse::<rubo4e::identifiers::MeloId>()
+                            .is_err()
+                        {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: ersteinbau::WORKFLOW_NAME,
+                                reason: "no_correlation_key",
+                            });
+                        }
+                        let ersteinbau::ErsteinbauCommand::ReceiveVorabinformation {
+                            referenz,
+                            information_an,
+                            validation_passed,
+                            ..
+                        } = &cmd
+                        else {
+                            return Err(EngineError::Deserialization(
+                                "expected 21029 announcement".into(),
+                            ));
+                        };
+                        let key = adapters::ersteinbau_receipt_key(
+                            role,
+                            sender,
+                            receiver,
+                            melo.as_str(),
+                            &referenz.dokumentennummer,
+                            &referenz.vorgangsnummer,
+                        );
+                        let window = if information_an.is_none() && *validation_passed {
+                            let due =
+                                ersteinbau::antwort_deadline(received_at).ok_or_else(|| {
+                                    EngineError::Deserialization(
+                                        "no answer window for the wMSB Ersteinbau notice".into(),
+                                    )
+                                })?;
+                            Some((ersteinbau::ANTWORT_WINDOW_LABEL, due))
+                        } else {
+                            None
+                        };
+                        self.spawn_or_resume_guarded::<WimErsteinbauWorkflow>(
+                            inbound,
+                            &key,
+                            ersteinbau::WORKFLOW_NAME,
+                            cmd,
+                            &fv,
+                            window.as_slice(),
+                            ersteinbau::ErsteinbauState::occupies_announcement_key,
+                        )
+                        .await
+                    }
+                    // 21030/21031 answer a Vorabinformation **we** sent. With no
+                    // open Vorgang they are skipped rather than spawning an orphan
+                    // — an answer to a rollout nobody announced decides nothing.
+                    mako_wim::ersteinbau::ZUSTIMMUNG_PID | mako_wim::ersteinbau::ABLEHNUNG_PID => {
+                        if role != Some("MSB") {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: ersteinbau::WORKFLOW_NAME,
+                                reason: "unsupported_ersteinbau_recipient",
+                            });
+                        }
+                        let Some(reference) = adapters::ersteinbau_answer_ref(i) else {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: ersteinbau::WORKFLOW_NAME,
+                                reason: "no_correlation_key",
+                            });
+                        };
+                        let melo_id = extract_malo_from_msg(msg);
+                        let key = ersteinbau::vorabinformation_key(
+                            melo_id.as_str(),
+                            receiver,
+                            &reference.dokumentennummer,
+                        );
+                        let ids = self
+                            .store
+                            .as_process_registry()
+                            .lookup_correlated(self.tenant_id, &key)
+                            .await?;
+                        let mut matches = ids
+                            .into_iter()
+                            .filter(|id| id.workflow_id.name.as_ref() == ersteinbau::WORKFLOW_NAME);
+                        let Some(identity) = matches.next() else {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: ersteinbau::WORKFLOW_NAME,
+                                reason: "process_not_found",
+                            });
+                        };
+                        if matches.next().is_some() {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: ersteinbau::WORKFLOW_NAME,
+                                reason: "ambiguous_announcement",
+                            });
+                        }
+                        let cmd = adapters::wim_ersteinbau_registry("MSB")
+                            .dispatch(msg, &identity.workflow_id.format_version)?;
+                        self.resume_identity::<WimErsteinbauWorkflow>(
+                            inbound,
+                            ersteinbau::WORKFLOW_NAME,
+                            identity,
+                            cmd,
+                        )
+                        .await
+                    }
+                    _ => Ok(IngestOutcome::Skipped {
+                        workflow_name: mako_wim::ersteinbau::WORKFLOW_NAME,
+                        reason: "pid_not_in_dispatch_table",
+                    }),
                 }
-                _ => Ok(IngestOutcome::Skipped {
-                    workflow_name: mako_wim::ersteinbau::WORKFLOW_NAME,
-                    reason: "pid_not_in_dispatch_table",
-                }),
-            },
+            }
             wf_name => unknown_workflow_skip(wf_name, pid),
         }
     }

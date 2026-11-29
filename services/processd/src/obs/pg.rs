@@ -18,8 +18,8 @@ pub const TERMINAL_STATE_SQL: &str = "'completed','rejected','failed'";
 /// expects them. One constant so a column added to the table cannot reach one
 /// query and miss three.
 const PROJECTION_COLUMNS: &str = "process_id, pid, family, workflow_name, state, malo_id, \
-     partner_mp_id, mdm_role, eingriff, deadline_at, deadline_source, deadline_risk, started_at, \
-     last_event_at, erc_code, antwort_code, antwort_codeliste, initiator_is_affiliate, tenant";
+     partner_mp_id, mdm_role, answer_context, eingriff, deadline_at, deadline_source, deadline_risk, started_at, \
+     last_event_at, erc_code, answered_at, antwort_code, antwort_codeliste, initiator_is_affiliate, tenant";
 
 /// The single-row read, scoped to the tenant that owns the row.
 ///
@@ -53,19 +53,30 @@ const UPSERT_SQL: &str = r"INSERT INTO process_projections
       (process_id, pid, family, workflow_name, state, malo_id, partner_mp_id,
        mdm_role, deadline_at, deadline_source, deadline_risk, started_at, last_event_at,
        erc_code, antwort_code, antwort_codeliste, initiator_is_affiliate, tenant,
-       eingriff, completed_at, updated_at)
-  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,
+       eingriff, answer_context, answered_at, completed_at, updated_at)
+  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,
+          $21,
           CASE WHEN $5 IN ('completed','rejected','failed') THEN $13 ELSE NULL END,
           now())
   ON CONFLICT (process_id) DO UPDATE SET
       state                  = CASE
                                    WHEN process_projections.state IN ('completed','rejected','failed')
                                    THEN process_projections.state
+                                   WHEN EXCLUDED.state NOT IN ('completed','rejected','failed') AND EXCLUDED.last_event_at < process_projections.last_event_at
+                                   THEN process_projections.state
                                    ELSE EXCLUDED.state
                                END,
-      deadline_risk          = EXCLUDED.deadline_risk,
+      deadline_risk          = CASE WHEN EXCLUDED.deadline_at IS NULL AND process_projections.deadline_at IS NOT NULL
+                                    THEN process_projections.deadline_risk ELSE EXCLUDED.deadline_risk END,
+      answer_context         = COALESCE(NULLIF(process_projections.answer_context, 'unresolved'),
+                                        EXCLUDED.answer_context, process_projections.answer_context),
       last_event_at          = GREATEST(EXCLUDED.last_event_at, process_projections.last_event_at),
       erc_code               = COALESCE(EXCLUDED.erc_code, process_projections.erc_code),
+      answered_at            = CASE WHEN EXCLUDED.antwort_code IS NULL THEN process_projections.answered_at
+                                    WHEN EXCLUDED.antwort_code = process_projections.antwort_code
+                                     AND EXCLUDED.antwort_codeliste IS NOT DISTINCT FROM process_projections.antwort_codeliste
+                                    THEN LEAST(EXCLUDED.answered_at, process_projections.answered_at)
+                                    ELSE EXCLUDED.answered_at END,
       antwort_code           = CASE WHEN EXCLUDED.antwort_code IS NOT NULL
                                     THEN EXCLUDED.antwort_code
                                     ELSE process_projections.antwort_code END,
@@ -73,8 +84,12 @@ const UPSERT_SQL: &str = r"INSERT INTO process_projections
                                     THEN EXCLUDED.antwort_codeliste
                                     ELSE process_projections.antwort_codeliste END,
       malo_id                = COALESCE(EXCLUDED.malo_id, process_projections.malo_id),
-      partner_mp_id          = COALESCE(EXCLUDED.partner_mp_id, process_projections.partner_mp_id),
-      mdm_role               = COALESCE(EXCLUDED.mdm_role, process_projections.mdm_role),
+      partner_mp_id          = CASE WHEN NULLIF(process_projections.answer_context, 'unresolved') IS NOT NULL
+                                    THEN COALESCE(process_projections.partner_mp_id, EXCLUDED.partner_mp_id)
+                                    ELSE COALESCE(EXCLUDED.partner_mp_id, process_projections.partner_mp_id) END,
+      mdm_role               = CASE WHEN NULLIF(process_projections.answer_context, 'unresolved') IS NOT NULL
+                                    THEN process_projections.mdm_role
+                                    ELSE COALESCE(EXCLUDED.mdm_role, process_projections.mdm_role) END,
       -- The most human actor wins and is never lowered (EINGRIFF_RANG order).
       eingriff               = CASE
                                    WHEN array_position(ARRAY['system','freigabe','freigabe-geaendert','person'], EXCLUDED.eingriff)
@@ -106,7 +121,11 @@ const UPSERT_SQL: &str = r"INSERT INTO process_projections
                            THEN EXCLUDED.last_event_at
                            ELSE process_projections.completed_at
                        END,
-      updated_at     = now()";
+      updated_at     = now()
+  WHERE process_projections.tenant = EXCLUDED.tenant
+    AND (NULLIF(process_projections.answer_context, 'unresolved') IS NULL
+         OR NULLIF(EXCLUDED.answer_context, 'unresolved') IS NULL
+         OR process_projections.answer_context = EXCLUDED.answer_context)";
 
 /// KPIs for one PID over a calendar period, bucketed by `started_at`.
 ///
@@ -245,7 +264,7 @@ impl PgProcessProjectionRepository {
 
 impl ProcessProjectionRepository for PgProcessProjectionRepository {
     async fn upsert(&self, p: &ProcessProjection) -> Result<(), ObsError> {
-        sqlx::query(UPSERT_SQL)
+        let result = sqlx::query(UPSERT_SQL)
             .bind(p.process_id)
             .bind(i32::try_from(p.pid).unwrap_or(0))
             .bind(&p.family)
@@ -268,9 +287,14 @@ impl ProcessProjectionRepository for PgProcessProjectionRepository {
                 p.eingriff
                     .map(mako_engine::envelope::Eingriffsklasse::as_str),
             )
+            .bind(p.answer_context)
+            .bind(p.answered_at)
             .execute(&self.pool)
             .await
             .map_err(|e| ObsError::Database(e.to_string()))?;
+        if result.rows_affected() == 0 {
+            return Err(ObsError::ConflictingProjection(p.process_id));
+        }
         Ok(())
     }
 
@@ -543,6 +567,7 @@ fn row_to_projection(row: &sqlx::postgres::PgRow) -> Result<ProcessProjection, O
         malo_id: row.try_get("malo_id").map_err(db)?,
         partner_mp_id: row.try_get("partner_mp_id").map_err(db)?,
         mdm_role: row.try_get("mdm_role").map_err(db)?,
+        answer_context: row.try_get("answer_context").map_err(db)?,
         // A literal no class spells is a read failure, never `system`.
         eingriff: match row.try_get::<Option<&str>, _>("eingriff").map_err(db)? {
             None => None,
@@ -560,6 +585,7 @@ fn row_to_projection(row: &sqlx::postgres::PgRow) -> Result<ProcessProjection, O
         started_at: row.try_get("started_at").map_err(db)?,
         last_event_at: row.try_get("last_event_at").map_err(db)?,
         erc_code: row.try_get("erc_code").map_err(db)?,
+        answered_at: row.try_get("answered_at").map_err(db)?,
         antwort_code: row.try_get("antwort_code").map_err(db)?,
         antwort_codeliste: row.try_get("antwort_codeliste").map_err(db)?,
         initiator_is_affiliate: row.try_get("initiator_is_affiliate").unwrap_or(false),
@@ -685,12 +711,14 @@ mod tests {
             "malo_id",
             "partner_mp_id",
             "mdm_role",
+            "answer_context",
             "deadline_at",
             "deadline_source",
             "deadline_risk",
             "started_at",
             "last_event_at",
             "erc_code",
+            "answered_at",
             "antwort_code",
             "antwort_codeliste",
             "initiator_is_affiliate",

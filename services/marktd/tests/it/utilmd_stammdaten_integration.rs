@@ -157,6 +157,7 @@ fn netznutzung(valid_from: time::Date) -> Netznutzungsdaten {
         haushaltskunde: Some(false),
         betriebszustand: Some(Betriebszustand::Regelbetrieb),
         abrechnungstermin: Some("1001".to_owned()),
+        abrechnungsjahresbeginn: Some(time::macros::date!(2026 - 01 - 01)),
         naechste_abrechnung_jahr: Some(2027),
         abrechnungsintervall_monate: Some(12),
         abrechnungsvariante: Some(Abrechnungsvariante::ArbeitspreisLeistungspreis),

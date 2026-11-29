@@ -241,6 +241,7 @@
   "schema_version": 2,
   "source": {
     "file": "MSCONS_MIG_2.4c_-_ausserordentliche_Veroeffentlichung_Stand_26.07.2024.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "f8b69fcb6e8d40173d5b66c3cbff3b791c7afe2d1f33ffa12db23583eb21acd7",
     "title": "MSCONS MIG 2.4c -  außerordentliche Veröffentlichung Stand: 26.07.2024"
   },
@@ -359,7 +360,7 @@
           "status": "D"
         }
       ],
-      "example": "UNH+1+MSCONS:D:04B:UN:2.4c+UNB_DE0020_nr_1+1:C'",
+      "example": "UNH+1+MSCONS:D:04B:UN:2.4c+UNB_DE0020_nr_1+1:C'\nUNH+2+MSCONS:D:04B:UN:2.4c+UNB_DE0020_nr_1+2’\nUNH+3+MSCONS:D:04B:UN:2.4c+UNB_DE0020_nr_1+3:F’",
       "max": 1,
       "name": "Nachrichtenkopfsegment",
       "nr": "00003",

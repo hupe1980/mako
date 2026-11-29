@@ -22,6 +22,12 @@ just dev    # the whole estate, billingd on deploy/demo/billingd.toml, seeded
 BILLINGD_CONFIG=deploy/demo/billingd.toml cargo run -p billingd -- --check-config
 ```
 
+## Energy-sharing credits
+
+A `SHARING` invoice requires a complete allocation for the billed period.
+`SHARING_ALLOCATION_INCOMPLETE` identifies a missing quarter or a mismatched
+interval count. A measured zero credit is billable. [Operator guide](https://hupe1980.github.io/mako/docs/services/billingd/)
+
 ## Billing watch
 
 The LF workspace shows the latest discovery attempt, its closed range of ended supplies and each issuer’s outstanding periods. A failed candidate read has an unknown count. Replaying a recorded run key reuses the receipt. The watch and its MCP tools require the LF role in the installation’s tenant. [Operator guide](https://hupe1980.github.io/mako/docs/services/billingd/#billing-watch-and-recovery)

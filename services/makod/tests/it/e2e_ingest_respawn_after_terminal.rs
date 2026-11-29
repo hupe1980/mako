@@ -34,19 +34,9 @@ const MALO: &str = "51238696012";
 /// `control_ref` varies the interchange/message reference so the second
 /// Sperrauftrag is a distinct document, as it would be on the wire.
 fn orders_17115(control_ref: &str) -> String {
-    format!(
-        "UNB+UNOC:3+{LF_MP_ID}:14+{NB_MP_ID}:14+250115:0800+{control_ref}'\
-UNH+{control_ref}+ORDERS:D:09B:UN:1.4b'\
-BGM+Z55+00017115+9'\
-DTM+137:202501150800?+00:303'\
-RFF+Z13:{control_ref}'\
-NAD+MS+{LF_MP_ID}::293'\
-NAD+MR+{NB_MP_ID}::293'\
-LOC+7+{MALO}::Z13'\
-LIN+1'\
-UNT+9+{control_ref}'\
-UNZ+1+{control_ref}'"
-    )
+    super::support::profile_wire(edi_energy::MessageType::Orders, 17115, LF_MP_ID, NB_MP_ID)
+        .replace("DOK17115", control_ref)
+        .replace("41373559241", MALO)
 }
 
 async fn ingest(dispatcher: &EdifactIngestDispatcher, control_ref: &str) -> IngestOutcome {

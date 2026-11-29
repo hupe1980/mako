@@ -625,7 +625,11 @@ fn collect_sg4_segment(seg: &edifact::Segment<'_>, ctx: &mut Sg4Acc) {
         }
         "RFF" => {
             if let Some(r) = try_deserialize::<Rff>(seg) {
-                ctx.references.push(r);
+                if let Some(sequence) = ctx.sequences.last_mut() {
+                    sequence.references.push(r);
+                } else {
+                    ctx.references.push(r);
+                }
             }
         }
         "STS" => {

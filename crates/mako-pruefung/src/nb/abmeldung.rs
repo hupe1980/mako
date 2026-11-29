@@ -84,16 +84,16 @@
 //! - BK6-24-174 GPKE Teil 2 Kap. 2.5.1
 //! - BK7-24-01-009 GeLi Gas 3.0 Kap. 3.2.1 / 3.2.2
 
-use time::{Date, Duration, OffsetDateTime};
+use time::{Date, OffsetDateTime};
 
 use mako_markt::domain::Sparte;
 use mako_markt::repository::{LieferStatus, VersorgungsStatusRecord};
 
 use crate::codes::{self, AntwortCode, EBD_ABMELDUNG_NB};
 
-use super::anmeldung::{GAS_RUECKWIRKUNG_WOCHEN, has_werktag_strictly_between, months_before};
+use super::anmeldung::{gas_datum_ohne_wechsel, has_werktag_strictly_between, kalendergrenze};
 use super::config::NetzCheckConfig;
-use super::types::{AbmeldungAnfrage, Marktlokationsart, Messtyp, NbEntscheidung, RejectReason};
+use super::types::{AbmeldungAnfrage, Marktlokationsart, NbEntscheidung, RejectReason};
 
 /// Transaktionsgründe from which it follows that the Anschlussnutzer moved out
 /// (`E_0607` Prüfschritt 120), which lists exactly two.
@@ -206,10 +206,35 @@ pub fn evaluate_abmeldung(
     // beendet?") is reached precisely when the LF is *no longer* assigned, so
     // demanding a running one here would put `A09` / `A10` / `A25` / `A26` out
     // of reach.
+    let ordinary_gas_end = sparte == Sparte::Gas
+        && !matches!(
+            anfrage.transaktionsgrund.as_deref(),
+            Some("ZG9" | "ZH1" | "ZH2")
+        );
+    let assignment_day = if ordinary_gas_end {
+        let Some(last) = anfrage.abmeldedatum.previous_day() else {
+            return kalendergrenze();
+        };
+        last
+    } else {
+        anfrage.abmeldedatum
+    };
     let bereits_beendet =
         vs.lieferstatus == LieferStatus::Unbeliefert && vs.lieferende == Some(anfrage.abmeldedatum);
-    if !bereits_beendet && !vs.aktive().any(|z| z.lf_mp_id == anfrage.lf_mp_id) {
-        let zugeordnet: Vec<&str> = vs.aktive().map(|z| z.lf_mp_id.as_str()).collect();
+    // A ZH2 names a confirmed future assignment. On a mismatched requested date
+    // that supplier need not yet be active (E_0607 steps 90 and 570).
+    let future_cancellation = sparte == Sparte::Strom
+        && anfrage.transaktionsgrund.as_deref() == Some(AUFHEBUNG_VERTRAGSVERHAELTNIS);
+    if !bereits_beendet
+        && !future_cancellation
+        && !vs
+            .aktive_am(assignment_day)
+            .any(|z| z.lf_mp_id == anfrage.lf_mp_id)
+    {
+        let zugeordnet: Vec<&str> = vs
+            .aktive_am(assignment_day)
+            .map(|z| z.lf_mp_id.as_str())
+            .collect();
         return NbEntscheidung::Escalate {
             reason: if zugeordnet.is_empty() {
                 format!(
@@ -230,7 +255,10 @@ pub fn evaluate_abmeldung(
         };
     }
 
-    let today = mako_fristen::berlin_date(now);
+    let Some(berlin) = mako_fristen::checked_in_berlin(now) else {
+        return kalendergrenze();
+    };
+    let today = berlin.date();
 
     // ── Prüfschritt 10: verbrauchende/ruhende oder erzeugende Marktlokation? ──
     //
@@ -275,18 +303,22 @@ fn check_aufhebung_zeitpunkt(
     vs: &VersorgungsStatusRecord,
     code_: &'static str,
     pruefschritt: u16,
+    today: Date,
 ) -> Option<NbEntscheidung> {
     if anfrage.transaktionsgrund.as_deref() != Some(AUFHEBUNG_VERTRAGSVERHAELTNIS) {
         return None;
     }
-    let bestaetigt = vs
-        .zuordnungen
-        .iter()
-        .find(|z| z.lf_mp_id == anfrage.lf_mp_id)
-        .and_then(|z| z.zuordnungsbeginn);
-    match bestaetigt {
-        Some(beginn) if beginn == anfrage.abmeldedatum => None,
-        Some(beginn) => Some(NbEntscheidung::Reject(RejectReason::new(
+    let candidates: Vec<_> = vs
+        .bestaetigte_ab(today)
+        .filter(|z| z.lf_mp_id == anfrage.lf_mp_id)
+        .map(|z| z.zuordnungsbeginn)
+        .filter(|start| start.is_none_or(|day| day >= today))
+        .collect();
+    if candidates.contains(&Some(anfrage.abmeldedatum)) {
+        return None;
+    }
+    match candidates.as_slice() {
+        [Some(beginn)] => Some(NbEntscheidung::Reject(RejectReason::new(
             EBD_ABMELDUNG_NB,
             code(Sparte::Strom, code_),
             pruefschritt,
@@ -298,10 +330,10 @@ fn check_aufhebung_zeitpunkt(
         ))),
         // No assignment to lift. Refusing would state that the dates disagree,
         // which is not what was found.
-        None => Some(NbEntscheidung::Escalate {
+        _ => Some(NbEntscheidung::Escalate {
             reason: format!(
-                "MaLo {}: the Abmeldung lifts a zukünftige Zuordnung, but no Zuordnung of LF \
-                 {} is recorded to compare its Zeitpunkt against. E_0607 Prüfschritt \
+                "MaLo {}: the Abmeldung lifts a zukünftige Zuordnung, but no unique confirmed start for LF \
+                 {} establishes the applicable Zeitpunkt. E_0607 Prüfschritt \
                  {pruefschritt} — operator review required.",
                 anfrage.malo_id, anfrage.lf_mp_id
             ),
@@ -335,7 +367,7 @@ fn e_0607_verbrauchend(
         return e;
     }
     if sparte == Sparte::Strom
-        && let Some(refusal) = check_aufhebung_zeitpunkt(anfrage, vs, "A06", 90)
+        && let Some(refusal) = check_aufhebung_zeitpunkt(anfrage, vs, "A06", 90, today)
     {
         return refusal;
     }
@@ -350,7 +382,11 @@ fn e_0607_verbrauchend(
     // `eog_seit` is exactly that Lieferbeginn.
     if sparte == Sparte::Strom && anfrage.transaktionsgrund.as_deref() == Some(ESV_ENDE_OHNE_FOLGE)
     {
-        let fenster_beginn = months_before(anfrage.abmeldedatum, ESV_RUECKBLICK_MONATE);
+        let Some(fenster_beginn) =
+            mako_fristen::subtract_months(anfrage.abmeldedatum, ESV_RUECKBLICK_MONATE)
+        else {
+            return kalendergrenze();
+        };
         let innerhalb = vs
             .eog_seit
             .is_some_and(|seit| seit >= fenster_beginn && seit <= anfrage.abmeldedatum);
@@ -468,7 +504,10 @@ fn e_0607_erzeugend(
     }
 
     // ── 520: mindestens einen Monat vor dem Zuordnungsende? ──────────────────
-    let latest_ut = months_before(d, config.eeg_zuordnung_vorlauf_monate);
+    let Some(latest_ut) = mako_fristen::subtract_months(d, config.eeg_zuordnung_vorlauf_monate)
+    else {
+        return kalendergrenze();
+    };
     if today > latest_ut {
         return strom(
             "A22",
@@ -485,7 +524,7 @@ fn e_0607_erzeugend(
     if let Some(e) = transaktionsgrund_fehlt(anfrage, 560) {
         return e;
     }
-    if let Some(refusal) = check_aufhebung_zeitpunkt(anfrage, vs, "A23", 570) {
+    if let Some(refusal) = check_aufhebung_zeitpunkt(anfrage, vs, "A23", 570, today) {
         return refusal;
     }
 
@@ -558,7 +597,10 @@ fn check_vorlauffrist_strom(
                 ),
             ));
         }
-        let latest_ut = months_before(d, config.eeg_zuordnung_vorlauf_monate);
+        let Some(latest_ut) = mako_fristen::subtract_months(d, config.eeg_zuordnung_vorlauf_monate)
+        else {
+            return Some(kalendergrenze());
+        };
         return (today > latest_ut).then(|| {
             reject(
                 Sparte::Strom,
@@ -597,79 +639,53 @@ fn check_vorlauffrist_gas(
     today: Date,
     config: NetzCheckConfig,
 ) -> Option<NbEntscheidung> {
-    let d = anfrage.abmeldedatum;
-    if d >= today {
-        return None; // future or same-day Abmeldung is always plausible
-    }
-
-    // Lieferantenwechsel: „Wechsel sind nur in die Zukunft gerichtet möglich"
-    // (GeLi Gas 3.0 Kap. 3.2.1). A retroactive date is lawful or not by the
-    // Transaktionsgrund alone, so one naming none is not decided here.
-    let Some(grund) = anfrage.transaktionsgrund.as_deref() else {
+    let end = anfrage.abmeldedatum;
+    let grund = anfrage.transaktionsgrund.as_deref();
+    // UTILMD AHB Gas 1.2 ch. 5.5 p. 40 (1.1 p. 42): these cancellations identify an
+    // existing future supply start with DTM+92.
+    if matches!(grund, Some("ZG9" | "ZH1" | "ZH2")) {
         return Some(NbEntscheidung::Escalate {
-            reason: format!(
-                "Rückwirkende Gas-Abmeldung zum {d} (Eingang {today}) ohne Transaktionsgrund \
-                 (SG4 STS+7) — ein rückwirkender Wechsel ist unzulässig, ein Auszug im \
-                 Sechs-Wochen-Fenster nicht."
-            ),
+            reason: "Prüf die Aufhebung der bestätigten künftigen Zuordnung anhand ihres Beginns."
+                .into(),
         });
-    };
-    if grund == "E03" {
-        return Some(reject(
-            Sparte::Gas,
-            "A02",
-            "E17",
-            50,
-            format!(
-                "Rückwirkende Gas-Abmeldung zum {d} (Eingang {today}) anlässlich eines \
-                 Lieferantenwechsels — Wechsel sind nur in die Zukunft gerichtet möglich \
-                 (GeLi Gas 3.0 Kap. 3.2.1).",
-            ),
-        ));
     }
-
-    match anfrage.messtyp {
-        Messtyp::Slp => {
-            let window_end = mako_fristen::add_werktage(
-                d.saturating_add(Duration::weeks(GAS_RUECKWIRKUNG_WOCHEN)),
-                config.gas_bearbeitungsfrist_wt,
-                config.holiday_calendar,
-            );
-            (today > window_end).then(|| {
-                reject(
-                    Sparte::Gas,
-                    "A02",
-                    "E17",
-                    50,
-                    format!(
-                        "Rückwirkende Gas-Abmeldung zum {d} liegt außerhalb des \
-                         6-Wochen-Fensters (+{} WT Bearbeitungsfrist, Ende {window_end}; \
-                         Eingang {today}) — GeLi Gas 3.0 Kap. 3.2.1 lit. a.",
-                        config.gas_bearbeitungsfrist_wt
-                    ),
-                )
-            })
+    let Some(d) = end.previous_day() else {
+        return Some(kalendergrenze());
+    };
+    let wechsel = || {
+        mako_fristen::vorlauf::gas_wechsel_fruehestes_zuordnungsende(today, config.holiday_calendar)
+            .map(|earliest| end >= earliest)
+    };
+    let valid = match grund {
+        Some("E03") => wechsel(),
+        Some(_) => gas_datum_ohne_wechsel(d, today, anfrage.messtyp, config),
+        None => {
+            let other = gas_datum_ohne_wechsel(d, today, anfrage.messtyp, config);
+            if wechsel() == other { other } else { None }
         }
-        // „Für Letztverbraucher mit registrierender Leistungsmessung, sowie für
-        // neue Messeinrichtungen, die an ein Smart-Meter-Gateway angeschlossen
-        // sind, können An- und Abmeldedatum nur nach dem Eingangsdatum liegen."
-        Messtyp::Rlm | Messtyp::Imsys => Some(reject(
+    };
+    match valid {
+        Some(true) => None,
+        Some(false) => Some(reject(
             Sparte::Gas,
             "A02",
             "E17",
             50,
             format!(
-                "Rückwirkende Gas-Abmeldung zum {d} ist bei {}-Messung nicht zulässig — \
-                 An- und Abmeldedatum können nur nach dem Eingangsdatum liegen \
-                 (GeLi Gas 3.0 Kap. 3.2.1).",
+                "Gas-Abmeldung mit letztem Gastag {d} bei Eingang am {today} und Messart {} außerhalb der \
+             zulässigen Frist (GeLi Gas 3.0 Kap. 3.2.1, S. 8).",
                 anfrage.messtyp
             ),
         )),
+        None => Some(NbEntscheidung::Escalate {
+            reason: "Prüf die Messart und das zulässige Zeitfenster der Gas-Abmeldung.".into(),
+        }),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::types::Messtyp;
     use super::*;
     use mako_markt::repository::{LfZuordnung, ZuordnungsStatus};
     use time::{Month, macros::datetime};
@@ -1030,6 +1046,15 @@ mod tests {
         let mut vs = versorgung(LieferStatus::Beliefert, Some(OWN_LF), None);
         vs.zuordnungen[0].zuordnungsbeginn = Some(d(2026, Month::June, 1));
 
+        let mut previous = vs.zuordnungen[0].clone();
+        previous.zuordnungsbeginn = Some(d(2025, Month::November, 1));
+        previous.zuordnungsende = Some(d(2026, Month::May, 31));
+        vs.zuordnungen.insert(0, previous);
+        let mut pending = vs.zuordnungen[1].clone();
+        pending.zuordnungsbeginn = Some(d(2026, Month::May, 1));
+        pending.status = ZuordnungsStatus::Angekuendigt;
+        vs.zuordnungen.push(pending);
+
         let mut wrong = erzeugend(d(2026, Month::May, 1));
         wrong.transaktionsgrund = Some("ZH2".to_owned());
         assert_eq!(
@@ -1084,13 +1109,30 @@ mod tests {
         );
     }
 
-    /// Gas has no „ein voller Werktag" rule — a next-day Abmeldung is fine.
     #[test]
-    fn a_future_gas_abmeldung_needs_no_werktag_gap() {
+    fn gas_wechsel_checks_the_exclusive_dtm93_boundary() {
+        let received = d(2016, Month::July, 4);
+        let mut a = anfrage(d(2016, Month::July, 13));
+        a.pid = 44_004;
+        a.sparte = Sparte::Gas;
+        assert_eq!(
+            check_vorlauffrist_gas(&a, received, cfg())
+                .unwrap()
+                .antwortcode(),
+            Some("E17")
+        );
+        a.abmeldedatum = d(2016, Month::July, 14);
+        assert!(check_vorlauffrist_gas(&a, received, cfg()).is_none());
+    }
+
+    /// A profile-metered move-out can end after the receipt day itself.
+    #[test]
+    fn a_gas_auszug_can_end_on_receipt_day() {
         let vs = versorgung(LieferStatus::Beliefert, Some(OWN_LF), None);
         let mut a = anfrage(d(2026, Month::March, 3));
         a.pid = 44_004;
         a.sparte = Sparte::Gas;
+        a.transaktionsgrund = Some("E01".into());
         assert!(evaluate_abmeldung(&a, Some(&vs), NOW, &cfg()).is_accept());
     }
 }

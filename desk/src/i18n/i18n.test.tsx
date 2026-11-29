@@ -252,6 +252,13 @@ describe("the list–detail–inspector layout", () => {
     await waitFor(() => expect(document.activeElement).toBe(second));
   });
 
+  it("opens the exact process from a handoff link that has left the overdue list", async () => {
+    services();
+    await open("/fristen?id=p-resolved");
+    const link = await screen.findByRole("link", { name: "Prozessakte öffnen" });
+    expect(link.getAttribute("href")).toBe("/prozess?key=p-resolved");
+  });
+
   it("opens a selection from the address", async () => {
     services();
     await open("/fristen?id=p-1");

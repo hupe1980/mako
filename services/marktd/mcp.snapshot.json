@@ -807,11 +807,12 @@
           ]
         },
         "Zuordnungsstatus": {
-          "description": "Whether a Zuordnung is announced (Anmeldung in flight) or running.",
+          "description": "The NB's decision state for one supplier assignment.",
           "type": "string",
           "enum": [
             "Angekuendigt",
-            "Aktiv"
+            "Aktiv",
+            "Abgeloest"
           ]
         }
       },
@@ -1118,11 +1119,12 @@
           ]
         },
         "Zuordnungsstatus": {
-          "description": "Whether a Zuordnung is announced (Anmeldung in flight) or running.",
+          "description": "The NB's decision state for one supplier assignment.",
           "type": "string",
           "enum": [
             "Angekuendigt",
-            "Aktiv"
+            "Aktiv",
+            "Abgeloest"
           ]
         }
       },

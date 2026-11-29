@@ -3,6 +3,22 @@
 
 use super::*;
 
+/// Both site-specific factors are needed to convert a gas register from volume to energy.
+#[must_use = "the conversion factors must be checked before using the reading"]
+pub(super) fn gas_factors(
+    hs: Option<rust_decimal::Decimal>,
+    z: Option<rust_decimal::Decimal>,
+) -> Result<(rust_decimal::Decimal, rust_decimal::Decimal), ApiError> {
+    hs.zip(z)
+        .filter(|(hs, z)| *hs > rust_decimal::Decimal::ZERO && *z > rust_decimal::Decimal::ZERO)
+        .ok_or_else(|| {
+            ApiError::unprocessable(
+                "gas volume requires positive brennwert_kwh_per_m3 and zustandszahl",
+            )
+            .with_code("gas_conversion_factors_required")
+        })
+}
+
 /// Convert an `edm::Sparte` to the BO4E `Sparte` enum.
 pub(crate) fn edm_sparte_to_bo4e(s: EdmSparte) -> Bo4eSparte {
     match s {

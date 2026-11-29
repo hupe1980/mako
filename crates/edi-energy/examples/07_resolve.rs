@@ -19,19 +19,7 @@
 use edi_energy::profile::structure::Kind;
 use edi_energy::{EdiEnergyMessage, MessageType, Platform, Release, ReleaseRegistry};
 
-/// Declares that this example prints validation findings on its happy path.
-///
-/// The sweep below is the same one
-/// `tests/it/skeletons.rs::every_anwendungsfall_has_a_conformant_skeleton`
-/// asserts, and that test is where the invariant is enforced: it names the
-/// places the generator cannot yet reach, one rule id each, and refuses both a
-/// new one and a stale one. Asserting here as well would mean keeping that
-/// list in two files, and the copy that drifts is the one nobody runs on its
-/// own — so this example reports and the test decides.
-///
-/// Reporting means printing rule ids, which is what `just examples` scans for,
-/// so it opts out of that scan by name the way `05_validate` does. What is
-/// left unguarded here is guarded there.
+/// Interactive inspection prints findings for the supplied wire. The corpus sweep asserts zero failures.
 const _EXAMPLE_EXPECTS_VALIDATION_FINDINGS: () = ();
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -227,32 +215,9 @@ fn skeleton_sweep() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("\n{checked} Anwendungsfälle checked, {failed} failing");
 
-    // ── The ratchet ──────────────────────────────────────────────────────────
-    //
-    // This sweep is the outbound counterpart of validation: it renders the
-    // minimal message of **every** Anwendungsfall of every shipped profile and
-    // resolves it against its own Prüfschablone, so every
-    // `AHB-<pid>-…-MISSING` here is a field a sender would have to source.
-    //
-    // Printing the number proves nothing on its own — a regression that doubles
-    // it still exits `0` and still reads like a report. The count is therefore
-    // asserted, and the two that remain are named rather than tolerated in bulk:
-    // UTILMD S2.1 and S2.2 PID 55235, whose `SG10 Zuordnungs-Regel des ZP der
-    // NGZ zur NZR` the generator's fixpoint does not force in. Fixing that is
-    // generator work; letting a third case join them silently is not something
-    // the fix should have to compete with.
-    const KNOWN_FAILING: usize = 2;
-    assert!(
-        failed <= KNOWN_FAILING,
-        "{failed} Anwendungsfälle fail to render a conformant skeleton, up from the \
-         {KNOWN_FAILING} known (UTILMD S2.1/S2.2 55235, SG10). Every one of these is a \
-         message mako would send incomplete — resolve the new ones, or move the number \
-         here deliberately and say which case joined and why."
-    );
-    assert!(
-        failed == KNOWN_FAILING,
-        "only {failed} Anwendungsfälle now fail, below the {KNOWN_FAILING} recorded here. \
-         Lower the ratchet in the same change that fixed them, so it keeps biting."
+    assert_eq!(
+        failed, 0,
+        "every profile column must render a conformant skeleton"
     );
     assert!(
         checked > 900,

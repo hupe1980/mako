@@ -332,6 +332,8 @@ pub struct LfVertragslage {
     /// `true` when the BKV deactivated the Zuordnungsermächtigung to the
     /// transmitted Lieferende (`E_0609` Prüfschritte 100 / 580).
     pub zuordnungsermaechtigung_deaktiviert: Bekannt,
+    /// Last covered day of the identified Zuordnungsermächtigung (E_0609 steps 120/600).
+    pub zuordnungsermaechtigung_letzter_tag: Option<Date>,
     /// The Vorlauffrist window the AHB sets for this process, already
     /// evaluated by the caller (`E_0609` Prüfschritte 40 / 520).
     pub vorlauffrist_eingehalten: Bekannt,
@@ -361,6 +363,7 @@ impl Default for LfVertragslage {
             keine_stilllegung: Bekannt::Unbekannt,
             zrt_wechsel_mit_ermaechtigung: Bekannt::Unbekannt,
             zuordnungsermaechtigung_deaktiviert: Bekannt::Unbekannt,
+            zuordnungsermaechtigung_letzter_tag: None,
             vorlauffrist_eingehalten: Bekannt::Unbekannt,
             vollmacht: Vollmacht::NichtAngefordert,
             eigene_abmeldung_offen: false,

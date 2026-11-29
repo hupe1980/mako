@@ -749,6 +749,8 @@ pub enum WertebestellungCommand {
         /// what distinguishes the Angebot from the Ablehnung, since `DTM+273`
         /// is Muss on both.
         angebot: Box<crate::esa::Angebot>,
+        /// The MSB contact the ESA can reach about this offer.
+        ansprechpartner: crate::esa_wertebestellung::Ansprechpartner,
         /// Übertragungszeitpunkt of this outbound QUOTES — the instant the
         /// `DTM+273` Bindungsfrist **duration** is measured from. An input
         /// rather than a clock read: the day count goes on the wire, so a
@@ -1118,7 +1120,7 @@ impl Workflow for WimWertebestellungWorkflow {
                 } => {
                     // `E_0254` Prüfschritt 3 refuses a second Beendigung for
                     // the same or an earlier date.
-                    data.bereits_beendet_zum = Some(beendigung_zum.date());
+                    data.bereits_beendet_zum = Some(mako_fristen::berlin_date(beendigung_zum));
                     S::Beendet {
                         data,
                         durch_msb: false,
@@ -1201,7 +1203,7 @@ impl Workflow for WimWertebestellungWorkflow {
             E::BeendetDurchMsb { beendigung_zum, .. } => match state {
                 S::BestellungBestaetigt { mut data, .. }
                 | S::AbbestellungEingegangen { mut data, .. } => {
-                    data.bereits_beendet_zum = Some(beendigung_zum.date());
+                    data.bereits_beendet_zum = Some(mako_fristen::berlin_date(*beendigung_zum));
                     S::Beendet {
                         data,
                         durch_msb: true,
@@ -1501,6 +1503,7 @@ impl Workflow for WimWertebestellungWorkflow {
                 message_ref,
                 bindungsfrist,
                 fruehester_start,
+                ansprechpartner,
                 angebot,
                 gesendet_am,
             } => {
@@ -1561,6 +1564,8 @@ impl Workflow for WimWertebestellungWorkflow {
                 let outbox = PendingOutbox::typed(
                     data.esa.as_str(),
                     &mako_engine::payload::QuotesPayload {
+                        contact: Some(ansprechpartner.name),
+                        contact_comm: Some(ansprechpartner.kommunikation),
                         pid: Some(ANGEBOT_PID.as_u32()),
                         sender: Some(data.msb.as_str().to_owned()),
                         receiver: Some(data.esa.as_str().to_owned()),

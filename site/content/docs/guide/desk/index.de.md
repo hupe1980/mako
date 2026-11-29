@@ -5,7 +5,7 @@ weight = 3
 
 [extra]
 translated_from = "content/docs/guide/desk/index.md"
-source_sha256 = "700327aaec7d04b929c993e2b5f8f4498a8959a8c7b65268c9eb33ab391f5385"
+source_sha256 = "2ead58a2d2ce951e3502cbe052591a8389177973bd926d07f39571628d0054dd"
 
 +++
 **mako Desk** ist deine Arbeitsoberfläche im Betrieb. Er liest die MCP-Tools
@@ -238,6 +238,7 @@ hilft dir, einen Vorschlag einzuschätzen; sie entscheidet nie über einen.
 
 Öffnest du die MaLo einer Freigabe, siehst du den zugehörigen Prozess. Fehlt
 eine verlinkte Freigabe in der angezeigten Liste, wähle eine offene Freigabe.
+Bei einer Tranche siehst du, welchen Anteil oder welche Zuordnung du prüfen sollst. Unter **Details** findest du den ursprünglichen Befund.
 
 Manche Antworten sendet die Prozessüberwachung nicht von sich aus: eine
 Anmeldung eines verbundenen Lieferanten, die für eine Person zurückgehalten
@@ -362,17 +363,7 @@ und jede Kachel öffnet die Liste, die sie zählt. Eine Kachel wird nur dort rot
 wo der Dienst eine Überschreitung markiert; eine Zahl, die der Dienst gedeckelt
 hat, erscheint als Untergrenze („500+").
 
-**Fristen überschritten** listet jeden offenen Prozess, dessen Antwortfrist
-verstrichen ist, so wie die Prozessüberwachung ihn führt, jeden mit der
-Festlegung, aus der seine Frist stammt. Die Ansicht ist wie Mail aufgebaut: die
-Liste links, der ausgewählte Prozess mit seinem Verlauf in der Mitte und seine
-Angaben — MaLo, PID, Zustand, wann die Frist endete, die Fundstelle, die
-Marktpartner-ID, die Prozess-ID — rechts. <kbd>↑</kbd> <kbd>↓</kbd> bewegen
-die Auswahl, und das Detail folgt, <kbd>↵</kbd> wechselt ins Detail,
-<kbd>esc</kbd> zurück zur Zeile. Die Auswahl steht in der Adresse, ein Link
-öffnet also denselben Prozess. Bei weniger Platz rutschen die Angaben unter das
-Detail; in Telefonbreite ist immer nur ein Bereich zu sehen, und „Zurück zur
-Liste" führt zurück.
+**Fristen überschritten** zeigt offene Prozesse mit erfasster, überschrittener Antwortfrist, die älteste zuerst. Wähle eine Zeile, um Verlauf und Fundstelle zu sehen. **Prozessakte öffnen** führt dich direkt zu diesem Prozess. Das funktioniert auch mit einem geteilten Link, wenn der Prozess die Liste verlassen hat. Mit <kbd>↑</kbd> und <kbd>↓</kbd> wählst du die Zeile, mit <kbd>↵</kbd> öffnest du die Details. <kbd>esc</kbd> oder **Zurück zur Liste** führt dich zurück.
 
 **Dead Letters** (Netz) zählt jede Nachricht, die die Marktkommunikation nicht
 annehmen oder zustellen konnte, und listet die jüngsten. Der Lieferant sieht
@@ -585,6 +576,8 @@ In der Rolle Lieferant zeigt dir **Rechnungsstellung** den erfassten Ausstellung
 
 ## Gegenparteien
 
+Öffne bei einer Vorabinformation zum iMS-Ersteinbau (21029) die Prozessdetails. Bei einer empfangenen Vorabinformation kannst du für deine Entscheidung die Messlokation, die MP-ID des ankündigenden gMSB, deine adressierte MP-ID, die BGM-Dokumentennummer und die CNI-Vorgangsnummer direkt aus den Details kopieren. Unter **Geschäftsantwort** siehst du, ob dein wMSB für die Antwort zuständig ist, dein gMSB auf die Antwort wartet, LF oder NB eine Information erhalten hat oder die Empfängerrolle ungeklärt ist. Die Gegenpartei-Akte bewertet die Fristeinhaltung erst mit belegter Eingangszeit beim wMSB. Für den empfangenden wMSB läuft die Frist ab dem erfassten Eingang (BK6-24-174, WiM Strom Teil 1 Kap. 3.5.2 Nr. 1–4, S. 61–64).
+
 **Gegenparteien** listet jeden Marktpartner, den die Prozessüberwachung
 gezählt hat, und jeder öffnet seine Akte — auch von der Gegenpartei auf einer
 Prozessseite aus: wie seine Antworten gegen ihre Fristen eingingen, der Anteil
@@ -598,6 +591,8 @@ CSV herunter.
 [![Die Akte einer Gegenpartei: Kennzahlen, Ablehnungen mit Wortlaut, die Prozesse, Export als Nachweis](gegenpartei-dark.png)](gegenpartei-dark.png)
 
 ## Klärfälle, Zahlungen, Anlagen
+
+Öffne bei einem freigegebenen Lieferbeginn Strom den ursprünglichen Klärfall. Unter **Zustellung im Lieferbeginn** siehst du getrennt, ob für die Bestätigung an den neuen Lieferanten und die Meldung an den bisherigen Lieferanten noch ein Nachweis aussteht, ein signierter AS4-Empfangsbeleg vorliegt oder die Nachricht lokal zugestellt wurde. Den vorgesehenen Empfänger siehst du schon, während du wartest. Unter **Nachweisdetails** findest du die Nachrichten-ID und die Kennungen des Nachweises. Nach Abschluss suchst du den Prozess über seinen Geschäftsschlüssel. Falls es bereits eine neue Anmeldung für dieselbe MaLo gibt, suchst du nach der ursprünglichen Prozess-ID. Mit **Ursprünglichen Klärfall öffnen** kommst du zurück zu den Nachweisen.
 
 Mit **Falllink kopieren** teilst du den Klärfall. Wer den Link öffnet, sieht den aktuellen Stand mit den eigenen Berechtigungen.
 

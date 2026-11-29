@@ -997,17 +997,6 @@ pub struct Sect14aSlice {
     pub gueltig_bis: Option<time::Date>,
 }
 
-/// A § 42c EnWG participant's allocation for one billing window, as edmd
-/// computed it.
-#[derive(Debug, Clone)]
-pub struct SharingAllocation {
-    /// What the invoice credits.
-    pub share: energy_billing::EnergyShareMeterInput,
-    /// Quarter hours the community's plant reported in the window; `0` means
-    /// nothing was allocated because nothing was metered.
-    pub interval_count: u64,
-}
-
 pub struct EdmdClient {
     up: Upstream,
 }
@@ -1090,13 +1079,17 @@ impl EdmdClient {
     ///
     /// # Errors
     ///
-    /// Transport failure, or an answer without a readable `allocated_kwh`.
+    /// A missing quarter, a transport failure or an invalid allocation response.
+    #[must_use = "a refused allocation prevents billing"]
     pub async fn get_sharing_allocation(
         &self,
         malo_id: &str,
         period_from: time::Date,
         period_to: time::Date,
-    ) -> Result<Option<SharingAllocation>> {
+    ) -> Result<Option<energy_billing::EnergyShareMeterInput>, crate::error::BillingError> {
+        use crate::error::BillingError;
+        use mako_service::http::UpstreamError;
+
         let (from_dt, to_dt) = lastgang_window(period_from, period_to);
         let rfc3339 = time::format_description::well_known::Rfc3339;
         let path = format!("/api/v1/sharing/participants/{malo_id}/allocation");
@@ -1104,35 +1097,63 @@ impl EdmdClient {
             ("from", from_dt.format(&rfc3339).context("format from")?),
             ("to", to_dt.format(&rfc3339).context("format to")?),
         ]);
-        let Some(body) = self
-            .up
-            .json::<serde_json::Value>(request)
-            .await
-            .context("edmd GET sharing allocation")?
-        else {
-            return Ok(None);
+        let body = match self.up.json::<serde_json::Value>(request).await {
+            Ok(Some(body)) => body,
+            Ok(None) => return Ok(None),
+            Err(UpstreamError::Status { status, body, .. })
+                if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY =>
+            {
+                let detail: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                if detail["code"] == "sharing_quarter_unavailable" {
+                    return Err(BillingError::unprocessable_with(
+                        "SHARING_ALLOCATION_INCOMPLETE",
+                        "A community source is missing a billable electricity quarter.",
+                        serde_json::json!({"malo_id": malo_id, "melo_id": detail["melo_id"],
+                            "direction": detail["direction"], "interval_from": detail["interval_from"]}),
+                    ));
+                }
+                if detail["code"] == "sharing_roster_changes" {
+                    return Err(BillingError::unprocessable_with(
+                        "SHARING_ALLOCATION_REFUSED",
+                        "The sharing roster changes within the billing period.",
+                        serde_json::json!({"malo_id": malo_id, "community_id": detail["community_id"],
+                            "virtual_malo_id": detail["virtual_malo_id"], "valid_from": detail["valid_from"],
+                            "valid_to": detail["valid_to"]}),
+                    ));
+                }
+                return Err(BillingError::unprocessable(
+                    "SHARING_ALLOCATION_REFUSED",
+                    format!("The community allocation for MaLo {malo_id} was refused."),
+                ));
+            }
+            Err(error) => return Err(BillingError::upstream("edmd", error)),
         };
+        let expected = (to_dt - from_dt).whole_minutes() / 15;
+        let received = body
+            .get("interval_count")
+            .and_then(serde_json::Value::as_i64);
+        if received != Some(expected) || expected <= 0 {
+            return Err(BillingError::unprocessable_with(
+                "SHARING_ALLOCATION_INCOMPLETE",
+                "The allocation does not cover the billing period.",
+                serde_json::json!({"malo_id": malo_id, "expected_intervals": expected, "received_intervals": received}),
+            ));
+        }
         let allocated_kwh = decimal_from_json(body.get("allocated_kwh")).ok_or_else(|| {
-            anyhow::anyhow!(
-                "edmd's sharing allocation for MaLo {malo_id} states no readable allocated_kwh"
+            BillingError::upstream(
+                "edmd",
+                format!("no readable allocated_kwh for MaLo {malo_id}"),
             )
         })?;
-        Ok(Some(SharingAllocation {
-            interval_count: body
-                .get("interval_count")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0),
-            share: energy_billing::EnergyShareMeterInput {
-                allocated_kwh,
-                total_plant_generation_kwh: decimal_from_json(body.get("total_production_kwh")),
-                // The per-interval cap makes the credited share no fixed
-                // fraction of the period's generation, so none is stated.
-                allocation_fraction: None,
-                gemeinschaft_id: body
-                    .get("community_id")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned),
-            },
+        Ok(Some(energy_billing::EnergyShareMeterInput {
+            allocated_kwh,
+            total_plant_generation_kwh: decimal_from_json(body.get("total_production_kwh")),
+            // Capping each quarter at consumption gives no fixed fraction for the period.
+            allocation_fraction: None,
+            gemeinschaft_id: body
+                .get("community_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
         }))
     }
 

@@ -406,6 +406,7 @@ primary = true
 "#,
     );
     let out = makod()
+        .env_remove("RUST_LOG")
         .args(["--config"])
         .arg(&cfg)
         .args(STARTABLE)

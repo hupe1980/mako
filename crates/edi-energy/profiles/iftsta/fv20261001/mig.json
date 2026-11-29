@@ -8,6 +8,7 @@
   "schema_version": 2,
   "source": {
     "file": "IFTSTA_MIG_2.1.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "f54ab9a907200570d354181fe2ff7049cfb522c095e495e0109d5e095a924332",
     "title": "IFTSTA MIG 2.1"
   },
@@ -1982,6 +1983,7 @@
                       "status": "R"
                     }
                   ],
+                  "example": "FTX+ACB+++Hier steht der Text, der erklärt, warum abgelehnt wurde.:Und hier der weitere Text.:Und hier der weitere Text.:Und hier der weitere Text.:Und hier der weitere Text.'",
                   "max": 1,
                   "name": "Freier Text",
                   "nr": "00030",
@@ -3270,6 +3272,7 @@
                       "status": "R"
                     }
                   ],
+                  "example": "FTX+ACB+++Hier steht der Text, der erklärt, warum abgelehnt wurde.:Und hier der weitere Text.:Und hier der weitere Text.:Und hier der weitere Text.:Und hier der weitere Text.'",
                   "max": 1,
                   "name": "Freier Text",
                   "nr": "00055",
@@ -3691,6 +3694,7 @@
                       "status": "R"
                     }
                   ],
+                  "example": "FTX+ACB+++Hier steht der Text, der erklärt, warum abgelehnt wurde.:Und hier der weiterer Text.:Und hier der weiterer Text.:Und hier der weiterer Text.:Und hier der weiterer Text.'",
                   "max": 1,
                   "name": "Freier Text",
                   "nr": "00062",
@@ -6170,6 +6174,7 @@
                       "status": "R"
                     }
                   ],
+                  "example": "FTX+ACB+++Hier steht der Text, der erklärt, warum abgelehnt wurde.:Und hier der weiterer Text.:Und hier der weiterer Text.:Und hier der weiterer Text.:Und hier der weiterer Text.'",
                   "max": 1,
                   "name": "Freier Text",
                   "nr": "00109",
@@ -6467,6 +6472,7 @@
                       "status": "R"
                     }
                   ],
+                  "example": "FTX+ACB+++Hier steht der Text, der erklärt, warum abgelehnt wurde.:Und hier der weiterer Text.:Und hier der weiterer Text.:Und hier der weiterer Text.:Und hier der weiterer Text.'",
                   "max": 1,
                   "name": "Freier Text",
                   "nr": "00114",
@@ -7793,6 +7799,7 @@
                       "status": "C"
                     }
                   ],
+                  "example": "FTX+ACB+++Hier steht der Text.:Und hier der weiterer Text.:Und hier der weiterer Text.:Und hier der weiterer Text.:Und hier der weiterer Text.'",
                   "max": 1,
                   "name": "Freier Text",
                   "nr": "00132",

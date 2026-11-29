@@ -10,18 +10,20 @@ use crate::sperr::pg::{CreateOrderRequest, Treffpunkt};
 
 /// Build a work order from a `de.mako.engine.process.initiated` CloudEvent.
 ///
-/// Returns `None` — not an error — when the event is not an executable
+/// Returns `None` when the event is not an executable
 /// Sperr-/Entsperrauftrag. Most events reaching the webhook are other process
 /// kinds, and 17116 (Anfrage Sperrung, NB→MSB) is a question the NB asks the
 /// Messstellenbetreiber rather than an order for this queue.
 #[must_use]
-pub fn order_from_process_initiated(event: &serde_json::Value) -> Option<CreateOrderRequest> {
+pub fn order_from_process_initiated(
+    event: &serde_json::Value,
+) -> Option<Result<CreateOrderRequest, &'static str>> {
     if event.get("type").and_then(serde_json::Value::as_str)?
         != mako_events::mako::PROCESS_INITIATED
     {
         return None;
     }
-    let data = event.get("data")?;
+    let data = &event["data"];
     let pid = u32::try_from(
         event
             .get("makopid")
@@ -31,29 +33,39 @@ pub fn order_from_process_initiated(event: &serde_json::Value) -> Option<CreateO
     .ok()?;
     let order_type = OrderType::from_pid(pid)?;
 
-    let malo_id = str_at(data, "malo_id")?;
+    Some(parse_order(event, data, order_type))
+}
+
+fn parse_order(
+    event: &serde_json::Value,
+    data: &serde_json::Value,
+    order_type: OrderType,
+) -> Result<CreateOrderRequest, &'static str> {
+    let malo_id = str_at(data, "malo_id").ok_or("missing malo_id on market order")?;
     // The ordering LF. `sender` is what the adapter surfaces for an inbound
     // message; `lf_mp_id` is the explicit spelling.
-    let lf_mp_id = str_at(data, "lf_mp_id").or_else(|| str_at(data, "sender"))?;
+    let lf_mp_id = str_at(data, "lf_mp_id")
+        .or_else(|| str_at(data, "sender"))
+        .ok_or("missing LF sender on market order")?;
     // The subject of a process.initiated is the makod process id — the handle
     // the IFTSTA 21039 has to be reported into.
-    let process_id = event
-        .get("subject")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
+    let process_id = event["subject"]
+        .as_str()
+        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        .ok_or("the market order requires its process UUID as subject")?;
 
     let treffpunkt = data.get("treffpunkt");
-    Some(CreateOrderRequest {
+    Ok(CreateOrderRequest {
         malo_id,
         lf_mp_id,
         order_type,
-        process_id,
+        process_id: Some(process_id.to_string()),
         // DTM+203 / DTM+469. Kept apart rather than folded into one
         // `planned_date`: "carry this out on the 3rd" and "carry this out as
         // soon as you can, but not before the 3rd" are different instructions,
         // and only the first is a date the field team must hit.
-        ausfuehrung_am: date_at(data, "ausfuehrung_am"),
-        fruehestens_am: date_at(data, "fruehestens_am"),
+        ausfuehrung_am: date_at(data, "ausfuehrung_am")?,
+        fruehestens_am: date_at(data, "fruehestens_am")?,
         arbeitszeit: match str_at(data, "arbeitszeit").as_deref() {
             // IMD 7081 — accepted as the EDIFACT code or the domain spelling,
             // because the adapter may surface either.
@@ -84,17 +96,27 @@ fn str_at(v: &serde_json::Value, key: &str) -> Option<String> {
 
 /// Parse a date field, accepting both `CCYYMMDD` (as EDIFACT carries it) and
 /// ISO `YYYY-MM-DD` (as an adapter usually normalises it).
-fn date_at(v: &serde_json::Value, key: &str) -> Option<time::Date> {
-    let s = str_at(v, key)?;
-    if s.len() == 8 && s.bytes().all(|b| b.is_ascii_digit()) {
-        let fmt = time::macros::format_description!("[year][month][day]");
-        time::Date::parse(&s, &fmt).ok()
-    } else {
-        let fmt = time::macros::format_description!("[year]-[month]-[day]");
-        // A DTM may carry CCYYMMDDHHMMZZZ; the date is its first ten characters
-        // once normalised, so a longer string is truncated rather than refused.
-        time::Date::parse(s.get(..10).unwrap_or(&s), &fmt).ok()
-    }
+fn date_at(v: &serde_json::Value, key: &'static str) -> Result<Option<time::Date>, &'static str> {
+    let Some(value) = v.get(key).filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let error = match key {
+        "ausfuehrung_am" => "invalid ausfuehrung_am on market order",
+        _ => "invalid fruehestens_am on market order",
+    };
+    let raw = value.as_str().ok_or(error)?;
+    let parsed = time::Date::parse(raw, time::macros::format_description!("[year][month][day]"))
+        .or_else(|_| {
+            time::Date::parse(
+                raw,
+                time::macros::format_description!("[year]-[month]-[day]"),
+            )
+        })
+        .or_else(|_| {
+            time::OffsetDateTime::parse(raw, &time::format_description::well_known::Rfc3339)
+                .map(mako_fristen::berlin_date)
+        });
+    parsed.map(Some).map_err(|_| error)
 }
 
 #[cfg(test)]
@@ -126,7 +148,8 @@ mod tests {
             17115,
             serde_json::json!({ "ausfuehrung_am": "20260901" }),
         ))
-        .expect("17115 is a Sperrauftrag");
+        .expect("17115 is a Sperrauftrag")
+        .expect("valid order");
         assert_eq!(req.order_type, OrderType::Sperrung);
         assert_eq!(req.malo_id, "51238696012");
         assert_eq!(req.ausfuehrung_am, Some(date!(2026 - 09 - 01)));
@@ -144,7 +167,8 @@ mod tests {
         // the out-of-hours reconnection §41f Abs. 7 EnWG can require.
         let req =
             order_from_process_initiated(&ce(17117, serde_json::json!({ "arbeitszeit": "Z54" })))
-                .expect("17117 is an Entsperrauftrag");
+                .expect("17117 is an Entsperrauftrag")
+                .expect("valid order");
         assert_eq!(req.order_type, OrderType::Entsperrung);
         assert_eq!(req.arbeitszeit, Some(Arbeitszeit::AuchAusserhalb));
     }
@@ -174,7 +198,41 @@ mod tests {
             "makopid": 17115,
             "data": { "lf_mp_id": "9900012345678" },
         });
-        assert!(order_from_process_initiated(&no_malo).is_none());
+        assert!(order_from_process_initiated(&no_malo).unwrap().is_err());
+    }
+
+    #[test]
+    fn a_market_order_requires_its_process_id_to_deduplicate_delivery() {
+        for missing in [serde_json::Value::Null, serde_json::json!("invalid")] {
+            let mut event = ce(17115, serde_json::json!({"ausfuehrung_am":"2026-09-01"}));
+            event["subject"] = missing;
+            assert!(order_from_process_initiated(&event).unwrap().is_err());
+        }
+    }
+
+    #[test]
+    fn a_malformed_date_cannot_turn_a_scheduled_market_order_into_an_undated_order() {
+        for key in ["ausfuehrung_am", "fruehestens_am"] {
+            for malformed in [
+                serde_json::json!("2026-09-01x"),
+                serde_json::json!(""),
+                serde_json::json!(3),
+            ] {
+                let req = ce(17115, serde_json::json!({key: malformed}));
+                assert!(order_from_process_initiated(&req).unwrap().is_err());
+            }
+        }
+        let req = ce(
+            17115,
+            serde_json::json!({"ausfuehrung_am":"2026-08-31T22:30:00Z"}),
+        );
+        assert_eq!(
+            order_from_process_initiated(&req)
+                .unwrap()
+                .unwrap()
+                .ausfuehrung_am,
+            Some(date!(2026 - 09 - 01))
+        );
     }
 
     #[test]
@@ -195,7 +253,8 @@ mod tests {
                 "hinweis": "Hund im Garten",
             }),
         ))
-        .expect("17115");
+        .expect("17115")
+        .expect("valid order");
         assert_eq!(req.fruehestens_am, Some(date!(2026 - 09 - 03)));
         assert_eq!(req.treffpunkt.ort.as_deref(), Some("Berlin"));
         assert_eq!(
@@ -214,7 +273,8 @@ mod tests {
             17115,
             serde_json::json!({ "ausfuehrung_am": "2026-09-01T06:00:00Z" }),
         ))
-        .expect("17115");
+        .expect("17115")
+        .expect("valid order");
         assert_eq!(req.ausfuehrung_am, Some(date!(2026 - 09 - 01)));
     }
 }

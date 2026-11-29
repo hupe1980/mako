@@ -61,16 +61,11 @@ pub trait EdiEnergyMessage: Send + Sync {
     /// [`crate::wire_decimal`] under this mark — never with either mark.
     fn decimal_mark(&self) -> char;
 
-    /// Extracts the Pruefidentifikator from the BGM document-identifier field (DE 1004).
-    ///
-    /// Returns `Err(Error::MissingPruefidentifikator)` when the BGM segment is absent,
-    /// or `Err(Error::InvalidPruefidentifikator)` when the value is outside 10000–99999.
+    /// Return the Prüfidentifikator detected during parsing.
     ///
     /// # Errors
     ///
-    /// - [`Error::MissingPruefidentifikator`] — BGM segment absent or DE 1004 empty.
-    /// - [`Error::InvalidPruefidentifikatorRange`] — value is outside the range 10000–99999.
-    /// - [`Error::InvalidPruefidentifikatorFormat`] — value is not a valid integer.
+    /// Returns [`Error::MissingPruefidentifikator`] if no code was detected.
     fn detect_pruefidentifikator(&self) -> Result<Pruefidentifikator, Error>;
 
     /// Validate the message using the profile registered for its detected release.
@@ -173,10 +168,7 @@ pub trait EdiEnergyMessage: Send + Sync {
     /// Validate the message as of `reference_date` — the day it is judged on,
     /// which is what decides the applicable Formatversion.
     ///
-    /// Equivalent to [`validate`](Self::validate) but uses `reference_date` for
-    /// profile validity lookups instead of `time::OffsetDateTime::now_utc()`.
-    /// This is the recommended way to write deterministic tests that exercise
-    /// profile-version disambiguation without depending on the wall clock.
+    /// An explicit date takes precedence over the parser’s reference date.
     ///
     /// # Example
     /// ```rust,ignore

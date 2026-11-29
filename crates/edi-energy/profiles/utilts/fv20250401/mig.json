@@ -8,6 +8,7 @@
   "schema_version": 2,
   "source": {
     "file": "UTILTS_MIG_1.1e_-_konsolidierte_Lesefassung_Stand_13.12.2024.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "b1a8bb10328c03c0ceca5c56bcc8d75d79bac3b58d1d639cc57cf12fda93929c",
     "title": "UTILTS MIG 1.1e  - konsolidierte Lesefassung mit Fehlerkorrekturen Stand: 13.12.2024"
   },

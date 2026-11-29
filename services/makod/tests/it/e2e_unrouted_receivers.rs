@@ -26,7 +26,7 @@ use mako_engine::{ids::TenantId, store_slatedb::SlateDbStore};
 use makod::deployment::Rolle;
 use makod::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};
 
-const OWN_MP: &str = "9900357000004";
+const OWN_MP: &str = "4078901000029";
 const NB_MP: &str = "9900000000003";
 const GNB_MP: &str = "9807317000007";
 const LF_GAS_MP: &str = "9870012345678";

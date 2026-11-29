@@ -50,7 +50,7 @@ pub struct CandidateManifest {
     pub status: String,
     /// The binding Formatversion it is compared with, `fv<yyyymmdd>[_gas]`.
     pub against: String,
-    /// The consultation PDFs, each with its SHA-256.
+    /// The MIG and AHB PDF filenames and their lowercase SHA-256 digests.
     pub sources: Vec<CandidateSource>,
     /// Prüfidentifikatoren whose Prüfschablone differs from `against`.
     pub changed_pids: Vec<u32>,
@@ -89,7 +89,12 @@ impl CandidateManifest {
             ));
         }
         for s in &self.sources {
-            if s.sha256.len() != 64 || !s.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if s.sha256.len() != 64
+                || !s
+                    .sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
                 return Err(invalid("sources.sha256", &s.sha256, "not a SHA-256"));
             }
         }
@@ -109,9 +114,8 @@ impl Candidate {
     ///
     /// # Errors
     ///
-    /// When a document does not parse, the manifest names no
-    /// Konsultationsfassung or a source without a SHA-256, or the manifest and
-    /// the profile disagree on the message type.
+    /// When the documents disagree on the message type or source files and digests,
+    /// fail to parse, or describe a status other than Konsultationsfassung.
     pub fn from_json(candidate: &str, mig: &str, ahb: &str) -> Result<Self, ProfileError> {
         let manifest: CandidateManifest =
             serde_json::from_str(candidate).map_err(|e| ProfileError::InvalidField {
@@ -126,6 +130,22 @@ impl Candidate {
                 field: "message_type",
                 value: manifest.message_type,
                 reason: format!("the profile is {}", profile.message_type()),
+            });
+        }
+        let mut declared: Vec<_> = manifest
+            .sources
+            .iter()
+            .map(|source| (source.file.as_str(), Some(source.sha256.as_str())))
+            .collect();
+        let mut extracted = [&profile.mig.source, &profile.ahb.source]
+            .map(|source| (source.file.as_str(), source.sha256.as_deref()));
+        declared.sort_unstable();
+        extracted.sort_unstable();
+        if declared != extracted {
+            return Err(ProfileError::InvalidField {
+                field: "sources",
+                value: manifest.fv,
+                reason: "expected the MIG and AHB source filenames and SHA-256 digests".into(),
             });
         }
         Ok(Self { manifest, profile })
@@ -406,10 +426,11 @@ impl InterchangeMessage {
     /// The Prüfidentifikator in the location declared by the baseline profile.
     #[must_use]
     pub fn pid_for(&self, binding: &Profile) -> Option<u32> {
-        if binding.mig.pid_exempt {
-            return None;
-        }
-        crate::pid_scan::detect(&self.segments, binding.pid_source())
+        crate::profile::validate::column_pid(
+            binding,
+            &self.segments,
+            crate::pid_scan::detect(&self.segments, binding.pid_source()),
+        )
     }
 }
 

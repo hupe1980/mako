@@ -1,11 +1,8 @@
 //! Reading the BDEW EDI@Energy publications.
 //!
 //! A MIG (Nachrichtenbeschreibung) and an AHB (Anwendungshandbuch) are
-//! published as PDF. `pdftotext -layout` renders each page as fixed-width text
-//! in which a table column keeps its horizontal position, so the column a
-//! status token sits in can be read off its character offset. That is what
-//! makes the AHB's per-Prüfidentifikator columns recoverable at all — the same
-//! `Muss` on one row belongs to whichever Anwendungsfall its x-position names.
+//! published as PDF. Poppler supplies word coordinates with `-bbox-layout`.
+//! The fixed character grid assigns each status to its Anwendungsfall column.
 //!
 //! [`mig`] reads the Nachrichtenstruktur and the Segmentlayout, [`ahb`] the
 //! Prüfschablonen.
@@ -13,8 +10,9 @@
 pub mod ahb;
 pub mod mig;
 
+use std::io::Write as _;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// How far the top of a word's ink may sit below the row's first word and still
 /// belong to that row, in PDF points.
@@ -46,21 +44,39 @@ const CELLS_PER_POINT: f64 = 1.0 / 2.2;
 ///
 /// When poppler's `pdftotext` is not installed or the file cannot be read.
 pub fn pdf_lines(pdf: &Path) -> Result<Vec<Line>, String> {
-    let out = Command::new("pdftotext")
-        .arg("-bbox-layout")
-        .arg(pdf)
-        .arg("-")
-        .output()
-        .map_err(|e| format!("cannot run pdftotext (poppler): {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "pdftotext failed on {}: {}",
-            pdf.display(),
-            String::from_utf8_lossy(&out.stderr)
-        ));
-    }
-    let xml = String::from_utf8_lossy(&out.stdout);
-    Ok(grid_lines(&xml))
+    let bytes = std::fs::read(pdf).map_err(|e| format!("{}: {e}", pdf.display()))?;
+    Ok(grid_lines(&pdf_text(&bytes, &["-bbox-layout"])?))
+}
+
+/// Extract the same byte snapshot whose digest the importer checked.
+pub(super) fn pdf_text(bytes: &[u8], options: &[&str]) -> Result<String, String> {
+    poppler_text("pdftotext", bytes, options)
+}
+
+pub(super) fn poppler_text(tool: &str, bytes: &[u8], options: &[&str]) -> Result<String, String> {
+    let mut child = Command::new(tool)
+        .args(options)
+        .args(["-", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run {tool}: {e}"))?;
+    let mut input = child.stdin.take().expect("piped stdin");
+    // Drain output while feeding the PDF so neither pipe can block the other.
+    std::thread::scope(|scope| {
+        let feed = scope.spawn(move || input.write_all(bytes));
+        let output = child.wait_with_output().map_err(|e| e.to_string())?;
+        let sent = feed.join().expect("PDF input writer");
+        if !output.status.success() {
+            return Err(format!(
+                "{tool} failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        sent.map_err(|e| format!("writing PDF to {tool}: {e}"))?;
+        String::from_utf8(output.stdout).map_err(|e| e.to_string())
+    })
 }
 
 /// One rendered line: the character grid, plus what the grid rounds away.
@@ -76,6 +92,8 @@ pub struct Line {
     pub text: String,
     /// One entry per word of `text`, in order.
     pub metrics: Vec<Metric>,
+    /// Last word ends within one text line height of the page’s rightmost ink.
+    pub reaches_right_edge: bool,
 }
 
 impl std::ops::Deref for Line {
@@ -97,7 +115,7 @@ impl From<&str> for Line {
     fn from(text: &str) -> Self {
         Self {
             text: text.to_owned(),
-            metrics: Vec::new(),
+            ..Self::default()
         }
     }
 }
@@ -142,6 +160,7 @@ pub fn grid_lines(xml: &str) -> Vec<Line> {
                 )
             })
             .collect();
+        let right = words.iter().map(|w| w.2).fold(0.0, f64::max);
         words.sort_by(|a, b| {
             a.0.partial_cmp(&b.0)
                 .unwrap()
@@ -205,6 +224,7 @@ pub fn grid_lines(xml: &str) -> Vec<Line> {
                 });
                 prev_x1 = Some(x1);
             }
+            line.reaches_right_edge = prev_x1.is_some_and(|end| right - end <= 14.0);
             lines.push(line);
         }
         lines.push(Line::default());

@@ -1,8 +1,6 @@
 //! Ingest coverage for the IFTSTA status / Vollzugsmeldung reply PIDs.
 //!
-//! These IFTSTA replies were registered in the PID router but had no ingest arm,
-//! so they fell through to `Skipped { pid_not_in_* }` — the status report was
-//! dropped:
+//! Incoming replies resume the owning workflow.
 //!
 //! - `gpke-supplier-change`: **21024–21028, 21033, 21035, 21045, 21047**
 //!   (Vollzugs-/Statusmeldung → `ReceiveVollzugsmeldung`).
@@ -23,43 +21,81 @@ use std::sync::Arc;
 use mako_engine::{ids::TenantId, store_slatedb::SlateDbStore};
 use makod::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};
 
-const OWN_MP: &str = "9900357000004";
+const OWN_MP: &str = "4078901000029";
 const LOCATION: &str = "51238696012";
 
 /// A minimal IFTSTA for `pid` carrying the addressed location in a LOC segment.
 fn iftsta(pid: u32) -> String {
-    format!(
-        "UNB+UNOC:3+4012345000023:14+9900357000004:500+230101:0000+1'\
-UNH+1+IFTSTA:D:18A:UN:2.1'\
-BGM+Z03+000{pid}'\
-DTM+137:202301010000?+00:303'\
-NAD+MS+4012345000023::293'\
-NAD+MR+9900357000004::293'\
-LOC+172+{LOCATION}'\
-STS+Z21+Z05'\
-UNT+8+1'\
-UNZ+1+1'"
+    super::support::profile_wire(
+        edi_energy::MessageType::Iftsta,
+        pid,
+        "4012345000023",
+        OWN_MP,
     )
 }
 
 async fn make_dispatcher() -> EdifactIngestDispatcher {
+    dispatcher_for("MSB").await.0
+}
+
+async fn dispatcher_for(role: &str) -> (EdifactIngestDispatcher, SlateDbStore) {
+    dispatcher_for_parties(&[(OWN_MP, role)]).await
+}
+
+async fn dispatcher_for_parties(
+    parties: &[(&str, &str)],
+) -> (EdifactIngestDispatcher, SlateDbStore) {
     let store = SlateDbStore::open_in_memory()
         .await
         .expect("in-memory store");
     let tenant = TenantId::from_tenant(OWN_MP);
-    EdifactIngestDispatcher::new(
+    let dispatcher = EdifactIngestDispatcher::new(
         Arc::new(store.clone()),
         store.as_snapshot_store(),
         100,
         tenant,
     )
+    .with_mp_id_registry(Arc::new(
+        makod::party_registry::MpIdRegistry::from_config(
+            &parties
+                .iter()
+                .enumerate()
+                .map(|(index, &(mp_id, role))| makod::config::PartyConfig {
+                    mp_id: mp_id.into(),
+                    roles: vec![role.into()],
+                    primary: index == 0,
+                    agency: None,
+                    as4: None,
+                })
+                .collect::<Vec<_>>(),
+        )
+        .expect("configured party"),
+    ));
+    (dispatcher, store)
 }
 
 /// An Ersteinbau answer as IFTSTA AHB 2.1 shapes it for 21030/21031:
 /// `STS+Z19+<DE 4405>+<DE 9013>:E_0233` — the status, then the answer code.
 fn ersteinbau_antwort(pid: u32, code: &str) -> String {
     let status = if pid == 21031 { "Z31" } else { "Z30" };
-    iftsta(pid).replace("STS+Z21+Z05'", &format!("STS+Z19+{status}+{code}:E_0233'"))
+    use edi_energy::EdiEnergyMessage as _;
+    let mut builder = edi_energy::builders::IftstaBuilder::new(edi_energy::Release::new("2.1"))
+        .sender("9900077000006")
+        .receiver(OWN_MP)
+        .document_code("Z09")
+        .document_date("202607070959")
+        .pruefidentifikator(pid)
+        .message_ref("1")
+        .vorgangsnummer("1")
+        .meldepunkt("DE0004096999000000000000000000009")
+        .status("Z19", status)
+        .pruefschritt(code, "E_0233")
+        .referenz_nachricht("announce-1")
+        .referenz_vorgang("1");
+    if pid == 21030 {
+        builder = builder.leistungsbeginn("20270101");
+    }
+    String::from_utf8(builder.build().unwrap().serialize().unwrap()).unwrap()
 }
 
 async fn assert_reaches_resume(workflow: &str, pid: u32) {
@@ -102,24 +138,343 @@ async fn wim_device_change_dispatches_iftsta_status() {
     }
 }
 
-/// The Ersteinbau eines iMS runs on IFTSTA in both directions (WiM Strom Teil 1
-/// Kap. 3.5), and its two legs behave differently: 21029 is the gMSB's
-/// Vorabinformation and **opens** the Vorgang, 21030/21031 are the wMSB's
-/// `E_0233` answer and resume it. An answer with no open Vorgang is skipped
-/// rather than spawning an orphan — a decision about a rollout nobody announced
-/// has nothing to decide.
+/// WiM Teil 1 Kap. 3.5.2 Nr. 1–4, S. 61–64 assigns the answer only to the wMSB.
 #[tokio::test]
-async fn the_ersteinbau_vorabinformation_spawns_the_vorgang() {
-    let dispatcher = make_dispatcher().await;
-    let pid = 21029u32;
-    let msg = edi_energy::parse(iftsta(pid).as_bytes()).expect("parse IFTSTA 21029");
-    let outcome = dispatcher
-        .dispatch(&msg, "wim-ersteinbau", pid, time::OffsetDateTime::now_utc())
-        .await
-        .expect("dispatch 21029");
+async fn only_the_addressed_strom_msb_gets_the_ims_answer_deadline() {
+    use mako_engine::deadline::DeadlineStore as _;
+    let receipt = time::macros::datetime!(2026-07-07 10:00 UTC);
+    for (role, status, spawned, has_window) in [
+        ("MSB", "Z19", true, true),
+        ("LF", "Z19", true, false),
+        ("NB", "Z19", true, false),
+        ("BKV", "Z19", false, false),
+        ("LFG", "Z19", false, false),
+        ("LF", "Z24", false, false),
+        ("MSB", "Z24", false, false),
+    ] {
+        let (dispatcher, store) = dispatcher_for(role).await;
+        let mut builder = edi_energy::builders::IftstaBuilder::new(edi_energy::Release::new("2.1"))
+            .sender("9900077000006")
+            .receiver(OWN_MP)
+            .document_code("Z09")
+            .document_date("202607070959")
+            .pruefidentifikator(21029)
+            .vorgangsnummer("1")
+            .meldepunkt("DE0004096999000000000000000000009")
+            .status(status, "Z17")
+            .leistungsbeginn("20270101");
+        if role == "LF" {
+            builder = builder.marktlokation(LOCATION).preisschluesselstamm("P1");
+        }
+        let msg = edi_energy::AnyMessage::Iftsta(builder.build().expect("IFTSTA notice"));
+        let outcome = dispatcher
+            .dispatch(&msg, "wim-ersteinbau", 21029, receipt)
+            .await
+            .expect("dispatch 21029");
+        assert_eq!(
+            matches!(outcome, IngestOutcome::Spawned { .. }),
+            spawned,
+            "{role} {status}: {outcome:?}"
+        );
+        if spawned {
+            use mako_engine::outbox::OutboxStore as _;
+            if !has_window {
+                let replay = dispatcher
+                    .dispatch(&msg, "wim-ersteinbau", 21029, receipt)
+                    .await
+                    .expect("replayed notice");
+                assert!(
+                    matches!((outcome, replay), (IngestOutcome::Spawned { process_id: first, .. },
+                    IngestOutcome::Dispatched { process_id: second, .. }) if first == second)
+                );
+            }
+            let entries = store.pending_now(100).await.expect("read notifications");
+            let kind = if has_window {
+                "ProcessInitiated"
+            } else {
+                "ProcessCompleted"
+            };
+            assert!(
+                entries.iter().any(|item| item.message_type.as_ref() == kind
+                    && item.payload["own_mp_id"] == OWN_MP
+                    && item.payload["empfaengerrolle"] == role),
+                "{role}: missing {kind}"
+            );
+        }
+        let due = store
+            .as_deadline_store()
+            .due_now(100)
+            .await
+            .expect("read deadlines");
+        let answer = due
+            .deadlines
+            .iter()
+            .find(|d| d.label() == mako_wim::ersteinbau::ANTWORT_WINDOW_LABEL);
+        let expected =
+            has_window.then(|| mako_fristen::antwort::antwort_deadline(21029, receipt).unwrap());
+        assert_eq!(answer.map(|d| d.due_at()), expected, "{role} {status}");
+    }
+}
+
+/// fristen-and-deadlines/SR-022, fristen-and-deadlines/SR-024.
+#[tokio::test]
+async fn one_melo_keeps_each_addressed_announcement_and_deadline() {
+    use edi_energy::EdiEnergyMessage as _;
+    use mako_engine::{deadline::DeadlineStore as _, outbox::OutboxStore as _};
+    let lf = "9900077000006";
+    let nb = "9900204000001";
+    let parties = [(OWN_MP, "MSB"), (lf, "LF"), (nb, "NB")];
+    let (dispatcher, store) = dispatcher_for_parties(&parties).await;
+    let receipt = time::macros::datetime!(2026-07-07 10:00 UTC);
+    let mut streams = std::collections::HashSet::new();
+    for (receiver, doc, cni) in [
+        (OWN_MP, "DOC1", "1"),
+        (OWN_MP, "DOC3", "1"),
+        (OWN_MP, "DOC2", "1"),
+        (lf, "DOC1", "1"),
+        (nb, "DOC1", "1"),
+        ("9900999000001", "DOC1", "1"),
+    ] {
+        let mut builder = edi_energy::builders::IftstaBuilder::new(edi_energy::Release::new("2.1"))
+            .sender("9900998000002")
+            .receiver(receiver)
+            .document_code("Z09")
+            .message_ref("ORIGINAL")
+            .document_id(doc)
+            .document_date("202607070959")
+            .pruefidentifikator(21029)
+            .vorgangsnummer(cni)
+            .meldepunkt("DE0004096999000000000000000000009")
+            .status("Z19", "Z17")
+            .leistungsbeginn("20270101");
+        if receiver == lf {
+            builder = builder.marktlokation(LOCATION).preisschluesselstamm("P1");
+        }
+        let msg = edi_energy::AnyMessage::Iftsta(builder.build().unwrap());
+        let route = || dispatcher.dispatch(&msg, "wim-ersteinbau", 21029, receipt);
+        let first = route().await.unwrap();
+        if !parties.iter().any(|(id, _)| id == &receiver) {
+            assert!(matches!(
+                first,
+                IngestOutcome::Skipped {
+                    reason: "unsupported_ersteinbau_recipient",
+                    ..
+                }
+            ));
+            continue;
+        }
+        let IngestOutcome::Spawned { process_id, .. } = first else {
+            panic!("{first:?}")
+        };
+        assert!(streams.insert(process_id));
+        assert!(
+            matches!(route().await.expect("duplicate receipt"), IngestOutcome::Dispatched {process_id: found, ..} if found == process_id)
+        );
+        let wire = String::from_utf8(msg.serialize().unwrap()).unwrap();
+        let new_unh = wire.replace("ORIGINAL", "REDELIVERY");
+        assert_ne!(new_unh, wire);
+        let retransmission = edi_energy::parse(new_unh.as_bytes()).unwrap();
+        assert!(
+            matches!(dispatcher.dispatch(&retransmission, "wim-ersteinbau", 21029, receipt + time::Duration::days(2)).await.unwrap(), IngestOutcome::Dispatched {process_id: resumed, ..} if resumed == process_id)
+        );
+        if receiver == lf {
+            let multiple_prices = wire.replace("Z17:P1'", "Z17:P1'RFF+Z17:P1'RFF+Z45:P2'");
+            let ambiguous = edi_energy::parse(multiple_prices.as_bytes()).unwrap();
+            let fv = mako_engine::version::FormatVersion::parse("FV2026-10-01").unwrap();
+            assert!(
+                makod::adapters::wim_ersteinbau_registry("LF")
+                    .dispatch(&ambiguous, &fv)
+                    .is_err()
+            );
+            let from_nb = wire.replace("9900998000002", nb);
+            let invalid_sender = edi_energy::parse(from_nb.as_bytes()).unwrap();
+            assert!(matches!(
+                dispatcher
+                    .dispatch(&invalid_sender, "wim-ersteinbau", 21029, receipt)
+                    .await
+                    .unwrap(),
+                IngestOutcome::Skipped {
+                    reason: "unsupported_ersteinbau_sender",
+                    ..
+                }
+            ));
+            for changed in [
+                wire.replace("Z17:P1", "Z17:P2"),
+                wire.replace("AVE:51238696012", "AVE:51238696020"),
+                wire.replace("76:20270101", "76:20270201"),
+            ] {
+                assert_ne!(wire, changed);
+                let altered = edi_energy::parse(changed.as_bytes()).unwrap();
+                assert!(
+                    dispatcher
+                        .dispatch(&altered, "wim-ersteinbau", 21029, receipt)
+                        .await
+                        .is_err()
+                );
+            }
+        }
+    }
+    // Each new UNH gets its own protocol acknowledgment alongside the original business stream.
+    assert_eq!(
+        store
+            .pending_now(100)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|m| m.message_type.as_ref() == "APERAK"
+                && m.payload["orig_message_ref"] == "REDELIVERY")
+            .count(),
+        5
+    );
+    assert_eq!(streams.len(), 5);
+    assert_eq!(
+        store
+            .pending_now(100)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|m| matches!(
+                m.message_type.as_ref(),
+                "ProcessInitiated" | "ProcessCompleted"
+            ))
+            .count(),
+        5
+    );
     assert!(
-        matches!(outcome, IngestOutcome::Spawned { .. }),
-        "21029 opens the Vorgang and arms the 3-Werktage window, got {outcome:?}"
+        store
+            .pending_now(100)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|m| matches!(
+                m.message_type.as_ref(),
+                "ProcessInitiated" | "ProcessCompleted"
+            ))
+            .all(|m| m.occurred_at == Some(receipt))
+    );
+    let deadlines = store.as_deadline_store().due_now(100).await.unwrap();
+    let due: Vec<_> = deadlines
+        .deadlines
+        .iter()
+        .filter(|d| d.label() == mako_wim::ersteinbau::ANTWORT_WINDOW_LABEL)
+        .map(|d| d.due_at())
+        .collect();
+    assert_eq!(
+        due,
+        vec![mako_wim::ersteinbau::antwort_deadline(receipt).unwrap(); 3]
+    );
+}
+
+#[tokio::test]
+async fn ambiguous_21029_status_cannot_create_an_answer_or_deadline() {
+    use mako_engine::{deadline::DeadlineStore as _, outbox::OutboxStore as _};
+    let (dispatcher, store) = dispatcher_for("MSB").await;
+    for statuses in [
+        "",
+        "STS+Z19+Z17'STS+Z24+Z17'",
+        "STS+Z19+Z17'STS+Z19+Z17'",
+        "STS+Z19+Z30'",
+    ] {
+        let wire = iftsta(21029).replace("STS+Z19+Z17'", statuses);
+        let expected = if statuses == "STS+Z19+Z30'" {
+            makod::ingest_dispatcher::SKIP_REFUSED_AT_DOOR
+        } else {
+            "not_single_ims_vorabinformation"
+        };
+        let msg = edi_energy::parse(wire.as_bytes()).expect("parse status groups");
+        let outcome = dispatcher
+            .dispatch(
+                &msg,
+                "wim-ersteinbau",
+                21029,
+                time::macros::datetime!(2026-07-07 10:00 UTC),
+            )
+            .await
+            .expect("route status");
+        assert!(
+            matches!(
+                outcome,
+                IngestOutcome::Skipped {
+                    reason,
+                    ..
+                } if reason == expected
+            ),
+            "{statuses}: {outcome:?}"
+        );
+    }
+    assert!(
+        store
+            .pending_now(100)
+            .await
+            .unwrap()
+            .iter()
+            .all(|m| m.message_type.as_ref() == "APERAK")
+    );
+    assert!(
+        store
+            .as_deadline_store()
+            .due_now(100)
+            .await
+            .unwrap()
+            .deadlines
+            .iter()
+            .all(|d| d.label() != mako_wim::ersteinbau::ANTWORT_WINDOW_LABEL)
+    );
+}
+
+#[tokio::test]
+async fn contradictory_parties_and_repeated_answer_references_are_refused() {
+    use mako_engine::{deadline::DeadlineStore as _, outbox::OutboxStore as _};
+    let (dispatcher, store) = dispatcher_for("MSB").await;
+    let notice = iftsta(21029);
+    let answer = ersteinbau_antwort(21030, "A03");
+    let ambiguous_recipient = format!("NAD+MR+{OWN_MP}::9'NAD+MR+9900077000006::293'");
+    for (pid, wire, reason) in [
+        (
+            21029,
+            notice.replace(&format!("NAD+MR+{OWN_MP}::9'"), &ambiguous_recipient),
+            "ambiguous_ersteinbau_parties",
+        ),
+        (
+            21029,
+            notice.replace("4012345000023", OWN_MP),
+            "ersteinbau_parties_identical",
+        ),
+        (
+            21030,
+            answer.replace("RFF+ADY:1'", "RFF+ADY:1'RFF+ADY:2'"),
+            "no_correlation_key",
+        ),
+        (
+            21030,
+            answer.replace("RFF+ACW:announce-1'", "RFF+ACW:announce-1'RFF+ACW:other'"),
+            "no_correlation_key",
+        ),
+    ] {
+        let msg = edi_energy::parse(wire.as_bytes()).unwrap();
+        let outcome = dispatcher
+            .dispatch(
+                &msg,
+                "wim-ersteinbau",
+                pid,
+                time::macros::datetime!(2026-07-07 10:00 UTC),
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, IngestOutcome::Skipped { reason: actual, .. } if actual == reason),
+            "{outcome:?}"
+        );
+    }
+    assert!(store.pending_now(100).await.unwrap().is_empty());
+    assert!(
+        store
+            .as_deadline_store()
+            .due_now(100)
+            .await
+            .unwrap()
+            .deadlines
+            .is_empty()
     );
 }
 
@@ -142,7 +497,7 @@ fn an_inbound_ersteinbau_answer_is_recorded_not_answered() {
     for (pid, code) in [(21030u32, "A03"), (21031, "A04")] {
         let msg =
             edi_energy::parse(ersteinbau_antwort(pid, code).as_bytes()).expect("parse IFTSTA");
-        let cmd = makod::adapters::wim_ersteinbau_registry()
+        let cmd = makod::adapters::wim_ersteinbau_registry("MSB")
             .dispatch(&msg as &dyn std::any::Any, &fv)
             .unwrap_or_else(|e| panic!("adapt {pid}: {e:?}"));
         match cmd {
@@ -150,6 +505,7 @@ fn an_inbound_ersteinbau_answer_is_recorded_not_answered() {
                 pid: got,
                 antwort_code,
                 message_ref,
+                ..
             } => {
                 assert_eq!(got.as_u32(), pid);
                 // DE 9013, not the DE 4405 status beside it.
@@ -167,10 +523,10 @@ fn an_inbound_ersteinbau_answer_is_recorded_not_answered() {
 #[test]
 fn an_ersteinbau_answer_without_its_code_is_refused() {
     let fv = mako_engine::version::FormatVersion::parse("FV2026-10-01").expect("fv");
-    let edi = iftsta(21030).replace("STS+Z21+Z05'", "STS+Z19+Z30'");
+    let edi = iftsta(21030).replace("+X:E_0233'", "'");
     let msg = edi_energy::parse(edi.as_bytes()).expect("parse IFTSTA");
     assert!(
-        makod::adapters::wim_ersteinbau_registry()
+        makod::adapters::wim_ersteinbau_registry("MSB")
             .dispatch(&msg as &dyn std::any::Any, &fv)
             .is_err()
     );

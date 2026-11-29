@@ -530,8 +530,8 @@ pub enum EsaWertebestellungCommand {
         /// same Frist it armed the first time.
         gesendet_am: OffsetDateTime,
         /// `SG14 CTA+IC` / `COM` — the ESA's Ansprechpartner the MSB answers
-        /// to. `None` leaves the renderer's deployment default.
-        ansprechpartner: Option<Ansprechpartner>,
+        /// to.
+        ansprechpartner: Ansprechpartner,
     },
     /// QUOTES 15003 Angebot received (UC 4.1 Nr. 2).
     ReceiveAngebot {
@@ -997,7 +997,7 @@ impl Workflow for EsaWertebestellungWorkflow {
             pid: Pruefidentifikator,
             data: &EsaWertebestellungData,
             message_ref: &MessageRef,
-            ansprechpartner: Option<&Ansprechpartner>,
+            ansprechpartner: &Ansprechpartner,
         ) -> PendingOutbox {
             let sender = Some(data.esa.as_str().to_owned());
             let message_ref = Some(message_ref.as_str().to_owned());
@@ -1011,8 +1011,8 @@ impl Workflow for EsaWertebestellungWorkflow {
                     location: Some(data.lokations_id.clone()),
                     wunschtermin: Some(data.gegenstand.wunschtermin.to_string()),
                     messprodukt: Some(data.gegenstand.messprodukt.clone()),
-                    contact: ansprechpartner.map(|a| a.name.clone()),
-                    contact_comm: ansprechpartner.map(|a| a.kommunikation.clone()),
+                    contact: Some(ansprechpartner.name.clone()),
+                    contact_comm: Some(ansprechpartner.kommunikation.clone()),
                     smgw: data
                         .gegenstand
                         .smgw
@@ -1090,7 +1090,7 @@ impl Workflow for EsaWertebestellungWorkflow {
                     smgw_quelle: None,
                     letzte_antwort: None,
                 };
-                let outbox = esa_reqote(ANFRAGE_PID, &data, &message_ref, ansprechpartner.as_ref());
+                let outbox = esa_reqote(ANFRAGE_PID, &data, &message_ref, &ansprechpartner);
                 // The MSB owes an Angebot within 5 WT, measured from the ÜT of
                 // this REQOTE (the AS4 Receipt is issued in the same request).
                 // The instant comes in on the command so a retried `handle`

@@ -8,6 +8,7 @@
   "schema_version": 2,
   "source": {
     "file": "APERAK_MIG_2.2.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "d4255b19d9b60db49475717ad1c0314c05dd6bb2665a4cca5799a0d0415fc83f",
     "title": "APERAK MIG 2.2"
   },

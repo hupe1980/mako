@@ -3,7 +3,7 @@
 [![Crates.io](https://img.shields.io/crates/v/mako-as4?label=mako-as4&color=f59e0b&logo=rust)](https://crates.io/crates/mako-as4)
 
 The BDEW AS4-Profil 1.2 for German Strom and Gas market communication, on
-[`asx-rs`](https://crates.io/crates/asx-rs) 0.19. `asx::Profile::bdew()` fixes
+[`asx`](https://crates.io/crates/asx) 0.21. `asx::Profile::bdew()` fixes
 every security and wire setting of the profile and its `build()` holds the
 certificate rules of the Regelungen zum Übertragungsweg für AS4 2.6; nothing
 here can relax either. This crate holds what a deployment decides: one identity
@@ -39,7 +39,8 @@ assert_eq!(props.document_type, "UTILMD");
 assert_eq!(props.document_date, "2026-10-01");
 ```
 
-A client per local MP-ID:
+Use one identity per local MP-ID. The verified receipt exposes its own message ID and timestamp through `Receipt::message_id()` and `Receipt::timestamp()`.
+
 
 ```rust,ignore
 let builder = mako_as4::client_builder(&identity, sm_pki_root, ccrl_s_root, &partners);
@@ -51,7 +52,7 @@ let as4 = builder.build()?; // asx::ErrorKind::Config names the refused setting
 | Item | Rule | Source |
 |---|---|---|
 | `LocalIdentity`, `client_builder` | signing, encryption and an EC TLS key pair per MP-ID | AS4-Profil 1.2 Kap. 2.2.6.1, S. 10 |
-| `build()` (asx-rs) | three distinct key pairs, compared by key value; MP-ID in the subject OU and exactly one URI subject alternative name on every certificate of both triples | AS4-Profil 1.2 Kap. 2.3.4.4; RzÜ AS4 2.6 Kap. 5.2, S. 6 |
+| `build()` (asx) | three distinct key pairs, compared by key value; MP-ID in the subject OU and exactly one URI subject alternative name on every certificate of both triples | AS4-Profil 1.2 Kap. 2.3.4.4; RzÜ AS4 2.6 Kap. 5.2, S. 6 |
 | `PartnerEntry` | endpoint optional — reached at the encryption certificate's address, never an IP address | RzÜ AS4 2.6 Kap. 2, S. 4; Kap. 3, S. 5 |
 | `PartProperties` | `BDEWDocumentType`, `BDEWApplicationReference`, `BDEWDocumentDate`, `BDEWDocumentNo` from `UNB`/`UNH` | RzÜ AS4 2.6 Kap. 6, S. 7 |
 | `BdewAction`, `Service` | 16 standard EDIFACT message types plus `Custom`; the five `eb:Service` URIs | AS4-Profil 1.2 Kap. 2.3.1.2.1, S. 14 |
@@ -59,7 +60,7 @@ let as4 = builder.build()?; // asx::ErrorKind::Config names the refused setting
 | `uebertragungsdatei_name` | the Übertragungsdatei file name | Allgemeine Festlegungen V6.1d Kap. 2.12 |
 | `MessageIdDomain` | RFC 2822 `eb:MessageId`, stable across retries | — |
 
-Tests use `asx::testkit` (`asx-rs` feature `test-util`, dev-dependencies only);
+Tests use `asx::testkit` (`asx` feature `test-util`, dev-dependencies only);
 `services/makod/tests/it/as4_security.rs` holds the end-to-end tests.
 
 ## Sources

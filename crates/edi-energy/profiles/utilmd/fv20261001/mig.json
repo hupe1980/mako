@@ -8,6 +8,7 @@
   "schema_version": 2,
   "source": {
     "file": "UTILMD_MIG_Strom_S2.2_-_konsolidierte_Lesefassung_mit_Fehlerkorrekturen_Stand_06.08.2026.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "9f6dcf92e84f26bad9d183cc875c86093745d54efdd31862e9425663af514305",
     "title": "UTILMD MIG Strom S2.2 - konsolidierte Lesefassung mit Fehlerkorrekturen Stand: 06.08.2026"
   },
@@ -126,7 +127,7 @@
           "status": "D"
         }
       ],
-      "example": "UNH+1+UTILMD:D:11A:UN:S2.2+UNB_DE0020_nr_1+1:C'",
+      "example": "UNH+1+UTILMD:D:11A:UN:S2.2+UNB_DE0020_nr_1+1:C'\nUNH+2+UTILMD:D:11A:UN:X.Yz+UNB_DE0020_nr_1+2’\nUNH+3+UTILMD:D:11A:UN:X.Yz+UNB_DE0020_nr_1+3:F’",
       "max": 1,
       "name": "Nachrichten-Kopfsegment",
       "nr": "00003",
@@ -2647,6 +2648,7 @@
               "status": "R"
             }
           ],
+          "example": "FTX+ACB+++Die Ablehnung: erfolgte, da die Marktlokation:aufgrund eines:Brandes nicht:mehr existiert.'",
           "max": 1,
           "name": "Bemerkung (Feld für allgemeine Hinweise)",
           "nr": "00036",
@@ -26819,7 +26821,7 @@
                   "status": "R"
                 }
               ],
-              "example": "NAD+Z08+++Fank Müller:::::Z01+Wohnstrasse::25:Musterortsteil+Musterstadt++55555+DE'",
+              "example": "NAD+Z08+++Fank Müller:::::Z01+Wohnstrasse::25:Musterortsteil+Musterstadt++55555+DE'\nNAD+Z04++++Platz der Regulierung und der Bunde:snetzagentur:365A:Musterortsteil+Musterstadt++55555+DE'",
               "max": 1,
               "name": "Korrespondenzanschrift des Kunden des Messstellenbetreibers",
               "nr": "00467",
@@ -28217,6 +28219,7 @@
                   "status": "R"
                 }
               ],
+              "example": "NAD+DP++Die Marktlokation befindet sich i:m Hinterhaus im u:nteren K:eller recht:s++Eichelbergstr.::36:Musterortsteil+Musterstadt++55555+DE'\nNAD+DP++++Platz der Regulierung und der Bunde:snetzagentur:365A:Musterortsteil+Musterstadt++55555+DE'",
               "max": 1,
               "name": "Marktlokationsanschrift",
               "nr": "00485",
@@ -28429,7 +28432,7 @@
                   "status": "R"
                 }
               ],
-              "example": "NAD+Z03++Hinter:hof gan:z am En:de lin:ks++Ferritplatz:X:27a:X+Eisenstadt++54321+DE'",
+              "example": "NAD+Z03++Hinter:hof gan:z am En:de lin:ks++Ferritplatz:X:27a:X+Eisenstadt++54321+DE'\nNAD+Z03++++Platz der Regulierung und der Bunde:snetzagentur:365A:Musterortsteil+Musterstadt++55555+DE'\nNAD+Z03++Die Messeinrichtungen befinden sic:h im Keller des Hinterhauses++Eichelbergstr.::36:Musterortsteil+Musterstadt++55555+DE'",
               "max": 1,
               "name": "Messlokationsadresse",
               "nr": "00487",
@@ -28693,6 +28696,7 @@
                   "status": "R"
                 }
               ],
+              "example": "NAD+Z05+++Gbr. Haak Flanschen KG::z.Hd. Hausmeister:::Z02+Industriestr.::81:Musterorsteil+Ettlingen++76275+DE'",
               "max": 1,
               "name": "Name und Adresse für die Ablesekarte",
               "nr": "00490",

@@ -82,8 +82,8 @@ const UNCHECKED: &[(&str, &str)] = &[
     ),
     (
         "wim.berechnungsformel",
-        "UTILTS 25001 — binds the NB as sender; no door sends a Berechnungsformel, \
-         so nothing anchors or discharges it",
+        "UTILTS 25001 — binds the NB as sender; its send command tracks the MSB answer, \
+         but neither the MSB assignment receipt nor the recorded formula change starts a sender window",
     ),
     (
         "wim.scheitern-aenderung-technik.awh",
@@ -92,29 +92,24 @@ const UNCHECKED: &[(&str, &str)] = &[
          nothing anchors or discharges it",
     ),
     (
-        "wim.vorabinformation-ersteinbau-ims.an-lf-und-nb",
-        "has no PID: the 3-Monats-Vorabinformation to LF and NB is mako's own outbound \
-         obligation when it plays gMSB",
-    ),
-    (
         "wim.angebot-rechnungsabwicklung",
-        "QUOTES 15002 — binds the MSB, 3 WT after the ÜT of the NB's LF-Zuordnungsmitteilung, \
+        "QUOTES 15002 — an elected MSB offer is due 3 WT after the ÜT of the NB's LF-Zuordnungsmitteilung, \
          which the receiving LF never sees; mako sends 15002 only as the answer to a REQOTE \
          35002, and no MSB process opens on the LF-Zuordnungsmitteilung to hold the window",
     ),
     (
         "wim.preisblatt-lf",
-        "PRICAT 27002 — mako neither issues nor validates Preisblätter; the row documents \
+        "PRICAT 27002 — mako neither issues nor validates this MSB Preisblatt; the row documents \
          the window an operator's own price process must respect",
     ),
     (
         "wim.preisblatt-nb.initial",
-        "PRICAT 27002 — mako neither issues nor validates Preisblätter; the row documents \
+        "PRICAT 27002 — mako neither issues nor validates this MSB Preisblatt; the row documents \
          the window an operator's own price process must respect",
     ),
     (
         "wim.preisblatt-nb.aenderung",
-        "PRICAT 27002 — mako neither issues nor validates Preisblätter; the row documents \
+        "PRICAT 27002 — mako neither issues nor validates this MSB Preisblatt; the row documents \
          the window an operator's own price process must respect",
     ),
 ];

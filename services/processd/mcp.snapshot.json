@@ -582,11 +582,17 @@
               "type": "integer",
               "format": "uint64",
               "minimum": 0
+            },
+            "eingang_unbestaetigt": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
             }
           },
           "required": [
             "ohne_frist",
-            "schuldner_unbestimmt"
+            "schuldner_unbestimmt",
+            "eingang_unbestaetigt"
           ]
         },
         "AkteProzess": {
@@ -695,6 +701,11 @@
               "description": "No Antwortfrist: counted apart, never as on time.",
               "type": "string",
               "const": "ohne_frist"
+            },
+            {
+              "description": "The expected answer has no established peer receipt instant.",
+              "type": "string",
+              "const": "eingang_unbestaetigt"
             },
             {
               "description": "Whose answer it is cannot be told: counted apart.",
@@ -953,6 +964,13 @@
                 }
               ]
             },
+            "delivery_approval_id": {
+              "description": "Approved Freigabe whose unfinished handoff the case follows.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "due_at": {
               "description": "The business Antwortfrist the case races (`mako_fristen::antwort`, via\nthe read model), RFC 3339; `None` is „keine Frist\", never a default.",
               "type": [
@@ -1155,6 +1173,172 @@
             "begruendung",
             "assignee"
           ]
+        },
+        "CaseReceipts": {
+          "description": "Whether the originating case could read its two delivery legs.",
+          "oneOf": [
+            {
+              "description": "Each absent leg still awaits evidence.",
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "const": "available"
+                },
+                "parties": {
+                  "$ref": "#/$defs/ReceiptParties"
+                },
+                "receipts": {
+                  "$ref": "#/$defs/LieferbeginnReceipts"
+                }
+              },
+              "required": [
+                "status",
+                "parties",
+                "receipts"
+              ]
+            },
+            {
+              "description": "The evidence store could not establish the state of either leg.",
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "const": "unavailable"
+                },
+                "parties": {
+                  "$ref": "#/$defs/ReceiptParties"
+                }
+              },
+              "required": [
+                "status",
+                "parties"
+              ]
+            }
+          ]
+        },
+        "ReceiptParties": {
+          "description": "Intended recipients from the NB decision and its approved dependent notice.",
+          "type": "object",
+          "properties": {
+            "confirmation": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "supplier_notice": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "confirmation",
+            "supplier_notice"
+          ]
+        },
+        "LieferbeginnReceipts": {
+          "description": "Delivery evidence for the two messages of one confirmed Strom Anmeldung.",
+          "type": "object",
+          "properties": {
+            "confirmation": {
+              "description": "Verified delivery of the confirmation to the applicant.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DeliveryReceipt"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "supplier_notice": {
+              "description": "Verified delivery of the 55037 to the incumbent.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DeliveryReceipt"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "confirmation",
+            "supplier_notice"
+          ]
+        },
+        "DeliveryReceipt": {
+          "description": "Evidence retained by the party responsible for delivery.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "description": "How the receiver accepted this message.",
+              "$ref": "#/$defs/ReceiptKind"
+            },
+            "pid": {
+              "description": "Prüfidentifikator of this leg.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "recipient": {
+              "description": "Addressed Marktpartner.",
+              "type": "string"
+            },
+            "outbox_id": {
+              "description": "Durable entry that owns this delivery.",
+              "type": "string"
+            },
+            "cause_event_id": {
+              "description": "Event on the workflow stream that caused this message.",
+              "type": "string"
+            },
+            "message_id": {
+              "description": "Transport message identifier.",
+              "type": "string"
+            },
+            "receipt_id": {
+              "description": "Identifier of the signed receipt on an AS4 exchange.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "received_at": {
+              "description": "Time of the verified receipt or accepted local delivery.",
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "kind",
+            "pid",
+            "recipient",
+            "outbox_id",
+            "cause_event_id",
+            "message_id",
+            "receipt_id",
+            "received_at"
+          ]
+        },
+        "ReceiptKind": {
+          "description": "Transport assurance of the retained leg.",
+          "oneOf": [
+            {
+              "description": "AS4 verified the partner's signed receipt.",
+              "type": "string",
+              "const": "signed_as4"
+            },
+            {
+              "description": "The addressed local party accepted the message in this deployment.",
+              "type": "string",
+              "const": "local"
+            }
+          ]
         }
       },
       "required": [
@@ -1171,6 +1355,17 @@
           "items": {
             "$ref": "#/$defs/VerlaufEintrag"
           }
+        },
+        "delivery_receipts": {
+          "description": "Transport evidence on the original case of an approved Strom pair.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CaseReceipts"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     }
@@ -1459,6 +1654,33 @@
     },
     "outputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$defs": {
+        "AnswerContext": {
+          "description": "The business answer on a recipient-specific IFTSTA 21029 leg.",
+          "oneOf": [
+            {
+              "description": "We are the wMSB receiving the decision request.",
+              "type": "string",
+              "const": "owed"
+            },
+            {
+              "description": "We are the gMSB awaiting the wMSB's decision.",
+              "type": "string",
+              "const": "expected"
+            },
+            {
+              "description": "The addressed LF or NB receives a notice.",
+              "type": "string",
+              "const": "informational"
+            },
+            {
+              "description": "The projection lacks consistent evidence of the addressed leg.",
+              "type": "string",
+              "const": "unresolved"
+            }
+          ]
+        }
+      },
       "required": [
         "process_id",
         "pid",
@@ -1470,6 +1692,8 @@
         "mdm_role",
         "deadline_at",
         "deadline_source",
+        "answer_context",
+        "answered_at",
         "deadline_risk",
         "started_at",
         "last_event_at",
@@ -1479,6 +1703,7 @@
         "bedeutung",
         "initiator_is_affiliate"
       ],
+      "type": "object",
       "properties": {
         "process_id": {
           "type": "string"
@@ -1532,6 +1757,25 @@
             "null"
           ]
         },
+        "answer_context": {
+          "description": "Recipient-specific responsibility for the business answer.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnswerContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "answered_at": {
+          "description": "When the recorded business answer occurred, RFC 3339.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
         "deadline_risk": {
           "type": "string"
         },
@@ -1582,8 +1826,7 @@
         "initiator_is_affiliate": {
           "type": "boolean"
         }
-      },
-      "type": "object"
+      }
     }
   },
   {
@@ -1834,6 +2077,14 @@
             "Rejected",
             "Expired"
           ]
+        },
+        "PendingDelivery": {
+          "description": "The first market command in an approved pair still awaiting acknowledgement.",
+          "type": "string",
+          "enum": [
+            "confirmation",
+            "supplier_notice"
+          ]
         }
       },
       "required": [
@@ -1952,6 +2203,32 @@
         },
         "status": {
           "$ref": "#/$defs/QueueStatus"
+        },
+        "pending_delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PendingDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "notice_deadline": {
+          "description": "Latest market receipt of the linked incumbent notice, from the original Anmeldung.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "last_delivery_failure": {
+          "description": "Most recent failed attempt on the outstanding handoff.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
         },
         "expires_at": {
           "description": "The business Antwortfrist less an hour of headroom, RFC 3339 in UTC.",
@@ -2254,6 +2531,13 @@
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
+        "originating_process_id": {
+          "description": "Only this process’s original operator-decision case, including after closure.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "limit": {
           "description": "At most this many cases (default 50, at most 200).",
           "type": [
@@ -2348,6 +2632,13 @@
                 {
                   "type": "null"
                 }
+              ]
+            },
+            "delivery_approval_id": {
+              "description": "Approved Freigabe whose unfinished handoff the case follows.",
+              "type": [
+                "string",
+                "null"
               ]
             },
             "due_at": {
@@ -2628,6 +2919,25 @@
                 "string",
                 "null"
               ]
+            },
+            "answer_context": {
+              "description": "Recipient-specific responsibility for the business answer.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AnswerContext"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "answered_at": {
+              "description": "When the recorded business answer occurred, RFC 3339.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
             }
           },
           "required": [
@@ -2639,7 +2949,34 @@
             "partner_mp_id",
             "started_at",
             "deadline_at",
-            "deadline_source"
+            "deadline_source",
+            "answer_context",
+            "answered_at"
+          ]
+        },
+        "AnswerContext": {
+          "description": "The business answer on a recipient-specific IFTSTA 21029 leg.",
+          "oneOf": [
+            {
+              "description": "We are the wMSB receiving the decision request.",
+              "type": "string",
+              "const": "owed"
+            },
+            {
+              "description": "We are the gMSB awaiting the wMSB's decision.",
+              "type": "string",
+              "const": "expected"
+            },
+            {
+              "description": "The addressed LF or NB receives a notice.",
+              "type": "string",
+              "const": "informational"
+            },
+            {
+              "description": "The projection lacks consistent evidence of the addressed leg.",
+              "type": "string",
+              "const": "unresolved"
+            }
           ]
         }
       },
@@ -2733,6 +3070,25 @@
                 "string",
                 "null"
               ]
+            },
+            "answer_context": {
+              "description": "Recipient-specific responsibility for the business answer.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AnswerContext"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "answered_at": {
+              "description": "When the recorded business answer occurred, RFC 3339.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
             }
           },
           "required": [
@@ -2744,7 +3100,34 @@
             "partner_mp_id",
             "started_at",
             "deadline_at",
-            "deadline_source"
+            "deadline_source",
+            "answer_context",
+            "answered_at"
+          ]
+        },
+        "AnswerContext": {
+          "description": "The business answer on a recipient-specific IFTSTA 21029 leg.",
+          "oneOf": [
+            {
+              "description": "We are the wMSB receiving the decision request.",
+              "type": "string",
+              "const": "owed"
+            },
+            {
+              "description": "We are the gMSB awaiting the wMSB's decision.",
+              "type": "string",
+              "const": "expected"
+            },
+            {
+              "description": "The addressed LF or NB receives a notice.",
+              "type": "string",
+              "const": "informational"
+            },
+            {
+              "description": "The projection lacks consistent evidence of the addressed leg.",
+              "type": "string",
+              "const": "unresolved"
+            }
           ]
         }
       },
@@ -2935,6 +3318,32 @@
             "status": {
               "$ref": "#/$defs/QueueStatus"
             },
+            "pending_delivery": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PendingDelivery"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "notice_deadline": {
+              "description": "Latest market receipt of the linked incumbent notice, from the original Anmeldung.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "last_delivery_failure": {
+              "description": "Most recent failed attempt on the outstanding handoff.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
             "expires_at": {
               "description": "The business Antwortfrist less an hour of headroom, RFC 3339 in UTC.",
               "type": "string",
@@ -3124,6 +3533,14 @@
             "Approved",
             "Rejected",
             "Expired"
+          ]
+        },
+        "PendingDelivery": {
+          "description": "The first market command in an approved pair still awaiting acknowledgement.",
+          "type": "string",
+          "enum": [
+            "confirmation",
+            "supplier_notice"
           ]
         }
       },

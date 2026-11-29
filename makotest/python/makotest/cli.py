@@ -130,6 +130,11 @@ def _parser(
         parents=[common],
         help="validate an EDIFACT interchange (MIG + AHB + semantic rules)",
     )
+    validate.add_argument(
+        "--for-sending",
+        action="store_true",
+        help="also fail on a Formatbedingung warning that bars outbound delivery",
+    )
     validate.add_argument("file", help="path to the interchange, or - for stdin")
     validate.add_argument(
         "--on",
@@ -346,6 +351,7 @@ def _validate(args: argparse.Namespace) -> int:
     report = validate_edifact(raw, args.on)
     payload: dict[str, Any] = {
         "valid": report.is_valid,
+        "sendable": report.is_sendable,
         "on": args.on,
         "messages": [
             {
@@ -355,6 +361,7 @@ def _validate(args: argparse.Namespace) -> int:
                 "pruefidentifikator": m.pruefidentifikator,
                 "release": m.release,
                 "valid": m.is_valid,
+                "sendable": m.is_sendable,
                 "rules_applied": m.rules_applied,
                 "findings": [
                     {
@@ -396,7 +403,7 @@ def _validate(args: argparse.Namespace) -> int:
             f"#{m.index} {m.message_type or '?'} {m.release or '?'} "
             f"pid={m.pruefidentifikator or '-'} "
             f"{'valid' if m.is_valid else 'INVALID'}"
-            + ("" if m.rules_applied else "  ⚠ no AHB rules — checked nothing")
+            + ("" if m.rules_applied else "  ⚠ no AHB column applied")
         )
         for f in m.findings:
             lines.append(
@@ -407,17 +414,20 @@ def _validate(args: argparse.Namespace) -> int:
                 lines.append(f"             hint: {f.suggestion}")
     vacuous = [m for m in report.messages if not m.rules_applied]
     lines.append("")
-    lines.append(f"{'valid' if report.is_valid else 'INVALID'} on {args.on}")
+    if args.for_sending:
+        lines.append(
+            f"sender checks {'passed' if report.is_sendable else 'failed'} on {args.on}"
+        )
+    else:
+        lines.append(f"{'valid' if report.is_valid else 'INVALID'} on {args.on}")
     if vacuous:
-        # A pass that checked nothing is not a pass, and the exit status has to
-        # say so or a CI gate built on this command is decoration.
         lines.append(
             "no AHB rules were applied to Prüfidentifikator(s) "
             + ", ".join(str(m.pruefidentifikator) for m in vacuous)
-            + " — this interchange 'validated' unchecked"
         )
     _emit(args, payload, lines)
-    return 0 if report.is_valid and not vacuous else 1
+    passed = report.is_sendable if args.for_sending else report.is_valid and not vacuous
+    return 0 if passed else 1
 
 
 def _frist(args: argparse.Namespace) -> int:

@@ -1,8 +1,123 @@
 //! §42c EnWG energy sharing: VZW allocation and readiness report.
 
 use super::*;
+use metering::allocation::community::{AllocationError, AllocationSource, ShareRounding};
 
 // ── §42b / §42c community allocation ──────────────────────────────────────────
+
+/// Window of complete quarter hours to allocate.
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct SharingTimeParams {
+    /// Inclusive RFC 3339 quarter-hour boundary. Defaults to 31 days before the end.
+    from: Option<String>,
+    /// Exclusive RFC 3339 quarter-hour boundary. Defaults to the last completed quarter's end.
+    to: Option<String>,
+}
+
+#[must_use = "sharing requires aligned window boundaries"]
+pub(super) fn sharing_window(
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Result<(OffsetDateTime, OffsetDateTime), WindowRefusal> {
+    use metering::{DayBoundary, Resolution};
+
+    let quarter = |at| DayBoundary::Strom.bucket(at, Resolution::QUARTER_HOUR);
+    let default_end = quarter(OffsetDateTime::now_utc())
+        .ok_or_else(|| {
+            WindowRefusal("the current day is outside the metering calendar".to_owned())
+        })?
+        .start();
+    let (from, to) = read_window_ending_at(from, to, default_end)?;
+    if [from, to]
+        .into_iter()
+        .any(|at| quarter(at).is_none_or(|slot| slot.start() != at))
+    {
+        return Err(WindowRefusal(
+            "sharing allocation requires quarter-hour boundaries for `from` and `to`".to_owned(),
+        ));
+    }
+    Ok((from, to))
+}
+
+fn unavailable_quarter(
+    malo: &metering::MaloId,
+    melo: &metering::MeloId,
+    direction: metering::Direction,
+    at: OffsetDateTime,
+) -> ApiError {
+    use time::format_description::well_known::Rfc3339;
+    ApiError::unprocessable(
+        "a complete series of billable electricity quarters is required for sharing",
+    )
+    .with_code("sharing_quarter_unavailable")
+    .with_fields(serde_json::json!({
+        "malo_id": malo.as_str(), "melo_id": melo.as_str(), "direction": direction.as_str(),
+        "interval_from": at.format(&Rfc3339).ok(),
+    }))
+}
+
+/// Project the named meter onto the electricity settlement grid.
+#[must_use = "incomplete quarters cannot be allocated"]
+async fn sharing_series(
+    state: &HandlerState,
+    malo: &metering::MaloId,
+    melo: &metering::MeloId,
+    direction: metering::Direction,
+    from: OffsetDateTime,
+    to: OffsetDateTime,
+) -> ApiResult<metering::Series> {
+    use metering::{DayBoundary, MeterInterval, Resolution, Series};
+
+    let (_, intervals) = melo_energy(
+        state,
+        malo,
+        melo,
+        direction,
+        (from, to),
+        VirtualReadKind::CommunityShare,
+    )
+    .await?;
+    let grid = DayBoundary::Strom;
+    let mut slots = Vec::<MeterInterval>::with_capacity(intervals.len());
+    for iv in intervals {
+        // End the usable prefix at a malformed slot. The allocator compares that
+        // gap with every other meter's gaps before it identifies the first one.
+        if grid
+            .bucket(iv.from(), Resolution::QUARTER_HOUR)
+            .is_none_or(|slot| slot.range() != (iv.from(), iv.to()))
+        {
+            slots.pop_if(|last| last.to() > iv.from());
+            break;
+        }
+        // Tariff projection can select a different OBIS channel in each quarter.
+        slots.push(
+            MeterInterval::new(iv.from(), iv.to(), iv.value(), iv.quality())
+                .map_err(ApiError::internal)?,
+        );
+    }
+    Series::new(Resolution::QUARTER_HOUR, grid, slots).map_err(ApiError::internal)
+}
+
+/// Rule dates are inclusive Berlin dates, measurement windows are half-open instants.
+fn sharing_days(from: OffsetDateTime, to: OffsetDateTime) -> (time::Date, time::Date) {
+    (
+        mako_fristen::berlin_date(from),
+        mako_fristen::berlin_date(to - time::Duration::nanoseconds(1)),
+    )
+}
+
+#[derive(sqlx::FromRow)]
+struct CommunityRule {
+    virtual_malo_id: String,
+    rule_json: sqlx::types::Json<crate::domain::virtual_meter::VirtualMeterRule>,
+    display_name: Option<String>,
+    legal_basis: Option<String>,
+    valid_from: time::Date,
+    valid_to: Option<time::Date>,
+    roster_unavailable: bool,
+}
 
 /// A community of participants sharing one plant's generation, allocated.
 pub(crate) struct CommunityAllocation {
@@ -25,9 +140,8 @@ pub(crate) struct CommunityAllocation {
 /// are filed: two keys for one community are two different allocations, and
 /// running either would bill the participants of the other wrongly.
 ///
-/// The arithmetic is `metering::allocation::community::allocate` whole: the
-/// § 42b Abs. 5 `Pos()` cap, the residual that fed the grid and
-/// `Σ allocated + residual == pool` per interval.
+/// A participant’s credited share is capped by its interval consumption. The
+/// residual is generation remaining after every participant’s credit.
 ///
 /// # Errors
 ///
@@ -36,27 +150,32 @@ pub(crate) struct CommunityAllocation {
 pub(crate) async fn community_allocation(
     state: &HandlerState,
     plant: &metering::MeloId,
+    virtual_malo_id: Option<&str>,
     from: OffsetDateTime,
     to: OffsetDateTime,
 ) -> Result<CommunityAllocation, axum::response::Response> {
     use crate::domain::virtual_meter::VirtualMeterRule;
-    use sqlx::Row as _;
 
     let unprocessable = |error: String| {
         ApiError::unprocessable_with(error, serde_json::json!({ "community_id": plant.as_str() }))
             .into_response()
     };
 
-    let rows = sqlx::query(
-        r"SELECT virtual_malo_id, rule_json, display_name, legal_basis
+    let (first_day, last_day) = sharing_days(from, to);
+    let rows = sqlx::query_as::<_, CommunityRule>(
+        r"SELECT virtual_malo_id, rule_json, display_name, legal_basis, valid_from, valid_to,
+             sharing_unavailable && daterange($3, $4, '[]') AS roster_unavailable
           FROM virtual_meter_configs
           WHERE tenant = $2
             AND rule_type = 'COMMUNITY_SHARE'
             AND rule_json->'COMMUNITY_SHARE'->>'plant' = $1
+            AND valid_from <= $4 AND (valid_to IS NULL OR valid_to >= $3)
           ORDER BY virtual_malo_id",
     )
     .bind(plant.as_str())
     .bind(&state.tenant)
+    .bind(first_day)
+    .bind(last_day)
     .fetch_all(state.repo.pool())
     .await
     .map_err(|e| {
@@ -78,29 +197,46 @@ pub(crate) async fn community_allocation(
         .into_response());
     }
 
-    let legal_basis: Option<String> = rows[0].try_get("legal_basis").unwrap_or(None);
+    if let Some(id) = virtual_malo_id
+        && !rows.iter().any(|row| row.virtual_malo_id == id)
+    {
+        return Err(
+            ApiError::not_found("the sharing rule is inactive in the requested window")
+                .into_response(),
+        );
+    }
+    let legal_basis = rows[0].legal_basis.clone();
     let mut key = None;
     let mut plant_malo = None;
     let mut participants = Vec::with_capacity(rows.len());
     let mut tenant_malos = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let rule_json: serde_json::Value = row.try_get("rule_json").unwrap_or_default();
-        let rule = VirtualMeterRule::from_json(&rule_json).map_err(|e| {
-            // A stored rule that no longer deserialises is a config fault, and
-            // silently dropping a participant under-allocates the settlement.
-            ApiError::internal(anyhow::anyhow!(
-                "a stored community rule of plant {plant} could not be read: {e}"
-            ))
-            .into_response()
-        })?;
+    for row in rows {
+        if row.roster_unavailable {
+            return Err(ApiError::unprocessable(
+                "the recorded sharing roster is unavailable for the requested dates",
+            )
+            .with_code("sharing_roster_unavailable")
+            .with_fields(serde_json::json!({"community_id": plant.as_str()}))
+            .into_response());
+        }
+        if row.valid_from > first_day || row.valid_to.is_some_and(|end| end < last_day) {
+            return Err(ApiError::unprocessable("the sharing roster changes within the requested window")
+                .with_code("sharing_roster_changes")
+                .with_fields(serde_json::json!({ "community_id": plant.as_str(), "virtual_malo_id": row.virtual_malo_id,
+                    "valid_from": row.valid_from.to_string(), "valid_to": row.valid_to.map(|day| day.to_string()) }))
+                .into_response());
+        }
         let VirtualMeterRule::CommunityShare {
             tenant,
             key: k,
             sources,
             ..
-        } = rule
+        } = row.rule_json.0
         else {
-            continue;
+            return Err(ApiError::internal(anyhow::anyhow!(
+                "invalid stored community rule for plant {plant}"
+            ))
+            .into_response());
         };
         if key.as_ref().is_some_and(|held| *held != k) {
             return Err(unprocessable(
@@ -121,12 +257,8 @@ pub(crate) async fn community_allocation(
         plant_malo = Some(*p);
         tenant_malos.push(*t);
         participants.push((
-            row.try_get::<String, _>("virtual_malo_id")
-                .unwrap_or_default(),
-            row.try_get::<Option<String>, _>("display_name")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
+            row.virtual_malo_id,
+            row.display_name.unwrap_or_default(),
             tenant,
         ));
     }
@@ -136,7 +268,7 @@ pub(crate) async fn community_allocation(
         ));
     };
 
-    let plant_series = crate::server::melo_series(
+    let plant_series = sharing_series(
         state,
         &plant_malo,
         plant,
@@ -144,12 +276,14 @@ pub(crate) async fn community_allocation(
         from,
         to,
     )
-    .await?;
+    .await
+    .map_err(IntoResponse::into_response)?;
     let mut consumption = Vec::with_capacity(participants.len());
     for ((_, _, tenant), malo) in participants.iter().zip(&tenant_malos) {
         consumption.push(
-            crate::server::melo_series(state, malo, tenant, metering::Direction::Import, from, to)
-                .await?,
+            sharing_series(state, malo, tenant, metering::Direction::Import, from, to)
+                .await
+                .map_err(IntoResponse::into_response)?,
         );
     }
     let inputs: Vec<(metering::MeloId, &metering::Series)> = participants
@@ -157,10 +291,44 @@ pub(crate) async fn community_allocation(
         .zip(&consumption)
         .map(|((_, _, tenant), series)| (*tenant, series))
         .collect();
-    let mut allocated = metering::allocation::community::allocate(&plant_series, &inputs, &key)
-        .map_err(|e| unprocessable(e.to_string()))?;
-    multiply_first(&mut allocated, &key)
-        .map_err(|at| unprocessable(format!("the community allocation overflows at {at}")))?;
+    let allocated = metering::allocation::community::allocate(
+        (from, to),
+        &plant_series,
+        &inputs,
+        &key,
+        ShareRounding::Quantity,
+    )
+    .map_err(|err| {
+        if let AllocationError::Unavailable { meter, reason } = &err {
+            match meter {
+                AllocationSource::Plant => {
+                    return unavailable_quarter(
+                        &plant_malo,
+                        plant,
+                        metering::Direction::Export,
+                        reason.at(),
+                    )
+                    .into_response();
+                }
+                AllocationSource::Participant(id) => {
+                    if let Some((_, malo)) = participants
+                        .iter()
+                        .zip(&tenant_malos)
+                        .find(|((_, _, tenant), _)| tenant == id)
+                    {
+                        return unavailable_quarter(
+                            malo,
+                            id,
+                            metering::Direction::Import,
+                            reason.at(),
+                        )
+                        .into_response();
+                    }
+                }
+            }
+        }
+        unprocessable(err.to_string())
+    })?;
     Ok(CommunityAllocation {
         plant: plant_series,
         rows: allocated,
@@ -168,83 +336,6 @@ pub(crate) async fn community_allocation(
         key,
         legal_basis,
     })
-}
-
-/// Re-divide each interval's pool multiply-first, for the keys whose fraction
-/// is a quotient.
-///
-/// `metering` 0.25's `community::allocate` forms the fraction first —
-/// `cut(1 ÷ n)` or `cut(cᵢ ÷ Σ c)` — and multiplies the pool by it, so a
-/// three-way equal split of 10 kWh credits 3.333330 kWh each where the share
-/// is 3.333333. A billed share is `pool × wᵢ ÷ Σ w`, multiplied before it
-/// divides and cut to [`metering::precision::ALLOCATION_DP`] places toward
-/// zero; the § 42b Abs. 5 `Pos()` cap and the residual follow from it as
-/// before, so `Σ allocated + residual == pool` still holds per interval.
-///
-/// A [`Constant`](metering::allocation::community::AllocationKey::Constant)
-/// key states its fractions and divides nothing; a
-/// [`Cascading`](metering::allocation::community::AllocationKey::Cascading)
-/// key re-offers what a cap refused and is left as `metering` computed it.
-///
-/// # Errors
-///
-/// The interval start at which a value leaves `Decimal`'s range.
-pub(crate) fn multiply_first(
-    rows: &mut [metering::allocation::community::AllocationRow],
-    key: &metering::allocation::community::AllocationKey,
-) -> Result<(), OffsetDateTime> {
-    use metering::allocation::community::AllocationKey;
-    use metering::precision::ALLOCATION_DP;
-    use rust_decimal::Decimal;
-
-    let proportional = match key {
-        AllocationKey::Proportional => true,
-        AllocationKey::EqualShares => false,
-        AllocationKey::Constant { .. } | AllocationKey::Cascading { .. } => return Ok(()),
-    };
-    for row in rows {
-        let at = row.from;
-        let pool = row.pool();
-        let weights: Vec<Decimal> = row
-            .shares
-            .iter()
-            .map(|s| {
-                if proportional {
-                    s.consumption.max(Decimal::ZERO)
-                } else {
-                    Decimal::ONE
-                }
-            })
-            .collect();
-        let total = weights
-            .iter()
-            .try_fold(Decimal::ZERO, |acc, w| acc.checked_add(*w))
-            .ok_or(at)?;
-        let mut taken = Decimal::ZERO;
-        for (share, weight) in row.shares.iter_mut().zip(&weights) {
-            let nominal = if total.is_zero() {
-                Decimal::ZERO
-            } else {
-                let dividend = pool.checked_mul(*weight).ok_or(at)?;
-                let mut q = dividend
-                    .checked_div(total)
-                    .ok_or(at)?
-                    .trunc_with_scale(ALLOCATION_DP);
-                // `checked_div` rounds its 28th digit; a quotient rounded up
-                // across the cut is one unit too large, and one unit back
-                // restores `q × Σ w ≤ pool × wᵢ`.
-                if q.checked_mul(total).ok_or(at)? > dividend {
-                    q -= Decimal::new(1, ALLOCATION_DP);
-                }
-                q
-            };
-            share.share = nominal;
-            share.allocated = nominal.min(share.consumption.max(Decimal::ZERO));
-            taken = taken.checked_add(share.allocated).ok_or(at)?;
-        }
-        row.residual = pool - taken;
-    }
-    Ok(())
 }
 
 /// The `(plant, tenant)` Messlokationen of every community whose
@@ -261,11 +352,14 @@ pub async fn community_participations(
     pool: &sqlx::PgPool,
     tenant: &str,
     malo: &metering::MaloId,
+    from: OffsetDateTime,
+    to: OffsetDateTime,
 ) -> anyhow::Result<Vec<(metering::MeloId, metering::MeloId)>> {
     use crate::domain::virtual_meter::VirtualMeterRule;
     use anyhow::Context as _;
     use sqlx::Row as _;
 
+    let (first_day, last_day) = sharing_days(from, to);
     let rows = sqlx::query(
         r"SELECT rule_json
           FROM virtual_meter_configs
@@ -273,10 +367,13 @@ pub async fn community_participations(
             AND rule_type = 'COMMUNITY_SHARE'
             AND rule_json->'COMMUNITY_SHARE'->'sources'
                   ->>(rule_json->'COMMUNITY_SHARE'->>'tenant') = $1
+            AND valid_from <= $4 AND (valid_to IS NULL OR valid_to >= $3)
           ORDER BY virtual_malo_id",
     )
     .bind(malo.as_str())
     .bind(tenant)
+    .bind(first_day)
+    .bind(last_day)
     .fetch_all(pool)
     .await
     .with_context(|| format!("participant query failed (MaLo {malo})"))?;
@@ -310,7 +407,7 @@ pub async fn community_participations(
     get,
     path = "/api/v1/sharing/participants/{malo_id}/allocation",
     tag = "sharing",
-    params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID"), LastgangParams),
+    params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID"), SharingTimeParams),
     responses(
         (status = 200, description = "OK", body = serde_json::Value),
         (status = 400, description = "Malformed request", body = mako_service::ApiError),
@@ -326,7 +423,7 @@ pub(crate) async fn get_participant_allocation(
     Extension(enforcer): Extension<Arc<CedarEnforcer>>,
     State(state): State<HandlerState>,
     Path(malo_id): Path<String>,
-    Query(params): Query<LastgangParams>,
+    Query(params): Query<SharingTimeParams>,
 ) -> impl IntoResponse {
     use rust_decimal::Decimal;
 
@@ -337,7 +434,7 @@ pub(crate) async fn get_participant_allocation(
     ) {
         return ApiError::forbidden(e.to_string()).into_response();
     }
-    let (from, to) = match read_window(params.from.as_deref(), params.to.as_deref()) {
+    let (from, to) = match sharing_window(params.from.as_deref(), params.to.as_deref()) {
         Ok(w) => w,
         Err(refusal) => return refusal.into_response(),
     };
@@ -346,10 +443,11 @@ pub(crate) async fn get_participant_allocation(
         Err(e) => return ApiError::bad_request(format!("malo_id: {e}")).into_response(),
     };
 
-    let found = match community_participations(state.repo.pool(), &state.tenant, &malo).await {
-        Ok(found) => found,
-        Err(e) => return ApiError::internal(e).into_response(),
-    };
+    let found =
+        match community_participations(state.repo.pool(), &state.tenant, &malo, from, to).await {
+            Ok(found) => found,
+            Err(e) => return ApiError::internal(e).into_response(),
+        };
     let (plant, tenant) = match found.as_slice() {
         [] => {
             return ApiError::not_found("no community names this MaLo as a participant")
@@ -371,19 +469,22 @@ pub(crate) async fn get_participant_allocation(
         }
     };
 
-    let community = match community_allocation(&state, &plant, from, to).await {
+    let community = match community_allocation(&state, &plant, None, from, to).await {
         Ok(c) => c,
         Err(response) => return response,
     };
     let mut allocated_kwh = Decimal::ZERO;
     let mut production_kwh = Decimal::ZERO;
-    let mut interval_count = 0_usize;
     for row in &community.rows {
+        let Some(share) = row.share(&tenant) else {
+            return ApiError::unprocessable(
+                "the participant is absent from the resolved sharing roster",
+            )
+            .with_code("sharing_roster_changes")
+            .into_response();
+        };
+        allocated_kwh += share.allocated;
         production_kwh += row.pool();
-        if let Some(share) = row.share(&tenant) {
-            allocated_kwh += share.allocated;
-            interval_count += 1;
-        }
     }
     (
         StatusCode::OK,
@@ -394,7 +495,7 @@ pub(crate) async fn get_participant_allocation(
             "key":                  serde_json::to_value(&community.key).unwrap_or_default(),
             "from":                 from,
             "to":                   to,
-            "interval_count":       interval_count,
+            "interval_count":       community.rows.len(),
             "allocated_kwh":        allocated_kwh.to_string(),
             "total_production_kwh": production_kwh.to_string(),
         })),
@@ -420,12 +521,13 @@ pub(crate) async fn get_participant_allocation(
     get,
     path = "/api/v1/sharing/{community_id}/allocation",
     tag = "sharing",
-    params(("community_id" = String, Path, description = "Energy-sharing community id"), LastgangParams),
+    params(("community_id" = String, Path, description = "Energy-sharing community id"), SharingTimeParams),
     responses(
         (status = 200, description = "OK", body = serde_json::Value),
         (status = 400, description = "Malformed request", body = mako_service::ApiError),
         (status = 401, description = "No or unverifiable token", body = mako_service::ApiError),
         (status = 403, description = "Cedar refused the action", body = mako_service::ApiError),
+        (status = 422, description = "Incomplete billable quarter-hour series or conflicting allocation rules", body = mako_service::ApiError),
     )
 )]
 pub(crate) async fn get_sharing_allocation(
@@ -433,7 +535,7 @@ pub(crate) async fn get_sharing_allocation(
     Extension(enforcer): Extension<Arc<CedarEnforcer>>,
     State(state): State<HandlerState>,
     Path(community_id): Path<String>,
-    Query(params): Query<LastgangParams>,
+    Query(params): Query<SharingTimeParams>,
 ) -> impl IntoResponse {
     use rust_decimal::Decimal;
 
@@ -442,7 +544,7 @@ pub(crate) async fn get_sharing_allocation(
         return ApiError::forbidden(e.to_string()).into_response();
     }
 
-    let (from, to) = match read_window(params.from.as_deref(), params.to.as_deref()) {
+    let (from, to) = match sharing_window(params.from.as_deref(), params.to.as_deref()) {
         Ok(w) => w,
         Err(refusal) => return refusal.into_response(),
     };
@@ -454,7 +556,7 @@ pub(crate) async fn get_sharing_allocation(
         }
     };
 
-    let community = match community_allocation(&state, &plant, from, to).await {
+    let community = match community_allocation(&state, &plant, None, from, to).await {
         Ok(c) => c,
         Err(response) => return response,
     };
@@ -852,12 +954,38 @@ pub(crate) async fn get_sharing_readiness(
 
 #[cfg(test)]
 mod tests {
-    use super::multiply_first;
+    use super::ShareRounding;
     use metering::allocation::community::{AllocationKey, allocate};
     use metering::{DayBoundary, MeloId, MeterInterval, QualityFlag, Resolution, Series};
     use rust_decimal::Decimal;
     use rust_decimal::dec;
     use time::macros::datetime;
+
+    #[test]
+    fn default_allocation_ends_at_a_complete_quarter_and_explicit_bounds_are_exact() {
+        let before = time::OffsetDateTime::now_utc();
+        let (from, to) = super::sharing_window(None, None)
+            .ok()
+            .expect("default window");
+        let latest = time::OffsetDateTime::now_utc();
+        assert!(to <= latest && before - to < time::Duration::minutes(15));
+        assert_eq!(to - from, super::DEFAULT_READ_WINDOW);
+        assert_eq!(to.unix_timestamp_nanos() % (900 * 1_000_000_000), 0);
+        let (from, to) = super::sharing_window(
+            Some("2026-10-25T00:00:00+02:00"),
+            Some("2026-10-26T00:00:00+01:00"),
+        )
+        .ok()
+        .expect("Berlin autumn day");
+        assert_eq!((to - from).whole_minutes() / 15, 100);
+        assert!(
+            super::sharing_window(
+                Some("2026-07-01T00:00:00Z"),
+                Some("2026-07-01T01:00:00.001Z")
+            )
+            .is_err()
+        );
+    }
 
     fn one(kwh: Decimal) -> Series {
         let iv = MeterInterval::quarter_hour(
@@ -875,21 +1003,18 @@ mod tests {
             .expect("a MeLo")
     }
 
-    /// **Invariant: a billed share multiplies before it divides.**
-    ///
-    /// Three equal participants of a 10 kWh pool are each owed
-    /// `10 × 1 ÷ 3`, cut to six places: 3.333333 kWh. Forming the fraction
-    /// first — `cut(1 ÷ 3) = 0.333333`, then `× 10` — credits 3.333330 kWh and
-    /// drops 0.00001 kWh per participant into the residual, which no
-    /// participant is then credited.
     #[test]
     fn a_three_way_split_multiplies_before_it_divides() {
         let plant = one(dec!(10));
         let tenants = [one(dec!(100)), one(dec!(100)), one(dec!(100))];
         let inputs: Vec<(MeloId, &Series)> = (1..=3).map(melo).zip(tenants.iter()).collect();
         for key in [AllocationKey::EqualShares, AllocationKey::Proportional] {
-            let mut rows = allocate(&plant, &inputs, &key).expect("allocates");
-            multiply_first(&mut rows, &key).expect("in range");
+            let window = (
+                datetime!(2026-06-01 12:00 UTC),
+                datetime!(2026-06-01 12:15 UTC),
+            );
+            let rows = allocate(window, &plant, &inputs, &key, ShareRounding::Quantity)
+                .expect("allocates");
             let row = &rows[0];
             for s in &row.shares {
                 assert_eq!(s.allocated, dec!(3.333333), "{key:?}: {s:?}");
@@ -899,16 +1024,18 @@ mod tests {
         }
     }
 
-    /// The § 42b Abs. 5 Satz 4 cap still binds after the re-division: a
-    /// participant is never credited more than it consumed in the interval.
     #[test]
-    fn the_cap_still_binds_after_the_re_division() {
+    fn each_credit_is_capped_at_the_participants_consumption() {
         let plant = one(dec!(10));
         let tenants = [one(dec!(1)), one(dec!(100)), one(dec!(100))];
         let inputs: Vec<(MeloId, &Series)> = (1..=3).map(melo).zip(tenants.iter()).collect();
         let key = AllocationKey::EqualShares;
-        let mut rows = allocate(&plant, &inputs, &key).expect("allocates");
-        multiply_first(&mut rows, &key).expect("in range");
+        let window = (
+            datetime!(2026-06-01 12:00 UTC),
+            datetime!(2026-06-01 12:15 UTC),
+        );
+        let rows =
+            allocate(window, &plant, &inputs, &key, ShareRounding::Quantity).expect("allocates");
         let row = &rows[0];
         assert_eq!(row.shares[0].allocated, dec!(1));
         assert_eq!(row.shares[1].allocated, dec!(3.333333));

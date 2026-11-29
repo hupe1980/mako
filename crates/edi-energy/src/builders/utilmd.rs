@@ -714,7 +714,7 @@ fn emit_sg4<W: std::io::Write>(
         }
     }
     for (ftx_q, ftx_text) in &tx.free_texts {
-        emit_comp!(w, "FTX", [ftx_q], [""], [""], [ftx_text]);
+        super::write_free_text(w, ftx_q, ftx_text)?;
     }
     if let Some((svc_req, resp_type)) = &tx.agr {
         emit_comp!(w, "AGR", [svc_req, resp_type]);

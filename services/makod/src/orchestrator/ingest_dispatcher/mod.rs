@@ -121,13 +121,13 @@ pub enum IngestOutcome {
 /// AHB-Fehler of a class in [`ABGEWIESENE_KLASSEN`].
 pub const SKIP_REFUSED_AT_DOOR: &str = "refused_at_door";
 
-/// The rule-id family of an AHB-Prüfung finding — the unit the door's
-/// refusal is switched on in.
-///
-/// A class is counted first (`makod_inbound_findings_total{class}`) and
-/// refused only once its inbound count is explained: no real counterparty
-/// message has been through these checks, and a check that misreads a valid
-/// message refuses a counterparty falsely.
+#[derive(Clone, Copy)]
+pub(crate) enum IngestReceipt<'a> {
+    As4(&'a str),
+    Local(&'a str),
+}
+
+/// The rule-id family used for ingest metrics and class-specific refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Fehlerklasse {
     /// `MIG-…` — the Nachrichtenstruktur and Segmentlayout.
@@ -175,20 +175,9 @@ impl Fehlerklasse {
     }
 }
 
-/// The classes the door refuses: none.
-///
-/// Every class stays counted, not refused, until a release has counted real
-/// counterparty traffic and every non-zero count is explained — `FMT` with
-/// the severity change of its findings, `MIG` and `AHB` by the same rule.
-/// Thirty of the 66 adapter registries never validate, so switching a class
-/// on switches their messages to refusals at once. It is a constant rather
-/// than an operator setting: APERAK AHB 1.1 settles that an AHB-Fehler is
-/// refused — a Geschäftsvorfall short of its Prüfschablone „so ist er
-/// abzulehnen" (Kap. 2.1.2, S. 11), and Kap. 2.1.2.1 (S. 12) counts `Z35`
-/// „Format nicht eingehalten" among the AHB-Fehler — so the only open question
-/// is whether mako's own checks are right, and that is answered once for every
-/// deployment.
-pub const ABGEWIESENE_KLASSEN: &[Fehlerklasse] = &[];
+/// Classes whose coded findings stop dispatch before the workflow. An empty set
+/// leaves the findings available to the workflow and to ingest metrics.
+pub const ABGEWIESENE_KLASSEN: &[Fehlerklasse] = &[Fehlerklasse::Fmt, Fehlerklasse::Ahb];
 
 /// `Skipped { reason }` value used when a workflow name reaches the family
 /// router with no arm in its family module.
@@ -233,12 +222,12 @@ impl IngestOutcome {
 /// [`mako_engine::workflow::OccupiesBusinessKey::occupies_business_key`].
 ///
 /// A parameter rather than a `W::State: OccupiesBusinessKey` bound because only
-/// 57 of the 65 workflow names dispatched here supply a verdict at all — 41
-/// through that trait, 16 through an inherent terminal-state closure — and the
+/// 56 of the 65 workflow names dispatched here supply a verdict at all — 39
+/// through that trait, 17 through an inherent state predicate — and the
 /// verdict is domain knowledge that belongs in the workflow's own crate — makod
 /// only *consumes* what a crate has already published (that trait, or an
-/// inherent `is_terminal()`). The four INVOIC families and the Redispatch
-/// Aktivierung pass [`occupied_by_own_reference`]. An arm without a verdict would decide on
+/// inherent predicate such as `is_terminal()` or `occupies_announcement_key()`). The four INVOIC families, the GPKE 55010
+/// and the Redispatch Aktivierung pass [`occupied_by_own_reference`]. An arm without a verdict would decide on
 /// index presence alone; `cargo xtask check-occupancy` counts those arms and
 /// refuses any.
 type Occupancy<W> = fn(&<W as Workflow>::State) -> bool;
@@ -252,8 +241,9 @@ type Occupancy<W> = fn(&<W as Workflow>::State) -> bool;
 /// receipt instant as its occurrence ([`RunOptions::received_at`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Inbound<'a> {
-    /// The instant the door received the message — for AS4 the instant of its
-    /// Zustellquittung.
+    /// A receipted interchange member is indexed with the workflow commit for replay.
+    receipt_key: Option<&'a str>,
+    /// The server-side receipt instant captured before dispatch.
     pub(crate) received_at: OffsetDateTime,
     aperak: Option<AperakWindow>,
     /// The APERAK the door owes the message ([`door_aperak`]) — its
@@ -273,6 +263,7 @@ impl<'a> Inbound<'a> {
     /// Redispatch XML document.
     pub(crate) const fn without_aperak(received_at: OffsetDateTime) -> Self {
         Self {
+            receipt_key: None,
             received_at,
             aperak: None,
             anerkennung: None,
@@ -743,9 +734,7 @@ impl EdifactIngestDispatcher {
         self
     }
 
-    /// Refuse AHB-Fehler of `klassen` at the door, in place of
-    /// [`ABGEWIESENE_KLASSEN`] — how a class's refusal is exercised before
-    /// its inbound count lets it into the constant.
+    /// Select the finding classes answered before workflow dispatch.
     #[must_use]
     pub fn with_abgewiesene_klassen(mut self, klassen: &[Fehlerklasse]) -> Self {
         self.abgewiesene_klassen = klassen.to_vec();
@@ -865,49 +854,25 @@ impl EdifactIngestDispatcher {
         }
     }
 
-    /// Which Marktrolle of ours a message is addressed to, for the WiM windows
-    /// that branch on it.
-    ///
-    /// PID 31009 carries **three** Use-Cases with three different answer
-    /// windows, and the message body says which one nowhere: the NB answers by
-    /// the 4. WT before the Zahlungsziel (WiM Teil 1 Kap. 6.2 Nr. 2), the
-    /// **ESA** by the 4. WT before it too (WiM Teil 2 Kap. 4.5.2 Nr. 2), and
-    /// the LF *zum* Zahlungsziel (Kap. 3.6.3.8.2). BDEW Allgemeine
-    /// Festlegungen Kap. 2.13 gives every Marktrolle its own MP-ID, so the
-    /// interchange recipient is what identifies it.
-    ///
-    /// Anything that matches none of our role codes falls to the LF/MSB arm,
-    /// which is the longest window — a misread there answers late, never early.
-    /// The ESA arm is *not* that fallback: it is the shortest of the three, and
-    /// reaching it by guesswork would report a breach that has not happened.
-    pub(super) fn rechnung_empfaenger(
+    /// The payer's configured role selects the 31009 answer window (WiM Teil 1,
+    /// Kap. 3.6.3.8.2 p. 78 and Kap. 6.2 p. 88; WiM Teil 2, Kap. 4.5.2 p. 78).
+    fn rechnung_empfaenger(
         &self,
         msg: &AnyMessage,
-    ) -> mako_fristen::vorlauf::RechnungEmpfaenger {
+    ) -> Result<mako_fristen::vorlauf::RechnungEmpfaenger, EngineError> {
         use mako_fristen::vorlauf::RechnungEmpfaenger;
-        let Some(reg) = self.mp_id_registry.as_ref() else {
-            return RechnungEmpfaenger::LieferantOderMsb;
-        };
-        let Some(empfaenger) = msg.nad_receiver() else {
-            return RechnungEmpfaenger::LieferantOderMsb;
-        };
-        // `IMD+7081` = `KON` („Abrechnung von Konfigurationen
-        // (Universalbestellprozess)") is the ESA Use-Case stated on the wire —
-        // INVOIC AHB 1.0b, and the strongest evidence there is. It wins over
-        // the MP-ID because a combined deployment may hold several roles while
-        // the message says which one this invoice is for.
-        if invoic_rechnungstyp(msg).as_deref() == Some("KON") {
-            return RechnungEmpfaenger::Esa;
-        }
-        if ["NB", "GNB"]
-            .iter()
-            .any(|role| reg.mp_id_for_role(role) == Some(empfaenger))
-        {
-            RechnungEmpfaenger::Netzbetreiber
-        } else if reg.mp_id_for_role("ESA") == Some(empfaenger) {
-            RechnungEmpfaenger::Esa
-        } else {
-            RechnungEmpfaenger::LieferantOderMsb
+        let role = self
+            .mp_id_registry
+            .as_ref()
+            .and_then(|registry| registry.ahb_rolle(msg.nad_receiver()?));
+        match role {
+            Some("NB") => Ok(RechnungEmpfaenger::Netzbetreiber),
+            Some("ESA") => Ok(RechnungEmpfaenger::Esa),
+            Some("LF" | "MSB") => Ok(RechnungEmpfaenger::LieferantOderMsb),
+            _ => Err(EngineError::Deserialization(
+                "INVOIC 31009 requires NAD+MR to identify a configured invoice recipient role"
+                    .into(),
+            )),
         }
     }
 
@@ -1092,8 +1057,7 @@ impl EdifactIngestDispatcher {
     /// found for a response message.  Returns `Err` only on storage or adapter
     /// failures.
     ///
-    /// `received_at` is the instant the door received the message — for AS4
-    /// the instant it answered with its Zustellquittung. Every arrival-anchored
+    /// `received_at` is captured at the receiving boundary. Every arrival-anchored
     /// window (the Antwortfrist and the APERAK window) is resolved against it,
     /// never against the dispatch instant: the Frist runs from the ÜT, the
     /// „Tag des Empfangs der Übertragungsdatei" (GPKE Teil 1 Kap. 7
@@ -1106,30 +1070,59 @@ impl EdifactIngestDispatcher {
         pid: u32,
         received_at: OffsetDateTime,
     ) -> Result<IngestOutcome, EngineError> {
-        // Correlation-routing override (conversation-ID routing). A REMADV/COMDIS
-        // reply PID (33001–33004 / 29001–29002) is legitimately claimed by several
-        // *same-Sparte* billing families — GPKE and WiM both register them for Strom
-        // — so `resolve_workflow`'s MP-ID→Sparte narrowing cannot separate them and
-        // the static PID router falls back to a last-write-wins guess. Re-resolve to
-        // the family that actually holds an open process for the referenced invoice
-        // (RFF+Z13 → original INVOIC message-ref, the same key the family's
-        // `resume_by_key` uses downstream). If none is found, the static route
-        // stands — behaviour is unchanged for correctly-routed and orphan messages.
+        self.dispatch_with_receipt(msg, workflow_name, pid, received_at, None)
+            .await
+    }
+
+    /// Route an accepted AS4 interchange member once across a receipt or claim retry.
+    pub(crate) async fn dispatch_with_receipt(
+        &self,
+        msg: &AnyMessage,
+        workflow_name: &str,
+        pid: u32,
+        received_at: OffsetDateTime,
+        receipt: Option<IngestReceipt<'_>>,
+    ) -> Result<IngestOutcome, EngineError> {
+        let receipt_key = receipt.map(|r| match r {
+            IngestReceipt::As4(key) | IngestReceipt::Local(key) => key,
+        });
+        let _receipt_guard = if let Some(key) = receipt_key {
+            let guard = self.key_locks.acquire(&format!("/receipt/{key}")).await;
+            if !self
+                .store
+                .as_process_registry()
+                .lookup_correlated(self.tenant_id, key)
+                .await?
+                .is_empty()
+            {
+                return Ok(IngestOutcome::Skipped {
+                    workflow_name: "as4-inbox",
+                    reason: "receipt_already_dispatched",
+                });
+            }
+            Some(guard)
+        } else {
+            None
+        };
+        // GPKE and WiM share billing reply PIDs. The invoice number in DOC
+        // selects the workflow that owns the referenced invoice.
         let corrected = self.correlation_route(msg, workflow_name).await;
         let effective_name = corrected.as_deref().unwrap_or(workflow_name);
+        let aperak = aperak_window(
+            msg.try_message_type(),
+            self.aperak_sparte(msg, effective_name),
+            pid,
+            received_at,
+        );
         let outcome = if let Some(answer) = self.door_refusal(msg) {
-            self.refuse_at_door(msg, effective_name, &answer).await
+            self.refuse_at_door(msg, effective_name, &answer, aperak, receipt_key)
+                .await
         } else {
-            let aperak = aperak_window(
-                msg.try_message_type(),
-                self.aperak_sparte(msg, effective_name),
-                pid,
-                received_at,
-            );
             let anerkennung = aperak.and_then(|w| {
                 door_aperak(msg, w.only_with_aperak, self.weist_ab(Fehlerklasse::Fmt))
             });
             let inbound = Inbound {
+                receipt_key,
                 received_at,
                 aperak,
                 anerkennung: anerkennung.as_ref(),
@@ -1144,8 +1137,8 @@ impl EdifactIngestDispatcher {
                     reason: "process_not_found",
                     ..
                 },
-            ) => self
-                .answer_orphan(msg, effective_name, pid)
+            ) if !matches!(receipt, Some(IngestReceipt::Local(_))) => self
+                .answer_orphan(msg, effective_name, pid, aperak, receipt_key)
                 .await
                 .map(|()| skipped),
             other => other,
@@ -1176,17 +1169,17 @@ impl EdifactIngestDispatcher {
         outcome
     }
 
-    /// Answer `msg` with its Verarbeitbarkeitsfehlermeldung and nothing else:
-    /// the one write the door makes for a message it refuses, as for an
-    /// orphan's `Z33`.
+    /// Persist the refusal and its delivery window on the same process-free outbox stream.
     async fn refuse_at_door(
         &self,
         msg: &AnyMessage,
         workflow_name: &str,
         answer: &mako_engine::outbox::OutboxMessage,
+        window: Option<AperakWindow>,
+        receipt_key: Option<&str>,
     ) -> Result<IngestOutcome, EngineError> {
-        use mako_engine::outbox::OutboxStore as _;
-        self.store.enqueue(std::slice::from_ref(answer)).await?;
+        self.persist_protocol_answer(msg, workflow_name, answer, window, receipt_key)
+            .await?;
         tracing::warn!(
             workflow = %workflow_name,
             message_ref = %msg.message_ref(),
@@ -1201,6 +1194,40 @@ impl EdifactIngestDispatcher {
                 .unwrap_or("unregistered"),
             reason: SKIP_REFUSED_AT_DOOR,
         })
+    }
+
+    async fn persist_protocol_answer(
+        &self,
+        msg: &AnyMessage,
+        workflow_name: &str,
+        answer: &mako_engine::outbox::OutboxMessage,
+        window: Option<AperakWindow>,
+        receipt_key: Option<&str>,
+    ) -> Result<(), EngineError> {
+        let workflow = WorkflowId::new(workflow_name, detect_format_version(msg).as_str());
+        let receipt = receipt_key.map(|key| CorrelationEntry {
+            tenant_id: self.tenant_id,
+            tag: key.to_owned(),
+            process_id: answer.process_id,
+            identity: ProcessIdentity::new(answer.process_id, self.tenant_id, workflow.clone()),
+        });
+        let deadline = window.map(|window| {
+            Deadline::new(
+                answer.stream_id.clone(),
+                answer.process_id,
+                self.tenant_id,
+                workflow,
+                window.label,
+                window.due_at,
+            )
+        });
+        self.store
+            .enqueue_protocol_answer(
+                std::slice::from_ref(answer),
+                deadline.as_slice(),
+                receipt.as_ref(),
+            )
+            .await
     }
 
     /// Answer a follow-up no process takes with `Z33` „Referenziertes
@@ -1221,9 +1248,10 @@ impl EdifactIngestDispatcher {
         msg: &AnyMessage,
         workflow_name: &str,
         pid: u32,
+        window: Option<AperakWindow>,
+        receipt_key: Option<&str>,
     ) -> Result<(), EngineError> {
         use mako_engine::dead_letter::DeadLetterSink as _;
-        use mako_engine::outbox::OutboxStore as _;
         if !z33_owed(pid) {
             return Ok(());
         }
@@ -1257,7 +1285,8 @@ impl EdifactIngestDispatcher {
         ) else {
             return Ok(());
         };
-        self.store.enqueue(std::slice::from_ref(&answer)).await
+        self.persist_protocol_answer(msg, workflow_name, &answer, window, receipt_key)
+            .await
     }
 
     /// Execute a **DVGW** message against its workflow.
@@ -1599,7 +1628,11 @@ impl EdifactIngestDispatcher {
             let process =
                 Process::<W, Arc<SlateDbStore>>::from_identity(Arc::clone(&self.store), identity);
             let process_id = process.process_id();
-            let keys = correlation_entries(self.tenant_id, &process, extra_keys.iter().copied());
+            let keys = correlation_entries(
+                self.tenant_id,
+                &process,
+                extra_keys.iter().copied().chain(inbound.receipt_key),
+            );
             let (windows, owed_with_aperak) = inbound.aperak_deadlines(&process);
             process
                 .run(
@@ -1639,7 +1672,9 @@ impl EdifactIngestDispatcher {
         let correlations = correlation_entries(
             self.tenant_id,
             &process,
-            std::iter::once(key).chain(extra_keys.iter().copied()),
+            std::iter::once(key)
+                .chain(extra_keys.iter().copied())
+                .chain(inbound.receipt_key),
         );
 
         let (windows, owed_with_aperak) = inbound.aperak_deadlines(&process);
@@ -1801,10 +1836,29 @@ impl EdifactIngestDispatcher {
             }
         };
 
+        self.resume_identity::<W>(inbound, workflow_name_static, identity, cmd)
+            .await
+    }
+
+    async fn resume_identity<W>(
+        &self,
+        inbound: Inbound<'_>,
+        workflow_name_static: &'static str,
+        identity: ProcessIdentity,
+        cmd: W::Command,
+    ) -> Result<IngestOutcome, EngineError>
+    where
+        W: Workflow + 'static,
+        W::Command: CommandPayload + Clone,
+        W::State: serde::Serialize,
+    {
         let process =
             Process::<W, Arc<SlateDbStore>>::from_identity(Arc::clone(&self.store), identity);
         let process_id = process.process_id();
         let (windows, owed_with_aperak) = inbound.aperak_deadlines(&process);
+        let receipt_keys = inbound.receipt_key.map_or_else(Vec::new, |key| {
+            correlation_entries(self.tenant_id, &process, [key])
+        });
         process
             .run(
                 cmd,
@@ -1814,6 +1868,7 @@ impl EdifactIngestDispatcher {
                     .acknowledgement_opt(inbound.anerkennung::<W>())
                     .deadlines(&windows)
                     .delivery_windows(&owed_with_aperak)
+                    .correlations(&receipt_keys)
                     .snapshot(&self.snap_store, self.snapshot_interval),
             )
             .await?;
@@ -1897,7 +1952,11 @@ impl EdifactIngestDispatcher {
             })
             .chain(windows)
             .collect();
-        let keys = correlation_entries(self.tenant_id, &process, extra_keys.iter().copied());
+        let keys = correlation_entries(
+            self.tenant_id,
+            &process,
+            extra_keys.iter().copied().chain(inbound.receipt_key),
+        );
         process
             .run(
                 cmd,
@@ -2072,36 +2131,7 @@ pub(crate) fn antwort_due_at(pid: u32, received: OffsetDateTime) -> OffsetDateTi
     window.deadline
 }
 
-/// Extract the **Fälligkeitsdatum** (Zahlungsziel) from an INVOIC — `SG8 DTM+265`
-/// per INVOIC AHB 1.0b. Returns the latest such date when several are present.
-///
-/// This is the regulatory settlement-response deadline for an INVOIC: the receiver
-/// must answer *"zum Zahlungsziel"* (MMM / GeLi Gas / WiM AWH process tables). It is
-/// **Sparte-neutral** — the Gas "10 Werktage" is only a sender-side *floor* on the
-/// Zahlungsziel that is already reflected in this date — so it is the correct
-/// deadline for a universal Stornorechnung (PID 31004) regardless of commodity.
-/// Returns `None` when the invoice omits DTM+265 (callers fall back to +10 Werktage).
-/// The `IMD+7081` Rechnungstyp of an inbound INVOIC.
-///
-/// **Muss** on every Anwendungsfall of the AHB, and on PID 31009 it is what
-/// says which of three Use-Cases the invoice belongs to: `KON` the ESA billing
-/// of WiM Teil 2 Kap. 4.5, `MSB` the Messstellenbetrieb toward NB or LF, `TEC`
-/// the Änderung der Technik. They answer under different trees, on different
-/// windows.
-fn invoic_rechnungstyp(msg: &AnyMessage) -> Option<String> {
-    let AnyMessage::Invoic(m) = msg else {
-        return None;
-    };
-    // `IMD+7077+C272+C273`: DE 7081 is the first component of `C272`, so a
-    // conformant segment reads `IMD++KON`.
-    m.segments()
-        .iter()
-        .find(|s| s.tag == "IMD")
-        .and_then(|s| s.component_str(1, 0))
-        .filter(|v| !v.is_empty())
-        .map(str::to_owned)
-}
-
+/// The latest readable SG8 DTM+265 (Fälligkeitsdatum) on the invoice.
 pub(crate) fn faelligkeitsdatum_from_invoic(msg: &AnyMessage) -> Option<time::OffsetDateTime> {
     let AnyMessage::Invoic(m) = msg else {
         return None;
@@ -2110,10 +2140,7 @@ pub(crate) fn faelligkeitsdatum_from_invoic(msg: &AnyMessage) -> Option<time::Of
         .iter()
         .filter(|s| s.tag == "DTM" && s.component_str(0, 0) == Some("265"))
         .filter_map(|s| {
-            // DE 2379 is `303` on every INVOIC Anwendungsfall (AHB 1.0b), so
-            // the format element decides how the value is read; assuming
-            // `CCYYMMDD` here found nothing in a conformant invoice and every
-            // Zahlungsziel silently became the +10-Werktage fallback.
+            // DE 2379 specifies the representation of the due instant.
             crate::orchestrator::adapters::parse_dtm_datetime(
                 s.component_str(0, 1)?,
                 s.component_str(0, 2),
@@ -2125,11 +2152,10 @@ pub(crate) fn faelligkeitsdatum_from_invoic(msg: &AnyMessage) -> Option<time::Of
 /// The settlement window of an inbound INVOIC whose Anwendungsfall makes the
 /// Fälligkeitsdatum `SG8 DTM+265` Muss: the Zahlungsziel the invoice states.
 ///
-/// INVOIC AHB 1.0b places `DTM+265` as Muss on the MMM-Rechnungen 31005–31008
+/// INVOIC AHB 1.0b requires SG8 DTM+265 for 31001–31003/31009 (Kap. 3.1.1, S. 16),
+/// 31004 (Kap. 3.1.2, S. 32), the MMM-Rechnungen 31005–31008
 /// (Kap. 3.1.3, S. 39), the Kapazitätsrechnung 31010 (Kap. 3.1.4, S. 45) and the
-/// Rechnung sonstige Leistung 31011 (Kap. 3.1.5, S. 53). The payer answers by
-/// that date, so it is the deadline; an invoice without one is refused rather
-/// than given a window nobody stated.
+/// Rechnung sonstige Leistung 31011 (Kap. 3.1.5, S. 53). Recipient-specific lead times are measured from that date.
 pub(crate) fn zahlungsziel_due(
     msg: &AnyMessage,
     pid: u32,
@@ -2300,6 +2326,26 @@ impl mako_wim::consent::ConsentGate for MarktdConsentGate<'_> {
                 Err(domain::ConsentGateError(e.to_string()))
             }
         }
+    }
+}
+
+/// Sperrung ORDRSP AHB 1.1b ch. 4.3: ON names the order and ACW the cancellation.
+fn sperrung_reply_key(msg: &AnyMessage, pid: u32) -> &str {
+    let qualifier = if matches!(pid, 19128 | 19129) {
+        "ACW"
+    } else {
+        "ON"
+    };
+    let mut refs = msg
+        .segments()
+        .iter()
+        .take_while(|s| s.tag != "NAD")
+        .filter(|s| s.tag == "RFF" && s.component_str(0, 0) == Some(qualifier));
+    let first = refs.next().and_then(|s| s.component_str(0, 1));
+    if refs.next().is_some() {
+        ""
+    } else {
+        first.unwrap_or("")
     }
 }
 
@@ -2738,6 +2784,70 @@ mod aperak_window_tests {
     use edi_energy::MessageType;
     use mako_engine::types::Sparte;
     use mako_fristen as fristen;
+
+    #[tokio::test]
+    async fn replaying_a_refused_as4_member_keeps_one_answer_and_deadline() {
+        use super::{EdifactIngestDispatcher, IngestOutcome, SKIP_REFUSED_AT_DOOR};
+        use mako_engine::{
+            deadline::DeadlineStore as _, ids::TenantId, outbox::OutboxStore as _,
+            store_slatedb::SlateDbStore,
+        };
+        let tenant = TenantId::new();
+        let store = SlateDbStore::open_in_memory().await.unwrap();
+        let open = || {
+            EdifactIngestDispatcher::new(
+                std::sync::Arc::new(store.clone()),
+                store.as_snapshot_store(),
+                100,
+                tenant,
+            )
+        };
+        let pid = 55001;
+        let profile = edi_energy::ReleaseRegistry::global()
+            .profiles_for(MessageType::Utilmd)
+            .filter(|p| p.anwendungsfall(pid).is_some())
+            .max_by_key(|p| p.valid_from())
+            .unwrap();
+        let parties = edi_energy::profile::SkeletonParties {
+            sender: "4012345000023".into(),
+            receiver: "4078901000029".into(),
+        };
+        let wire = String::from_utf8(
+            profile
+                .skeleton_interchange(profile.anwendungsfall(pid).unwrap(), &parties)
+                .unwrap(),
+        )
+        .unwrap();
+        let start = wire.find("DTM+92:").unwrap() + "DTM+92:".len();
+        let mut invalid = wire;
+        invalid.replace_range(start + 8..start + 12, "1234");
+        let msg = edi_energy::parse(invalid.as_bytes()).unwrap();
+        for reason in [SKIP_REFUSED_AT_DOOR, "receipt_already_dispatched"] {
+            let outcome = open()
+                .dispatch_with_receipt(
+                    &msg,
+                    "gpke-supplier-change",
+                    pid,
+                    AT,
+                    Some(super::IngestReceipt::As4("as4:test:0")),
+                )
+                .await
+                .unwrap();
+            assert!(
+                matches!(outcome, IngestOutcome::Skipped { reason: actual, .. } if actual == reason)
+            );
+        }
+        let answers = store.pending_now(10).await.unwrap();
+        assert_eq!(answers.len(), 1);
+        assert_eq!(answers[0].payload["error_code"], "Z35");
+        let deadlines = store
+            .as_deadline_store()
+            .for_stream(&answers[0].stream_id)
+            .await
+            .unwrap();
+        assert_eq!(deadlines.len(), 1);
+        assert_eq!(deadlines[0].due_at(), fristen::aperak_strom_due_at(AT));
+    }
 
     /// Tue 2026-07-07 12:00 CEST.
     const AT: time::OffsetDateTime = time::macros::datetime!(2026-07-07 10:00 UTC);

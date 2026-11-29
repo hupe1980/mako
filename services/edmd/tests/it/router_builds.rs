@@ -191,6 +191,7 @@ fn signed_event(
         axum::http::Request::post("/webhook").header("content-type", "application/json");
     for (name, value) in
         mako_service::webhook::headers(WEBHOOK_SECRET.as_bytes(), &id, ts, body.as_bytes())
+            .expect("sign fixture")
     {
         request = request.header(name, value);
     }
@@ -291,7 +292,7 @@ async fn a_smgw_typ2_push_with_an_unknown_field_is_stored() {
     assert_eq!(status, axum::http::StatusCode::CREATED, "{body}");
 }
 
-fn json_request(
+pub(super) fn json_request(
     method: &str,
     uri: &str,
     body: &serde_json::Value,
@@ -302,6 +303,293 @@ fn json_request(
         .header("content-type", "application/json")
         .body(axum::body::Body::from(body.to_string()))
         .expect("request")
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_correction_uses_the_authorized_tenant_for_the_value_and_audit() {
+    use axum::http::StatusCode;
+    use serde_json::json;
+
+    let (app, pool, _pg) = app().await.expect("PostgreSQL for a metering correction");
+    let from = "2026-07-22T08:00:00Z";
+    let to = "2026-07-22T08:15:00Z";
+    let obis = "1-0:1.29.0";
+    let post =
+        |path: &str, body: &serde_json::Value| call(app.clone(), json_request("POST", path, body));
+    let delivery = json!({"sparte":"STROM","obis_code":obis,"reads":[
+        {"dtm_from":from,"dtm_to":to,"quantity_kwh":"1.5","quality":"MEASURED"}
+    ]});
+    let (status, reply) = post("/api/v1/meter-reads/51238696012/bulk", &delivery).await;
+    assert!(status.is_success(), "{reply}");
+    let body = json!({"corrections":[{
+        "malo_id":"51238696012","obis_code":obis,"dtm_from":from,"dtm_to":to,
+        "original_kwh":"1.5","original_quality":"MEASURED","corrected_kwh":"2.5",
+        "corrected_quality":"CORRECTED","source":"OPERATOR","reason":"Meter re-read"
+    }]});
+    let path = "/api/v1/corrections/51238696012";
+    let mut extra = body.clone();
+    extra["corrections"][0]["tenant"] = "stadtwerke-musterstadt".into();
+    let (status, reply) = post(path, &extra).await;
+    assert!(status.is_client_error(), "{reply}");
+    let (status, reply) = post(path, &body).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["corrected_count"], 1);
+    let tenants: Vec<String> =
+        sqlx::query_scalar("SELECT tenant FROM meter_read_corrections WHERE malo_id = $1")
+            .bind("51238696012")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(tenants, ["stadtwerke-musterstadt"]);
+}
+
+/// The session result and the notifications that make billing observe it commit together.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn push_replay_binds_content_and_commits_one_notification() {
+    use axum::http::StatusCode;
+    let (app, pool, _pg) = app().await.expect("PostgreSQL for push replay");
+    let path = "/api/v1/meter-reads/rlm/51238696012";
+    let mut body = serde_json::json!({
+        "session_id": "device-stream",
+        "sender_mp_id": "9900987654329",
+        "obis_code": "1-0:1.29.0",
+        "intervals": [{"from":"2026-11-26T08:00:00Z","to":"2026-11-26T08:15:00Z","value":"1.10"}]
+    });
+    let post =
+        |path: &str, body: &serde_json::Value| call(app.clone(), json_request("POST", path, body));
+    let bulk = serde_json::json!({"sparte":"STROM", "reads":[{"dtm_from":"2026-11-26T08:00:00Z","dtm_to":"2026-11-26T08:15:00Z","quantity_kwh":"1.1"}]});
+    let zsg = serde_json::json!({"sparte":"STROM", "readings":[{"at":"2026-11-26T08:00:00Z","value":"1.0"},{"at":"2026-11-26T08:15:00Z","value":"2.1"}]});
+    for (door, delivery) in [
+        (path, &body),
+        ("/api/v1/meter-reads/51238696012/bulk", &bulk),
+        ("/api/v1/zaehlerstandsgang/51238696012", &zsg),
+    ] {
+        for source in [
+            "MSCONS",
+            "CORRECTION",
+            "AUTO_SUBSTITUTE",
+            "MANUAL",
+            "ESTIMATED",
+        ] {
+            let mut request = delivery.clone();
+            request["source"] = source.into();
+            let (status, problem) = post(door, &request).await;
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{door}: {problem}"
+            );
+            assert_eq!(
+                problem["code"], "invalid_reading_source",
+                "{door}: {problem}"
+            );
+        }
+    }
+    // The storage write can finish while the notification is unavailable.
+    sqlx::query("ALTER TABLE event_outbox ADD CONSTRAINT test_refuse_stored_event CHECK (ce_type <> 'de.mako.messwert.reading.direct.stored')")
+        .execute(&pool).await.unwrap();
+    let (status, failure) = post(path, &body).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{failure}");
+    assert!(failure["error_id"].is_string());
+    let state = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT status FROM direct_push_sessions WHERE session_id = 'device-stream'",
+        )
+        .fetch_one(&pool)
+    };
+    assert_eq!(state().await.unwrap(), "partial");
+
+    let mut altered = body.clone();
+    altered["intervals"][0]["value"] = "2.20".into();
+    for (other_path, request) in [
+        (path, &altered),
+        ("/api/v1/meter-reads/gas/51238696012", &body),
+    ] {
+        let (status, failure) = post(other_path, request).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{failure}");
+        assert_eq!(failure["code"], "push_session_conflict");
+    }
+    sqlx::query("ALTER TABLE event_outbox DROP CONSTRAINT test_refuse_stored_event")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut newer = altered.clone();
+    newer["session_id"] = "later-delivery".into();
+    let (status, reply) = post(path, &newer).await;
+    assert!(status.is_success(), "{reply}");
+    let (a, b) = tokio::join!(post(path, &body), post(path, &body));
+    assert!(a.0.is_success(), "{a:?}");
+    assert!(b.0.is_success(), "{b:?}");
+    assert_eq!(state().await.unwrap(), "committed");
+    let (status, later) = call(
+        app.clone(),
+        axum::http::Request::get(
+            "/api/v1/lastgang/51238696012?from=2026-11-26T08:00:00Z&to=2026-11-26T08:15:00Z",
+        )
+        .body(axum::body::Body::empty())
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{later}");
+    assert_eq!(
+        serde_json::from_value::<rust_decimal::Decimal>(later[0]["werte"][0]["wert"].clone())
+            .unwrap(),
+        rust_decimal::dec!(2.20)
+    );
+
+    assert_eq!(post(path, &body).await.0, StatusCode::OK);
+    assert_eq!(post(path, &altered).await.0, StatusCode::CONFLICT);
+    let notifications: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM event_outbox WHERE ce_type = 'de.mako.messwert.reading.direct.stored' AND envelope->>'causationid' = 'device-stream'"
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(notifications, 1);
+
+    body.as_object_mut().unwrap().remove("session_id");
+    let first = post(path, &body).await;
+    assert!(first.0.is_success(), "{first:?}");
+    assert_eq!(post(path, &body).await.0, StatusCode::OK);
+    body["obis_code"] = "1-0:2.29.0".into();
+    let second = post(path, &body).await;
+    assert!(second.0.is_success(), "{second:?}");
+    assert_ne!(first.1["session_id"], second.1["session_id"]);
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn register_conversion_audit_commits_once_with_its_receipt() {
+    use axum::http::StatusCode;
+    let (app, pool, _pg) = app().await.expect("PostgreSQL for register replay");
+    let path = "/api/v1/zaehlerstandsgang/51238696012";
+    let body = serde_json::json!({
+        "session_id":"register-wrap","sparte":"STROM","obis_code":"1-0:1.8.0",
+        "melo_id":"DE0001234567890123456789012345678","sender_mp_id":"9900987654329",
+        "register_digits":4,
+        "readings":[{"at":"2026-11-24T08:00:00Z","value":"9999"},{"at":"2026-11-24T08:15:00Z","value":"1"}]
+    });
+    let post = || call(app.clone(), json_request("POST", path, &body));
+    sqlx::query("ALTER TABLE zsg_conversion_log ADD CONSTRAINT test_refuse_audit CHECK (session_id <> 'register-wrap')").execute(&pool).await.unwrap();
+    let (status, failed) = post().await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{failed}");
+    assert_eq!(failed["session_id"], "register-wrap");
+    sqlx::query("ALTER TABLE zsg_conversion_log DROP CONSTRAINT test_refuse_audit")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (a, b) = tokio::join!(post(), post());
+    assert!(a.0.is_success(), "{a:?}");
+    assert!(b.0.is_success(), "{b:?}");
+    assert_eq!(post().await.0, StatusCode::OK);
+    let deltas: Vec<rust_decimal::Decimal> = sqlx::query_scalar(
+        "SELECT delta FROM zsg_conversion_log WHERE session_id = 'register-wrap'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(deltas, [rust_decimal::dec!(2)]);
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn bulk_failure_after_storage_keeps_the_count_unknown_and_the_session_retryable() {
+    use axum::http::StatusCode;
+    let (app, pool, _pg) = app().await.expect("PostgreSQL for bulk retry");
+    let path = "/api/v1/meter-reads/51238696012/bulk";
+    let body = serde_json::json!({
+        "session_id":"unconfirmed-bulk","sparte":"STROM","obis_code":"1-0:1.29.0",
+        "reads":[{"dtm_from":"2026-11-24T08:00:00Z","dtm_to":"2026-11-24T08:15:00Z",
+                  "quantity_kwh":"1.23","quality":"FAULTY"}]
+    });
+    sqlx::query("ALTER TABLE event_outbox ADD CONSTRAINT test_refuse_warning CHECK (ce_type <> 'de.mako.messwert.reading.quality.warning')")
+        .execute(&pool).await.unwrap();
+    let (status, failure) = call(app.clone(), json_request("POST", path, &body)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{failure}");
+    assert!(failure["error_id"].is_string());
+    assert!(failure.get("stored_count").is_none(), "{failure}");
+    assert_eq!(failure["session_id"], "unconfirmed-bulk");
+    sqlx::query("ALTER TABLE event_outbox DROP CONSTRAINT test_refuse_warning")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, success) = call(app.clone(), json_request("POST", path, &body)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{success}");
+    assert_eq!(success["stored_count"], 1);
+    assert_eq!(
+        call(app, json_request("POST", path, &body)).await.0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn gas_volume_needs_both_positive_factors_on_each_push_door() {
+    use axum::http::StatusCode;
+    let (app, _pool, _pg) = app().await.expect("PostgreSQL for gas conversion");
+    let from = "2026-11-23T08:00:00Z";
+    let to = "2026-11-23T08:15:00Z";
+    let route = "/api/v1/meter-reads/gas/51238696012";
+    let direct = serde_json::json!({"obis_code":"7-0:3.0.0","intervals":[{"from":from,"to":to,"unit":"m3","value":"1.5"}]});
+    let iot = serde_json::json!({"session_id":"volume","transport":"REST","sparte":"GAS","unit":"m3","intervals":[{"from":from,"to":to,"value":"1.5"}]});
+    let zsg = serde_json::json!({"sparte":"GAS","readings":[{"at":from,"value":"10"},{"at":to,"value":"11.5"}]});
+    for (path, body) in [
+        (route, &direct),
+        ("/api/v1/meter-reads/iot/51238696012", &iot),
+        ("/api/v1/zaehlerstandsgang/51238696012", &zsg),
+    ] {
+        for (hs, z) in [
+            (None, Some("1")),
+            (Some("10"), None),
+            (Some("10"), Some("0")),
+            (Some("-1"), Some("1")),
+        ] {
+            let mut request = body.clone();
+            if let Some(hs) = hs {
+                request["brennwert_kwh_per_m3"] = hs.into();
+            }
+            if let Some(z) = z {
+                request["zustandszahl"] = z.into();
+            }
+            let (status, failure) = call(app.clone(), json_request("POST", path, &request)).await;
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{path}: {failure}"
+            );
+            assert_eq!(
+                failure["code"], "gas_conversion_factors_required",
+                "{path}: {failure}"
+            );
+        }
+    }
+    let read_path = format!("/api/v1/lastgang/51238696012?from={from}&to={to}");
+    let read = || {
+        call(
+            app.clone(),
+            axum::http::Request::get(&read_path)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+    };
+    assert_eq!(read().await.0, StatusCode::NOT_FOUND);
+    let mut measured = direct.clone();
+    measured["brennwert_kwh_per_m3"] = "10".into();
+    measured["zustandszahl"] = "0.95".into();
+    let (status, result) = call(app.clone(), json_request("POST", route, &measured)).await;
+    assert!(status.is_success(), "{result}");
+    let (status, series) = read().await;
+    assert_eq!(status, StatusCode::OK, "{series}");
+    let values = series[0]["werte"].as_array().expect("one gas register");
+    assert_eq!(values.len(), 1);
+    assert_eq!(
+        serde_json::from_value::<rust_decimal::Decimal>(values[0]["wert"].clone()).unwrap(),
+        rust_decimal::dec!(14.25)
+    );
+    let mut energy = direct;
+    energy["intervals"][0]["unit"] = "kWh".into();
+    energy["intervals"][0]["value"] = "14.25".into();
+    let (status, result) = call(app, json_request("POST", route, &energy)).await;
+    assert!(status.is_success(), "{result}");
 }
 
 /// An `SmgwSession` the compliance check finds nothing wrong with.
@@ -927,6 +1215,7 @@ async fn a_malo_update_refreshes_its_cached_bundesland() {
             axum::http::Request::post("/webhook").header("content-type", "application/json");
         for (name, value) in
             mako_service::webhook::headers(WEBHOOK_SECRET.as_bytes(), &id, ts, body.as_bytes())
+                .expect("sign fixture")
         {
             request = request.header(name, value);
         }
@@ -983,6 +1272,7 @@ async fn a_reading_order_names_the_role_that_ordered_it() {
             axum::http::Request::post("/webhook").header("content-type", "application/json");
         for (name, value) in
             mako_service::webhook::headers(WEBHOOK_SECRET.as_bytes(), &id, ts, body.as_bytes())
+                .expect("sign fixture")
         {
             request = request.header(name, value);
         }

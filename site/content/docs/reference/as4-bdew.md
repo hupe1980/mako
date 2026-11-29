@@ -1,12 +1,12 @@
 +++
 title = "BDEW AS4 Guide"
-description = "Configure makod for BDEW AS4-Profil 1.2 on asx-rs 0.19: one identity per MP-ID, the SM-PKI trust anchor, partners, the sender policy, and testing."
+description = "Configure makod for BDEW AS4-Profil 1.2 on asx 0.21: one identity per MP-ID, the SM-PKI trust anchor, partners, the sender policy, and testing."
 weight = 17
 +++
 AS4 has been the mandatory BDEW MaKo transport since **1 April 2024** (Strom, BK6-22-024)
 and **1 April 2025** (Gas, BK7-22-023). This guide covers operating `makod` on it.
 
-`makod` speaks AS4 through [`asx-rs`](https://crates.io/crates/asx-rs) 0.19 and its
+`makod` speaks AS4 through [`asx`](https://crates.io/crates/asx) 0.21 and its
 `Profile::bdew()` preset, which fixes every security and wire setting of BDEW
 AS4-Profil 1.2. Nothing in a `makod` configuration can relax it; what an operator
 configures is who the parties are and which PKI they belong to.
@@ -112,7 +112,7 @@ certificate a partner checks is the one issued to the MP-ID it reads in
 
 Every party loads its TLS key pair, a party that only receives included:
 `tls_cert_pem_file` / `tls_key_pem_file` become the party's
-`LocalParty::tls_identity`, an EC key, and `asx-rs`'s built-in client (OpenSSL)
+`LocalParty::tls_identity`, an EC key, and `asx`'s built-in client (OpenSSL)
 presents it on every connection to a partner MSH. BDEW AS4-Profil 1.2
 Kap. 2.2.6.1 (S. 10) states „Client-Authentifizierung ist ERFORDERLICH.", and the
 TLS certificate is the third of the Zertifikatstripel (Regelungen zum
@@ -124,7 +124,7 @@ partner address is a DNS name, never an IP address. A TLS refusal — an unknown
 CA, a host the certificate does not name, a revoked server certificate — is a
 transport error with nothing written: the outbox retries the same message.
 
-`asx-rs` owns no listener. Inbound, `--as4-addr` binds a plain HTTP listener, and
+`asx` owns no listener. Inbound, `--as4-addr` binds a plain HTTP listener, and
 the server side of mutual TLS belongs to the terminator in front of it. BDEW
 AS4-Profil 1.2 Kap. 2.2.6.1 binds that component as it binds the MSH: „Wenn die
 TLS-Verbindung nicht im AS4 Message-Handler, sondern in einer anderen Komponente
@@ -141,7 +141,7 @@ the terminator
 The repository ships no AS4 terminator configuration (`desk/deploy/` serves the
 Desk, not the AS4 port); whichever proxy an operator puts in front of
 `--as4-addr` carries these settings. It must pass the request through
-unaltered: `asx-rs` refuses a request with a repeated `Content-Type` header, and a
+unaltered: `asx` refuses a request with a repeated `Content-Type` header, and a
 MIME part with a repeated `Content-ID` or `Content-Type`, as malformed, so a
 proxy that adds its own `Content-Type` beside the sender's makes every message
 fail. makod's own AS4 route adds no header to the request.
@@ -152,7 +152,7 @@ fail. makod's own AS4 route adds no header to the request.
 every partner signer and every local signer must chain to it; the operator's own
 certificate is never an anchor. `as4.crl_signer_pem_file` is the SM-PKI
 CCRL-S(Root), which signs the indirect CRL of the Root-CA (BSI TR-03109-4
-§4.2.1); `asx-rs` checks that it chains to the root and asserts `cRLSign`.
+§4.2.1); `asx` checks that it chains to the root and asserts `cRLSign`.
 Outbound HTTP must reach the SM-PKI CRL distribution points (plain `http` is
 allowed for CRLs).
 
@@ -165,7 +165,7 @@ preflight, so `--check` reports what the boot would refuse:
 |---|---|
 | A `[[party]]` without `[party.as4]` beside one with it, or `--as4-addr` with none | Each MP-ID needs its own key pairs |
 | No `trust_anchor_pem_file`, `crl_signer_pem_file` or `message_id_domain` | No verification, no revocation check, no message id |
-| A signer that does not chain to the root, an expired certificate, a missing decrypter, a TLS key that is not EC | The `asx-rs` `Config` refusal names the setting and the section |
+| A signer that does not chain to the root, an expired certificate, a missing decrypter, a TLS key that is not EC | The `asx` `Config` refusal names the setting and the section |
 | A `[party.as4]` without `tls_cert_pem_file` / `tls_key_pem_file` | BDEW AS4-Profil 1.2 Kap. 2.2.6.1 (S. 10); Regelungen zum Übertragungsweg für AS4 2.6 Kap. 1.3 (S. 3) |
 | A `[party.as4]` signing, encryption or TLS certificate, or a partner signing or encryption certificate, whose subject OU is not that party's MP-ID, or that names no URI subject alternative name or several | Regelungen zum Übertragungsweg für AS4 2.6 Kap. 5.2 (S. 6) |
 | Two of a party's three certificates certifying one key pair, or a partner whose signing certificate certifies its encryption key | Kap. 2.3.4.4 — compared by key value, so a re-issued certificate over the same key is the same key pair |
@@ -176,7 +176,7 @@ preflight, so `--check` reports what the boot would refuse:
 | A `[[as4.partner]]` naming one of the deployment's own MP-IDs | A self-addressed message is delivered in-process |
 | `[[as4.partner]] quirks`, `as4.lenient_receipts` or `MAKOD_AS4_LENIENT_RECEIPTS` | No receipt relaxation exists — see [Receipts](#receipts) |
 
-The `asx-rs` refusals name the rule by its short form, `RzÜ AS4 2.6 Kap. n`;
+The `asx` refusals name the rule by its short form, `RzÜ AS4 2.6 Kap. n`;
 the finding in `GET /admin/einrichtung` and `--check-config` carries the full
 source. Each `de0004_ausnahme` entry is a startup warning there.
 
@@ -220,7 +220,7 @@ Kommunikationsdaten (PIDs 37000–37006 Strom, 37008–37014 Gas).
 
 ### Who may send
 
-`asx-rs` accepts a sender only when its signature verifies under the SM-PKI root
+`asx` accepts a sender only when its signature verifies under the SM-PKI root
 and its certificate's OU carries the claimed MP-ID (and, for a partner with pins,
 the signer is one of them). `[policy.as4] unbekannte_absender` decides about a
 sender that is **not** a `[[as4.partner]]`:
@@ -274,7 +274,7 @@ sequenceDiagram
     participant P as Partner MSH
     participant TLS as TLS terminator
     participant RL as makod rate limits
-    participant ASX as asx-rs Inbound
+    participant ASX as asx Inbound
     participant H as makod handler
     participant D as Dedup store
 
@@ -290,8 +290,10 @@ sequenceDiagram
         ASX-->>P: 503
     else first seen
         ASX->>H: Verified UserMessage
-        Note over H: sender policy, evidence, UNB DE0010/DE0004, EDIFACT or Redispatch XML dispatch
+        Note over H: sender policy, UNB checks, payload validation
         alt Ok
+            ASX->>H: signed receipt and audit leg
+            H->>H: retain receipt and dispatch routed EDIFACT at its signed time
             ASX->>D: accept
             ASX-->>P: signed receipt (NRR)
         else refused after its dead letter
@@ -306,8 +308,17 @@ sequenceDiagram
 
 An unsigned message is answered `EBMS:0103`, a signature that does not verify
 `EBMS:0101`, a decryption failure `EBMS:0102`. Accepted dedup keys are kept for
-8 days: `asx-rs` 0.19 accepts an `eb:Timestamp` up to 7 days old and requires
+8 days: `asx` 0.21 accepts an `eb:Timestamp` up to 7 days old and requires
 the store to remember accepted keys at least that long.
+
+Each local MP-ID retains the signed receipt for every accepted delivery and retransmission. The first accepted leg supplies the timestamp for all routed EDIFACT messages in the interchange. Compare its receipt ID and timestamp with the partner’s copy. A duplicate can have a different receipt ID and time. GPKE Teil 1, chapter 7, p. 27 uses the positive Zustellquittung for ÜT and ÜZ.
+
+A Lieferbeginn confirmation with an open incumbent inquiry uses native AS4,
+including delivery to a hosted applicant. Configure the applicant as a partner
+so the sender can obtain and retain its signed receipt. If that receipt is
+missing, the dependent 55037 stays held. The NB case keeps the first retained
+evidence for each leg. A completed internal delivery is labeled local.
+[GPKE Teil 2, chapter 2.1.2 step 10, pp. 23–24](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_GPKE_Teil2_Lesefassung.pdf?__blob=publicationFile&v=1#page=23)
 
 One limit, `mako_as4::constants::MAX_MESSAGE_BYTES` (64 MiB), bounds both the
 request an inbox reads and what its payloads decompress to: gzip expanding the
@@ -332,7 +343,7 @@ sequenceDiagram
     autonumber
     participant OB as Outbox worker
     participant S as makod sender
-    participant ASX as asx-rs As4
+    participant ASX as asx As4
     participant P as Partner MSH
 
     OB->>OB: record first_attempt_at once, durably
@@ -381,7 +392,7 @@ to the partner.
 
 ## Testing with a test SM-PKI
 
-The tests use `asx::testkit` (the `test-util` feature of `asx-rs`, a
+The tests use `asx::testkit` (the `test-util` feature of `asx`, a
 dev-dependency only): `TestCa::sm_pki()` plays the SM-PKI root and
 `bdew_party_at(mp_id, url)` issues separate BrainpoolP256r1 signing, encryption
 and TLS key pairs with the MP-ID as OU and `url` as the one URI subject
@@ -394,7 +405,7 @@ a real MSH on 127.0.0.1 that requires a client certificate, reached by
 
 ```toml
 [dev-dependencies]
-asx-rs = { version = "0.19", features = ["test-util"] }
+asx = { version = "0.21", features = ["test-util"] }
 ```
 
 ```rust
@@ -467,11 +478,11 @@ Material that does not build is logged and the running clients stay.
 
 | Rule | Kap., S. | In makod |
 |---|---|---|
-| Signing, encryption and TLS certificate form one Zertifikatstripel | 1.3, S. 3 | Three key pairs per `[party.as4]`, distinct by key value (`asx-rs` `build()`); no party without its TLS pair |
+| Signing, encryption and TLS certificate form one Zertifikatstripel | 1.3, S. 3 | Three key pairs per `[party.as4]`, distinct by key value (`asx` `build()`); no party without its TLS pair |
 | The AS4 address is taken from the certificate's URI alternative name | 2, S. 4 | Omitted, `endpoint` is taken from it; set, it must equal it |
 | Exchange and enter communication data within 3 Werktage, keep a path 3 years, announce a change 10 Werktage ahead | 2, S. 4 | The operator's |
 | A partner's expired or revoked certificate is replaced from the CA | 2.2, S. 5 | The monitor reports partner certificates too; the replacement is the operator's |
-| TLS uses SNI | 3, S. 5 | `asx-rs` sends the host name; a partner address on an IP address is refused |
+| TLS uses SNI | 3, S. 5 | `asx` sends the host name; a partner address on an IP address is refused |
 | One path with one endpoint between two MP-IDs | 4, S. 5 | One `[[as4.partner]]` per MP-ID, one inbox per `[[party]]` |
 | Messages under any valid published certificate of an MP-ID are processed | 4, S. 5 | Several `signing_cert_pem_files`; retired decryption keys |
 | A failed delivery is repeated within the process Fristen | 4, S. 5 | The outbox retries the same message for 72 hours |
@@ -480,11 +491,11 @@ Material that does not build is logged and the running clients stay.
 | Successor 10 Werktage before expiry; both generations processed in the overlap | 5.3, S. 6 | Warning window ≥ 14 days; restart-free rotation keeps the replaced decryption key |
 | CRL revocation; a CA without a CRL for 3 days is distrusted | 5.4, S. 7 | `Profile::bdew()`; `crl_signer_pem_file` |
 | `PartProperties` `BDEWDocumentType`, `BDEWApplicationReference`, `BDEWDocumentDate`, `BDEWDocumentNo`; three not used | 6, S. 7 | Set on every outbound payload from the EDIFACT envelope; recorded inbound |
-| Test service before the first exchange | 7.1, S. 7 | Received and receipted by `asx-rs`; sending one is the operator's |
-| Service MP and the fixed Action; no pre-compressed file; one file per message | 7.2, S. 8 | `BdewAction::service`; gzip by `asx-rs` only; one payload |
+| Test service before the first exchange | 7.1, S. 7 | Received and receipted by `asx`; sending one is the operator's |
+| Service MP and the fixed Action; no pre-compressed file; one file per message | 7.2, S. 8 | `BdewAction::service`; gzip by `asx` only; one payload |
 | Success only on a synchronous NRR | 7.3, S. 8 | The outbox acknowledges a receipt with verified NonRepudiationInformation only; no setting relaxes it |
-| Processing stops for a revoked or invalid certificate | 8, S. 8 | `asx-rs` chain, validity and CRL check |
-| `EBMS:0101`, `EBMS:0102`, `EBMS:0103` | 9, S. 10 | `asx-rs` answers each |
+| Processing stops for a revoked or invalid certificate | 8, S. 8 | `asx` chain, validity and CRL check |
+| `EBMS:0101`, `EBMS:0102`, `EBMS:0103` | 9, S. 10 | `asx` answers each |
 
 ### What the general Regelungen zum Übertragungsweg 1.11 binds
 
@@ -600,7 +611,7 @@ Static `--maloid-partner GLN=URL` entries always take priority.
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Startup refuses an identity "does not build" | The `asx-rs` message names the setting | A signer outside `trust_anchor_pem_file`, a certificate without the MP-ID in its OU or without exactly one URI subject alternative name, a partner `endpoint` other than its certificate's address, an expired certificate |
+| Startup refuses an identity "does not build" | The `asx` message names the setting | A signer outside `trust_anchor_pem_file`, a certificate without the MP-ID in its OU or without exactly one URI subject alternative name, a partner `endpoint` other than its certificate's address, an expired certificate |
 | Sends fail with a transport error naming TLS | The handshake was refused before anything was written | The partner's server certificate does not chain to the SM-PKI root, does not name the host, or is revoked; the outbox retries for 72 hours |
 | Every inbound message refused as malformed behind a proxy | A repeated `Content-Type` | The terminator in front of `--as4-addr` must pass the request through unaltered |
 | Counterparty rejects our signature | Its OU check fails | The signing certificate of the MP-ID in UNB DE0004 must carry that MP-ID as OU |

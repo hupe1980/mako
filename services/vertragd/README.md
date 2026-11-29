@@ -45,6 +45,8 @@ just test-vertragd-db
 A Kündigung or Tarifwechsel that misses its Frist is refused `422` with
 `fruehestens` and the `rechtsgrundlage`.
 
+For an online order, HTTP 422 `lieferbeginn_zu_frueh` returns the latest of the frozen offer minimum, the market Vorlauffrist and the applicable withdrawal restriction in `fruehestens`. The requested date may be changed and the order resubmitted.
+
 Every `de.mako.vertrag.*` delivery links its published JSON Schema through
 `dataschema`. Contract events use the Vertrag UUID as both `subject` and
 `correlationid`. Order and Widerruf events use the caller’s `bestellreferenz`

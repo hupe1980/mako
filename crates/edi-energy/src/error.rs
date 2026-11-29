@@ -137,8 +137,8 @@ pub enum Error {
     #[error("malformed segment {0}")]
     MalformedSegment(&'static str),
 
-    /// The BGM document-identifier field (Pruefidentifikator) was not present.
-    #[error("Pruefidentifikator not found in BGM segment")]
+    /// The message carries no detectable Prüfidentifikator.
+    #[error("Pruefidentifikator not found in message")]
     MissingPruefidentifikator,
 
     /// A parsed Pruefidentifikator is outside the valid 5-digit range (10000–99999).
@@ -147,16 +147,10 @@ pub enum Error {
     #[error("invalid Pruefidentifikator {0}: must be a 5-digit code in the range 10000–99999")]
     InvalidPruefidentifikatorRange(u32),
 
-    /// The Pruefidentifikator field is not a decimal integer at all.
-    ///
-    /// The raw field value is not included in `Display` output to avoid GDPR-sensitive
-    /// data (process codes) leaking into operator logs.  Access via `raw_value` field
-    /// for diagnostic purposes.  This is distinct from
-    /// [`Error::InvalidPruefidentifikatorRange`] so callers can cleanly distinguish
-    /// "wrong number" from "not a number".
-    #[error("Pruefidentifikator field is not a decimal integer (non-numeric content in BGM)")]
+    /// A textual Prüfidentifikator must consist of five ASCII digits.
+    #[error("Pruefidentifikator must consist of five ASCII digits")]
     InvalidPruefidentifikatorFormat {
-        /// The raw non-numeric field value.  Not emitted in `Display`; available for debugging.
+        /// Original field value, omitted from the displayed error.
         raw_value: String,
     },
 

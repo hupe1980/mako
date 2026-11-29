@@ -13,7 +13,7 @@ use std::sync::Arc;
 use mako_engine::{ids::TenantId, store_slatedb::SlateDbStore};
 use makod::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};
 
-const OWN: &str = "9900001000001";
+const OWN: &str = "4078901000029";
 
 /// A Marktlokation for the families whose skeleton leaves `LOC+172` empty.
 const MALO: &str = "51238696781";
@@ -58,7 +58,7 @@ async fn dispatcher() -> EdifactIngestDispatcher {
         Arc::new(store.clone()),
         store.as_snapshot_store(),
         100,
-        TenantId::from_tenant(OWN),
+        TenantId::from_tenant("stadtwerke-test"),
     )
 }
 
@@ -135,8 +135,8 @@ async fn a_live_eog_zuordnung_still_blocks_the_malo() {
 #[tokio::test]
 async fn a_settled_messwerte_delivery_does_not_block_the_next_one() {
     second_spawns_of(
-        located(edi_energy::MessageType::Mscons, 13018),
-        13018,
+        located(edi_energy::MessageType::Mscons, 13025),
+        13025,
         "gpke-messwerte",
     )
     .await;
@@ -171,7 +171,7 @@ async fn settled_then_second_spawns<W>(
         Arc::new(store.clone()),
         store.as_snapshot_store(),
         100,
-        TenantId::from_tenant(OWN),
+        TenantId::from_tenant("stadtwerke-test"),
     );
     let first = d
         .dispatch(&msg, workflow, pid, time::OffsetDateTime::now_utc())
@@ -187,7 +187,7 @@ async fn settled_then_second_spawns<W>(
     };
     let identity = store
         .as_process_registry()
-        .lookup_correlated(TenantId::from_tenant(OWN), &key)
+        .lookup_correlated(TenantId::from_tenant("stadtwerke-test"), &key)
         .await
         .expect("lookup")
         .into_iter()
@@ -203,6 +203,18 @@ async fn settled_then_second_spawns<W>(
             .await
             .expect("the process settles");
     }
+    // Each issued 55010 has its own IDE+24. A repeated reference still
+    // belongs to the settled inquiry and cannot open a second LF process.
+    let msg = if pid == 55010 {
+        let duplicate = d
+            .dispatch(&msg, workflow, pid, time::OffsetDateTime::now_utc())
+            .await;
+        assert!(!matches!(duplicate, Ok(IngestOutcome::Spawned { .. })));
+        let wire = String::from_utf8(skeleton(edi_energy::MessageType::Utilmd, pid)).unwrap();
+        edi_energy::parse(wire.replacen("IDE+24+", "IDE+24+NEXT", 1).as_bytes()).unwrap()
+    } else {
+        msg
+    };
     let second = d
         .dispatch(&msg, workflow, pid, time::OffsetDateTime::now_utc())
         .await;

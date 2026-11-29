@@ -8,6 +8,7 @@
   "schema_version": 2,
   "source": {
     "file": "REMADV_MIG_2.9e.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "0076cc6de841f705f82463a0a96b546a4487c7a9cc78c87b877b295b0a72e964",
     "title": "REMADV MIG 2.9e"
   },

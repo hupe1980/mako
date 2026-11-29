@@ -282,6 +282,7 @@ CREATE TABLE malo_netznutzungsdaten (
     betriebszustand              TEXT CHECK (betriebszustand IN ('REGELBETRIEB', 'GESPERRT')),
     -- UTILMD `DTM+Z21` format 106 (MMDD).
     abrechnungstermin            TEXT CHECK (abrechnungstermin ~ '^(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])$'),
+    abrechnungsjahresbeginn      DATE,
     naechste_abrechnung_jahr     INTEGER CHECK (naechste_abrechnung_jahr BETWEEN 2000 AND 2999),
     -- UTILMD MIG Gas `DTM+Z22` DE 2380: „Erlaubte Einträge: 1 3 6 12".
     abrechnungsintervall_monate  SMALLINT CHECK (abrechnungsintervall_monate IN (1, 3, 6, 12)),
@@ -447,13 +448,9 @@ CREATE INDEX versorgungsstatus_eog
 -- ausreichend großer Prozentsatz frei geworden?" — rather than on one
 -- supplier's answer. Four of that tree's six outcomes exist only there.
 --
--- 'Angekuendigt' rows are pending Anmeldungen. There can be several: E_0622
--- Prüfschritt 70 refuses the second one with A06, but the projection has to
--- hold it to decide that, and 55038 / 44038 „Aufhebung einer zukünftigen
--- Zuordnung" addresses an LFZ that is exactly such a row.
+-- Pending Anmeldungen remain distinct so E_0622 can identify competing suppliers.
 --
--- An assignment that has ended is deleted; its trace is the
--- versorgungsstatus_history snapshot, which carries the whole list as JSONB.
+-- A displaced assignment keeps its inclusive effective end and its originating process.
 
 CREATE TABLE lf_zuordnung (
     id                BIGSERIAL   PRIMARY KEY,
@@ -479,18 +476,32 @@ CREATE TABLE lf_zuordnung (
     -- fail-safe reading of a message that stated a share and no ID.
     CONSTRAINT lf_zuordnung_tranche_unter_100
         CHECK (tranche_id IS NULL OR prozent < 100),
-    status            TEXT        NOT NULL CHECK (status IN ('Angekuendigt', 'Aktiv')),
+    status            TEXT        NOT NULL CHECK (status IN ('Angekuendigt', 'Aktiv', 'Abgeloest')),
     zuordnungsbeginn  DATE,
     zuordnungsende    DATE,
+    CHECK (zuordnungsbeginn <= zuordnungsende),
+    CHECK (status <> 'Abgeloest' OR zuordnungsende IS NOT NULL),
     process_id        UUID,
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
 
-    -- NULLS NOT DISTINCT so the untranchierte case (tranche_id IS NULL) is one
-    -- assignment per (MaLo, LF, status) rather than unboundedly many.
-    UNIQUE NULLS NOT DISTINCT (tenant, malo_id, lf_mp_id, tranche_id, status),
     FOREIGN KEY (malo_id, tenant) REFERENCES versorgungsstatus (malo_id, tenant)
         ON DELETE CASCADE
 );
+
+-- Separate Anmeldungen can name the same supplier and Tranche.
+CREATE UNIQUE INDEX lf_zuordnung_pending ON lf_zuordnung
+    (tenant, malo_id, lf_mp_id, tranche_id, process_id) NULLS NOT DISTINCT
+    WHERE status = 'Angekuendigt';
+-- A named Tranche has one confirmed holder on any one day. A supplier
+-- can hold it again in a disjoint interval.
+ALTER TABLE lf_zuordnung ADD CONSTRAINT lf_zuordnung_tranche_interval
+    EXCLUDE USING gist (tenant WITH =, malo_id WITH =, tranche_id WITH =,
+        daterange(zuordnungsbeginn, zuordnungsende, '[]') WITH &&)
+    WHERE (status <> 'Angekuendigt' AND tranche_id IS NOT NULL);
+-- A newly formed percentage share may have no assigned Tranchen-ID yet.
+CREATE UNIQUE INDEX lf_zuordnung_active_unnamed_share ON lf_zuordnung
+    (tenant, malo_id, lf_mp_id, process_id) NULLS NOT DISTINCT
+    WHERE status = 'Aktiv' AND tranche_id IS NULL AND prozent < 100;
 
 -- The projection is read per MaLo on every decision.
 CREATE INDEX lf_zuordnung_malo ON lf_zuordnung (tenant, malo_id);
@@ -506,10 +517,8 @@ CREATE INDEX lf_zuordnung_lf ON lf_zuordnung (tenant, lf_mp_id, status);
 -- remainder as a *fact*, and it reaches `netzbilanzd` as a balancing sum that is
 -- simply too large.
 --
--- **`Aktiv` only.** Competing announcements are deliberately representable —
--- `E_0622` Prüfschritt 70 refuses a second Anmeldung with `A06`, and 55038 /
--- 44038 addresses such an LFZ — so two 100 % `Angekuendigt` rows are normal. An
--- `Aktiv` row is deleted when the supply ends, so that set is what is in force.
+-- Competing applications reserve no share. Confirmed shares count together
+-- only on days their effective intervals overlap.
 --
 -- `DEFERRABLE INITIALLY IMMEDIATE`: every write path either only grows the sum
 -- or shrinks it first, so a per-statement check names the offending row. A
@@ -532,9 +541,22 @@ BEGIN
                    CASE WHEN TG_OP <> 'INSERT' THEN OLD.malo_id END
         ) AS beruehrt WHERE t IS NOT NULL
     LOOP
-        SELECT coalesce(sum(prozent), 0) INTO anteil
-          FROM lf_zuordnung
-         WHERE tenant = ziel.t AND malo_id = ziel.m AND status = 'Aktiv';
+        -- At each boundary, apply all starts and ends together. The running
+        -- total includes both ends of a civil-date interval.
+        WITH bounds AS (
+            SELECT coalesce(zuordnungsbeginn, '-infinity'::date) AS starts,
+                   zuordnungsende AS ends, prozent
+              FROM lf_zuordnung
+             WHERE tenant = ziel.t AND malo_id = ziel.m
+               AND status IN ('Aktiv', 'Abgeloest')
+        ), changes AS (
+            SELECT starts AS day, prozent AS delta FROM bounds
+            UNION ALL
+            SELECT ends + 1, -prozent FROM bounds WHERE ends IS NOT NULL
+        ), totals AS (
+            SELECT sum(sum(delta)) OVER (ORDER BY day) AS held FROM changes GROUP BY day
+        )
+        SELECT max(held) INTO anteil FROM totals;
         IF anteil > 100 THEN
             RAISE EXCEPTION
                 'lf_zuordnung_sums_to_the_whole: Marktlokation % is allocated % %% across its active Tranchen',

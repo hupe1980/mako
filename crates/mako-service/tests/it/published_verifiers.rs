@@ -1,24 +1,7 @@
-//! Guard: every webhook-signature description an integrator can read matches
-//! what [`mako_service::webhook::sign`] produces, and every printed verifier
-//! accepts a real delivery.
-//!
-//! An integrator builds a receiver from the page, not from this crate. A page
-//! describing another construction — one `sha256=<hex>` header over the body —
-//! produces a verifier that refuses every delivery, or a Kafka head-end whose
-//! records are all dropped as forged, and nothing on mako's side notices: the
-//! sender is correct, the receiver is wrong, and the receiver is someone else's.
-//!
-//! Two checks, because a page can be wrong in prose and in code:
-//!
-//! 1. no page that names `webhook-signature` describes the `sha256=` shape;
-//! 2. every Python block that reads `webhook-signature` is run, as printed,
-//!    against a delivery this crate signed — it must accept it and refuse the
-//!    same delivery with one byte of the body changed.
-//!
-//! `python3` is required: the gate already needs it for `makotest`.
+//! Published webhook receivers delegate signature and freshness checks to Standard Webhooks.
+//! The sender and both receiver SDKs use the shared interoperability vector.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// The repository root, from this test's own location.
 fn repo_root() -> PathBuf {
@@ -133,144 +116,57 @@ fn a_planted_hex_signature_paragraph_is_found() {
     assert_eq!(pages_describing_a_hex_body_signature(&planted).len(), 1);
 }
 
-/// Run one printed verifier against one delivery; `true` when it accepts.
-///
-/// The verifier is called by keyword with whichever of `body`, `secret` and
-/// `headers` it declares — the printed functions agree on those names and
-/// differ in order. A verifier accepts by returning something truthy (`True`,
-/// or the id to deduplicate on) and refuses by returning falsy or raising.
-fn python_accepts(verifier: &str, secret: &str, headers: &[(&str, String)], body: &[u8]) -> bool {
-    const HARNESS: &str = r#"
-import base64, inspect, json, sys
-src = sys.stdin.read()
-ns = {}
-exec(compile(src, "<verifier>", "exec"), ns)
-fns = [f for f in ns.values()
-       if inspect.isfunction(f) and f.__code__.co_filename == "<verifier>"]
-assert len(fns) == 1, "a verifier block defines exactly one function"
-args = json.loads(sys.argv[1])
-given = {"body": base64.b64decode(args["body"]),
-         "secret": args["secret"],
-         "headers": args["headers"]}
-params = inspect.signature(fns[0]).parameters
-missing = [p for p in params if p not in given]
-assert not missing, "the verifier takes parameters the harness cannot supply: %r" % missing
-try:
-    ok = bool(fns[0](**{p: given[p] for p in params}))
-except Exception:
-    ok = False
-print("ACCEPT" if ok else "REFUSE")
-"#;
-    use base64::Engine as _;
-    let args = serde_json::json!({
-        "secret": secret,
-        "body": base64::engine::general_purpose::STANDARD.encode(body),
-        "headers": headers.iter().cloned().collect::<std::collections::BTreeMap<_, _>>(),
-    });
-    let mut child = Command::new("python3")
-        .arg("-c")
-        .arg(HARNESS)
-        .arg(args.to_string())
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("python3 is required to run the printed webhook verifiers");
-    {
-        use std::io::Write as _;
-        child
-            .stdin
-            .take()
-            .expect("stdin is piped")
-            .write_all(verifier.as_bytes())
-            .expect("the verifier is written to python3");
-    }
-    let out = child.wait_with_output().expect("python3 runs");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success(),
-        "the harness failed on this verifier:\n{verifier}\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    stdout.trim() == "ACCEPT"
-}
-
-/// The Python verifier blocks the pages print: those defining a function over
-/// an HMAC.
-fn printed_verifiers(pages: &[(String, String)]) -> Vec<(String, String)> {
-    pages
+fn custom_verifiers(pages: &[(String, String)]) -> Vec<String> {
+    let mut found = Vec::new();
+    for (page, md) in pages
         .iter()
-        .flat_map(|(name, md)| {
-            fenced_blocks(md, "python")
-                .into_iter()
-                .filter(|(_, b)| b.contains("hmac") && b.contains("def "))
-                .map(move |(line, b)| (format!("{name}:{line}"), b))
-        })
-        .collect()
-}
-
-#[test]
-fn every_printed_verifier_accepts_a_real_delivery_and_refuses_a_tampered_one() {
-    let verifiers = printed_verifiers(&read_pages());
-    assert!(
-        verifiers
-            .iter()
-            .any(|(at, _)| at.starts_with("site/content/docs/architecture/erp-integration.md")),
-        "the ERP integration page prints the verifier; the extraction must find it"
-    );
-
-    // A secret the subscription module issues (`whsec_` + base64 key, signed
-    // with the decoded key) and a plain one: a printed verifier must hold for
-    // both, or an integrator copying it rejects every real delivery.
-    let issued = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
-    let id = "de.mako.markt.malo.updated/3f2b0c1e-7a4d-4e5f-9b8a-1c2d3e4f5a6b";
-    let ts = time::OffsetDateTime::now_utc().unix_timestamp();
-    let body = br#"{"specversion":"1.0","type":"de.mako.markt.malo.updated"}"#;
-
-    let mut tampered = body.to_vec();
-    tampered[2] ^= 0x01;
-
-    let mut wrong = Vec::new();
-    for secret in [issued, "plain-test-secret"] {
-        let headers: Vec<(&str, String)> = mako_service::webhook::headers(
-            &mako_service::webhook::signing_key(secret),
-            id,
-            ts,
-            body,
-        )
-        .into();
-        for (at, verifier) in &verifiers {
-            if !python_accepts(verifier, secret, &headers, body) {
-                wrong.push(format!(
-                    "{at}: refuses a delivery `webhook::sign` produced for `{secret}`"
-                ));
-            }
-            if python_accepts(verifier, secret, &headers, &tampered) {
-                wrong.push(format!("{at}: accepts a delivery whose body was changed"));
+        .filter(|(_, md)| md.contains("webhook-signature"))
+    {
+        for lang in ["python", "javascript", "typescript"] {
+            for (line, code) in fenced_blocks(md, lang) {
+                if code.contains("hmac.new(") || code.contains("createHmac(") {
+                    found.push(format!("{page}:{line}"));
+                }
             }
         }
     }
+    found
+}
+
+#[test]
+fn published_receivers_use_the_standard_webhooks_sdk() {
+    let violations = custom_verifiers(&read_pages());
     assert!(
-        wrong.is_empty(),
-        "printed verifiers that do not hold:\n{}",
-        wrong.join("\n")
+        violations.is_empty(),
+        "custom webhook verifiers: {violations:?}"
     );
 }
 
-/// The harness has to be able to tell a wrong verifier from a right one.
 #[test]
-fn a_planted_hex_verifier_is_refused_by_the_harness() {
-    let planted = r#"
-import hmac, hashlib
+fn both_forms_of_a_handwritten_webhook_signature_are_detected() {
+    let markdown = "webhook-signature
+```python
+hmac.new(key, body)
+```
+```typescript
+createHmac(key)
+```";
+    assert_eq!(
+        custom_verifiers(&[("fixture".into(), markdown.into())]),
+        ["fixture:2", "fixture:5"]
+    );
+}
 
-def verify(body: bytes, secret: str, headers) -> bool:
-    received = headers["webhook-signature"].removeprefix("sha256=")
-    expected = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, received)
-"#;
-    let secret = "s";
-    let ts = time::OffsetDateTime::now_utc().unix_timestamp();
-    let headers: Vec<(&str, String)> =
-        mako_service::webhook::headers(secret.as_bytes(), "id", ts, b"{}").into();
-    assert!(!python_accepts(planted, secret, &headers, b"{}"));
+#[test]
+fn the_receivers_vector_is_a_delivery_from_the_mako_signer() {
+    let vector: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/webhook.json")).unwrap();
+    let headers = mako_service::webhook::configured_headers(
+        vector["credential"].as_str().unwrap(),
+        vector["id"].as_str().unwrap(),
+        vector["timestamp"].as_i64().unwrap(),
+        vector["body"].as_str().unwrap().as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(headers[2].1, vector["signature"]);
 }

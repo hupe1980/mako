@@ -179,10 +179,9 @@ export const en: Katalog = {
     liste: "Overdue Fristen",
     fehler: "The Fristen could not be read",
     leer: "No Frist overdue.",
-    leerText: "Every open process is within its Antwortfrist.",
     zeile: (pid, zustand) => `PID ${pid} · ${zustand}`,
     mindestens: (n, dienst) => `At least ${n} — ${dienst} returns no more at once.`,
-    prozessOeffnen: "Open every process of the MaLo",
+    prozessOeffnen: "Open process record",
     feld: {
       malo: "MaLo",
       pid: "PID",
@@ -859,7 +858,14 @@ export const en: Katalog = {
     art: { gehalten: "Answer settled", eskaliert: "Answer open" },
     prozess: (id) => `Process ${id}`,
     entschieden: "Decided.",
-    entschiedenText: (dienst, an) => `${dienst} passed the answer to ${an}.`,
+    entschiedenText: "Your decision is recorded.",
+    meldefrist: "Notice deadline",
+    versuchFehler: (at) => `The handoff failed at ${at}. The delivery service will try again.`,
+    versand: {
+      confirmation: "The confirmation is awaiting delivery. You can leave this approval.",
+      supplier_notice:
+        "The delivery service has accepted the confirmation. The notice to the previous supplier is awaiting handoff.",
+    },
     entscheidenBis: "decide by",
     entscheidung: "Decision",
     verweigert: (dienst) => `${dienst} doesn't let you decide this`,
@@ -967,6 +973,19 @@ export const en: Katalog = {
     begonnen: "Started",
     letztes: "Last event",
     antwortfrist: "Antwortfrist",
+    messlokation: "Messlokation",
+    gmsb: "Announcing gMSB",
+    adressierteMpId: "Addressed MP-ID",
+    vorabinfoRef: "Document number (BGM)",
+    vorgangsnummer: "Vorgangsnummer (CNI)",
+    antwortpflicht: "Business answer",
+    antwortzeit: "Answer time",
+    antwortkontext: {
+      owed: "Answer from your wMSB",
+      expected: "Answer from the wMSB to your gMSB",
+      informational: "Informational copy",
+      unresolved: "Answer responsibility unresolved",
+    },
     stand: "As of",
     standJetzt: "As of now",
     standZu: (wann) => `As of ${wann}`,
@@ -1070,6 +1089,8 @@ export const en: Katalog = {
     keineVersorgung: "No supply is recorded for this Marktlokation.",
     seitBis: (von, bis) => (bis ? `${von} – ${bis}` : `since ${von}`),
     lieferant: (mp) => `Lieferant ${mp}`,
+    lieferbeginn: (day) => `from ${day}`,
+    lieferende: (day) => `through ${day}`,
     angekuendigt: "announced",
     lieferstatus: {
       Beliefert: "Supplied",
@@ -1139,8 +1160,8 @@ export const en: Katalog = {
     beantwortet: "Answered",
     verspaetung: "Delay",
     antwort: "Antwortcode",
-    ausserhalb: (ohneFrist, unbestimmt) =>
-      `Not counted: ${ohneFrist} without a Frist, ${unbestimmt} with no determinable debtor of the answer.`,
+    ausserhalb: (ohneFrist, unbestimmt, eingang) =>
+      `Not counted: ${ohneFrist} without a Frist, ${unbestimmt} with undetermined responsibility, ${eingang} without a confirmed wMSB receipt time.`,
     kategorien: {
       fristgerecht: "within the Frist",
       verspaetet: "late",
@@ -1148,6 +1169,7 @@ export const en: Katalog = {
       offen: "still open",
       abgebrochen: "aborted",
       ohne_frist: "without a Frist",
+      eingang_unbestaetigt: "wMSB receipt time unknown",
       schuldner_unbestimmt: "debtor undetermined",
     },
     vonProzess: "Open counterparty",
@@ -1281,6 +1303,25 @@ export const en: Katalog = {
     zeileGuthaben: "Credits due",
   },
   klaerfall: {
+    zustellbelege: {
+      fallOeffnen: "Open originating case",
+      ereignis: "Originating event",
+      pid: "PID",
+      belege: "Lieferbeginn delivery evidence",
+      bestaetigung: "Confirmation to the new supplier",
+      beendigung: "End of assignment for the incumbent supplier",
+      ausstehend: "Awaiting delivery evidence",
+      unlesbar: "Delivery evidence is temporarily unavailable. This view refreshes automatically.",
+      signiert: "Signed AS4 receipt",
+      lokal: "Delivered locally",
+      details: "Evidence details",
+      empfaenger: (mp: string) => `Recipient · ${mp}`,
+      unbekannt: "Recipient unavailable",
+      outbox: "Outbox ID",
+      nachricht: "Message ID",
+      quittung: "Receipt ID",
+    },
+    versandOeffnen: "View approval delivery status",
     copyLink: "Copy case link",
     linkCopied: "Case link copied.",
     copyManually: "Copy the case link from this field.",
@@ -1578,15 +1619,53 @@ export const en: Katalog = {
     },
   },
   codes: {
+    tranche_assignment_unresolved:
+      "Check the Tranche’s parent Marktlokation and its share on the assignment date.",
+    tranche_percentage_unresolved:
+      "Resolve the Tranche size before contacting the incumbent suppliers.",
+    tranche_inquiry_ambiguous:
+      "Match each inquiry to its Tranche. This supplier holds several shares.",
+    supplier_assignment_ambiguous:
+      "Identify the incumbent supplier on the requested assignment date before sending the inquiry.",
+    supplier_end_unresolved:
+      "Check the incumbent supplier’s end date, the reply time, transaction reason and metering equipment before confirming this registration.",
+    tranche_notice_roster:
+      "Review all incumbent suppliers and their shares on the assignment date before sending the notice.",
+    tranche_competing_registration:
+      "Review the other pending registration on this Marktlokation before deciding on the new Tranche.",
+    invalid_process_subject: "The Anmeldung requires its originating process ID.",
     payment_already_assigned: "Someone has already assigned this payment.",
     begruendung_required: "Sending another command than proposed needs a reason.",
     command_not_allowed: "This command is not allowed for the Klärfall.",
     no_correction: "The Prozessüberwachung proposes no correction for this Klärfall.",
+    approval_delivery_pending:
+      "The approval is recorded. The delivery service is processing the notice.",
     case_closed: "This Klärfall is already closed.",
     pruefung_abgelehnt:
       "The check refused this decision — it would send a message that breaks a rule. Change the decision.",
     nicht_geprueft: "This decision could not be checked, so it is not sent. Try again shortly.",
     json_required: "The decision did not arrive as JSON and was not accepted. Reload the page.",
+    push_session_conflict:
+      "This delivery ID already belongs to different readings or a different endpoint. Use a separate ID for the new delivery.",
+    invalid_reading_source:
+      "Use a delivery source such as API_IMPORT. Submit corrections through the correction action.",
+    gas_conversion_factors_required: "Supply a positive Brennwert and Zustandszahl for gas volume.",
+    sharing_quarter_unavailable:
+      "A billable quarter is missing. See Details for the Messlokation and time.",
+    sharing_roster_unavailable:
+      "The recorded evidence cannot establish who participated during this period.",
+    sharing_roster_changes:
+      "The sharing arrangement changes during this period. Split the window at the validity boundary.",
+    sharing_rule_conflict: "This sharing agreement is already recorded. Check its validity period.",
+    SHARING_ALLOCATION_MISSING: "There is no allocation for this MaLo. Check the agreement.",
+    SHARING_ALLOCATION_INCOMPLETE:
+      "The credit is missing billable quarters. Check the period in Details.",
+    SHARING_ALLOCATION_REFUSED:
+      "The allocation was refused. Check the agreement for the billing period.",
+    mixed_tier_batch:
+      "The readings span the archive boundary. Split the delivery at the instant shown under Details.",
+    reading_refused:
+      "The readings could not be stored as supplied. Check the reason under Details.",
     process_not_found:
       "No process is known under this key. Check the spelling — or the message has not arrived yet.",
     creditor_name_not_configured:
@@ -1603,6 +1682,21 @@ export const en: Katalog = {
       "The key matches more than one process. Search more precisely, by the process ID for one.",
     duplicate_process: "A process already runs for this case.",
     role_not_configured: "This role is not set up in the deployment.",
+    notice_window_closed:
+      "The notice window for the approved changeover has closed. Review the process before notifying further market partners.",
+    lieferbeginn_nicht_berechenbar:
+      "The earliest Lieferbeginn cannot be calculated for these details. Check the contract dates.",
+    VORLAUFFRIST_VIOLATION:
+      "The requested date is too early. Use the earliest date from the check.",
+    lieferbeginn_zu_frueh:
+      "The proposed Lieferbeginn leaves insufficient lead time for this order.",
+    sperrauftrag_ungueltig: "Check the disconnection order for missing or invalid details.",
+    INVALID_MALO_ID: "The market location ID is invalid. Check its eleven digits and check digit.",
+    invalid_event_time: "The receipt timestamp is missing or invalid.",
+    sparte_ungueltig: "Choose electricity or gas.",
+    sperrtermin_nicht_berechenbar:
+      "The deadline for this Sperrtermin cannot be calculated. Check the date.",
+    insufficient_lead_time: "Choose a later changeover date to allow the required lead time.",
     invalid_payload: "The details do not match what the process requires.",
     not_implemented: "The market communication cannot do this yet.",
     engine_error: "The market communication could not process the request.",

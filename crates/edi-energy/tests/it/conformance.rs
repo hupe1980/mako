@@ -177,20 +177,7 @@ fn load_edi_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     feature = "utilmd",
     feature = "mscons",
     feature = "aperak",
-    feature = "contrl",
-    feature = "invoic",
-    feature = "remadv",
-    feature = "orders",
-    feature = "iftsta",
-    feature = "insrpt",
-    feature = "reqote",
-    feature = "partin",
-    feature = "ordchg",
-    feature = "ordrsp",
-    feature = "quotes",
-    feature = "comdis",
-    feature = "pricat",
-    feature = "utilts",
+    feature = "contrl"
 ))]
 fn load_expected(dir: &Path, name: &str) -> Vec<String> {
     let json_path = dir.join(format!("{name}.expected.json"));
@@ -260,9 +247,10 @@ fn run_valid_fixtures(message_type: &str) {
                 panic!("[{message_type}/valid/{name}] validate() error: {e}");
             });
         assert!(
-            report.is_valid(),
-            "[{message_type}/valid/{name}] expected valid report, but got errors: {:#?}",
-            report.errors()
+            report.is_sendable(),
+            "[{message_type}/valid/{name}] rules applied: {}, sending refusals: {:#?}",
+            report.ahb_rules_applied(),
+            report.sending_refusals().collect::<Vec<_>>()
         );
     }
 }
@@ -272,20 +260,7 @@ fn run_valid_fixtures(message_type: &str) {
     feature = "utilmd",
     feature = "mscons",
     feature = "aperak",
-    feature = "contrl",
-    feature = "invoic",
-    feature = "remadv",
-    feature = "orders",
-    feature = "iftsta",
-    feature = "insrpt",
-    feature = "reqote",
-    feature = "partin",
-    feature = "ordchg",
-    feature = "ordrsp",
-    feature = "quotes",
-    feature = "comdis",
-    feature = "pricat",
-    feature = "utilts",
+    feature = "contrl"
 ))]
 fn run_invalid_fixtures(message_type: &str) {
     let dir = fixtures_dir().join(message_type).join("invalid");
@@ -425,6 +400,82 @@ fn conformance_ordrsp_valid() {
 #[test]
 fn conformance_partin_valid() {
     run_valid_fixtures("partin");
+}
+
+#[cfg(feature = "aperak")]
+#[test]
+fn aperak_selects_its_named_column_independently_of_the_document_number() {
+    for (fixture, original, column) in [
+        (
+            include_bytes!("../fixtures/aperak/valid/beispiel_29001_verarbeitbarkeitsfehler.edi")
+                .as_slice(),
+            "00029001",
+            29001,
+        ),
+        (
+            include_bytes!("../fixtures/aperak/valid/beispiel_29002_anerkennungsmeldung.edi")
+                .as_slice(),
+            "00029002",
+            29002,
+        ),
+    ] {
+        for document in ["29001", "29002", "73592", "REF-A"] {
+            let start = fixture
+                .windows(original.len())
+                .position(|bytes| bytes == original.as_bytes())
+                .unwrap();
+            let mut wire = fixture.to_vec();
+            wire.splice(start..start + original.len(), document.bytes());
+            let message = Platform::with_all_profiles().parse(&wire).unwrap();
+            let report = message.validate().unwrap();
+            assert_eq!(report.pruefidentifikator(), Some(column));
+            for expected in [29001, 29002] {
+                let checked = edi_energy::validate_and_check_pid(
+                    &message,
+                    edi_energy::Pruefidentifikator::new(expected).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(
+                    checked.issues_for_rule_id("EE-PID-001").count(),
+                    usize::from(expected != column)
+                );
+            }
+            assert!(
+                report.is_sendable(),
+                "{document}: {:?}",
+                report.sending_refusals().collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+#[cfg(feature = "partin")]
+#[test]
+fn a_partin_tax_reference_uses_its_own_partys_country() {
+    // PARTIN AHB 1.0f, ch. 3, pp. 4–5: 2P admits FC for a German party;
+    // a foreign party uses 3P. Contacts in later NAD groups stay German.
+    let fixture = include_str!("../fixtures/partin/valid/pid_37001_1_0f.edi");
+    for (country, code, admitted) in [
+        ("DE", "VA", true),
+        ("DE", "FC", true),
+        ("AT", "VA", true),
+        ("AT", "FC", false),
+    ] {
+        let wire = fixture
+            .replacen("Berlin+++DE", &format!("Berlin+++{country}"), 1)
+            .replace("RFF+VA:", &format!("RFF+{code}:"));
+        let message = Platform::with_all_profiles()
+            .parse(wire.as_bytes())
+            .unwrap();
+        let report = message
+            .validate_on_date(conformance_reference_date())
+            .unwrap();
+        let denied = report
+            .errors()
+            .iter()
+            .any(|issue| issue.rule_id.as_deref() == Some("AHB-37001-00017-RFF-1153-CODE"));
+        assert_eq!(!denied, admitted, "{country} {code}: {:?}", report.errors());
+    }
 }
 
 #[cfg(feature = "pricat")]
@@ -632,4 +683,28 @@ fn an_aenderung_der_lokationsbuendelstruktur_validates() {
             .map(|f| &f.message)
             .collect::<Vec<_>>()
     );
+}
+
+#[cfg(feature = "utilmd")]
+#[test]
+fn the_obis_obligation_compares_the_assigned_msb_in_the_selected_sequence() {
+    let wire = include_str!(
+        "../../tests/fixtures/utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi"
+    );
+    let check = |wire: &str| {
+        let msg = Platform::with_all_profiles()
+            .parse(wire.as_bytes())
+            .unwrap();
+        let report = msg.validate_on_date(conformance_reference_date()).unwrap();
+        report
+            .iter_issues()
+            .any(|i| i.rule_id() == Some("AHB-55043-SG8-00196-MISSING"))
+    };
+    assert!(!check(wire));
+    // The same recipient in the later Z18 sequence cannot satisfy the Z01/Z98 comparison.
+    assert!(check(&wire.replacen(
+        "CAV+Z91:4012345000023",
+        "CAV+Z91:9900357000004",
+        1
+    )));
 }

@@ -2,7 +2,7 @@
 //! of any origin attaches, and the due date is the process's Antwortfrist.
 
 mod db_scenarios {
-    use processd::klaerfall::{Herkunft, list_open, open_or_attach, signal_of};
+    use processd::klaerfall::{Herkunft, list, open_or_attach, signal_of};
     use processd::pg::approval::{ApprovalQueueEntry, PgApprovalQueue};
     use time::macros::datetime;
     use uuid::Uuid;
@@ -26,7 +26,7 @@ mod db_scenarios {
             .connect(&url)
             .await
             .ok()?;
-        sqlx::migrate!("./migrations")
+        processd::pg::MIGRATOR
             .run(&pool)
             .await
             .expect("apply processd schema");
@@ -108,7 +108,7 @@ mod db_scenarios {
             .await
             .expect("write");
 
-        let open = list_open(&pool, TENANT, &every_role(), 50, at)
+        let open = list(&pool, TENANT, &every_role(), None, 50, at)
             .await
             .expect("list");
         assert_eq!(open.count, 3, "{:#?}", open.klaerfaelle);
@@ -165,7 +165,7 @@ mod db_scenarios {
             .await
             .expect("write");
 
-        let open = list_open(&pool, TENANT, &every_role(), 50, at)
+        let open = list(&pool, TENANT, &every_role(), None, 50, at)
             .await
             .expect("list");
         assert_eq!(open.count, 2, "Q's signal opens its own case: {open:#?}");
@@ -354,7 +354,7 @@ mod db_scenarios {
             .connect(&url)
             .await
             .expect("connect");
-        sqlx::migrate!("./migrations")
+        processd::pg::MIGRATOR
             .run(&pool)
             .await
             .expect("apply processd schema");
@@ -404,6 +404,250 @@ mod db_scenarios {
         .with_answer_payload(serde_json::json!({ "antwort_code": "A51" }))
     }
 
+    /// A closed original case retains delivery evidence. A neighbouring case or another
+    /// Marktrolle cannot cause a read of that evidence.
+    #[tokio::test]
+    #[ignore = "requires Docker (testcontainers PostgreSQL)"]
+    async fn only_the_original_approved_case_reads_each_transport_leg() {
+        use axum::{
+            Json, Router,
+            extract::Path,
+            http::{HeaderMap, StatusCode},
+            routing::get,
+        };
+        use mako_service::oidc::demo;
+        use serde_json::{Value, json};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let (pool, url, _pg) = database().await;
+        let parent = Uuid::new_v4();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let confirmation = json!({
+            "kind":"signed_as4", "pid":55002, "recipient":"9900000000003", "outbox_id":Uuid::new_v4(),
+            "cause_event_id":Uuid::new_v4(), "message_id":"confirmation@nb", "receipt_id":"receipt@lfn",
+            "received_at":"2026-11-27T07:00:00Z",
+        });
+        let notice = json!({
+            "kind":"local", "pid":55037, "recipient":"9900000000004", "outbox_id":Uuid::new_v4(),
+            "cause_event_id":Uuid::new_v4(), "message_id":"notice@nb", "receipt_id":null,
+            "received_at":"2026-11-27T08:00:00Z",
+        });
+        let receipts = {
+            let calls = calls.clone();
+            let confirmation = confirmation.clone();
+            let notice = notice.clone();
+            get(move |Path(id): Path<Uuid>, headers: HeaderMap| {
+                let attempt = calls.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(id, parent);
+                assert!(headers.contains_key("authorization"));
+                let (status, data) = match attempt {
+                    0 => (StatusCode::SERVICE_UNAVAILABLE, json!({})),
+                    1 => {
+                        let mut missing_signature = confirmation.clone();
+                        missing_signature["receipt_id"] = Value::Null;
+                        (
+                            StatusCode::OK,
+                            json!({"confirmation": missing_signature, "supplier_notice": null}),
+                        )
+                    }
+                    2 => {
+                        let mut wrong_party = confirmation.clone();
+                        wrong_party["recipient"] = notice["recipient"].clone();
+                        (
+                            StatusCode::OK,
+                            json!({"confirmation": wrong_party, "supplier_notice": null}),
+                        )
+                    }
+                    3 => (
+                        StatusCode::OK,
+                        json!({"confirmation": confirmation, "supplier_notice": null}),
+                    ),
+                    _ => (
+                        StatusCode::OK,
+                        json!({"confirmation": confirmation, "supplier_notice": notice}),
+                    ),
+                };
+                async move { (status, Json(data)) }
+            })
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let makod = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let app = Router::new().route("/api/v1/processes/{id}/lieferbeginn-receipts", receipts);
+            axum::serve(listener, app).await.unwrap();
+        });
+        let base = app_with_makod(&pool, url, Some(makod.clone())).await;
+        let now = time::OffsetDateTime::now_utc();
+        seed_projection(&pool, parent, "NB", None, None).await;
+        sqlx::query("INSERT INTO anmeldung_decisions (process_id,pid,malo_id,lf_mp_id,decision,tenant) VALUES ($1,55001,$2,$3,'Accept',$4)")
+            .bind(parent).bind("51238696012").bind("9900000000003").bind(TENANT).execute(&pool).await.unwrap();
+        let parties = json!({"confirmation":"9900000000003","supplier_notice":"9900000000004"});
+        let entry = held(parent, now).with_followup(
+            mako_markt::commands::GPKE_ZUORDNUNG_BEENDEN,
+            json!({"empfaenger_mp_id":"9900000000004"}),
+            now,
+        );
+        PgApprovalQueue::new(pool.clone())
+            .enqueue(&entry)
+            .await
+            .unwrap();
+        let original = processd::klaerfall::freigabe_case(&pool, TENANT, parent)
+            .await
+            .unwrap()
+            .unwrap();
+        let unrelated = ce(
+            mako_events::mako::APERAK_REJECTED,
+            parent,
+            json!({"error_code":"Z29", "bezug_message_ref":"OTHER-MESSAGE"}),
+        );
+        open_or_attach(&pool, TENANT, &signal_of(&unrelated).unwrap(), now)
+            .await
+            .unwrap();
+        let other = list(&pool, TENANT, &every_role(), None, 10, now)
+            .await
+            .unwrap()
+            .klaerfaelle
+            .into_iter()
+            .find(|case| case.id != original)
+            .unwrap()
+            .id;
+        let client = reqwest::Client::new();
+        let nb = demo::mint(demo::persona("nb").unwrap());
+        let lf = demo::mint(demo::persona("lf").unwrap());
+        let read = async |id, token: &str| {
+            let response = client
+                .get(format!("{base}/api/v1/klaerfaelle/{id}"))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            (status, response.json::<Value>().await.unwrap())
+        };
+        assert!(
+            read(original, &nb)
+                .await
+                .1
+                .get("delivery_receipts")
+                .is_none()
+        );
+        let approved = json!({"answer": {}, "actor": {"principal":"operator", "vorschlag":{"art":"regel","name":"fixture"}, "unveraendert":true}});
+        sqlx::query("UPDATE approval_queue SET status='Approved', approved_dispatch=$1, confirmation_accepted_at=now() WHERE tenant=$2 AND id=$3")
+            .bind(approved).bind(TENANT).bind(entry.id).execute(&pool).await.unwrap();
+        let command = mako_markt::commands::GPKE_LIEFERBEGINN_BESTAETIGEN;
+        assert!(
+            processd::klaerfall::claim_dispatch(
+                &pool,
+                TENANT,
+                original,
+                processd::klaerfall::Dispatch {
+                    akteur: "operator",
+                    vorgeschlagen: command,
+                    befehl: command,
+                    begruendung: None,
+                },
+            )
+            .await
+            .unwrap()
+        );
+
+        let lookup = async |token: &str| {
+            let result = mcp_call_with(
+                &base,
+                token,
+                "list_klaerfaelle",
+                json!({"originating_process_id": parent}),
+            )
+            .await;
+            result["result"]["structuredContent"]["klaerfaelle"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+        let matches = lookup(&nb).await;
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0]["id"], original.to_string());
+        assert_eq!(matches[0]["zustand"], "dispatched");
+        assert!(lookup(&lf).await.is_empty());
+        let list_url = format!("{base}/api/v1/klaerfaelle");
+        let rest: Value = client
+            .get(&list_url)
+            .query(&[("originating_process_id", parent.to_string())])
+            .bearer_auth(&nb)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(rest["klaerfaelle"], Value::Array(matches));
+        let invalid = client
+            .get(&list_url)
+            .query(&[("originating_process_id", "unknown")])
+            .bearer_auth(&nb)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            invalid.json::<Value>().await.unwrap()["code"],
+            "invalid_case_filter"
+        );
+        assert_eq!(read(original, &lf).await.0, StatusCode::NOT_FOUND);
+        assert!(read(other, &nb).await.1.get("delivery_receipts").is_none());
+        let other_tenant = processd::klaerfall::get(
+            &pool,
+            "other-tenant",
+            original,
+            &every_role(),
+            now,
+            Some(&mako_markt::makod_client::MakodClient::new(
+                makod,
+                secrecy::SecretString::new("token".into()),
+            )),
+        )
+        .await
+        .unwrap();
+        assert!(other_tenant.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        let (status, unavailable) = read(original, &nb).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!unavailable["verlauf"].as_array().unwrap().is_empty());
+        assert_eq!(
+            unavailable["delivery_receipts"],
+            json!({"status":"unavailable","parties":parties})
+        );
+        let incomplete = read(original, &nb).await.1;
+        assert_eq!(
+            incomplete["delivery_receipts"],
+            json!({"status":"unavailable","parties":parties})
+        );
+        let wrong_party = read(original, &nb).await.1;
+        assert_eq!(
+            wrong_party["delivery_receipts"],
+            json!({"status":"unavailable","parties":parties})
+        );
+        let one = read(original, &nb).await.1;
+        assert_eq!(
+            one["delivery_receipts"]["receipts"],
+            json!({"confirmation": confirmation,"supplier_notice":null})
+        );
+        let both = mcp_call_with(&base, &nb, "get_klaerfall", json!({"id": original})).await;
+        let detail = &both["result"]["structuredContent"];
+        assert_eq!(detail["klaerfall"]["zustand"], "dispatched");
+        assert_eq!(
+            detail["delivery_receipts"]["receipts"],
+            json!({"confirmation": confirmation,"supplier_notice":notice})
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
+    }
+
     /// A Freigabe is a case of origin `operator_decision`, opened in the
     /// enqueue's own transaction. `due_at` is the Frist from the read model;
     /// the row's `expires_at` — the Frist less the operator's headroom — is
@@ -428,10 +672,11 @@ mod db_scenarios {
             .await
             .expect("a second entry for the process is not queued");
 
-        let before = list_open(
+        let before = list(
             &pool,
             TENANT,
             &every_role(),
+            None,
             50,
             datetime!(2026-11-17 12:00 UTC),
         )
@@ -461,10 +706,11 @@ mod db_scenarios {
         open_or_attach(&pool, TENANT, &signal_of(&lapse).expect("signal"), due)
             .await
             .expect("write");
-        let after = list_open(
+        let after = list(
             &pool,
             TENANT,
             &every_role(),
+            None,
             50,
             datetime!(2026-11-19 00:00 UTC),
         )
@@ -502,7 +748,7 @@ mod db_scenarios {
                 .await
                 .expect("write");
         }
-        let open = list_open(&pool, TENANT, &every_role(), 50, at)
+        let open = list(&pool, TENANT, &every_role(), None, 50, at)
             .await
             .expect("list");
         assert_eq!(open.count, 1, "{open:#?}");
@@ -534,10 +780,11 @@ mod db_scenarios {
         )
         .await
         .expect("write");
-        let open = list_open(
+        let open = list(
             &pool,
             TENANT,
             &every_role(),
+            None,
             50,
             datetime!(2026-11-17 09:00 UTC),
         )
@@ -648,10 +895,11 @@ mod db_scenarios {
             ))
             .await
             .expect("enqueue");
-        let id = list_open(
+        let id = list(
             &pool,
             TENANT,
             &every_role(),
+            None,
             50,
             time::OffsetDateTime::now_utc(),
         )
@@ -771,10 +1019,11 @@ mod db_scenarios {
         )
         .await
         .expect("write");
-        let refused = list_open(
+        let refused = list(
             &pool,
             TENANT,
             &every_role(),
+            None,
             50,
             time::OffsetDateTime::now_utc(),
         )
@@ -819,10 +1068,11 @@ mod db_scenarios {
         )
         .await
         .expect("write");
-        let id = list_open(
+        let id = list(
             &pool,
             TENANT,
             &every_role(),
+            None,
             50,
             time::OffsetDateTime::now_utc(),
         )
@@ -895,10 +1145,11 @@ mod db_scenarios {
         )
         .await
         .expect("write");
-        let id = list_open(
+        let id = list(
             &pool,
             TENANT,
             &every_role(),
+            None,
             50,
             time::OffsetDateTime::now_utc(),
         )

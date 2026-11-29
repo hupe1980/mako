@@ -90,7 +90,7 @@ pub const MELDEPFLICHT_INFORMATION_LABEL: &str = "geli-gas-abmeldungsanfrage-mel
 /// (44037) the GNB owes the LFA — „Am selben Tag wie in Prozessschritt 5, wenn
 /// die Anmeldung bestätigt wurde" (Nr. 6, S. 45). Registered when the
 /// Bestätigung 44002 goes out, because that is the day it counts from.
-pub const MELDEPFLICHT_BEENDIGUNG_LABEL: &str = "geli-gas-abmeldungsanfrage-meldepflicht-44037";
+pub const MELDEPFLICHT_BEENDIGUNG_LABEL: &str = "geli-gas-lieferbeginn-meldepflicht-44037";
 
 /// The Abmeldungsanfrage des NB (GNB → LFA), answered 44011 / 44012.
 pub const ABMELDUNGSANFRAGE_PID: u32 = 44_010;
@@ -119,6 +119,8 @@ pub fn meldepflicht_label(pid: u32) -> Option<&'static str> {
 pub struct GnbAbmeldungsanfrage {
     /// The GNB's own process answering the Anmeldung 44001 this Anfrage serves.
     pub anmeldung_process_id: String,
+    /// Original reference on the LFN application.
+    pub anmeldung_vorgangsnummer: String,
     /// The Neulieferant, `SG12 NAD+VY`.
     pub lfn_mp_id: String,
     /// The Letztverbraucher the LFN named, `SG12 NAD+Z09` DE 3036.
@@ -135,6 +137,8 @@ pub struct GnbAbmeldungsanfrage {
 pub struct AbmeldungsanfrageStand {
     /// The Anmeldung 44001 this Anfrage serves.
     pub anmeldung_process_id: String,
+    /// Original reference on the LFN application.
+    pub anmeldung_vorgangsnummer: String,
     /// The Neulieferant.
     pub lfn_mp_id: String,
     /// `None` while unanswered; `Some(true)` once the LFA released the
@@ -143,38 +147,49 @@ pub struct AbmeldungsanfrageStand {
     /// `Some(false)` on a Widerspruch.
     #[serde(default)]
     pub zustimmung: Option<bool>,
-    /// The Bestätigung 44002 of the Anmeldung went out.
-    #[serde(default)]
-    pub anmeldung_bestaetigt: bool,
+    /// Explicit release evidence. A positive decision without a reply is silence.
+    pub antwort: Option<GasFreigabe>,
     /// The Meldungen (44036 / 44037) sent.
     #[serde(default)]
-    pub gesendet: Vec<u32>,
+    pub gesendet: std::collections::BTreeMap<u32, serde_json::Value>,
 }
 
 impl AbmeldungsanfrageStand {
-    /// Whether the Meldung `pid` is owed and unsent, `lfa` being the
-    /// Altlieferant this Anfrage went to.
-    ///
-    /// 44036 is owed from the Anfrage on (Nr. 2 and Nr. 3 share their
-    /// condition). 44037 is owed once the Anmeldung was confirmed after the LFA
-    /// released the Marktlokation (Nr. 6) — unless the LFA is the LFN, whose
-    /// Zuordnung does not end.
+    /// The Information is owed until its own validated send is committed.
     #[must_use]
-    pub fn meldung_offen(&self, pid: u32, lfa: &str) -> bool {
-        if self.gesendet.contains(&pid) {
-            return false;
-        }
-        match pid {
-            INFORMATION_PID => true,
-            BEENDIGUNG_PID => {
-                self.anmeldung_bestaetigt && self.zustimmung == Some(true) && self.lfn_mp_id != lfa
-            }
-            _ => false,
-        }
+    pub fn information_offen(&self) -> bool {
+        !self.gesendet.contains_key(&INFORMATION_PID)
     }
 }
 
+/// The day the 44011 was received and its reported exclusive end boundary.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GasFreigabe {
+    /// Berlin business day of the authenticated receipt.
+    pub eingang: time::Date,
+    /// SG4 DTM+93.
+    pub ende: Option<String>,
+}
+
+/// The incumbent and effective end for the 44037 accompanying a 44002.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BestaetigteBeendigung {
+    /// The incumbent that released the linked assignment.
+    pub lfa: MarktpartnerCode,
+    /// Exclusive Gastag boundary.
+    pub ende: time::Date,
+    /// End of the confirmation day's dispatch window.
+    #[serde(with = "time::serde::rfc3339")]
+    pub faellig: OffsetDateTime,
+}
+
 // ── PID sets ──────────────────────────────────────────────────────────────────
+
+/// Correlate the reverse market parties and original SG4 reference to one Gas inquiry.
+#[must_use]
+pub fn abmeldungsantwort_key(malo: &str, gnb: &str, lfa: &str, vorgang: &str) -> String {
+    format!("gas-44010:{malo}:{gnb}:{lfa}:{vorgang}")
+}
 
 /// All inbound **Anfrage** PIDs that start a new GeLi Gas process stream.
 pub const ANFRAGE_PIDS: &[u32] = &[44001, 44004, 44007, 44010, 44013, 44016, 44019, 44020];
@@ -220,6 +235,12 @@ pub const GNB_ANTWORT_PIDS: &[u32] = &[44008, 44009, 44011, 44012, 44014, 44015]
 #[must_use]
 pub fn gnb_anfrage_key(malo_id: &str) -> String {
     format!("gnb-anfrage:{malo_id}")
+}
+
+/// The incumbent's incoming 44010 can share a MaLo with its own 44001.
+#[must_use]
+pub fn lfa_anfrage_key(malo: &str) -> String {
+    format!("lfa-abmeldungsanfrage:{malo}")
 }
 
 /// Whether a [`GNB_ANTWORT_PIDS`] answer is the Bestätigung (`Some(true)`) or
@@ -448,6 +469,10 @@ pub struct GasSupplierChangeData {
     /// answer and the Meldepflichten it carries. `None` on every other process.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub abmeldungsanfrage: Option<AbmeldungsanfrageStand>,
+    /// Metering method on the incoming application.
+    pub bilanzierungsmethode: Option<String>,
+    /// The validated 44037 committed alongside the 44002.
+    pub beendigung: Option<serde_json::Value>,
 }
 
 // ── Domain events ─────────────────────────────────────────────────────────────
@@ -478,6 +503,8 @@ pub enum GasSupplierChangeEvent {
         /// The Anfrage's `SG4` facts the Antwort restates.
         #[serde(default)]
         vorgang: Box<LfVorgangsdaten>,
+        /// Metering method on the incoming application.
+        bilanzierungsmethode: Option<String>,
     },
     /// AHB profile validation passed.
     ValidationPassed {
@@ -531,6 +558,8 @@ pub enum GasSupplierChangeEvent {
     },
     /// GNB received the Antwort to its initiated Anfrage.
     GnbAntwortErhalten {
+        /// Explicit release evidence for the linked 44010.
+        freigabe: Option<GasFreigabe>,
         /// Prüfidentifikator of the inbound Antwort message.
         response_pid: Pruefidentifikator,
         /// `true` = Bestätigung, `false` = Ablehnung.
@@ -568,10 +597,9 @@ pub enum GasSupplierChangeEvent {
     MeldungGesendet {
         /// 44036 or 44037.
         pid: u32,
+        /// Canonical UTILMD content committed to the outbox.
+        payload: serde_json::Value,
     },
-    /// **Abmeldungsanfrage.** The Anmeldung this Anfrage serves was confirmed
-    /// (44002) — from now the Beendigung 44037 is owed to the LFA.
-    AnmeldungBestaetigt,
     /// **Abmeldungsanfrage.** A Meldepflicht's window closed with its Meldung
     /// owed and unsent.
     MeldepflichtVerstrichen {
@@ -604,7 +632,6 @@ impl EventPayload for GasSupplierChangeEvent {
             Self::Activated => "GasSupplierChangeActivated",
             Self::SchweigenWirksam { .. } => "GasSupplierChangeSchweigenWirksam",
             Self::MeldungGesendet { .. } => "GasSupplierChangeMeldungGesendet",
-            Self::AnmeldungBestaetigt => "GasSupplierChangeAnmeldungBestaetigt",
             Self::MeldepflichtVerstrichen { .. } => "GasSupplierChangeMeldepflichtVerstrichen",
             Self::Rejected { .. } => "GasSupplierChangeRejected",
             Self::DeadlineExpired { .. } => "GasSupplierChangeDeadlineExpired",
@@ -623,11 +650,13 @@ impl EventPayload for GasSupplierChangeEvent {
                 message_ref: Some(message_ref.as_str().to_owned()),
             }),
             // `handle` queues the UTILMD G Antwort in the same output.
-            Self::AntwortGesendet { pid, .. } => Some(Verlauf {
-                richtung: Richtung::Ausgang,
-                pid: Some(*pid),
-                message_ref: None,
-            }),
+            Self::AntwortGesendet { pid, .. } | Self::MeldungGesendet { pid, .. } => {
+                Some(Verlauf {
+                    richtung: Richtung::Ausgang,
+                    pid: Some(*pid),
+                    message_ref: None,
+                })
+            }
             Self::GnbProcessInitiated {
                 message_ref,
                 pruefidentifikator,
@@ -642,12 +671,9 @@ impl EventPayload for GasSupplierChangeEvent {
                 pid: Some(response_pid.as_u32()),
                 message_ref: None,
             }),
-            // The Meldung's own process records its Ausgang.
             Self::ValidationPassed { .. }
             | Self::Activated
             | Self::SchweigenWirksam { .. }
-            | Self::MeldungGesendet { .. }
-            | Self::AnmeldungBestaetigt
             | Self::MeldepflichtVerstrichen { .. }
             | Self::DeadlineExpired { .. } => None,
             // Emitted only beside the APERAK 313 Verarbeitbarkeitsfehlermeldung
@@ -890,6 +916,10 @@ pub enum GasSupplierChangeCommand {
     /// the Ersatz-/Grundversorgung (GeLi Gas 3.0 Kap. 3.1–3.3). Not the
     /// APERAK's clock, and not the LFN's 10-Werktage Vorlauffrist.
     SendAntwort {
+        /// Balancing start determined by the GNB for a 44002.
+        bilanzierungsbeginn: Option<time::Date>,
+        /// Linked release to notify in the same append as the 44002.
+        beendigung: Option<BestaetigteBeendigung>,
         /// `true` = Bestätigung (accept), `false` = Ablehnung (reject).
         ///
         /// Derived by the caller from the Antwortcode's published **Cluster**,
@@ -957,6 +987,8 @@ pub enum GasSupplierChangeCommand {
     },
     /// GNB received the Antwort to its initiated Anfrage.
     ReceiveGnbAntwort {
+        /// Berlin day of the inbound reply's receipt.
+        antwort_tag: time::Date,
         /// Prüfidentifikator of the inbound Antwort message.
         response_pid: Pruefidentifikator,
         /// `true` = Bestätigung, `false` = Ablehnung.
@@ -971,20 +1003,8 @@ pub enum GasSupplierChangeCommand {
         /// Gastag it ends before (`YYYYMMDD`).
         zuordnungsende: Option<String>,
     },
-    /// **Abmeldungsanfrage.** The Meldung `pid` (44036 / 44037) went out from
-    /// its own door.
-    MeldungGesendet {
-        /// 44036 or 44037.
-        pid: u32,
-    },
-    /// **Abmeldungsanfrage.** The Anmeldung this Anfrage serves was confirmed;
-    /// the Beendigung 44037 is owed „Am selben Tag wie in Prozessschritt 5"
-    /// (AWH GeLi Gas V1.2 Kap. 2.5.2 Nr. 6, S. 45), by `beendigung_faellig`.
-    AnmeldungBestaetigt {
-        /// The end of the 44037's window, resolved by the caller from
-        /// `mako_fristen::meldung` on the instant the 44002 went out.
-        beendigung_faellig: OffsetDateTime,
-    },
+    /// Queue a notice and close its own dispatch window in one append.
+    SendeMeldung(Box<crate::zuordnungsmeldung::ZuordnungsmeldungCommand>),
     /// **Abmeldungsanfrage.** A Meldepflicht window fired.
     MeldepflichtVerstrichen {
         /// The window's label.
@@ -1019,10 +1039,7 @@ const GNB_INITIATOR_PIDS: &[u32] = &[44007, 44010, 44013, 44019];
 /// `AntwortGesendet` process waits for the Lieferbeginn, not for an answer. A
 /// lapsed window does not lapse twice.
 ///
-/// The two Meldepflicht windows of an Abmeldungsanfrage
-/// ([`MELDEPFLICHT_INFORMATION_LABEL`], [`MELDEPFLICHT_BEENDIGUNG_LABEL`]) are
-/// open while their Meldung is owed and unsent
-/// ([`AbmeldungsanfrageStand::meldung_offen`]), whatever the LFA answered.
+/// A 44036 is outstanding on the inquiry. The 44037 is queued in the parent confirmation's append.
 fn window_open(label: &str, state: &GasSupplierChangeState) -> bool {
     match label {
         RESPONSE_WINDOW_LABEL => matches!(
@@ -1031,17 +1048,13 @@ fn window_open(label: &str, state: &GasSupplierChangeState) -> bool {
                 | GasSupplierChangeState::ValidationPassed(_)
                 | GasSupplierChangeState::GnbPending(_)
         ),
-        MELDEPFLICHT_INFORMATION_LABEL | MELDEPFLICHT_BEENDIGUNG_LABEL => {
-            let pid = if label == MELDEPFLICHT_INFORMATION_LABEL {
-                INFORMATION_PID
-            } else {
-                BEENDIGUNG_PID
-            };
-            state.data().is_some_and(|d| {
-                d.abmeldungsanfrage
-                    .as_ref()
-                    .is_some_and(|a| a.meldung_offen(pid, d.receiver.as_str()))
-            })
+        MELDEPFLICHT_INFORMATION_LABEL => state
+            .data()
+            .and_then(|d| d.abmeldungsanfrage.as_ref())
+            .is_some_and(AbmeldungsanfrageStand::information_offen),
+        // The deadline can exist only after the append that also queues its 44037.
+        MELDEPFLICHT_BEENDIGUNG_LABEL => {
+            matches!(state, GasSupplierChangeState::AntwortGesendet { data, response_pid: Some(pid) } if pid.as_u32() == 44_002 && data.beendigung.is_none())
         }
         _ => false,
     }
@@ -1129,6 +1142,10 @@ fn abmeldungsanfrage_pruefen(
             "anmeldung_process_id",
             a.anmeldung_process_id.trim().is_empty(),
         ),
+        (
+            "anmeldung_vorgangsnummer",
+            a.anmeldung_vorgangsnummer.trim().is_empty(),
+        ),
         ("lfn_mp_id", a.lfn_mp_id.trim().is_empty()),
         ("vorgangsnummer", a.vorgangsnummer.trim().is_empty()),
         ("process_date", process_date.trim().is_empty()),
@@ -1155,7 +1172,7 @@ fn abmeldungsanfrage_pruefen(
     }
     // An LFN that is the LFA is asked all the same — Nr. 3 „gilt auch für den
     // Fall, dass der LFN potenziell personenidentisch mit dem LFA ist" (AWH
-    // GeLi Gas V1.2 Kap. 2.5.2, S. 41); only the 44037 is then not owed.
+    // GeLi Gas V1.2 Kap. 2.5.2, S. 41).
     Ok(Some(a))
 }
 
@@ -1195,6 +1212,93 @@ fn lapse(
         }
         _ => GasSupplierChangeEvent::DeadlineExpired { deadline_id, label },
     }
+}
+
+fn notice_message(
+    nachricht: crate::zuordnungsmeldung::ZuordnungsmeldungCommand,
+) -> Result<PendingOutbox, WorkflowError> {
+    use crate::zuordnungsmeldung::{GeliGasZuordnungsmeldungWorkflow, ZuordnungsmeldungState};
+    let out = GeliGasZuordnungsmeldungWorkflow::handle(&ZuordnungsmeldungState::New, nachricht)?;
+    let [message]: [_; 1] = out
+        .outbox
+        .try_into()
+        .map_err(|_| WorkflowError::rejected("a supplier notice must queue one UTILMD"))?;
+    Ok(message)
+}
+
+fn sende_meldung(
+    state: &GasSupplierChangeState,
+    nachricht: crate::zuordnungsmeldung::ZuordnungsmeldungCommand,
+) -> Result<WorkflowOutput<GasSupplierChangeEvent>, WorkflowError> {
+    use crate::zuordnungsmeldung::ZuordnungsmeldungCommand;
+    let ZuordnungsmeldungCommand::Senden {
+        meldung,
+        location_id,
+        sender,
+        receiver,
+        beteiligte,
+        referenz_vorgangsnummer,
+        ..
+    } = &nachricht
+    else {
+        return Err(WorkflowError::rejected("an outbound notice is required"));
+    };
+    let d = state
+        .data()
+        .ok_or_else(|| WorkflowError::rejected("no GNB process for this notice"))?;
+    if meldung.pid() == BEENDIGUNG_PID {
+        let message = notice_message(nachricht)?;
+        return if d.beendigung.as_ref() == Some(&message.payload) {
+            Ok(vec![].into())
+        } else {
+            Err(WorkflowError::rejected(
+                "44037 must match the notice committed with the confirmed application",
+            ))
+        };
+    }
+    let pflicht = d
+        .abmeldungsanfrage
+        .as_ref()
+        .ok_or_else(|| WorkflowError::rejected("no GNB Abmeldungsanfrage for this notice"))?;
+    let pid = meldung.pid();
+    if pid != INFORMATION_PID
+        || location_id != &d.malo_id
+        || sender != &d.sender
+        || receiver.as_str() != pflicht.lfn_mp_id
+    {
+        return Err(WorkflowError::rejected(
+            "notice does not match the originating assignment and parties",
+        ));
+    }
+    if pflicht.anmeldung_vorgangsnummer.trim().is_empty()
+        || referenz_vorgangsnummer.as_deref() != Some(pflicht.anmeldung_vorgangsnummer.as_str())
+    {
+        return Err(WorkflowError::rejected(
+            "the Information must reference the originating Anmeldung",
+        ));
+    }
+    if beteiligte.as_slice() != std::slice::from_ref(&d.receiver) {
+        return Err(WorkflowError::rejected(
+            "the Information must name the incumbent on this inquiry",
+        ));
+    }
+    let message = notice_message(nachricht)?;
+    if let Some(committed) = pflicht.gesendet.get(&pid) {
+        return if committed == &message.payload {
+            Ok(Vec::new().into())
+        } else {
+            Err(WorkflowError::rejected(
+                "a different notice is already queued for this duty",
+            ))
+        };
+    }
+    Ok(WorkflowOutput::with_outbox(
+        vec![GasSupplierChangeEvent::MeldungGesendet {
+            pid,
+            payload: message.payload.clone(),
+        }],
+        vec![message],
+    ))
 }
 
 impl Workflow for GeliGasSupplierChangeWorkflow {
@@ -1251,6 +1355,7 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                 message_ref,
                 pruefidentifikator,
                 vorgang,
+                bilanzierungsmethode,
             } => GasSupplierChangeState::Initiated(GasSupplierChangeData {
                 variant: *variant,
                 malo_id: malo_id.clone(),
@@ -1262,6 +1367,8 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                 message_ref: message_ref.clone(),
                 vorgang: (**vorgang).clone(),
                 abmeldungsanfrage: None,
+                bilanzierungsmethode: bilanzierungsmethode.clone(),
+                beendigung: None,
             }),
 
             GasSupplierChangeEvent::ValidationPassed { .. } => {
@@ -1321,6 +1428,8 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                     message_ref: message_ref.clone(),
                     vorgang: LfVorgangsdaten::default(),
                     abmeldungsanfrage: abmeldungsanfrage.clone(),
+                    bilanzierungsmethode: None,
+                    beendigung: None,
                 };
                 if variant.is_one_way() {
                     GasSupplierChangeState::Completed(data)
@@ -1330,7 +1439,10 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
             }
 
             GasSupplierChangeEvent::GnbAntwortErhalten {
-                accepted, reason, ..
+                accepted,
+                reason,
+                freigabe,
+                ..
             } => match state {
                 // The LFA's answer — Zustimmung or Widerspruch — ends the
                 // Abmeldungsanfrage as asked and answered; the Anmeldung is
@@ -1341,6 +1453,7 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                 {
                     if let Some(a) = data.abmeldungsanfrage.as_mut() {
                         a.zustimmung = Some(*accepted);
+                        a.antwort.clone_from(freigabe);
                     }
                     GasSupplierChangeState::Completed(data)
                 }
@@ -1376,15 +1489,22 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                 other => other,
             },
 
-            GasSupplierChangeEvent::MeldungGesendet { pid } => mit_stand(state, |a| {
-                if !a.gesendet.contains(pid) {
-                    a.gesendet.push(*pid);
+            GasSupplierChangeEvent::MeldungGesendet {
+                pid: BEENDIGUNG_PID,
+                payload,
+            } => match state {
+                GasSupplierChangeState::AntwortGesendet {
+                    mut data,
+                    response_pid,
+                } => {
+                    data.beendigung = Some(payload.clone());
+                    GasSupplierChangeState::AntwortGesendet { data, response_pid }
                 }
+                other => other,
+            },
+            GasSupplierChangeEvent::MeldungGesendet { pid, payload } => mit_stand(state, |a| {
+                a.gesendet.insert(*pid, payload.clone());
             }),
-
-            GasSupplierChangeEvent::AnmeldungBestaetigt => {
-                mit_stand(state, |a| a.anmeldung_bestaetigt = true)
-            }
 
             GasSupplierChangeEvent::MeldepflichtVerstrichen { .. } => state,
 
@@ -1462,6 +1582,7 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                     message_ref: message_ref.clone(),
                     pruefidentifikator: pid,
                     vorgang: vorgang.clone(),
+                    bilanzierungsmethode: bilanzierungsmethode.clone(),
                 }];
                 if validation_passed {
                     events.push(GasSupplierChangeEvent::ValidationPassed {
@@ -1540,6 +1661,8 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
             }
 
             GasSupplierChangeCommand::SendAntwort {
+                bilanzierungsbeginn,
+                beendigung,
                 accepted,
                 antwort_code,
                 antwort_ebd,
@@ -1588,16 +1711,24 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                     // A Bestätigung EoG restates the Bilanzierungsbeginn
                     // (`DTM+158`, Bedingung `[18]`) and carries the
                     // Marktlokation's Stammdaten.
-                    bilanzierungsbeginn: v
-                        .bilanzierungsbeginn
-                        .clone()
-                        .filter(|_| accepted && data.variant == GasProcessVariant::EogAnmeldung),
+                    bilanzierungsbeginn: if wire_pid == 44_002 {
+                        bilanzierungsbeginn.map(|day| day.to_string())
+                    } else {
+                        v.bilanzierungsbeginn
+                            .clone()
+                            .filter(|_| accepted && data.variant == GasProcessVariant::EogAnmeldung)
+                    },
                     stammdaten,
                     ..UtilmdPayload::default()
                 };
 
+                if beendigung.is_some() && wire_pid != 44_002 {
+                    return Err(WorkflowError::rejected(
+                        "only a confirmed Gas Anmeldung opens a linked 44037",
+                    ));
+                }
                 let mut all_outbox =
-                    vec![PendingOutbox::typed(data.sender.as_str(), &outbox_payload)];
+                    vec![PendingOutbox::typed(data.sender.as_str(), &outbox_payload).caused_by(0)];
                 if GNB_WECHSEL_ANTWORT_PIDS.contains(&wire_pid) {
                     // The Lieferant that sent the Anfrage is the announced
                     // supplier on an Anmeldung and the leaving one on an
@@ -1617,11 +1748,23 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                         "antwortcode":   antwort_code,
                         "codeliste":     antwort_ebd,
                     });
+                    if let Some(end) = &beendigung
+                        && end.ende.to_string().replace('-', "")
+                            != data.process_date.replace('-', "")
+                    {
+                        completed["lfa_lieferende"] =
+                            serde_json::json!(end.ende.to_string().replace('-', ""));
+                    }
                     completed[lieferant] = serde_json::json!(data.sender.as_str());
-                    all_outbox.push(PendingOutbox::new("ProcessCompleted", "", completed));
+                    all_outbox
+                        .push(PendingOutbox::new("ProcessCompleted", "", completed).caused_by(0));
                 }
                 if accepted {
-                    all_outbox.extend(obligations);
+                    all_outbox.extend(
+                        obligations
+                            .into_iter()
+                            .map(|obligation| obligation.caused_by(0)),
+                    );
                 }
 
                 let event = GasSupplierChangeEvent::AntwortGesendet {
@@ -1632,7 +1775,32 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                     antwort_code: Some(antwort_code),
                     antwort_ebd: antwort_ebd.map(str::to_owned),
                 };
-                Ok(WorkflowOutput::with_outbox(vec![event], all_outbox))
+                let mut out = WorkflowOutput::with_outbox(vec![event], all_outbox);
+                if let Some(end) = beendigung {
+                    let cmd = crate::zuordnungsmeldung::ZuordnungsmeldungCommand::Senden {
+                        meldung: crate::zuordnungsmeldung::Zuordnungsmeldung::Beendigung,
+                        sender: data.receiver.clone(),
+                        receiver: end.lfa,
+                        location_id: data.malo_id.clone(),
+                        transaktionsgrund: crate::zuordnungsmeldung::grund::BEENDIGUNG_ZUORDNUNG
+                            .into(),
+                        process_date: Some(end.ende.to_string()),
+                        bilanzierungsende: None,
+                        beteiligte: vec![],
+                        referenz_vorgangsnummer: None,
+                    };
+                    let message = notice_message(cmd)?;
+                    out.events.push(GasSupplierChangeEvent::MeldungGesendet {
+                        pid: BEENDIGUNG_PID,
+                        payload: message.payload.clone(),
+                    });
+                    out.outbox.push(message.caused_by(1));
+                    out.deadlines.push(PendingDeadline::new(
+                        MELDEPFLICHT_BEENDIGUNG_LABEL,
+                        end.faellig,
+                    ));
+                }
+                Ok(out)
             }
 
             GasSupplierChangeCommand::InitiateGnbProcess {
@@ -1725,6 +1893,7 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                     pruefidentifikator: pid,
                     abmeldungsanfrage: abmeldungsanfrage.map(|a| AbmeldungsanfrageStand {
                         anmeldung_process_id: a.anmeldung_process_id,
+                        anmeldung_vorgangsnummer: a.anmeldung_vorgangsnummer,
                         lfn_mp_id: a.lfn_mp_id,
                         ..AbmeldungsanfrageStand::default()
                     }),
@@ -1733,6 +1902,7 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
             }
 
             GasSupplierChangeCommand::ReceiveGnbAntwort {
+                antwort_tag,
                 response_pid,
                 accepted,
                 reason,
@@ -1762,7 +1932,7 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                 // serves: `processd` decides the 44001 on it (`E_3007`).
                 // **Fall b** rides only a Zustimmung.
                 let notification = data.abmeldungsanfrage.as_ref().map(|stand| {
-                    lfa_antwort_notification(
+                    let mut notification = lfa_antwort_notification(
                         data,
                         stand,
                         antwort_code.as_deref(),
@@ -1770,9 +1940,15 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                         reason.as_deref(),
                         zuordnungsende.as_deref().filter(|_| accepted),
                         false,
-                    )
+                    );
+                    notification.payload["antwort_eingang_tag"] = antwort_tag.to_string().into();
+                    notification
                 });
                 let event = GasSupplierChangeEvent::GnbAntwortErhalten {
+                    freigabe: (response_pid.as_u32() == 44_011).then_some(GasFreigabe {
+                        eingang: antwort_tag,
+                        ende: zuordnungsende,
+                    }),
                     response_pid,
                     accepted,
                     reason,
@@ -1788,53 +1964,7 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                 ))
             }
 
-            GasSupplierChangeCommand::MeldungGesendet { pid } => {
-                // Recorded whenever the Anfrage carries the Meldung and has not
-                // recorded it yet — also before it is owed, so a 44037 that
-                // overtakes the Bestätigung's own record is not owed twice. A
-                // redelivered door call changes nothing.
-                let fresh = meldepflicht_label(pid).is_some()
-                    && state
-                        .data()
-                        .and_then(|d| d.abmeldungsanfrage.as_ref())
-                        .is_some_and(|a| !a.gesendet.contains(&pid));
-                Ok(if fresh {
-                    vec![GasSupplierChangeEvent::MeldungGesendet { pid }].into()
-                } else {
-                    vec![].into()
-                })
-            }
-
-            GasSupplierChangeCommand::AnmeldungBestaetigt { beendigung_faellig } => {
-                let Some((data, stand)) = state
-                    .data()
-                    .and_then(|d| d.abmeldungsanfrage.as_ref().map(|a| (d, a)))
-                else {
-                    return Err(WorkflowError::rejected(
-                        "AnmeldungBestaetigt is recorded on an Abmeldungsanfrage 44010 only"
-                            .to_owned(),
-                    ));
-                };
-                // Only an Anfrage the LFA released can have its Anmeldung
-                // confirmed; once recorded, a repeat changes nothing.
-                if stand.zustimmung != Some(true) || stand.anmeldung_bestaetigt {
-                    return Ok(vec![].into());
-                }
-                let mut after = stand.clone();
-                after.anmeldung_bestaetigt = true;
-                let deadlines = after
-                    .meldung_offen(BEENDIGUNG_PID, data.receiver.as_str())
-                    .then(|| {
-                        PendingDeadline::new(MELDEPFLICHT_BEENDIGUNG_LABEL, beendigung_faellig)
-                    })
-                    .into_iter()
-                    .collect();
-                Ok(WorkflowOutput::with_outbox_and_deadlines(
-                    vec![GasSupplierChangeEvent::AnmeldungBestaetigt],
-                    vec![],
-                    deadlines,
-                ))
-            }
+            GasSupplierChangeCommand::SendeMeldung(nachricht) => sende_meldung(state, *nachricht),
 
             GasSupplierChangeCommand::MeldepflichtVerstrichen { label } => {
                 if label.as_ref() == RESPONSE_WINDOW_LABEL || !window_open(&label, lapsed) {
@@ -2093,7 +2223,6 @@ impl Projection for GasSupplierChangeProjection {
             // The Meldepflichten an Abmeldungsanfrage carries do not move its
             // status.
             GasSupplierChangeEvent::MeldungGesendet { .. }
-            | GasSupplierChangeEvent::AnmeldungBestaetigt
             | GasSupplierChangeEvent::MeldepflichtVerstrichen { .. } => {}
             GasSupplierChangeEvent::DeadlineExpired { .. } => {
                 if let GasSupplierChangeRecord::Active { status, .. } = record {
@@ -2156,6 +2285,7 @@ mod tests {
             message_ref: MessageRef::new("MSG-GELI-001"),
             pruefidentifikator: pid(44001),
             vorgang: Box::default(),
+            bilanzierungsmethode: None,
         };
         assert_eq!(
             anfrage.verlauf(),
@@ -2205,6 +2335,7 @@ mod tests {
             })
         );
         let gnb_antwort = GasSupplierChangeEvent::GnbAntwortErhalten {
+            freigabe: None,
             response_pid: pid(44015),
             accepted: false,
             reason: None,
@@ -2283,6 +2414,7 @@ mod tests {
     fn abmeldungsanfrage(lfn: &str) -> GnbAbmeldungsanfrage {
         GnbAbmeldungsanfrage {
             anmeldung_process_id: "11111111-1111-1111-1111-111111111111".to_owned(),
+            anmeldung_vorgangsnummer: "ORIGINAL".into(),
             lfn_mp_id: lfn.to_owned(),
             kunde_name: Some("Mustermann".to_owned()),
             kunde_namensformat: Some("Z01".to_owned()),
@@ -2375,6 +2507,8 @@ mod tests {
         let out = GeliGasSupplierChangeWorkflow::handle(
             &state,
             GasSupplierChangeCommand::SendAntwort {
+                bilanzierungsbeginn: None,
+                beendigung: None,
                 accepted: true,
                 antwort_code: "E15".to_owned(),
                 antwort_ebd: None,
@@ -2413,6 +2547,8 @@ mod tests {
         let out = GeliGasSupplierChangeWorkflow::handle(
             &state,
             GasSupplierChangeCommand::SendAntwort {
+                bilanzierungsbeginn: None,
+                beendigung: None,
                 accepted: false,
                 antwort_code: "E17".to_owned(),
                 antwort_ebd: None,
@@ -2441,6 +2577,8 @@ mod tests {
         let out = GeliGasSupplierChangeWorkflow::handle(
             &state,
             GasSupplierChangeCommand::SendAntwort {
+                bilanzierungsbeginn: None,
+                beendigung: None,
                 accepted: true,
                 antwort_code: "E15".to_owned(),
                 antwort_ebd: None,
@@ -2472,6 +2610,8 @@ mod tests {
         let out = GeliGasSupplierChangeWorkflow::handle(
             &state,
             GasSupplierChangeCommand::SendAntwort {
+                bilanzierungsbeginn: None,
+                beendigung: None,
                 accepted: true,
                 antwort_code: "E15".to_owned(),
                 antwort_ebd: None,
@@ -2501,6 +2641,7 @@ mod tests {
         let out = GeliGasSupplierChangeWorkflow::handle(
             &state,
             GasSupplierChangeCommand::ReceiveGnbAntwort {
+                antwort_tag: mako_fristen::berlin_date(RECEIVED_AT),
                 response_pid: pid(44008),
                 accepted: true,
                 reason: None,
@@ -2521,6 +2662,7 @@ mod tests {
         let out = GeliGasSupplierChangeWorkflow::handle(
             &state,
             GasSupplierChangeCommand::ReceiveGnbAntwort {
+                antwort_tag: mako_fristen::berlin_date(RECEIVED_AT),
                 response_pid: pid(44009),
                 accepted: false,
                 reason: Some("abgelehnt".to_owned()),
@@ -2541,6 +2683,7 @@ mod tests {
         let err = GeliGasSupplierChangeWorkflow::handle(
             &state,
             GasSupplierChangeCommand::ReceiveGnbAntwort {
+                antwort_tag: mako_fristen::berlin_date(RECEIVED_AT),
                 response_pid: pid(44011),
                 accepted: true,
                 reason: None,
@@ -2565,6 +2708,7 @@ mod tests {
         let out = GeliGasSupplierChangeWorkflow::handle(
             &state,
             GasSupplierChangeCommand::ReceiveGnbAntwort {
+                antwort_tag: mako_fristen::berlin_date(RECEIVED_AT),
                 response_pid: pid(44011),
                 accepted: true,
                 reason: None,
@@ -2585,6 +2729,7 @@ mod tests {
         let out = GeliGasSupplierChangeWorkflow::handle(
             &state,
             GasSupplierChangeCommand::ReceiveGnbAntwort {
+                antwort_tag: mako_fristen::berlin_date(RECEIVED_AT),
                 response_pid: pid(44014),
                 accepted: true,
                 reason: None,
@@ -2666,6 +2811,8 @@ mod tests {
         let out = GeliGasSupplierChangeWorkflow::handle(
             &state,
             GasSupplierChangeCommand::SendAntwort {
+                bilanzierungsbeginn: None,
+                beendigung: None,
                 accepted: true,
                 antwort_code: "E15".to_owned(),
                 antwort_ebd: None,
@@ -2718,6 +2865,8 @@ mod tests {
         let out = GeliGasSupplierChangeWorkflow::handle(
             &state,
             GasSupplierChangeCommand::SendAntwort {
+                bilanzierungsbeginn: None,
+                beendigung: None,
                 accepted: true,
                 antwort_code: "E15".to_owned(),
                 antwort_ebd: None,
@@ -2780,6 +2929,8 @@ mod tests {
         let out = GeliGasSupplierChangeWorkflow::handle(
             &state,
             GasSupplierChangeCommand::SendAntwort {
+                bilanzierungsbeginn: None,
+                beendigung: None,
                 accepted: true,
                 antwort_code: "E15".to_owned(),
                 antwort_ebd: None,
@@ -2890,6 +3041,8 @@ mod tests {
         let out = GeliGasSupplierChangeWorkflow::handle(
             &state,
             GasSupplierChangeCommand::SendAntwort {
+                bilanzierungsbeginn: None,
+                beendigung: None,
                 accepted: true,
                 antwort_code: "E15".to_owned(),
                 antwort_ebd: None,
@@ -2917,6 +3070,8 @@ mod tests {
         let out = GeliGasSupplierChangeWorkflow::handle(
             &state,
             GasSupplierChangeCommand::SendAntwort {
+                bilanzierungsbeginn: None,
+                beendigung: None,
                 accepted: true,
                 antwort_code: "E15".to_owned(),
                 antwort_ebd: None,
@@ -3009,6 +3164,8 @@ mod tests {
         let out = GeliGasSupplierChangeWorkflow::handle(
             &state,
             GasSupplierChangeCommand::SendAntwort {
+                bilanzierungsbeginn: None,
+                beendigung: None,
                 accepted: true,
                 antwort_code: "E15".to_owned(),
                 antwort_ebd: None,
@@ -3085,6 +3242,8 @@ mod tests {
         GeliGasSupplierChangeWorkflow::handle(
             &state,
             GasSupplierChangeCommand::SendAntwort {
+                bilanzierungsbeginn: None,
+                beendigung: None,
                 accepted,
                 antwort_code: code.to_owned(),
                 antwort_ebd: tree.map(str::to_owned),
@@ -3141,6 +3300,8 @@ mod tests {
         let err = GeliGasSupplierChangeWorkflow::handle(
             &state,
             GasSupplierChangeCommand::SendAntwort {
+                bilanzierungsbeginn: None,
+                beendigung: None,
                 accepted: false,
                 antwort_code: "E17".to_owned(),
                 antwort_ebd: Some("E_3019".to_owned()),
@@ -3176,6 +3337,7 @@ mod tests {
             let out = GeliGasSupplierChangeWorkflow::handle(
                 &state,
                 GasSupplierChangeCommand::ReceiveGnbAntwort {
+                    antwort_tag: mako_fristen::berlin_date(RECEIVED_AT),
                     response_pid: pid(response),
                     accepted,
                     reason: None,
@@ -3228,6 +3390,7 @@ mod tests {
         let out = GeliGasSupplierChangeWorkflow::handle(
             state,
             GasSupplierChangeCommand::ReceiveGnbAntwort {
+                antwort_tag: mako_fristen::berlin_date(RECEIVED_AT),
                 response_pid: pid(p),
                 accepted: p == 44011,
                 reason: (p == 44012).then(|| "Vertrag läuft".to_owned()),
@@ -3385,6 +3548,32 @@ mod tests {
         );
     }
 
+    fn send_notice(information: bool) -> GasSupplierChangeCommand {
+        use crate::zuordnungsmeldung::{Zuordnungsmeldung, ZuordnungsmeldungCommand};
+        let state = anfrage_gesendet();
+        let d = state.data().unwrap().clone();
+        let lfn = MarktpartnerCode::new(d.abmeldungsanfrage.as_ref().unwrap().lfn_mp_id.clone());
+        GasSupplierChangeCommand::SendeMeldung(Box::new(ZuordnungsmeldungCommand::Senden {
+            meldung: if information {
+                Zuordnungsmeldung::Information
+            } else {
+                Zuordnungsmeldung::Beendigung
+            },
+            sender: d.sender,
+            receiver: if information { lfn } else { d.receiver.clone() },
+            location_id: d.malo_id,
+            bilanzierungsende: None,
+            transaktionsgrund: if information { "Z26" } else { "ZC8" }.into(),
+            process_date: (!information).then(|| "20261101".to_owned()),
+            beteiligte: if information {
+                vec![d.receiver]
+            } else {
+                vec![]
+            },
+            referenz_vorgangsnummer: information.then(|| "ORIGINAL".into()),
+        }))
+    }
+
     /// **44036** is owed from the Anfrage on and fires while unsent, whatever
     /// the LFA answered; its own door discharges it.
     #[test]
@@ -3402,75 +3591,13 @@ mod tests {
         let (answered, _) = antwort(&state, 44012, "Z12", None);
         assert!(GeliGasSupplierChangeWorkflow::on_deadline(&info, &answered).is_some());
 
-        let out = GeliGasSupplierChangeWorkflow::handle(
-            &answered,
-            GasSupplierChangeCommand::MeldungGesendet { pid: 44_036 },
-        )
-        .unwrap();
+        let out = GeliGasSupplierChangeWorkflow::handle(&answered, send_notice(true)).unwrap();
         let sent = apply_all(answered, &out.events);
         assert!(GeliGasSupplierChangeWorkflow::on_deadline(&info, &sent).is_none());
-        let again = GeliGasSupplierChangeWorkflow::handle(
-            &sent,
-            GasSupplierChangeCommand::MeldungGesendet { pid: 44_036 },
-        )
-        .unwrap();
+        let again = GeliGasSupplierChangeWorkflow::handle(&sent, send_notice(true)).unwrap();
         assert!(
             again.events.is_empty(),
             "a redelivered door call changes nothing"
-        );
-    }
-
-    /// **44037** is owed once the Anmeldung was confirmed after the LFA
-    /// released it — on the day of the 44002 — and never to an LFA that
-    /// objected or is the LFN itself.
-    #[test]
-    fn the_beendigung_is_owed_once_the_anmeldung_is_confirmed() {
-        let faellig = RECEIVED_AT + time::Duration::days(1);
-        let bestaetigt = GasSupplierChangeCommand::AnmeldungBestaetigt {
-            beendigung_faellig: faellig,
-        };
-        let ende = deadline(MELDEPFLICHT_BEENDIGUNG_LABEL);
-
-        let (released, _) = antwort(&anfrage_gesendet(), 44011, "E15", None);
-        assert!(GeliGasSupplierChangeWorkflow::on_deadline(&ende, &released).is_none());
-        let out = GeliGasSupplierChangeWorkflow::handle(&released, bestaetigt.clone()).unwrap();
-        assert_eq!(out.deadlines.len(), 1);
-        assert_eq!(&*out.deadlines[0].label, MELDEPFLICHT_BEENDIGUNG_LABEL);
-        assert_eq!(out.deadlines[0].due_at, faellig);
-        let owed = apply_all(released, &out.events);
-        assert!(GeliGasSupplierChangeWorkflow::on_deadline(&ende, &owed).is_some());
-        let out = GeliGasSupplierChangeWorkflow::handle(
-            &owed,
-            GasSupplierChangeCommand::MeldungGesendet { pid: 44_037 },
-        )
-        .unwrap();
-        let sent = apply_all(owed, &out.events);
-        assert!(GeliGasSupplierChangeWorkflow::on_deadline(&ende, &sent).is_none());
-
-        let (refused, _) = antwort(&anfrage_gesendet(), 44012, "Z12", None);
-        let out = GeliGasSupplierChangeWorkflow::handle(&refused, bestaetigt.clone()).unwrap();
-        assert!(out.events.is_empty() && out.deadlines.is_empty());
-
-        // The LFN asked to release its own Marktlokation: nothing ends.
-        let mut selbst = gnb_cmd(44010);
-        if let GasSupplierChangeCommand::InitiateGnbProcess {
-            abmeldungsanfrage: a,
-            ..
-        } = &mut selbst
-        {
-            *a = Some(Box::new(abmeldungsanfrage(receiver().as_str())));
-        }
-        let state = apply_all(
-            GasSupplierChangeState::default(),
-            &GeliGasSupplierChangeWorkflow::handle(&GasSupplierChangeState::default(), selbst)
-                .unwrap()
-                .events,
-        );
-        let (released, _) = antwort(&state, 44011, "E15", None);
-        let out = GeliGasSupplierChangeWorkflow::handle(&released, bestaetigt).unwrap();
-        assert!(
-            out.deadlines.is_empty(),
-            "an LFA that is the LFN is owed no 44037"
         );
     }
 

@@ -5794,9 +5794,9 @@
     "80": "Wenn IMD DE7081 (Produkt- /Leistungsbeschreibung) mit Wert Z08 (Nutzungsüberlassung) vorhanden.",
     "81": "Wenn IMD DE7081 (Produkt- /Leistungsbeschreibung) mit Wert Z33 (Angebot auf Basis Preisblatt) vorhanden.",
     "82": "Wenn IMD DE7081 (Produkt- /Leistungsbeschreibung) mit Wert Z34 (Individuelles Angebot) vorhanden.",
-    "83": "Wenn in derselben SG27 LIN ein PIA+Z02 (Artikel-ID) mit einer Artikel- ID im DE7140 bei der die letzten beiden Stellen mit dem Wert \"01\" (Kosten für das Einrichten des Messprodukts) vorhanden ist.",
-    "84": "Wenn in derselben SG27 LIN ein PIA+Z02 (Artikel-ID) mit einer Artikel- ID im DE7140 bei der die letzten beiden Stellen mit dem Wert \"02\" (Kosten für den Betrieb des Messprodukts) vorhanden ist.",
-    "85": "Wenn in derselben SG27 LIN ein PIA+Z02 (Artikel-ID) mit einer Artikel- ID im DE7140 bei der die letzten beiden Stellen mit dem Wert \"03\" (Kosten für die anfallenden Transaktionen des Messprodukts) vorhanden ist.",
+    "83": "Wenn in derselben SG27 LIN ein PIA+Z02 (Artikel-ID) mit einer Artikel-ID im DE7140 bei der die letzten beiden Stellen mit dem Wert \"01\" (Kosten für das Einrichten des Messprodukts) vorhanden ist.",
+    "84": "Wenn in derselben SG27 LIN ein PIA+Z02 (Artikel-ID) mit einer Artikel-ID im DE7140 bei der die letzten beiden Stellen mit dem Wert \"02\" (Kosten für den Betrieb des Messprodukts) vorhanden ist.",
+    "85": "Wenn in derselben SG27 LIN ein PIA+Z02 (Artikel-ID) mit einer Artikel-ID im DE7140 bei der die letzten beiden Stellen mit dem Wert \"03\" (Kosten für die anfallenden Transaktionen des Messprodukts) vorhanden ist.",
     "86": "Wenn in derselben SG31 PRI (Preisangabe zur Position) das DE5387 mit dem Wert Z01 (Einrichtungspreis) vorhanden ist.",
     "87": "Wenn in derselben SG31 PRI (Preisangabe zur Position) das DE5387 mit dem Wert Z02 (Transaktionspreis) vorhanden ist.",
     "88": "Wenn in derselben SG31 PRI (Preisangabe zur Position) das DE5387 mit dem Wert Z03 (Betriebspreis) vorhanden ist.",
@@ -5835,6 +5835,7 @@
   "schema_version": 2,
   "source": {
     "file": "QUOTES_AHB_1.1a.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "237c1caffc7407edb754dd43acc5069fb58f9b680fc3881f20f0277564d8d6e0",
     "title": "QUOTES AHB 1.1a"
   }

@@ -41,6 +41,19 @@ use std::sync::Arc;
 pub(crate) fn ingest_refusal(err: crate::domain::error::EdmError, what: String) -> ApiError {
     use crate::domain::error::EdmError;
     match &err {
+        EdmError::MixedTierBatch { watermark } => {
+            let Ok(boundary) = watermark.format(&time::format_description::well_known::Rfc3339)
+            else {
+                return ApiError::internal(anyhow::anyhow!(
+                    "invalid storage watermark {watermark}"
+                ));
+            };
+            ApiError::unprocessable(format!(
+                "{what}: split the delivery by reading start, before {boundary} and at or after it"
+            ))
+            .with_code("mixed_tier_batch")
+            .with_fields(serde_json::json!({ "watermark": boundary }))
+        }
         EdmError::Rejected { constraint, .. } => {
             let constraint = constraint.clone();
             ApiError::unprocessable(format!("{what}: {err}"))
@@ -149,7 +162,8 @@ pub async fn handle_webhook(
                 &body,
             ) {
                 warn!(%err, "edmd: inbound webhook refused");
-                return (StatusCode::from(err), err.to_string()).into_response();
+                let message = err.to_string();
+                return (StatusCode::from(err), message).into_response();
             }
         }
         None => {
@@ -576,6 +590,29 @@ mod ingest_refusal_tests {
         }
     }
 
+    #[tokio::test]
+    async fn mixed_tier_refusal_carries_the_exact_split_instant_through_bulk_metadata() {
+        use axum::response::IntoResponse as _;
+        use time::macros::datetime;
+
+        let response = ingest_refusal(
+            EdmError::MixedTierBatch {
+                watermark: datetime!(2026-10-25 01:00 UTC),
+            },
+            "bulk import".to_owned(),
+        )
+        .with_fields(serde_json::json!({ "stored_count": 0, "session_id": "retry" }))
+        .into_response();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], "mixed_tier_batch");
+        assert_eq!(body["watermark"], "2026-10-25T01:00:00Z");
+        assert_eq!(body["stored_count"], 0);
+    }
+
     /// Every door that writes readings answers a store failure through
     /// [`ingest_refusal`]: a bare `ApiError::internal` there turns a refused
     /// delivery into a 5xx the fan-out redelivers until its budget runs out.
@@ -600,6 +637,7 @@ mod ingest_refusal_tests {
                     let write = [
                         "repo.store_reads(",
                         "repo.store_readings(",
+                        "repo.store_readings_versioned(",
                         "repo.store_corrections(",
                     ]
                     .iter()

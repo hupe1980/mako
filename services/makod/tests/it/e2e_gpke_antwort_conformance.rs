@@ -71,7 +71,7 @@ fn outbox(payload: serde_json::Value) -> OutboxMessage {
 /// on — so this cannot drift into testing a payload nothing produces. The
 /// per-PID differences are the point: an Ablehnung carries no Lokation, no
 /// date and no Produktpaket, and 55005/55006 carry no Ergänzung at all.
-fn antwort_payload(pid: u32, accepted: bool) -> serde_json::Value {
+pub(super) fn antwort_payload(pid: u32, accepted: bool) -> serde_json::Value {
     let form = mako_gpke::AntwortForm::of(pid).unwrap_or_else(|| panic!("PID {pid} has a form"));
     let _ = accepted;
     let mut p = serde_json::json!({

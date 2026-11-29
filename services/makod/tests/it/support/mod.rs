@@ -5,6 +5,24 @@ use mako_engine::outbox::OutboxMessage;
 use makod::config::PartyConfig;
 use makod::party_registry::MpIdRegistry;
 
+/// Latest binding wire for a PID with the supplied parties in both the envelope and NADs.
+pub fn profile_wire(mt: edi_energy::MessageType, pid: u32, sender: &str, receiver: &str) -> String {
+    let code = edi_energy::Pruefidentifikator::new(pid).expect("five-digit PID");
+    let profile = edi_energy::ReleaseRegistry::global()
+        .profiles_for(mt)
+        .filter(|p| p.has_anwendungsfall(code))
+        .max_by_key(|p| p.valid_from())
+        .unwrap_or_else(|| panic!("missing {mt} profile for {pid}"));
+    let parties = edi_energy::profile::SkeletonParties {
+        sender: sender.into(),
+        receiver: receiver.into(),
+    };
+    let bytes = profile
+        .skeleton_interchange(profile.anwendungsfall(pid).unwrap(), &parties)
+        .unwrap();
+    String::from_utf8(bytes).expect("ASCII skeleton")
+}
+
 /// A registry with one primary party in the NB role.
 pub fn registry(mp_id: &str) -> MpIdRegistry {
     let party = PartyConfig {
@@ -34,6 +52,41 @@ pub fn outbox_message(
         recipient,
         payload,
     )
+}
+
+/// A rejected durable append must leave both the originating inquiry and its outbox unchanged.
+pub async fn assert_notice_append_rollback(
+    state: &makod::commands_api::CommandsApiState,
+    owner: ProcessId,
+    command: &str,
+    payload: &serde_json::Value,
+) {
+    use mako_engine::{envelope::Akteur, event_store::EventStore as _, outbox::OutboxStore as _};
+    use makod::commands_api::{CommandsApiState, DispatchError, dispatch_command};
+
+    let stream = StreamId::for_process(state.tenant_id, &owner);
+    let version = state.store.load(&stream).await.unwrap().len();
+    let before = state.store.pending_now(100).await.unwrap().len();
+    let capped = CommandsApiState {
+        store: std::sync::Arc::new(
+            (*state.store)
+                .clone()
+                .with_max_stream_events(version as u64),
+        ),
+        ..state.clone()
+    };
+    let error = dispatch_command(&capped, Akteur::System, command, payload)
+        .await
+        .expect_err("store quota");
+    assert!(
+        matches!(
+            error,
+            DispatchError::Engine(mako_engine::error::EngineError::StreamQuotaExceeded { .. })
+        ),
+        "{error:?}"
+    );
+    assert_eq!(state.store.load(&stream).await.unwrap().len(), version);
+    assert_eq!(state.store.pending_now(100).await.unwrap().len(), before);
 }
 
 // ── API-Webdienste content signature ─────────────────────────────────────────
@@ -158,6 +211,7 @@ fn netznutzung() -> mako_markt::utilmd_stammdaten::Netznutzungsdaten {
         haushaltskunde: Some(false),
         betriebszustand: Some(Betriebszustand::Regelbetrieb),
         abrechnungstermin: Some("1001".to_owned()),
+        abrechnungsjahresbeginn: Some(time::macros::date!(2026 - 01 - 01)),
         naechste_abrechnung_jahr: Some(2027),
         abrechnungsintervall_monate: Some(12),
         abrechnungsvariante: Some(Abrechnungsvariante::ArbeitspreisLeistungspreis),

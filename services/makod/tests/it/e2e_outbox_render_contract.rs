@@ -371,7 +371,7 @@ fn an_ersteinbau_status_names_its_messlokation_and_its_own_anwendungsfall() {
             gmsb: MarktpartnerCode::new(GNB),
             wmsb: MarktpartnerCode::new(LFN),
             melo_id: MeLo::new(MELO),
-            umstellungszeitpunkt: "20270201".to_owned(),
+            umstellungszeitpunkt: time::macros::date!(2027 - 02 - 01),
             message_ref: mako_engine::types::MessageRef::new("MSG-1"),
         },
     )
@@ -401,6 +401,73 @@ fn an_ersteinbau_status_names_its_messlokation_and_its_own_anwendungsfall() {
         "SG15 DTM+76 carries the planned Umstellungszeitpunkt in CCYYMMDD:\n{text}"
     );
     assert!(text.contains("RFF+Z13:21029"), "{text}");
+}
+
+/// Each 21029 retains its originating FV and preparation time across delivery retries.
+#[test]
+fn each_21029_renders_the_addressed_column_under_its_own_fv() {
+    use edi_energy::EdiEnergyMessage as _;
+
+    for (fv, release, prepared) in [
+        (
+            "FV2025-10-01",
+            "2.0g",
+            time::macros::datetime!(2026-08-24 12:34 UTC),
+        ),
+        (
+            "FV2026-10-01",
+            "2.1",
+            time::macros::datetime!(2026-10-24 12:34 UTC),
+        ),
+    ] {
+        for (role, price) in [
+            ("MSB", None),
+            ("NB", None),
+            ("LF", Some("artikel_id")),
+            ("LF", Some("preisschluesselstamm")),
+        ] {
+            let mut payload = serde_json::json!({
+                "pid":21029, "sender":"9900077000006", "receiver":"9900357000004",
+                "melo":MELO, "umstellungszeitpunkt":"20270415"
+            });
+            if let Some(qualifier) = price {
+                payload["malo"] = MALO.into();
+                payload["preisreferenz"] = serde_json::json!({(qualifier):"P1"});
+            }
+            let mut entry = outbox("IFTSTA", "9900357000004", payload);
+            entry.created_at = prepared;
+            entry.format_version = Some(mako_engine::version::FormatVersion::new(fv));
+            let wire = render_to_wire_bytes(&entry, &registry()).unwrap();
+            let text = std::str::from_utf8(&wire.bytes).unwrap();
+            let stamp = format!("2026{:02}241234", prepared.month() as u8);
+            assert!(
+                text.contains(&format!("IFTSTA:D:18A:UN:{release}")),
+                "{text}"
+            );
+            assert!(text.contains(&format!("DTM+137:{stamp}?+00:303")), "{text}");
+            assert!(text.contains(&format!("+{}:1234+", &stamp[2..8])), "{text}");
+            assert_eq!(text.contains("RFF+AVE:"), role == "LF");
+            assert_eq!(text.contains("RFF+Z45:P1"), price == Some("artikel_id"));
+            assert_eq!(
+                text.contains("RFF+Z17:P1"),
+                price == Some("preisschluesselstamm")
+            );
+            let parsed = edi_energy::parse(&wire.bytes).unwrap();
+            let report = parsed
+                .validate_on_date_with_rollen(
+                    mako_fristen::berlin_date(prepared),
+                    &edi_energy::profile::Parteirollen {
+                        absender: Some("MSB".into()),
+                        empfaenger: Some(role.into()),
+                    },
+                )
+                .unwrap();
+            assert!(
+                report.sending_refusals().next().is_none(),
+                "{fv} {role}: {report:?}"
+            );
+        }
+    }
 }
 
 /// **An unreported MSB-Wechsel ends with the 21013 the NB owes.**
@@ -946,10 +1013,12 @@ fn a_mabis_korrekturliste_renders_as_a_list_with_its_positions() {
         ListenabgleichCommand::SendKorrektur {
             positionen: vec![
                 Korrekturposition {
+                    referenz_vorgangsnummer: Some("ORIGINAL-1".to_owned()),
                     malo: MALO.to_owned(),
                     grund: Korrekturgrund::Entfallen,
                 },
                 Korrekturposition {
+                    referenz_vorgangsnummer: Some("ORIGINAL-1".to_owned()),
                     malo: MALO_2.to_owned(),
                     grund: Korrekturgrund::FalscheZuordnung,
                 },

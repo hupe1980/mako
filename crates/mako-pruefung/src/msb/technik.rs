@@ -469,6 +469,14 @@ pub fn pruefe_technik_bestellung(
                 bestellung.gewuenschter_termin,
                 cal,
             ) {
+                VorlaufVerdict::Unavailable(_) | VorlaufVerdict::OutsideCorridor { .. } => {
+                    MsbEntscheidung::Escalate {
+                        reason: "Kein erreichbarer Änderungstermin".into(),
+                    }
+                }
+                VorlaufVerdict::ReportOverdue { latest_uet, .. } => MsbEntscheidung::Escalate {
+                    reason: format!("Meldung nach dem spätesten Übertragungstag {latest_uet}"),
+                },
                 VorlaufVerdict::TooLate { .. } => MsbEntscheidung::Reject(RejectReason::new(
                     tree,
                     code("A01"),

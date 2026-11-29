@@ -74,6 +74,7 @@ const projection = (fields: Record<string, unknown> = {}) => ({
   malo_id: KEY,
   partner_mp_id: "9900357000004",
   mdm_role: null,
+  answer_context: null,
   deadline_at: "2031-01-02T10:00:00Z",
   deadline_source: "BK6-24-174 GPKE Teil 2",
   deadline_risk: "ok",
@@ -141,6 +142,7 @@ function stub(opts: {
   /** The Marktrolle `get_process_history` names. */
   rolle?: string;
   freigaben?: unknown[];
+  cases?: unknown[];
   projection?: Record<string, unknown>;
   posts?: { url: string; body: unknown }[];
   /** processd lists `get_process` with another output schema than the snapshot. */
@@ -181,6 +183,8 @@ function stub(opts: {
           };
         else if (tool === "processd/get_process")
           result = { structuredContent: projection(opts.projection) };
+        else if (tool === "processd/list_klaerfaelle")
+          result = { structuredContent: { klaerfaelle: opts.cases ?? [] } };
         else if (tool === "processd/list_pending_approvals")
           result = {
             structuredContent: {
@@ -236,6 +240,36 @@ function stub(opts: {
 }
 
 describe("the Prozess page", () => {
+  it("opens the original closed Klärfall from the business key in the NB role", async () => {
+    const entry = {
+      process_id: "p-1",
+      owner_role: "NB",
+      message_ref: "process:p-1",
+      partner_mp_id: null,
+      origins: ["operator_decision"],
+      id: "closed",
+      zustand: "dispatched",
+    };
+    stub({
+      deadlines: [],
+      projection: { state: "completed", mdm_role: "NB" },
+      cases: [{ ...entry, id: "other", message_ref: "other-message" }, entry],
+    });
+    await open(`/prozess?key=${KEY}`);
+    const link = await screen.findByRole("link", { name: "Ursprünglichen Klärfall öffnen" });
+    expect(link.getAttribute("href")).toBe("/klaerfall/closed");
+    expect(
+      vi.mocked(fetch).mock.calls.some(([, init]) => {
+        if (!init?.body) return false;
+        const m = JSON.parse(String(init.body));
+        return (
+          m.params?.name === "list_klaerfaelle" &&
+          m.params.arguments.originating_process_id === "p-1"
+        );
+      }),
+    ).toBe(true);
+  });
+
   it("heads the process with crumbs, its title and state, one fact line and the next Frist", async () => {
     stub({ deadlines: [ANTWORT_OFFEN, APERAK_OFFEN] });
     await open(`/prozess?key=${KEY}`);
@@ -256,6 +290,53 @@ describe("the Prozess page", () => {
     // The next Frist is the earliest pending one — the APERAK's here.
     const naechste = screen.getByRole("group", { name: "Nächste Frist" });
     expect(within(naechste).getByText("Eingangsbestätigung (APERAK)")).toBeTruthy();
+  });
+
+  it.each([
+    ["owed", "Dein wMSB ist für die Antwort zuständig"],
+    ["expected", "Antwort des wMSB an deinen gMSB"],
+    ["informational", "Information ohne Antwortpflicht"],
+    ["unresolved", "Antwortpflicht ungeklärt"],
+  ])("states the recipient-specific answer context %s", async (context, label) => {
+    stub({ deadlines: [], projection: { pid: 21029, answer_context: context, deadline_at: null } });
+    await open(`/prozess?key=${KEY}`);
+    expect(await screen.findByText(label)).toBeTruthy();
+  });
+
+  it("shows the recorded announcement references separately from its UNH number", async () => {
+    stub({
+      deadlines: [],
+      projection: { pid: 21029, answer_context: "owed", deadline_at: null },
+      history: [
+        {
+          ...eintrag(
+            1,
+            "2031-01-01T09:00:00Z",
+            "WimErsteinbauVorabinformationEmpfangen",
+            "eingang",
+            21029,
+          ),
+          message_ref: "UNH-456",
+          vorabinformation: {
+            gmsb_mp_id: "9900000000003",
+            empfaenger_mp_id: "9900000000001",
+            melo_id: "DE0000000001234567890000000000001",
+            vorabinformation_ref: "BGM-123",
+            vorgangsnummer: "CNI-789",
+          },
+        },
+      ],
+    });
+    await open(`/prozess?key=${KEY}`);
+    for (const value of [
+      "9900000000001",
+      "BGM-123",
+      "CNI-789",
+      "9900000000003",
+      "DE0000000001234567890000000000001",
+    ]) {
+      expect(await screen.findByText(value)).toBeTruthy();
+    }
   });
 
   it("names the role the process acts in and marks a message from the own house", async () => {

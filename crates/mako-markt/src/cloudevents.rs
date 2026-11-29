@@ -15,6 +15,12 @@ use uuid::Uuid;
 
 // ── Inbound from makod ────────────────────────────────────────────────────────
 
+/// A ProcessInitiated from an INVOIC carries the original transport receipt instant.
+#[must_use]
+pub const fn invoice_receipt_pid(pid: u32) -> bool {
+    matches!(pid, 31_001..=31_011)
+}
+
 /// CloudEvents 1.0 structured-mode JSON envelope as sent by `makod`.
 ///
 /// `makod` POSTs this to `POST /api/v1/mako/events` (the marktd ingest endpoint).
@@ -58,7 +64,8 @@ pub struct InboundMakoEvent {
     /// Used by `marktd` `event_ingest` to derive `marktrole` for role-scoped
     /// ERP subscriber fan-out:
     /// - `*-lf` suffix → `"LF"` role
-    /// - `wim-*` prefix → `"MSB"` role
+    /// - `wim-ersteinbau` → the explicit local role on the addressed leg
+    /// - other `wim-*` prefix → `"MSB"` role
     /// - `mabis-*` prefix → `"BIKO"` role
     /// - everything else (gpke-*, geli-gas-*, gabi-gas-*) → `"NB"` role
     ///
@@ -67,6 +74,12 @@ pub struct InboundMakoEvent {
     /// fans out to every subscriber rather than to one role.
     #[serde(default)]
     pub makoworkflow: Option<String>,
+    /// Actor class published by the originating process.
+    #[serde(default)]
+    pub makoakteur: Option<String>,
+    /// ERC code of the originating APERAK rejection.
+    #[serde(default)]
+    pub makoerc: Option<String>,
     /// W3C Trace Context `traceparent` header value (B10).
     ///
     /// Format: `"00-{trace-id}-{parent-id}-{flags}"` per W3C Trace Context 1.0.
@@ -84,7 +97,62 @@ pub struct InboundMakoEvent {
     pub data: serde_json::Value,
 }
 
+fn marktrole_from_workflow(workflow_name: Option<&str>) -> Option<String> {
+    let name = workflow_name.filter(|s| !s.is_empty())?;
+    let role = if name.ends_with("-lf") || name.contains("-lf-") {
+        // "-lf" suffix:  gpke-sperrung-lf, geli-gas-stornierung-lf, …
+        // "-lf-" infix:  gpke-lf-anmeldung, gpke-lf-abmeldung, …
+        "LF"
+    } else if name.starts_with("wim-") {
+        "MSB"
+    } else if name.starts_with("mabis-") {
+        "BIKO"
+    } else {
+        // gpke-*, geli-gas-*, gabi-gas-*, dvgw-* — NB is the default
+        "NB"
+    };
+    Some(role.to_owned())
+}
+
 impl InboundMakoEvent {
+    /// The local Marktrolle stamped on a recipient-specific Ersteinbau event.
+    #[must_use]
+    pub fn ersteinbau_own_role(&self) -> Option<&str> {
+        self.data["own_role"]
+            .as_str()
+            .filter(|role| matches!(*role, "MSB" | "LF" | "NB"))
+    }
+
+    /// Forward this engine event with its occurrence time and the local role for subscriber routing.
+    #[must_use]
+    pub fn into_markt_event(self, tenant: &str) -> MarktEvent {
+        let marktrole = if self.makoworkflow.as_deref() == Some("wim-ersteinbau") {
+            self.ersteinbau_own_role().map(str::to_owned)
+        } else {
+            marktrole_from_workflow(self.makoworkflow.as_deref())
+        };
+        let mut event = MarktEvent::new(
+            tenant,
+            self.ce_type,
+            self.subject.unwrap_or(self.id),
+            self.data,
+        )
+        .with_extensions(EventExtensions {
+            marktrole,
+            makoconvid: self.makoconvid,
+            makopid: self.makopid,
+            makoerc: self.makoerc,
+            makoworkflow: self.makoworkflow,
+            traceparent: self.traceparent,
+            tracestate: self.tracestate,
+            ..Default::default()
+        });
+        event.time = self.time;
+        event.dataschema = self.dataschema;
+        event.makoakteur = self.makoakteur;
+        event
+    }
+
     /// Return the `process_id` (UUID) from the `subject` field.
     ///
     /// Returns `None` if the subject is absent or not a valid UUID v4.
@@ -135,13 +203,16 @@ pub struct MarktEvent {
     /// CloudEvents type, e.g. `"de.mako.markt.malo.updated"`.
     #[serde(rename = "type")]
     pub ce_type: String,
-    /// Emission time, set by [`MarktEvent::new`] (RFC 3339 on the wire).
+    /// Occurrence time, preserved when forwarding a makod event (RFC 3339).
     #[serde(with = "time::serde::rfc3339")]
     pub time: OffsetDateTime,
     /// Business subject (e.g. MaLo-ID or process ID).
     pub subject: String,
     /// Media type of `data` — always `"application/json"`.
     pub datacontenttype: String,
+    /// Schema URI published by the producer of the forwarded payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataschema: Option<String>,
     // markt extension attributes (CloudEvents §3.3: lowercase alphanumeric)
     /// Marktlokations-ID the event resolves to; absent when it concerns no MaLo.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -193,6 +264,9 @@ pub struct MarktEvent {
     /// `ce_type == "de.mako.engine.aperak.rejected"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub makoerc: Option<String>,
+    /// Actor class of the originating engine event, as measured by processd.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub makoakteur: Option<String>,
     /// W3C Trace Context `traceparent` — forwarded unchanged from the inbound `makod` event.
     ///
     /// Subscribers MUST propagate this as the `traceparent` HTTP header when
@@ -224,6 +298,7 @@ impl MarktEvent {
             time: OffsetDateTime::now_utc(),
             subject: subject.into(),
             datacontenttype: "application/json".into(),
+            dataschema: None,
             marktmaloid: None,
             marktmeloid: None,
             marktrole: None,
@@ -233,6 +308,7 @@ impl MarktEvent {
             makopid: None,
             makoworkflow: None,
             makoerc: None,
+            makoakteur: None,
             traceparent: None,
             tracestate: None,
             data,
@@ -296,6 +372,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn forwarding_preserves_the_engine_evidence_on_a_rejection() {
+        let event: InboundMakoEvent = serde_json::from_value(serde_json::json!({
+            "id":"delivery", "source":"/makod", "specversion":"1.0",
+            "type":mako_events::mako::APERAK_REJECTED, "time":"2026-11-05T10:30:00Z",
+            "subject":"process", "data":{}, "makoakteur":"freigabe-geaendert", "makoerc":"Z29"
+        }))
+        .unwrap();
+        let time = event.time;
+        let forwarded = event.into_markt_event("stadtwerk");
+        assert_eq!(forwarded.time, time);
+        assert_eq!(forwarded.makoakteur.as_deref(), Some("freigabe-geaendert"));
+        assert_eq!(forwarded.makoerc.as_deref(), Some("Z29"));
+    }
+
+    #[test]
     fn makoworkflow_deserializes_from_cloudevent_json() {
         let json = r#"{
             "specversion": "1.0",
@@ -311,6 +402,20 @@ mod tests {
         }"#;
         let event: InboundMakoEvent = serde_json::from_str(json).unwrap();
         assert_eq!(event.makoworkflow.as_deref(), Some("gpke-supplier-change"));
+    }
+
+    #[test]
+    fn the_ersteinbau_subscription_role_is_the_local_party() {
+        let mut event: InboundMakoEvent = serde_json::from_value(serde_json::json!({
+            "specversion":"1.0","id":"evt-21029","source":"makod","type":"de.mako.engine.process.initiated",
+            "time":"2026-07-07T08:00:00Z","makoworkflow":"wim-ersteinbau",
+            "data":{"empfaengerrolle":"LF","own_role":"MSB"}
+        })).unwrap();
+        assert_eq!(event.ersteinbau_own_role(), Some("MSB"));
+        for role in [serde_json::Value::Null, serde_json::json!("unknown")] {
+            event.data["own_role"] = role;
+            assert_eq!(event.ersteinbau_own_role(), None);
+        }
     }
 
     #[test]
@@ -381,5 +486,81 @@ mod tests {
         assert_eq!(back.marktrole, orig.marktrole);
         assert_eq!(back.makopid, orig.makopid);
         assert_eq!(back.ce_type, mako_events::markt::VERSORGUNG_BELIEFERT);
+    }
+
+    #[test]
+    fn lf_suffix_maps_to_lf() {
+        assert_eq!(
+            marktrole_from_workflow(Some("gpke-sperrung-lf")),
+            Some("LF".into())
+        );
+        assert_eq!(
+            marktrole_from_workflow(Some("geli-gas-stornierung-lf")),
+            Some("LF".into())
+        );
+        assert_eq!(
+            marktrole_from_workflow(Some("gpke-ankuendigung-zuordnung-lf")),
+            Some("LF".into())
+        );
+    }
+
+    #[test]
+    fn lf_infix_maps_to_lf() {
+        assert_eq!(
+            marktrole_from_workflow(Some("gpke-lf-anmeldung")),
+            Some("LF".into())
+        );
+        assert_eq!(
+            marktrole_from_workflow(Some("gpke-lf-abmeldung")),
+            Some("LF".into())
+        );
+    }
+
+    #[test]
+    fn wim_prefix_maps_to_msb() {
+        assert_eq!(
+            marktrole_from_workflow(Some("wim-device-change")),
+            Some("MSB".into())
+        );
+        assert_eq!(
+            marktrole_from_workflow(Some("wim-gas-anmeldung")),
+            Some("MSB".into())
+        );
+        assert_eq!(
+            marktrole_from_workflow(Some("wim-insrpt")),
+            Some("MSB".into())
+        );
+    }
+
+    #[test]
+    fn mabis_prefix_maps_to_biko() {
+        assert_eq!(
+            marktrole_from_workflow(Some("mabis-bilanzkreisabrechnung")),
+            Some("BIKO".into())
+        );
+    }
+
+    #[test]
+    fn gpke_and_gas_map_to_nb() {
+        for name in &[
+            "gpke-supplier-change",
+            "gpke-sperrung",
+            "gpke-konfiguration",
+            "geli-gas-lieferbeginn",
+            "geli-gas-sperrung-nb",
+            "gabi-gas-mmma",
+        ] {
+            assert_eq!(
+                marktrole_from_workflow(Some(name)),
+                Some("NB".into()),
+                "expected NB for {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn none_and_empty_return_none() {
+        assert_eq!(marktrole_from_workflow(None), None);
+        assert_eq!(marktrole_from_workflow(Some("")), None);
     }
 }

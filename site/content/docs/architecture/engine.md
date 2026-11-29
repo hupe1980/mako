@@ -350,7 +350,7 @@ PID, for callers that need the number rather than a resolved instant.
 
 **Saturday is not a Werktag.** GPKE (BK6-24-174) Teil 1 Kap. 7: *"alle Tage ..., die kein Samstag, Sonntag oder gesetzlicher Feiertag sind"*. A holiday in any single Bundesland counts nationwide; 24.12. and 31.12. count as holidays.
 
-**The count starts on the day of receipt, whatever weekday it is.** The Übertragungstag is *"der Tag des Empfangs der Übertragungsdatei ... aus der AS4-Zustellquittung"*, and counts *"nur ..., sofern es sich um eine positive Zustellquittung bzw. Response-Nachricht handelt"* — a negative acknowledgement starts no Frist. In `makod` the door records that instant once — the AS4 handler when it takes the message it answers with the receipt, `POST /edifact` when the request arrives, the loopback when it delivers — and `EdifactIngestDispatcher::dispatch` resolves every arrival-anchored window of the message (the Antwortfrist and the APERAK window) against it, never against the instant the message reaches its dispatch arm.
+**The count starts on the day of receipt, whatever weekday it is.** The Übertragungstag is *"der Tag des Empfangs der Übertragungsdatei ... aus der AS4-Zustellquittung"*, and counts *"nur ..., sofern es sich um eine positive Zustellquittung bzw. Response-Nachricht handelt"* — a negative acknowledgement starts no Frist. For routed AS4 EDIFACT, makod uses the wire timestamp from the first signed positive receipt. Every workflow in the interchange shares that instant. The REST and internal loopback paths use their own arrival times.
 
 A Werktage Frist runs to the end of the due Werktag in `Europe/Berlin`; a clock-time Frist runs to that clock time in Berlin; the day of receipt is a Berlin calendar date. See [Dates and days](@/docs/architecture/domain-model.md#dates-and-days).
 
@@ -441,7 +441,7 @@ workflow's snapshots across a cutover, which `makod`'s migration endpoint uses.
 
 `PartnerStore` is the durable, PARTIN-aware partner directory (`pt/`). `makod`
 seeds it at startup with the endpoint of every `[[as4.partner]]`, and inbound
-PARTIN updates it. The AS4 sender delivers through the `asx-rs` clients built
+PARTIN updates it. The AS4 sender delivers through the `asx` clients built
 from `[[as4.partner]]` — endpoint, encryption and signing certificates together —
 so a partner it sends to is a configured one:
 

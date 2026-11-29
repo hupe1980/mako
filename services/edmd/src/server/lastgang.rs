@@ -1,6 +1,7 @@
 //! Lastgang / Zeitreihe / Summenzeitreihe read endpoints (incl. Arrow IPC and ESA Typ-2).
 
 use super::*;
+use crate::store::{QUANTITY_PRECISION, QUANTITY_SCALE};
 
 // ── Lastgang ──────────────────────────────────────────────────────────────────
 
@@ -455,18 +456,6 @@ pub(crate) fn request_wants_arrow(headers: &axum::http::HeaderMap) -> bool {
         .unwrap_or(false)
 }
 
-/// The precision the storage column and the Arrow schema share.
-///
-/// `meter_reads.quantity_kwh` is `NUMERIC(18,5)` because a settled energy figure
-/// is a Buchungsbeleg (§ 147 AO / GoBD) and must be exact. The bulk transport has
-/// to carry the same type: `netzbilanzd` and `billingd` read Lastgang and
-/// Zeitreihe over this stream precisely *because* it is the high-volume path.
-/// `Float64` cannot represent 0.1 kWh, so it would round every value on the
-/// wire and a month of quarter-hours would sum to a total the store disagrees
-/// with.
-const QUANTITY_PRECISION: u8 = 18;
-const QUANTITY_SCALE: i8 = 5;
-
 /// Serialise a slice of `MeterRead` rows to an Arrow IPC stream.
 ///
 /// Schema: `malo_id Utf8 · dtm_from TimestampMicrosecond(UTC) ·
@@ -524,20 +513,12 @@ pub(crate) fn reads_to_arrow_ipc(reads: &[crate::domain::MeterRead]) -> anyhow::
             .collect::<Vec<i64>>(),
     )
     .with_timezone_opt(Some("UTC".to_string()));
-    // A `Decimal` rescaled to five places is an exact `i128` of scaled units;
-    // `mantissa()` after `rescale` is that integer, which is what Arrow's
-    // Decimal128 stores. A value too large for `NUMERIC(18,5)` could not have
-    // been stored in the first place, so it is refused here rather than wrapped.
-    let quantities: Decimal128Array = reads
+    let scaled = reads
         .iter()
-        .map(|r| {
-            let mut d = r.quantity_kwh;
-            d.rescale(u32::from(QUANTITY_SCALE.unsigned_abs()));
-            Some(d.mantissa())
-        })
-        .collect::<Decimal128Array>()
-        .with_precision_and_scale(QUANTITY_PRECISION, QUANTITY_SCALE)
-        .map_err(|e| anyhow::anyhow!("quantity_kwh does not fit NUMERIC(18,5): {e}"))?;
+        .map(|r| crate::store::quantity_mantissa(r.quantity_kwh))
+        .collect::<Result<Vec<_>, _>>()?;
+    let quantities = Decimal128Array::from(scaled)
+        .with_precision_and_scale(QUANTITY_PRECISION, QUANTITY_SCALE)?;
     // One spelling of a quality flag across the whole service — the same
     // `quality_to_str` the store writes and the JSON responses render, so the
     // columnar stream cannot drift into a second vocabulary.
@@ -765,16 +746,10 @@ pub(crate) async fn post_esa_typ2(
 
     let stored = reads.len();
     if let Err(err) = state.typ2_repo.store_typ2_reads(&reads).await {
-        // A retryable failure is the store's and its text stays in the log; a
-        // permanent one is the push's own content, and the caller is told why.
-        return if err.is_retryable() {
-            ApiError::internal(anyhow::anyhow!(
-                "edmd: ESA Typ-2 SMGW push for MaLo {malo_id} could not be stored: {err}"
-            ))
-        } else {
-            tracing::warn!(%err, malo_id, "edmd: ESA Typ-2 SMGW push refused by the store");
-            ApiError::unprocessable(err.to_string())
-        }
+        return crate::handler::ingest_refusal(
+            err,
+            format!("ESA Typ-2 SMGW push for MaLo {malo_id}"),
+        )
         .into_response();
     }
 
@@ -1313,6 +1288,16 @@ mod arrow_transport_tests {
                 *expected,
                 "row {i} must round-trip exactly"
             );
+        }
+    }
+
+    #[test]
+    fn arrow_refuses_quantities_it_cannot_export_exactly() {
+        for value in ["10000000000000", "-10000000000000", "0.000001", "-0.000001"] {
+            assert!(reads_to_arrow_ipc(&[read(value)]).is_err(), "{value}");
+        }
+        for value in ["9999999999999.99999", "-9999999999999.99999", "0.1234500"] {
+            reads_to_arrow_ipc(&[read(value)]).expect("exactly representable");
         }
     }
 

@@ -176,7 +176,7 @@ class Rechnungseingang:
     ablehnung: MmmAblehnung | None = None
     #: The APERAK `ERC`, when the message was not processable.
     erc: str | None = None
-    #: `False` when the PID had no AHB rules, so `valid` was decided vacuously.
+    #: Whether the selected profile applied an AHB column to the message.
     checked: bool = True
     #: Why the message was refused outright, when it was not an MGV's to process.
     refused: str | None = None

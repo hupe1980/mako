@@ -64,21 +64,21 @@ impl EdifactIngestDispatcher {
                         cmd,
                         &fv,
                         &[(mako_gpke::SPERRUNG_WINDOW_LABEL, process_due_at)],
-                        &[msg.message_ref()],
+                        &[msg
+                            .segments()
+                            .iter()
+                            .find(|s| s.tag == "BGM")
+                            .and_then(|s| s.component_str(1, 0))
+                            .unwrap_or("")],
                         Some(|s| !s.is_terminal()),
                     )
                     .await
                 }
                 19118 | 19119 => {
                     let cmd = adapters::gpke_sperrung_msb_response_registry().dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
-                    self.resume_by_key::<GpkeSperrungWorkflow>(
-                        inbound,
-                        malo_id.as_str(),
-                        "gpke-sperrung",
-                        cmd,
-                    )
-                    .await
+                    let key = sperrung_reply_key(msg, pid);
+                    self.resume_by_key::<GpkeSperrungWorkflow>(inbound, key, "gpke-sperrung", cmd)
+                        .await
                 }
                 // ORDCHG 39000 (LF → NB Stornierung) and 39001 (NB → MSB
                 // Weiterleitung der Stornierung) — both LOC-less; resume by the
@@ -105,13 +105,16 @@ impl EdifactIngestDispatcher {
                 // 19116/19117 answer the Sperrauftrag (ORDERS 17115);
                 // 19128/19129 answer the Stornierung (ORDCHG 39000);
                 // 21039 is the IFTSTA Auftragsstatus after execution.
-                // All resume the LF-side process by MaLo (ORDRSP/IFTSTA carry it in LOC).
                 19116 | 19117 | 19128 | 19129 | 21039 => {
                     let cmd = adapters::gpke_sperrung_lf_registry().dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
+                    let key = if pid == 21039 {
+                        String::from(extract_malo_from_msg(msg))
+                    } else {
+                        sperrung_reply_key(msg, pid).to_owned()
+                    };
                     self.resume_by_key::<GpkeSperrungLfWorkflow>(
                         inbound,
-                        malo_id.as_str(),
+                        &key,
                         "gpke-sperrung-lf",
                         cmd,
                     )
@@ -294,51 +297,112 @@ impl EdifactIngestDispatcher {
             },
             // PID 55010 (Anfrage zur Beendigung der Zuordnung, NB → LFA) — GPKE
             // Teil 2. LFA-role makod receives 55010, answers 55011/55012.
-            "gpke-beendigung-zuordnung" => match pid {
-                // The LFA's answer, coming back to the **NB** that asked. Not a
-                // spawn: the process is the one the 55010 opened, and it is
-                // keyed by MaLo. „Nach Ablauf der Frist eingehende Antworten
-                // sind für den Fortlauf dieses Prozesses unerheblich" — a late
-                // one resolves to `process_not_found` or is refused by the
-                // workflow, both of which leave the Anmeldung's outcome alone.
-                55011 | 55012 => {
-                    let cmd = adapters::gpke_beendigung_zuordnung_antwort_registry()
-                        .dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
-                    self.resume_by_key::<GpkeBeendigungZuordnungWorkflow>(
-                        inbound,
-                        malo_id.as_str(),
-                        "gpke-beendigung-zuordnung",
-                        cmd,
-                    )
-                    .await
+            "gpke-beendigung-zuordnung" => {
+                match pid {
+                    // The reply reverses the peers and references the 55010's SG4 IDE+24.
+                    55011 | 55012 => {
+                        let cmd = adapters::gpke_beendigung_zuordnung_antwort_registry()
+                            .dispatch(raw, &fv)?;
+                        let AnyMessage::Utilmd(message) = msg else {
+                            return Err(EngineError::Deserialization(
+                                "expected a UTILMD inquiry reply".into(),
+                            ));
+                        };
+                        let [transaction] = message.transactions() else {
+                            return Err(EngineError::Deserialization(
+                                "expected one inquiry reply transaction".into(),
+                            ));
+                        };
+                        let mut references = transaction.references.iter().filter(|r| {
+                            r.qualifier == edi_energy::utilmd_codes::rff::REFERENZ_VORGANGSNUMMER
+                        });
+                        let reference = references
+                            .next()
+                            .and_then(|r| r.reference.as_deref())
+                            .filter(|r| !r.trim().is_empty() && references.next().is_none())
+                            .ok_or_else(|| {
+                                EngineError::Deserialization(
+                                    "the reply requires exactly one 55010 reference".into(),
+                                )
+                            })?;
+                        let nb = message
+                            .receiver()
+                            .and_then(|p| p.party_id.as_deref())
+                            .ok_or_else(|| {
+                                EngineError::Deserialization(
+                                    "the reply requires the NB recipient".into(),
+                                )
+                            })?;
+                        let lfa = message
+                            .sender()
+                            .and_then(|p| p.party_id.as_deref())
+                            .ok_or_else(|| {
+                                EngineError::Deserialization(
+                                    "the reply requires the LF sender".into(),
+                                )
+                            })?;
+                        let key = mako_gpke::beendigung_zuordnung::antwort_key(nb, lfa, reference);
+                        self.resume_by_key::<GpkeBeendigungZuordnungWorkflow>(
+                            inbound,
+                            &key,
+                            "gpke-beendigung-zuordnung",
+                            cmd,
+                        )
+                        .await
+                    }
+                    55010 => {
+                        let cmd =
+                            adapters::gpke_beendigung_zuordnung_registry().dispatch(raw, &fv)?;
+                        let malo_id = extract_malo_from_msg(msg);
+                        let received = received_at;
+                        // 09:00 Uhr des 1. WT nach dem ÜT (GPKE Teil 2, SD
+                        // Lieferbeginn Prozessschritt 4).
+                        let process_due_at = antwort_due_at(pid, received);
+                        let decision_key =
+                            mako_gpke::beendigung_zuordnung::lfa_key(malo_id.as_str());
+                        let mako_gpke::BeendigungZuordnungCommand::ReceiveAnfrage {
+                            sender,
+                            receiver,
+                            vorgang,
+                            message_ref,
+                            ..
+                        } = &cmd
+                        else {
+                            unreachable!("the 55010 adapter builds ReceiveAnfrage");
+                        };
+                        // An invalid inquiry can still receive an APERAK under its own message reference.
+                        let key = format!(
+                            "lf:{}",
+                            mako_gpke::beendigung_zuordnung::antwort_key(
+                                sender.as_str(),
+                                receiver.as_str(),
+                                vorgang
+                                    .vorgangsnummer
+                                    .as_deref()
+                                    .unwrap_or(message_ref.as_str())
+                            )
+                        );
+                        self.spawn_or_resume_keyed::<GpkeBeendigungZuordnungWorkflow>(
+                            inbound,
+                            &key,
+                            "gpke-beendigung-zuordnung",
+                            cmd,
+                            &fv,
+                            &[(
+                                mako_gpke::BEENDIGUNG_ZUORDNUNG_ANTWORT_WINDOW_LABEL,
+                                process_due_at,
+                            )],
+                            &[malo_id.as_str(), &decision_key],
+                            Some(occupied_by_own_reference),
+                        )
+                        .await
+                    }
+                    _ => Ok(IngestOutcome::Skipped {
+                        workflow_name: "gpke-beendigung-zuordnung",
+                        reason: "pid_not_in_spawn_table",
+                    }),
                 }
-                55010 => {
-                    let cmd = adapters::gpke_beendigung_zuordnung_registry().dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
-                    let received = received_at;
-                    // 09:00 Uhr des 1. WT nach dem ÜT (GPKE Teil 2, SD
-                    // Lieferbeginn Prozessschritt 4).
-                    let process_due_at = antwort_due_at(pid, received);
-                    self.spawn_or_resume_guarded::<GpkeBeendigungZuordnungWorkflow>(
-                        inbound,
-                        malo_id.as_str(),
-                        "gpke-beendigung-zuordnung",
-                        cmd,
-                        &fv,
-                        &[(
-                            mako_gpke::BEENDIGUNG_ZUORDNUNG_ANTWORT_WINDOW_LABEL,
-                            process_due_at,
-                        )],
-                        mako_engine::workflow::OccupiesBusinessKey::occupies_business_key,
-                    )
-                    .await
-                }
-                _ => Ok(IngestOutcome::Skipped {
-                    workflow_name: "gpke-beendigung-zuordnung",
-                    reason: "pid_not_in_spawn_table",
-                }),
-            },
+            }
             // PIDs 55036/55037/55038 (Zuordnungs-Meldungen, NB → LFN/LFA/LFZ)
             // — GPKE Teil 2 Kap. 2.1.2 SD Lieferbeginn Nr. 2 / 10 / 13.
             //
@@ -613,19 +677,7 @@ impl EdifactIngestDispatcher {
                     let cmd = adapters::gpke_abrechnung_registry().dispatch(raw, &fv)?;
                     let invoice_ref =
                         rechnungsempfaenger_key(&extract_invoice_ref_from_invoic(msg));
-                    // The settlement window of an INVOIC is its **Zahlungsziel**
-                    // (`SG8 DTM+265`), which the sender states on the document —
-                    // the receiver must answer „zum Zahlungsziel". Ten Werktage
-                    // is the fallback the MMM/GeLi Gas process tables name when
-                    // the invoice omits the date; 24 hours was neither.
-                    let received = received_at;
-                    let due_at = faelligkeitsdatum_from_invoic(msg).unwrap_or_else(|| {
-                        fristen::deadline_at_werktage(
-                            received,
-                            fristen::vorlauf::ZAHLUNGSZIEL_MINDEST_WT,
-                            HolidayCalendar::BdewMaKo,
-                        )
-                    });
+                    let due_at = zahlungsziel_due(msg, pid)?;
                     self.spawn_or_resume_guarded::<GpkeAbrechnungWorkflow>(
                         inbound,
                         &invoice_ref,

@@ -201,7 +201,7 @@ impl PgAbmeldeanfrageRepository {
         tenant: &str,
     ) -> Result<Option<AbmeldeanfrageRecord>, sqlx::Error> {
         let row: Option<PendingRow> = sqlx::query_as(
-            "UPDATE abmeldeanfragen SET resolved_at = now() \
+            "UPDATE abmeldeanfragen SET resolved_at = now(), pending_resolution = NULL \
                  WHERE anmeldung_process_id = $1 AND tenant = $2 AND resolved_at IS NULL \
                  RETURNING malo_id, lfn_mp_id, lfa_mp_ids, pid, anfrage, meldung, \
                            antworten, received_at",
@@ -223,10 +223,8 @@ impl PgAbmeldeanfrageRepository {
     /// ordinary single-LFA case is the same rule over a one-element array and
     /// still resolves on the first answer.
     ///
-    /// Returns the record when this call resolved it, `None` while answers are
-    /// still outstanding — and `None` for a redelivered answer, because the
-    /// `WHERE resolved_at IS NULL` guard is what makes the Anmeldung answered
-    /// exactly once.
+    /// The resolving reply can resume phase two until its command or approval
+    /// is acknowledged. Other replies leave the frozen resolution alone.
     ///
     /// # Errors
     ///
@@ -245,15 +243,18 @@ impl PgAbmeldeanfrageRepository {
         let row: Option<PendingRow> = sqlx::query_as(
             "UPDATE abmeldeanfragen AS a \
                  SET antworten  = a.antworten || jsonb_build_object($3::text, $4::jsonb), \
-                     resolved_at = CASE \
+                     pending_resolution = jsonb_build_array($3::text, $4::jsonb, $5::boolean), \
+                     resolved_at = COALESCE(a.resolved_at, CASE \
                          WHEN $5 THEN now() \
                          WHEN NOT EXISTS ( \
                              SELECT 1 FROM unnest(a.lfa_mp_ids) AS lfa \
                              WHERE lfa <> $3::text \
                                AND NOT (a.antworten ? lfa) \
                          ) THEN now() \
-                         ELSE NULL END \
-                 WHERE a.anmeldung_process_id = $1 AND a.tenant = $2 AND a.resolved_at IS NULL \
+                         ELSE NULL END) \
+                 WHERE a.anmeldung_process_id = $1 AND a.tenant = $2 AND $3::text = ANY(a.lfa_mp_ids) \
+                   AND ((a.resolved_at IS NULL AND NOT (a.antworten ? $3::text)) \
+                        OR (a.resolved_at IS NOT NULL AND a.pending_resolution = jsonb_build_array($3::text, $4::jsonb, $5::boolean))) \
                  RETURNING malo_id, lfn_mp_id, lfa_mp_ids, pid, anfrage, meldung, \
                            antworten, received_at",
         )
@@ -273,6 +274,75 @@ impl PgAbmeldeanfrageRepository {
                     .all(|lfa| lfa == lfa_mp_id || r.6.get(lfa).is_some())
         });
         Ok(resolved.map(Self::name_row(anmeldung_process_id, tenant)))
+    }
+
+    /// Freeze both automatic handoffs before acknowledging the resolving reply.
+    #[must_use = "persist both handoffs before acknowledging the resolving event"]
+    pub async fn schedule_notice(
+        &self,
+        id: Uuid,
+        tenant: &str,
+        confirmation: &serde_json::Value,
+        notice: &serde_json::Value,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE abmeldeanfragen SET confirmation_payload = $3, notice_payload = $4, notice_retry_at = now(), pending_resolution = NULL
+                     WHERE anmeldung_process_id = $1 AND tenant = $2 AND resolved_at IS NOT NULL AND pending_resolution IS NOT NULL")
+            .bind(id).bind(tenant).bind(confirmation).bind(notice).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Lease the oldest due notice; a lost acknowledgement replays the same command key.
+    #[must_use = "process the leased automatic handoff"]
+    pub async fn claim_notice(
+        &self,
+        tenant: &str,
+    ) -> Result<Option<(Uuid, Option<serde_json::Value>, serde_json::Value)>, sqlx::Error> {
+        sqlx::query_as("UPDATE abmeldeanfragen AS a SET notice_retry_at = now() + interval '60 seconds'
+                        WHERE a.tenant = $1 AND a.anmeldung_process_id = (
+                            SELECT anmeldung_process_id FROM abmeldeanfragen
+                            WHERE tenant = $1 AND notice_payload IS NOT NULL AND notice_retry_at <= now()
+                            ORDER BY notice_retry_at, anmeldung_process_id LIMIT 1 FOR UPDATE SKIP LOCKED
+                        ) RETURNING a.anmeldung_process_id, a.confirmation_payload, a.notice_payload")
+            .bind(tenant).fetch_optional(&self.pool).await
+    }
+
+    /// Save the applicant handoff before trying the notice to the incumbent.
+    #[must_use = "persist the confirmation before delivering the notice"]
+    pub async fn acknowledge_confirmation(
+        &self,
+        id: Uuid,
+        tenant: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE abmeldeanfragen SET confirmation_payload = NULL
+                     WHERE anmeldung_process_id = $1 AND tenant = $2",
+        )
+        .bind(id)
+        .bind(tenant)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// An exact command acknowledgement discharges the automatic handoff.
+    #[must_use = "retire the acknowledged notice"]
+    pub async fn acknowledge_notice(&self, id: Uuid, tenant: &str) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE abmeldeanfragen SET notice_payload = NULL, notice_retry_at = NULL
+                     WHERE anmeldung_process_id = $1 AND tenant = $2",
+        )
+        .bind(id)
+        .bind(tenant)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Acknowledge phase two after the command or operator decision is durable.
+    pub async fn acknowledge_resolution(&self, id: Uuid, tenant: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE abmeldeanfragen SET pending_resolution = NULL WHERE anmeldung_process_id = $1 AND tenant = $2 AND resolved_at IS NOT NULL")
+            .bind(id).bind(tenant).execute(&self.pool).await?;
+        Ok(())
     }
 
     /// Name the eight positional columns both queries select.

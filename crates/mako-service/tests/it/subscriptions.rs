@@ -35,6 +35,15 @@ async fn pg_pool() -> super::support::Database {
 /// One request as received: webhook-id, webhook-timestamp, webhook-signature, body.
 type Got = (String, String, String, Vec<u8>);
 
+fn delivery_headers(got: &Got) -> axum::http::HeaderMap {
+    use mako_service::webhook::{ID_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER};
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(ID_HEADER, got.0.parse().unwrap());
+    headers.insert(TIMESTAMP_HEADER, got.1.parse().unwrap());
+    headers.insert(SIGNATURE_HEADER, got.2.parse().unwrap());
+    headers
+}
+
 #[derive(Default)]
 struct Receiver {
     /// Event ids answered 500.
@@ -337,10 +346,7 @@ async fn a_config_endpoint_receives_its_filter_and_leaves_with_the_config() {
         "only the Strom MaLo event matches"
     );
     let got = rx.got.lock().unwrap()[0].clone();
-    let mut headers = axum::http::HeaderMap::new();
-    headers.insert("webhook-id", got.0.parse().unwrap());
-    headers.insert("webhook-timestamp", got.1.parse().unwrap());
-    headers.insert("webhook-signature", got.2.parse().unwrap());
+    let headers = delivery_headers(&got);
     mako_service::webhook::verify_request(Some(b"in-cluster-secret"), &headers, &got.3)
         .expect("signed with the configured secret");
 
@@ -449,22 +455,15 @@ async fn a_rotation_keeps_at_most_two_secrets() {
     subs.drain().await;
     let got = rx.got.lock().unwrap().clone();
     assert_eq!(got.len(), 1);
-    let (wid, ts, sig, body) = &got[0];
+    let (_, _, sig, body) = &got[0];
     assert_eq!(
         sig.split(' ').count(),
         2,
         "two active secrets give two signatures: {sig}"
     );
-    let ts: i64 = ts.parse().unwrap();
-    let verifies = |s: &str| {
-        mako_service::webhook::verify_signature(
-            &mako_service::webhook::signing_key(s),
-            wid,
-            ts,
-            body,
-            sig,
-        )
-    };
+    let headers = delivery_headers(&got[0]);
+    let verifies =
+        |s: &str| mako_service::webhook::verify_configured_request(Some(s), &headers, body).is_ok();
     assert!(verifies(&third) && verifies(&second));
     assert!(!verifies(&first), "a third secret was still signing");
 }
@@ -853,16 +852,15 @@ async fn a_test_delivery_is_signed_like_a_real_one() {
     assert_eq!(result["delivered"], true);
     assert_eq!(result["status"], 200);
     let got = rx.got.lock().unwrap().clone();
-    let (wid, ts, sig, body) = &got[0];
-    let event: Value = serde_json::from_slice(body).unwrap();
+    let delivery = &got[0];
+    let event: Value = serde_json::from_slice(&delivery.3).unwrap();
     assert_eq!(event["type"], mako_events::mako::WEBHOOK_TEST);
-    assert!(mako_service::webhook::verify_signature(
-        &mako_service::webhook::signing_key(secret),
-        wid,
-        ts.parse().unwrap(),
-        body,
-        sig,
-    ));
+    mako_service::webhook::verify_configured_request(
+        Some(secret),
+        &delivery_headers(delivery),
+        &delivery.3,
+    )
+    .expect("authenticated delivery");
 }
 
 #[tokio::test]

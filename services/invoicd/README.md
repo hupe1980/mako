@@ -15,6 +15,10 @@ through `makod`. It handles PIDs 31001–31009 and 31011; 31010
 | **Consumes** | `de.mako.engine.process.initiated` from `marktd` at `POST /webhook` (HMAC) |
 | **Depends on** | `makod` (answer commands, the Rechnung), `marktd` (Preisblätter, MMM prices, ESA-Angebote) |
 
+Set `webhook.inbound_secret` to the sending endpoint’s signing secret,
+including in local deployments. Invoice rechecks use the signed event’s
+original market receipt time. [Operator guide](https://hupe1980.github.io/mako/docs/services/invoicd/)
+
 ## Run
 
 ```bash

@@ -227,10 +227,16 @@ pub enum SupplierChangeEvent {
     /// to the counterparty. The response PID is derived from the anfrage PID and
     /// the `accepted` flag by `response_pid_for`.
     AntwortGesendet {
+        /// Digest of the approved market facts and Fall b boundary for an exact confirmation retry.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirmation_digest: Option<String>,
         /// Derived outbound UTILMD response PID.
         response_pid: Option<Pruefidentifikator>,
         /// `true` if the request was accepted, `false` if rejected.
         accepted: bool,
+        /// Earlier LFA end confirmed with this Anmeldung (Fall b).
+        #[serde(default)]
+        lfa_lieferende: Option<String>,
         /// Rejection reason (only set when `accepted = false`).
         reason: Option<String>,
     },
@@ -265,6 +271,21 @@ pub enum SupplierChangeEvent {
         /// EDIFACT message reference.
         message_ref: MessageRef,
     },
+}
+
+/// Identifies the complete confirmation within its parent process and actor.
+///
+/// # Errors
+/// Returns a workflow error if the typed decision cannot be encoded.
+#[must_use = "a confirmation must bind the complete decision"]
+pub fn confirmation_digest(
+    answer: &crate::LfAntwort,
+    lfa_lieferende: Option<&str>,
+) -> Result<String, WorkflowError> {
+    use sha2::{Digest, Sha256};
+    let facts = serde_json::to_vec(&(answer, lfa_lieferende))
+        .map_err(|e| WorkflowError::other(format!("cannot encode confirmation: {e}")))?;
+    Ok(format!("{:x}", Sha256::digest(facts)))
 }
 
 impl EventPayload for SupplierChangeEvent {
@@ -340,6 +361,9 @@ pub struct InitiatedData {
     /// Process-specific date (e.g. Lieferbeginn-Datum, DTM 163) from the UTILMD (`YYYYMMDD`).
     #[serde(default)]
     pub process_date: String,
+    /// Earlier LFA end in the committed positive answer, when applicable.
+    #[serde(default)]
+    pub lfa_lieferende: Option<String>,
     /// SG4 STS Transaktionsgrund (DE9013), when transmitted.
     #[serde(default)]
     pub transaktionsgrund: Option<String>,
@@ -893,6 +917,7 @@ impl Workflow for GpkeSupplierChangeWorkflow {
                 grid_operator: grid_operator.clone(),
                 document_date: document_date.clone(),
                 process_date: process_date.clone(),
+                lfa_lieferende: None,
                 transaktionsgrund: transaktionsgrund.clone(),
                 transaktionsgrund_ergaenzung: transaktionsgrund_ergaenzung.clone(),
                 pruefidentifikator: *pruefidentifikator,
@@ -912,11 +937,13 @@ impl Workflow for GpkeSupplierChangeWorkflow {
             SupplierChangeEvent::AntwortGesendet {
                 accepted,
                 response_pid,
+                lfa_lieferende,
                 ..
             } => {
                 if *accepted {
                     match state {
-                        SupplierChangeState::ValidationPassed(data) => {
+                        SupplierChangeState::ValidationPassed(mut data) => {
+                            data.lfa_lieferende.clone_from(lfa_lieferende);
                             SupplierChangeState::AntwortGesendet {
                                 response_pid: *response_pid,
                                 data,
@@ -1142,9 +1169,13 @@ impl Workflow for GpkeSupplierChangeWorkflow {
                 };
                 let response_pid = response_pid_for(data.pruefidentifikator.as_u32(), accepted);
                 let events = vec![SupplierChangeEvent::AntwortGesendet {
+                    confirmation_digest: (accepted && obligations.is_empty())
+                        .then(|| confirmation_digest(&antwort, lfa_lieferende.as_deref()))
+                        .transpose()?,
                     response_pid,
                     accepted,
                     reason: antwort.bemerkung.clone(),
+                    lfa_lieferende: lfa_lieferende.clone(),
                 }];
 
                 // Always enqueue the UTILMD response back to the new supplier
@@ -1521,9 +1552,11 @@ mod tests {
     #[test]
     fn verlauf_states_no_answer_where_none_was_queued() {
         let sent = SupplierChangeEvent::AntwortGesendet {
+            confirmation_digest: None,
             response_pid: Some(Pruefidentifikator::new(55_002).unwrap()),
             accepted: true,
             reason: None,
+            lfa_lieferende: None,
         };
         assert_eq!(
             sent.verlauf(),
@@ -1534,9 +1567,11 @@ mod tests {
             })
         );
         let unsent = SupplierChangeEvent::AntwortGesendet {
+            confirmation_digest: None,
             response_pid: None,
             accepted: true,
             reason: None,
+            lfa_lieferende: None,
         };
         assert_eq!(unsent.verlauf(), None, "no PID, no UTILMD queued");
     }
@@ -1547,6 +1582,7 @@ mod tests {
     fn the_malo_is_occupied_only_while_the_answer_is_owed() {
         use mako_engine::workflow::OccupiesBusinessKey as _;
         let data = InitiatedData {
+            lfa_lieferende: None,
             location_id: MaLo::new("51238696012"),
             new_supplier: MarktpartnerCode::new("9900000000003"),
             grid_operator: MarktpartnerCode::new("9900357000004"),

@@ -507,10 +507,8 @@ pub(crate) async fn dead_letter_dispatch_failure(
 /// (`makod_inbound_findings_total{class}`: `MIG`, `AHB`, `FMT`), and a
 /// Formatbedingung finding by its number as well
 /// (`makod_formatbedingung_findings_total{bedingung}`) — warnings included,
-/// since that is the severity a Formatbedingung finding has. A class is
-/// refused at the door only once its inbound count is explained
-/// ([`crate::ingest_dispatcher::ABGEWIESENE_KLASSEN`]); the count is what
-/// explains it. The full rule id is logged, never a label: it is unbounded.
+/// since that is the severity a Formatbedingung finding has. The full rule id
+/// belongs in the log because its cardinality is unbounded.
 ///
 /// A class the door does not refuse is recorded, not enforced: the message
 /// still reaches its workflow, and whether to answer it with an Ablehnung, a

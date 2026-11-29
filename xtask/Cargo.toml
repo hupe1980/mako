@@ -20,33 +20,27 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { workspace = true }
 # `check-clippy-bans` reads the workspace `clippy.toml`.
 toml = "0.8"
-# The MIG/AHB table readers match fixed-width `pdftotext -layout` rows.
+# The MIG/AHB table readers match rows reconstructed from Poppler word coordinates.
 regex       = "1"
+roxmltree   = "0.21"
 time        = { workspace = true }
 zip         = { version = "9", default-features = false, features = ["deflate"] }
 # The identifier guard validates EIC codes with the same implementation the
 # services use, so the check can never disagree with the validator that matters.
 rubo4e      = { workspace = true }
-# The specialist manifests are YAML, and `check-tool-grants` reads two facts out
-# of them that decide whether a mutating grant is dispatchable at all — with the
-# parser `agentplane` itself uses, so a manifest this accepts is one the runtime
-# loads.
+# Tool grants must parse with agentplane's manifest parser.
 serde-saphyr = "2.1"
 # GitHub workflow files (`check-action-pins`), which are not manifests.
 serde_yaml_ng = "0.10"
 
-# `sync-regulatories` mirrors the BDEW document API. `blocking` because xtask is
-# a synchronous CLI and an async runtime here would buy nothing; `rustls` to
-# match the workspace and avoid a system OpenSSL.
-# `gzip` is not an optimisation here: the BDEW server returns a compressed
-# body while advertising the *uncompressed* `Content-Length`, so a client
-# that does not negotiate and decode gzip sees a short read and reports
-# "error decoding response body" on the larger PDFs.
+# The BDEW mirror advertises the uncompressed length on compressed responses.
+# Negotiate gzip so the client can read the complete PDF.
 reqwest       = { version = "0.13", default-features = false, features = ["json", "rustls", "blocking", "gzip"] }
-# Content hashes in the mirror manifest: BDEW republishes a document under the
-# same version when it corrects it, so the version alone cannot say whether the
-# local copy is current.
+# A corrected BDEW PDF can retain its version number.
 sha2          = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true

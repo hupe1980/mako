@@ -7,17 +7,17 @@
 //!
 //! 1. **Rate limits** — per peer address and per claimed sender, before any
 //!    cryptography ([`as4_rate_limit_middleware`]).
-//! 2. **`asx-rs`** — signature (`X509PKIPathv1`, the signer chained to the
+//! 2. **`asx`** — signature (`X509PKIPathv1`, the signer chained to the
 //!    SM-PKI root, its OU carrying the claimed MP-ID, pinned certificates for a
 //!    configured partner), revocation (CRL, three-day rule), decryption — then
 //!    the dedup **claim** in [`SlateDbDedup`]. A duplicate is answered with a
 //!    fresh signed receipt, a message in flight with `503`; neither reaches
 //!    the handler. The ebMS3 test service is receipted and never delivered.
-//! 3. **[`BdewAs4IngestHandler::handle`]** — the sender policy
-//!    (`[policy.as4] unbekannte_absender`), the evidence record, then the
-//!    EDIFACT and Redispatch-XML legs: the same dispatch as `POST /edifact`.
-//! 4. **Settlement** — `asx-rs` writes its audit record and **accepts** the
-//!    claim on `Ok`, then answers with the signed receipt (NRR). On `Err` it
+//! 3. [`BdewAs4IngestHandler::handle`] checks the sender and payload. It
+//!    stages routed EDIFACT by leg ID. Redispatch XML takes its own adapter.
+//! 4. The durable audit sink retains the signed receipt and dispatches staged
+//!    EDIFACT at its wire timestamp. Following a successful write, `asx`
+//!    accepts the claim and returns the receipt. On handler refusal it
 //!    **releases** the claim: [`Reject::permanent`] (after the message is
 //!    dead-lettered) answers `EBMS:0004`, which the sender does not retry;
 //!    [`Reject::new`] (nothing recorded — a store outage, a dead letter that
@@ -27,7 +27,7 @@
 //!
 //! `mako-as4` is the BDEW profile crate (no engine dependency). This module is
 //! the glue that knows both the engine (`InboxStore`, the dead-letter sink)
-//! and the transport (`asx-rs`).
+//! and the transport (`asx`).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,7 +50,7 @@ pub const REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How long an accepted dedup key is remembered: 8 days.
 ///
-/// `asx-rs` 0.19 accepts an inbound `eb:Timestamp` up to 7 days old and
+/// `asx` 0.21 accepts an inbound `eb:Timestamp` up to 7 days old and
 /// requires a `DedupStore` to remember accepted keys for at least that long,
 /// so a sender's retry — BDEW retries for 72 hours — is answered as a duplicate
 /// rather than processed twice. One day above the floor for the daily purge.
@@ -58,22 +58,30 @@ pub const DEDUP_RETENTION: time::Duration = time::Duration::days(8);
 
 // ── Dedup store ───────────────────────────────────────────────────────────────
 
-/// [`SlateDbInboxStore`] as the `asx-rs` [`DedupStore`] of the AS4 inbox.
+/// [`SlateDbInboxStore`] as the `asx` [`DedupStore`] of the AS4 inbox.
 ///
 /// A claim's [`ClaimToken`] is the inbox claim id, so `accept` and `abandon`
 /// are fenced by it: a holder whose lease was taken over gets `Err` and
-/// changes nothing. A backend failure is `Err` too, which `asx-rs` answers
+/// changes nothing. A backend failure is `Err` too, which `asx` answers
 /// without a receipt — a storage outage is never "first seen".
 #[derive(Clone)]
 pub struct SlateDbDedup {
     store: SlateDbInboxStore,
+    scope: Arc<str>,
 }
 
 impl SlateDbDedup {
-    /// The AS4 dedup store over `store`.
+    /// Deduplicate transmissions addressed to this local inbox.
     #[must_use]
-    pub fn new(store: SlateDbInboxStore) -> Self {
-        Self { store }
+    pub fn new(
+        store: SlateDbInboxStore,
+        tenant: mako_engine::ids::TenantId,
+        local_mp_id: &str,
+    ) -> Self {
+        Self {
+            store,
+            scope: format!("{tenant}/{local_mp_id}").into(),
+        }
     }
 }
 
@@ -97,11 +105,13 @@ fn claim_id(token: &ClaimToken) -> Result<InboxClaimId, BoxError> {
 impl DedupStore for SlateDbDedup {
     fn claim<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Claim, BoxError>> {
         Box::pin(async move {
-            Ok(match self.store.claim(key).await? {
-                InboxClaim::Claimed(id) => Claim::Claimed(ClaimToken::new(id.to_string())),
-                InboxClaim::InFlight => Claim::InFlight,
-                InboxClaim::Duplicate => Claim::Duplicate,
-            })
+            Ok(
+                match self.store.claim(&format!("{}/{key}", self.scope)).await? {
+                    InboxClaim::Claimed(id) => Claim::Claimed(ClaimToken::new(id.to_string())),
+                    InboxClaim::InFlight => Claim::InFlight,
+                    InboxClaim::Duplicate => Claim::Duplicate,
+                },
+            )
         })
     }
 
@@ -110,7 +120,12 @@ impl DedupStore for SlateDbDedup {
         key: &'a str,
         token: &'a ClaimToken,
     ) -> BoxFuture<'a, Result<(), BoxError>> {
-        Box::pin(async move { Ok(self.store.accept(key, claim_id(token)?).await?) })
+        Box::pin(async move {
+            Ok(self
+                .store
+                .accept(&format!("{}/{key}", self.scope), claim_id(token)?)
+                .await?)
+        })
     }
 
     fn abandon<'a>(
@@ -118,7 +133,12 @@ impl DedupStore for SlateDbDedup {
         key: &'a str,
         token: &'a ClaimToken,
     ) -> BoxFuture<'a, Result<(), BoxError>> {
-        Box::pin(async move { Ok(self.store.abandon(key, claim_id(token)?).await?) })
+        Box::pin(async move {
+            Ok(self
+                .store
+                .abandon(&format!("{}/{key}", self.scope), claim_id(token)?)
+                .await?)
+        })
     }
 }
 
@@ -135,7 +155,7 @@ pub struct BdewAs4IngestHandler {
     /// The clients and the partner directory the sender policy reads.
     clients: As4Clients,
     /// Where the verified evidence of every delivered message is kept.
-    evidence: Option<As4Evidence>,
+    evidence: As4Evidence,
     /// CONTRL emitter — Empfangsbestätigung and Syntaxfehlermeldung.
     ///
     /// Per CONTRL AHB 1.0 Kap. 2.3.1 and APERAK AHB 1.1 Kap. 2.3 (Gas rules), a CONTRL
@@ -156,21 +176,15 @@ impl BdewAs4IngestHandler {
         ingest: Arc<EdifactApiState>,
         local_mp_id: impl Into<String>,
         clients: As4Clients,
+        evidence: As4Evidence,
     ) -> Self {
         Self {
             ingest,
             local_mp_id: local_mp_id.into(),
             clients,
-            evidence: None,
+            evidence,
             contrl_ack: None,
         }
-    }
-
-    /// Keep the verified evidence of every delivered message.
-    #[must_use]
-    pub fn with_evidence(mut self, evidence: As4Evidence) -> Self {
-        self.evidence = Some(evidence);
-        self
     }
 
     /// Wire a `ContrlAckService` to emit Gas CONTRL Empfangsbestätigungen
@@ -183,7 +197,7 @@ impl BdewAs4IngestHandler {
 
     /// Handle one verified, first-seen message.
     ///
-    /// `Ok` lets `asx-rs` accept the claim and send the signed receipt.
+    /// `Ok` lets `asx` accept the claim and send the signed receipt.
     /// `Err` releases the claim: a permanent refusal after its dead letter, a
     /// transient one when nothing durable recorded the message.
     pub async fn handle(&self, msg: Verified<UserMessage>) -> Result<(), Reject> {
@@ -191,7 +205,7 @@ impl BdewAs4IngestHandler {
         let from = msg.from().to_owned();
 
         // ── Sender policy (`[policy.as4] unbekannte_absender`) ──────────
-        // `asx-rs` has already verified that the signer chains to the SM-PKI
+        // `asx` has already verified that the signer chains to the SM-PKI
         // root and that its OU carries `from`. Under `nur_konfigurierte`
         // that is not enough: the sender must also be a configured partner
         // (BDEW AS4-Profil 1.2 Kap. 2.3.7 lets a receiver whitelist by the OU
@@ -221,16 +235,8 @@ impl BdewAs4IngestHandler {
                 kind           = ?kind,
                 "AS4 inbound: transmission-path switch received",
             );
+            self.evidence.stage(msg.evidence().record_id(), &[]).await?;
             return Ok(());
-        }
-
-        // ── Evidence ────────────────────────────────────────────────────
-        // Kept before anything is dispatched: a failure here leaves no side
-        // effect, so the retryable refusal reprocesses cleanly.
-        if let Some(evidence) = &self.evidence {
-            evidence
-                .record_inbound(&self.local_mp_id, msg.evidence())
-                .await?;
         }
 
         // One Übertragungsdatei per message — Regelungen zum Übertragungsweg
@@ -266,25 +272,37 @@ impl BdewAs4IngestHandler {
             part_properties = ?properties,
             "AS4 inbound: message received",
         );
-        self.handle_first_seen(&msg_id, &from, &payload).await
+        let mut routed = false;
+        self.handle_first_seen(&msg_id, &from, &payload, &mut routed)
+            .await?;
+        self.evidence
+            .stage(
+                msg.evidence().record_id(),
+                if routed { &payload } else { &[] },
+            )
+            .await?;
+        Ok(())
     }
 }
 
-/// The `asx-rs` inbox of every local MP-ID, at `/as4/inbox/<MP-ID>`.
+/// The `asx` inbox of every local MP-ID, at `/as4/inbox/<MP-ID>`.
 ///
 /// Each route reads at most [`mako_as4::constants::MAX_MESSAGE_BYTES`] (the
 /// profile limit of its client) and waits at most [`REQUEST_BODY_TIMEOUT`] for
-/// the body. The dedup store is shared: the key carries the sender and the
-/// message id.
+/// the body. Each local recipient has its own deduplication keys.
 pub fn router(
     clients: &As4Clients,
-    dedup: SlateDbDedup,
+    store: SlateDbInboxStore,
     handler_for: impl Fn(&str) -> Arc<BdewAs4IngestHandler>,
 ) -> Router {
     let mut router = Router::new();
     for mp_id in clients.mp_ids() {
+        let handler = handler_for(&mp_id);
         let service = tower_http::timeout::RequestBodyTimeout::new(
-            RotatingInbound::new(clients.clone(), &mp_id, dedup.clone(), handler_for(&mp_id)),
+            RotatingInbound::new(
+                SlateDbDedup::new(store.clone(), handler.ingest.tenant_id, &mp_id),
+                handler,
+            ),
             REQUEST_BODY_TIMEOUT,
         );
         router = router.route_service(&inbox_path(&mp_id), service);
@@ -297,33 +315,24 @@ pub fn router(
 /// once per rotation, so new key material takes effect without a restart.
 #[derive(Clone)]
 pub struct RotatingInbound<D> {
-    clients: As4Clients,
-    mp_id: Arc<str>,
     dedup: D,
     handler: Arc<BdewAs4IngestHandler>,
     current: Arc<std::sync::Mutex<Option<(u64, asx::Inbound)>>>,
 }
 
 impl<D: DedupStore + Clone> RotatingInbound<D> {
-    /// The inbox of `mp_id` over `clients`.
+    /// Serve the handler's inbox with the current identity.
     #[must_use]
-    pub fn new(
-        clients: As4Clients,
-        mp_id: &str,
-        dedup: D,
-        handler: Arc<BdewAs4IngestHandler>,
-    ) -> Self {
+    pub fn new(dedup: D, handler: Arc<BdewAs4IngestHandler>) -> Self {
         Self {
-            clients,
-            mp_id: mp_id.into(),
             dedup,
             handler,
             current: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
-    fn inbound(&self) -> Option<asx::Inbound> {
-        let generation = self.clients.generation();
+    fn inbound(&self) -> anyhow::Result<Option<asx::Inbound>> {
+        let generation = self.handler.clients.generation();
         let mut current = self
             .current
             .lock()
@@ -331,12 +340,13 @@ impl<D: DedupStore + Clone> RotatingInbound<D> {
         if let Some((g, inbound)) = current.as_ref()
             && *g == generation
         {
-            return Some(inbound.clone());
+            return Ok(Some(inbound.clone()));
         }
-        let client = self.clients.client(&self.mp_id)?;
-        let fresh = inbound(&client, self.dedup.clone(), Arc::clone(&self.handler));
+        let Some(fresh) = inbound(self.dedup.clone(), Arc::clone(&self.handler))? else {
+            return Ok(None);
+        };
         *current = Some((generation, fresh.clone()));
-        Some(fresh)
+        Ok(Some(fresh))
     }
 }
 
@@ -359,27 +369,184 @@ where
     }
 
     fn call(&mut self, request: axum::http::Request<B>) -> Self::Future {
-        match self.inbound() {
-            Some(mut inbound) => tower_service::Service::call(&mut inbound, request),
-            None => Box::pin(std::future::ready(Ok(axum::http::Response::builder()
-                .status(axum::http::StatusCode::NOT_FOUND)
-                .body(http_body_util::Full::new(axum::body::Bytes::new()))
-                .unwrap_or_default()))),
-        }
+        let status = match self.inbound() {
+            Ok(Some(mut inbound)) => return tower_service::Service::call(&mut inbound, request),
+            Ok(None) => axum::http::StatusCode::NOT_FOUND,
+            Err(error) => {
+                tracing::error!(%error, mp_id = %self.handler.local_mp_id, "AS4 inbox could not load its identity");
+                axum::http::StatusCode::SERVICE_UNAVAILABLE
+            }
+        };
+        Box::pin(std::future::ready(Ok(axum::http::Response::builder()
+            .status(status)
+            .body(http_body_util::Full::new(axum::body::Bytes::new()))
+            .unwrap_or_default())))
     }
 }
 
-/// The `asx-rs` inbox of `client` (one local MP-ID), dispatching through
-/// `handler`.
+/// The inbox for the handler's current identity, or none when it has been removed.
+///
+/// # Errors
+///
+/// The receive client could not be built.
 pub fn inbound(
-    client: &asx::as4::As4,
     dedup: impl DedupStore,
     handler: Arc<BdewAs4IngestHandler>,
-) -> asx::Inbound {
-    client.inbound(dedup, move |msg: Verified<UserMessage>| {
-        let handler = Arc::clone(&handler);
-        async move { handler.handle(msg).await }
-    })
+) -> anyhow::Result<Option<asx::Inbound>> {
+    let audit = InboxAudit(Arc::clone(&handler));
+    let Some(client) = handler
+        .clients
+        .receiving_client(&handler.local_mp_id, audit)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(client.inbound(
+        dedup,
+        move |msg: Verified<UserMessage>| {
+            let handler = Arc::clone(&handler);
+            async move { handler.handle(msg).await }
+        },
+    )))
+}
+
+struct InboxAudit(Arc<BdewAs4IngestHandler>);
+
+impl std::fmt::Debug for InboxAudit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("InboxAudit")
+            .field(&self.0.local_mp_id)
+            .finish()
+    }
+}
+
+impl asx::AuditSink for InboxAudit {
+    fn durability(&self) -> asx::AuditDurability {
+        asx::AuditDurability::Durable
+    }
+
+    fn record<'a>(&'a self, record: &'a asx::AuditRecord) -> BoxFuture<'a, Result<(), BoxError>> {
+        Box::pin(self.0.finish_receipt(record))
+    }
+}
+
+impl BdewAs4IngestHandler {
+    async fn finish_receipt(&self, record: &asx::AuditRecord) -> Result<(), BoxError> {
+        self.evidence
+            .record_inbound(&self.local_mp_id, record)
+            .await?;
+        if record.outcome() != asx::AuditOutcome::Accepted || record.handed_off_at().is_none() {
+            return Ok(());
+        }
+        let edifact = self.evidence.staged(record.record_id()).await?;
+        if !edifact.is_empty() {
+            let first = self
+                .evidence
+                .first_inbound(&self.local_mp_id, record, &edifact)
+                .await?;
+            let received_at = first
+                .receipt()
+                .and_then(|r| r.timestamp())
+                .ok_or("accepted AS4 message lacks a positive receipt timestamp")?;
+            self.dispatch_receipted(&edifact, &first, received_at.into())
+                .await?;
+        }
+        self.evidence.finish_handoff(record.record_id()).await?;
+        Ok(())
+    }
+
+    async fn dispatch_receipted(
+        &self,
+        edifact: &[u8],
+        first: &asx::AuditRecord,
+        received_at: time::OffsetDateTime,
+    ) -> Result<(), BoxError> {
+        let dispatcher = self
+            .ingest
+            .dispatcher
+            .as_ref()
+            .ok_or("missing AS4 workflow dispatcher")?;
+        let header = self.ingest.platform.parse_interchange_header(edifact)?;
+        let recipient_mp_id = header.receiver_id.as_ref();
+        let msg_id = first.message_id();
+        for (index, msg) in self.ingest.platform.parse_interchange(edifact).enumerate() {
+            let msg = msg?;
+            let Some(pid_val) = crate::edifact_api::routing_pid(&msg) else {
+                continue;
+            };
+            let Some(wf_name) = self
+                .ingest
+                .resolve_workflow(pid_val.as_u32(), recipient_mp_id)
+            else {
+                continue;
+            };
+            if self.evidence.dispatched(first.record_id(), index).await? {
+                continue;
+            }
+            let message_type = msg.try_message_type().map(|t| t.to_string());
+            match dispatcher
+                .dispatch_with_receipt(
+                    &msg,
+                    wf_name,
+                    pid_val.as_u32(),
+                    received_at,
+                    Some(crate::ingest_dispatcher::IngestReceipt::As4(&format!(
+                        "as4:{}:{index}",
+                        first.record_id()
+                    ))),
+                )
+                .await
+            {
+                Ok(outcome) => {
+                    if let Some((wf, reason)) = outcome.coverage_gap() {
+                        use mako_engine::dead_letter::{AuditContext, DeadLetterReason};
+                        self.ingest
+                            .dl_sink
+                            .reject(&DeadLetterReason::NotDispatchable {
+                                workflow_name: wf.to_owned(),
+                                pid: pid_val,
+                                reason: reason.to_owned(),
+                                context: AuditContext::now()
+                                    .with_message_type(message_type.as_deref().unwrap_or(""))
+                                    .with_message_ref(msg_id)
+                                    .with_receiver_eic(recipient_mp_id)
+                                    .with_pid(pid_val),
+                            })
+                            .await?;
+                    }
+                    tracing::debug!(
+                        as4_message_id = %msg_id,
+                        workflow       = %wf_name,
+                        outcome        = ?outcome,
+                        "AS4 ingest: Phase 2 command dispatched",
+                    );
+                }
+                Err(e) if e.is_transient() => return Err(e.into()),
+                Err(e) => {
+                    crate::edifact_api::dead_letter_dispatch_failure(
+                        self.ingest.dl_sink.as_ref(),
+                        mako_engine::dead_letter::AuditContext::now()
+                            .with_message_type(message_type.as_deref().unwrap_or(""))
+                            .with_pid(pid_val)
+                            .with_message_ref(msg_id),
+                        wf_name,
+                        &e,
+                    )
+                    .await?;
+                    tracing::error!(
+                        as4_message_id = %msg_id,
+                        workflow       = %wf_name,
+                        error          = %e,
+                        "AS4 ingest: Phase 2 command dispatch failed — \
+                         dead-lettered",
+                    );
+                }
+            }
+            self.evidence
+                .mark_dispatched(first.record_id(), index)
+                .await?;
+        }
+        Ok(())
+    }
 }
 
 /// The inbox path of local MP-ID `mp_id`.
@@ -451,7 +618,7 @@ static AS4_RATE_LIMITER: std::sync::LazyLock<
 /// sustained, burst 25 — half the per-IP quota, still far above any real MSH's
 /// peak.
 ///
-/// **It is established immediately after**: `asx-rs` refuses a signer whose
+/// **It is established immediately after**: `asx` refuses a signer whose
 /// SM-PKI certificate does not carry the claimed MP-ID in its OU, or, for a
 /// configured partner, is not one of its pinned certificates — so a sender
 /// claiming to be someone else fails verification.
@@ -732,7 +899,7 @@ mod dispatch_failure_tests {
 }
 
 impl BdewAs4IngestHandler {
-    /// Dispatch the Übertragungsdatei of a verified, first-seen message.
+    /// Validate a first-seen Übertragungsdatei and select routed EDIFACT for receipt-time dispatch.
     ///
     /// **Every refusal here dead-letters the message before it returns**, with
     /// the write awaited, and then refuses for good ([`Reject::permanent`],
@@ -746,13 +913,9 @@ impl BdewAs4IngestHandler {
         msg_id: &str,
         from: &str,
         edifact: &[u8],
+        routed: &mut bool,
     ) -> Result<(), Reject> {
         let msg_id = msg_id.to_owned();
-        // The ÜZ: the instant this door took the message, which the receipt
-        // returned on this same request confirms. Every arrival-anchored Frist
-        // of the messages inside runs from it, however long dispatch takes.
-        let received_at = time::OffsetDateTime::now_utc();
-
         // ── Redispatch 2.0 XML leg ────────────────────────────────────
         // The BDEW AS4 channel carries two payload formats: EDIFACT
         // interchanges and the nine Redispatch 2.0 XML document types
@@ -1212,69 +1375,7 @@ impl BdewAs4IngestHandler {
                         "AS4 ingest: EDIFACT message dispatched",
                     );
 
-                    // Phase 2: execute workflow command if dispatcher is wired.
-                    if let (Some(pid_val), Some(wf_name)) = (pid, workflow.as_deref())
-                        && let Some(dispatcher) = self.ingest.dispatcher.as_deref()
-                    {
-                        match dispatcher
-                            .dispatch(&msg, wf_name, pid_val.as_u32(), received_at)
-                            .await
-                        {
-                            Ok(outcome) => {
-                                // The receipt has already gone out, so a
-                                // message the router claimed and no arm
-                                // consumed is acknowledged and lost —
-                                // recorded, not merely logged
-                                // (§ 147 AO / GoBD).
-                                if let Some((wf, reason)) = outcome.coverage_gap() {
-                                    use mako_engine::dead_letter::{
-                                        AuditContext, DeadLetterReason,
-                                    };
-                                    self.ingest
-                                        .dl_sink
-                                        .reject(&DeadLetterReason::NotDispatchable {
-                                            workflow_name: wf.to_owned(),
-                                            pid: pid_val,
-                                            reason: reason.to_owned(),
-                                            context: AuditContext::now()
-                                                .with_message_type(
-                                                    message_type.as_deref().unwrap_or(""),
-                                                )
-                                                .with_message_ref(msg_id.as_str())
-                                                .with_receiver_eic(recipient_mp_id.as_str())
-                                                .with_pid(pid_val),
-                                        })
-                                        .await?;
-                                }
-                                tracing::debug!(
-                                    as4_message_id = %msg_id,
-                                    workflow       = %wf_name,
-                                    outcome        = ?outcome,
-                                    "AS4 ingest: Phase 2 command dispatched",
-                                );
-                            }
-                            Err(e) => {
-                                crate::edifact_api::dead_letter_dispatch_failure(
-                                    self.ingest.dl_sink.as_ref(),
-                                    mako_engine::dead_letter::AuditContext::now()
-                                        .with_message_type(message_type.as_deref().unwrap_or(""))
-                                        .with_pid(pid_val)
-                                        .with_message_ref(&msg_id),
-                                    wf_name,
-                                    &e,
-                                )
-                                .await?;
-                                tracing::error!(
-                                    as4_message_id = %msg_id,
-                                    workflow       = %wf_name,
-                                    error          = %e,
-                                    "AS4 ingest: Phase 2 command dispatch failed — \
-                                     dead-lettered",
-                                );
-                            }
-                        }
-                    }
-
+                    *routed |= workflow.is_some() && self.ingest.dispatcher.is_some();
                     accepted += 1;
                     // Collect for CONTRL Empfangsbestätigung (Gas interchanges).
                     parsed_msgs.push(msg);

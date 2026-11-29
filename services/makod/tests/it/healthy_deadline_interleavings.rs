@@ -225,6 +225,8 @@ fn geli_gas_lieferbeginn_survives_every_interleaving() {
                 gasqualitaet: None,
             },
             C::SendAntwort {
+                bilanzierungsbeginn: None,
+                beendigung: None,
                 accepted: true,
                 antwort_code: "E15".to_owned(),
                 antwort_ebd: None,
@@ -260,6 +262,7 @@ fn geli_gas_lieferbeginn_survives_every_interleaving() {
                 abmeldungsanfrage: None,
             },
             C::ReceiveGnbAntwort {
+                antwort_tag: mako_fristen::berlin_date(RECEIVED_AT),
                 response_pid: pid(44_014),
                 accepted: true,
                 reason: None,

@@ -5,6 +5,7 @@
 import { useQuery } from "@tanstack/react-query";
 import {
   abrechnungsGrund,
+  freigabeGrund,
   klaerfallAktion,
   klaerfallHerkunft,
   readingReason,
@@ -99,7 +100,7 @@ function useFreigaben(aktiv: boolean): Stand {
     namingMalo: f.malo_id,
     kennung: true,
     detail: `PID ${f.pid} · ${f.art === "gehalten" ? wort().antwortFestgehalten : wort().antwortOffen}`,
-    grund: f.grund,
+    grund: freigabeGrund(f.grund),
     frist: f.expires_at,
     seit: f.created_at,
     bezug: [f.process_id, ...(f.malo_id ? [f.malo_id] : [])],

@@ -5,6 +5,12 @@ use thiserror::Error;
 /// Error type for [`crate::obs::repository::ProcessProjectionRepository`] operations.
 #[derive(Debug, Error)]
 pub enum ObsError {
+    #[error("the event requires an RFC 3339 occurrence time")]
+    InvalidEventTime,
+
+    #[error("process {0} already has a different tenant or recipient-specific answer context")]
+    ConflictingProjection(uuid::Uuid),
+
     #[error("database error: {0}")]
     Database(String),
 

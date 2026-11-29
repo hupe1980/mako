@@ -187,11 +187,10 @@ export const de = {
     liste: "Überschrittene Fristen",
     fehler: "Die Fristen ließen sich nicht lesen",
     leer: "Keine Frist überschritten.",
-    leerText: "Jeder offene Prozess liegt in seiner Antwortfrist.",
     zeile: (pid: string, zustand: string) => `PID ${pid} · ${zustand}`,
     mindestens: (n: string, dienst: string) =>
       `Mindestens ${n} — mehr liefert die ${dienst} nicht auf einmal.`,
-    prozessOeffnen: "Alle Prozesse der MaLo öffnen",
+    prozessOeffnen: "Prozessakte öffnen",
     feld: {
       malo: "MaLo",
       pid: "PID",
@@ -882,8 +881,16 @@ export const de = {
     art: { gehalten: "Antwort steht fest", eskaliert: "Antwort offen" } as Record<string, string>,
     prozess: (id: string) => `Prozess ${id}`,
     entschieden: "Entschieden.",
-    entschiedenText: (dienst: string, an: string) =>
-      `Die ${dienst} hat die Antwort an die ${an} gegeben.`,
+    entschiedenText: "Deine Entscheidung ist gespeichert.",
+    meldefrist: "Frist für die Meldung",
+    versuchFehler: (at: string) =>
+      `Die Übergabe ist am ${at} fehlgeschlagen. Der Versanddienst versucht es erneut.`,
+    versand: {
+      confirmation:
+        "Die Bestätigung wird zugestellt. Du musst die Anmeldung nicht erneut freigeben.",
+      supplier_notice:
+        "Die Bestätigung liegt beim Versanddienst. Die Meldung an den bisherigen Lieferanten wartet auf die Übergabe.",
+    },
     entscheidenBis: "entscheiden bis",
     entscheidung: "Entscheidung",
     verweigert: (dienst: string) => `Die ${dienst} lässt dich hier nicht entscheiden`,
@@ -997,6 +1004,19 @@ export const de = {
     begonnen: "Begonnen",
     letztes: "Letztes Ereignis",
     antwortfrist: "Antwortfrist",
+    messlokation: "Messlokation",
+    gmsb: "Ankündigender gMSB",
+    adressierteMpId: "Adressierte MP-ID",
+    vorabinfoRef: "Dokumentennummer (BGM)",
+    vorgangsnummer: "Vorgangsnummer (CNI)",
+    antwortpflicht: "Geschäftsantwort",
+    antwortzeit: "Zeitpunkt der Antwort",
+    antwortkontext: {
+      owed: "Dein wMSB ist für die Antwort zuständig",
+      expected: "Antwort des wMSB an deinen gMSB",
+      informational: "Information ohne Antwortpflicht",
+      unresolved: "Antwortpflicht ungeklärt",
+    },
     stand: "Stand",
     standJetzt: "Stand jetzt",
     standZu: (wann: string) => `Stand zu ${wann}`,
@@ -1101,6 +1121,8 @@ export const de = {
     keineVersorgung: "Für diese Marktlokation ist keine Versorgung erfasst.",
     seitBis: (von: string, bis: string | null) => (bis ? `${von} – ${bis}` : `seit ${von}`),
     lieferant: (mp: string) => `Lieferant ${mp}`,
+    lieferbeginn: (day: string) => `ab ${day}`,
+    lieferende: (day: string) => `bis ${day}`,
     angekuendigt: "angekündigt",
     lieferstatus: {
       Beliefert: "Beliefert",
@@ -1171,8 +1193,8 @@ export const de = {
     beantwortet: "Beantwortet",
     verspaetung: "Verspätung",
     antwort: "Antwortcode",
-    ausserhalb: (ohneFrist: string, unbestimmt: string) =>
-      `Nicht gezählt: ${ohneFrist} ohne Frist, ${unbestimmt} ohne bestimmbaren Schuldner der Antwort.`,
+    ausserhalb: (ohneFrist: string, unbestimmt: string, eingang: string) =>
+      `Nicht gezählt: ${ohneFrist} ohne Frist, ${unbestimmt} mit ungeklärter Antwortpflicht, ${eingang} ohne belegte Eingangszeit beim wMSB.`,
     kategorien: {
       fristgerecht: "fristgerecht",
       verspaetet: "verspätet",
@@ -1180,6 +1202,7 @@ export const de = {
       offen: "noch offen",
       abgebrochen: "abgebrochen",
       ohne_frist: "ohne Frist",
+      eingang_unbestaetigt: "Eingangszeit beim wMSB unbelegt",
       schuldner_unbestimmt: "Schuldner unbestimmt",
     },
     vonProzess: "Gegenpartei öffnen",
@@ -1316,6 +1339,26 @@ export const de = {
     zeileGuthaben: "Guthaben fällig",
   },
   klaerfall: {
+    zustellbelege: {
+      fallOeffnen: "Ursprünglichen Klärfall öffnen",
+      ereignis: "Auslösendes Ereignis",
+      pid: "PID",
+      belege: "Zustellung im Lieferbeginn",
+      bestaetigung: "Bestätigung an den neuen Lieferanten",
+      beendigung: "Beendigung an den bisherigen Lieferanten",
+      ausstehend: "Zustellnachweis ausstehend",
+      unlesbar:
+        "Die Zustellnachweise sind gerade nicht abrufbar. Diese Ansicht aktualisiert sich automatisch.",
+      signiert: "Signierter AS4-Empfangsbeleg",
+      lokal: "Lokal zugestellt",
+      details: "Nachweisdetails",
+      empfaenger: (mp: string) => `Empfänger · ${mp}`,
+      unbekannt: "Empfänger nicht hinterlegt",
+      outbox: "Versand-ID",
+      nachricht: "Nachrichten-ID",
+      quittung: "Empfangsbeleg-ID",
+    },
+    versandOeffnen: "Versandstand der Freigabe öffnen",
     copyLink: "Falllink kopieren",
     linkCopied: "Falllink kopiert.",
     copyManually: "Kopier den Falllink aus diesem Feld.",
@@ -1624,11 +1667,28 @@ export const de = {
   },
   /** A service's stable refusal code, said as a sentence; the service's own text sits under „Details“. */
   codes: {
+    tranche_assignment_unresolved:
+      "Prüfe, welcher Marktlokation die Tranche zum Zuordnungsbeginn gehört und wie groß ihr Anteil ist.",
+    tranche_percentage_unresolved:
+      "Klär die Tranchengröße, bevor du die bisherigen Lieferanten anfragst.",
+    tranche_inquiry_ambiguous:
+      "Ordne jede Anfrage der richtigen Tranche zu. Dieser Lieferant hält mehrere Anteile.",
+    supplier_assignment_ambiguous:
+      "Klär, welcher Lieferant zum gewünschten Zuordnungsbeginn zuständig ist, bevor du die Anfrage sendest.",
+    supplier_end_unresolved:
+      "Prüfe das Lieferende des bisherigen Lieferanten, den Eingang seiner Antwort, den Transaktionsgrund und die Messeinrichtung, bevor du die Anmeldung bestätigst.",
+    tranche_notice_roster:
+      "Prüfe alle bisherigen Lieferanten und ihre Anteile zum Zuordnungsbeginn, bevor du die Information versendest.",
+    tranche_competing_registration:
+      "Prüfe die weitere offene Anmeldung auf dieser Marktlokation, bevor du über die neue Tranche entscheidest.",
+    invalid_process_subject: "Die Anmeldung braucht die Prozess-ID ihres Ursprungsvorgangs.",
     payment_already_assigned: "Diese Zahlung hat schon jemand zugeordnet.",
     begruendung_required:
       "Für einen anderen Befehl als den vorgeschlagenen braucht es eine Begründung.",
     command_not_allowed: "Dieser Befehl ist für den Klärfall nicht erlaubt.",
     no_correction: "Für diesen Klärfall schlägt die Prozessüberwachung keine Korrektur vor.",
+    approval_delivery_pending:
+      "Die Freigabe ist gespeichert. Der Versanddienst bearbeitet die Meldung.",
     case_closed: "Dieser Klärfall ist schon abgeschlossen.",
     pruefung_abgelehnt:
       "Die Prüfung hat diese Entscheidung abgelehnt — so ginge eine Nachricht hinaus, die gegen eine Regel verstößt. Ändere die Entscheidung.",
@@ -1636,6 +1696,30 @@ export const de = {
       "Diese Entscheidung ließ sich nicht prüfen, deshalb wird sie nicht gesendet. Versuch es gleich noch einmal.",
     json_required:
       "Die Entscheidung kam nicht als JSON an und wurde nicht angenommen. Lade die Seite neu.",
+    push_session_conflict:
+      "Diese Lieferungs-ID gehört bereits zu anderen Messwerten oder einem anderen Eingang. Verwende für die neue Lieferung eine eigene ID.",
+    invalid_reading_source:
+      "Gib eine Lieferquelle wie API_IMPORT an. Verwende für Korrekturen die Messwertkorrektur.",
+    gas_conversion_factors_required:
+      "Gib für Gasvolumen einen positiven Brennwert und eine positive Zustandszahl an.",
+    sharing_quarter_unavailable:
+      "Für die Aufteilung fehlt ein abrechenbarer Viertelstundenwert. Messlokation und Zeitpunkt findest du unter „Details“.",
+    sharing_roster_unavailable:
+      "Für diesen Zeitraum lässt sich die damalige Zusammensetzung der Energiegemeinschaft nicht belegen.",
+    sharing_roster_changes:
+      "Im gewählten Zeitraum ändert sich die Energiegemeinschaft. Teile den Zeitraum an der Gültigkeitsgrenze.",
+    sharing_rule_conflict:
+      "Die vereinbarte Aufteilung ist bereits hinterlegt. Prüfe ihren Gültigkeitszeitraum.",
+    SHARING_ALLOCATION_MISSING:
+      "Für diese MaLo liegt keine Aufteilung vor. Prüfe die Vereinbarung.",
+    SHARING_ALLOCATION_INCOMPLETE:
+      "Für die Gutschrift fehlen abrechenbare Viertelstunden. Prüfe den Zeitraum unter „Details“.",
+    SHARING_ALLOCATION_REFUSED:
+      "Die Aufteilung wurde abgelehnt. Prüfe die Vereinbarung für den Abrechnungszeitraum.",
+    mixed_tier_batch:
+      "Die Messwerte liegen auf beiden Seiten der Archivgrenze. Teile die Lieferung zum Zeitpunkt unter „Details“ auf.",
+    reading_refused:
+      "Die Messwerte konnten so nicht gespeichert werden. Prüfe die Angaben unter „Details“.",
     process_not_found:
       "Unter diesem Schlüssel ist kein Prozess bekannt. Prüf die Schreibweise — oder die Nachricht ist noch nicht eingegangen.",
     malo_not_found: "Diese MaLo ist nicht bekannt.",
@@ -1652,6 +1736,22 @@ export const de = {
       "Der Schlüssel passt auf mehr als einen Prozess. Such genauer, etwa nach der Prozess-ID.",
     duplicate_process: "Für diesen Vorgang läuft schon ein Prozess.",
     role_not_configured: "Diese Rolle ist in der Bereitstellung nicht eingerichtet.",
+    notice_window_closed:
+      "Das Versandfenster für den bestätigten Umstellungszeitpunkt ist abgelaufen. Prüf den Vorgang, bevor du weitere Marktpartner informierst.",
+    lieferbeginn_nicht_berechenbar:
+      "Der Lieferbeginn lässt sich für diese Angaben nicht berechnen. Prüf die Vertragsdaten.",
+    VORLAUFFRIST_VIOLATION:
+      "Der gewünschte Termin liegt zu früh. Verwende den frühesten Termin aus der Prüfung.",
+    lieferbeginn_zu_frueh: "Für diesen Lieferbeginn reicht der Vorlauf der Bestellung nicht aus.",
+    sperrauftrag_ungueltig: "Prüfe den Sperrauftrag. Er enthält fehlende oder ungültige Angaben.",
+    INVALID_MALO_ID:
+      "Die Marktlokations-ID ist ungültig. Prüfe die elf Ziffern und die Prüfziffer.",
+    invalid_event_time: "Der Eingangszeitpunkt fehlt oder ist ungültig.",
+    sparte_ungueltig: "Wähle Strom oder Gas.",
+    sperrtermin_nicht_berechenbar:
+      "Für den Sperrtermin lässt sich keine Frist berechnen. Prüf das Datum.",
+    insufficient_lead_time:
+      "Wähle einen späteren Umstellungszeitpunkt, damit du den Vorlauf einhältst.",
     invalid_payload: "Die Angaben passen nicht zu dem, was der Prozess verlangt.",
     not_implemented: "Das kann die Marktkommunikation noch nicht.",
     engine_error: "Die Marktkommunikation konnte die Anfrage nicht verarbeiten.",

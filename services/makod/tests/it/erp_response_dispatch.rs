@@ -1,17 +1,5 @@
-//! Integration tests for Phase 3 ERP response dispatch.
-//!
-//! Verifies that:
-//! - An `anmelden` command registers the process under the `malo_id` business key.
-//! - A subsequent `bestaetigen` command finds the process via the registry and
-//!   dispatches `SendAntwort` into `GpkeSupplierChangeWorkflow` (NB side) —
-//!   **not** `GpkeLfAnmeldungWorkflow` (LF side).  The bug fixed here was that
-//!   all four NB commands called `dispatch_lf_antwort` → `GpkeLfAnmeldungWorkflow`,
-//!   which meant they failed with `ProcessNotFound` in any NB-only deployment.
-//! - A `bestaetigen` call for an unknown `malo_id` returns `ProcessNotFound`.
-//! - An `aktivieren` command dispatches `LfAnmeldungCommand::Activate`.
-//!
-//! These tests exercise the full `CommandsApiState` dispatch path end-to-end
-//! with in-memory stores (no actual HTTP server, no SlateDB).
+//! ERP decisions dispatch to the workflow for the configured Marktrolle and original application.
+//! The authenticated replay test reopens the persisted SlateDB store after the HTTP cache expires.
 
 use mako_engine::process::RunOptions;
 use std::sync::Arc;
@@ -35,14 +23,21 @@ use mako_gpke::{
 /// Cedar keys are omitted — dispatch tests call `dispatch_command` directly,
 /// bypassing the HTTP auth layer.
 async fn make_state(marktrollen: &[&str]) -> makod::commands_api::CommandsApiState {
+    let store = mako_engine::store_slatedb::SlateDbStore::open_in_memory()
+        .await
+        .expect("open in-memory SlateDB");
+    state_over(store, marktrollen)
+}
+
+pub(super) fn state_over(
+    store: mako_engine::store_slatedb::SlateDbStore,
+    marktrollen: &[&str],
+) -> makod::commands_api::CommandsApiState {
     use makod::{
         cedar_authz::{CedarAuthorizer, DefaultPolicy},
         commands_api::CommandsApiState,
         malo_cache::{MaloIdentResultCache, SlateDbMaloCache},
     };
-    let store = mako_engine::store_slatedb::SlateDbStore::open_in_memory()
-        .await
-        .expect("open in-memory SlateDB");
     let cedar = Arc::new(
         CedarAuthorizer::new(vec![], None, None, None, DefaultPolicy::PermitAll)
             .expect("cedar build"),
@@ -71,7 +66,7 @@ async fn make_state(marktrollen: &[&str]) -> makod::commands_api::CommandsApiSta
 ///
 /// This mirrors what the ingest dispatcher does when a UTILMD 55001 arrives.
 /// Returns the spawned `ProcessId`.
-async fn spawn_supplier_change(
+pub(super) async fn spawn_supplier_change(
     store: &mako_engine::store_slatedb::SlateDbStore,
     tenant_id: TenantId,
     malo_id: &str,
@@ -94,10 +89,10 @@ async fn spawn_supplier_change(
                 document_date: "20260701".into(),
                 process_date: "20261001".into(),
                 transaktionsgrund: None,
-                transaktionsgrund_ergaenzung: None,
+                transaktionsgrund_ergaenzung: (pid == 55_077).then(|| "ZW0".into()),
                 veraeusserungsform: None,
                 tranchengroesse_prozent: None,
-                vorgangsnummer: None,
+                vorgangsnummer: Some("VG-ANMELDUNG".into()),
                 produktpaket_id: Some("1".to_owned()),
                 kunde_name: None,
                 kunde_namensformat: None,
@@ -126,7 +121,7 @@ async fn spawn_supplier_change(
 
 /// Spawn a `GpkeLfAnmeldungWorkflow` process using the in-memory stores and
 /// return `(state_after_initiate, identity)` so we can verify registry lookups.
-async fn initiate_lf_anmeldung(
+pub(super) async fn initiate_lf_anmeldung(
     store: &mako_engine::store_slatedb::SlateDbStore,
     tenant_id: TenantId,
     malo_id: &str,
@@ -408,15 +403,35 @@ async fn nb_lieferbeginn_bestaetigen_dispatches_to_supplier_change_workflow() {
     // Simulate ingest dispatcher: spawn GpkeSupplierChangeWorkflow for this MaLo.
     let process_id = spawn_supplier_change(&state.store, tenant_id, malo_id, 55001).await;
 
-    // NB ERP calls gpke.lieferbeginn.bestaetigen.
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "malo_id": malo_id,
         "antwort_code": "A51",
         "antwort_codeliste": "E_0623",
+        "process_id": mako_engine::ids::ProcessId::new(),
     });
+    assert!(matches!(
+        makod::commands_api::dispatch_command(
+            &state,
+            mako_engine::envelope::Akteur::System,
+            "gpke.lieferbeginn.bestaetigen",
+            &payload,
+        )
+        .await,
+        Err(makod::commands_api::DispatchError::ProcessNotFound { .. })
+    ));
+    spawn_supplier_change(&state.store, tenant_id, malo_id, 55001).await;
+    payload["process_id"] = serde_json::json!(process_id);
+    let approved = mako_engine::envelope::Akteur::Freigabe {
+        principal: "operator".into(),
+        dienst: "processd".into(),
+        unveraendert: true,
+        vorschlag: mako_engine::envelope::Vorschlag::Regel {
+            name: "test-rule".into(),
+        },
+    };
     let outcome = makod::commands_api::dispatch_command(
         &state,
-        mako_engine::envelope::Akteur::System,
+        approved.clone(),
         "gpke.lieferbeginn.bestaetigen",
         &payload,
     )
@@ -427,6 +442,34 @@ async fn nb_lieferbeginn_bestaetigen_dispatches_to_supplier_change_workflow() {
         matches!(outcome, makod::commands_api::DispatchOutcome::Dispatched { process_id: pid } if pid == process_id),
         "bestaetigen must return Dispatched with the spawned process_id; got: {outcome:?}"
     );
+
+    use mako_engine::event_store::EventStore as _;
+    let stream = mako_engine::ids::StreamId::for_process(tenant_id, &process_id);
+    let before = state.store.load(&stream).await.unwrap().len();
+    let command = "gpke.lieferbeginn.bestaetigen";
+    // Direct dispatch bypasses the expiring HTTP idempotency cache.
+    assert!(
+        makod::commands_api::dispatch_command(&state, approved.clone(), command, &payload)
+            .await
+            .is_ok()
+    );
+    let mut changed = payload.clone();
+    changed["lfa_lieferende"] = serde_json::json!("20261016");
+    assert!(
+        makod::commands_api::dispatch_command(&state, approved.clone(), command, &changed)
+            .await
+            .is_err()
+    );
+    let mut other = approved;
+    if let mako_engine::envelope::Akteur::Freigabe { principal, .. } = &mut other {
+        *principal = "other-operator".into();
+    }
+    assert!(
+        makod::commands_api::dispatch_command(&state, other, command, &payload)
+            .await
+            .is_err()
+    );
+    assert_eq!(state.store.load(&stream).await.unwrap().len(), before);
 
     // The NB workflow must now be in AntwortGesendet state.
     let process = Process::<
@@ -444,6 +487,387 @@ async fn nb_lieferbeginn_bestaetigen_dispatches_to_supplier_change_workflow() {
     assert!(
         matches!(final_state, SupplierChangeState::AntwortGesendet { .. }),
         "GpkeSupplierChangeWorkflow must be AntwortGesendet after bestaetigen; got: {final_state:?}"
+    );
+}
+
+/// An expired response cache leaves the committed operator decision on its original parent.
+#[tokio::test]
+async fn a_held_confirmation_survives_http_cache_expiry_and_store_reopen() {
+    use axum::{Router, body::Body, http::Request};
+    use http_body_util::BodyExt as _;
+    use mako_engine::{
+        event_store::EventStore as _, ids::StreamId, outbox::OutboxStore as _,
+        store_slatedb::SlateDbStore,
+    };
+    use makod::cedar_authz::{CedarAuthorizer, DefaultPolicy, NamedKey};
+    use serde_json::{Value, json};
+    use tower::ServiceExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let open = async || {
+        let store = SlateDbStore::open_local(dir.path()).await.unwrap();
+        let mut state = state_over(store, &["NB"]);
+        let processd = NamedKey {
+            name: "processd".into(),
+            token: secrecy::SecretString::new("test-processd".into()),
+        };
+        let delegation = r#"permit(principal == MaKo::Principal::"processd", action == MaKo::Action::"ActOnBehalf", resource);"#;
+        state.cedar = Arc::new(
+            CedarAuthorizer::new(
+                vec![processd],
+                Some(delegation.into()),
+                None,
+                None,
+                DefaultPolicy::PermitAll,
+            )
+            .unwrap(),
+        );
+        Arc::new(state)
+    };
+    let state = open().await;
+    let malo = "51238696012";
+    let parent = spawn_supplier_change(&state.store, state.tenant_id, malo, 55001).await;
+    let stream = StreamId::for_process(state.tenant_id, &parent);
+    let request = |principal: &str| {
+        let key = format!("processd-queue-approve-{parent}");
+        let actor = json!({
+            "principal": principal,
+            "vorschlag": { "art": "regel", "name": "Lieferbeginn" },
+            "unveraendert": true
+        });
+        let command = json!({
+            "command": "gpke.lieferbeginn.bestaetigen",
+            "marktrolle": "NB",
+            "payload": {
+                "malo_id": malo, "process_id": parent,
+                "antwort_code": "A51", "antwort_codeliste": "E_0623"
+            }
+        });
+        Request::post("/api/v1/commands")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer test-processd")
+            .header("idempotency-key", key)
+            .header("Mako-Akteur", actor.to_string())
+            .body(Body::from(command.to_string()))
+            .unwrap()
+    };
+    let accepted = async |state: &Arc<makod::commands_api::CommandsApiState>| {
+        let app: Router = makod::commands_api::routes(state.clone()).into();
+        let response = app.oneshot(request("operator")).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, 202, "{body}");
+        assert_eq!(body["process_id"], json!(parent));
+        body
+    };
+    let original = accepted(&state).await;
+    let count = state.store.load(&stream).await.unwrap().len();
+    let queued = state.store.len().await.unwrap();
+    let purge_after_expiry = async |state: &makod::commands_api::CommandsApiState| {
+        assert_eq!(
+            makod::commands_api::idempotency::purge_expired(
+                &state.store,
+                time::OffsetDateTime::now_utc() + time::Duration::days(2)
+            )
+            .await
+            .unwrap(),
+            1
+        );
+    };
+    purge_after_expiry(&state).await;
+    state.store.close().await.unwrap();
+    drop(state);
+    let state = open().await;
+    // A changed actor cannot adopt the answer even when there is no HTTP cache entry.
+    let app: Router = makod::commands_api::routes(state.clone()).into();
+    let refused = app.oneshot(request("another-operator")).await.unwrap();
+    assert_eq!(refused.status(), 409);
+    let fault: Value =
+        serde_json::from_slice(&refused.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(fault["code"], "invalid_state");
+    assert_eq!(accepted(&state).await, original);
+    assert_eq!(state.store.load(&stream).await.unwrap().len(), count);
+    assert_eq!(state.store.len().await.unwrap(), queued);
+
+    let identity = state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, malo)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|p| p.process_id == parent)
+        .unwrap();
+    Process::<GpkeSupplierChangeWorkflow, _>::from_identity(state.store.clone(), identity)
+        .run(SupplierChangeCommand::Activate, RunOptions::system())
+        .await
+        .unwrap();
+    purge_after_expiry(&state).await;
+    assert_eq!(accepted(&state).await, original);
+    assert_eq!(state.store.load(&stream).await.unwrap().len(), count + 1);
+    assert_eq!(state.store.len().await.unwrap(), queued);
+    state.store.close().await.unwrap();
+}
+
+/// GPKE Teil 2 chapter 2.1.2 step 10 (pp. 23–24) follows the confirmation of this application.
+#[tokio::test]
+async fn the_linked_beendigung_requires_its_confirmed_application_and_end_date() {
+    use mako_engine::{envelope::Akteur, ids::ProcessIdentity};
+    use makod::commands_api::{DispatchOutcome, dispatch_command};
+    let mut state = make_state(&["NB"]).await;
+    let malo = "51238696012";
+    let parent = spawn_supplier_change(&state.store, state.tenant_id, malo, 55001).await;
+    let inquiry = serde_json::json!({
+        "malo_id": malo, "anmeldung_process_id": parent, "anmeldung_vorgangsnummer": "VG-ANMELDUNG",
+        "lfn_mp_id": "4012345000023", "lfa_mp_id": "9900001000002",
+        "process_date":"2026-10-01", "transaktionsgrund":"E03", "transaktionsgrund_ergaenzung":"ZW4",
+        "kunde_name":"Muster", "kunde_namensformat":"Z01", "anmeldung_eingang":"2026-09-22T07:00:00Z",
+    });
+    for missing in ["kunde_name", "kunde_namensformat"] {
+        let mut incomplete = inquiry.clone();
+        incomplete.as_object_mut().unwrap().remove(missing);
+        assert!(
+            dispatch_command(
+                &state,
+                Akteur::System,
+                "gpke.beendigung-zuordnung.anfragen",
+                &incomplete
+            )
+            .await
+            .is_err()
+        );
+    }
+    let DispatchOutcome::Spawned { process_id } = dispatch_command(
+        &state,
+        Akteur::System,
+        "gpke.beendigung-zuordnung.anfragen",
+        &inquiry,
+    )
+    .await
+    .unwrap() else {
+        panic!("expected an inquiry")
+    };
+    let identity = state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, &format!("meldepflicht:{parent}"))
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|i: &ProcessIdentity| i.process_id == process_id)
+        .unwrap();
+    Process::<mako_gpke::GpkeBeendigungZuordnungWorkflow, _>::from_identity(
+        Arc::clone(&state.store),
+        identity,
+    )
+    .run(
+        mako_gpke::BeendigungZuordnungCommand::AntwortfristAbgelaufen,
+        RunOptions::system(),
+    )
+    .await
+    .unwrap();
+    let mut end = serde_json::json!({
+        "malo_id":malo, "anmeldung_process_id":parent, "empfaenger_mp_id":"9900001000002",
+        "process_date":"2026-10-01", "transaktionsgrund":"ZC8",
+    });
+    let command = "gpke.zuordnung.beenden";
+    let err = dispatch_command(&state, Akteur::System, command, &end)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, makod::commands_api::DispatchError::InvalidPayload(s) if s.contains("must be confirmed")),
+        "{err:?}"
+    );
+    dispatch_command(
+        &state,
+        Akteur::System,
+        "gpke.lieferbeginn.bestaetigen",
+        &serde_json::json!({
+            "malo_id":malo, "process_id":parent, "antwort_code":"A51", "antwort_codeliste":"E_0623",
+        }),
+    )
+    .await
+    .unwrap();
+    end["process_date"] = serde_json::json!("2026-09-30");
+    let err = dispatch_command(&state, Akteur::System, command, &end)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, makod::commands_api::DispatchError::InvalidPayload(s) if s.contains("end date differs")),
+        "{err:?}"
+    );
+    end["process_date"] = serde_json::json!("2026-10-01");
+    use mako_engine::outbox::OutboxStore as _;
+    let evidence =
+        makod::as4_evidence::As4Evidence::new(state.store.as_ref().clone(), state.tenant_id);
+    let queued = || async { state.store.pending_now(100).await.unwrap() };
+    let before = queued().await;
+    assert!(matches!(
+        dispatch_command(&state, Akteur::System, command, &end).await,
+        Err(makod::commands_api::DispatchError::ConfirmationReceiptPending)
+    ));
+    assert_eq!(queued().await.len(), before.len());
+    let mut unlinked = end.clone();
+    unlinked
+        .as_object_mut()
+        .unwrap()
+        .remove("anmeldung_process_id");
+    assert!(matches!(
+        dispatch_command(&state, Akteur::System, command, &unlinked).await,
+        Err(makod::commands_api::DispatchError::InvalidPayload(_))
+    ));
+    let confirmation = before
+        .iter()
+        .find(|m| {
+            m.process_id == parent
+                && m.message_type.as_ref() == "UTILMD"
+                && m.payload["pid"] == 55_002
+        })
+        .unwrap();
+    let read = async |state: &makod::commands_api::CommandsApiState,
+                      id: mako_engine::ids::ProcessId,
+                      token: &str| {
+        use axum::{Router, body::Body, http::Request};
+        use http_body_util::BodyExt as _;
+        use tower::ServiceExt as _;
+        let router: Router = makod::commands_api::routes(Arc::new(state.clone())).into();
+        let response = router
+            .oneshot(
+                Request::get(format!("/api/v1/processes/{id}/lieferbeginn-receipts"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+        )
+    };
+    use makod::cedar_authz::{CedarAuthorizer, DefaultPolicy, NamedKey};
+    state.cedar = Arc::new(CedarAuthorizer::new(
+        ["recipient-reader", "unrelated-reader", "processd"].into_iter().map(|name| NamedKey {
+            name: name.into(), token: secrecy::SecretString::new(name.into())
+        }).collect(),
+        Some(r#"permit(principal == MaKo::Principal::"recipient-reader", action == MaKo::Action::"ReadProcess", resource)
+                   when { context.workflow == "gpke-supplier-change" && context.rolle == "NB" };
+            permit(principal == MaKo::Principal::"processd", action, resource);"#.into()),
+        None, None, DefaultPolicy::Deny).unwrap());
+    assert_eq!(read(&state, parent, "wrong-token").await.0, 401);
+    assert_eq!(read(&state, parent, "unrelated-reader").await.0, 403);
+    let mut other_tenant = state.clone();
+    other_tenant.tenant = "other-tenant".into();
+    other_tenant.tenant_id = TenantId::from_tenant(&other_tenant.tenant);
+    assert_eq!(read(&other_tenant, parent, "recipient-reader").await.0, 404);
+    let post_notice = async || {
+        use axum::{Router, body::Body, http::Request};
+        use http_body_util::BodyExt as _;
+        use tower::ServiceExt as _;
+        let router: Router = makod::commands_api::routes(Arc::new(state.clone())).into();
+        let resp = router
+            .oneshot(
+                Request::post("/api/v1/commands")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer processd")
+                    .header("idempotency-key", "linked-55037")
+                    .body(Body::from(
+                        serde_json::json!({"command":command,"marktrolle":"NB","payload":end})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+        )
+    };
+    let (status, hold) = post_notice().await;
+    assert_eq!(status, 412, "{hold}");
+    assert_eq!(hold["code"], "confirmation_receipt_pending");
+    let (status, waiting) = read(&state, parent, "recipient-reader").await;
+    assert_eq!(status, 200, "{waiting}");
+    assert_eq!(
+        waiting,
+        serde_json::json!({"confirmation":null, "supplier_notice":null})
+    );
+    // A second confirmed application on the same MaLo has its own recipient receipt.
+    let other_parent = spawn_supplier_change(&state.store, state.tenant_id, malo, 55_077).await;
+    dispatch_command(&state, Akteur::System, "gpke.lieferbeginn.bestaetigen", &serde_json::json!({
+        "malo_id":malo, "process_id":other_parent, "antwort_code":"A58", "antwort_codeliste":"E_0623",
+    })).await.unwrap();
+    let other = state
+        .store
+        .pending_now(100)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|m| {
+            m.process_id == other_parent
+                && m.message_type.as_ref() == "UTILMD"
+                && m.payload["pid"] == 55_078
+        })
+        .unwrap();
+    crate::as4_security::deliver_with_receipt(&state.store, &other, &state.parties).await;
+    let (status, other_legs) = read(&state, other_parent, "recipient-reader").await;
+    assert_eq!(status, 200);
+    assert_eq!(other_legs["confirmation"]["pid"], 55_078);
+    assert_eq!(other_legs["confirmation"]["kind"], "signed_as4");
+    assert!(matches!(
+        dispatch_command(&state, Akteur::System, command, &end).await,
+        Err(makod::commands_api::DispatchError::ConfirmationReceiptPending)
+    ));
+    crate::as4_security::deliver_with_receipt(&state.store, confirmation, &state.parties).await;
+    let (_, released) = read(&state, parent, "recipient-reader").await;
+    assert_eq!(released["confirmation"]["kind"], "signed_as4");
+    assert_eq!(
+        released["confirmation"]["outbox_id"],
+        serde_json::json!(confirmation.message_id)
+    );
+    assert!(released["supplier_notice"].is_null());
+    let (status, sent) = post_notice().await;
+    assert_eq!(status, 202, "{sent}");
+    assert_eq!(sent["process_id"], serde_json::json!(process_id));
+    assert_eq!(post_notice().await.1, sent);
+    let after = queued().await;
+    let notices: Vec<_> = after
+        .iter()
+        .filter(|m| {
+            m.payload["anmeldung_process_id"] == serde_json::json!(parent)
+                && m.message_type.as_ref() == "UTILMD"
+        })
+        .collect();
+    assert_eq!(notices.len(), 1);
+    assert!(
+        evidence
+            .lieferbeginn_leg(parent, 55_037)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    crate::as4_security::deliver_with_receipt(&state.store, notices[0], &state.parties).await;
+    let leg = evidence
+        .lieferbeginn_leg(parent, 55_037)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(leg.outbox_id, notices[0].message_id);
+    let (_, delivered) = read(&state, parent, "recipient-reader").await;
+    assert_eq!(delivered["confirmation"], released["confirmation"]);
+    assert_eq!(
+        delivered["supplier_notice"]["receipt_id"],
+        serde_json::json!(leg.receipt_id)
+    );
+    assert_eq!(
+        delivered["supplier_notice"]["recipient"],
+        end["empfaenger_mp_id"]
     );
 }
 

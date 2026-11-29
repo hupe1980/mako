@@ -77,6 +77,9 @@ pub struct PutNetznutzungsdatenBody {
     /// Termin der Netznutzungsabrechnung, `MMDD`.
     #[serde(default)]
     pub abrechnungstermin: Option<String>,
+    /// Start of the billing year (`YYYY-MM-DD`) for Gas G1.1 DTM+155.
+    #[serde(default)]
+    pub abrechnungsjahresbeginn: Option<String>,
     /// Jahr der nächsten Netznutzungsabrechnung, `CCYY`.
     #[serde(default)]
     pub naechste_abrechnung_jahr: Option<i32>,
@@ -205,6 +208,11 @@ pub async fn put_netznutzungsdaten(
         haushaltskunde: body.haushaltskunde,
         betriebszustand: body.betriebszustand,
         abrechnungstermin: body.abrechnungstermin,
+        abrechnungsjahresbeginn: body
+            .abrechnungsjahresbeginn
+            .as_deref()
+            .map(|s| mako_service::dates::parse_iso_date("abrechnungsjahresbeginn", s))
+            .transpose()?,
         naechste_abrechnung_jahr: body.naechste_abrechnung_jahr,
         abrechnungsintervall_monate: body.abrechnungsintervall_monate,
         abrechnungsvariante: body.abrechnungsvariante,

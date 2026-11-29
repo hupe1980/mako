@@ -604,65 +604,41 @@ fn liste_anforderungsart(
 /// | `malo_id` | Yes | the business key the list's process runs under |
 /// | `sender_rolle` | Yes | `"NB"` or `"ÜNB"` — selects the Entscheidungsbaum |
 /// | `anforderungsart` | Yes, but for the DZÜ-Liste | `einzelanforderung` / `abonnement` — selects it with the role |
-/// | `positionen` | No | disputed positions; **absent means none**, which is still a reply |
+/// | `positionen` | No | disputed positions; absent or empty completes the local assessment |
 ///
-/// Each position is `{ "malo": "…", "grund": "ergaenzt" \| "falsche_zuordnung" \|
-/// "entfallen" \| "daten_fehlerhaft" \| "malo_unbekannt" }`.
-///
-/// An **empty** list is the ordinary „reconciled, nothing to correct" answer and
-/// is dispatched, not refused: silence would read as acceptance of whatever the
-/// distributor filed, which is the same statement with none of the evidence.
+/// A correction to an existing position can carry its original `referenz_vorgangsnummer`.
 pub(super) async fn dispatch_mabis_liste_korrigieren(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    use mako_pruefung::mabis::{Korrekturgrund, Korrekturposition};
+    use mako_pruefung::mabis::Korrekturposition;
 
     let business_key = liste_business_key(payload)?;
     let sender_rolle = liste_sender_rolle(payload)?;
     let anforderungsart = liste_anforderungsart(payload)?;
 
-    let mut positionen: Vec<Korrekturposition> = Vec::new();
-    for entry in payload
+    let positionen = payload
         .get("positionen")
-        .and_then(|v| v.as_array())
-        .map(Vec::as_slice)
-        .unwrap_or_default()
-    {
-        let malo = entry
-            .get("malo")
-            .and_then(|v| v.as_str())
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| {
-                DispatchError::InvalidPayload("every Position needs a \"malo\"".to_owned())
-            })?;
-        let grund = match entry.get("grund").and_then(|v| v.as_str()) {
-            Some("ergaenzt") => Korrekturgrund::Ergaenzt,
-            Some("falsche_zuordnung") => Korrekturgrund::FalscheZuordnung,
-            Some("entfallen") => Korrekturgrund::Entfallen,
-            Some("daten_fehlerhaft") => Korrekturgrund::DatenFehlerhaft,
-            Some("malo_unbekannt") => Korrekturgrund::MaloUnbekannt,
-            other => {
-                return Err(DispatchError::InvalidPayload(format!(
-                    "unknown Korrekturgrund {other:?}; valid: ergaenzt, falsche_zuordnung, \
-                     entfallen, daten_fehlerhaft, malo_unbekannt"
-                )));
-            }
-        };
-        positionen.push(Korrekturposition {
-            malo: malo.to_owned(),
-            grund,
-        });
-    }
+        .map(<Vec<Korrekturposition> as serde::Deserialize>::deserialize)
+        .transpose()
+        .map_err(|err| DispatchError::InvalidPayload(format!("invalid positionen: {err}")))?
+        .unwrap_or_default();
 
-    dispatch_to_process::<MabisListenabgleichWorkflow, _>(
+    let cmd = ListenabgleichCommand::SendKorrektur {
+        sender_rolle,
+        anforderungsart,
+        positionen,
+    };
+    dispatch_to_process_in_version::<MabisListenabgleichWorkflow, _>(
         state,
         &business_key,
         "mabis-listenabgleich",
-        move || ListenabgleichCommand::SendKorrektur {
-            sender_rolle,
-            anforderungsart,
-            positionen,
+        move |current, fv| {
+            use mako_engine::workflow::Workflow as _;
+            let outcome = MabisListenabgleichWorkflow::handle(current, cmd.clone())
+                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+            super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &outcome.outbox)?;
+            Ok(cmd)
         },
     )
     .await

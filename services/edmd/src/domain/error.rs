@@ -51,6 +51,10 @@ pub enum EdmError {
         constraint: Option<String>,
     },
 
+    /// Rows on both sides of the published tier boundary must be submitted separately.
+    #[error("split the delivery before {watermark} and at or after it")]
+    MixedTierBatch { watermark: time::OffsetDateTime },
+
     /// Generic internal error (e.g. serialization failure).
     #[error("internal error: {0}")]
     Internal(String),
@@ -68,6 +72,7 @@ impl EdmError {
         match self {
             Self::Database(_) => true,
             Self::Rejected { .. }
+            | Self::MixedTierBatch { .. }
             | Self::MaloNotFound { .. }
             | Self::InvalidMaloId { .. }
             | Self::NoData { .. }

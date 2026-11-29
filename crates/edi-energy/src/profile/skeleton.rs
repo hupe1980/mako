@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use edifact::{Element as WireElement, OwnedSegment, Segment};
 
 use super::Profile;
-use super::conditions::{Status, Truth};
+use super::conditions::{Expr, Status, Truth};
 use super::formatbedingung;
 use super::model::{Anwendungsfall, Element, ElementRule, SegmentNode};
 use super::structure::{Kind, NodeId};
@@ -58,7 +58,8 @@ pub struct Completion {
 impl Default for SkeletonParties {
     fn default() -> Self {
         Self {
-            sender: "9900357000004".into(),
+            // The GS1 agency is admitted on both Gas and Strom columns.
+            sender: "4078901000029".into(),
             receiver: "4012345000023".into(),
         }
     }
@@ -140,12 +141,14 @@ impl Profile {
                 profile: self,
                 af,
                 parties,
+                positions: formatbedingung::MessagePositions::new(&self.ahb),
                 fix: &fix,
+                repetitions: HashMap::new(),
                 seed,
                 out: &mut out,
                 unstated: std::cell::RefCell::new(Vec::new()),
             };
-            generator.walk(&self.structure.root, seed.map(|_| 0), 0);
+            generator.walk(&self.structure.root, seed.map(|_| 0), 0, 0);
             unstated = generator.unstated.into_inner();
             let count = out.len();
             if let Some(unt) = out.iter_mut().find(|s| s.tag == "UNT")
@@ -191,10 +194,10 @@ impl Profile {
 /// What earlier rounds of generation learnt from the validator.
 #[derive(Default)]
 struct Fixpoint {
-    /// Places (by `Nr`) to emit whatever the column says.
-    segments: HashSet<String>,
-    /// Places (by `Nr`) to leave out.
-    dropped: HashSet<String>,
+    /// Places to emit, keyed by segment number and parent occurrence.
+    segments: HashSet<(String, usize)>,
+    /// Places to omit in a specific parent occurrence.
+    dropped: HashSet<(String, usize)>,
     /// Data elements (`Nr`, DE) to fill.
     elements: HashSet<(String, String)>,
     /// Data elements (`Nr`, DE) to leave empty.
@@ -212,7 +215,7 @@ struct Fixpoint {
     /// out and the skeleton is missing four places its own column demands.
     /// One reversal each is enough to settle it, and bounding it at one is
     /// what stops the two sides trading places for ever.
-    undropped: HashSet<String>,
+    undropped: HashSet<(String, usize)>,
 }
 
 impl Fixpoint {
@@ -220,6 +223,9 @@ impl Fixpoint {
     fn learn(&mut self, issues: &[edifact::ValidationIssue]) -> bool {
         let mut changed = false;
         let mut drop_segment = None;
+        // Fill a missing segment in an existing group before creating a sibling
+        // group. A list-head STS and an IDE+24 member can each exclude the other.
+        let mut missing_groups = Vec::new();
         for issue in issues {
             let Some(rule) = issue
                 .rule_id()
@@ -231,19 +237,27 @@ impl Fixpoint {
                 continue;
             };
             let de = issue.context_get("de");
+            let repetition = issue
+                .context_get("parent_repetition")
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+            let place = (nr.to_owned(), repetition);
             if rule.ends_with("-MISSING")
                 || (rule.starts_with("MIG-") && rule.ends_with("-REQUIRED"))
             {
                 match de {
                     Some(de) => changed |= self.elements.insert((nr.to_owned(), de.to_owned())),
-                    None if !self.dropped.contains(nr) => {
-                        changed |= self.segments.insert(nr.to_owned());
+                    None if issue.segment_tag().is_none() && !self.dropped.contains(&place) => {
+                        missing_groups.push(place);
+                    }
+                    None if !self.dropped.contains(&place) => {
+                        changed |= self.segments.insert(place);
                     }
                     // Dropped, and the column asks for it again: the exclusion
                     // resolved the other way, so take the drop back — once.
-                    None if self.undropped.insert(nr.to_owned()) => {
-                        self.dropped.remove(nr);
-                        self.segments.insert(nr.to_owned());
+                    None if self.undropped.insert(place.clone()) => {
+                        self.dropped.remove(&place);
+                        self.segments.insert(place);
                         changed = true;
                     }
                     None => {}
@@ -255,7 +269,7 @@ impl Fixpoint {
                     Some(de) => {
                         changed |= self.dropped_elements.insert((nr.to_owned(), de.to_owned()));
                     }
-                    None => drop_segment = Some(nr.to_owned()),
+                    None => drop_segment = Some(place),
                 }
             } else if rule.ends_with("-CODE")
                 && let Some(de) = de
@@ -270,6 +284,11 @@ impl Fixpoint {
         if let Some(nr) = drop_segment {
             self.segments.remove(&nr);
             changed |= self.dropped.insert(nr);
+        }
+        if !changed {
+            for group in missing_groups {
+                changed |= self.segments.insert(group);
+            }
         }
         changed
     }
@@ -295,11 +314,13 @@ struct Seed<'a> {
 }
 
 struct Generator<'a> {
+    positions: formatbedingung::MessagePositions,
     profile: &'a Profile,
     af: &'a Anwendungsfall,
     parties: &'a SkeletonParties,
     /// What the previous rounds learnt from the validator.
     fix: &'a Fixpoint,
+    repetitions: HashMap<NodeId, usize>,
     /// The message being completed, if any.
     seed: Option<Seed<'a>>,
     out: &'a mut Vec<OwnedSegment>,
@@ -328,7 +349,13 @@ impl Generator<'_> {
     /// `round` selects, for a place whose Paketmerkmale ask for more
     /// Qualifier/Codes than one occurrence of it holds, which of them this
     /// repetition of the enclosing group carries.
-    fn walk(&mut self, children: &[NodeId], instance: Option<usize>, round: usize) {
+    fn walk(
+        &mut self,
+        children: &[NodeId],
+        instance: Option<usize>,
+        round: usize,
+        parent_repetition: usize,
+    ) {
         let s = &self.profile.structure;
         for &child in children {
             let node = &s.nodes[child];
@@ -337,8 +364,9 @@ impl Generator<'_> {
                     let layout = s.layout(child).expect("segment node has a layout");
                     let seeded = self.seed_segments(instance, child);
                     if seeded.is_empty() {
-                        if !self.fix.dropped.contains(nr)
-                            && (self.fix.segments.contains(nr)
+                        let place = (nr.clone(), parent_repetition);
+                        if !self.fix.dropped.contains(&place)
+                            && (self.fix.segments.contains(&place)
                                 || self.required(self.af.segment_status(nr)))
                         {
                             // A Paketmerkmal `n..m` with `n ≥ 1` asks for its
@@ -347,20 +375,17 @@ impl Generator<'_> {
                             let pins = self.paket_pins(layout);
                             let room = room_for(node.max);
                             if pins.is_empty() {
-                                let seg = self.segment(layout, None);
-                                self.out.push(seg);
+                                self.emit(layout, None, None);
                             } else {
                                 let from = round.saturating_mul(room).min(pins.len());
                                 for pin in pins[from..].iter().take(room) {
-                                    let seg = self.segment(layout, Some(pin));
-                                    self.out.push(seg);
+                                    self.emit(layout, Some(pin), None);
                                 }
                             }
                         }
                     } else {
                         for i in seeded {
-                            let seg = self.seeded_segment(i, layout);
-                            self.out.push(seg);
+                            self.emit(layout, None, Some(i));
                         }
                     }
                 }
@@ -377,28 +402,50 @@ impl Generator<'_> {
                             .af
                             .group_status(group, trigger_nr)
                             .or_else(|| self.af.segment_status(trigger_nr));
-                        if !self.fix.dropped.contains(trigger_nr)
-                            && (self.fix.segments.contains(trigger_nr) || self.required(statuses))
+                        let place = (trigger_nr.to_owned(), parent_repetition);
+                        if !self.fix.dropped.contains(&place)
+                            && (self.fix.segments.contains(&place) || self.required(statuses))
                         {
                             let rounds = self.paket_rounds(child).min(room_for(node.max));
                             if rounds > 1 {
                                 for r in 0..rounds {
-                                    self.walk(&node.children, None, r);
+                                    self.walk_group(child, None, r);
                                 }
                             } else {
                                 // A group that repeats no further passes the
                                 // round of the group above it down.
-                                self.walk(&node.children, None, round);
+                                self.walk_group(child, None, round);
                             }
                         }
                     } else {
                         for inst in seeded {
-                            self.walk(&node.children, Some(inst), 0);
+                            self.walk_group(child, Some(inst), 0);
                         }
                     }
                 }
             }
         }
+    }
+
+    fn walk_group(&mut self, node: NodeId, instance: Option<usize>, round: usize) {
+        let next = self.repetitions.entry(node).or_default();
+        let repetition = *next;
+        *next += 1;
+        self.walk(
+            &self.profile.structure.nodes[node].children,
+            instance,
+            round,
+            repetition,
+        );
+    }
+
+    fn emit(&mut self, layout: &SegmentNode, pin: Option<&Pin>, seed_index: Option<usize>) {
+        self.positions.advance(&layout.tag);
+        let seg = match seed_index {
+            Some(i) => self.seeded_segment(i, layout),
+            None => self.segment(layout, pin),
+        };
+        self.out.push(seg);
     }
 
     /// The seed's segments assigned to `node` directly under `instance`.
@@ -647,7 +694,7 @@ impl Generator<'_> {
                         continue;
                     };
                     let Some(super::conditions::Voraussetzung::ElementValue {
-                        tag,
+                        pattern,
                         de,
                         values,
                         negate: false,
@@ -656,7 +703,14 @@ impl Generator<'_> {
                     else {
                         continue;
                     };
-                    if tag != layout.tag || de == rule.de {
+                    if pattern.tag != layout.tag
+                        || de == rule.de
+                        || !pattern
+                            .anchored(&self.profile.structure.layouts)
+                            .matches_components(|ei, ci| {
+                                chosen.get(ei)?.get(ci).map(String::as_str)
+                            })
+                    {
                         continue;
                     }
                     let Some(value) = values.first() else {
@@ -741,10 +795,37 @@ impl Generator<'_> {
             }
             chosen.push(values);
         }
+        if layout.tag == "COM"
+            && let Some(contact) = chosen.first_mut()
+            && let Some(id) = contact
+                .get(1)
+                .and_then(|c| formatbedingung::contact_rule(c))
+            && let Some(sample) = formatbedingung::example(id)
+        {
+            sample.clone_into(&mut contact[0]);
+        }
+        self.fill_required_siblings(layout, &mut chosen);
+        while chosen.last().is_some_and(Vec::is_empty) {
+            chosen.pop();
+        }
+        let elements: Vec<WireElement<'static>> = chosen
+            .iter()
+            .map(|comps| {
+                if comps.is_empty() {
+                    WireElement::of::<&str>(&[]).into_owned()
+                } else {
+                    WireElement::of(comps).into_owned()
+                }
+            })
+            .collect();
+        Segment::new(layout.tag.clone(), elements)
+    }
+
+    fn fill_required_siblings(&self, layout: &SegmentNode, chosen: &mut [Vec<String>]) {
         // A code the column admits only beside a sibling value („`Z43` needs
         // `DE1131 = E_0528`") needs that sibling stated, or the segment
         // contradicts the column it was generated from.
-        for (de, value) in self.sibling_demands(layout, &chosen) {
+        for (de, value) in self.sibling_demands(layout, chosen) {
             for (ei, el) in layout.elements.iter().enumerate() {
                 let comps: Vec<&Element> = if el.components.is_empty() {
                     vec![el]
@@ -773,20 +854,48 @@ impl Generator<'_> {
                 break;
             }
         }
-        while chosen.last().is_some_and(Vec::is_empty) {
-            chosen.pop();
+    }
+
+    /// Wire values fixed by the message context.
+    fn derived(
+        &self,
+        layout: &SegmentNode,
+        el: &Element,
+        rule: Option<&ElementRule>,
+        chosen: &[Vec<String>],
+        current: &[String],
+    ) -> Option<String> {
+        if layout.tag == "LIN"
+            && el.id == "7143"
+            && let Some(format) =
+                super::article::PricatLineFormat::select(&self.profile.ahb, self.af.pid, self.out)
+        {
+            return Some(format.qualifier().into());
         }
-        let elements: Vec<WireElement<'static>> = chosen
+        if el.id == "3055"
+            && layout.tag == "NAD"
+            && matches!(chosen.first()?.first()?.as_str(), "MS" | "MR")
+        {
+            // Without a valid MP-ID the mandatory agency stays missing.
+            return Some(
+                current
+                    .first()
+                    .and_then(|id| crate::AgencyCode::for_mp_id(id))
+                    .map_or_else(String::new, |a| a.as_str().to_owned()),
+            );
+        }
+        let position = self.positions.current(&layout.tag, &el.id)?;
+        rule?
+            .operands
             .iter()
-            .map(|comps| {
-                if comps.is_empty() {
-                    WireElement::of::<&str>(&[]).into_owned()
-                } else {
-                    WireElement::of(comps).into_owned()
-                }
+            .any(|op| {
+                op.code.is_none()
+                    && Status::parse(&op.operand).is_some_and(|status| {
+                        status.kind.is_receiver_checkable()
+                            && matches!(status.expr, Some(Expr::Cond(id)) if id == "911")
+                    })
             })
-            .collect();
-        Segment::new(layout.tag.clone(), elements)
+            .then(|| position.to_string())
     }
 
     /// The value of a data element the validator found missing: the column's
@@ -800,6 +909,9 @@ impl Generator<'_> {
         chosen: &[Vec<String>],
         current: &[String],
     ) -> String {
+        if let Some(value) = self.derived(layout, el, rule, chosen, current) {
+            return value;
+        }
         let coded: Vec<String> = rule
             .map(|r| r.operands.iter().filter_map(|o| o.code.clone()).collect())
             .unwrap_or_default();
@@ -831,6 +943,17 @@ impl Generator<'_> {
         current: &[String],
     ) -> Option<String> {
         let mig_required = composite_used && matches!(el.status.as_str(), "M" | "R");
+        let used = |op: &str| {
+            Status::parse(op).is_some_and(|st| {
+                unconditioned(&self.profile.ahb, st.expr.as_ref())
+                    && st.kind.is_receiver_checkable()
+            })
+        };
+        if let Some(value) = self.derived(layout, el, rule, chosen, current)
+            && (mig_required || rule.is_some_and(|r| r.operands.iter().any(|o| used(&o.operand))))
+        {
+            return Some(value);
+        }
         let Some(rule) = rule else {
             // Not in the column: only what the MIG itself requires, so a
             // contradiction between MIG and AHB shows up in validation.
@@ -841,12 +964,6 @@ impl Generator<'_> {
                 return self.choose(layout, el, &mig_codes(el), skip);
             }
             return Some(self.synthetic(layout, el, chosen, current));
-        };
-        let used = |op: &str| {
-            Status::parse(op).is_some_and(|st| {
-                unconditioned(&self.profile.ahb, st.expr.as_ref())
-                    && st.kind.is_receiver_checkable()
-            })
         };
         // Codes whose operand applies without a Voraussetzung come first;
         // the rest follow for when the validator refuses those.
@@ -960,6 +1077,8 @@ impl Generator<'_> {
             }
             "3225" => match qualifier {
                 "Z17" | "172" | "Z04" => "DE00056266802AO6G56M11SN51G21M24S".into(),
+                // PRICAT MIG 2.1, Segmentlayout p. 15: EIC of the Regelzone.
+                "231" => "10YDE-VE-------2".into(),
                 "237" | "Z15" => "11XBK-STD------Y".into(),
                 "Z18" => "E0001234567890".into(),
                 "Z19" => "C1234567890123".into(),
@@ -1005,6 +1124,11 @@ impl Generator<'_> {
             "0019" => "0000".into(),
             "0062" | "0020" | "1050" | "1082" | "1490" | "1222" | "7110" | "1229" | "1225" => {
                 "1".into()
+            }
+            "7140" if layout.tag == "LIN" => {
+                super::article::PricatLineFormat::select(&self.profile.ahb, self.af.pid, self.out)
+                    .map_or("9991000002082", |format| format.example())
+                    .into()
             }
             "7140" => match first_in_element {
                 _ if layout.tag == "PIA" && self.profile.mig.message_type == "MSCONS" => {

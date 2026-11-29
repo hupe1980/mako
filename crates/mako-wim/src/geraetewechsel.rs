@@ -495,7 +495,7 @@ pub struct Informationsempfaenger {
 
 /// What a Gesamtvorgang IFTSTA transmitted on the ÜT of `received_at` breaches,
 /// measured by the catalogued `row` after the Zuordnungsbeginn the NB
-/// confirmed — or `None` when it is in time or no confirmed date is on record.
+/// confirmed. A missing anchor leaves an explicit finding.
 ///
 /// IFTSTA 21009/21010 and 21013 are answered by no Entscheidungsbaum that
 /// publishes `E17` (`E_0232` carries `Z66` alone), so a late one is not
@@ -505,32 +505,74 @@ fn gesamtvorgang_fristverletzung(
     received_at: OffsetDateTime,
     bestaetigter_zuordnungsbeginn: Option<&str>,
 ) -> Option<String> {
-    let row = row?;
-    let bestaetigt = bestaetigter_zuordnungsbeginn.and_then(parse_yyyymmdd)?;
+    let Some(row) = row else {
+        return Some("Meldefrist im Fristenkatalog nicht verfügbar".to_owned());
+    };
+    let Some(bestaetigt) = bestaetigter_zuordnungsbeginn.and_then(crate::parse_yyyymmdd) else {
+        return Some(format!(
+            "Meldefrist nicht prüfbar: bestätigter Zuordnungsbeginn fehlt oder ist ungültig ({})",
+            row.source
+        ));
+    };
     let uet = mako_fristen::berlin_date(received_at);
     match row.shape.check(uet, bestaetigt, HolidayCalendar::BdewMaKo) {
-        mako_fristen::vorlauf::VorlaufVerdict::TooLate { shortfall_wt, .. } => Some(format!(
-            "{} am {uet} übertragen, {shortfall_wt} WT nach dem spätesten ÜT zum bestätigten \
+        mako_fristen::vorlauf::VorlaufVerdict::ReportOverdue {
+            latest_uet,
+            overdue_wt,
+        } => Some(format!(
+            "{} am {uet} übertragen, {overdue_wt} WT nach dem spätesten ÜT {latest_uet} zum bestätigten \
              Zuordnungsbeginn {bestaetigt} ({})",
             row.name, row.source
+        )),
+        mako_fristen::vorlauf::VorlaufVerdict::Unavailable(_) => Some(format!(
+            "Meldefrist zum bestätigten Zuordnungsbeginn {bestaetigt} nicht berechenbar ({})",
+            row.source
         )),
         _ => None,
     }
 }
 
-/// `YYYYMMDD` → a calendar date, for the dates that ride the wire as strings.
-///
-/// Returns `None` on anything else — a caller that cannot parse the date it was
-/// given must not silently substitute today.
-fn parse_yyyymmdd(raw: &str) -> Option<time::Date> {
-    let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
-    if digits.len() != 8 {
-        return None;
+/// Report and non-arrival windows run from the same confirmed Zuordnungsbeginn.
+fn gesamtvorgang_deadline(
+    label: &'static str,
+    confirmed: Option<&str>,
+) -> Result<PendingDeadline, WorkflowError> {
+    let anchor = confirmed
+        .and_then(crate::parse_yyyymmdd)
+        .ok_or_else(|| WorkflowError::rejected("missing or invalid confirmed Zuordnungsbeginn"))?;
+    let due = mako_fristen::checked_add_werktage(
+        anchor,
+        GESAMTVORGANG_MELDUNG_WT,
+        HolidayCalendar::BdewMaKo,
+    )
+    .ok_or_else(|| {
+        WorkflowError::rejected("Gesamtvorgang deadline outside the supported calendar")
+    })?;
+    Ok(PendingDeadline::new(label, berlin_cutoff(due)))
+}
+
+/// Both parties check the reported date against the NB's confirmed date (WiM Teil 1 Kap. 2.3.2 Nr. 5/6).
+fn check_realisierungskorridor(
+    reported: &str,
+    confirmed: Option<&str>,
+) -> Result<(), WorkflowError> {
+    let date = crate::parse_yyyymmdd(reported)
+        .ok_or_else(|| WorkflowError::rejected("invalid reported Zuordnungsbeginn"))?;
+    let anchor = confirmed
+        .and_then(crate::parse_yyyymmdd)
+        .ok_or_else(|| WorkflowError::rejected("missing or invalid confirmed Zuordnungsbeginn"))?;
+    let corridor = mako_fristen::vorlauf::realisierungskorridor(anchor, HolidayCalendar::BdewMaKo)
+        .ok_or_else(|| {
+            WorkflowError::rejected("Realisierungskorridor outside the supported calendar")
+        })?;
+    if !corridor.contains(&date) {
+        return Err(WorkflowError::rejected(format!(
+            "reported Zuordnungsbeginn {date} outside the Realisierungskorridor {}..={} around {anchor}",
+            corridor.start(),
+            corridor.end()
+        )));
     }
-    let year: i32 = digits[0..4].parse().ok()?;
-    let month = time::Month::try_from(digits[4..6].parse::<u8>().ok()?).ok()?;
-    let day: u8 = digits[6..8].parse().ok()?;
-    time::Date::from_calendar_date(year, month, day).ok()
+    Ok(())
 }
 
 /// The Gas APERAK *sending* deadline for a Verarbeitbarkeitsfehlermeldung
@@ -923,9 +965,12 @@ pub struct DeviceChangeData {
     /// Distinct from [`Self::process_date`], which is what the order *asked*
     /// for: a Bestätigung may carry `Z01` and move it. Everything downstream —
     /// the Realisierungskorridor, the Gesamtvorgang windows and the
-    /// 21013's 11. WT, and the date `marktd` records — measures against this one.
+    /// 21013's 11. WT — measures against this one.
     #[serde(default)]
     pub bestaetigter_zuordnungsbeginn: Option<String>,
+    /// The date the MSBN reported for the actual Zuordnung (WiM Teil 1 Kap. 2.3.2 Nr. 7).
+    #[serde(default)]
+    pub gemeldeter_zuordnungsbeginn: Option<String>,
     /// When the order arrived — the anchor of the Gas APERAK window that a
     /// Verarbeitbarkeitsfehlermeldung sent after validation opens.
     #[serde(default, with = "time::serde::rfc3339::option")]
@@ -1423,6 +1468,7 @@ impl Workflow for WimDeviceChangeWorkflow {
                 vorgangsnummer: None,
                 process_date: Some(process_date.clone()),
                 bestaetigter_zuordnungsbeginn: None,
+                gemeldeter_zuordnungsbeginn: None,
                 // An outbound order is answered, not acknowledged, by this party.
                 received_at: None,
                 gesamtvorgang_referenz: None,
@@ -1477,6 +1523,7 @@ impl Workflow for WimDeviceChangeWorkflow {
                 vorgangsnummer: vorgangsnummer.clone(),
                 process_date: process_date.clone(),
                 bestaetigter_zuordnungsbeginn: None,
+                gemeldeter_zuordnungsbeginn: None,
                 received_at: *received_at,
                 gesamtvorgang_referenz: None,
                 informationsempfaenger: None,
@@ -1542,9 +1589,8 @@ impl Workflow for WimDeviceChangeWorkflow {
                         data.gesamtvorgang_referenz.clone_from(referenz);
                     }
                     if *erfolgreich {
-                        if let Some(d) = zuordnungsbeginn {
-                            data.bestaetigter_zuordnungsbeginn = Some(d.clone());
-                        }
+                        data.gemeldeter_zuordnungsbeginn
+                            .clone_from(zuordnungsbeginn);
                         DeviceChangeState::GesamtvorgangGemeldet(data)
                     } else {
                         // „Bei Mitteilung des Scheiterns des Gesamtvorgangs
@@ -1557,11 +1603,7 @@ impl Workflow for WimDeviceChangeWorkflow {
                 }
                 other => other,
             },
-            DeviceChangeEvent::ZuordnungEntschieden {
-                zugeordnet,
-                zuordnungsbeginn,
-                ..
-            } => match state {
+            DeviceChangeEvent::ZuordnungEntschieden { zugeordnet, .. } => match state {
                 // A 21013: no report arrived, and „Der MSBA bleibt der
                 // einzelnen Messlokation zugeordnet" (Kap. 2.3.2 Nr. 16).
                 DeviceChangeState::AuftragBestaetigt(_) if !*zugeordnet => {
@@ -1570,11 +1612,8 @@ impl Workflow for WimDeviceChangeWorkflow {
                             .to_owned(),
                     }
                 }
-                DeviceChangeState::GesamtvorgangGemeldet(mut data) => {
+                DeviceChangeState::GesamtvorgangGemeldet(data) => {
                     if *zugeordnet {
-                        if let Some(d) = zuordnungsbeginn {
-                            data.bestaetigter_zuordnungsbeginn = Some(d.clone());
-                        }
                         DeviceChangeState::Completed(data)
                     } else {
                         DeviceChangeState::Rejected {
@@ -1709,25 +1748,19 @@ impl Workflow for WimDeviceChangeWorkflow {
                     reason,
                     bestaetigter_termin: bestaetigter_termin.clone(),
                 }];
-                let beginn = bestaetigter_termin.or_else(|| data.process_date.clone());
-                match (
-                    is_confirmed,
-                    request_pid,
-                    beginn.as_deref().and_then(parse_yyyymmdd),
-                ) {
-                    (true, 55_042, Some(d)) => Ok(WorkflowOutput::with_outbox_and_deadlines(
+                if is_confirmed && request_pid == 55_042 {
+                    let anchor = bestaetigter_termin
+                        .as_deref()
+                        .or(data.process_date.as_deref());
+                    let deadline =
+                        gesamtvorgang_deadline(GESAMTVORGANG_MELDUNG_WINDOW_LABEL, anchor)?;
+                    Ok(WorkflowOutput::with_outbox_and_deadlines(
                         events,
                         vec![],
-                        vec![PendingDeadline::new(
-                            GESAMTVORGANG_MELDUNG_WINDOW_LABEL,
-                            berlin_cutoff(mako_fristen::add_werktage(
-                                d,
-                                GESAMTVORGANG_MELDUNG_WT,
-                                HolidayCalendar::BdewMaKo,
-                            )),
-                        )],
-                    )),
-                    _ => Ok(events.into()),
+                        vec![deadline],
+                    ))
+                } else {
+                    Ok(events.into())
                 }
             }
 
@@ -2071,18 +2104,13 @@ impl Workflow for WimDeviceChangeWorkflow {
                 // arrived when that closes, the NB reports the Scheitern itself
                 // by the 11. WT (Nr. 16).
                 let deadlines = if bestaetigt && matches!(request_pid, 55_042 | 44_042) {
-                    parse_yyyymmdd(&process_date)
-                        .map(|d| {
-                            vec![PendingDeadline::new(
-                                GESAMTVORGANG_AUSBLEIBEN_WINDOW_LABEL,
-                                berlin_cutoff(mako_fristen::add_werktage(
-                                    d,
-                                    GESAMTVORGANG_MELDUNG_WT,
-                                    HolidayCalendar::BdewMaKo,
-                                )),
-                            )]
-                        })
-                        .unwrap_or_default()
+                    let anchor = abweichender_termin
+                        .as_deref()
+                        .or(data.process_date.as_deref());
+                    vec![gesamtvorgang_deadline(
+                        GESAMTVORGANG_AUSBLEIBEN_WINDOW_LABEL,
+                        anchor,
+                    )?]
                 } else {
                     vec![]
                 };
@@ -2144,33 +2172,10 @@ impl Workflow for WimDeviceChangeWorkflow {
                                 .to_owned(),
                         ));
                     };
-                    // The Realisierungskorridor: „ein Zeitraum vom 9. WT vor bis
-                    // zum 9. WT nach dem vom NB bestätigten Zuordnungsbeginn"
-                    // (Kap. 2.3.2 Nr. 5/6). A date outside it is one the NB
-                    // cannot assign from.
-                    if let (Some(datum), Some(bestaetigt)) = (
-                        parse_yyyymmdd(beginn),
-                        data.bestaetigter_zuordnungsbeginn
-                            .as_deref()
-                            .and_then(parse_yyyymmdd),
-                    ) && !mako_fristen::vorlauf::VorlaufShape::Korridor(
-                        mako_fristen::vorlauf::REALISIERUNGSKORRIDOR_WT,
-                    )
-                    .check(datum, bestaetigt, HolidayCalendar::BdewMaKo)
-                    .is_ok()
-                    {
-                        let korridor = mako_fristen::vorlauf::realisierungskorridor(
-                            bestaetigt,
-                            HolidayCalendar::BdewMaKo,
-                        );
-                        return Err(WorkflowError::rejected(format!(
-                            "Übernahmezeitpunkt {datum} liegt außerhalb des \
-                             Realisierungskorridors {}..={} um den bestätigten \
-                             Zuordnungsbeginn {bestaetigt} (WiM Teil 1 Kap. 2.3.2 Nr. 5/6)",
-                            korridor.start(),
-                            korridor.end(),
-                        )));
-                    }
+                    check_realisierungskorridor(
+                        beginn,
+                        data.bestaetigter_zuordnungsbeginn.as_deref(),
+                    )?;
                     payload.zuordnungsbeginn = Some(beginn.clone());
                 }
 
@@ -2309,38 +2314,17 @@ impl Workflow for WimDeviceChangeWorkflow {
                     );
                 }
                 if zugeordnet {
-                    let Some(ref beginn) = data.bestaetigter_zuordnungsbeginn else {
+                    let Some(ref beginn) = data.gemeldeter_zuordnungsbeginn else {
                         return Err(WorkflowError::rejected(
                             "the Zuordnung needs the Zuordnungsbeginn the MSBN reported — \
                              without it there is no date to assign from"
                                 .to_owned(),
                         ));
                     };
-                    // The NB commits here, so it checks the corridor itself
-                    // rather than trusting the MSBN's arithmetic: assigning
-                    // from a date outside it puts the registry and the market
-                    // on different days.
-                    if let (Some(datum), Some(vorlaeufig)) = (
-                        parse_yyyymmdd(beginn),
-                        data.process_date.as_deref().and_then(parse_yyyymmdd),
-                    ) && !mako_fristen::vorlauf::VorlaufShape::Korridor(
-                        mako_fristen::vorlauf::REALISIERUNGSKORRIDOR_WT,
-                    )
-                    .check(datum, vorlaeufig, HolidayCalendar::BdewMaKo)
-                    .is_ok()
-                    {
-                        let korridor = mako_fristen::vorlauf::realisierungskorridor(
-                            vorlaeufig,
-                            HolidayCalendar::BdewMaKo,
-                        );
-                        return Err(WorkflowError::rejected(format!(
-                            "der gemeldete Übernahmezeitpunkt {datum} liegt außerhalb des \
-                             Realisierungskorridors {}..={} — die Zuordnung ist abzulehnen \
-                             (IFTSTA {ZUORDNUNG_SCHEITERN_PID})",
-                            korridor.start(),
-                            korridor.end(),
-                        )));
-                    }
+                    check_realisierungskorridor(
+                        beginn,
+                        data.bestaetigter_zuordnungsbeginn.as_deref(),
+                    )?;
                     payload.zuordnungsbeginn = Some(beginn.clone());
                 }
                 let mut outbox = Vec::new();
@@ -2403,7 +2387,7 @@ impl Workflow for WimDeviceChangeWorkflow {
                                 "pid":              pid,
                                 "melo_id":          data.melo_id.as_str(),
                                 "msb_mp_id":        data.incoming_msb.as_str(),
-                                "zuordnungsbeginn": data.bestaetigter_zuordnungsbeginn,
+                                "zuordnungsbeginn": data.gemeldeter_zuordnungsbeginn,
                                 // 00:00 in Strom, 06:00 in Gas — the Gastag
                                 // boundary. `marktd` keys the timeline on the
                                 // date; the hour is what tells a consumer which
@@ -2422,7 +2406,7 @@ impl Workflow for WimDeviceChangeWorkflow {
                         pruefidentifikator: Pruefidentifikator::new(pid)
                             .map_err(WorkflowError::rejected)?,
                         zugeordnet,
-                        zuordnungsbeginn: data.bestaetigter_zuordnungsbeginn.clone(),
+                        zuordnungsbeginn: data.gemeldeter_zuordnungsbeginn.clone(),
                         outbound: true,
                         fristverletzung: None,
                     }],
@@ -2467,9 +2451,25 @@ impl Workflow for WimDeviceChangeWorkflow {
                 // arrived, so it meets an MSBN that has reported nothing
                 // (Kap. 2.3.2 Nr. 16).
                 let fristverletzung = match state {
-                    DeviceChangeState::GesamtvorgangGemeldet(_)
+                    DeviceChangeState::GesamtvorgangGemeldet(data)
                         if pid.as_u32() != GESAMTVORGANG_AUSGEBLIEBEN_PID =>
                     {
+                        if zugeordnet {
+                            // WiM Teil 1 Kap. 2.3.2 Nr. 8, p. 29 assigns the MSBN
+                            // from the date of the successful report in step 7.
+                            let reported = data
+                                .gemeldeter_zuordnungsbeginn
+                                .as_deref()
+                                .and_then(crate::parse_yyyymmdd);
+                            if reported.is_none()
+                                || reported
+                                    != zuordnungsbeginn.as_deref().and_then(crate::parse_yyyymmdd)
+                            {
+                                return Err(WorkflowError::rejected(
+                                    "the confirmed Zuordnung must name the date reported by the MSBN",
+                                ));
+                            }
+                        }
                         None
                     }
                     DeviceChangeState::AuftragBestaetigt(data)
@@ -3221,6 +3221,50 @@ mod tests {
         assert!(err.to_string().contains("DTM+2380"), "{err}");
     }
 
+    #[test]
+    fn the_report_needs_a_valid_anchor_and_its_answer_keeps_the_reported_date() {
+        let DeviceChangeState::AuftragBestaetigt(mut data) = auftrag_bestaetigt(None) else {
+            panic!("expected AuftragBestaetigt");
+        };
+        let send = |date: &str| DeviceChangeCommand::MeldeGesamtvorgang {
+            erfolgreich: true,
+            zuordnungsbeginn: Some(date.to_owned()),
+        };
+        let state = DeviceChangeState::AuftragBestaetigt(data.clone());
+        let out =
+            WimDeviceChangeWorkflow::handle(&state, send("20260602")).expect("inside corridor");
+        let reported = out
+            .events
+            .iter()
+            .fold(state.clone(), WimDeviceChangeWorkflow::apply);
+        for date in [None, Some("20260601"), Some("2026xx0602")] {
+            let answer = DeviceChangeCommand::ReceiveZuordnungsantwort {
+                pid: Pruefidentifikator::new(ZUORDNUNG_ERFOLG_PID).unwrap(),
+                zuordnungsbeginn: date.map(str::to_owned),
+                received_at: time::macros::datetime!(2026-06-03 08:00 UTC),
+            };
+            assert!(WimDeviceChangeWorkflow::handle(&reported, answer).is_err());
+        }
+        assert!(WimDeviceChangeWorkflow::handle(&state, send("2026xx0602")).is_err());
+        data.bestaetigter_zuordnungsbeginn = None;
+        let missing = DeviceChangeState::AuftragBestaetigt(data);
+        assert!(WimDeviceChangeWorkflow::handle(&missing, send("20260602")).is_err());
+        let failure = WimDeviceChangeWorkflow::handle(
+            &missing,
+            DeviceChangeCommand::ReceiveZuordnungsantwort {
+                pid: Pruefidentifikator::new(GESAMTVORGANG_AUSGEBLIEBEN_PID).unwrap(),
+                zuordnungsbeginn: None,
+                received_at: time::macros::datetime!(2026-06-03 08:00 UTC),
+            },
+        )
+        .expect("an informational failure notice is recorded");
+        assert!(
+            matches!(&failure.events[0], DeviceChangeEvent::ZuordnungEntschieden {
+            zugeordnet: false, fristverletzung: Some(reason), ..
+        } if reason.contains("nicht prüfbar"))
+        );
+    }
+
     /// „Bei Mitteilung des Scheiterns des Gesamtvorgangs bleibt der MSBA der
     /// einzelnen Messlokation zugeordnet." The process ends without a Zuordnung.
     #[test]
@@ -3272,7 +3316,7 @@ mod tests {
         let bestaetigt = data
             .bestaetigter_zuordnungsbeginn
             .as_deref()
-            .and_then(parse_yyyymmdd)
+            .and_then(crate::parse_yyyymmdd)
             .expect("a confirmed Zuordnungsbeginn");
         let zehnter = mako_fristen::add_werktage(
             bestaetigt,
@@ -3677,9 +3721,9 @@ mod tests {
             &state,
             DeviceChangeCommand::DispatchAntwort {
                 bestaetigt: true,
-                antwort_code: "E15".to_owned(),
+                antwort_code: "Z01".to_owned(),
                 bemerkung: None,
-                abweichender_termin: None,
+                abweichender_termin: Some("20250501".to_owned()),
             },
         )
         .expect("Bestätigung");
@@ -3699,9 +3743,9 @@ mod tests {
             .iter()
             .fold(state, WimDeviceChangeWorkflow::apply);
 
-        // Inside the corridor around the vorläufig confirmed 2025-02-01.
+        // Inside the corridor around the vorläufig confirmed 2025-05-01.
         let gemeldet = mako_fristen::add_werktage(
-            time::Date::from_calendar_date(2025, time::Month::February, 1).expect("valid"),
+            time::Date::from_calendar_date(2025, time::Month::May, 1).expect("valid"),
             5,
             HolidayCalendar::BdewMaKo,
         );
@@ -3763,7 +3807,8 @@ mod tests {
             .iter()
             .fold(state, WimDeviceChangeWorkflow::apply);
         assert!(matches!(&state, DeviceChangeState::Completed(d)
-                if d.bestaetigter_zuordnungsbeginn.as_deref() == Some(gemeldet_str.as_str())));
+                if d.gemeldeter_zuordnungsbeginn.as_deref() == Some(gemeldet_str.as_str())
+                    && d.bestaetigter_zuordnungsbeginn.as_deref() == Some("20250501")));
     }
 
     /// The NB commits the Zuordnung, so it checks the corridor itself rather

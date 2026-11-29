@@ -306,6 +306,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let aperak_envs = process
         .run(
             GasSupplierChangeCommand::SendAntwort {
+                bilanzierungsbeginn: None,
+                beendigung: None,
                 accepted: true,
                 antwort_code: "E15".to_owned(),
                 antwort_ebd: None,

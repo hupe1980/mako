@@ -56,10 +56,7 @@ async fn pg_pool() -> (sqlx::PgPool, PgContainer) {
         .await
         .expect("connect");
 
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migrate");
+    processd::pg::MIGRATOR.run(&pool).await.expect("migrate");
 
     (pool, container)
 }
@@ -72,41 +69,39 @@ async fn approval_queue_enqueue_list_approve() {
     let (pool, _pg) = pg_pool().await;
     let queue = processd::pg::PgApprovalQueue::new(pool.clone());
 
-    let id = Uuid::new_v4();
     let process_id = Uuid::new_v4();
     let now = time::OffsetDateTime::now_utc();
 
     use processd::pg::approval::{ApprovalQueueEntry, QueueStatus};
 
-    // Enqueue
+    let entry = ApprovalQueueEntry::pending(
+        process_id,
+        55001,
+        Some("12345678989".to_owned()),
+        "test E_0624 event".to_owned(),
+        now + time::Duration::minutes(45),
+        mako_service::oidc::demo::TENANT.to_owned(),
+        "test-regel",
+    );
+    let id = entry.id;
     queue
         .enqueue(
-            &ApprovalQueueEntry {
-                id,
-                ..ApprovalQueueEntry::pending(
-                    process_id,
-                    55001,
-                    Some("12345678989".to_owned()),
-                    "test E_0624 event".to_owned(),
-                    now + time::Duration::minutes(45),
-                    mako_service::oidc::demo::TENANT.to_owned(),
-                    "test-regel",
+            &entry
+                .with_commands(
+                    "gpke.nb-lieferende.bestaetigen",
+                    "gpke.nb-lieferende.ablehnen",
+                    None,
                 )
-            }
-            .with_commands(
-                "gpke.nb-lieferende.bestaetigen",
-                "gpke.nb-lieferende.ablehnen",
-                None,
-            )
-            .with_followup(
-                "gpke.zuordnung.beenden",
-                serde_json::json!({
-                    "malo_id": "12345678989",
-                    "empfaenger_mp_id": "9900111000002",
-                    "transaktionsgrund": "ZC8",
-                    "process_date": "2026-10-01",
-                }),
-            ),
+                .with_followup(
+                    "gpke.zuordnung.beenden",
+                    serde_json::json!({
+                        "malo_id": "12345678989",
+                        "empfaenger_mp_id": "9900111000002",
+                        "transaktionsgrund": "ZC8",
+                        "process_date": "2026-10-01",
+                    }),
+                    time::macros::datetime!(2026-10-01 10:00 UTC),
+                ),
         )
         .await
         .expect("enqueue approval entry");
@@ -602,6 +597,28 @@ async fn a_tranchierte_anmeldung_waits_for_every_lfa() {
         );
     }
 
+    assert!(
+        repo.record_antwort(process_id, tenant, lfa[2], &antwort("A40"), false)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        repo.record_antwort(process_id, tenant, lfa[2], &antwort("A41"), false)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    repo.acknowledge_resolution(process_id, tenant)
+        .await
+        .unwrap();
+    assert!(
+        repo.record_antwort(process_id, tenant, lfa[2], &antwort("A40"), false)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
     // And it stays resolved: a redelivered answer must not decide twice.
     assert!(
         repo.record_antwort(process_id, tenant, lfa[0], &antwort("A40"), false)
@@ -609,6 +626,277 @@ async fn a_tranchierte_anmeldung_waits_for_every_lfa() {
             .expect("redelivery")
             .is_none()
     );
+}
+
+/// An interrupted Gas dispatch must resume from the same 44011, with the same
+/// market role, boundary and command key, even when delivery occurs much later.
+#[cfg(feature = "role-nb-gas")]
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn gas_resolution_retries_the_same_command_after_a_failed_handoff() {
+    use axum::{
+        Json, Router,
+        http::{HeaderMap, StatusCode},
+        routing::post,
+    };
+    use processd::nb_module::{AnmeldungPayload, NbModuleConfig, resume_after_lfa_antwort};
+    use processd::pg::{
+        PgAnmeldungRepository, PgApprovalQueue,
+        abmeldeanfrage::{AbmeldeanfrageRecord, PgAbmeldeanfrageRepository},
+    };
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+    use time::macros::datetime;
+
+    let (pool, _pg) = pg_pool().await;
+    let pending = PgAbmeldeanfrageRepository::new(pool.clone());
+    let decisions = PgAnmeldungRepository::new(pool.clone());
+    let queue = PgApprovalQueue::new(pool);
+    let tenant = mako_service::oidc::demo::TENANT;
+    let parent = Uuid::new_v4();
+    let malo = "51238696012";
+    let incumbent = "9800357000004";
+    let applicant = "9800555000005";
+    let application = AnmeldungPayload::parse(&json!({
+        "subject": parent, "makopid": 44001,
+        "data": {"malo_id": malo, "new_supplier": applicant, "grid_operator": "9800148000004",
+                 "process_date": "20261030", "transaktionsgrund": "E03", "bilanzierungsmethode": "RLM"}
+    })).unwrap().into_anfrage();
+    pending
+        .record(&AbmeldeanfrageRecord {
+            anmeldung_process_id: parent,
+            malo_id: malo.into(),
+            lfn_mp_id: applicant.into(),
+            lfa_mp_ids: vec![incumbent.into()],
+            pid: 44001,
+            meldung: json!({"sparte":application.sparte,"lfn_mp_id":applicant,
+                        "zuordnungsbeginn":application.process_date,"vorgangsnummer":"LF-44001",
+                        "tranche":false,"altlieferant":incumbent}),
+            anfrage: serde_json::to_value(&application).unwrap(),
+            antworten: json!({}),
+            received_at: datetime!(2026-09-29 12:00 UTC),
+            tenant: tenant.into(),
+        })
+        .await
+        .unwrap();
+
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let observed = attempts.clone();
+    let endpoint = stand_in(Router::new().route(
+        "/api/v1/commands",
+        post(move |headers: HeaderMap, Json(body): Json<Value>| {
+            let observed = observed.clone();
+            async move {
+                let mut calls = observed.lock().unwrap();
+                calls.push((
+                    headers["idempotency-key"].to_str().unwrap().to_owned(),
+                    body,
+                ));
+                if calls.len() == 1 {
+                    (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})))
+                } else {
+                    (
+                        StatusCode::ACCEPTED,
+                        Json(
+                            json!({"process_id":parent,"command":"geli.lieferbeginn.bestaetigen"}),
+                        ),
+                    )
+                }
+            }
+        }),
+    ))
+    .await;
+    let config = NbModuleConfig {
+        marktd_url: endpoint.clone(),
+        marktd_api_key: "key".into(),
+        identitaet: Default::default(),
+        verbundene_lieferanten: Default::default(),
+        tenant: tenant.into(),
+        auto_accept: true,
+        gas_bearbeitungsfrist_wt: 3,
+    };
+    let reader = mako_markt::marktd_client::MarktdClient::new(
+        &endpoint,
+        "key".into(),
+        reqwest::Client::new(),
+    );
+    let makod = mako_markt::makod_client::MakodClient::new(endpoint, "key".into());
+    let release = json!({
+        "id": Uuid::new_v4(), "source":"urn:mako:makod:test", "time":"2026-10-20T09:00:00Z",
+        "data":{"anmeldung_process_id":parent,"lfa_mp_id":incumbent,"zustimmung":true,
+                "antwortcode":"E15","antwort_eingang_tag":"2026-09-30","zuordnungsende":"20261016"}
+    });
+    let resume = |event| {
+        resume_after_lfa_antwort(
+            event, &config, &reader, &makod, &decisions, &queue, &pending,
+        )
+    };
+    assert!(resume(&release).await.is_err());
+    let mut changed = release.clone();
+    changed["data"]["antwort_eingang_tag"] = json!("2026-10-19");
+    assert!(resume(&changed).await.unwrap());
+    assert_eq!(attempts.lock().unwrap().len(), 1);
+    assert!(resume(&release).await.unwrap());
+    assert!(resume(&release).await.unwrap());
+
+    let calls = attempts.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    let (key, cmd) = &calls[0];
+    assert_eq!(key, &format!("processd-nb-accept-{parent}"));
+    assert_eq!(cmd["marktrolle"], "GNB");
+    assert_eq!(cmd["command"], "geli.lieferbeginn.bestaetigen");
+    assert_eq!(cmd["payload"]["process_id"], json!(parent));
+    assert_eq!(cmd["payload"]["lfa_lieferende"], "20261016");
+}
+
+/// The source webhook may finish before either automatic handoff. PostgreSQL owns both retries.
+#[cfg(feature = "role-nb-strom")]
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn automatic_strom_notice_resumes_without_source_redelivery() {
+    use axum::{
+        Json, Router,
+        http::{HeaderMap, StatusCode},
+        routing::{get, post},
+    };
+    use processd::nb_module::{
+        AnmeldungPayload, NbModuleConfig, recover_automatic_notices, resume_after_lfa_antwort,
+    };
+    use processd::pg::{
+        PgAnmeldungRepository, PgApprovalQueue,
+        abmeldeanfrage::{AbmeldeanfrageRecord, PgAbmeldeanfrageRepository},
+    };
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+    use time::macros::datetime;
+
+    let (pool, _pg) = pg_pool().await;
+    let pending = PgAbmeldeanfrageRepository::new(pool.clone());
+    let tenant = mako_service::oidc::demo::TENANT;
+    let parent = Uuid::new_v4();
+    let malo = "51238696012";
+    let incumbent = "9900111000002";
+    let applicant = "9900555000005";
+    let application = AnmeldungPayload::parse(&json!({
+        "subject": parent, "makopid": 55001,
+        "data": {"malo_id": malo, "new_supplier": applicant, "grid_operator": "9900357000004",
+                 "process_date": "20261030", "transaktionsgrund": "E03"}
+    }))
+    .unwrap()
+    .into_anfrage();
+    pending
+        .record(&AbmeldeanfrageRecord {
+            anmeldung_process_id: parent,
+            malo_id: malo.into(),
+            lfn_mp_id: applicant.into(),
+            lfa_mp_ids: vec![incumbent.into()],
+            pid: 55001,
+            antworten: json!({}),
+            meldung: json!({"sparte":application.sparte,"lfn_mp_id":applicant,
+            "zuordnungsbeginn":application.process_date,"vorgangsnummer":"LF-55001",
+            "tranche":false,"altlieferant":incumbent}),
+            anfrage: serde_json::to_value(application).unwrap(),
+            received_at: datetime!(2026-09-29 12:00 UTC),
+            tenant: tenant.into(),
+        })
+        .await
+        .unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let observed = calls.clone();
+    let endpoint = stand_in(
+        Router::new()
+            .route(
+                "/api/v1/malos/{malo}/buendel",
+                get(|| async { Json(json!({"messlokationen":[]})) }),
+            )
+            .route(
+                "/api/v1/commands",
+                post(move |headers: HeaderMap, Json(cmd): Json<Value>| {
+                    let observed = observed.clone();
+                    async move {
+                        let key = headers["idempotency-key"].to_str().unwrap();
+                        assert!(!headers.contains_key("mako-akteur"));
+                        let mut calls = observed.lock().unwrap();
+                        calls.push((key.to_owned(), cmd.clone()));
+                        match calls.len() {
+                            1 => (
+                                StatusCode::ACCEPTED,
+                                Json(json!({"process_id":Uuid::new_v4(),
+                        "command":cmd["command"], "idempotency_key":key})),
+                            ),
+                            3 => (
+                                StatusCode::PRECONDITION_FAILED,
+                                Json(json!({"code":"confirmation_receipt_pending"})),
+                            ),
+                            _ => (
+                                StatusCode::ACCEPTED,
+                                Json(json!({"process_id":parent,
+                        "command":cmd["command"], "idempotency_key":key})),
+                            ),
+                        }
+                    }
+                }),
+            ),
+    )
+    .await;
+    let makod = mako_markt::makod_client::MakodClient::new(&endpoint, "key".into());
+    let config = NbModuleConfig {
+        marktd_url: endpoint.clone(),
+        marktd_api_key: "key".into(),
+        identitaet: Default::default(),
+        verbundene_lieferanten: Default::default(),
+        tenant: tenant.into(),
+        auto_accept: true,
+        gas_bearbeitungsfrist_wt: 3,
+    };
+    let reader = mako_markt::marktd_client::MarktdClient::new(
+        &endpoint,
+        "key".into(),
+        reqwest::Client::new(),
+    );
+    let answer = json!({"id":Uuid::new_v4(),"source":"urn:mako:makod:test","time":"2026-09-30T07:00:00Z",
+        "data":{"anmeldung_process_id":parent,"lfa_mp_id":incumbent,"zustimmung":true,"antwortcode":"A33"}});
+    assert!(
+        resume_after_lfa_antwort(
+            &answer,
+            &config,
+            &reader,
+            &makod,
+            &PgAnmeldungRepository::new(pool.clone()),
+            &PgApprovalQueue::new(pool.clone()),
+            &pending
+        )
+        .await
+        .unwrap()
+    );
+    assert!(calls.lock().unwrap().is_empty());
+    assert!(
+        pending
+            .claim_notice("another-tenant")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    for _ in 0..4 {
+        sqlx::query("UPDATE abmeldeanfragen SET notice_retry_at = now() WHERE tenant = $1 AND anmeldung_process_id = $2 AND notice_payload IS NOT NULL")
+            .bind(tenant).bind(parent).execute(&pool).await.unwrap();
+        let restarted = PgAbmeldeanfrageRepository::new(pool.clone());
+        recover_automatic_notices(&restarted, tenant, &makod)
+            .await
+            .unwrap();
+    }
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(calls[2], calls[3]);
+    assert_eq!(calls[0].0, format!("processd-nb-accept-{parent}"));
+    assert_eq!(calls[3].0, format!("processd-nb-beenden-{parent}"));
+    assert_eq!(calls[3].1["marktrolle"], "NB");
+    let body = &calls[3].1["payload"];
+    assert_eq!(body["anmeldung_process_id"], json!(parent));
+    assert_eq!(body["empfaenger_mp_id"], incumbent);
+    assert_eq!(body["process_date"], "2026-10-30");
 }
 
 /// A lapsed 09:00 Frist resolves the row whatever is still outstanding: the LFA
@@ -956,6 +1244,272 @@ async fn an_approval_stores_the_fingerprint_of_what_it_sent() {
         Some(proposed.as_str()),
         "approved as proposed: the sent body is the proposal's"
     );
+}
+
+/// An approved supplier notice survives a stop on either side of the confirmation acknowledgement.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_held_strom_notice_resumes_with_its_original_operator_and_boundary() {
+    use axum::{
+        Json, Router,
+        http::{HeaderMap, StatusCode},
+        routing::post,
+    };
+    use mako_service::Daemon as _;
+    use processd::pg::{PgApprovalQueue, approval::ApprovalQueueEntry};
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+
+    let (pool, pg) = pg_pool().await;
+    let tenant = mako_service::oidc::demo::TENANT;
+    let parent = Uuid::new_v4();
+    let inquiry = Uuid::new_v4();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let first_started = Arc::new(tokio::sync::Notify::new());
+    let finish_first = Arc::new(tokio::sync::Notify::new());
+    let commands = {
+        let calls = calls.clone();
+        let started = first_started.clone();
+        let finish = finish_first.clone();
+        post(move |headers: HeaderMap, Json(cmd): Json<Value>| {
+            let calls = calls.clone();
+            let started = started.clone();
+            let finish = finish.clone();
+            async move {
+                let key = headers["idempotency-key"].to_str().unwrap().to_owned();
+                let actor: Value =
+                    serde_json::from_slice(headers["mako-akteur"].as_bytes()).unwrap();
+                let confirmation = cmd["command"] == "gpke.lieferbeginn.bestaetigen";
+                let reply = json!({
+                    "command": cmd["command"], "idempotency_key":key,
+                    "process_id": if confirmation { parent } else { inquiry },
+                });
+                let attempt = {
+                    let mut calls = calls.lock().unwrap();
+                    calls.push((key, actor, cmd));
+                    calls.len()
+                };
+                match attempt {
+                    1 => {
+                        started.notify_one();
+                        finish.notified().await;
+                        (StatusCode::ACCEPTED, Json(reply))
+                    }
+                    2 => (
+                        StatusCode::CONFLICT,
+                        Json(json!({"code":"duplicate_process","process_id":Uuid::new_v4()})),
+                    ),
+                    4 => (
+                        StatusCode::PRECONDITION_FAILED,
+                        Json(json!({"code":"confirmation_receipt_pending"})),
+                    ),
+                    5 => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))),
+                    _ => (StatusCode::ACCEPTED, Json(reply)),
+                }
+            }
+        })
+    };
+    let upstream = stand_in(
+        Router::new()
+            .route(
+                "/api/v1/probe/{command}",
+                post(|| async { Json(json!({"urteil":"besteht","nachrichten":[]})) }),
+            )
+            .route("/api/v1/commands", commands),
+    )
+    .await;
+    let port = pg.get_host_port_ipv4(5432).await.unwrap();
+    let mut settings: toml::Value =
+        toml::from_str(include_str!("../../../../deploy/demo/processd.toml")).unwrap();
+    settings["database"]["url"] =
+        format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres").into();
+    settings["database"]
+        .as_table_mut()
+        .unwrap()
+        .remove("migration_url");
+    settings["makod"]["url"] = upstream.clone().into();
+    settings["marktd"]["url"] = upstream.into();
+    let config = || {
+        settings
+            .clone()
+            .try_into::<processd::config::Config>()
+            .unwrap()
+    };
+    // The test runner cancels this instance's workers, letting each restart below own recovery.
+    let app = mako_service::build_for_test_on::<processd::Processd>(config(), pool.clone())
+        .await
+        .unwrap();
+    let base = stand_in(app).await;
+    let notice = json!({"malo_id":"51238696012","empfaenger_mp_id":"9900555000005","transaktionsgrund":"ZC8",
+                        "anmeldung_process_id":parent,"process_date":"2026-10-16"});
+    let entry = ApprovalQueueEntry::pending(
+        parent,
+        55001,
+        Some("51238696012".into()),
+        "held Wechsel".into(),
+        time::OffsetDateTime::now_utc() + time::Duration::hours(1),
+        tenant.into(),
+        "test-rule",
+    )
+    .with_commands(
+        "gpke.lieferbeginn.bestaetigen",
+        "gpke.lieferbeginn.ablehnen",
+        Some("NB"),
+    )
+    .with_ebd("E_0623")
+    .with_answer_payload(
+        json!({"antwort_code":"A51","antwort_tree":"E_0623","lfa_lieferende":"20261016"}),
+    )
+    .with_followup(
+        "gpke.zuordnung.beenden",
+        notice.clone(),
+        time::macros::datetime!(2026-10-01 10:00 UTC),
+    );
+    let queue = PgApprovalQueue::new(pool.clone());
+    queue.enqueue(&entry).await.unwrap();
+    let path = format!("{base}/api/v1/queue/{}", entry.id);
+    let request = reqwest::Client::new();
+    let first = tokio::spawn(
+        request
+            .post(format!("{path}/approve"))
+            .json(&json!({}))
+            .send(),
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(10), first_started.notified())
+        .await
+        .unwrap();
+    assert_eq!(
+        request
+            .post(format!("{path}/reject"))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    let stage = async || {
+        let row = queue.find_by_id(entry.id, tenant).await.unwrap().unwrap();
+        serde_json::to_value(processd::freigabe::Freigabe::from_entry(&row)).unwrap()["pending_delivery"].clone()
+    };
+    assert_eq!(stage().await, "confirmation");
+    let case = processd::klaerfall::freigabe_case(&pool, tenant, parent)
+        .await
+        .unwrap()
+        .unwrap();
+    let case_view = processd::klaerfall::get(
+        &pool,
+        tenant,
+        case,
+        &["ADMIN".into()],
+        time::OffsetDateTime::now_utc(),
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(case_view.klaerfall.delivery_approval_id, Some(entry.id));
+    assert!(case_view.klaerfall.korrektur.is_none());
+    assert!(
+        !processd::klaerfall::resolve(&pool, tenant, case, "manually close", "other-operator")
+            .await
+            .unwrap()
+    );
+    let restart = async || {
+        sqlx::query("UPDATE approval_queue SET dispatch_due_at=now() WHERE id=$1 AND tenant=$2")
+            .bind(entry.id)
+            .bind(tenant)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let cfg = config();
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        let ctx = mako_service::ServiceContext {
+            pool: Some(pool.clone()),
+            http: reqwest::Client::new(),
+            shutdown: shutdown.clone(),
+            einrichtung: Arc::new(mako_service::einrichtung::<processd::Processd>(&cfg)),
+        };
+        let _restarted = processd::Processd::build(Arc::new(cfg), ctx).await.unwrap();
+        shutdown
+    };
+    // A second instance acquires the lease while the first HTTP response is still in flight.
+    let reclaimed = restart().await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let row = queue.find_by_id(entry.id, tenant).await.unwrap().unwrap();
+            if processd::freigabe::Freigabe::from_entry(&row)
+                .last_delivery_failure
+                .is_some()
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    finish_first.notify_one();
+    assert_eq!(first.await.unwrap().unwrap().status(), 202);
+    assert_eq!(stage().await, "confirmation");
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    reclaimed.cancel();
+    let view = processd::freigabe::Freigabe::from_entry(
+        &queue.find_by_id(entry.id, tenant).await.unwrap().unwrap(),
+    );
+    assert!(view.last_delivery_failure.is_some());
+    assert_eq!(
+        view.notice_deadline.as_deref(),
+        Some("2026-10-01T10:00:00Z")
+    );
+
+    assert!(
+        queue
+            .find_by_id(entry.id, "another-tenant")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    for (expected, attempts, failed) in [
+        (json!("supplier_notice"), 4, false),
+        (json!("supplier_notice"), 5, true),
+        (Value::Null, 6, false),
+    ] {
+        let shutdown = restart().await;
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let view = processd::freigabe::Freigabe::from_entry(
+                    &queue.find_by_id(entry.id, tenant).await.unwrap().unwrap(),
+                );
+                if stage().await == expected
+                    && calls.lock().unwrap().len() >= attempts
+                    && view.last_delivery_failure.is_some() == failed
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("startup retries the due leg");
+        shutdown.cancel();
+    }
+    let approved: Value = sqlx::query_scalar("SELECT approved_dispatch FROM approval_queue WHERE id=$1 AND tenant=$2 AND confirmation_accepted_at IS NOT NULL AND dispatch_due_at IS NULL")
+        .bind(entry.id).bind(tenant).fetch_one(&pool).await.unwrap();
+    let calls = calls.lock().unwrap();
+    assert_eq!(approved["answer"], calls[0].2["payload"]);
+    assert_eq!(approved["actor"], calls[0].1);
+    assert_eq!(calls.len(), 6);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(calls[1], calls[2]);
+    assert_eq!(calls[3], calls[4]);
+    assert_eq!(calls[4], calls[5]);
+    assert_eq!(calls[0].0, format!("processd-queue-approve-{}", entry.id));
+    assert_eq!(calls[3].0, format!("processd-queue-followup-{}", entry.id));
+    assert_eq!(calls[0].1, calls[3].1);
+    assert_eq!(calls[0].1["unveraendert"], true);
+    assert_eq!(calls[3].2["marktrolle"], "NB");
+    assert_eq!(calls[3].2["payload"], notice);
 }
 
 /// A decision resent under the same `Idempotency-Key` — the Desk retrying

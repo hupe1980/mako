@@ -117,11 +117,21 @@ function Versorgung({ items }: { items: MarktdVersorgungsStatusHistoryResponse[]
                   </span>
                   {v.zuordnungen.map((z) => (
                     <span
-                      key={`${z.lf_mp_id}${z.tranche_id ?? ""}`}
+                      key={JSON.stringify([
+                        z.lf_mp_id,
+                        z.tranche_id,
+                        z.process_id,
+                        z.zuordnungsbeginn,
+                        z.status,
+                      ])}
                       className="text-caption text-text-2"
                     >
                       {k.lieferant(z.lf_mp_id)}
                       {z.status === "Angekuendigt" && ` · ${k.angekuendigt}`}
+                      {z.zuordnungsbeginn &&
+                        ` · ${k.lieferbeginn(formatBusinessDate(z.zuordnungsbeginn))}`}
+                      {z.zuordnungsende &&
+                        ` · ${k.lieferende(formatBusinessDate(z.zuordnungsende))}`}
                     </span>
                   ))}
                 </li>

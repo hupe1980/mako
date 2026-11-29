@@ -33,10 +33,7 @@ fn esa_dtm303(message_type: &str, field: &str, date: &str) -> Result<String, Ren
 
 // ── ORDERS ────────────────────────────────────────────────────────────────────
 
-/// Render an ESA-originated REQOTE 35003 Werteanfrage (WiM Teil 2 UC 4.1 Nr. 1).
-///
-/// The PID travels in BGM DE 1004 (`document_id`) and the addressed location in
-/// `LOC+172`, so the MSB can correlate the request to a Marktlokation.
+/// Render the ESA’s 35003 Werteanfrage with its PID in RFF+Z13 and its Meldepunkt in LOC+172.
 pub(super) fn render_reqote(
     p: &serde_json::Value,
     msg: &OutboxMessage,
@@ -86,8 +83,8 @@ pub(super) fn render_reqote(
         if let Some(termin) = text(&p.wunschtermin) {
             builder = builder.leistungsbeginn(esa_dtm303(mt, "wunschtermin", termin)?);
         }
-        let contact = text(&p.contact).unwrap_or("ESA-Service");
-        let comm = text(&p.contact_comm).unwrap_or(sender);
+        let contact = super::required(&p.contact, mt, "contact")?;
+        let comm = super::required(&p.contact_comm, mt, "contact_comm")?;
         builder = builder.contact(contact, comm);
         if let Some(note) = text(&p.bemerkung) {
             builder = builder.free_text("ACB", note);
@@ -691,6 +688,11 @@ pub(super) fn render_ordchg(
         .receiver(msg.recipient.as_ref())
         .message_ref(message_ref);
 
+    if pid == Some(39000)
+        && let Some(id) = text(&p.message_ref)
+    {
+        builder = builder.document_id(id);
+    }
     if let Some(pv) = pid {
         // `SG1 RFF+Z13`; BGM DE 1004 keeps the Belegnummer.
         builder = builder.pruefidentifikator(pv);
@@ -945,7 +947,7 @@ fn geraeteubernahme_angaben<S, R>(
 }
 
 /// Render a QUOTES (Angebot) envelope — the MSB's answer to an ESA Werteanfrage
-/// (REQOTE 35003), UC 4.1 Nr. 2. Prüfidentifikator 15003 in BGM DE 1004.
+/// (REQOTE 35003), UC 4.1 Nr. 2.
 ///
 /// Payload fields:
 ///
@@ -1035,8 +1037,8 @@ pub(super) fn render_quotes(
         if let Some(start) = text(&p.fruehester_start) {
             builder = builder.fruehester_start(esa_dtm303(mt, "fruehester_start", start)?);
         }
-        let contact = text(&p.contact).unwrap_or("MSB-Service");
-        let comm = text(&p.contact_comm).unwrap_or(sender);
+        let contact = super::required(&p.contact, mt, "contact")?;
+        let comm = super::required(&p.contact_comm, mt, "contact_comm")?;
         builder = builder.contact(contact, comm);
         // The Messprodukt is the one that was asked for — the Angebot prices
         // *that* product (condition [77]), so it is echoed rather than

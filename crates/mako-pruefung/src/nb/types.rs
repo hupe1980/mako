@@ -197,16 +197,12 @@ impl ErzeugungsAnmeldung {
 
 // ── AnmeldungAnfrage ──────────────────────────────────────────────────────────
 
-/// Classification of metering point.
-///
-/// Used to apply the correct Mindestvorlauffrist rule:
-/// - `Slp`: SLP (Standardlastprofil) — LFW24 day rule applies (spätester ÜT
-///   ist der Tag vor dem letzten WT vor dem Zuordnungsbeginn).
-/// - `Rlm`: RLM (Registrierende Lastgangmessung) — 2 Werktage minimum lead.
-/// - `Imsys`: intelligentes Messsystem (iMSys) — treated as SLP for Vorlauffrist.
+/// Metering evidence for Gas date rules (GeLi Gas 3.0 ch. 3.2.1, p. 8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Messtyp {
+    /// Missing or unrecognised metering evidence.
+    Unbekannt,
     /// Standardlastprofil metering.
     Slp,
     /// Registrierende Lastgangmessung (interval metering).
@@ -215,9 +211,33 @@ pub enum Messtyp {
     Imsys,
 }
 
+impl Messtyp {
+    /// Classify the metering method declared by the wire adapter.
+    #[must_use]
+    pub fn from_bilanzierungsmethode(method: Option<&str>) -> Self {
+        match method {
+            Some("SLP") => Self::Slp,
+            Some("RLM") => Self::Rlm,
+            Some("IMS") => Self::Imsys,
+            _ => Self::Unbekannt,
+        }
+    }
+
+    /// Whether the Gas future-only rule for hourly or SMGW metering applies.
+    #[must_use]
+    pub const fn registrierende_messung(self) -> Option<bool> {
+        match self {
+            Self::Unbekannt => None,
+            Self::Slp => Some(false),
+            Self::Rlm | Self::Imsys => Some(true),
+        }
+    }
+}
+
 impl std::fmt::Display for Messtyp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Unbekannt => write!(f, "UNBEKANNT"),
             Self::Slp => write!(f, "SLP"),
             Self::Rlm => write!(f, "RLM"),
             Self::Imsys => write!(f, "IMSYS"),
@@ -362,9 +382,8 @@ pub struct RuhendeAnmeldung {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Abmeldeanfrage {
-    /// No LFA holds the Marktlokation at the Zuordnungsbeginn — Prüfschritt 4
-    /// sends the NB straight to Prozessschritt 5, and Prüfschritt 20 answers
-    /// „nein".
+    /// The dated roster requires no release, including a Geschäftsvorfall 3
+    /// within the 100 % DV limit (GPKE Teil 2 chapter 2.1.2, pp. 19–20).
     #[default]
     NichtErforderlich,
     /// An LFA holds it and the 55010 has not been sent. Not an error: the NB

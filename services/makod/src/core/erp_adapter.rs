@@ -260,12 +260,14 @@ impl ErpAdapter for WebhookErpAdapter {
             // ingest authenticate every mako CloudEvent the same way, regardless
             // of emitter, and `webhook-id` is the idempotency key they were
             // already deduplicating on.
-            for (name, value) in mako_service::webhook::headers(
-                &mako_service::webhook::signing_key(secret.expose_secret()),
+            for (name, value) in mako_service::webhook::configured_headers(
+                secret.expose_secret(),
                 &event.idempotency_key,
                 time::OffsetDateTime::now_utc().unix_timestamp(),
                 &body,
-            ) {
+            )
+            .map_err(ErpAdapterError::payload)?
+            {
                 builder = builder.header(name, value);
             }
         }
@@ -540,21 +542,28 @@ where
                     continue;
                 };
 
-                // Terminal-outcome counter. The ERP outbox is the one place
-                // that sees every process ending, whatever family it belongs
-                // to, so `makod_process_completed_total{family,result}` is
-                // emitted here — this is its only emitter, and the
-                // "initiated vs completed" dashboard reads zero without it.
-                if let Some(outcome) = terminal_outcome(&event.event_type) {
-                    // One derivation, shared with the initiation counter: cut
-                    // the workflow name differently and the two series never
-                    // join.
-                    let family =
-                        crate::orchestrator::process_family::from_workflow(&event.workflow_name);
-                    EngineMetrics::global().process_completed(family, outcome);
-                }
+                let delivery = match event {
+                    Ok(event) => {
+                        // Terminal-outcome counter. The ERP outbox is the one place
+                        // that sees every process ending, whatever family it belongs
+                        // to, so `makod_process_completed_total{family,result}` is
+                        // emitted here — this is its only emitter, and the
+                        // "initiated vs completed" dashboard reads zero without it.
+                        if let Some(outcome) = terminal_outcome(&event.event_type) {
+                            // One derivation, shared with the initiation counter: cut
+                            // the workflow name differently and the two series never
+                            // join.
+                            let family = crate::orchestrator::process_family::from_workflow(
+                                &event.workflow_name,
+                            );
+                            EngineMetrics::global().process_completed(family, outcome);
+                        }
 
-                match self.adapter.notify(event).await {
+                        self.adapter.notify(event).await
+                    }
+                    Err(err) => Err(err),
+                };
+                match delivery {
                     Ok(()) => {
                         if let Err(e) = self.store.acknowledge(msg.message_id).await {
                             warn!(
@@ -673,9 +682,30 @@ where
     }
 }
 
+/// E_0233 decision received by the gMSB while the LF/NB notices remain due.
+#[derive(serde::Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ProcessAnsweredData {
+    pid: u32,
+    melo_id: String,
+    empfaengerrolle: String,
+    own_role: String,
+    partner_mp_id: String,
+    answer_context: String,
+    sparte: String,
+    antwortcode: String,
+    codeliste: String,
+}
+
+impl mako_service::cloudevent::EventPayload for ProcessAnsweredData {
+    const TYPE: &'static str = mako_events::mako::PROCESS_ANSWERED;
+}
+
 /// The ERP notification an outbox message announces; `None` for a message
 /// type that is no ERP notification.
-pub(crate) fn erp_event(msg: &mako_engine::outbox::OutboxMessage) -> Option<ErpEvent> {
+pub(crate) fn erp_event(
+    msg: &mako_engine::outbox::OutboxMessage,
+) -> Option<Result<ErpEvent, ErpAdapterError>> {
     // Map message type to semantic ERP event type.  Skip messages
     // with unrecognised types rather than misclassifying them as
     // process failures — they may belong to a different delivery
@@ -708,21 +738,53 @@ pub(crate) fn erp_event(msg: &mako_engine::outbox::OutboxMessage) -> Option<ErpE
         other => other,
     };
 
-    Some(ErpEvent {
-        payload: payload_with_antwort(msg, &event_type),
+    let pid = extract_pid(&msg.payload);
+    let occurred_at = match msg.occurred_at {
+        Some(received) => received,
+        None if event_type == ErpEventType::ProcessInitiated
+            && mako_markt::cloudevents::invoice_receipt_pid(pid) =>
+        {
+            return Some(Err(ErpAdapterError::payload(
+                "invoice has no original transport receipt time",
+            )));
+        }
+        None if event_type == ErpEventType::ProcessInitiated
+            && pid == mako_wim::ersteinbau::VORABINFORMATION_PID
+            && msg.payload["answer_context"] == "owed" =>
+        {
+            return Some(Err(ErpAdapterError::payload(
+                "wMSB answer window has no original transport receipt time",
+            )));
+        }
+        None => msg.created_at,
+    };
+    let mut payload = payload_with_antwort(msg, &event_type);
+    let mut payload_schema = msg.payload_schema.as_deref().map(str::to_owned);
+    if event_type == ErpEventType::ProcessAnswered {
+        let data = match serde_json::from_value::<ProcessAnsweredData>(payload) {
+            Ok(data) => data,
+            Err(error) => return Some(Err(ErpAdapterError::payload(error.to_string()))),
+        };
+        payload = serde_json::to_value(data).expect("ProcessAnsweredData contains JSON scalars");
+        payload_schema = Some(mako_service::cloudevent::schema_url(
+            mako_events::mako::PROCESS_ANSWERED,
+        ));
+    }
+    Some(Ok(ErpEvent {
+        payload,
         idempotency_key: msg.message_id.to_string(),
         event_type,
         process_id: msg.process_id,
         tenant_id: msg.tenant_id,
         conversation_id: msg.conversation_id,
         causation_id: msg.causation_event_id,
-        pid: extract_pid(&msg.payload),
-        payload_schema: msg.payload_schema.as_deref().map(str::to_owned),
-        occurred_at: occurred_at(msg),
+        pid,
+        payload_schema,
+        occurred_at,
         workflow_name: msg.workflow_name.clone(),
         trace_context: msg.trace_context.clone(),
         akteur: msg.akteur,
-    })
+    }))
 }
 
 /// The notification's `data`: the outbox payload, and on a completion the
@@ -738,8 +800,11 @@ fn payload_with_antwort(
     event_type: &ErpEventType,
 ) -> serde_json::Value {
     let mut payload = msg.payload.clone();
-    if let (ErpEventType::ProcessCompleted, Some(antwort), Some(data)) =
-        (event_type, msg.antwort.as_ref(), payload.as_object_mut())
+    if let (
+        ErpEventType::ProcessCompleted | ErpEventType::ProcessAnswered,
+        Some(antwort),
+        Some(data),
+    ) = (event_type, msg.antwort.as_ref(), payload.as_object_mut())
         && !data.contains_key("antwortcode")
     {
         data.insert("antwortcode".into(), antwort.code.clone().into());
@@ -804,6 +869,7 @@ fn map_message_type_to_erp_event(msg_type: &str) -> Option<mako_engine::erp::Erp
         "AperakRejected" => ErpEventType::AperakRejected { erc_code: None },
         "AntwortfristAbgelaufen" => ErpEventType::AntwortfristAbgelaufen,
         "ContrlReceived" => ErpEventType::ContrlReceived,
+        "ProcessAnswered" => ErpEventType::ProcessAnswered,
         "ProcessCompleted" => ErpEventType::ProcessCompleted,
         "ProcessInitiated" => ErpEventType::ProcessInitiated,
         "MaloIdentified" => ErpEventType::MaloIdentified,
@@ -827,30 +893,24 @@ fn map_message_type_to_erp_event(msg_type: &str) -> Option<mako_engine::erp::Erp
     })
 }
 
-/// The instant the notified occurrence happened — the CloudEvent `time`.
-///
-/// A message caused by an inbound Marktnachricht carries the door's receipt
-/// instant ([`OutboxMessage::occurred_at`]); `processd` counts an
-/// arrival-anchored Antwortfrist from it, and a dispatch after midnight must
-/// not move the Übertragungstag (GPKE Teil 1 Kap. 7 „Fristenberechnung",
-/// S. 27). Any other message happened when it was enqueued.
-///
-/// [`OutboxMessage::occurred_at`]: mako_engine::outbox::OutboxMessage::occurred_at
-fn occurred_at(msg: &mako_engine::outbox::OutboxMessage) -> time::OffsetDateTime {
-    msg.occurred_at.unwrap_or(msg.created_at)
-}
-
 /// Extract the `pid` field from a BO4E outbox payload, if present.
 fn extract_pid(payload: &serde_json::Value) -> u32 {
     payload
         .get("pid")
         .and_then(serde_json::Value::as_u64)
-        .map(|v| v as u32)
+        .and_then(|v| u32::try_from(v).ok())
         .unwrap_or(0)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn process_answered_schema_matches_the_emitted_data() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("events");
+        let schema = mako_service::cloudevent::event_schema::<super::ProcessAnsweredData>();
+        mako_service::cloudevent::compare_event_schemas(&dir, &[schema]).unwrap();
+    }
+
     /// The CloudEvent `time` is when the occurrence happened: for a message
     /// caused by an inbound Marktnachricht the receipt instant, which processd
     /// counts the Antwortfrist from — not the instant the entry was enqueued.
@@ -870,10 +930,30 @@ mod tests {
             "9900357000004",
             serde_json::json!({}),
         );
-        assert_eq!(super::occurred_at(&msg), msg.created_at);
+        assert_eq!(
+            super::erp_event(&msg).unwrap().unwrap().occurred_at,
+            msg.created_at
+        );
+        msg.payload = serde_json::json!({"pid": 31002});
+        assert!(
+            super::erp_event(&msg).unwrap().is_err(),
+            "an invoice needs its original transport receipt"
+        );
+        msg.payload = serde_json::json!({"pid": 21029, "answer_context": "expected"});
+        assert_eq!(
+            super::erp_event(&msg).unwrap().unwrap().occurred_at,
+            msg.created_at
+        );
+        msg.payload["answer_context"] = "owed".into();
+        assert!(super::erp_event(&msg).unwrap().is_err());
         let received = time::macros::datetime!(2026-07-07 10:00 UTC);
         msg.occurred_at = Some(received);
-        assert_eq!(super::occurred_at(&msg), received);
+        let event = super::erp_event(&msg).unwrap().unwrap();
+        assert_eq!(event.occurred_at, received);
+        assert_eq!(
+            super::cloud_event_json(&event)["time"],
+            "2026-07-07T10:00:00Z"
+        );
     }
 
     /// The outbox `message_type` is a bare string shared across crate
@@ -893,6 +973,7 @@ mod tests {
             "ContrlReceived",
             "ProcessCompleted",
             "ProcessInitiated",
+            "ProcessAnswered",
             "MaloIdentified",
             "DispatchConfirmed",
             "GabiFinalAllocationOverdue",
@@ -933,7 +1014,10 @@ mod tests {
             payload,
         );
         msg.antwort = antwort;
-        super::erp_event(&msg).expect("an ERP event").payload
+        super::erp_event(&msg)
+            .expect("an ERP event")
+            .expect("valid occurrence")
+            .payload
     }
 
     /// The Antwortcode a process ended on rides its completion, read from
@@ -1004,7 +1088,9 @@ mod tests {
             "9900357000004",
             serde_json::json!({ "pid": 55_002 }),
         );
-        let event = super::erp_event(&msg).expect("an ERP event");
+        let event = super::erp_event(&msg)
+            .expect("an ERP event")
+            .expect("valid occurrence");
         let key = event.idempotency_key.clone();
         let secret = "whsec_bWFya3RkLWluYm91bmQtc2VjcmV0";
         super::WebhookErpAdapter::new(
@@ -1091,6 +1177,7 @@ mod terminal_outcome_tests {
     /// process stays open for a late answer and is counted when it ends.
     #[test]
     fn a_lapse_that_continues_counts_no_completion() {
+        assert_eq!(terminal_outcome(&ErpEventType::ProcessAnswered), None);
         assert_eq!(
             terminal_outcome(&ErpEventType::AntwortfristAbgelaufen),
             None
@@ -1111,6 +1198,7 @@ mod terminal_outcome_tests {
         // Every type the ERP worker handles belongs to the ERP worker.
         for erp_type in [
             "ProcessInitiated",
+            "ProcessAnswered",
             "ProcessCompleted",
             "AperakAccepted",
             "AperakRejected",

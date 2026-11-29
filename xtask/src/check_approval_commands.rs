@@ -52,10 +52,6 @@ const NOT_QUEUED: &[(&str, &str)] = &[
         "GELI_ZUORDNUNG_INFORMIEREN",
         "a Meldepflicht: queued only as a follow-up with its body frozen",
     ),
-    (
-        "GELI_ZUORDNUNG_BEENDEN",
-        "a Meldepflicht: queued only as a follow-up with its body frozen",
-    ),
 ];
 
 /// Run the check. Returns `true` when clean.

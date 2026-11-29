@@ -1041,22 +1041,17 @@ impl std::str::FromStr for LieferStatus {
     }
 }
 
-/// Whether an LF-Zuordnung is announced or running.
-///
-/// The two states an assignment can be in between an Anmeldung and its
-/// Zuordnungsende. There is deliberately no `Beendet`: an assignment that has
-/// ended is removed from the live projection and survives only in the
-/// `versorgungsstatus_history` snapshot, which is what a point-in-time read
-/// resolves against.
+/// The NB's decision state for one supplier assignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub enum ZuordnungsStatus {
     /// The Anmeldung is in flight — a UTILMD 55001 / 55077 / 44001 has arrived
     /// and the NB has neither confirmed nor refused it.
     Angekuendigt,
-    /// The Zuordnung runs: the NB confirmed it and the Zuordnungsbeginn is
-    /// reached or passed.
+    /// The NB has confirmed the assignment. Its Zuordnungsbeginn can be in the future.
     Aktiv,
+    /// A successor or Lieferende bounds this confirmed assignment.
+    Abgeloest,
 }
 
 impl ZuordnungsStatus {
@@ -1066,6 +1061,7 @@ impl ZuordnungsStatus {
         match self {
             Self::Angekuendigt => "Angekuendigt",
             Self::Aktiv => "Aktiv",
+            Self::Abgeloest => "Abgeloest",
         }
     }
 }
@@ -1077,6 +1073,7 @@ impl std::str::FromStr for ZuordnungsStatus {
         match s {
             "Angekuendigt" => Ok(Self::Angekuendigt),
             "Aktiv" => Ok(Self::Aktiv),
+            "Abgeloest" => Ok(Self::Abgeloest),
             other => Err(format!("unknown ZuordnungsStatus '{other}'")),
         }
     }
@@ -1092,20 +1089,16 @@ impl std::str::FromStr for ZuordnungsStatus {
 /// than on one supplier's answer, so the assignment has to be a list before
 /// four of that tree's six outcomes are reachable at all.
 ///
-/// The same list carries the second thing one slot could not express: an
-/// **LFZ** — a supplier whose *future* Zuordnung an incoming Anmeldung
-/// displaces — is simply a second [`ZuordnungsStatus::Angekuendigt`] row, which
-/// is what 55038 / 44038 „Aufhebung einer zukünftigen Zuordnung" addresses.
+/// An announced assignment remains pending until the NB confirms it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LfZuordnung {
     /// MP-ID of the Lieferant holding this share.
     pub lf_mp_id: String,
     /// The share of the Marktlokation, in percent. `100` for an untranchierte
-    /// Marktlokation; the Aufteilungsfaktor of the Tranchengröße product
-    /// (`9991000002090`) for a Tranche.
+    /// Marktlokation. A percentage Tranche carries its exact share.
     pub prozent: Decimal,
     /// Tranchen-ID when the Marktlokation is tranchiert (`SG5 LOC+Z21`),
-    /// `None` for the single 100 % assignment of an untranchierte one.
+    /// Absent for a whole assignment and for a new share awaiting its Tranchen-ID.
     pub tranche_id: Option<String>,
     /// Announced or running.
     pub status: ZuordnungsStatus,
@@ -1147,14 +1140,7 @@ pub struct VersorgungsStatusRecord {
     pub malo_id: MaloId,
     /// Current supply state.
     pub lieferstatus: LieferStatus,
-    /// Every Lieferant holding a share of this Marktlokation, announced or
-    /// running — the single source of truth for who supplies it.
-    ///
-    /// A list because two regulated cases carry more than one of each: a
-    /// **tranchierte** Marktlokation is held by several LFA at once (`E_0623`
-    /// Prüfschritte 500–540 decide on the arithmetic over their shares), and an
-    /// incoming Anmeldung can displace an **LFZ** whose future Zuordnung is a
-    /// second announced assignment (55038 / 44038).
+    /// Current shares and pending Anmeldungen, including the separate shares of a tranchierte MaLo.
     ///
     /// [`Self::lf_mp_id`] and [`Self::lf_mp_id_next`] read the ordinary
     /// one-supplier case back out of it.
@@ -1196,7 +1182,21 @@ pub struct VersorgungsStatusRecord {
 }
 
 impl VersorgungsStatusRecord {
-    /// Every running assignment.
+    /// Confirmed assignments still effective on or after the given day.
+    pub fn bestaetigte_ab(&self, day: Date) -> impl Iterator<Item = &LfZuordnung> {
+        self.zuordnungen.iter().filter(move |z| {
+            z.status != ZuordnungsStatus::Angekuendigt
+                && z.zuordnungsende.is_none_or(|end| day <= end)
+        })
+    }
+
+    /// Confirmed assignments in force on the given day.
+    pub fn aktive_am(&self, day: Date) -> impl Iterator<Item = &LfZuordnung> {
+        self.bestaetigte_ab(day)
+            .filter(move |z| z.zuordnungsbeginn.is_none_or(|start| start <= day))
+    }
+
+    /// Confirmations with no recorded displacement.
     pub fn aktive(&self) -> impl Iterator<Item = &LfZuordnung> {
         self.zuordnungen
             .iter()
@@ -1221,6 +1221,14 @@ impl VersorgungsStatusRecord {
         let mut aktive = self.aktive();
         let first = aktive.next()?;
         aktive.next().is_none().then_some(first.lf_mp_id.as_str())
+    }
+
+    /// The sole confirmed assignment in force on this business date.
+    #[must_use]
+    pub fn single_assignment_on(&self, day: Date) -> Option<&LfZuordnung> {
+        let mut assignments = self.aktive_am(day);
+        let first = assignments.next()?;
+        assignments.next().is_none().then_some(first)
     }
 
     /// The announced future Lieferant, when exactly one Anmeldung is pending.
@@ -1258,6 +1266,7 @@ impl VersorgungsStatusRecord {
     pub fn ist_tranchiert(&self) -> bool {
         self.zuordnungen
             .iter()
+            .filter(|z| z.status != ZuordnungsStatus::Abgeloest)
             .any(|z| z.tranche_id.is_some() || z.prozent < Decimal::ONE_HUNDRED)
     }
 

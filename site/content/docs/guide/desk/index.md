@@ -212,6 +212,7 @@ never decides one.
 
 Opening the MaLo on an approval selects that approval’s process. If a linked
 approval is absent from the displayed queue, choose an open row to continue.
+A Tranche review tells you which share or assignment to check. Expand **Details** for the original finding.
 
 Some answers the Prozessüberwachung does not send on its own: an Anmeldung of
 an affiliated supplier held for a person, or a case its Entscheidungsbaum
@@ -321,16 +322,7 @@ returns it, never a sum the Desk works out, and each tile opens the list it
 counts. A tile turns red only where the service marks a breach; a
 number the service capped shows as a floor („500+").
 
-**Fristen überschritten** lists every open process past its Antwortfrist, as
-the Prozessüberwachung has it, each with the Festlegung its deadline came from.
-It is laid out like Mail: the list on the left, the selected process with its
-Verlauf in the middle, and its Angaben — MaLo, PID, state, when the Frist
-ended, the Fundstelle, the Marktpartner-ID, the process id — on the right.
-<kbd>↑</kbd> <kbd>↓</kbd> move the selection and the detail follows,
-<kbd>↵</kbd> moves into the detail, <kbd>esc</kbd> returns to the row. The
-selection is in the address, so a link opens the same process. With less room
-the Angaben move under the detail; at a phone's width one pane shows at a time
-and „Zurück zur Liste" returns.
+**Fristen überschritten** shows open processes with a recorded overdue Antwortfrist, oldest first. Select a row to read its Verlauf and Fundstelle. **Prozessakte öffnen** opens that exact process, including from a shared link after it leaves the list. Use <kbd>↑</kbd> and <kbd>↓</kbd> to select, <kbd>↵</kbd> to enter the detail and <kbd>esc</kbd> to return. On a phone, use **Zurück zur Liste**.
 
 **Dead Letters** (Netz) counts every message the Marktkommunikation could not
 take or deliver and lists the most recent. The Lieferant also sees
@@ -524,6 +516,8 @@ In the Lieferant workspace, **Rechnungsstellung** shows the dispatch time record
 
 ## Gegenparteien
 
+For an iMS Ersteinbau announcement (21029), open the process details and read **Geschäftsantwort**. For a received announcement, copy the Messlokation, originating gMSB MP-ID, addressed MP-ID, BGM document number and CNI Vorgangsnummer directly from the same details when preparing a decision. The answer context identifies your wMSB decision, the answer your gMSB expects, an LF/NB informational copy or an unresolved recipient. The counterparty record excludes an expected answer from deadline performance while the wMSB’s receipt time is unknown. The receiving wMSB’s deadline runs from its recorded receipt (BK6-24-174, WiM Strom Teil 1 Kap. 3.5.2 Nr. 1–4, pp. 61–64).
+
 **Gegenparteien** lists every market partner the Prozessüberwachung counted,
 and each opens its record — also from the Gegenpartei on a process page: how
 its answers arrived against their Fristen, the share within the Frist only
@@ -536,6 +530,8 @@ every process behind a figure. The terms are defined under „Begriffe";
 [![A Gegenpartei's record: figures, refusals with their wording, the processes, export as evidence](gegenpartei-dark.png)](gegenpartei-dark.png)
 
 ## Klärfälle, Zahlungen, Anlagen
+
+For a held Strom Lieferbeginn, open the original Klärfall and look under **Zustellung im Lieferbeginn**. The confirmation to the applicant and the end notice to the incumbent each show an outstanding, signed AS4 or local delivery. The intended recipient stays visible while you wait. Expand **Nachweisdetails** for the message and evidence identifiers. After closure, find the process by its business key and follow **Ursprünglichen Klärfall öffnen**. If a later Anmeldung occupies that MaLo, search for the original process ID.
 
 Open a **Klärfall** in Heute to read its cause, source list and owning Rolle.
 Use **Falllink kopieren** to share the case. Your colleague opens its current state with their own permissions.

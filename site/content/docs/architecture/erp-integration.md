@@ -32,8 +32,7 @@ state (APERAK received, process completed, …).
 **Step 1 — Generate a shared secret**
 
 ```bash
-openssl rand -hex 32
-# → e.g. a3f8c1d2...  (64 hex chars)
+export MAKOD_ERP_WEBHOOK_SECRET="whsec_$(openssl rand -base64 32)"
 ```
 
 **Step 2 — Start makod with the webhook configured**
@@ -42,16 +41,15 @@ openssl rand -hex 32
 makod \
   --config /etc/makod/makod.toml \
   --data-dir /var/lib/makod \
-  --erp-webhook-url https://erp.example.com/mako/events \
-  --erp-webhook-secret a3f8c1d2...
+  --erp-webhook-url https://erp.example.com/mako/events
 ```
 
-Or via `makod.toml`:
+Give the ERP receiver the same secret. To configure makod with a mounted secret file instead, use
 
 ```toml
 [erp]
 webhook_url    = "https://erp.example.com/mako/events"
-webhook_secret = "a3f8c1d2..."
+webhook_secret_file = "/run/secrets/erp-webhook"
 ```
 
 **Step 3 — Implement the ERP endpoint**
@@ -101,74 +99,15 @@ unconditionally, for a deployment without a secret.
 
 **Step 4 — Verify the signature**
 
-mako signs with [Standard Webhooks]. **Use a library**; the code below shows
-what one checks. All three must hold:
+Pass the raw HTTP body and headers to the [Standard Webhooks] SDK. It verifies
+the signature and enforces a five-minute clock tolerance. Use the verified
+`webhook-id` to deduplicate across retries. The [receiver examples](#receiving-cloudevents-erp-implementation-guide)
+use the same `whsec_` credential at both ends. [Official SDKs](https://github.com/standard-webhooks/standard-webhooks#implementations)
 
-1. The signature matches `base64(HMAC-SHA256(key, "{id}.{timestamp}.{body}"))`.
-   Note it covers the id and the timestamp, **not the body alone**. The key of a
-   `whsec_…` secret is the base64 after the prefix, decoded (Standard Webhooks);
-   any other secret is its own bytes. Subscription deliveries, fixed webhooks,
-   and signed relay commands all use this rule. A relay’s HTTP bearer token
-   remains the configured string.
-2. `webhook-timestamp` is within **5 minutes** of now, in either direction.
-   Without this a captured request replays forever.
-3. `webhook-id` has not been seen before. Reject or ignore the duplicate.
-
-```python
-import base64, hmac, hashlib, time
-
-TOLERANCE = 300  # seconds, each way
-
-def verify_mako_webhook(body: bytes, secret: str, headers) -> str:
-    """Returns the webhook id to deduplicate on; raises on refusal."""
-    msg_id = headers["webhook-id"]
-    ts     = int(headers["webhook-timestamp"])
-    if abs(time.time() - ts) > TOLERANCE:
-        raise ValueError("stale or future timestamp — possible replay")
-
-    key = (base64.b64decode(secret[len("whsec_"):]) if secret.startswith("whsec_")
-           else secret.encode())
-    signed  = f"{msg_id}.{ts}.".encode() + body
-    digest  = hmac.new(key, signed, hashlib.sha256).digest()
-    expected = "v1," + base64.b64encode(digest).decode()
-
-    # The header is a space-separated list, so a key rotation presents both.
-    if not any(hmac.compare_digest(expected, part)
-               for part in headers["webhook-signature"].split()):
-        raise ValueError("no signature matched")
-    return msg_id   # ← persist this; reject a repeat
-```
-
-```typescript
-import { createHmac, timingSafeEqual } from "crypto";
-
-const TOLERANCE = 300; // seconds, each way
-
-function verifyMakoWebhook(body: Buffer, secret: string, headers: Record<string, string>): string {
-  const id = headers["webhook-id"];
-  const ts = Number(headers["webhook-timestamp"]);
-  if (Math.abs(Date.now() / 1000 - ts) > TOLERANCE) {
-    throw new Error("stale or future timestamp — possible replay");
-  }
-
-  const key = secret.startsWith("whsec_")
-    ? Buffer.from(secret.slice("whsec_".length), "base64")
-    : Buffer.from(secret);
-  const signed = Buffer.concat([Buffer.from(`${id}.${ts}.`), body]);
-  const expected = "v1," + createHmac("sha256", key).update(signed).digest("base64");
-
-  const ok = headers["webhook-signature"].split(" ").some((part) =>
-    part.length === expected.length &&
-    timingSafeEqual(Buffer.from(part), Buffer.from(expected)));
-  if (!ok) throw new Error("no signature matched");
-  return id; // ← persist this; reject a repeat
-}
-```
-
-> **Key rotation.** `webhook-signature` is a space-separated list. mako emits
-> one `v1` entry; its own verifier (`mako_service::webhook::verify_request`)
-> accepts any matching entry and skips other versions. Implement the receiver
-> the same way so a secret can be rotated without a flag-day.
+For an unprefixed mako credential, its UTF-8 bytes are the signing key. To give
+an SDK the equivalent portable credential, base64-encode those bytes and prepend
+`whsec_`. A subscription signs with both active keys during rotation. The SDK
+can verify the delivery using either key.
 
 [Standard Webhooks]: https://www.standardwebhooks.com/
 
@@ -344,12 +283,17 @@ that list** — an unmapped type is delivered to nobody.
 | GPKE 31001–31005 | Abrechnung INVOIC | `de.mako.engine.process.initiated` → `de.mako.engine.process.completed` + `de.mako.invoic.receipt.settled`/`disputed` |
 | WiM 31009 | MSB-Rechnung (LF payer) | `de.mako.engine.process.initiated` → REMADV → `de.mako.invoic.receipt.settled`/`disputed` |
 | WiM 55039, 55042, 55051, 55168 | Gerätewechsel / MSB-Wechsel | `de.mako.engine.process.initiated` → `de.mako.engine.aperak.accepted` → `de.mako.engine.process.completed` |
+| WiM 21029, 21030/21031 | Ersteinbau iMS, sending gMSB | `de.mako.engine.process.initiated` → `de.mako.engine.process.answered` on A02/A03/A04 → `de.mako.engine.process.completed` when all LF/NB notices are queued. A01 completes on receipt. |
+| WiM 21029 | Ersteinbau iMS, receiving wMSB | `de.mako.engine.process.initiated` on receipt → `de.mako.engine.process.completed` when the wMSB queues its answer. |
+| WiM 21029 | Ersteinbau iMS, receiving LF or NB | `de.mako.engine.process.completed` on receipt with `data.answer_context = "informational"`. |
 | WiM 55168 (Konfiguration confirmed) | Steuerungsauftrag positive Endantwort | `de.mako.engine.process.completed` + **`de.mako.vpp.dispatch.confirmed`** → auto-billing in `billingd` |
 | GeLi Gas 44001–44006 | Lieferbeginn Gas (LFN-initiated) | `de.mako.engine.process.initiated` → `de.mako.engine.aperak.accepted` → `de.mako.engine.process.completed` |
 | GeLi Gas 44016–44018 | Kündigung Lieferbeginn Gas (LFN ↔ LFA) | same |
 | GeLi Gas 17103 | Gas Datenabruf (Brennwert/Zustandszahl) | `de.mako.engine.process.initiated` → `de.mako.engine.process.completed` |
 | GeLi Gas 17115, 17117 | Sperr-/Entsperrauftrag Gas (LF-initiated) | `de.mako.engine.process.initiated` → `de.mako.engine.process.completed` or `de.mako.engine.process.failed` |
 | MABIS 13003 | Bilanzkreisabrechnung Strom | `de.mako.engine.process.initiated` → `de.mako.engine.process.completed` or `de.mako.engine.process.failed` |
+
+For the iMS Ersteinbau, `data.answer_context` identifies the perspective. The gMSB expects the answer. Only the addressed wMSB owes it, with a three-Werktage deadline measured from receipt. To answer through makod, take the original `vorabinformation_ref` (BGM), `vorgangsnummer` (CNI), `melo_id` and announcing gMSB (`partner_mp_id`) from the initiation event. `own_mp_id` identifies the addressed local party. WiM Strom Teil 1, Kap. 3.5.2 Nr. 1–4, pp. 61–64 and IFTSTA AHB 2.1, Kap. 6.7, pp. 32–34.
 
 ### `invoicd` payment CloudEvents
 
@@ -372,7 +316,7 @@ receipt's dispatch stamp and delivered to the endpoint `default`
 [webhook module](#webhook-subscriptions); a dead-lettered delivery shows in
 `GET /api/v1/webhooks/endpoints/{id}/deliveries?status=failed`.
 
-**Request signing:** when `[erp] hmac_secret` is configured, every POST includes
+**Request signing:** when `[erp] webhook_secret` or `webhook_secret_file` is configured, every POST includes
 [Standard Webhooks] headers computed over `{webhook-id}.{webhook-timestamp}.{body}`.
 
 ### CloudEvents envelope schema
@@ -418,6 +362,7 @@ A BO4E object, or the notice's own fields where none applies (the APERAK, CONTRL
 | `de.mako.engine.aperak.rejected` | A counterparty's APERAK Fehlermeldung (29001, or one naming an `ERC`) arrived | as `aperak.accepted`, plus `error_code` (the first `ERC`, also in `makoerc`) |
 | `de.mako.engine.antwortfrist.abgelaufen` | The counterparty let the business Antwortfrist lapse | `Marktlokation` |
 | `de.mako.engine.contrl.received` | A counterparty's CONTRL arrived | `{message_ref, interchange_ref, accepted, action_code, sender, receiver, process_resolved}`; `accepted` is `UCI` DE 0083 = `7` „Übertragung bestätigt", `4` is the rejection (CONTRL MIG 2.0b, UCI); attached to a process as the APERAK is, from the `UCI` interchange reference or a `UCM` message reference |
+| `de.mako.engine.process.answered` | The gMSB received a decision and still owes its LF/NB notices. | MeLo, peer MP-ID, `answer_context`, `antwortcode` and `codeliste`. [Event schema](https://hupe1980.github.io/mako/schemas/events/de.mako.engine.process.answered.json) |
 | `de.mako.engine.process.completed` | A process ended on an answer — Bestätigung **or** Ablehnung. Read the verdict, never the type: `data.accepted`, `data.outcome` (`"accepted"` / `"rejected"`) and the response PID in `makopid` (`check-process-verdict` refuses a consumer that reads none). `data.antwortcode` / `data.codeliste` carry the answer's code | `Marktlokation` + `Vertrag` |
 | `de.mako.engine.process.failed` | A Marktnachricht of the process was given up — its delivery budget ran out or the failure is permanent — so the counterparty never received it | `{reason, undelivered_message_id, undelivered_message_type, recipient, pid?}`; `reason` is also `makofailreason` |
 | `de.mako.engine.malo.identified` | MaLo-ID lookup resolved | `Marktlokation` |
@@ -663,111 +608,100 @@ Content-Type: text/plain; charset=utf-8
 
 ## Receiving CloudEvents — ERP implementation guide
 
-### Checklist
+Verify the body before parsing it. Check that the authenticated message ID
+equals the CloudEvent ID, then claim the ID and apply the event in one database
+transaction. A duplicate returns success. A failed handler rolls back the claim
+so makod can retry. For an external side effect, insert an outbox row in that
+transaction and deliver it with the event ID as its idempotency key.
 
-1. Accept `POST` from `makod`'s IP or via your load balancer.
-2. **Verify the [Standard Webhooks] signature** before touching the body — and
-   with it the `webhook-timestamp`, or a captured request replays forever.
-3. Deserialise the CloudEvents envelope.
-4. **Persist `webhook-id`** (identical to the envelope's `id`) before acting.
-5. Check it against your dedup log — discard duplicates without error.
-6. Dispatch on `type` to your business logic.
-7. Return `200 OK` (or any `2xx`) — `makod` retries on `429`/`5xx`.
+The examples use the [deduplication table](#idempotency-implementation-notes)
+below. Supply your ERP's database pool and an `apply_event` or `applyEvent`
+function that uses the supplied connection for all its writes. For example,
+`de.mako.engine.process.completed` carries the supplier's decision in
+`data.accepted`.
 
 ### Python (FastAPI)
 
-```python
-import json
-from fastapi import FastAPI, Request, HTTPException, status
-# In production use a Standard Webhooks library; `verify_mako_webhook` from
-# Step 4 is shown so you can see what it checks.
+Use `standardwebhooks`, FastAPI and an `asyncpg` pool. [Python SDK](https://pypi.org/project/standardwebhooks/)
 
-app     = FastAPI()
-SECRET  = "your-shared-secret"           # same as --erp-webhook-secret
+```python
+import os
+from fastapi import FastAPI, HTTPException, Request
+from standardwebhooks.webhooks import Webhook, WebhookVerificationError
+from erp import apply_event, pool
+
+app = FastAPI()
+webhook = Webhook(os.environ["MAKOD_ERP_WEBHOOK_SECRET"])
 
 @app.post("/mako/events")
 async def receive(request: Request):
     body = await request.body()
-
-    # 1. Signature + timestamp freshness, in one call. Returns the id.
     try:
-        msg_id = verify_mako_webhook(body, SECRET, request.headers)
-    except ValueError:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED)
+        event = webhook.verify(body, dict(request.headers))
+    except (WebhookVerificationError, ValueError):
+        raise HTTPException(status_code=401, detail="Invalid webhook")
 
-    event = json.loads(body)
+    msg_id = request.headers["webhook-id"]
+    if (not isinstance(event, dict) or event.get("id") != msg_id
+            or not isinstance(event.get("type"), str)):
+        raise HTTPException(status_code=400, detail="Invalid CloudEvent")
 
-    # 2. Idempotency — `webhook-id` is the envelope's `id`, so either works.
-    if already_processed(msg_id):
-        return {"ok": True}          # return 2xx; makod won't retry
-
-    mark_as_processed(msg_id)
-
-    # 3. Dispatch on CloudEvents type
-    match event["type"]:
-        case "de.mako.engine.process.initiated":
-            await on_process_initiated(event)
-        case "de.mako.engine.aperak.accepted":
-            await on_aperak_accepted(event)
-        case "de.mako.engine.aperak.rejected":
-            await on_aperak_rejected(event)
-        case "de.mako.engine.antwortfrist.abgelaufen":
-            await on_antwortfrist_abgelaufen(event)
-        case "de.mako.engine.process.completed":
-            # One type for both answers: an Ablehnung carries accepted=false.
-            if event["data"].get("accepted") is False:
-                await on_process_rejected(event)
-            else:
-                await on_process_completed(event)
-        case "de.mako.engine.process.failed":
-            await on_process_failed(event, reason=event.get("makofailreason"))
-        case _:
-            pass  # forward-compatible: ignore unknown types
-
+    async with pool.acquire() as conn, conn.transaction():
+        claimed = await conn.fetchval(
+            "INSERT INTO mako_webhook_dedup (id, type) VALUES ($1, $2) "
+            "ON CONFLICT (id) DO NOTHING RETURNING id", msg_id, event["type"]
+        )
+        if claimed is not None:
+            await apply_event(conn, event)
     return {"ok": True}
 ```
 
 ### TypeScript / Node.js (Express)
 
+Use `standardwebhooks`, Express 5 and a `pg` pool. Mount this route before any
+JSON body parser. [JavaScript SDK](https://www.npmjs.com/package/standardwebhooks)
+
 ```typescript
-import express, { Request, Response } from "express";
-// In production use a Standard Webhooks library; `verifyMakoWebhook` from
-// Step 4 is shown so you can see what it checks.
+import express from "express";
+import { Webhook } from "standardwebhooks";
+import { applyEvent, pool } from "./erp.js";
 
-const app    = express();
-const SECRET = process.env.MAKO_WEBHOOK_SECRET!;
+const app = express();
+const webhook = new Webhook(process.env.MAKOD_ERP_WEBHOOK_SECRET!);
 
-app.post(
-  "/mako/events",
-  express.raw({ type: "application/cloudevents+json" }),
-  async (req: Request, res: Response) => {
-    // 1. Signature + timestamp freshness, in one call. Returns the id.
-    let msgId: string;
+app.post("/mako/events", express.raw({ type: "application/cloudevents+json" }),
+  async (req, res) => {
+    const id = req.get("webhook-id") ?? "";
+    let event: unknown;
     try {
-      msgId = verifyMakoWebhook(req.body, SECRET, req.headers as Record<string, string>);
+      event = webhook.verify(req.body, {
+        "webhook-id": id,
+        "webhook-timestamp": req.get("webhook-timestamp") ?? "",
+        "webhook-signature": req.get("webhook-signature") ?? "",
+      });
     } catch {
-      return res.status(401).end();
+      return res.sendStatus(401);
+    }
+    if (!event || typeof event !== "object" || !("id" in event) || event.id !== id
+        || !("type" in event) || typeof event.type !== "string") {
+      return res.sendStatus(400);
     }
 
-    const event = JSON.parse(req.body.toString());
-
-    // 2. Idempotency — `webhook-id` is the envelope's `id`, so either works.
-    if (await alreadyProcessed(msgId)) return res.json({ ok: true });
-    await markAsProcessed(msgId);
-
-    // 3. Dispatch
-    switch (event.type) {
-      case "de.mako.engine.process.initiated":  await onInitiated(event);  break;
-      case "de.mako.engine.aperak.accepted":    await onAccepted(event);   break;
-      case "de.mako.engine.aperak.rejected":    await onRejected(event);   break;
-      case "de.mako.engine.antwortfrist.abgelaufen":     await onTimeout(event);    break;
-      // One type for both answers: an Ablehnung carries accepted === false.
-      case "de.mako.engine.process.completed":
-        await (event.data?.accepted === false ? onRejectedAnswer(event) : onCompleted(event));
-        break;
-      case "de.mako.engine.process.failed":     await onFailed(event);     break;
+    const conn = await pool.connect();
+    try {
+      await conn.query("BEGIN");
+      const claim = await conn.query(
+        "INSERT INTO mako_webhook_dedup (id, type) VALUES ($1, $2) " +
+        "ON CONFLICT (id) DO NOTHING RETURNING id", [id, event.type]);
+      if (claim.rowCount === 1) await applyEvent(conn, event);
+      await conn.query("COMMIT");
+    } catch (err) {
+      await conn.query("ROLLBACK");
+      throw err;
+    } finally {
+      conn.release();
     }
-    res.json({ ok: true });
+    return res.json({ ok: true });
   }
 );
 ```
@@ -776,28 +710,15 @@ app.post(
 
 ## Idempotency implementation notes
 
-Delivery is **at-least-once**, so the receiver must be idempotent. A dedup
-table (PostgreSQL):
+Create the receiver's table once. Keep its entries for the full period in
+which an event can be replayed, including operator-triggered replays.
 
 ```sql
 CREATE TABLE mako_webhook_dedup (
-  id         TEXT PRIMARY KEY,          -- CloudEvents `id` = idempotency key
-  received_at TIMESTAMPTZ DEFAULT now(),
-  type       TEXT NOT NULL
+  id          TEXT PRIMARY KEY,
+  type        TEXT NOT NULL,
+  received_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-
--- Expire after 30 days (beyond any realistic retry window)
-CREATE INDEX ON mako_webhook_dedup (received_at)
-  WHERE received_at < now() - INTERVAL '30 days';
-```
-
-```sql
--- Check + insert atomically; return whether this is new
-INSERT INTO mako_webhook_dedup (id, type)
-VALUES ($1, $2)
-ON CONFLICT (id) DO NOTHING
-RETURNING id;
--- Rows returned = 1 → new event; 0 → duplicate, skip
 ```
 
 ---
@@ -857,7 +778,7 @@ Wire it in `services/makod/src/core/erp_adapter.rs` beside `WebhookErpAdapter`.
 ```toml
 [erp]
 webhook_url    = "https://erp.internal/mako/events"
-webhook_secret = "env:ERP_WEBHOOK_SECRET"   # read from environment at startup
+webhook_secret_file = "/run/secrets/erp-webhook"
 ```
 
 ---
@@ -976,7 +897,7 @@ single PID, each appending to one `Vec<Finding>`:
 | 1 | Storno reference | `ist_storno = true` must name the original in `original_rechnungsnummer`. Source: INVOIC AHB 1.0b Kap. 3.1.2 (S. 29) — `SG1 RFF+OI` is Muss on the Stornorechnung 31004 |
 | 2 | Period validity | `rechnungsperiode.startdatum` ≤ `enddatum`; line-item periods via `lieferungszeitraum` |
 | 3 | Zahlungsziel | `faelligkeitsdatum` is not before `rechnungsdatum` (dispute); on PIDs 31001–31003 and 31009 with a fälliger Betrag ≥ 0 it lies at least 10 Werktage after the receipt (dispute, `E_0406` `A10`; GPKE Teil 2 Kap. 3.3.2 Nr. 1, S. 90; GeLi Gas 3.0 Kap. 4.5); the INVOIC AHB 1.0b bounds `[24]`/`[25]` as in [invoicd](@/docs/services/invoicd.md); `max_zahlungsziel_days` warns only when set |
-| 3a | WiM 31003 send window | A Dienstleistungsrechnung dated more than 20 Werktage after the period it bills. Source: WiM Teil 1 Kap. 3.7.2 Nr. 1. Only PID 31003, and a `Warn` that does not escalate on the invoice's value |
+| 3a | WiM 31003 send window | Strom equipment rental compares the Berlin date of the original receipt with the 20th Werktag after the billed period (WiM Teil 1 ch. 3.7.2 no. 1, pp. 80–81). A missing service trigger or sector produces a procedural warning. Both warnings carry the same weight at every invoice value |
 | 4 | Currency agreement | Runs **before** the arithmetic, so a CHF `Betrag` is not compared as EUR |
 | 5 | Position arithmetic | `position.positions_menge × einzelpreis` ≈ `gesamtpreis` (within `arithmetic_tolerance`) |
 | 6 | Document total | Sum of `rechnungspositionen[*].gesamtpreis` ≈ `gesamtnetto` (within `total_tolerance`) |

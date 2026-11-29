@@ -1,40 +1,11 @@
-//! How much of the AHB survives the reconstruction, measured.
-//!
-//! Every conformance claim mako makes is downstream of one question: does the
-//! profile match the PDF it was read from? Nobody publishes the AHB
-//! machine-readably, so the profiles come out of `pdftotext -layout` by
-//! geometry — and geometry fails quietly. A German sentence that lost its tail
-//! still reads like a German sentence, and a Bedingung that absorbed a page of
-//! narrative still parses as JSON. Neither fails a schema.
-//!
-//! So the loss is measured here rather than asserted in prose, and the numbers
-//! are pinned so the next import run has to move them deliberately.
-//!
-//! What each signal means:
-//!
-//! - **cited but not captured** — a rule references `[n]` and no text for `[n]`
-//!   exists. This is the one unconditional failure: the rule cannot be read at
-//!   all. It is zero and must stay zero.
-//! - **duplicated phrase** — the wrap repair fired twice and the seam is
-//!   visible („in der Rolle LF in der Rolle LF").
-//! - **ends on a conjunction** — the sentence stops on „und" / „der" / „die",
-//!   so the column ended before the clause did.
-//! - **unbalanced parentheses** — an opened bracket the extraction never closed.
-//! - **prose bleed** — narrative body text from the page landed inside a
-//!   condition, so a one-sentence Bedingung carries a paragraph of the page it
-//!   was printed on. The longest condition surviving anywhere in the corpus is
-//!   `mscons [130]` at 606 characters, against a median of 72.
-//!
-//! The detectors are deliberately conservative. A general „truncated mid-word"
-//! measure is *not* obtainable: German sentences legitimately end in two-letter
-//! role codes („… in der Rolle NB"), which is indistinguishable from a cut. The
-//! counts below are therefore a lower bound on the damage, not an estimate of
-//! it.
+//! Measure duplicated phrases, dangling clauses, split words, unbalanced parentheses and prose bleed.
+//! Each exclusion names the printed AHB page. Codes, PIDs and data elements have independent checks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use edi_energy::profile::conditions::Voraussetzung;
+use edi_energy::profile::model::{AhbProfile, MigProfile};
 
 /// `(release, condition key)` — a condition is only unique within its profile.
 type Site = (String, String);
@@ -43,34 +14,43 @@ fn profiles_root() -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/profiles"))
 }
 
-/// Every shipped profile as `(release label, parsed ahb.json)`.
+fn read_json<T: serde::de::DeserializeOwned>(path: PathBuf) -> T {
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
 fn profiles() -> Vec<(String, serde_json::Value)> {
-    let mut out = Vec::new();
     let root = profiles_root();
-    for ty in std::fs::read_dir(&root).expect("profiles dir").flatten() {
-        if !ty.path().is_dir() {
-            continue;
-        }
-        let ty_name = ty.file_name().to_string_lossy().into_owned();
-        for release in std::fs::read_dir(ty.path()).into_iter().flatten().flatten() {
-            let Ok(raw) = std::fs::read_to_string(release.path().join("ahb.json")) else {
-                continue;
-            };
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
-                continue;
-            };
-            let label = format!("{ty_name}/{}", release.file_name().to_string_lossy());
-            out.push((label, v));
-        }
+    let sources: serde_json::Value = read_json(root.join("sources.json"));
+    sources["profiles"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|name| (name.clone(), read_json(root.join(name).join("ahb.json"))))
+        .collect()
+}
+
+/// ORDERS MIG 1.4c p. 128 and REQOTE MIG 1.3c p. 48 split the subject inside
+/// its final word. IFTSTA MIG 2.1 p. 38 splits a repeated clause at a space.
+#[test]
+fn published_wrapped_examples_keep_their_text_boundaries() {
+    for (dir, nr) in [
+        ("orders/fv20260401", "00128"),
+        ("orders/fv20261001", "00116"),
+        ("reqote/fv20251001", "00042"),
+        ("reqote/fv20261001", "00042"),
+    ] {
+        let mig: MigProfile = read_json(profiles_root().join(dir).join("mig.json"));
+        let subject = mig.segment(nr).unwrap().example.as_deref().unwrap();
+        assert!(subject.starts_with("FTX+Z23+++"), "{dir}: {subject}");
+        assert!(
+            subject.ends_with("CN = Firma.EMT.Erweiterung:X:X:X:X'"),
+            "{dir}: {subject}"
+        );
     }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    assert!(
-        out.len() >= 30,
-        "read only {} profiles — the layout changed and this measurement is \
-         looking at nothing",
-        out.len()
-    );
-    out
+    let mig: MigProfile = read_json(profiles_root().join("iftsta/fv20261001/mig.json"));
+    let text = mig.segment("00030").unwrap().example.as_deref().unwrap();
+    assert_eq!(text.matches(":Und hier der weitere Text.").count(), 4);
 }
 
 /// The `conditions` map of one profile, whitespace-normalised.
@@ -168,8 +148,7 @@ const ABBR: &[&str] = &[
 /// abbreviations („d. h.", „z. B.") are removed first, single-token ones are
 /// excluded by name.
 ///
-/// This under-reports: bleed into a capitalised noun — `partin [508]` runs
-/// „… durchführen zu können. Kommunikationsdaten und …" — is invisible to it.
+/// A splice into a capitalised word is invisible to this detector.
 fn prose_bleed(t: &str) -> bool {
     let mut s = t.to_owned();
     for multi in ["d. h.", "z. B.", "u. a.", "i. d. R.", "o. g.", "s. o."] {
@@ -262,18 +241,177 @@ fn signals(t: &str, vocab: &BTreeMap<String, usize>) -> Vec<&'static str> {
 }
 
 /// Every damaged condition across all profiles.
-fn damaged() -> BTreeMap<Site, Vec<&'static str>> {
+fn damaged(reviewed: &str) -> BTreeMap<Site, Vec<&'static str>> {
+    let mut accepted = BTreeMap::new();
+    for row in reviewed.lines().skip(1) {
+        let fields: [&str; 7] = row
+            .split('\t')
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("reviewed columns");
+        let [profile, id, signal, digest, page, reason, text] = fields;
+        assert!(page.parse::<usize>().is_ok_and(|p| p > 0) && !reason.is_empty());
+        assert!(
+            accepted
+                .insert(
+                    (profile.to_owned(), id.to_owned()),
+                    (signal, digest, page, text)
+                )
+                .is_none()
+        );
+    }
     let mut out = BTreeMap::new();
     let vocab = condition_vocabulary();
     for (label, v) in profiles() {
         for (key, text) in conditions(&v) {
-            let s = signals(&text, &vocab);
-            if !s.is_empty() {
-                out.insert((label.clone(), key), s);
+            let site = (label.clone(), key);
+            let signals = signals(&text, &vocab);
+            if let Some((signal, digest, page, expected)) = accepted.remove(&site) {
+                assert_eq!(
+                    v["source"]["sha256"].as_str(),
+                    Some(digest),
+                    "{site:?} AHB p. {page}"
+                );
+                assert_eq!(text, expected, "{site:?} AHB p. {page}");
+                assert_eq!(
+                    signals,
+                    signal.split_terminator('|').collect::<Vec<_>>(),
+                    "{site:?} AHB p. {page}"
+                );
+            } else if !signals.is_empty() {
+                out.insert(site, signals);
             }
         }
     }
+    assert!(
+        accepted.is_empty(),
+        "missing reviewed conditions: {:?}",
+        accepted.keys()
+    );
     out
+}
+
+const REVIEWED: &str = include_str!("../fixtures/condition-readings.tsv");
+
+/// A predecessor may carry a retired PID in its own MIG's Z13 reference list.
+fn field_findings(
+    profile: &str,
+    mig: &MigProfile,
+    ahb: &AhbProfile,
+    overview: &BTreeMap<String, Vec<String>>,
+    source: &serde_json::Value,
+) -> Vec<String> {
+    let segments: BTreeMap<_, _> = mig
+        .segments()
+        .into_iter()
+        .chain(&mig.envelope)
+        .map(|seg| (seg.nr.as_str(), seg))
+        .collect();
+    let handbook = match &mig.track {
+        Some(track) => format!("{} AHB {track}", mig.message_type),
+        None => format!("{} AHB", mig.message_type),
+    };
+    let mut pids: BTreeSet<_> = overview
+        .get(&handbook)
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+    if mig.valid_until.is_some() {
+        for seg in segments.values().filter(|s| s.tag == "RFF") {
+            if seg
+                .locate("1153", 0)
+                .is_some_and(|(_, _, q)| q.codes.iter().any(|c| c.code == "Z13"))
+                && let Some((_, _, reference)) = seg.locate("1154", 0)
+            {
+                pids.extend(reference.codes.iter().map(|c| c.code.clone()));
+            }
+        }
+    }
+    let mut findings = Vec::new();
+    for af in &ahb.anwendungsfaelle {
+        // APERAK's named columns use local selectors registered in sources.json.
+        let pid_ok = if let Some(named) = source.get("pids") {
+            af.pid.is_some() && af.pid.map(u64::from) == named[&af.name].as_u64()
+        } else {
+            match af.pid {
+                Some(pid) => pids.contains(&pid.to_string()),
+                None => mig.pid_exempt,
+            }
+        };
+        let column = af.pid.map_or_else(|| af.name.clone(), |p| p.to_string());
+        if !pid_ok {
+            findings.push(format!("{profile} PID {column}"));
+        }
+        for el in &af.elements {
+            let place = || {
+                format!(
+                    "{profile} {column} Nr {} DE {} occurrence {}",
+                    el.nr, el.de, el.occurrence
+                )
+            };
+            let Some((_, _, layout)) = segments
+                .get(el.nr.as_str())
+                .and_then(|s| s.locate(&el.de, el.occurrence))
+            else {
+                findings.push(format!("{}: data element absent from MIG", place()));
+                continue;
+            };
+            if layout.is_closed_code_list() {
+                for code in el.operands.iter().filter_map(|op| op.code.as_deref()) {
+                    if !layout.codes.iter().any(|c| c.code == code) {
+                        findings.push(format!("{}: code {code} absent from MIG", place()));
+                    }
+                }
+            }
+        }
+    }
+    findings
+}
+
+#[test]
+fn every_structured_field_matches_its_published_inventory() {
+    let root = profiles_root();
+    let overview: serde_json::Value = read_json(root.join("pid-overview.json"));
+    let handbooks = serde_json::from_value(overview["ahbs"].clone()).unwrap();
+    let sources: serde_json::Value = read_json(root.join("sources.json"));
+    let mut findings = Vec::new();
+    for (dir, source) in sources["profiles"].as_object().unwrap() {
+        let mig = read_json(root.join(dir).join("mig.json"));
+        let ahb = read_json(root.join(dir).join("ahb.json"));
+        findings.extend(field_findings(dir, &mig, &ahb, &handbooks, source));
+    }
+    assert!(findings.is_empty(), "{}", findings.join("\n"));
+}
+
+#[test]
+fn a_corrupt_pid_code_or_de_fails_independently_of_the_prose_budget() {
+    let dir = "quotes/fv20261001";
+    let root = profiles_root().join(dir);
+    let mig = read_json(root.join("mig.json"));
+    let mut ahb: AhbProfile = read_json(root.join("ahb.json"));
+    ahb.anwendungsfaelle.truncate(1);
+    let af = &mut ahb.anwendungsfaelle[0];
+    af.pid = Some(10000);
+    af.elements
+        .iter_mut()
+        .find(|e| e.de == "0062")
+        .unwrap()
+        .de
+        .remove(0);
+    af.elements
+        .iter_mut()
+        .find(|e| e.de == "0065")
+        .unwrap()
+        .operands[0]
+        .code = Some("QUOT".into());
+    let overview: serde_json::Value = read_json(profiles_root().join("pid-overview.json"));
+    let handbooks = serde_json::from_value(overview["ahbs"].clone()).unwrap();
+    let errors = field_findings(dir, &mig, &ahb, &handbooks, &serde_json::Value::Null);
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    assert!(errors.iter().any(|e| e.contains("PID 10000")));
+    assert!(errors.iter().any(|e| e.contains("DE 062 ")));
+    assert!(errors.iter().any(|e| e.contains("code QUOT ")));
 }
 
 // ------------------------------------------------------------------- tests
@@ -304,75 +442,39 @@ fn no_rule_cites_a_condition_whose_text_was_lost() {
     );
 }
 
-/// The damage budget. It may fall; it may not rise without a decision.
-///
-/// Measured 2026-09-14 over the shipped profiles: 18 duplicated phrase,
-/// 11 ending on a conjunction, 8 unbalanced parentheses, 8 split word,
-/// 2 prose bleed — **46 distinct conditions** of 4 306 (1.1 %), some carrying
-/// more than one signal.
-///
-/// The 8 `split word` conditions are what survives the importer's repair of
-/// that class against the whole AHB — measured, not newly damaged. A budget rise is only ever a decision, so it is
-/// recorded here rather than absorbed.
-const DAMAGE_BUDGET: usize = 46;
+/// Distinct conditions with unadjudicated extraction signals.
+const DAMAGE_BUDGET: usize = 0;
 
 #[test]
 fn condition_damage_stays_within_budget() {
-    let dmg = damaged();
-    let mut by_signal: BTreeMap<&str, usize> = BTreeMap::new();
-    for sigs in dmg.values() {
-        for s in sigs {
-            *by_signal.entry(s).or_default() += 1;
-        }
+    let dmg = damaged(REVIEWED);
+    for ((profile, id), signals) in &dmg {
+        println!("{profile} condition [{id}]: {}", signals.join(", "));
     }
-    for (s, n) in &by_signal {
-        println!("{s:24}: {n}");
-    }
-    println!("{:24}: {}", "distinct conditions", dmg.len());
-
-    assert!(
-        dmg.len() <= DAMAGE_BUDGET,
-        "condition damage rose to {} (budget {DAMAGE_BUDGET}). An import run made \
-         the reconstruction worse. Newly damaged: {:?}",
-        dmg.len(),
-        dmg.keys().collect::<Vec<_>>()
-    );
-    assert!(
-        dmg.len() + 10 >= DAMAGE_BUDGET,
-        "condition damage fell to {} — good, but lower DAMAGE_BUDGET to match so \
-         the guard keeps its grip",
-        dmg.len()
-    );
+    println!("distinct conditions     : {}", dmg.len());
+    assert_eq!(dmg.len(), DAMAGE_BUDGET, "{dmg:?}");
 }
 
-/// Damaged text that gates a `Muss` or `Soll` is the part that can change a
-/// verdict. An entry here has been read against the PDF and found legible.
-///
-/// Both entries are the same condition in two Formatversionen, and both are a
-/// false positive of the duplicate-phrase detector rather than damage.
-const GATED_BUT_READ: &[(&str, &str, &str)] = &[
-    (
-        "pricat/fv20251001",
-        "10",
-        "flagged for \u{201e}von LIN DE7140 von LIN DE7140\u{201c}, which is grammatical German \
-         (\u{201e}sich der Inhalt von A von B unterscheidet\u{201c}) \u{2014} a false positive of the \
-         duplicate-phrase detector, not a wrap repair. Verified against PRICAT AHB.",
-    ),
-    (
-        "pricat/fv20261001",
-        "10",
-        "same condition, next Formatversion",
-    ),
-];
+#[test]
+fn a_printed_anomaly_requires_its_exact_review() {
+    let mut rows: Vec<_> = REVIEWED.lines().collect();
+    let index = rows
+        .iter()
+        .skip(1)
+        .position(|row| {
+            row.split('\t')
+                .nth(2)
+                .is_some_and(|signal| !signal.is_empty())
+        })
+        .unwrap()
+        + 1;
+    rows.remove(index);
+    assert_eq!(damaged(&rows.join("\n")).len(), DAMAGE_BUDGET + 1);
+}
 
 #[test]
 fn no_muss_or_soll_rests_on_unread_damaged_text() {
-    let dmg = damaged();
-    let allowed: BTreeSet<Site> = GATED_BUT_READ
-        .iter()
-        .map(|(r, k, _)| ((*r).to_owned(), (*k).to_owned()))
-        .collect();
-
+    let dmg = damaged(REVIEWED);
     let mut gated: BTreeSet<Site> = BTreeSet::new();
     for (label, v) in profiles() {
         let mine: BTreeSet<&String> = dmg
@@ -406,21 +508,9 @@ fn no_muss_or_soll_rests_on_unread_damaged_text() {
         }
     }
 
-    let unread: Vec<&Site> = gated.difference(&allowed).collect();
     assert!(
-        unread.is_empty(),
-        "{} Muss/Soll place(s) are gated by a condition the extraction damaged and \
-         nobody has read: {unread:?}. Read each against the PDF, then either fix \
-         the import or record it in GATED_BUT_READ with what you found.",
-        unread.len()
-    );
-
-    let stale: Vec<&Site> = allowed.difference(&gated).collect();
-    assert!(
-        stale.is_empty(),
-        "GATED_BUT_READ names {stale:?}, which no longer gate a Muss/Soll. Drop \
-         them — an allow-list that over-states the exposure trains readers to \
-         ignore it."
+        gated.is_empty(),
+        "binding rules depend on unread text: {gated:?}"
     );
 }
 
@@ -456,14 +546,10 @@ fn element_value_conditions_are_read_as_values() {
     let mut as_presence = 0usize;
     let mut unparsed: Vec<String> = Vec::new();
 
-    let mut seen = BTreeSet::new();
     for (label, v) in profiles() {
         for (key, text) in conditions(&v) {
             if !mentions_de(&text) || !text.to_lowercase().starts_with("wenn ") {
                 continue;
-            }
-            if !seen.insert(text.clone()) {
-                continue; // the same Bedingung ships in several releases
             }
             total += 1;
             match Voraussetzung::parse(&text) {
@@ -518,35 +604,8 @@ fn element_value_conditions_are_read_as_values() {
     );
 }
 
-/// How many DE-referencing conditions the evaluator reads as what they say.
-///
-/// **237 of 371**, and **none** falls back to the segment's mere presence —
-/// that reading is refused outright, because a clause naming a data element is
-/// about that element and reading it as the segment around it inverts the rule.
-/// The remaining 134 do not parse. Most of them are not a parser gap at all: an
-/// MP-ID's Sparte or Rolle is a property of the recipient the message does not
-/// carry, and a code list the AHB names without printing belongs to the
-/// Codelisten import. What is genuinely missing is a shape — a join between two
-/// places, and matching two segments by a Zeitraum-ID they share.
-///
-/// The floor only rises, and it is a floor rather than a target because each
-/// shape below was found by reading texts the evaluator had silently permitted:
-///
-/// - the **comparison** („Wenn in diesem STS DE1131 = E_0526"), which the whole
-///   IFTSTA Antwortcode family is written in and which carries no „vorhanden"
-///   for a presence gate to catch;
-/// - three readings the **page** rather than the grammar defeats: a code list
-///   the Bedingungen column wrapped after a `/` („DE4465 = A01/A21/A22/
-///   A23/A90/A96"), a comparison printed without spaces („DE4465=28"), and the
-///   Meldepunkt's own question — „die ID einer Marktlokation angegeben ist",
-///   „genau 11 Stellen" — which [`edi_energy::profile::formatbedingung`]
-///   answers;
-/// - a code named **before** its DE („der Code Z35 … im DE1153"), a dashed
-///   Artikel-ID, „mit 1 vorhanden", and the bare question whether an element
-///   carries a value at all;
-/// - a **path** („in dieser SG8 SEQ+Z01 SG10 CCI+++ZA6 … CAV+E02 vorhanden")
-///   and the alternatives the AHB writes with „oder".
-const ELEMENT_VALUE_FLOOR: usize = 237;
+/// Profile-and-condition pairs where the parser reads the named data element.
+const ELEMENT_VALUE_FLOOR: usize = 413;
 
 /// Whether the text names a data element (`DE` followed by digits).
 fn mentions_de(t: &str) -> bool {
@@ -682,17 +741,9 @@ fn the_silent_permit_is_measured_per_pruefidentifikator() {
         "found only {places} binding places — the corpus or the shape changed \
          and this measurement is looking at nothing"
     );
-    assert!(
-        total <= SILENT_PERMIT_BUDGET,
-        "places admitted whatever they carry rose to {total} (budget \
-         {SILENT_PERMIT_BUDGET}). A place gated by a Bedingung nothing can read \
-         is not validated; teach `Voraussetzung::parse` the shape, or state why it \
-         cannot be read"
-    );
-    assert!(
-        total + 200 >= SILENT_PERMIT_BUDGET,
-        "places admitted whatever they carry fell to {total} — good; lower \
-         SILENT_PERMIT_BUDGET to match so the guard keeps its grip"
+    assert_eq!(
+        total, SILENT_PERMIT_BUDGET,
+        "review the per-PID changes and pin the measured residual"
     );
 }
 

@@ -151,7 +151,6 @@ async fn outbound(ctx: &Ctx, suite: &dyn Suite) {
         }
     };
     ctx.report.held(Probe::Register);
-    let key = mako_service::webhook::signing_key(&secret);
     let endpoint = format!("/api/v1/webhooks/endpoints/{id}");
 
     let seed_window_start = time::OffsetDateTime::now_utc() - time::Duration::hours(1);
@@ -160,7 +159,7 @@ async fn outbound(ctx: &Ctx, suite: &dyn Suite) {
         .await;
     record_submission(ctx, Probe::TestRequest, test);
     let declared = suite.emits();
-    match observe_test_delivery(&mut rx, ctx.target.wait, &key, &id, &declared).await {
+    match observe_test_delivery(&mut rx, ctx.target.wait, &secret, &id, &declared).await {
         Ok(true) => ctx.report.held(Probe::TestDelivery),
         Ok(false) => ctx
             .report
@@ -189,7 +188,7 @@ async fn outbound(ctx: &Ctx, suite: &dyn Suite) {
         &ctx.report,
         &declared,
         &ctx.event_schemas,
-        &key,
+        &secret,
         &deliveries,
         capture.overflow.load(std::sync::atomic::Ordering::Relaxed),
     );
@@ -225,13 +224,13 @@ async fn outbound(ctx: &Ctx, suite: &dyn Suite) {
 async fn observe_test_delivery(
     rx: &mut mpsc::Receiver<Delivery>,
     wait: Duration,
-    key: &[u8],
+    secret: &str,
     endpoint_id: &str,
     declared: &[&str],
 ) -> Result<bool, String> {
     let deadline = tokio::time::Instant::now() + wait;
     while let Ok(Some(delivery)) = tokio::time::timeout_at(deadline, rx.recv()).await {
-        let event = judge_envelope(key, &delivery)?;
+        let event = judge_envelope(secret, &delivery)?;
         let ty = event["type"].as_str().unwrap_or_default();
         if ty == mako_events::mako::WEBHOOK_TEST {
             if event["data"]["endpoint_id"].as_str() != Some(endpoint_id) {
@@ -266,8 +265,8 @@ fn record_submission(ctx: &Ctx, probe: Probe, result: anyhow::Result<crate::suit
 }
 
 /// The CloudEvent in `d`, signed under `key`.
-fn judge_envelope(key: &[u8], d: &Delivery) -> Result<Value, String> {
-    mako_service::webhook::verify_request(Some(key), &d.headers, &d.body)
+fn judge_envelope(secret: &str, d: &Delivery) -> Result<Value, String> {
+    mako_service::webhook::verify_configured_request(Some(secret), &d.headers, &d.body)
         .map_err(|e| format!("the signature does not verify (Standard Webhooks): {e}"))?;
     let ce: Value = serde_json::from_slice(&d.body).map_err(|e| format!("not JSON: {e}"))?;
     if ce["specversion"] != "1.0" {
@@ -285,14 +284,14 @@ fn judge_replay(
     report: &Report,
     declared: &[&str],
     schemas: &BTreeMap<&str, jsonschema::Validator>,
-    key: &[u8],
+    secret: &str,
     deliveries: &[Delivery],
     overflow: bool,
 ) {
     let mut seen = BTreeMap::<String, bool>::new();
     let mut invalid = overflow;
     for delivery in deliveries {
-        let Ok(event) = judge_envelope(key, delivery) else {
+        let Ok(event) = judge_envelope(secret, delivery) else {
             invalid = true;
             continue;
         };
@@ -346,7 +345,7 @@ async fn inbound(ctx: &Ctx, suite: &dyn Suite) {
             .as_str()
             .unwrap_or("conformance")
             .to_owned();
-        let post = |signed: bool| {
+        let post = async |signed: bool| {
             let mut req = ctx
                 .http
                 .post(format!("{}{}", ctx.target.base, route.path))
@@ -354,12 +353,13 @@ async fn inbound(ctx: &Ctx, suite: &dyn Suite) {
                 .body(body.clone());
             if signed {
                 let now = time::OffsetDateTime::now_utc().unix_timestamp();
-                let key = mako_service::webhook::signing_key(secret);
-                for (h, v) in mako_service::webhook::headers(&key, &id, now, body.as_bytes()) {
+                for (h, v) in
+                    mako_service::webhook::configured_headers(secret, &id, now, body.as_bytes())?
+                {
                     req = req.header(h, v);
                 }
             }
-            crate::transport::send(req)
+            crate::transport::send(req).await
         };
         let first = post(true).await.map(|r| r.status.as_u16());
         let again = post(true).await.map(|r| r.status.as_u16());
@@ -402,7 +402,9 @@ mod tests {
         );
         let mut headers = HeaderMap::new();
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
-        for (name, value) in mako_service::webhook::headers(b"secret", id, now, &body) {
+        for (name, value) in
+            mako_service::webhook::headers(b"secret", id, now, &body).expect("sign fixture")
+        {
             headers.insert(name, value.parse().unwrap());
         }
         Delivery { headers, body }
@@ -425,14 +427,9 @@ mod tests {
                     .unwrap();
             }
             drop(tx);
-            let observed = observe_test_delivery(
-                &mut rx,
-                Duration::from_secs(1),
-                b"secret",
-                "here",
-                &[domain],
-            )
-            .await;
+            let observed =
+                observe_test_delivery(&mut rx, Duration::from_secs(1), "secret", "here", &[domain])
+                    .await;
             assert_eq!(observed.ok(), expected);
         }
     }
@@ -470,7 +467,7 @@ mod tests {
             &report,
             &["de.mako.test"],
             &schemas,
-            b"secret",
+            "secret",
             &deliveries,
             false,
         );

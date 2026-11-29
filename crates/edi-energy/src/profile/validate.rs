@@ -33,8 +33,7 @@ use super::structure::{InstanceId, Kind, NodeId, Resolution, Structure};
 /// [`bars_sending`]. See [`super::formatbedingung`].
 pub const FMT_PREFIX: &str = "FMT-";
 
-/// Whether `issue` keeps a message from being sent: every error, and every
-/// Formatbedingung finding.
+/// Sending requires an applied AHB column and a message free of errors and format findings.
 ///
 /// The Prüfschablone fixes „welche Formatdefinitionen für die Inhalte einzelner
 /// Datenelemente gelten" (APERAK AHB 1.1 Kap. 2.1.2, S. 10), and a receiver
@@ -46,10 +45,9 @@ pub fn bars_sending(issue: &ValidationIssue) -> bool {
     matches!(
         issue.severity,
         ValidationSeverity::Error | ValidationSeverity::Critical
-    ) || issue
-        .rule_id
-        .as_deref()
-        .is_some_and(|r| r.starts_with(FMT_PREFIX))
+    ) || issue.rule_id.as_deref().is_some_and(|r| {
+        r.starts_with(FMT_PREFIX) || matches!(r, AHB_SKIP_NO_PID | AHB_UNKNOWN_PID)
+    })
 }
 
 /// Rule id of the advisory raised when no Anwendungsfall can be selected.
@@ -149,19 +147,32 @@ fn column_key(profile: &Profile, af: &Anwendungsfall) -> String {
     )
 }
 
+/// The effective column of a profile. A numeric document reference does not select a named BGM column.
+pub(crate) fn column_pid(
+    profile: &Profile,
+    segments: &[Segment<'_>],
+    detected: Option<u32>,
+) -> Option<u32> {
+    if profile.pid_exempt() {
+        return None;
+    }
+    if profile.mig.pid_source.as_deref() == Some("bgm_de1004") {
+        return match by_bgm(profile, segments) {
+            Selected::Some(column) => column.pid,
+            _ => None,
+        };
+    }
+    detected
+}
+
 fn select_anwendungsfall<'p>(
     profile: &'p Profile,
     segments: &[Segment<'_>],
     pid: Option<u32>,
 ) -> Selected<'p> {
-    if let Some(p) = pid {
+    if let Some(p) = column_pid(profile, segments, pid) {
         return match profile.anwendungsfall(p) {
             Some(af) => Selected::Some(af),
-            None if profile.mig.pid_exempt
-                || profile.ahb.anwendungsfaelle.iter().all(|a| a.pid.is_none()) =>
-            {
-                by_bgm(profile, segments)
-            }
             None => Selected::UnknownPid(p),
         };
     }
@@ -379,43 +390,26 @@ fn mig_checks(
 }
 
 /// `v` with every segment pattern it names anchored in `layouts`.
-fn anchored(v: Voraussetzung, layouts: &[super::model::SegmentNode]) -> Voraussetzung {
-    match v {
-        Voraussetzung::Present {
-            scope,
-            patterns,
-            alternatives,
-            negate,
-        } => Voraussetzung::Present {
-            scope,
-            patterns: patterns.iter().map(|p| p.anchored(layouts)).collect(),
-            alternatives,
-            negate,
-        },
-        Voraussetzung::ElementShape {
-            scope,
-            pattern,
-            de,
-            shape,
-            negate,
-        } => Voraussetzung::ElementShape {
-            scope,
-            pattern: pattern.anchored(layouts),
-            de,
-            shape,
-            negate,
-        },
-        Voraussetzung::Count {
-            scope,
-            pattern,
-            more_than,
-        } => Voraussetzung::Count {
-            scope,
-            pattern: pattern.anchored(layouts),
-            more_than,
-        },
-        other => other,
+fn anchored(mut v: Voraussetzung, layouts: &[super::model::SegmentNode]) -> Voraussetzung {
+    match &mut v {
+        Voraussetzung::AssignedMsbDiffers { path } => {
+            for p in path.iter_mut() {
+                *p = p.anchored(layouts);
+            }
+        }
+        Voraussetzung::Present { patterns, .. } => {
+            for pattern in patterns {
+                *pattern = pattern.anchored(layouts);
+            }
+        }
+        Voraussetzung::ElementValue { pattern, .. }
+        | Voraussetzung::ElementShape { pattern, .. }
+        | Voraussetzung::Count { pattern, .. } => {
+            *pattern = pattern.anchored(layouts);
+        }
+        Voraussetzung::Rolle { .. } => {}
     }
+    v
 }
 
 fn in_group(structure: &Structure, node: Option<NodeId>) -> String {
@@ -710,6 +704,7 @@ struct Ctx<'a, 'd> {
     structure: &'a Structure,
     res: &'a Resolution,
     segments: &'a [Segment<'d>],
+    article_format: Option<super::article::PricatLineFormat>,
     conditions: &'a std::collections::BTreeMap<String, String>,
     /// The Paketvoraussetzung of every Paket the AHB's Paketübersicht lists,
     /// parsed once; `Err` for one the extraction cut in half.
@@ -730,6 +725,7 @@ impl<'a, 'd> Ctx<'a, 'd> {
         res: &'a Resolution,
         segments: &'a [Segment<'d>],
         ahb: &'a super::model::AhbProfile,
+        pid: Option<u32>,
         rollen: &'a Parteirollen,
         decimal_mark: char,
     ) -> Self {
@@ -753,6 +749,7 @@ impl<'a, 'd> Ctx<'a, 'd> {
             structure,
             res,
             segments,
+            article_format: super::article::PricatLineFormat::select(ahb, pid, segments),
             conditions: &ahb.conditions,
             packages,
             expanding: std::cell::RefCell::new(Vec::new()),
@@ -808,19 +805,19 @@ impl<'a, 'd> Ctx<'a, 'd> {
         out
     }
 
-    /// Whether some `tag` segment in `range` carries a `de` holding one of
+    /// Whether some segment matching `pattern` in `range` carries a `de` holding one of
     /// `values` — or, with `suffix`, ending in one of them.
     fn carries_value(
         &self,
         range: std::ops::Range<usize>,
-        tag: &str,
+        pattern: &super::conditions::SegmentPattern,
         de: &str,
         values: &[String],
         suffix: bool,
     ) -> bool {
         range.into_iter().any(|i| {
             let seg = &self.segments[i];
-            if seg.tag != tag {
+            if !pattern.matches(seg) {
                 return false;
             }
             let Some(a) = self.res.assigned[i] else {
@@ -897,6 +894,97 @@ impl<'a, 'd> Ctx<'a, 'd> {
         if found { Truth::True } else { Truth::Unknown }
     }
 
+    fn assigned_msb_differs(
+        &self,
+        instance: InstanceId,
+        path: &[super::conditions::SegmentPattern; 4],
+    ) -> Truth {
+        let [party, sequence, characteristic, value] = path;
+        let Some(mp_id) = self
+            .segments
+            .iter()
+            .find(|s| party.matches(s))
+            .and_then(|s| s.component_str(1, 0))
+            .filter(|id| !id.is_empty())
+        else {
+            return Truth::Unknown;
+        };
+        // UTILMD MIG Strom S2.2, Segmentlayout 00120, p. 155: CAV DE1131 carries the MP-ID.
+        let mut in_sequence = false;
+        let mut in_characteristic = false;
+        let span = self
+            .res
+            .enclosing(self.structure, instance, "SG4")
+            .map_or(0..self.segments.len(), |i| {
+                self.res.instances[i].first..self.res.instances[i].last
+            });
+        let assigned = self.segments[span].iter().any(|s| {
+            match s.tag.as_ref() {
+                "IDE" | "SEQ" => {
+                    in_sequence = sequence.matches(s);
+                    in_characteristic = false;
+                }
+                "CCI" => in_characteristic = in_sequence && characteristic.matches(s),
+                "CAV" if in_characteristic && value.matches(s) => {
+                    return s.component_str(0, 1) == Some(mp_id);
+                }
+                _ => {}
+            }
+            false
+        });
+        Truth::from(!assigned)
+    }
+
+    fn contains_patterns(
+        &self,
+        instance: InstanceId,
+        scope: &Scope,
+        patterns: &[super::conditions::SegmentPattern],
+        alternatives: bool,
+        within: std::ops::Range<usize>,
+    ) -> bool {
+        let contains_path = |within: std::ops::Range<usize>| {
+            let segments = &self.segments[within];
+            if alternatives {
+                patterns
+                    .iter()
+                    .any(|p| segments.iter().any(|s| p.matches(s)))
+            } else {
+                // A path is satisfied when each pattern is found after the
+                // one before it: `SEQ+Z01`, then below it `CCI+++ZA6`,
+                // then `CAV+E02`.
+                let mut at = 0;
+                patterns
+                    .iter()
+                    .all(|p| match segments[at..].iter().position(|s| p.matches(s)) {
+                        Some(i) => {
+                            at += i + 1;
+                            true
+                        }
+                        None => false,
+                    })
+            }
+        };
+        // A path in a named group must fit inside one occurrence, including
+        // when the parent evaluates whether another occurrence is owed.
+        match scope {
+            Scope::Group(group)
+                if patterns.len() > 1
+                    && !alternatives
+                    && self
+                        .res
+                        .enclosing(self.structure, instance, group)
+                        .is_none() =>
+            {
+                self.res.instances.iter().any(|candidate| {
+                    candidate.node.and_then(|n| self.structure.group(n)) == Some(group.as_str())
+                        && contains_path(candidate.first..candidate.last)
+                })
+            }
+            _ => contains_path(within),
+        }
+    }
+
     /// The value of Bedingung `id` for a row evaluated inside `instance`.
     ///
     /// Every segment pattern of a Voraussetzung is first anchored in the MIG
@@ -938,32 +1026,22 @@ impl<'a, 'd> Ctx<'a, 'd> {
             }
         };
         Ok(match v {
+            Voraussetzung::AssignedMsbDiffers { path } => {
+                self.assigned_msb_differs(instance, &path)
+            }
             Voraussetzung::Present {
                 scope,
                 patterns,
                 alternatives,
                 negate,
             } => {
-                let segments = &self.segments[range(&scope)];
-                let found = if alternatives {
-                    patterns
-                        .iter()
-                        .any(|p| segments.iter().any(|s| p.matches(s)))
-                } else {
-                    // A path is satisfied when each pattern is found after the
-                    // one before it: `SEQ+Z01`, then below it `CCI+++ZA6`,
-                    // then `CAV+E02`.
-                    let mut at = 0;
-                    patterns.iter().all(|p| {
-                        match segments[at..].iter().position(|s| p.matches(s)) {
-                            Some(i) => {
-                                at += i + 1;
-                                true
-                            }
-                            None => false,
-                        }
-                    })
-                };
+                let found = self.contains_patterns(
+                    instance,
+                    &scope,
+                    &patterns,
+                    alternatives,
+                    range(&scope),
+                );
                 Truth::from(found != negate)
             }
             Voraussetzung::ElementShape {
@@ -986,13 +1064,27 @@ impl<'a, 'd> Ctx<'a, 'd> {
             }
             Voraussetzung::ElementValue {
                 scope,
-                tag,
+                pattern,
                 de,
                 values,
                 negate,
                 suffix,
             } => {
-                Truth::from(self.carries_value(range(&scope), &tag, &de, &values, suffix) != negate)
+                let within = range(&scope);
+                // A role-qualified group leader selects the party before its country is tested.
+                // PARTIN AHB 1.0f, ch. 3, pp. 4–5 (packages 2P and 3P).
+                if let Scope::Group(group) = &scope
+                    && let Some(id) = self.res.enclosing(self.structure, instance, group)
+                    && let Some(leader) = self.segments.get(self.res.instances[id].first)
+                    && leader.tag == pattern.tag
+                    && !pattern.matches(leader)
+                {
+                    Truth::False
+                } else {
+                    Truth::from(
+                        self.carries_value(within, &pattern, &de, &values, suffix) != negate,
+                    )
+                }
             }
             Voraussetzung::Rolle {
                 partei,
@@ -1059,11 +1151,30 @@ fn ahb_checks(
     issues: &mut Vec<ValidationIssue>,
 ) {
     let structure = &profile.structure;
-    let ctx = Ctx::new(structure, res, segments, &profile.ahb, rollen, decimal_mark);
+    let ctx = Ctx::new(
+        structure,
+        res,
+        segments,
+        &profile.ahb,
+        af.pid,
+        rollen,
+        decimal_mark,
+    );
     let pid = column_key(profile, af);
     let tag_issue = |issue: ValidationIssue| issue.with_context_entry("pid", pid.clone());
 
+    let mut repetitions = std::collections::HashMap::new();
     for (inst_id, inst) in res.instances.iter().enumerate() {
+        let ordinal = repetitions.entry(inst.node).or_insert(0usize);
+        let repetition = *ordinal;
+        *ordinal += 1;
+        let at_parent = |issue: ValidationIssue| {
+            if repetition == 0 {
+                issue
+            } else {
+                issue.with_context_entry("parent_repetition", repetition.to_string())
+            }
+        };
         let children: &[NodeId] = match inst.node {
             Some(n) => &structure.nodes[n].children,
             None => &structure.root,
@@ -1076,7 +1187,7 @@ fn ahb_checks(
                     match af.segment_status(nr) {
                         None => {
                             if count > 0 {
-                                issues.push(tag_issue(
+                                issues.push(at_parent(tag_issue(
                                     ValidationIssue::new(
                                         ValidationSeverity::Error,
                                         format!(
@@ -1088,11 +1199,11 @@ fn ahb_checks(
                                     .with_rule_id(format!("AHB-{pid}-{nr}-{tag}-NOT-PERMITTED"))
                                     .with_segment(tag.clone())
                                     .with_context_entry("nr", nr.clone()),
-                                ));
+                                )));
                             }
                         }
                         Some(statuses) => match ctx.requirement(statuses, inst_id) {
-                            Requirement::Required if count == 0 => issues.push(tag_issue(
+                            Requirement::Required if count == 0 => issues.push(at_parent(tag_issue(
                                 ValidationIssue::new(
                                     ValidationSeverity::Error,
                                     format!(
@@ -1106,8 +1217,8 @@ fn ahb_checks(
                                 .with_segment(tag.clone())
                                 .with_context_entry("nr", nr.clone())
                                 .with_context_entry("segment_name", node.name.clone()),
-                            )),
-                            Requirement::Forbidden if count > 0 => issues.push(tag_issue(
+                            ))),
+                            Requirement::Forbidden if count > 0 => issues.push(at_parent(tag_issue(
                                 ValidationIssue::new(
                                     ValidationSeverity::Error,
                                     format!(
@@ -1119,7 +1230,7 @@ fn ahb_checks(
                                 .with_rule_id(format!("AHB-{pid}-{nr}-{tag}-NOT-PERMITTED"))
                                 .with_segment(tag.clone())
                                 .with_context_entry("nr", nr.clone()),
-                            )),
+                            ))),
                             _ => {}
                         },
                     }
@@ -1137,7 +1248,7 @@ fn ahb_checks(
                         .or_else(|| af.segment_status(trigger_nr));
                     let Some(statuses) = statuses else { continue };
                     match ctx.requirement(statuses, inst_id) {
-                        Requirement::Required if count == 0 => issues.push(tag_issue(
+                        Requirement::Required if count == 0 => issues.push(at_parent(tag_issue(
                             ValidationIssue::new(
                                 ValidationSeverity::Error,
                                 format!(
@@ -1151,8 +1262,8 @@ fn ahb_checks(
                             .with_segment_group(group.clone())
                             .with_context_entry("nr", trigger_nr.to_owned())
                             .with_context_entry("segment_name", node.name.clone()),
-                        )),
-                        Requirement::Forbidden if count > 0 => issues.push(tag_issue(
+                        ))),
+                        Requirement::Forbidden if count > 0 => issues.push(at_parent(tag_issue(
                             ValidationIssue::new(
                                 ValidationSeverity::Error,
                                 format!(
@@ -1164,7 +1275,7 @@ fn ahb_checks(
                             .with_rule_id(format!("AHB-{pid}-{group}-{trigger_nr}-NOT-PERMITTED"))
                             .with_segment_group(group.clone())
                             .with_context_entry("nr", trigger_nr.to_owned()),
-                        )),
+                        ))),
                         _ => {}
                     }
                 }
@@ -1172,7 +1283,9 @@ fn ahb_checks(
         }
     }
 
+    let mut positions = formatbedingung::MessagePositions::new(&profile.ahb);
     for (i, seg) in segments.iter().enumerate() {
+        positions.advance(&seg.tag);
         let Some(a) = res.assigned[i] else { continue };
         let Some(layout) = structure.layout(a.node) else {
             continue;
@@ -1180,7 +1293,9 @@ fn ahb_checks(
         if af.segment_status(&layout.nr).is_none() {
             continue;
         }
-        element_rules(&ctx, af, &pid, layout, seg, i, a.instance, issues);
+        element_rules(
+            &ctx, af, &pid, layout, seg, i, a.instance, &positions, issues,
+        );
     }
 
     paket_checks(&ctx, af, &pid, issues);
@@ -1329,6 +1444,7 @@ fn element_rules(
     seg: &Segment<'_>,
     index: usize,
     instance: InstanceId,
+    positions: &formatbedingung::MessagePositions,
     issues: &mut Vec<ValidationIssue>,
 ) {
     let nr = &layout.nr;
@@ -1340,7 +1456,12 @@ fn element_rules(
         };
         ruled.insert((ei, ci));
         let value = seg.component_str(ei, ci).unwrap_or("");
-        let (required, mut admitted, mut coded) = operands(ctx, rule, instance);
+        let (required, mut admitted, mut coded) =
+            match (tag.as_str(), rule.de.as_str(), ctx.article_format) {
+                ("LIN", "7140", Some(_)) => (true, Vec::new(), false),
+                ("LIN", "7143", Some(format)) => (true, vec![format.qualifier().into()], true),
+                _ => operands(ctx, rule, instance),
+            };
         // An operand on the element rather than on its codes (`X` beside
         // `UNH` DE 0065) admits what the MIG's code list admits.
         if !coded && el.is_closed_code_list() {
@@ -1375,7 +1496,8 @@ fn element_rules(
             }
             continue;
         }
-        for (cond, why) in format_violations(ctx, rule, instance, value) {
+        let ordinal = positions.current(tag, &rule.de);
+        for (cond, why) in format_violations(ctx, rule, instance, value, ordinal, seg) {
             issues.push(at(ValidationIssue::new(
                 ValidationSeverity::Warning,
                 format!(
@@ -1519,6 +1641,8 @@ fn format_violations(
     rule: &ElementRule,
     instance: InstanceId,
     value: &str,
+    ordinal: Option<usize>,
+    seg: &Segment<'_>,
 ) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for op in &rule.operands {
@@ -1539,7 +1663,40 @@ fn format_violations(
         if op.code.as_deref().is_some_and(|c| c != value) {
             continue;
         }
-        out.extend(formatbedingung::violations(expr, value, ctx.decimal_mark));
+        if let Some(format) = ctx.article_format
+            && seg.tag == "LIN"
+            && rule.de == "7140"
+            && expr.cited().contains(&"941")
+        {
+            out.extend(format.violation(value));
+            continue;
+        }
+        // REQOTE AHB 1.2 ch. 4.3: DE3155 selects which address rule applies
+        // to DE3148 in this COM, even when another COM uses a different channel.
+        if seg.tag == "COM" && rule.de == "3148" {
+            let condition = seg
+                .component_str(0, 1)
+                .and_then(formatbedingung::contact_rule);
+            if let Some(id) = condition
+                && expr.cited().contains(&id)
+            {
+                if let formatbedingung::FormatVerdict::Violated(why) =
+                    formatbedingung::evaluate(id, value, ctx.decimal_mark)
+                {
+                    out.push((id.to_owned(), why));
+                }
+                continue;
+            }
+        }
+        out.extend(formatbedingung::violations_with(expr, |id| {
+            if id == "911"
+                && let Some(expected) = ordinal
+            {
+                formatbedingung::check_position(value, expected)
+            } else {
+                formatbedingung::evaluate(id, value, ctx.decimal_mark)
+            }
+        }));
     }
     out.sort();
     out.dedup();

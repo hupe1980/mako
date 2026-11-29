@@ -19301,7 +19301,7 @@
     "10": "Wenn MP-ID in SG3 NAD+MS mit Rolle MSB vorhanden",
     "11": "Wenn AJT+A09+E_0470 vorhanden",
     "12": "Wenn der NB eine unverbindliche Preisinformation angeben kann",
-    "13": "Wenn MP- ID in SG3 NAD+MR aus Sparte Gas",
+    "13": "Wenn MP-ID in SG3 NAD+MR aus Sparte Gas",
     "14": "Wenn MP-ID in SG3 NAD+MR mit Rolle MSB vorhanden",
     "15": "Wenn MP-ID in SG3 NAD+MR mit Rolle NB vorhanden",
     "16": "Wenn MP-ID in SG3 NAD+MR mit Rolle ÜNB vorhanden",
@@ -19398,8 +19398,8 @@
     "73": "wenn AJT+A04+E_0553 vorhanden",
     "74": "wenn AJT+A04+E_0554 vorhanden",
     "75": "Wenn es sich um die Antwort auf eine Bestellung handelt in der ein Messprodukt der Codeliste der Konfigurationen aus dem Kapitel 4.6.2 „Werte nach Typ 2 aus SMGW“ bestellt wurde.",
-    "76": "Wenn FTX+Z27 (IP- Adresse des Absenders) nicht vorhanden",
-    "77": "Wenn FTX+Z28 (IP- Range des Absenders) nicht vorhanden",
+    "76": "Wenn FTX+Z27 (IP-Adresse des Absenders) nicht vorhanden",
+    "77": "Wenn FTX+Z28 (IP-Range des Absenders) nicht vorhanden",
     "78": "Wenn AJT+A04+E_0279 vorhanden",
     "79": "Wenn AJT+A04+E_0283 vorhanden",
     "80": "Wenn AJT+A05+E_0279 vorhanden",
@@ -19422,6 +19422,7 @@
   "schema_version": 2,
   "source": {
     "file": "ORDRSP_AHB_1.1a_-_konsolidierte_Lesefassung_Stand_27.03.2026.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "d8569abec0310e05cc8043ef0960aeb2ce9d5f0b9565641ddb06db981168e38c",
     "title": "ORDRSP AHB 1.1a - konsolidierte Lesefassung mit Fehlerkorrekturen Stand: 27.03.2026"
   }

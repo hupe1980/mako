@@ -116,6 +116,15 @@ pub async fn handle_webhook(
         }
     };
 
+    let occurred_at = match crate::obs::project::occurrence_time(&event) {
+        Ok(at) => at,
+        Err(err) => {
+            return mako_service::ApiError::bad_request(err.to_string())
+                .with_code("invalid_event_time")
+                .into_response();
+        }
+    };
+
     let ce_type = event["type"].as_str().unwrap_or("").to_owned();
 
     // ── 2a. Process read model ────────────────────────────────────────────
@@ -129,6 +138,11 @@ pub async fn handle_webhook(
             eingriff: Some(eingriff),
         }) => crate::metrics::record_beendet(pid, eingriff),
         Ok(_) => {}
+        Err(err @ crate::obs::error::ObsError::ConflictingProjection(_)) => {
+            return mako_service::ApiError::conflict(err.to_string())
+                .with_code("projection_context_conflict")
+                .into_response();
+        }
         Err(err) => {
             return mako_service::ApiError::internal(
                 anyhow::Error::from(err)
@@ -141,27 +155,20 @@ pub async fn handle_webhook(
     // ── 2a'. Klärfälle ─────────────────────────────────────────────────────
     // After the read model, whose deadline the case reads; not acknowledged on
     // failure, and the upsert makes a redelivery attach instead of opening.
-    if let Some(signal) = crate::klaerfall::signal_of(&event) {
-        let at = event["time"]
-            .as_str()
-            .and_then(|s| {
-                time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()
-            })
-            .unwrap_or_else(time::OffsetDateTime::now_utc);
-        if let Err(err) =
-            crate::klaerfall::open_or_attach(&state.pool, &state.tenant, &signal, at).await
-        {
-            return mako_service::ApiError::internal(
-                anyhow::Error::from(err)
-                    .context("processd: Klärfall write failed — fan-out will redeliver"),
-            )
-            .into_response();
-        }
+    if let Some(signal) = crate::klaerfall::signal_of(&event)
+        && let Err(err) =
+            crate::klaerfall::open_or_attach(&state.pool, &state.tenant, &signal, occurred_at).await
+    {
+        return mako_service::ApiError::internal(
+            anyhow::Error::from(err)
+                .context("processd: Klärfall write failed — fan-out will redeliver"),
+        )
+        .into_response();
     }
 
     // ── 2b. Sperr-/Entsperrauftrag queue (ORDERS 17115 / 17117) ───────────
     #[cfg(any(feature = "role-nb-strom", feature = "role-nb-gas"))]
-    match crate::sperr::handlers::ingest(&state.pool, &state.tenant, &event).await {
+    match crate::sperr::handlers::ingest(&state.pool, &state.tenant, &event, occurred_at).await {
         Ok(Some(resp)) => return resp,
         Ok(None) => {}
         Err(e) => return e.into_response(),
@@ -535,15 +542,8 @@ pub async fn handle_webhook(
         // headroom. An escalation must not expire before its own process.
         let sa_expires_at = {
             use mako_fristen::{HolidayCalendar, deadline_at_werktage};
-            let received_at = event["time"]
-                .as_str()
-                .and_then(|s| {
-                    time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
-                        .ok()
-                })
-                .unwrap_or_else(time::OffsetDateTime::now_utc);
             deadline_at_werktage(
-                received_at,
+                occurred_at,
                 STEUERUNGSAUFTRAG_ANTWORT_FRIST_WT,
                 HolidayCalendar::BdewMaKo,
             ) - time::Duration::hours(1)

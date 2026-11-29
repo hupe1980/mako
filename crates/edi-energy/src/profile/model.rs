@@ -59,6 +59,9 @@ pub struct Source {
     /// Content hash of the file the profile was read from.
     #[serde(default)]
     pub sha256: Option<String>,
+    /// Poppler version that supplied the PDF word coordinates.
+    #[serde(default)]
+    pub pdftotext: Option<String>,
 }
 
 /// A node of the Nachrichtenstruktur.
@@ -112,7 +115,7 @@ pub struct SegmentNode {
     /// The Segmentlayout, in wire order.
     #[serde(default)]
     pub elements: Vec<Element>,
-    /// The MIG's example segment.
+    /// The MIG’s printed example, with consecutive segments separated by newlines.
     #[serde(default)]
     pub example: Option<String>,
 }

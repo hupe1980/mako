@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.47.0"
+    "version": "0.48.0"
   },
   "paths": {
     "/api/v1/aggregatorvertraege": {
@@ -2134,7 +2134,7 @@
           "vertraege"
         ],
         "summary": "`GET /api/v1/lieferbeginn/fruehestens` — the earliest Lieferbeginn an order\nplaced today may name, and each bound that sets it.",
-        "description": "The answer is what the order route and processd's Anmeldung check accept\ntoday: both compute it with the same function.",
+        "description": "Orders also apply the minimum date on the frozen offer.",
         "operationId": "fruehester_lieferbeginn",
         "parameters": [
           {
@@ -2220,7 +2220,7 @@
             }
           },
           "422": {
-            "description": "A Sparte other than STROM or GAS",
+            "description": "An unsupported Sparte or an unrepresentable date",
             "content": {
               "application/json": {
                 "schema": {

@@ -118,10 +118,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "asx-rs"
-version = "0.19.0"
+name = "asx"
+version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e2865a05432c53eab47a019c6f4d0cc4d8eb1e452ac00349c6d8f9f9c86b72b"
+checksum = "be0ed340a1d65c196418b864acc6fd5a386df70515823b199ca4b48debebc7e0"
 dependencies = [
  "aes-gcm",
  "aes-kw",
@@ -204,6 +204,12 @@ checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
 dependencies = [
  "hybrid-array",
 ]
+
+[[package]]
+name = "bnum"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f781dba93de3a5ef6dc5b17c9958b208f6f3f021623b360fb605ea51ce443f10"
 
 [[package]]
 name = "borsh"
@@ -526,7 +532,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "edi-energy"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "edifact",
  "rubo4e",
@@ -540,7 +546,7 @@ dependencies = [
 name = "edi-energy-fuzz"
 version = "0.0.0"
 dependencies = [
- "asx-rs",
+ "asx",
  "bytes",
  "edi-energy",
  "energy-billing",
@@ -582,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "eeg-billing"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "billing",
  "grid-billing",
@@ -608,7 +614,7 @@ dependencies = [
 
 [[package]]
 name = "energy-billing"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "billing",
  "eeg-billing",
@@ -802,7 +808,7 @@ dependencies = [
 
 [[package]]
 name = "grid-billing"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "billing",
  "rust_decimal",
@@ -1043,7 +1049,7 @@ dependencies = [
 
 [[package]]
 name = "mako-engine"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "mako-events",
  "mako-fristen",
@@ -1061,11 +1067,11 @@ dependencies = [
 
 [[package]]
 name = "mako-events"
-version = "0.47.0"
+version = "0.48.0"
 
 [[package]]
 name = "mako-fristen"
-version = "0.47.0"
+version = "0.48.0"
 dependencies = [
  "time",
  "time-tz",
@@ -1089,10 +1095,11 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "metering"
-version = "0.25.0"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d1da563ccf392b1f489eff0cd949dfa98414c4f4535c24eb91134fd71c1e3e1e"
+checksum = "9a3099e20a80b4cc77c2acc687f6f036fc0a113f66c19378bbfa176402a43bd7"
 dependencies = [
+ "bnum",
  "rust_decimal",
  "thiserror 2.0.21",
  "time",

@@ -80,20 +80,25 @@ impl EdifactIngestDispatcher {
                             mako_geli_gas::GELI_GAS_SPERRUNG_NB_ANTWORT_WINDOW_LABEL,
                             due_at,
                         )],
-                        &[msg.message_ref()],
+                        &[msg
+                            .segments()
+                            .iter()
+                            .find(|s| s.tag == "BGM")
+                            .and_then(|s| s.component_str(1, 0))
+                            .unwrap_or("")],
                         Some(|s| !s.is_terminal()),
                     )
                     .await
                 }
                 // ORDRSP 19118/19119: the gMSB's Bestätigung/Ablehnung of the
-                // Anfrage Sperrung the GNB forwarded — resume by MaLo.
+                // Anfrage Sperrung the GNB forwarded.
                 19118 | 19119 => {
                     let cmd =
                         adapters::geli_gas_sperrung_nb_response_registry().dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
+                    let key = sperrung_reply_key(msg, pid);
                     self.resume_by_key::<GeliGasSperrungNbWorkflow>(
                         inbound,
-                        malo_id.as_str(),
+                        key,
                         "geli-gas-sperrung-nb",
                         cmd,
                     )
@@ -125,10 +130,10 @@ impl EdifactIngestDispatcher {
                 // 19128/19129 answer the Stornierung (ORDCHG 39000).
                 19116 | 19117 | 19128 | 19129 => {
                     let cmd = adapters::geli_gas_sperrung_lf_registry().dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
+                    let key = sperrung_reply_key(msg, pid);
                     self.resume_by_key::<GeliGasSperrungLfWorkflow>(
                         inbound,
-                        malo_id.as_str(),
+                        key,
                         "geli-gas-sperrung-lf",
                         cmd,
                     )
@@ -149,10 +154,39 @@ impl EdifactIngestDispatcher {
             // nothing to answer. Routed only on an NB deployment
             // (`GeliGasModule::register_pids_with_roles`).
             "geli-gas-supplier-change" if mako_geli_gas::GNB_ANTWORT_PIDS.contains(&pid) => {
-                let cmd = adapters::geli_gas_gnb_antwort_registry().dispatch(raw, &fv)?;
+                let cmd =
+                    adapters::geli_gas_gnb_antwort_registry(received_at).dispatch(raw, &fv)?;
                 let malo_id = extract_malo_from_msg(msg);
                 let key = if malo_id.as_str().is_empty() {
                     String::new()
+                } else if matches!(pid, 44_011 | 44_012) {
+                    let AnyMessage::Utilmd(u) = msg else {
+                        return Err(EngineError::Deserialization("expected Gas UTILMD".into()));
+                    };
+                    let reference = u
+                        .transactions()
+                        .first()
+                        .and_then(|t| {
+                            t.references.iter().find(|r| {
+                                r.qualifier
+                                    == edi_energy::utilmd_codes::rff::REFERENZ_VORGANGSNUMMER
+                            })
+                        })
+                        .and_then(|r| r.reference.as_deref())
+                        .filter(|r| !r.trim().is_empty())
+                        .ok_or_else(|| {
+                            EngineError::Deserialization(
+                                "the Gas reply requires the 44010 reference".into(),
+                            )
+                        })?;
+                    mako_geli_gas::lieferbeginn::abmeldungsantwort_key(
+                        malo_id.as_str(),
+                        u.receiver()
+                            .and_then(|n| n.party_id.as_deref())
+                            .unwrap_or(""),
+                        u.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""),
+                        reference,
+                    )
                 } else {
                     mako_geli_gas::gnb_anfrage_key(malo_id.as_str())
                 };
@@ -190,9 +224,14 @@ impl EdifactIngestDispatcher {
                     // longer window than any quantified one in the family.
                     let received = received_at;
                     let due_at = antwort_due_at(pid, received);
+                    let key = if pid == 44_010 {
+                        mako_geli_gas::lieferbeginn::lfa_anfrage_key(malo_id.as_str())
+                    } else {
+                        malo_id.as_str().to_owned()
+                    };
                     self.spawn_or_resume_guarded::<GeliGasSupplierChangeWorkflow>(
                         inbound,
-                        malo_id.as_str(),
+                        &key,
                         "geli-gas-supplier-change",
                         cmd,
                         &fv,

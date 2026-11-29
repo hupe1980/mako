@@ -683,7 +683,9 @@ async fn the_lieferbeginn_meldepflichten_ride_the_abmeldeanfrage() {
             "lfa_mp_id": LF_MP,
             "process_date": "2026-04-01",
             "anmeldung_process_id": "11111111-1111-1111-1111-111111111111",
-            "anmeldung_eingang": "2026-03-02T08:00:00Z",
+            "anmeldung_vorgangsnummer": "VG-LFN",
+            "transaktionsgrund":"E01", "transaktionsgrund_ergaenzung":"ZW4", "kunde_name": "Musterwerk GmbH", "kunde_namensformat":"Z02",
+            "anmeldung_eingang": "2026-03-01T23:10:00Z",
             "lfn_mp_id": "9900001000005",
         }),
     )
@@ -693,21 +695,123 @@ async fn the_lieferbeginn_meldepflichten_ride_the_abmeldeanfrage() {
         DispatchOutcome::Spawned { process_id } => process_id,
         other => panic!("the Anfrage must spawn, got {other:?}"),
     };
-    dispatch_command(
+    let second = dispatch_command(
         &c.state,
         mako_engine::envelope::Akteur::System,
-        "gpke.zuordnung.informieren",
+        "gpke.beendigung-zuordnung.anfragen",
         &serde_json::json!({
-            "malo_id": MALO,
-            "empfaenger_mp_id": "9900001000005",
-            "transaktionsgrund": "Z26",
-            "beteiligte_marktpartner": [LF_MP],
-            "referenz_vorgangsnummer": "VG-LFN",
+            "malo_id": MALO, "lfa_mp_id": LF_MP, "process_date":"2026-05-01",
+            "anmeldung_process_id":"22222222-2222-2222-2222-222222222222",
+            "anmeldung_vorgangsnummer":"VG-SECOND", "transaktionsgrund":"E03", "transaktionsgrund_ergaenzung":"ZW5",
+            "anmeldung_eingang":"2026-03-03T08:00:00Z", "lfn_mp_id":"9900001000005",
         }),
     )
     .await
-    .expect("the Information is sent");
-
+    .expect("second Anmeldung");
+    let DispatchOutcome::Spawned { process_id: second } = second else {
+        panic!("expected second inquiry");
+    };
+    let pending = c.store.pending_now(100).await.unwrap();
+    for (owner, dtm, sts, loc) in [
+        (anfrage, "DTM+154:20260302:102", "STS+7++E01+ZW4", "LOC+Z16"),
+        (second, "DTM+154:20260303:102", "STS+7++E03+ZW5", "LOC+Z21"),
+    ] {
+        let om = pending
+            .iter()
+            .find(|m| m.process_id == owner && m.payload["pid"] == 55010)
+            .unwrap();
+        gated(om, &c.registry);
+        let wire = makod::edifact_renderer::render_to_wire_bytes(om, &c.registry).unwrap();
+        let wire = String::from_utf8_lossy(&wire.bytes);
+        if owner == anfrage {
+            let customer = wire
+                .split('\'')
+                .find(|segment| segment.starts_with("NAD+Z09"))
+                .unwrap();
+            assert!(
+                customer.contains("Musterwerk GmbH") && customer.contains(":Z02"),
+                "{customer}"
+            );
+        } else {
+            assert!(!wire.contains("NAD+Z09"));
+        }
+        for segment in [dtm, sts, loc] {
+            assert!(wire.contains(segment), "{segment}: {wire}");
+        }
+    }
+    let mut information = serde_json::json!({
+        "anmeldung_process_id":"11111111-1111-1111-1111-111111111111",
+        "malo_id": MALO, "empfaenger_mp_id":"9900001000005", "transaktionsgrund":"Z26",
+        "beteiligte_marktpartner":[LF_MP], "referenz_vorgangsnummer":"VG-LFN",
+    });
+    // fristen-and-deadlines/SR-025: a wire-valid reference or location kind can identify a different duty.
+    for (field, value) in [
+        ("referenz_vorgangsnummer", "VG-SECOND"),
+        ("lokationstyp", "Z21"),
+    ] {
+        let mut wrong = information.clone();
+        wrong[field] = serde_json::json!(value);
+        let error = dispatch_command(
+            &c.state,
+            mako_engine::envelope::Akteur::System,
+            "gpke.zuordnung.informieren",
+            &wrong,
+        )
+        .await
+        .expect_err("wrong origin");
+        assert!(
+            matches!(&error, makod::commands_api::DispatchError::InvalidPayload(reason) if reason.contains("originating")),
+            "{error:?}"
+        );
+    }
+    crate::support::assert_notice_append_rollback(
+        &c.state,
+        anfrage,
+        "gpke.zuordnung.informieren",
+        &information,
+    )
+    .await;
+    for _ in 0..2 {
+        let sent = dispatch_command(
+            &c.state,
+            mako_engine::envelope::Akteur::System,
+            "gpke.zuordnung.informieren",
+            &information,
+        )
+        .await
+        .expect("the Information is sent");
+        assert!(
+            matches!(sent, DispatchOutcome::Dispatched { process_id } if process_id == anfrage)
+        );
+    }
+    information["anmeldung_process_id"] = serde_json::json!("22222222-2222-2222-2222-222222222222");
+    information["referenz_vorgangsnummer"] = serde_json::json!("VG-SECOND");
+    information["lokationstyp"] = serde_json::json!("Z21");
+    information["empfaenger_mp_id"] = serde_json::json!(LF_MP);
+    assert!(
+        dispatch_command(
+            &c.state,
+            mako_engine::envelope::Akteur::System,
+            "gpke.zuordnung.informieren",
+            &information
+        )
+        .await
+        .is_err()
+    );
+    for (process_id, count) in [(anfrage, 1), (second, 0)] {
+        let events = c
+            .store
+            .load(&StreamId::for_process(c.state.tenant_id, &process_id))
+            .await
+            .unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e.payload["type"] == "MeldungGesendet")
+                .count(),
+            count
+        );
+    }
     let fired = c.fire_all(anfrage).await;
     for label in [
         mako_gpke::beendigung_zuordnung::MELDEPFLICHT_INFORMATION_LABEL,
@@ -733,5 +837,147 @@ async fn the_lieferbeginn_meldepflichten_ride_the_abmeldeanfrage() {
         verstrichen,
         [mako_gpke::beendigung_zuordnung::MELDEPFLICHT_BEENDIGUNG_LABEL],
         "the sent Information is discharged; the unsent Beendigung is owed"
+    );
+}
+
+/// The incumbent's answer identifies the exact 55010, including on a combined NB/LF deployment.
+#[tokio::test]
+async fn the_55011_releases_only_the_inquiry_named_by_its_parties_and_reference() {
+    check_inquiry_reply(55011, "A36", "bestaetigen").await;
+}
+
+#[tokio::test]
+async fn the_55012_refuses_only_the_inquiry_named_by_its_parties_and_reference() {
+    check_inquiry_reply(55012, "A35", "ablehnen").await;
+}
+
+async fn check_inquiry_reply(pid: u32, code: &str, decision: &str) {
+    use mako_engine::envelope::Akteur;
+    let c = combined().await;
+    let ask = serde_json::json!({
+        "malo_id": MALO, "lfa_mp_id": LF_MP, "lfn_mp_id": LF_MP, "process_date":"2026-12-01",
+        "anmeldung_process_id":ProcessId::new(), "anmeldung_vorgangsnummer":"LF-INCUMBENT",
+        "transaktionsgrund":"E03","transaktionsgrund_ergaenzung":"ZW4","kunde_name":"Musterwerk GmbH",
+        "kunde_namensformat":"Z02","anmeldung_eingang":"2026-11-03T10:00:00Z"
+    });
+    let DispatchOutcome::Spawned { process_id: nb } = dispatch_command(
+        &c.state,
+        Akteur::System,
+        "gpke.beendigung-zuordnung.anfragen",
+        &ask,
+    )
+    .await
+    .unwrap() else {
+        panic!("NB inquiry")
+    };
+    let (_, looped, _) = c.drain(true).await;
+    let [(55010, IngestOutcome::Spawned { process_id: lf, .. })] = looped.as_slice() else {
+        panic!("LF inquiry: {looped:?}")
+    };
+    assert_ne!(*lf, nb);
+    let mut another = ask.clone();
+    another["anmeldung_process_id"] = serde_json::json!(ProcessId::new());
+    another["anmeldung_vorgangsnummer"] = serde_json::json!("OTHER-APPLICATION");
+    let DispatchOutcome::Spawned {
+        process_id: other_nb,
+    } = dispatch_command(
+        &c.state,
+        Akteur::System,
+        "gpke.beendigung-zuordnung.anfragen",
+        &another,
+    )
+    .await
+    .unwrap()
+    else {
+        panic!("second NB inquiry")
+    };
+    let (_, other_inbound, _) = c.drain(true).await;
+    assert!(
+        matches!(other_inbound.as_slice(), [(55010, IngestOutcome::Spawned { process_id, .. })] if process_id != lf)
+    );
+    let other_stream = StreamId::for_process(c.state.tenant_id, &other_nb);
+    let other_count = c.store.load(&other_stream).await.unwrap().len();
+    let answer = serde_json::json!({"malo_id":MALO, "process_id":lf, "antwort_code":code, "antwort_codeliste":"E_0624"});
+    let wrong = if decision == "ablehnen" {
+        "bestaetigen"
+    } else {
+        "ablehnen"
+    };
+    assert!(
+        dispatch_command(
+            &c.state,
+            Akteur::System,
+            &format!("gpke.beendigung-zuordnung.{wrong}"),
+            &answer
+        )
+        .await
+        .is_err()
+    );
+    dispatch_command(
+        &c.state,
+        Akteur::System,
+        &format!("gpke.beendigung-zuordnung.{decision}"),
+        &answer,
+    )
+    .await
+    .unwrap();
+    let pending = c
+        .store
+        .pending(
+            100,
+            time::OffsetDateTime::now_utc() + time::Duration::days(1),
+        )
+        .await
+        .unwrap();
+    let msg = pending
+        .iter()
+        .find(|m| m.payload["pid"] == pid)
+        .expect("LF reply");
+    let _validated = gated(msg, &c.registry);
+    let wire = makod::edifact_renderer::render_to_wire_bytes(msg, &c.registry).unwrap();
+    let body = std::str::from_utf8(&wire.bytes).unwrap();
+    assert!(!body.contains("LOC+"));
+    assert!(body.contains("STS+7++E03"));
+    assert_eq!(body.contains("DTM+93:"), pid == 55011);
+    let before = c
+        .store
+        .load(&StreamId::for_process(c.state.tenant_id, &nb))
+        .await
+        .unwrap()
+        .len();
+    let wrong_ref = body.replacen("RFF+TN:", "RFF+TN:OTHER-", 1);
+    let wrong_peer = body.replace(LF_MP, "9900001000005");
+    for changed in [wrong_ref, wrong_peer] {
+        assert_ne!(changed, body);
+        let other = edi_energy::parse(changed.as_bytes()).unwrap();
+        let result = c
+            .dispatcher
+            .dispatch(
+                &other,
+                "gpke-beendigung-zuordnung",
+                pid,
+                time::OffsetDateTime::now_utc(),
+            )
+            .await;
+        assert!(
+            !matches!(result, Ok(IngestOutcome::Dispatched { .. })),
+            "{result:?}"
+        );
+        assert_eq!(
+            c.store
+                .load(&StreamId::for_process(c.state.tenant_id, &nb))
+                .await
+                .unwrap()
+                .len(),
+            before
+        );
+    }
+    let (_, answered, _) = c.drain(true).await;
+    assert!(
+        matches!(answered.as_slice(), [(response_pid, IngestOutcome::Dispatched {process_id, ..})] if *process_id == nb && *response_pid == pid)
+    );
+    assert_eq!(
+        c.store.load(&other_stream).await.unwrap().len(),
+        other_count
     );
 }

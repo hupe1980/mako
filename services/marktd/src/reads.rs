@@ -60,11 +60,12 @@ impl From<LieferStatus> for Lieferstatus {
     }
 }
 
-/// Whether a Zuordnung is announced (Anmeldung in flight) or running.
+/// The NB's decision state for one supplier assignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema, ToSchema)]
 pub enum Zuordnungsstatus {
     Angekuendigt,
     Aktiv,
+    Abgeloest,
 }
 
 impl From<ZuordnungsStatus> for Zuordnungsstatus {
@@ -72,6 +73,7 @@ impl From<ZuordnungsStatus> for Zuordnungsstatus {
         match s {
             ZuordnungsStatus::Angekuendigt => Self::Angekuendigt,
             ZuordnungsStatus::Aktiv => Self::Aktiv,
+            ZuordnungsStatus::Abgeloest => Self::Abgeloest,
         }
     }
 }
@@ -157,15 +159,18 @@ pub struct VersorgungsStatusResponse {
     pub version: i64,
 }
 
-impl From<VersorgungsStatusRecord> for VersorgungsStatusResponse {
-    fn from(r: VersorgungsStatusRecord) -> Self {
+impl VersorgungsStatusResponse {
+    fn on(r: VersorgungsStatusRecord, day: time::Date) -> Self {
+        let current = r.single_assignment_on(day);
         Self {
             malo_id: r.malo_id.as_ref().to_owned(),
             lieferstatus: r.lieferstatus.into(),
-            lf_mp_id: r.lf_mp_id().map(ToOwned::to_owned),
+            lf_mp_id: current.map(|z| z.lf_mp_id.clone()),
             lf_mp_id_next: r.lf_mp_id_next().map(ToOwned::to_owned),
             lf_next_lieferbeginn: r.lf_next_lieferbeginn().map(|d| d.to_string()),
-            lieferbeginn: r.lieferbeginn().map(|d| d.to_string()),
+            lieferbeginn: current
+                .and_then(|z| z.zuordnungsbeginn)
+                .map(|d| d.to_string()),
             zuordnungen: r.zuordnungen.into_iter().map(Zuordnung::from).collect(),
             lieferende: r.lieferende.map(|d| d.to_string()),
             msb_mp_id: r.msb_mp_id,
@@ -259,21 +264,21 @@ pub async fn versorgung(
 ) -> ApiResult<VersorgungsStatusResponse> {
     let id = malo(malo_id)?;
     let repo = PgVersorgungsStatusRepository::new(pool.clone());
-    let found = match at {
-        Some(raw) => {
-            let at = iso_date("at", raw)?;
-            repo.find_at(&id, tenant, at).await
-        }
+    let date = at.map(|raw| iso_date("at", raw)).transpose()?;
+    let found = match date {
+        Some(day) => repo.find_at(&id, tenant, day).await,
         None => repo.find(&id, tenant).await,
     }
     .map_err(mdm_error)?;
-    found.map(VersorgungsStatusResponse::from).ok_or_else(|| {
-        ApiError::not_found(match at {
-            Some(at) => format!("no Versorgungsstatus for MaLo {malo_id} on or before {at}"),
-            None => format!("no Versorgungsstatus for MaLo {malo_id}"),
+    found
+        .map(|r| VersorgungsStatusResponse::on(r, date.unwrap_or_else(mako_fristen::heute)))
+        .ok_or_else(|| {
+            ApiError::not_found(match at {
+                Some(at) => format!("no Versorgungsstatus for MaLo {malo_id} on or before {at}"),
+                None => format!("no Versorgungsstatus for MaLo {malo_id}"),
+            })
+            .with_code("versorgung_not_found")
         })
-        .with_code("versorgung_not_found")
-    })
 }
 
 /// One page of `malo_id`'s supply-state changes, newest first.

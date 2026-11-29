@@ -466,7 +466,7 @@ the earliest Lieferbeginn an order placed today may name, with each bound:
 
 `lieferbeginn_anlass` (only a Gas `WECHSEL` has a lead time of its own),
 `lieferung_in_widerrufsfrist_verlangt` and `belehrung_angezeigt` refine it.
-The order route and processd's Anmeldung check compute the same date.
+The market bound is shared with processd. An order also applies its frozen offer’s minimum date. Its HTTP 422 `lieferbeginn_zu_frueh` returns the latest applicable bound in `fruehestens`. Resubmit that date in `gewuenschter_lieferbeginn` while the offer is valid and the submission day is the same. `sparte` must be `STROM` or `GAS`. An unsupported sector or an unrepresentable bound produces a refusal without a suggested date.
 
 ### Widerruf and Stornierung
 
@@ -536,7 +536,7 @@ so the contract is billed at what the customer signed. Each refusal is a stable
 | `dokument_unbekannt` | 422 | `unbekannt: [...]` — a hash no registered document has |
 | `angebot_unbekannt` · `angebot_abgelaufen` · `angebot_hash_abweichend` | 422 | the offer |
 | `malo_id_abweichend` | 422 | the order's MaLo-ID is not the offer's |
-| `lieferbeginn_zu_frueh` | 422 | `fruehestens` — the offer's, the Anmeldung's lead time, or the Widerrufsfrist's below |
+| `lieferbeginn_zu_frueh` | 422 | `fruehestens` — the maximum of the offer, market and applicable withdrawal bounds |
 | `anmeldedaten_unvollstaendig` | 422 | `fehlend: [...]` — a fact the Anmeldung needs |
 | `kunde_unbekannt` | 422 | `kunde.kunden_id` names no Kunde of this deployment |
 | `sect14a_kombination_unzulaessig` · `sect14a_nur_strom` | 422 | the § 14a module set ([below](#the-ss-14a-enwg-module-state-lives-here-too)) |

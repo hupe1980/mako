@@ -14,8 +14,8 @@ A profile is one MIG and one AHB of one format version, as two files under
 |---|---|
 | `message_type`, `release`, `track` | `UTILMD`, the `UNH` DE 0057 wire code, `Strom`/`Gas` where one message type has two MIGs |
 | `valid_from`, `valid_until`, `publikationsdatum`, `ahb_version` | the Anwendungszeitpunkt window and the AHB the MIG pairs with |
-| `pid_source`, `pid_exempt` | where the Prüfidentifikator travels — `rff_z13` for fifteen of the seventeen message types, `bgm_de1004` for APERAK and CONTRL. `pid_exempt` marks a profile that publishes none at all (CONTRL), which `check-release-coverage` reads |
-| `source` | the PDF's file name, title and SHA-256 |
+| `pid_source`, `pid_exempt` | preferred location for scanning (`rff_z13` or `bgm_de1004`). Validation selects APERAK's named columns by BGM DE 1001. CONTRL has `pid_exempt` and selects by best fit. |
+| `source` | the PDF filename, title, SHA-256 of the bytes read and normalized `pdftotext` version |
 | `structure` | the Nachrichtenstruktur as a tree of groups (`group`, `status`, `max`, `children`) and segments (`nr`, `tag`, `status`, `max`, `elements`) |
 | `envelope` | the `UNB`/`UNZ` layouts, outside the message |
 
@@ -37,10 +37,9 @@ Marktlokation and `SG5 LOC+Z17` Messlokation are two nodes with two layouts.
 A Prüfschablone has `pid`, `name`, `communication`, `chapter`, `rows` (the
 status of each segment `nr` or group — `Muss`, `Muss [10]`, `Soll [3] ∧ [4]`)
 and `elements` (per `nr` and data element, the operands on its codes or on the
-value — `X`, `X [UB1]`, `M [7]`). **CONTRL** is the one message type whose AHB
-publishes no Prüfidentifikatoren: its three columns carry no `pid` and are named
-`col1`–`col3`, selected by best fit. APERAK does publish them — `29001`
-Fehlermeldung and `29002` Anerkennungsmeldung.
+value — `X`, `X [UB1]`, `M [7]`). CONTRL stores its three columns without a `pid` and selects them by best fit.
+For APERAK, `29001` and `29002` are local selectors for Fehlermeldung and
+Anerkennungsmeldung. The wire selector is BGM DE 1001 (APERAK AHB 1.1, ch. 3, pp. 26–27).
 
 ## What the runtime does with them
 
@@ -66,5 +65,6 @@ no bump.
 `validate-profiles` holds the committed files against `sources.json` (release,
 dates, AHB version, document names), against each other (every AHB row names a
 `Nr` the MIG has, every column lists `UNH`, Prüfidentifikatoren are five digits
-and unique) and, where the document mirror is present, against the mirror's
-SHA-256. `import-profiles --check` re-reads the PDFs and fails on any drift.
+and unique), and checks both source records against the tracked mirror manifest
+and `xtask/pdftotext-version`. This works offline. With the PDFs present,
+`import-profiles --check` repeats extraction and compares the generated files.

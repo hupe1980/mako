@@ -147,6 +147,7 @@ pub trait TimeSeriesRepository: Send + Sync + 'static {
     /// Returns the UUIDs of the newly created `meter_read_corrections` rows.
     async fn store_corrections(
         &self,
+        tenant: &str,
         records: &[crate::domain::CorrectionRecord],
     ) -> Result<Vec<uuid::Uuid>, EdmError>;
 
@@ -158,11 +159,20 @@ pub trait TimeSeriesRepository: Send + Sync + 'static {
     /// Keeping only the difference would satisfy billing and fail § 146 Abs. 4
     /// AO, which requires the original to stay recoverable.
     ///
-    /// Idempotent on `(tenant, malo_id, obis_code_norm, read_at)`: a redelivered
-    /// Zählerstandsgang overwrites, exactly as a redelivered Lastgang does.
     async fn store_readings(
         &self,
         readings: &[crate::domain::MeterReading],
+    ) -> Result<u64, EdmError> {
+        self.store_readings_versioned(readings, None, time::OffsetDateTime::now_utc())
+            .await
+    }
+
+    /// Preserve the delivery's ordering independently of when its rows are committed.
+    async fn store_readings_versioned(
+        &self,
+        readings: &[crate::domain::MeterReading],
+        mscons_version: Option<u128>,
+        arrival: time::OffsetDateTime,
     ) -> Result<u64, EdmError>;
 
     /// Read a MaLo's Zählerstände over a window, ascending by instant.
@@ -173,15 +183,6 @@ pub trait TimeSeriesRepository: Send + Sync + 'static {
         to: time::OffsetDateTime,
         tenant: &str,
     ) -> Result<Vec<crate::domain::MeterReading>, EdmError>;
-
-    /// Record what the ZSG conversion did across each contested span.
-    ///
-    /// Reconstructed wraps and refused differences alike — see
-    /// [`ZsgConversionEntry`](crate::domain::ZsgConversionEntry).
-    async fn log_zsg_conversion(
-        &self,
-        entries: &[crate::domain::ZsgConversionEntry],
-    ) -> Result<(), EdmError>;
 
     /// The register readings bracketing a billing period, for § 40 Abs. 2 Nr. 6
     /// EnWG.

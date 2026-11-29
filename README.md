@@ -6,11 +6,10 @@
 [![BDEW](https://img.shields.io/badge/BDEW-EDI%40Energy-green)](https://www.edi-energy.de/)
 [![Container](https://img.shields.io/badge/ghcr.io-mako--makod-blue?logo=docker)](https://github.com/hupe1980/mako/pkgs/container/mako-makod)
 
-> **Experimental.** mako is in development ahead of its first official platform release.
-> APIs can change. Test with your own counterparties before production use.
+> **Experimental.** These are pre-1.0 releases. APIs can change. Test with your counterparties before production use.
 
 **mako runs market communication and settlement for the German electricity and gas markets.**
-Validate EDIFACT against imported BDEW profiles, follow a process from its incoming message to its reply, or trace a posting back to its billing inputs. In the Desk, an operator can inspect an assistant’s proposal and decide whether to send it.
+Check EDIFACT against imported BDEW profiles, see which field triggered an APERAK, or trace a settlement posting back to its billing inputs. In the Desk, an operator can inspect an assistant’s proposal and decide whether to send it.
 
 <p align="center">
   <picture>
@@ -59,6 +58,10 @@ and disputed Gas network invoice. Ctrl-C preserves the data. `just dev-down` rem
 Follow [Getting Started](https://hupe1980.github.io/mako/docs/guide/getting-started/) to open the Desk and inspect a case.
 
 - **Restore a supplier close.** Run `just recovery-drill` to recover an invoice and its credit, then verify whether a pending delivery can resume. [Recovery guide](https://hupe1980.github.io/mako/docs/reference/recovery/)
+- **Check a held supplier switch.** Open the approved Freigabe for command handoff and its Klärfall for the applicant’s and incumbent’s receipt evidence. [Operator guide](https://hupe1980.github.io/mako/docs/services/processd/#approved-strom-notices)
+
+- **Answer an iMS Vorabinformation.** Select the addressed announcement by Messlokation, gMSB and original document and transaction numbers. The wMSB owns the reply, while LF and NB receive informational copies. [Operator guide](https://hupe1980.github.io/mako/docs/services/makod/#answer-an-ims-vorabinformation)
+
 - **Review a shadow cohort.** Rehearse a captured Anmeldung offline, inspect unassessed messages and record an NB decision in the Desk. [Operator guide](https://hupe1980.github.io/mako/docs/services/processd/#isolated-shadow-review)
 
 ## Architecture
@@ -124,16 +127,16 @@ Each crate's README carries its scope, PIDs and regulatory sources.
 
 | Crate | Purpose |
 |---|---|
-| [`edi-energy`](crates/edi-energy/) | Parse, validate and build all 17 EDI@Energy EDIFACT message types; profiles imported from the BDEW MIG/AHB PDFs |
+| [`edi-energy`](crates/edi-energy/) | Parse, validate and build all 17 EDI@Energy EDIFACT message types; dated profiles with source PDF digests and checked PID, code and data-element assignments |
 | [`dvgw-edi`](crates/dvgw-edi/) | DVGW gas transport — ALOCAT, NOMINT, NOMRES, SSQNOT |
 | [`redispatch-xml`](crates/redispatch-xml/) | Redispatch 2.0 XML — the nine CIM document types |
 | [`energy-api`](crates/energy-api/) | BDEW API-Webdienste Strom — REST/WebSocket client and Axum server |
-| [`mako-as4`](crates/mako-as4/) | BDEW AS4-Profil over `asx-rs` — mutual TLS, sign, encrypt, signed receipts, part properties |
+| [`mako-as4`](crates/mako-as4/) | BDEW AS4-Profil over `asx` — mutual TLS, sign, encrypt, signed receipts, part properties |
 | [`mako-engine`](crates/mako-engine/) | Event-sourced runtime — `Workflow`, `Process`, event store, outbox, deadlines |
-| [`mako-fristen`](crates/mako-fristen/) | Werktage, the MaKo holiday table, every Antwort- and Vorlauffrist |
+| [`mako-fristen`](crates/mako-fristen/) | Berlin business dates, the MaKo holiday calendar, sourced Fristen and the first reachable date for a new request |
 | [`mako-markt`](crates/mako-markt/) | Master data — 101 active `rubo4e::current` types behind one gate, validated identifiers, the Referenzreihen catalogue |
 | [`mako-gpke`](crates/mako-gpke/) | GPKE Strom — Lieferantenwechsel, Stammdatenänderung, Sperrung, PARTIN, INVOIC |
-| [`mako-geli-gas`](crates/mako-geli-gas/) | GeLi Gas — Lieferantenwechsel Gas, Stammdatenänderung, Sperrprozesse |
+| [`mako-geli-gas`](crates/mako-geli-gas/) | GeLi Gas — Lieferantenwechsel Gas with atomic confirmation and incumbent notice, Stammdatenänderung, Sperrprozesse |
 | [`mako-wim`](crates/mako-wim/) | WiM, Strom and Gas — MSB-Wechsel, Geräteübernahme, Preisanfrage, INSRPT, ESA |
 | [`mako-mabis`](crates/mako-mabis/) | MaBiS Strom — Summenzeitreihen, Clearinglisten, Zuordnungsermächtigungen, the BKV's share |
 | [`mako-gabi-gas`](crates/mako-gabi-gas/) | GaBi Gas — allocation, nomination, MMM and capacity invoices |
@@ -166,7 +169,7 @@ The HTTP API catalog lists the services with a published OpenAPI 3.1 document.
 | [`productd`](services/productd/) | `:9080` | LF | Product catalogue — 14 categories (13 billable kinds and Bundle), Endkunden-Angebote, EPEX and BEHG price series · 16 MCP tools |
 | [`netzbilanzd`](services/netzbilanzd/) | `:8680` | NB · ÜNB | Grid settlement — NNE, KA, MMM, MSB, AWH and the MaBiS Summenzeitreihen; issues the INVOIC · 15 MCP tools |
 | [`einsd`](services/einsd/) | `:9180` | NB · LF | Einspeiser registry and EEG/KWKG settlement · 20 MCP tools + 6 prompts |
-| [`invoicd`](services/invoicd/) | `:8280` | LF | INVOIC plausibility and the REMADV/COMDIS lifecycle · 11 MCP tools |
+| [`invoicd`](services/invoicd/) | `:8280` | LF | INVOIC plausibility from the original receipt and the REMADV/COMDIS lifecycle · 11 MCP tools |
 | [`billingd`](services/billingd/) | `:9280` | LF | Retail billing, issuer-scoped billing watch and recovery, EN 16931, Abschlagspläne · 18 MCP tools |
 | [`accountingd`](services/accountingd/) | `:9380` | LF | Massenkontokorrent — tamper-evident double-entry ledger, SEPA, Mahnwesen |
 | [`outputd`](services/outputd/) | `:9880` | — | Customer documents and their delivery, addressed by `[policy] anrede` |
@@ -176,15 +179,16 @@ The HTTP API catalog lists the services with a published OpenAPI 3.1 document.
 ## Use a crate
 
 ```bash
-cargo add edi-energy
+cargo add edi-energy time
 ```
 
 ```rust
 use edi_energy::{parse, EdiEnergyMessage};
 
-let msg = parse(&std::fs::read("Netznutzung_20241015.edi")?)?;
-let report = msg.validate()?;           // MIG + AHB + semantic rules
-println!("valid: {}", report.is_valid());
+let msg = parse(&std::fs::read("message.edi")?)?;
+let on = time::Date::from_calendar_date(2026, time::Month::October, 1)?;
+let report = msg.validate_on_date(on)?;
+println!("receiver valid: {}, sendable: {}", report.is_valid(), report.is_sendable());
 ```
 
 ```rust
@@ -235,11 +239,9 @@ just test-db    # the real-PostgreSQL suites (testcontainers, needs Docker)
 just ci > ci.log 2>&1; echo EXIT:$?   # the gate — a pipe would hide the exit code
 ```
 
-[CONTRIBUTING.md](./CONTRIBUTING.md) covers building, testing one crate,
-running one service and the gate; [AGENTS.md](./AGENTS.md) holds the domain
-rules and conventions. The profiles under `crates/edi-energy/profiles/` are
-generated from the BDEW PDFs — fix the reader in `xtask/src/bdew/` and run
-`cargo xtask import-profiles` instead of editing JSON.
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for the build and test workflow and
+[AGENTS.md](./AGENTS.md) for domain conventions. To regenerate BDEW profiles,
+use the [profile import guide](https://hupe1980.github.io/mako/docs/compliance/annual-release-workflow/).
 
 ## Documentation
 
@@ -286,9 +288,9 @@ Licensed under either of [MIT](./LICENSE-MIT) or
 ## Related crates
 
 - [edifact](https://crates.io/crates/edifact) — the EDIFACT parser underneath `edi-energy`
-- [asx-rs](https://crates.io/crates/asx-rs) — AS4/ebMS3 transport with mutual TLS, used by `makod`
+- [asx](https://crates.io/crates/asx) — AS4/ebMS3 transport with mutual TLS, used by `makod`
 - [rubo4e](https://crates.io/crates/rubo4e) — BO4E business-object types
-- [metering](https://crates.io/crates/metering) and [meterstore](https://crates.io/crates/meterstore) — metering domain and time-series store beneath `edmd`
+- [metering](https://crates.io/crates/metering) and [meterstore](https://crates.io/crates/meterstore) — the domain and storage contracts behind `edmd`. Settlement reads retain their register and origin, and a sharing credit requires every quarter of the billed period
 - [doubleentry](https://crates.io/crates/doubleentry) — the ledger beneath `accountingd`
 - [billing](https://crates.io/crates/billing) — the EN 16931 tariff and invoicing engine under the settlement crates
 - [SlateDB](https://slatedb.io/) — embedded storage behind `mako-engine`

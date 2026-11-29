@@ -53,7 +53,7 @@ energy-api   = { path = "../../crates/energy-api", features = ["server", "client
 rubo4e       = { workspace = true }
 mako-markt   = { path = "../../crates/mako-markt", features = ["marktd-client"] }
 rust_decimal = { workspace = true }
-asx-rs       = { workspace = true }
+asx          = { workspace = true }
 # `RequestBodyTimeoutLayer` bounds how long the AS4 inbox waits for a body.
 tower-http   = { workspace = true, features = ["timeout"] }
 # Structured logging + optional OTLP span export (OTEL_EXPORTER_OTLP_ENDPOINT).
@@ -88,7 +88,7 @@ sha2               = "0.10"
 base64             = { version = "0.22" }
 # SM-PKI path validation of a counterparty's EMT.API certificate
 # (`transport::sm_pki`): X.509 parsing and ECDSA on the SM-PKI's Brainpool and
-# NIST curves. Pure Rust — OpenSSL is admitted only through asx-rs (deny.toml).
+# NIST curves. Pure Rust — OpenSSL is admitted only through asx (deny.toml).
 x509-cert          = { version = "0.2", default-features = false, features = ["std"] }
 der                = { version = "0.7", features = ["std", "oid"] }
 ecdsa              = { version = "0.17", default-features = false, features = ["algorithm", "der"] }
@@ -107,6 +107,11 @@ http-body      = "1"
 http-body-util = "0.1"
 
 [dev-dependencies]
+# Exercise the WiM sender and each recipient through the processd PostgreSQL projection.
+processd = { path = "../processd", default-features = false }
+sqlx = { workspace = true }
+testcontainers = { workspace = true }
+testcontainers-modules = { workspace = true }
 # Adds the "testing" feature on top of the production "slatedb" dep,
 # enabling InMemoryEventStore, NoopDeadLetterSink, InMemoryInboxStore.
 # Must never appear in a production build.
@@ -115,7 +120,7 @@ mako-engine  = { path = "../../crates/mako-engine", features = ["testing"] }
 mako-service = { workspace = true, features = ["testing"] }
 # `asx::testkit`: an SM-PKI-like test CA, BDEW parties with the MP-ID as OU,
 # an in-process loopback partner and the dedup conformance suite.
-asx-rs       = { workspace = true, features = ["test-util"] }
+asx          = { workspace = true, features = ["test-util"] }
 tokio        = { version = "1", features = ["full"] }
 serde_json   = { workspace = true }
 time         = { workspace = true }
@@ -127,8 +132,3 @@ invoic-checker = { workspace = true }
 
 [lints]
 workspace = true
-
-# The package `asx-rs` is imported under its library name `asx`, which
-# cargo-machete does not map back to the package.
-[package.metadata.cargo-machete]
-ignored = ["asx-rs"]

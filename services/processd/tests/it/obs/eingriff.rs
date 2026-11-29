@@ -32,7 +32,7 @@ mod db_scenarios {
             .connect(&url)
             .await
             .ok()?;
-        sqlx::migrate!("./migrations")
+        processd::pg::MIGRATOR
             .run(&pool)
             .await
             .expect("apply processd schema");

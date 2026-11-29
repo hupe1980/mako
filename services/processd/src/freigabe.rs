@@ -58,6 +58,14 @@ pub struct Antwort {
     pub bedeutung: Option<String>,
 }
 
+/// The first market command in an approved pair still awaiting acknowledgement.
+#[derive(Debug, Clone, Copy, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PendingDelivery {
+    Confirmation,
+    SupplierNotice,
+}
+
 /// One approval-queue entry, as a person deciding it sees it.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct Freigabe {
@@ -97,6 +105,16 @@ pub struct Freigabe {
     /// Rejecting sends a market message.
     pub kann_ablehnen: bool,
     pub status: QueueStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_delivery: Option<PendingDelivery>,
+    /// Latest market receipt of the linked incumbent notice, from the original Anmeldung.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "date-time"))]
+    pub notice_deadline: Option<String>,
+    /// Most recent failed attempt on the outstanding handoff.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "date-time"))]
+    pub last_delivery_failure: Option<String>,
     /// The business Antwortfrist less an hour of headroom, RFC 3339 in UTC.
     #[schemars(extend("format" = "date-time"))]
     pub expires_at: String,
@@ -335,6 +353,15 @@ impl Freigabe {
             ),
             kann_freigeben: entry.approve_command.is_some(),
             kann_ablehnen: entry.reject_command.is_some(),
+            pending_delivery: entry.dispatch_due_at.map(|_| {
+                if entry.confirmation_accepted_at.is_none() {
+                    PendingDelivery::Confirmation
+                } else {
+                    PendingDelivery::SupplierNotice
+                }
+            }),
+            notice_deadline: entry.followup_deadline.map(rfc3339),
+            last_delivery_failure: entry.last_dispatch_failure.map(rfc3339),
             status: entry.status,
             expires_at: rfc3339(entry.expires_at),
             created_at: rfc3339(entry.created_at),

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ProcessAnsweredData",
+  "description": "E_0233 decision received by the gMSB while the LF/NB notices remain due.",
+  "type": "object",
+  "properties": {
+    "pid": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "melo_id": {
+      "type": "string"
+    },
+    "empfaengerrolle": {
+      "type": "string"
+    },
+    "own_role": {
+      "type": "string"
+    },
+    "partner_mp_id": {
+      "type": "string"
+    },
+    "answer_context": {
+      "type": "string"
+    },
+    "sparte": {
+      "type": "string"
+    },
+    "antwortcode": {
+      "type": "string"
+    },
+    "codeliste": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "pid",
+    "melo_id",
+    "empfaengerrolle",
+    "own_role",
+    "partner_mp_id",
+    "answer_context",
+    "sparte",
+    "antwortcode",
+    "codeliste"
+  ],
+  "$id": "https://hupe1980.github.io/mako/schemas/events/de.mako.engine.process.answered.json"
+}

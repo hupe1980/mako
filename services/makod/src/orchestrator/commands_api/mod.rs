@@ -181,6 +181,16 @@ fn beteiligte_marktpartner(payload: &serde_json::Value) -> Vec<MarktpartnerCode>
     }
 }
 
+fn anmeldung_meldepflicht_key(anmeldung: &str) -> Result<String, DispatchError> {
+    let id = uuid::Uuid::parse_str(anmeldung)
+        .map_err(|_| DispatchError::InvalidPayload("invalid anmeldung_process_id".into()))?;
+    Ok(lieferbeginn_inquiry_key(id.into()))
+}
+
+pub(crate) fn lieferbeginn_inquiry_key(parent: ProcessId) -> String {
+    format!("meldepflicht:{parent}")
+}
+
 /// Spawn a one-message Meldepflicht process and register it under its MaLo.
 ///
 /// No duplicate guard and no deadline. A Meldepflicht has no Antwortnachricht,
@@ -341,6 +351,8 @@ pub mod idempotency;
 mod iftsta;
 mod invoic_stellen;
 mod lf_anmeldung_gas;
+mod lieferbeginn_receipts;
+pub(crate) use lieferbeginn_receipts::has_signed_confirmation;
 mod lokationsbuendel_aenderung;
 mod mabis;
 mod msb_antworten;
@@ -481,7 +493,12 @@ where
             tenant_id,
             workflow_id.clone(),
         )
-        .with_rolle(ROLLE.try_with(Clone::clone).ok());
+        .with_rolle(
+            ROLLE
+                .try_with(|role| crate::party_registry::ahb_rolle(role).map(Into::into))
+                .ok()
+                .flatten(),
+        );
     let process_id = process.process_id();
     let identity = process.identity();
     let deadlines: Vec<Deadline> = deadlines
@@ -575,10 +592,7 @@ tokio::task_local! {
 /// records the role in its AHB spelling (`LF`, `NB`, `MSB`, …), which is what
 /// a Cedar policy decides a process read on.
 pub(crate) async fn in_rolle<F: std::future::Future>(marktrolle: &str, fut: F) -> F::Output {
-    match crate::party_registry::ahb_rolle(marktrolle) {
-        Some(rolle) => ROLLE.scope(rolle.into(), fut).await,
-        None => fut.await,
-    }
+    ROLLE.scope(marktrolle.into(), fut).await
 }
 
 #[cfg(test)]
@@ -759,37 +773,38 @@ where
     W::State: Default + serde::Serialize,
     F: FnOnce() -> W::Command,
 {
-    // ── Lookup active process(es) for business key ────────────────────────────
-    let registry = state.store.as_process_registry();
-    let identities = registry
-        .lookup_correlated(state.tenant_id, business_key)
-        .await
-        .map_err(|e| {
-            DispatchError::Engine(mako_engine::error::EngineError::store(e.to_string()))
-        })?;
+    let identity = find_identity(state, business_key, workflow_name).await?;
+    dispatch_to_identity::<W, F>(state, identity, extra_keys, make_command).await
+}
 
-    // Filter to identities belonging to the target workflow.
-    let matching: Vec<_> = identities
-        .into_iter()
-        .filter(|id| id.workflow_id.name.as_ref() == workflow_name)
-        .collect();
+async fn supplier_decision_identity(
+    state: &CommandsApiState,
+    key: &str,
+    workflow_name: &'static str,
+    payload: &serde_json::Value,
+) -> Result<mako_engine::ids::ProcessIdentity, DispatchError> {
+    let id = payload
+        .get("process_id")
+        .map(|v| {
+            serde_json::from_value(v.clone())
+                .map_err(|_| DispatchError::InvalidPayload("invalid process_id".into()))
+        })
+        .transpose()?;
+    find_correlated_identity(state, key, workflow_name, id).await
+}
 
-    let identity = match matching.len() {
-        0 => {
-            return Err(DispatchError::ProcessNotFound {
-                business_key: business_key.to_owned(),
-                workflow_name,
-            });
-        }
-        1 => matching.into_iter().next().expect("len == 1"),
-        n => {
-            return Err(DispatchError::AmbiguousProcess {
-                business_key: business_key.to_owned(),
-                count: n,
-            });
-        }
-    };
-
+async fn dispatch_to_identity<W, F>(
+    state: &CommandsApiState,
+    identity: mako_engine::ids::ProcessIdentity,
+    extra_keys: &[&str],
+    make_command: F,
+) -> Result<DispatchOutcome, DispatchError>
+where
+    W: mako_engine::workflow::Workflow,
+    W::Command: mako_engine::workflow::CommandPayload + Clone,
+    W::State: Default + serde::Serialize,
+    F: FnOnce() -> W::Command,
+{
     let process_id = identity.process_id;
     // The Belegnummern land in the same write as the command's events: an
     // answer that references only this Belegnummer has no other way back to
@@ -869,6 +884,20 @@ where
     F: FnOnce(&W::State, &mako_engine::version::FormatVersion) -> Result<W::Command, DispatchError>,
 {
     let identity = find_identity(state, business_key, workflow_name).await?;
+    dispatch_to_identity_in_version::<W, F>(state, identity, make_command).await
+}
+
+async fn dispatch_to_identity_in_version<W, F>(
+    state: &CommandsApiState,
+    identity: mako_engine::ids::ProcessIdentity,
+    make_command: F,
+) -> Result<DispatchOutcome, DispatchError>
+where
+    W: mako_engine::workflow::Workflow,
+    W::Command: mako_engine::workflow::CommandPayload + Clone,
+    W::State: Default + serde::Serialize,
+    F: FnOnce(&W::State, &mako_engine::version::FormatVersion) -> Result<W::Command, DispatchError>,
+{
     let process_id = identity.process_id;
     let format_version = identity.workflow_id.format_version.clone();
     let process = mako_engine::process::Process::<
@@ -914,6 +943,15 @@ async fn find_identity(
     business_key: &str,
     workflow_name: &'static str,
 ) -> Result<mako_engine::ids::ProcessIdentity, DispatchError> {
+    find_correlated_identity(state, business_key, workflow_name, None).await
+}
+
+async fn find_correlated_identity(
+    state: &CommandsApiState,
+    business_key: &str,
+    workflow_name: &'static str,
+    process_id: Option<mako_engine::ids::ProcessId>,
+) -> Result<mako_engine::ids::ProcessIdentity, DispatchError> {
     let identities = state
         .store
         .as_process_registry()
@@ -925,6 +963,7 @@ async fn find_identity(
     let mut matching: Vec<_> = identities
         .into_iter()
         .filter(|id| id.workflow_id.name.as_ref() == workflow_name)
+        .filter(|id| process_id.is_none_or(|expected| id.process_id == expected))
         .collect();
     match matching.len() {
         0 => Err(DispatchError::ProcessNotFound {

@@ -670,7 +670,8 @@ test-policy-db:
 test-processd-db:
     cargo test -p processd --no-default-features --features integrated --test it -- \
         --include-ignored --test-threads=1 \
-        sql_integration:: worker_integration:: rebuild:: webhook_fanout:: db_scenarios:: webhook_delivery:: klaerfall:: shadow_review::
+        sql_integration:: worker_integration:: rebuild:: webhook_fanout:: db_scenarios:: obs::antwort:: webhook_delivery:: klaerfall:: shadow_review::
+    cargo test -p makod --lib ersteinbau_recipient_outbox_reaches_processd -- --ignored
 
 # Every real-PostgreSQL suite is `#[ignore]`d and named by a `test-*-db` recipe.
 #
@@ -1293,11 +1294,7 @@ evidence-pack inputs out:
 
 # ── Profiles ──────────────────────────────────────────────────────────────────
 
-# Regenerate every profile from its BDEW MIG/AHB PDF (profiles/sources.json).
-# Needs the document mirror (`just regulatories-download`) and poppler's
-# `pdftotext`.
-#
-# Regenerate every profile from its BDEW MIG/AHB PDF
+# Regenerate binding profiles with the PDF mirror and the Poppler version in xtask/pdftotext-version
 [group('profiles')]
 import-profiles:
     cargo xtask import-profiles
@@ -1307,10 +1304,7 @@ import-profiles:
 import-profile dir:
     cargo xtask import-profiles --profile {{ dir }}
 
-# Fail when a committed profile no longer matches its source PDF; SKIPs
-# without the mirror or poppler.
-#
-# Fail when a committed profile no longer matches its PDF (skips without it)
+# Verify binding profiles against their PDFs, or their recorded provenance on an empty mirror
 [group('profiles')]
 import-profiles-check:
     cargo xtask import-profiles --check
@@ -1508,6 +1502,7 @@ build-site: wasm
 # Check diagrams, links, the deployed build, page reflow and the browser validator
 [group('site')]
 check-site: check-mermaid check-links build-site
+    cd site && npm run --silent check:receivers
     cd site && npx playwright install --only-shell chromium firefox webkit && npm run --silent check:layout && npm run --silent check:validator
     cd site && zola check
 
@@ -1600,7 +1595,7 @@ zugferd-verify: zugferd-specimen
 [group('makotest')]
 test-makotest:
     cd makotest && test -d .venv || python3 -m venv .venv
-    cd makotest && .venv/bin/pip install -q --upgrade pip 'maturin>=1.9,<2.0' pytest hypothesis ruff
+    cd makotest && .venv/bin/pip install -q --upgrade pip 'maturin>=1.9,<2.0' pytest hypothesis ruff 'standardwebhooks==1.3.0'
     cargo build --locked -p makod --bin makod
     test -x "${CARGO_TARGET_DIR:-target}/debug/makod"
     export PATH="$(cd "${CARGO_TARGET_DIR:-target}/debug" && pwd):$PATH" && cd makotest && .venv/bin/maturin develop && .venv/bin/pytest -q

@@ -105,8 +105,7 @@ pub(super) fn bytes_to_segments(bytes: &[u8]) -> Result<Vec<edifact::OwnedSegmen
 /// [`crate::Error::DtmNotAnInstant`]: a process date is the instant its German day
 /// begins (Allgemeine Festlegungen V6.1d Kap. 3.1: `2300`/`2200` UTC in Strom,
 /// `0500`/`0400` in Gas), and padding a date to `0000` states UTC midnight,
-/// which is neither. The `+` is escaped by the writer, which treats it as the
-/// EDIFACT release character.
+/// which is neither. The writer escapes the element separator `+` with `?`.
 #[cfg(any(
     feature = "utilmd",
     feature = "mscons",
@@ -217,6 +216,56 @@ macro_rules! emit_comp {
 // The macros reach the sibling builder modules through textual scope — they
 // are defined above the `mod` declarations, so no re-export is needed.
 
+/// Write one logical FTX value, using the five DE 4440 slots for SM-PKI names.
+#[cfg(any(feature = "reqote", feature = "utilmd"))]
+#[must_use = "the name may not fit in C108"]
+fn write_free_text<W: std::io::Write>(
+    writer: &mut edifact::Writer<W>,
+    qualifier: &str,
+    mut value: &str,
+) -> Result<(), crate::Error> {
+    use crate::messages::segments::{NAME_COMPONENT_WIDTH, NAME_COMPONENTS};
+
+    if !matches!(qualifier, "Z23" | "Z24") {
+        return writer
+            .write_simple("FTX", &[qualifier, "", "", value])
+            .map_err(crate::Error::write);
+    }
+
+    // Allgemeine Festlegungen 6.1d ch. 6.10 pp. 79–81: a receiver concatenates
+    // components directly. A boundary space can disappear during decoding.
+    let cannot_partition = || {
+        crate::Error::Serialize(format!(
+            "FTX+{qualifier} requires a nonempty name in at most five 512-character components without boundary spaces"
+        ))
+    };
+    if value.is_empty() || value.starts_with(' ') || value.ends_with(' ') {
+        return Err(cannot_partition());
+    }
+    let mut parts = Vec::with_capacity(NAME_COMPONENTS);
+    loop {
+        if parts.len() == NAME_COMPONENTS {
+            return Err(cannot_partition());
+        }
+        let Some((limit, _)) = value.char_indices().nth(NAME_COMPONENT_WIDTH) else {
+            parts.push(value);
+            break;
+        };
+        let split = value[..limit]
+            .char_indices()
+            .map(|(offset, c)| offset + c.len_utf8())
+            .rfind(|&at| !value[..at].ends_with(' ') && !value[at..].starts_with(' '))
+            .ok_or_else(cannot_partition)?;
+        let (part, rest) = value.split_at(split);
+        parts.push(part);
+        value = rest;
+    }
+    let elements: &[&[&str]] = &[&[qualifier], &[""], &[""], &parts];
+    writer
+        .write_composites("FTX", elements)
+        .map_err(crate::Error::write)
+}
+
 /// Resolve the DE 3055 agency for a party NAD.
 ///
 /// The issuing office follows the **MP-ID**, not the message type or a builder
@@ -258,6 +307,24 @@ pub(crate) fn agency_for(
                  DE 3055 code list (9, 293, 332) has no agency for it"
             ))
         })
+}
+
+/// Select the COM qualifier for an email address `[939]` or international phone number `[940]`.
+///
+/// # Errors
+/// Returns a serialization error when neither format admits the value.
+#[cfg(any(feature = "reqote", feature = "quotes"))]
+#[must_use = "an invalid contact cannot be sent"]
+pub fn contact_channel(value: &str) -> Result<&'static str, crate::Error> {
+    use crate::profile::formatbedingung::{FormatVerdict, evaluate};
+    for (rule, channel) in [("939", "EM"), ("940", "TE")] {
+        if evaluate(rule, value, '.') == FormatVerdict::Holds {
+            return Ok(channel);
+        }
+    }
+    Err(crate::Error::Serialize(
+        "contact_comm must be an email address or an international telephone number".into(),
+    ))
 }
 
 // ── Sub-modules ───────────────────────────────────────────────────────────────

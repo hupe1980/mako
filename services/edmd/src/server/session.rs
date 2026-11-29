@@ -1,32 +1,32 @@
-//! The `direct_push_sessions` idempotency key, shared by the four push doors.
-//!
-//! A push door stores readings and raises CloudEvents a billing recompute hangs
-//! off. The readings upsert on their primary key, so a replay costs nothing
-//! there; the events do not, so the door has to know whether it is the first
-//! request to carry this `session_id`.
-//!
-//! The key is **claimed before the work and committed after it**. Claiming is
-//! the insert itself — `ON CONFLICT DO NOTHING` over the `(tenant, session_id)`
-//! primary key, so two simultaneous requests carrying one session id cannot both
-//! read "new" and both ingest. A claim that never reaches [`commit`] stays
-//! `partial` and the next request takes it over, which keeps a wholly failed
-//! batch retryable.
-//!
-//! `malo_id` is recorded and verified, never part of the key: the table is keyed
-//! `(tenant, session_id)`, so a caller reusing one session id for a second
-//! Marktlokation is making a mistake the door has to name rather than silently
-//! file under the first MaLo.
+//! A push key binds one tenant, MaLo, ingest door and typed request.
+//! An unfinished delivery can be resumed with identical content. Only the first
+//! transaction that changes it to committed enqueues its notifications.
 
 use axum::response::{IntoResponse as _, Response};
 use mako_service::ApiError;
 use serde_json::Value;
 use time::OffsetDateTime;
 
+/// Hash the typed request so JSON whitespace and object key order do not affect retries.
+#[must_use = "the request digest binds the session to its delivery"]
+pub(crate) fn fingerprint(
+    tenant: &str,
+    malo_id: &str,
+    door: &str,
+    request: &impl serde::Serialize,
+) -> Result<String, ApiError> {
+    use sha2::{Digest as _, Sha256};
+    let bytes =
+        serde_json::to_vec(&(tenant, malo_id, door, request)).map_err(ApiError::internal)?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
 /// Identity of one push session.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Session<'a> {
     pub tenant: &'a str,
     pub session_id: &'a str,
+    pub request_sha256: &'a str,
     pub malo_id: &'a str,
     /// `direct_push_sessions.source` — the door the readings arrived through.
     pub source: &'a str,
@@ -35,17 +35,15 @@ pub(crate) struct Session<'a> {
 /// What a [`claim`] found.
 #[derive(Debug)]
 pub(crate) enum Claim {
-    /// This request owns the session: do the work, then [`commit`].
-    Claimed,
+    /// First receipt instant, shared by every attempt at this delivery.
+    Pending(OffsetDateTime),
     /// A previous request finished it — replay its recorded result.
     Committed {
         interval_count: i32,
         quality_summary: Option<Value>,
     },
-    /// A previous attempt claimed it and never committed; this request takes over.
-    Resumed,
-    /// The session id is already in use for a different Marktlokation.
-    MaloMismatch { recorded: String },
+    /// The key is bound to a different request.
+    Conflict,
 }
 
 /// Claim `session` for this request.
@@ -55,24 +53,25 @@ pub(crate) enum Claim {
 /// Returns the `sqlx::Error` unchanged. A failed claim is **not** evidence that
 /// the session is new, so a door must refuse rather than ingest.
 pub(crate) async fn claim(pool: &sqlx::PgPool, session: Session<'_>) -> Result<Claim, sqlx::Error> {
-    let claimed: Option<i32> = sqlx::query_scalar(
-        r"INSERT INTO direct_push_sessions (session_id, malo_id, source, status, tenant)
-          VALUES ($1, $2, $3, 'partial', $4)
+    let claimed: Option<OffsetDateTime> = sqlx::query_scalar(
+        r"INSERT INTO direct_push_sessions (session_id, malo_id, source, status, tenant, request_sha256)
+          VALUES ($1, $2, $3, 'partial', $4, $5)
           ON CONFLICT (tenant, session_id) DO NOTHING
-          RETURNING 1",
+          RETURNING created_at",
     )
     .bind(session.session_id)
     .bind(session.malo_id)
     .bind(session.source)
     .bind(session.tenant)
+    .bind(session.request_sha256)
     .fetch_optional(pool)
     .await?;
-    if claimed.is_some() {
-        return Ok(Claim::Claimed);
+    if let Some(arrival) = claimed {
+        return Ok(Claim::Pending(arrival));
     }
 
-    let row: (String, String, i32, Option<Value>) = sqlx::query_as(
-        r"SELECT malo_id, status, interval_count, quality_summary
+    let row: (String, String, i32, Option<Value>, OffsetDateTime) = sqlx::query_as(
+        r"SELECT request_sha256, status, interval_count, quality_summary, created_at
             FROM direct_push_sessions
            WHERE tenant = $1 AND session_id = $2",
     )
@@ -81,11 +80,9 @@ pub(crate) async fn claim(pool: &sqlx::PgPool, session: Session<'_>) -> Result<C
     .fetch_one(pool)
     .await?;
 
-    let (recorded_malo, status, interval_count, quality_summary) = row;
-    if recorded_malo != session.malo_id {
-        return Ok(Claim::MaloMismatch {
-            recorded: recorded_malo,
-        });
+    let (recorded_digest, status, interval_count, quality_summary, arrival) = row;
+    if recorded_digest != session.request_sha256 {
+        return Ok(Claim::Conflict);
     }
     if status == "committed" {
         return Ok(Claim::Committed {
@@ -93,12 +90,13 @@ pub(crate) async fn claim(pool: &sqlx::PgPool, session: Session<'_>) -> Result<C
             quality_summary,
         });
     }
-    Ok(Claim::Resumed)
+    Ok(Claim::Pending(arrival))
 }
 
 /// What [`commit`] records beside the session's identity.
 #[derive(Debug, Default)]
 pub(crate) struct Committed<'a> {
+    pub zsg_audit: &'a [crate::domain::ZsgConversionEntry],
     pub obis_code: Option<&'a str>,
     pub interval_count: i32,
     pub period_from: Option<OffsetDateTime>,
@@ -110,20 +108,15 @@ pub(crate) struct Committed<'a> {
     pub device_id: Option<&'a str>,
 }
 
-/// Mark the session committed, so a replay is recognised as one.
-///
-/// # Errors
-///
-/// Returns the `sqlx::Error` unchanged. The readings are already stored when
-/// this runs, but a lost commit breaks the idempotency the door promises: the
-/// next replay would re-raise every CloudEvent. It is a failure of the request,
-/// not a footnote to it.
+/// Commit the first successful receipt with its conversion audit and outbound events.
 pub(crate) async fn commit(
     pool: &sqlx::PgPool,
     session: Session<'_>,
     c: Committed<'_>,
+    events: &[Option<mako_service::CloudEvent>],
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    let mut tx = pool.begin().await?;
+    let result = sqlx::query(
         r"UPDATE direct_push_sessions
              SET status          = 'committed',
                  obis_code       = COALESCE($3, obis_code),
@@ -134,7 +127,7 @@ pub(crate) async fn commit(
                  raw_payload     = COALESCE($8, raw_payload),
                  transport       = COALESCE($9, transport),
                  device_id       = COALESCE($10, device_id)
-           WHERE tenant = $1 AND session_id = $2",
+           WHERE tenant = $1 AND session_id = $2 AND status = 'partial' AND request_sha256 = $11",
     )
     .bind(session.tenant)
     .bind(session.session_id)
@@ -146,9 +139,48 @@ pub(crate) async fn commit(
     .bind(c.raw_payload)
     .bind(c.transport)
     .bind(c.device_id)
-    .execute(pool)
+    .bind(session.request_sha256)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    if result.rows_affected() == 1 {
+        for e in c.zsg_audit {
+            sqlx::query(
+                r"INSERT INTO zsg_conversion_log
+                      (tenant, malo_id, obis_code_norm, span_from, span_to, outcome,
+                       previous_value, current_value, delta, register_capacity, session_id)
+                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+            )
+            .bind(&e.tenant)
+            .bind(&e.malo_id)
+            .bind(&e.obis_code_norm)
+            .bind(e.span_from)
+            .bind(e.span_to)
+            .bind(e.outcome)
+            .bind(e.previous_value)
+            .bind(e.current_value)
+            .bind(e.delta)
+            .bind(e.register_capacity)
+            .bind(&e.session_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        for event in events.iter().flatten() {
+            crate::outbox::emit_tx(&mut tx, event).await?;
+        }
+    } else {
+        // A concurrent identical commit can finish first. An erased or replaced claim
+        // carries no such evidence and must not be reported as a successful replay.
+        sqlx::query(
+            "SELECT 1 FROM direct_push_sessions WHERE tenant = $1 AND session_id = $2
+             AND request_sha256 = $3 AND status = 'committed'",
+        )
+        .bind(session.tenant)
+        .bind(session.session_id)
+        .bind(session.request_sha256)
+        .fetch_one(&mut *tx)
+        .await?;
+    }
+    tx.commit().await
 }
 
 /// The response a door owes when it cannot establish whether a session is new.
@@ -163,23 +195,22 @@ pub(crate) fn unverifiable(malo_id: &str, door: &str, e: &sqlx::Error) -> Respon
     .into_response()
 }
 
-/// The response a door owes when the session id belongs to another MaLo.
-pub(crate) fn malo_mismatch(session_id: &str, asked: &str, recorded: &str) -> Response {
-    ApiError::conflict(format!(
-        "session_id {session_id:?} is already in use for Marktlokation {recorded}, not {asked}"
-    ))
-    .into_response()
+pub(crate) fn conflict() -> Response {
+    ApiError::conflict("session_id is bound to different readings or a different ingest door")
+        .with_code("push_session_conflict")
+        .into_response()
 }
 
 /// The response a door owes when the commit record could not be written.
 ///
-/// The readings landed; what is lost is the evidence that they did, so a replay
-/// would ingest them again and re-raise the events. Reporting success would make
-/// the door's idempotency claim untrue.
-pub(crate) fn commit_failed(malo_id: &str, door: &str, e: &sqlx::Error) -> Response {
+/// The retry uses the same delivery order and can complete the missing receipt.
+pub(crate) fn commit_failed(session: Session<'_>, e: &sqlx::Error) -> Response {
+    let malo_id = session.malo_id;
+    let door = session.source;
     ApiError::internal(anyhow::anyhow!(
         "{door}: readings for MaLo {malo_id} were stored but the push session could not be \
          committed; a retry with the same session_id is safe: {e}"
     ))
+    .with_fields(serde_json::json!({ "session_id": session.session_id }))
     .into_response()
 }

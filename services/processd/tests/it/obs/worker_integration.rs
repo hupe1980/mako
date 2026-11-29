@@ -35,7 +35,7 @@ async fn pg_pool_with_connections(max_connections: u32) -> Option<(sqlx::PgPool,
         .connect(&url)
         .await
         .ok()?;
-    sqlx::migrate!("./migrations")
+    processd::pg::MIGRATOR
         .run(&pool)
         .await
         .expect("apply processd schema");

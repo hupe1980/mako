@@ -69,38 +69,46 @@ pub(crate) async fn raise_quality_warning(
     tenant: &str,
     alert: &QualityAlert<'_>,
 ) {
-    if !alert.is_warning() {
-        return;
+    if let Some(ce) = alert.event(tenant) {
+        crate::outbox::emit(pool, &ce).await;
     }
+}
 
-    let ce = mako_service::CloudEvent::new(
-        mako_service::source("edmd", tenant),
-        mako_events::messwert::READING_QUALITY_WARNING,
-        alert.malo_id,
-        serde_json::json!({
-            "malo_id": alert.malo_id,
-            "ingest_door": alert.door,
-            "sparte": alert.sparte,
-            "period_from": alert.period_from.map(|t| t.date().to_string()),
-            "period_to": alert.period_to.map(|t| t.date().to_string()),
-            "quality": alert.hampel,
-            "validation": {
-                "issue_count": alert.validation.issue_count,
-                "billing_block_count": alert.validation.billing_block_count,
-                "rules": alert.validation.rules,
-            },
-            "legal_basis": "§ 60 Abs. 1 MsbG (Aufbereitung: Plausibilisierung und Ersatzwertbildung)",
-            "recommended_action":
-                "Investigate with agentd meter-data-agent or edmd MCP get_timeseries \
-                 before the next billing run; § 60 Abs. 1 Ersatzwertbildung via \
-                 trigger_substitution where no measurement can be recovered",
-        }),
-    )
-    .extension("tenantid", tenant.to_owned())
-    .extension("correlationid", alert.correlation_id.to_owned())
-    .extension("causationid", alert.causation_id.to_owned());
+impl QualityAlert<'_> {
+    pub(crate) fn event(&self, tenant: &str) -> Option<mako_service::CloudEvent> {
+        if !self.is_warning() {
+            return None;
+        }
 
-    crate::outbox::emit(pool, &ce).await;
+        let ce = mako_service::CloudEvent::new(
+            mako_service::source("edmd", tenant),
+            mako_events::messwert::READING_QUALITY_WARNING,
+            self.malo_id,
+            serde_json::json!({
+                "malo_id": self.malo_id,
+                "ingest_door": self.door,
+                "sparte": self.sparte,
+                "period_from": self.period_from.map(|t| mako_fristen::berlin_date(t).to_string()),
+                "period_to": self.period_to.map(|t| mako_fristen::berlin_date(t - time::Duration::NANOSECOND).to_string()),
+                "quality": self.hampel,
+                "validation": {
+                    "issue_count": self.validation.issue_count,
+                    "billing_block_count": self.validation.billing_block_count,
+                    "rules": self.validation.rules,
+                },
+                "legal_basis": "§ 60 Abs. 1 MsbG (Aufbereitung: Plausibilisierung und Ersatzwertbildung)",
+                "recommended_action":
+                    "Investigate with agentd meter-data-agent or edmd MCP get_timeseries \
+                     before the next billing run; § 60 Abs. 1 Ersatzwertbildung via \
+                     trigger_substitution where no measurement can be recovered",
+            }),
+        )
+        .extension("tenantid", tenant.to_owned())
+        .extension("correlationid", self.correlation_id.to_owned())
+        .extension("causationid", self.causation_id.to_owned());
+
+        Some(ce)
+    }
 }
 
 #[cfg(test)]
@@ -132,6 +140,18 @@ mod tests {
             validation: v,
             hampel,
         }
+    }
+
+    #[test]
+    fn a_warning_uses_the_berlin_days_covered_by_the_half_open_window() {
+        use time::macros::datetime;
+        let v = validation(1, 1);
+        let mut warning = alert(&v, None);
+        warning.period_from = Some(datetime!(2026-10-24 22:00 UTC));
+        warning.period_to = Some(datetime!(2026-10-25 23:00 UTC));
+        let ce = warning.event("tenant").unwrap();
+        assert_eq!(ce.data["period_from"], "2026-10-25");
+        assert_eq!(ce.data["period_to"], "2026-10-25");
     }
 
     #[test]

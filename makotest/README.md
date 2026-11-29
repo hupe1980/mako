@@ -28,8 +28,12 @@ o = antwort_obligation(55001)  # what a Netzbetreiber owes on an Anmeldung
 o.clock_time  # '11:00' — a clock time, not n × 24 h
 o.due_at("2026-03-02T09:00:00Z")  # '2026-03-03T11:00:00+01:00'
 
-validate_edifact(utilmd_bytes, "2026-10-01").is_valid  # MIG + AHB + semantic
+report = validate_edifact(utilmd_bytes, "2026-10-01")
+report.is_valid  # receiver verdict
+report.is_sendable  # sender preflight for the entire interchange
 ```
+
+Run `makotest validate outbound.edi --on 2026-10-01 --for-sending` before dispatch. Use `--json` to see both verdicts and the rule and field behind each finding.
 
 ```python
 def test_nb_bestaetigt(nb_sim, anmeldung):

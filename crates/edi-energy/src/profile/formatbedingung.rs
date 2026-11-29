@@ -1,28 +1,9 @@
-//! Formatbedingungen `[901]`–`[999]` — what the AHB says about a *value*.
+//! Value checks for the Formatbedingungen cited by a binding AHB column.
 //!
-//! Allgemeine Festlegungen 6.1d Kap. 6.4.2: Formatbedingungen „beschreiben, in
-//! welchem Format der Wert im jeweiligen Datenelement anzugeben ist", and
-//! Kap. 6.4: „Die Nummer für eine Formatbedingung ist über alle
-//! Nachrichtentypen hinweg eindeutig" — so the same `[931]`
-//! means the same thing in UTILMD and in MSCONS. That uniqueness is why this is
-//! a registry **keyed on the number** rather than a parser of the German
-//! sentence beside it: a new AHB citing `[950]` at a new place is checked for
-//! free, and a Bedingungstext mangled by the PDF column (`[969]` is printed
-//! „Möglicher **Wer**: ≤ 1") still evaluates.
-//!
-//! A Formatbedingung never gates whether a place must appear — that is
-//! [`super::conditions::ConditionKind::Format`] evaluating to
-//! [`Truth::Neutral`], and it stays true.
-//! This module answers the other question, about the value the place carries.
-//!
-//! # What an unregistered number does
-//!
-//! [`evaluate`] returns [`FormatVerdict::Unregistered`], which the validator
-//! reads as `Unknown`: it permits and never requires, the same direction every
-//! unreadable condition takes here. The number is not lost, because
-//! `cargo xtask validate-profiles` refuses an unregistered `[9xx]` cited by a
-//! binding place at **import** time — loudly, once, against a ratchet — rather
-//! than silently on every message.
+//! Allgemeine Festlegungen 6.1d, ch. 6.4 and 6.4.2, assigns each format
+//! condition a message-independent number. Presence is evaluated separately.
+//! An unregistered condition yields [`Truth::Unknown`]. `validate-profiles`
+//! reports its affected binding operands and rejects new gaps.
 
 use super::conditions::{ConditionKind, Expr, Truth};
 
@@ -33,6 +14,8 @@ pub enum FormatVerdict {
     Holds,
     /// It does not, and this says how.
     Violated(String),
+    /// The predicate requires context from its message or profile.
+    ContextRequired,
     /// No evaluator is registered for this number.
     Unregistered,
 }
@@ -42,7 +25,7 @@ impl From<&FormatVerdict> for Truth {
         match v {
             FormatVerdict::Holds => Truth::True,
             FormatVerdict::Violated(_) => Truth::False,
-            FormatVerdict::Unregistered => Truth::Unknown,
+            FormatVerdict::Unregistered | FormatVerdict::ContextRequired => Truth::Unknown,
         }
     }
 }
@@ -79,6 +62,7 @@ pub fn evaluate(id: &str, value: &str, mark: char) -> FormatVerdict {
         "910" => {
             numeric(value, mark).map_or_else(FormatVerdict::Violated, |_| FormatVerdict::Holds)
         }
+        "911" | "941" => FormatVerdict::ContextRequired,
         "913" => between(value, mark, "1", "99999"),
         "914" => greater_than(value, mark, "0"),
         "915" => not_exactly(value, mark, "1"),
@@ -168,6 +152,7 @@ pub fn evaluate(id: &str, value: &str, mark: char) -> FormatVerdict {
         "951" => {
             id_shape::<rubo4e::identifiers::Zaehlpunktbezeichnung>(value, "a Zählpunktbezeichnung")
         }
+        "952" => device_number(value),
         "953" => {
             if matches!(
                 id_shape::<rubo4e::identifiers::MaloId>(value, ""),
@@ -196,17 +181,108 @@ pub fn evaluate(id: &str, value: &str, mark: char) -> FormatVerdict {
 /// cited by a binding place, so it is the list the ratchet runs down. It is
 /// asserted against [`evaluate`] itself rather than written beside it.
 pub const REGISTERED: &[&str] = &[
-    "902", "903", "904", "905", "906", "907", "908", "909", "910", "912", "913", "914", "915",
-    "917", "918", "922", "925", "926", "927", "929", "930", "931", "932", "933", "934", "935",
-    "937", "938", "939", "940", "942", "943", "946", "947", "948", "949", "950", "951", "953",
-    "955", "957", "959", "960", "961", "962", "963", "964", "965", "968", "969", "UB1", "UB2",
-    "UB3",
+    "902", "903", "904", "905", "906", "907", "908", "909", "910", "911", "912", "913", "914",
+    "915", "917", "918", "922", "925", "926", "927", "929", "930", "931", "932", "933", "934",
+    "935", "937", "938", "939", "940", "941", "942", "943", "946", "947", "948", "949", "950",
+    "951", "952", "953", "955", "957", "959", "960", "961", "962", "963", "964", "965", "968",
+    "969", "UB1", "UB2", "UB3",
 ];
 
 /// Whether a number has an evaluator.
 #[must_use]
 pub fn is_registered(id: &str) -> bool {
     evaluate(id, "", '.') != FormatVerdict::Unregistered
+}
+
+/// Whether this PRICAT Prüfschablone selects a published article-number catalogue for the place.
+#[must_use]
+pub fn supports_pricat_article(
+    message_type: &str,
+    release: &str,
+    ahb_version: &str,
+    pid: Option<u32>,
+    tag: &str,
+    de: &str,
+) -> bool {
+    message_type == "PRICAT"
+        && matches!((release, ahb_version), ("2.0e", "2.0f") | ("2.1", "2.1"))
+        && matches!(pid, Some(27001 | 27002))
+        && tag == "LIN"
+        && de == "7140"
+}
+
+/// Whether the message's MIG numbers this data element across one Nachricht.
+#[must_use]
+pub fn is_message_sequence(
+    message_type: &str,
+    release: &str,
+    ahb_version: &str,
+    tag: &str,
+    de: &str,
+) -> bool {
+    sequence_fields(message_type, release, ahb_version).contains(&(tag, de))
+}
+
+// IFTSTA MIG 2.1 Segmentlayout pp. 14, 25 numbers the Vorgänge per Nachricht.
+// PRICAT MIG 2.1 pp. 18, 27 does so even across its two SG17 layouts.
+// INVOIC MIG 2.8e p. 41 numbers lines per invoice. ORDERS MIG 1.4c pp. 12,
+// 64, 90, QUOTES MIG 1.3c pp. 30, 89 and REQOTE MIG 1.3c pp. 51, 53, 55
+// number the lines of the single request carried by the message.
+fn sequence_fields(
+    message_type: &str,
+    release: &str,
+    ahb_version: &str,
+) -> &'static [(&'static str, &'static str)] {
+    match (message_type, release, ahb_version) {
+        ("IFTSTA", "2.0g", "2.0h") | ("IFTSTA", "2.1", "2.1") => {
+            &[("CNI", "1490"), ("EQD", "8260")]
+        }
+        ("INVOIC", "2.8e", "1.0a" | "1.0b")
+        | ("ORDERS", "1.4b", "1.1a")
+        | ("ORDERS", "1.4c", "1.1b")
+        | ("PRICAT", "2.0e", "2.0f")
+        | ("PRICAT", "2.1", "2.1")
+        | ("QUOTES", "1.3b", "1.1")
+        | ("QUOTES", "1.3c", "1.1a")
+        | ("REQOTE", "1.3c", "1.1" | "1.2") => &[("LIN", "1082")],
+        _ => &[],
+    }
+}
+
+pub(super) struct MessagePositions(Vec<(&'static str, &'static str, usize)>);
+
+impl MessagePositions {
+    pub(super) fn new(ahb: &super::model::AhbProfile) -> Self {
+        Self(
+            sequence_fields(&ahb.message_type, &ahb.release, &ahb.ahb_version)
+                .iter()
+                .map(|&(tag, de)| (tag, de, 0))
+                .collect(),
+        )
+    }
+
+    /// Advance by the segment's wire position even when its value is missing or malformed.
+    pub(super) fn advance(&mut self, tag: &str) {
+        for (field_tag, _, position) in &mut self.0 {
+            if *field_tag == tag {
+                *position += 1;
+            }
+        }
+    }
+
+    pub(super) fn current(&self, tag: &str, de: &str) -> Option<usize> {
+        self.0.iter().find_map(|&(field_tag, field_de, position)| {
+            (field_tag == tag && field_de == de).then_some(position)
+        })
+    }
+}
+
+pub(super) fn check_position(value: &str, expected: usize) -> FormatVerdict {
+    if value.bytes().all(|b| b.is_ascii_digit()) && value.parse::<usize>() == Ok(expected) {
+        FormatVerdict::Holds
+    } else {
+        FormatVerdict::Violated(format!("has value {value:?}, expected position {expected}"))
+    }
 }
 
 /// A value satisfying `id`, for a skeleton or a fixture.
@@ -248,6 +324,7 @@ pub fn example(id: &str) -> Option<&'static str> {
         "935" => "202612310500+00",
         "939" => "info@example.de",
         "940" => "+4915112345678",
+        "941" => "9990001000631",
         "942" => "1-01-1-001",
         "943" => "1-01-1",
         "947" => "202612312300+00",
@@ -257,6 +334,7 @@ pub fn example(id: &str) -> Option<&'static str> {
         "959" => "9991000000044-01",
         "950" | "953" => "41373559241",
         "951" => "DE0000000000000000000000000000042",
+        "952" => "7ELS9636042229",
         "960" => "E0000000019",
         "961" => "C0000000011",
         _ => return None,
@@ -286,7 +364,7 @@ pub fn example(id: &str) -> Option<&'static str> {
 /// `mark` is the interchange's decimal mark, as for [`evaluate`].
 #[must_use]
 pub fn truth(expr: &Expr, value: &str, mark: char) -> Truth {
-    fold(expr, value, mark, &mut Vec::new())
+    fold(expr, &|id| evaluate(id, value, mark), &mut Vec::new())
 }
 
 /// The Formatbedingungen `value` fails in `expr`, empty unless [`truth`] is
@@ -297,15 +375,26 @@ pub fn truth(expr: &Expr, value: &str, mark: char) -> Truth {
 /// fails `[951]` and the place is still correct.
 #[must_use]
 pub fn violations(expr: &Expr, value: &str, mark: char) -> Vec<(String, String)> {
+    violations_with(expr, |id| evaluate(id, value, mark))
+}
+
+pub(super) fn violations_with(
+    expr: &Expr,
+    evaluator: impl Fn(&str) -> FormatVerdict,
+) -> Vec<(String, String)> {
     let mut failed = Vec::new();
-    if fold(expr, value, mark, &mut failed) == Truth::False {
+    if fold(expr, &evaluator, &mut failed) == Truth::False {
         failed
     } else {
         Vec::new()
     }
 }
 
-fn fold(expr: &Expr, value: &str, mark: char, failed: &mut Vec<(String, String)>) -> Truth {
+fn fold(
+    expr: &Expr,
+    evaluator: &impl Fn(&str) -> FormatVerdict,
+    failed: &mut Vec<(String, String)>,
+) -> Truth {
     match expr {
         Expr::Cond(id) => {
             if !matches!(
@@ -314,14 +403,14 @@ fn fold(expr: &Expr, value: &str, mark: char, failed: &mut Vec<(String, String)>
             ) {
                 return Truth::True;
             }
-            let v = evaluate(id, value, mark);
+            let v = evaluator(id);
             if let FormatVerdict::Violated(why) = &v {
                 failed.push((id.clone(), why.clone()));
             }
             Truth::from(&v)
         }
         Expr::Then(v) | Expr::And(v) => {
-            let vals: Vec<Truth> = v.iter().map(|e| fold(e, value, mark, failed)).collect();
+            let vals: Vec<Truth> = v.iter().map(|e| fold(e, evaluator, failed)).collect();
             if vals.contains(&Truth::False) {
                 Truth::False
             } else if vals.contains(&Truth::Unknown) {
@@ -331,14 +420,24 @@ fn fold(expr: &Expr, value: &str, mark: char, failed: &mut Vec<(String, String)>
             }
         }
         Expr::Or(v) | Expr::Xor(v) => {
-            let vals: Vec<Truth> = v.iter().map(|e| fold(e, value, mark, failed)).collect();
-            if vals.contains(&Truth::True) {
-                Truth::True
-            } else if vals.contains(&Truth::Unknown) {
-                Truth::Unknown
-            } else {
-                Truth::False
+            let start = failed.len();
+            let mut truth = Truth::False;
+            for branch in v {
+                match fold(branch, evaluator, failed) {
+                    Truth::True => {
+                        truth = Truth::True;
+                        break;
+                    }
+                    Truth::Unknown => truth = Truth::Unknown,
+                    _ => {}
+                }
             }
+            // A disjunction has findings only if every alternative fails.
+            // Enclosing conjunctions may still report independent requirements.
+            if truth != Truth::False {
+                failed.truncate(start);
+            }
+            truth
         }
     }
 }
@@ -367,6 +466,26 @@ bdew_id!(
     rubo4e::identifiers::TrId,
     rubo4e::identifiers::Zaehlpunktbezeichnung,
 );
+
+// ESTW, Informationen zur DIN 43863-5 (2012-04), ch. 2, pp. 1–4.
+// UTILMD Strom MIG S2.2, SG10 CAV, p. 351 carries the ungrouped equipment ID.
+fn device_number(value: &str) -> FormatVerdict {
+    let id = value.as_bytes();
+    let problem = if id.len() != 14 {
+        "expected a 14-character DIN 43863-5 device number"
+    } else if !matches!(id[0], b'1' | b'4'..=b'9' | b'E' | b'F') {
+        "expected an assigned DIN 43863-5 sector"
+    } else if !id[1..4].iter().all(u8::is_ascii_uppercase) {
+        "expected a three-letter manufacturer code (A–Z)"
+    } else if !id[4..6].iter().all(u8::is_ascii_hexdigit) || id[4..6].eq_ignore_ascii_case(b"FF") {
+        "expected a hexadecimal production block from 00 to FE"
+    } else if !id[6..].iter().all(u8::is_ascii_digit) {
+        "expected eight decimal digits in the serial number"
+    } else {
+        return FormatVerdict::Holds;
+    };
+    FormatVerdict::Violated(format!("is {value:?}, {problem}"))
+}
 
 fn id_shape<T: BdewId>(value: &str, what: &str) -> FormatVerdict {
     match T::parse(value) {
@@ -744,6 +863,15 @@ fn zzz_utc(value: &str) -> FormatVerdict {
     }
 }
 
+/// The communication address format selected by DE3155 of the same COM.
+pub(super) fn contact_rule(channel: &str) -> Option<&'static str> {
+    match channel {
+        "EM" => Some("939"),
+        "TE" | "FX" | "AJ" | "AL" => Some("940"),
+        _ => None,
+    }
+}
+
 /// `[939]` „Die Zeichenkette muss die Zeichen @ und . enthalten".
 ///
 /// Deliberately the AHB's own test and not an address grammar: a stricter
@@ -818,6 +946,36 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "iftsta")]
+    #[test]
+    fn iftsta_vorgangsnummer_counters_are_independent() {
+        let profile = crate::ReleaseRegistry::global()
+            .profiles_for(crate::MessageType::Iftsta)
+            .find(|p| p.release().as_str() == "2.1")
+            .unwrap();
+        let mut positions = MessagePositions::new(&profile.ahb);
+        positions.advance("CNI");
+        positions.advance("EQD");
+        positions.advance("CNI");
+        assert_eq!(positions.current("EQD", "8260"), Some(1));
+        assert_eq!(positions.current("CNI", "1490"), Some(2));
+        assert_eq!(positions.current("CNI", "8260"), None);
+    }
+
+    #[test]
+    fn a_nested_alternative_only_reports_its_failures_when_all_branches_fail() {
+        for alternative in ["902", "911"] {
+            // At zero [903] fails, [902] holds, and [911] needs its message.
+            // Neither alternative makes [903] an independent reason to refuse.
+            let expr = Expr::parse(&format!("([903] ∨ [{alternative}]) ∧ [914]")).unwrap();
+            let ids: Vec<_> = violations(&expr, "0", '.')
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+            assert_eq!(ids, ["914"]);
+        }
+    }
+
     #[test]
     fn registered_is_the_list_evaluate_answers() {
         // Not a second enumeration: every number 901–999 and every `UB` the
@@ -833,14 +991,12 @@ mod tests {
 
     #[test]
     fn an_unregistered_number_is_unregistered_and_not_a_violation() {
-        // `[952]` Gerätenummer nach DIN 43863-5 has no evaluator: the value
-        // must permit, never refuse.
         assert_eq!(
-            evaluate("952", "anything", '.'),
+            evaluate("999", "anything", '.'),
             FormatVerdict::Unregistered
         );
         assert_eq!(Truth::from(&FormatVerdict::Unregistered), Truth::Unknown);
-        assert!(!is_registered("952"));
+        assert!(!is_registered("999"));
         assert!(is_registered("931"));
     }
 
@@ -850,6 +1006,10 @@ mod tests {
         // so a placeholder that stops satisfying its own condition is a test
         // failure rather than a skeleton the Prüfschablone refuses.
         for id in REGISTERED {
+            if evaluate(id, "", '.') == FormatVerdict::ContextRequired {
+                assert_eq!(Truth::from(&evaluate(id, "", '.')), Truth::Unknown);
+                continue;
+            }
             let Some(v) = example(id) else {
                 panic!("[{id}] is registered but has no example");
             };
@@ -860,10 +1020,39 @@ mod tests {
             );
         }
         assert_eq!(
-            example("952"),
+            example("999"),
             None,
             "an unregistered number has no example"
         );
+    }
+
+    #[test]
+    fn device_number_checks_the_four_fields_on_the_wire() {
+        // BDEW UTILMD Strom MIG S2.2 p. 351 and BSI TR-03109-1 v1.1 §5.4 p. 112.
+        for value in [
+            "7ELS9636042229",
+            "EBSI0063539421",
+            "1EMH0002882156",
+            "FELSFE00000000",
+        ] {
+            holds("952", value);
+        }
+        for value in [
+            "E BSI 00 63539421",
+            "ebsi0063539421.sm",
+            "8465929523",
+            "0ELS9636042229",
+            "2ELS9636042229",
+            "GELS9636042229",
+            "7EL59636042229",
+            "7ELß9636042229",
+            "7ELSFF36042229",
+            "7ELSff36042229",
+            "7ELSG036042229",
+            "7ELS963604222X",
+        ] {
+            violated("952", value);
+        }
     }
 
     #[test]

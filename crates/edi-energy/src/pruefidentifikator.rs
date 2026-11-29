@@ -2,17 +2,10 @@ use std::{fmt, str::FromStr};
 
 use crate::Error;
 
-/// A validated EDI@Energy Pruefidentifikator (document-identifier code).
-///
-/// Pruefidentifikatoren are 5-digit decimal codes that identify the business
-/// process variant of an EDI@Energy message (e.g. `11001` for a UTILMD
-/// grid-connection registration, `21001` for an MSCONS day-ahead report).
-///
-/// The valid range is `10000–99999` (all 5-digit decimal numbers).
-/// The value is extracted from element 1 of the BGM segment.
+/// A five-digit Prüfidentifikator. The selected AHB profile determines which codes it covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(transparent))]
+#[cfg_attr(feature = "serde", serde(try_from = "u32"))]
 pub struct Pruefidentifikator(u32);
 
 impl Pruefidentifikator {
@@ -41,6 +34,14 @@ impl Pruefidentifikator {
     }
 }
 
+impl TryFrom<u32> for Pruefidentifikator {
+    type Error = Error;
+
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
 impl fmt::Display for Pruefidentifikator {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:05}", self.0)
@@ -50,20 +51,14 @@ impl fmt::Display for Pruefidentifikator {
 impl FromStr for Pruefidentifikator {
     type Err = Error;
 
-    /// Parse a `Pruefidentifikator` from a decimal string.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::InvalidPruefidentifikatorRange`] when the value is out of
-    /// range, or [`Error::InvalidPruefidentifikatorFormat`] when the string is not a
-    /// decimal integer.
-    ///
+    /// Parse five ASCII digits in the inclusive range 10000–99999.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        s.parse::<u32>()
-            .map_err(|_| Error::InvalidPruefidentifikatorFormat {
+        if s.len() != 5 || !s.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(Error::InvalidPruefidentifikatorFormat {
                 raw_value: s.to_owned(),
-            })
-            .and_then(Self::new)
+            });
+        }
+        Self::new(s.parse().expect("five ASCII digits fit in u32"))
     }
 }
 

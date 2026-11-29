@@ -26,7 +26,6 @@
 
 use crate::state::AppState;
 use rust_decimal::Decimal;
-use std::str::FromStr as _;
 use std::sync::Arc;
 
 use crate::pg::{PgNeLoRepository, PgTechnischeRessourceRepository, PgTrancheRepository};
@@ -46,6 +45,32 @@ use tracing::{debug, warn};
 /// Extension.  `None` means signature verification is disabled.
 #[derive(Clone, Debug)]
 pub struct InboundWebhookSecret(pub Option<String>);
+
+/// A signed fan-out must preserve the identity and provenance of its upstream invoice.
+fn invoice_identity(event: &InboundMakoEvent, signature_verified: bool) -> Result<(), ApiError> {
+    let pid = event.data["pid"]
+        .as_u64()
+        .and_then(|p| u32::try_from(p).ok());
+    let actionable = |p| mako_markt::cloudevents::invoice_receipt_pid(p) || p == 29_001;
+    if event.ce_type != mako_events::mako::PROCESS_INITIATED
+        || !pid.is_some_and(actionable) && !event.makopid.is_some_and(actionable)
+    {
+        return Ok(());
+    }
+    if !signature_verified {
+        return Err(ApiError::unauthorized(
+            "invoice events require an authenticated makod delivery",
+        )
+        .with_code("invoice_receipt_unverified"));
+    }
+    if event.process_id().is_none() || event.makopid.is_some() && event.makopid != pid {
+        return Err(ApiError::unprocessable(
+            "invoice event requires its process UUID and matching PID",
+        )
+        .with_code("invoice_identity_invalid"));
+    }
+    Ok(())
+}
 
 /// `POST /api/v1/mako/events`
 ///
@@ -81,6 +106,24 @@ pub async fn ingest_event(
         }
     };
 
+    if let Err(error) = invoice_identity(&event, secret.0.is_some()) {
+        return error.into_response();
+    }
+    let process_id_for_vs = event.process_id();
+    let assignment_event = event
+        .makopid
+        .is_some_and(|pid| match event.ce_type.as_str() {
+            mako_events::mako::PROCESS_INITIATED => ANMELDUNG_PIDS.contains(&pid),
+            mako_events::mako::PROCESS_COMPLETED => {
+                ANMELDUNG_BESTAETIGT_PIDS.contains(&pid) || ANMELDUNG_ABGELEHNT_PIDS.contains(&pid)
+            }
+            _ => false,
+        });
+    if assignment_event && process_id_for_vs.is_none() {
+        return ApiError::unprocessable("an Anmeldung event requires its process UUID in subject")
+            .with_code("invalid_process_subject")
+            .into_response();
+    }
     debug!(
         event_id = %event.id,
         ce_type = %event.ce_type,
@@ -121,7 +164,7 @@ pub async fn ingest_event(
         }
     }
 
-    // 4. Re-emit as MarktEvent enriched with the tenant GLN as source.
+    // 4. Re-emit as MarktEvent enriched with the deployment tenant in the source.
     //
     // Phase 1 — capture values needed for VersorgungsStatus derivation before
     // event fields are moved into MarktEvent.
@@ -131,68 +174,10 @@ pub async fn ingest_event(
     let data_for_vs = event.data.clone();
     // The makod process UUID is the CloudEvent *subject*, not its `id`: the id
     // names a delivery envelope, `last_process_id` names the market process.
-    let process_id_for_vs = event.process_id();
 
-    let marktrole = marktrole_from_workflow(event.makoworkflow.as_deref());
-    let markt_event = MarktEvent::new(
-        &state.tenant,
-        event.ce_type,
-        event.subject.unwrap_or_else(|| event.id.clone()),
-        event.data,
-    )
-    .with_extensions(EventExtensions {
-        marktrole,
-        makoconvid: event.makoconvid,
-        makopid: event.makopid,
-        makoworkflow: event.makoworkflow,
-        // B10: forward W3C Trace Context unchanged so subscribers can continue
-        // the distributed trace without re-sampling.
-        traceparent: event.traceparent,
-        tracestate: event.tracestate,
-        ..Default::default()
-    });
+    let markt_event = event.into_markt_event(&state.tenant);
 
-    // 5. Derive VersorgungsStatus from supply-state-changing CloudEvents.
-    //
-    // Event → action mapping (GPKE BK6-24-174 + GeLi Gas 3.0 (BK7-24-01-009)):
-    //
-    // Supply is a list of `lf_zuordnung` rows carrying a `status`, not a pair of
-    // columns: a tranchierte MaLo has several `Aktiv` suppliers at once. The
-    // transitions below move rows between `Angekuendigt` and `Aktiv`.
-    //
-    //   process.initiated  + PID 55001/55077/44001
-    //     → announce_lf_next: insert an `Angekuendigt` row
-    //       (NB side: new_supplier + process_date from ProcessInitiated payload).
-    //       The *first* announcement wins — see announce_lf_next_tx.
-    //
-    //   process.completed  + PID 55002/55078/44002 (Bestätigung Anmeldung)
-    //     → confirm_supply: the `Angekuendigt` row becomes `Aktiv`
-    //
-    //   process.completed  + PID 55003/55080/44003 (Ablehnung Anmeldung)
-    //     → clear_lf_next: delete the `Angekuendigt` rows
-    //
-    //   process.completed  + PID 55005/44005 (Bestätigung Lieferende), 55008
-    //                        (Zustimmung zum Lieferende von NB an LF) or 55007
-    //                        with ohne_antwort (Beendigung aufgrund fehlender
-    //                        Antwort, GPKE Teil 2 Kap. 2.5.2.2 Nr. 3)
-    //     → end_supply: delete the `Aktiv` rows, lieferstatus = Unbeliefert
-    //       (any `Angekuendigt` row survives for the pending transition);
-    //       when no successor is announced, emit de.mako.markt.versorgung.gap-detected
-    //       — the §38 EnWG gap-closure trigger consumed by processd
-    //
-    //   process.completed  + PID 55013/44013 (Anmeldung/Zuordnung EOG)
-    //     → begin_eog_supply: the E/G becomes the supplier of record
-    //       (lieferstatus = Ersatzversorgung/Grundversorgung per data.eog_art,
-    //        eog_seit = data.process_date — anchors the §38 Abs. 4 3-month clock);
-    //       emits de.mako.markt.versorgung.eog-begonnen
-    //
-    // The CE subject is always the process UUID — malo_id is extracted from
-    // the data payload.  All actions are idempotent under at-least-once delivery.
-    // Every failure rolls the whole transaction back — including the idempotency
-    // marker — so makod redelivers instead of leaving the projection behind.
-    // The WiM MSB Zuordnung is keyed on the MeLo, so it runs beside the MaLo
-    // supply-state derivation rather than inside it — on the same transaction,
-    // so it commits with the idempotency marker or not at all.
+    // The deduplication marker, projections and fan-out commit together so makod can retry a failed apply.
     if let Err(e) = derive_msb_zuordnung(
         &mut tx,
         &state.tenant,
@@ -670,19 +655,34 @@ pub async fn derive_supply_state(
         if lf_mp_id_next.is_some() && nb_mp_id.is_none() {
             ohne_nb("announced Lieferbeginn");
         }
-        if let (Some(lf_mp_id_next), Some(nb_mp_id)) = (lf_mp_id_next, nb_mp_id.as_deref()) {
+        // GPKE 55077 distinguishes the whole MaLo (ZW0) from a Tranche (ZW1/ZW2).
+        // processd still receives the Anmeldung for review when its percentage is unresolved.
+        let share = if pid == 55_077 {
+            match data
+                .get("transaktionsgrund_ergaenzung")
+                .and_then(|v| v.as_str())
+            {
+                Some("ZW0") => Some(Decimal::ONE_HUNDRED),
+                Some("ZW2") => data
+                    .get("tranchengroesse_prozent")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(edi_energy::utilmd_codes::prozent_hundertstel)
+                    .map(|share| Decimal::new(i64::from(share), 2)),
+                _ => None,
+            }
+        } else {
+            Some(Decimal::ONE_HUNDRED)
+        };
+        if share.is_none() {
+            warn!(pid, ?process_id, malo_id = %malo_str, "Anmeldung has no resolved percentage for supply projection");
+        }
+        if let (Some(lf_mp_id_next), Some(nb_mp_id), Some(prozent)) =
+            (lf_mp_id_next, nb_mp_id.as_deref(), share)
+        {
             let lf_next_lieferbeginn = data
                 .get("process_date")
                 .and_then(|v| v.as_str())
                 .and_then(parse_civil_date);
-            // The share the Anmeldung registers — `SG8` Tranchengröße
-            // (`9991000002090`). Absent on an untranchierte Marktlokation,
-            // which is the whole of it.
-            let prozent = data
-                .get("prozentsatz")
-                .and_then(|v| v.as_str())
-                .and_then(|s| Decimal::from_str(s).ok())
-                .unwrap_or(Decimal::ONE_HUNDRED);
             let tranche_id = data.get("tranche_id").and_then(|v| v.as_str());
             transitioned = Vs::announce_lf_next_tx(
                 conn,
@@ -706,22 +706,16 @@ pub async fn derive_supply_state(
         PgMaloRepository::patch_typenmerkmal_tx(conn, &malo_id, bilanzierungsmethode, fallgruppe)
             .await?;
     } else if is_completed && ANMELDUNG_BESTAETIGT_PIDS.contains(&pid) {
-        // Bestätigung Anmeldung — promote *this* supplier's announcement. The
-        // Marktlokation may carry several (a tranchierte one always does), so
-        // the confirmation names whose it is rather than „the pending one".
-        // The Bestätigung usually names no supplier, and it does not have to:
-        // „the pending announcement" is well defined while there is one. Only a
-        // Marktlokation carrying several — which a tranchierte one does — needs
-        // the payload to say which, and `confirm_supply_tx` declines rather
-        // than pick.
         let confirmed = data.get("new_supplier").and_then(|v| v.as_str());
-        transitioned = Vs::confirm_supply_tx(conn, &malo_id, tenant, confirmed, process_id).await?;
+        let fall_b = data
+            .get("lfa_lieferende")
+            .and_then(|v| v.as_str())
+            .and_then(parse_civil_date);
+        transitioned =
+            Vs::confirm_supply_tx(conn, &malo_id, tenant, confirmed, process_id, fall_b).await?;
         if !transitioned {
-            warn!(
-                malo_id = %malo_str, pid,
-                "event_ingest: Bestätigung matched no single pending announcement — either \
-                 already confirmed, or several are pending and the payload names none"
-            );
+            debug!(malo_id = %malo_str, pid, ?process_id, "no pending assignment for this confirmation");
+            return Ok(events);
         }
 
         // **Fall b** — the Altlieferant answered the Abmeldeanfrage with its own,
@@ -732,10 +726,6 @@ pub async fn derive_supply_state(
         // same way. This is the only place that can see it: the LFA's answer
         // states one end and the Anmeldung the other, and no single message
         // carries both.
-        let fall_b = data
-            .get("lfa_lieferende")
-            .and_then(|v| v.as_str())
-            .and_then(parse_civil_date);
         let zuordnungsbeginn = data
             .get("process_date")
             .and_then(|v| v.as_str())
@@ -802,13 +792,15 @@ pub async fn derive_supply_state(
                 r#"SELECT
                        EXISTS (SELECT 1 FROM lf_zuordnung z
                                WHERE z.malo_id = v.malo_id AND z.tenant = v.tenant
-                                 AND z.status = 'Aktiv') AS still_supplied,
+                                 AND z.status <> 'Angekuendigt'
+                                 AND (z.zuordnungsbeginn IS NULL OR z.zuordnungsbeginn <= v.lieferende + 1)
+                                 AND (z.zuordnungsende IS NULL OR z.zuordnungsende >= v.lieferende + 1)) AS still_supplied,
                        EXISTS (SELECT 1 FROM lf_zuordnung z
                                WHERE z.malo_id = v.malo_id AND z.tenant = v.tenant
-                                 AND z.status = 'Angekuendigt') AS has_next,
+                                 AND (z.status = 'Angekuendigt' OR z.zuordnungsbeginn > v.lieferende)) AS has_next,
                        (SELECT min(z.zuordnungsbeginn) FROM lf_zuordnung z
                         WHERE z.malo_id = v.malo_id AND z.tenant = v.tenant
-                          AND z.status = 'Angekuendigt') AS next_beginn,
+                          AND (z.status = 'Angekuendigt' OR z.zuordnungsbeginn > v.lieferende)) AS next_beginn,
                        v.lieferende, v.nb_mp_id
                    FROM versorgungsstatus v
                    WHERE v.malo_id = $1 AND v.tenant = $2"#,
@@ -945,12 +937,6 @@ pub async fn derive_supply_state(
             }),
         );
     } else if is_completed && ANMELDUNG_ABGELEHNT_PIDS.contains(&pid) {
-        // Ablehnung Anmeldung: reset the announced future Lieferant so no
-        // consumer acts on a switch that will not happen — and so the next
-        // supplier's Anmeldung is not rejected against a stale announcement.
-        // Only the refused supplier's own announcement is dropped: a competing
-        // Anmeldung the NB has not ruled on yet must survive its rival's
-        // Ablehnung.
         let refused = data.get("new_supplier").and_then(|v| v.as_str());
         transitioned = Vs::clear_lf_next_tx(conn, &malo_id, tenant, refused, process_id).await?;
     }
@@ -1009,8 +995,9 @@ async fn versorgung_changed(
                                'tranche_id',       z.tranche_id,
                                'status',           z.status,
                                'zuordnungsbeginn', to_char(z.zuordnungsbeginn, 'YYYY-MM-DD'),
-                               'zuordnungsende',   to_char(z.zuordnungsende, 'YYYY-MM-DD')
-                           ) ORDER BY z.status, z.lf_mp_id)
+                               'zuordnungsende',   to_char(z.zuordnungsende, 'YYYY-MM-DD'),
+                               'process_id',       z.process_id
+                           ) ORDER BY z.status, z.lf_mp_id, z.tranche_id, z.process_id, z.id)
                     FROM lf_zuordnung z
                     WHERE z.malo_id = v.malo_id AND z.tenant = v.tenant
                 ), '[]'::jsonb) AS zuordnungen,
@@ -1078,20 +1065,6 @@ async fn versorgung_changed(
     }))
 }
 
-/// Derive the canonical `marktrole` value from the `makoworkflow` CE extension.
-///
-/// The mapping is based on the workflow naming convention (kebab-case).
-///
-/// | Pattern | Role | Example workflows |
-/// |---|---|---|
-/// | ends with `-lf` | `"LF"` | `gpke-sperrung-lf`, `geli-gas-stornierung-lf` |
-/// | contains `-lf-` (infix) | `"LF"` | `gpke-lf-anmeldung`, `gpke-lf-abmeldung` |
-/// | starts with `wim-` | `"MSB"` | `wim-device-change`, `wim-gas-anmeldung` |
-/// | starts with `mabis-` | `"BIKO"` | `mabis-clearingliste` |
-/// | everything else | `"NB"` | `gpke-supplier-change`, `geli-gas-sperrung-nb` |
-///
-/// Returns `None` when `workflow_name` is absent or empty (legacy outbox
-/// messages that predate the `makoworkflow` extension).
 /// Parse a civil date from either ISO extended (`YYYY-MM-DD`) or the EDIFACT
 /// DTM basic form (`YYYYMMDD`).
 fn parse_civil_date(s: &str) -> Option<time::Date> {
@@ -1100,23 +1073,6 @@ fn parse_civil_date(s: &str) -> Option<time::Date> {
     }
     let fmt = time::macros::format_description!("[year][month][day]");
     time::Date::parse(s, &fmt).ok()
-}
-
-pub(crate) fn marktrole_from_workflow(workflow_name: Option<&str>) -> Option<String> {
-    let name = workflow_name.filter(|s| !s.is_empty())?;
-    let role = if name.ends_with("-lf") || name.contains("-lf-") {
-        // "-lf" suffix:  gpke-sperrung-lf, geli-gas-stornierung-lf, …
-        // "-lf-" infix:  gpke-lf-anmeldung, gpke-lf-abmeldung, …
-        "LF"
-    } else if name.starts_with("wim-") {
-        "MSB"
-    } else if name.starts_with("mabis-") {
-        "BIKO"
-    } else {
-        // gpke-*, geli-gas-*, gabi-gas-*, dvgw-* — NB is the default
-        "NB"
-    };
-    Some(role.to_owned())
 }
 
 /// Apply a GPKE Teil 4 / GeLi Gas Stammdatenänderung to the typed columns of the
@@ -1310,81 +1266,25 @@ async fn apply_object_stammdaten(
 
 #[cfg(test)]
 mod tests {
-    use super::marktrole_from_workflow;
-
     #[test]
-    fn lf_suffix_maps_to_lf() {
-        assert_eq!(
-            marktrole_from_workflow(Some("gpke-sperrung-lf")),
-            Some("LF".into())
-        );
-        assert_eq!(
-            marktrole_from_workflow(Some("geli-gas-stornierung-lf")),
-            Some("LF".into())
-        );
-        assert_eq!(
-            marktrole_from_workflow(Some("gpke-ankuendigung-zuordnung-lf")),
-            Some("LF".into())
-        );
-    }
-
-    #[test]
-    fn lf_infix_maps_to_lf() {
-        assert_eq!(
-            marktrole_from_workflow(Some("gpke-lf-anmeldung")),
-            Some("LF".into())
-        );
-        assert_eq!(
-            marktrole_from_workflow(Some("gpke-lf-abmeldung")),
-            Some("LF".into())
-        );
-    }
-
-    #[test]
-    fn wim_prefix_maps_to_msb() {
-        assert_eq!(
-            marktrole_from_workflow(Some("wim-device-change")),
-            Some("MSB".into())
-        );
-        assert_eq!(
-            marktrole_from_workflow(Some("wim-gas-anmeldung")),
-            Some("MSB".into())
-        );
-        assert_eq!(
-            marktrole_from_workflow(Some("wim-insrpt")),
-            Some("MSB".into())
-        );
-    }
-
-    #[test]
-    fn mabis_prefix_maps_to_biko() {
-        assert_eq!(
-            marktrole_from_workflow(Some("mabis-bilanzkreisabrechnung")),
-            Some("BIKO".into())
-        );
-    }
-
-    #[test]
-    fn gpke_and_gas_map_to_nb() {
-        for name in &[
-            "gpke-supplier-change",
-            "gpke-sperrung",
-            "gpke-konfiguration",
-            "geli-gas-lieferbeginn",
-            "geli-gas-sperrung-nb",
-            "gabi-gas-mmma",
-        ] {
-            assert_eq!(
-                marktrole_from_workflow(Some(name)),
-                Some("NB".into()),
-                "expected NB for {name}"
-            );
-        }
-    }
-
-    #[test]
-    fn none_and_empty_return_none() {
-        assert_eq!(marktrole_from_workflow(None), None);
-        assert_eq!(marktrole_from_workflow(Some("")), None);
+    fn invoice_fanout_requires_verified_upstream_identity() {
+        let mut event: super::InboundMakoEvent = serde_json::from_value(serde_json::json!({
+            "id": "delivery", "source": "/makod", "specversion": "1.0",
+            "type": mako_events::mako::PROCESS_INITIATED, "time": "2026-03-31T22:30:00Z",
+            "subject": uuid::Uuid::new_v4(), "data": {"pid": 31002}
+        }))
+        .unwrap();
+        assert!(super::invoice_identity(&event, false).is_err());
+        assert!(super::invoice_identity(&event, true).is_ok());
+        event.makopid = Some(31003);
+        assert!(super::invoice_identity(&event, true).is_err());
+        event.makopid = Some(31002);
+        event.subject = None;
+        assert!(super::invoice_identity(&event, true).is_err());
+        event.makopid = None;
+        event.data = serde_json::json!({"pid": 29001});
+        assert!(super::invoice_identity(&event, false).is_err());
+        event.data = serde_json::json!({"pid": 55001});
+        assert!(super::invoice_identity(&event, false).is_ok());
     }
 }

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { RolleProvider } from "../app/rollen";
 import { createDeskRouter } from "../app/router";
 import { vergessen } from "../data/verweigert";
+import { ladeSprache, setSprache } from "../i18n";
 
 // A Freigabe shows what approving would send: processd's rehearsal of the
 // decision, rendered by makod's door with the AHB names; the approval names
@@ -33,6 +34,7 @@ async function open(path: string) {
 
 afterEach(() => {
   cleanup();
+  setSprache("de");
   document.body.innerHTML = "";
   vi.unstubAllGlobals();
   vergessen();
@@ -95,7 +97,7 @@ const proposal = (urteil: string) => ({
 function stub(
   posts: { url: string; body: unknown; type: string | null }[],
   wartend: unknown = null,
-  opts: { probeAbgelehnt?: boolean; entscheidung?: Response } = {},
+  opts: { probeAbgelehnt?: boolean; entscheidung?: Response; grund?: string } = {},
 ) {
   vi.stubGlobal(
     "fetch",
@@ -124,7 +126,17 @@ function stub(
       let result: unknown = {};
       if (m.method === "tools/call") {
         if (m.params.name === "list_pending_approvals")
-          result = { structuredContent: { freigaben: [freigabe], count: 1, saturated: false } };
+          result = {
+            structuredContent: {
+              freigaben: [
+                opts.grund
+                  ? { ...freigabe, pid: 55077, art: "eskaliert", antwort: null, grund: opts.grund }
+                  : freigabe,
+              ],
+              count: 1,
+              saturated: false,
+            },
+          };
         else if (m.params.name === "rehearse_decision")
           result = {
             structuredContent: {
@@ -149,6 +161,47 @@ function stub(
 }
 
 describe("a Freigabe's rendering", () => {
+  it.each([
+    [
+      "supplier_end_unresolved: The reported end cannot be confirmed.",
+      "Prüfe das Lieferende des bisherigen Lieferanten, den Eingang seiner Antwort, den Transaktionsgrund und die Messeinrichtung, bevor du die Anmeldung bestätigst.",
+    ],
+    [
+      "tranche_percentage_unresolved: Resolve the Tranchengröße of the Anmeldung.",
+      "Klär die Tranchengröße, bevor du die bisherigen Lieferanten anfragst.",
+    ],
+    [
+      "tranche_notice_roster: Review all incumbent suppliers and their shares together.",
+      "Prüfe alle bisherigen Lieferanten und ihre Anteile zum Zuordnungsbeginn, bevor du die Information versendest.",
+    ],
+    [
+      "tranche_competing_registration: Another Anmeldung is pending on this MaLo.",
+      "Prüfe die weitere offene Anmeldung auf dieser Marktlokation, bevor du über die neue Tranche entscheidest.",
+    ],
+  ])("localizes the supplier finding and discloses its evidence: %s", async (raw, sentence) => {
+    stub([], null, { grund: raw });
+    await open("/freigaben");
+    expect(await screen.findByRole("heading", { name: sentence })).toBeTruthy();
+    const details = screen.getByText(raw).closest("details");
+    if (!details) throw new Error("The service reason needs a disclosure");
+    expect(details.open).toBe(false);
+    fireEvent.click(within(details).getByText("Details"));
+    expect(details.open).toBe(true);
+  });
+
+  it("keeps an ambiguous supplier assignment and its evidence visible across a language change", async () => {
+    const raw = "supplier_assignment_ambiguous: More than one incumbent on the assignment date.";
+    stub([], null, { grund: raw });
+    await open("/freigaben");
+    expect(await screen.findByRole("heading", { name: /Klär, welcher Lieferant/ })).toBeTruthy();
+    await ladeSprache("en");
+    act(() => setSprache("en"));
+    expect(
+      await screen.findByRole("heading", { name: /Identify the incumbent supplier/ }),
+    ).toBeTruthy();
+    expect(screen.getByText(raw).closest("details")).toBeTruthy();
+  });
+
   it("shows the message approving would send, and approves that body by its hash", async () => {
     const posts: { url: string; body: unknown; type: string | null }[] = [];
     stub(posts);

@@ -117,7 +117,11 @@ fn the_beendigung_zuordnung_answer_is_dispatched() {
             document_date: "20260820".to_owned(),
             process_date: "20260901".to_owned(),
             message_ref: MessageRef::new("BEEND-001"),
-            vorgang: Box::new(mako_gpke::LfVorgangsdaten::default()),
+            vorgang: Box::new(mako_gpke::LfVorgangsdaten {
+                transaktionsgrund: Some("E03".into()),
+                vorgangsnummer: Some("BEEND-001-TX".into()),
+                ..Default::default()
+            }),
             validation_passed: true,
             validation_errors: vec![],
         },
@@ -151,7 +155,11 @@ fn a_stated_lieferendedatum_replaces_the_requested_one() {
             document_date: "20260820".to_owned(),
             process_date: "20260901".to_owned(),
             message_ref: MessageRef::new("BEEND-002"),
-            vorgang: Box::new(mako_gpke::LfVorgangsdaten::default()),
+            vorgang: Box::new(mako_gpke::LfVorgangsdaten {
+                transaktionsgrund: Some("E03".into()),
+                vorgangsnummer: Some("BEEND-002-TX".into()),
+                ..Default::default()
+            }),
             validation_passed: true,
             validation_errors: vec![],
         },

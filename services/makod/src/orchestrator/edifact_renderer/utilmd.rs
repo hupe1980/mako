@@ -317,6 +317,13 @@ pub(super) fn render_utilmd(
         }
     }
 
+    if let Some(day) = &u.uet_lieferanmeldung {
+        tx = tx.date(
+            edi_energy::utilmd_codes::dtm::UET_LIEFERANMELDUNG,
+            normalise_date(day),
+        );
+    }
+
     // `SG4 SG6 RFF+TN` — „Referenz Vorgangsnummer (aus Anfragenachricht)",
     // Muss on every Antwortnachricht (UTILMD AHB Strom 2.2 / Gas 1.2). The
     // answer's own `IDE+24` must be a fresh number, so this is the only thing
@@ -813,10 +820,13 @@ fn render_utilmd_liste(
     let mt = "UTILMD";
     let pid = u.pid;
     fn required<'a>(value: &'a Option<String>, field: &str) -> Result<&'a str, RenderError> {
-        value.as_deref().ok_or_else(|| RenderError::MissingField {
-            message_type: "UTILMD".into(),
-            field: field.into(),
-        })
+        value
+            .as_deref()
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| RenderError::MissingField {
+                message_type: "UTILMD".into(),
+                field: field.into(),
+            })
     }
 
     let sender = u.sender.as_str();
@@ -917,7 +927,7 @@ fn render_utilmd_liste(
         {
             member = member.referenz_vorgangsnummer(referenz);
         }
-        builder = member.done();
+        builder = member.stammdaten("Z01").rff("Z18", malo).done().done();
     }
 
     // A list this participant distributes: one `IDE+24` per Marktlokation (or
@@ -1494,7 +1504,7 @@ pub(crate) fn utilmd_gate_check(
     let rendered = render_utilmd(&pending.payload, &msg).map_err(|e| e.to_string())?;
     let parsed = edi_energy::parse(&rendered.bytes).map_err(|e| e.to_string())?;
     let report = parsed
-        .validate_on_date(mako_fristen::heute())
+        .validate_on_date(super::outbound_profile_date(&msg, mako_fristen::heute()))
         .map_err(|e| e.to_string())?;
     Ok(UtilmdGateCheck {
         findings: report.sending_refusals().cloned().collect(),

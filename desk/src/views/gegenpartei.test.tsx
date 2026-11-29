@@ -46,7 +46,7 @@ const akte = (quote: number | null) => ({
   ablehnungen: [
     { code: "A16", codeliste: "E_3005", bedeutung: "Marktlokation nicht im Netzgebiet", anzahl: 1 },
   ],
-  ausserhalb: { ohne_frist: 0, schuldner_unbestimmt: 0 },
+  ausserhalb: { ohne_frist: 0, schuldner_unbestimmt: 0, eingang_unbestaetigt: 0 },
   prozesse: [
     {
       process_id: "p-1",

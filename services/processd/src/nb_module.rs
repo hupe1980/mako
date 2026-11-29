@@ -142,6 +142,14 @@ const fn sparte_of(pid: u32) -> Sparte {
     }
 }
 
+/// makod registers the Gas network operator's commands under the GNB sub-qualifier.
+const fn nb_marktrolle(sparte: Sparte) -> &'static str {
+    match sparte {
+        Sparte::Gas => "GNB",
+        Sparte::Strom => "NB",
+    }
+}
+
 // ── NB module payload ─────────────────────────────────────────────────────────
 
 /// Fields extracted from a `de.mako.engine.process.initiated` CloudEvent payload
@@ -249,17 +257,11 @@ impl AnmeldungPayload {
             .get("veraeusserungsform")
             .and_then(|v| v.as_str())
             .map(ToOwned::to_owned);
-        // GPKE Teil 1 Kap. 3.2.1.5: „Der Prozentsatz einer Tranche ist immer größer
-        // 0% und kleiner als 100%" — both bounds exclusive, because a share of
-        // the whole Marktlokation is not a Tranche but Geschäftsvorfall 1.
-        // A value outside that is not a Tranchengröße, and settling Prüfschritt
-        // 520 against it would measure the released shares against a number the
-        // Festlegung does not admit.
         let tranchengroesse_prozent = data
             .get("tranchengroesse_prozent")
-            .and_then(|v| v.as_str())
-            .and_then(|v| v.parse::<Decimal>().ok())
-            .filter(|p| *p > Decimal::ZERO && *p < Decimal::ONE_HUNDRED);
+            .and_then(serde_json::Value::as_str)
+            .and_then(edi_energy::utilmd_codes::prozent_hundertstel)
+            .map(|share| Decimal::new(i64::from(share), 2));
         let bilanzierungsmethode = data
             .get("bilanzierungsmethode")
             .and_then(|v| v.as_str())
@@ -323,8 +325,7 @@ impl AnmeldungPayload {
             .flatten();
         // Messtyp from the UTILMD TM+EM marker carried in the payload
         // (Z01=SLP, Z02=RLM, Z04=IMS → adapter emits "SLP"/"RLM"/"IMS").
-        // Default SLP when absent — the conservative Vorlauffrist bound.
-        let messtyp = messtyp_of(self.bilanzierungsmethode.as_deref());
+        let messtyp = Messtyp::from_bilanzierungsmethode(self.bilanzierungsmethode.as_deref());
         AnmeldungAnfrage {
             pid: self.pid,
             process_id: self.process_id,
@@ -496,12 +497,7 @@ pub async fn evaluate_and_decide(
     let process_id = payload.process_id;
     let malo_id = payload.malo_id.clone();
     let lf_mp_id = payload.new_supplier_gln.clone();
-    // The answer Frist runs from receipt of the market message; the CloudEvent
-    // `time` is when makod emitted it.
-    let received_at = event["time"]
-        .as_str()
-        .and_then(|s| OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok())
-        .unwrap_or_else(OffsetDateTime::now_utc);
+    let received_at = crate::obs::project::occurrence_time(event)?;
     let mut payload_meta = AnmeldungMeta {
         pid,
         process_id,
@@ -574,10 +570,14 @@ pub async fn evaluate_and_decide(
         lfn_mp_id: lf_mp_id.clone(),
         zuordnungsbeginn: payload.process_date,
         vorgangsnummer: payload.vorgangsnummer.clone(),
-        tranche: payload.transaktionsgrund_ergaenzung.as_deref() == Some("ZW5"),
-        altlieferant: versorgung
-            .as_ref()
-            .and_then(|v| v.lf_mp_id().map(ToOwned::to_owned)),
+        tranche: matches!(
+            payload.transaktionsgrund_ergaenzung.as_deref(),
+            Some("ZW5" | "ZW1")
+        ),
+        altlieferant: versorgung.as_ref().and_then(|v| {
+            v.single_assignment_on(payload.process_date)
+                .map(|z| z.lf_mp_id.clone())
+        }),
     };
 
     let mut anfrage = payload.into_anfrage();
@@ -632,33 +632,9 @@ pub async fn evaluate_and_decide(
     // two-phase, and the fact it turns on — who holds the Marktlokation — lives
     // in `marktd`, not in the message.
     //
-    // Set unconditionally to `Erforderlich` here; phase two replaces it with
-    // `Gestellt` and the LFA's answer. A Marktlokation with no incumbent stays
-    // `NichtErforderlich`, which is `E_0623` Prüfschritt 20 „nein".
-    //
-    // „im Fall von Geschäftsvorfall 3 allen LFA" (SD Lieferbeginn Nr. 3): a
-    // tranchierte Marktlokation is held by several, and every one of them is
-    // asked — which is why this reads the whole assignment list rather than
-    // „the" Lieferant.
-    let lfa_mp_ids: Vec<String> = versorgung
-        .as_ref()
-        .map(|v| v.aktive().map(|z| z.lf_mp_id.clone()).collect())
-        .unwrap_or_default();
-    // Freeze the shares the Anfragen go out against. `E_0623` Prüfschritte
-    // 510–530 count over the Zuordnung as it stood when the NB asked, not as
-    // the projection holds it when the last answer arrives hours later — the
-    // same reason `MeldepflichtContext` is frozen here rather than re-read.
-    if let (Some(erz), Some(vs)) = (anfrage.erzeugung.as_mut(), versorgung.as_ref()) {
-        erz.tranchen_prozent = vs
-            .aktive()
-            .map(|z| (z.lf_mp_id.clone(), z.prozent))
-            .collect();
+    if let Some(vs) = &versorgung {
+        set_inquiry_from_assignments(&mut anfrage, vs);
     }
-    anfrage.abmeldeanfrage = if lfa_mp_ids.is_empty() {
-        mako_pruefung::Abmeldeanfrage::NichtErforderlich
-    } else {
-        mako_pruefung::Abmeldeanfrage::Erforderlich { lfa_mp_ids }
-    };
     let anfrage = anfrage;
     // The audit log's `decided_at` is the wall clock; the decision itself is
     // judged on the receipt instant (see `decide_anmeldung`).
@@ -867,7 +843,7 @@ pub async fn evaluate_and_decide(
                     &malo_id,
                     process_id,
                     lfa,
-                    &lf_mp_id,
+                    &meldung,
                     *zuordnungsende,
                     received_at,
                     &anfrage,
@@ -951,7 +927,7 @@ async fn dispatch_abmeldeanfrage(
     malo_id: &str,
     process_id: Uuid,
     lfa_mp_id: &str,
-    lfn_mp_id: &str,
+    meldung: &MeldepflichtContext,
     zuordnungsende: time::Date,
     eingang: OffsetDateTime,
     anfrage: &AnmeldungAnfrage,
@@ -973,29 +949,22 @@ async fn dispatch_abmeldeanfrage(
         "anmeldung_process_id": process_id,
         // `SG12 NAD+VY` — the Neulieferant (UTILMD AHB Strom / Gas Bedingung
         // [567]).
-        "lfn_mp_id":            lfn_mp_id,
+        "lfn_mp_id":            meldung.lfn_mp_id,
+        "anmeldung_vorgangsnummer": meldung.vorgangsnummer,
     });
     let obj = payload.as_object_mut().expect("json! built an object");
-    match anfrage.sparte {
-        // `SG4 STS+7` — Muss on the 44010 and the Anmeldung's own Grund
-        // (UTILMD AHB Gas 1.2 Kap. 5.7, Bedingung [644]); makod restates an
-        // `E02` as `E01`. Gas has no Tranche.
-        Sparte::Gas => {
-            obj.insert(
-                "transaktionsgrund".into(),
-                anfrage.transaktionsgrund.clone().unwrap_or_default().into(),
-            );
-        }
-        _ => {
-            obj.insert(
-                "tranche".into(),
-                (anfrage.marktlokationsart == Marktlokationsart::Erzeugend
-                    && anfrage.erzeugung.as_ref().is_none_or(|e| {
-                        e.geschaeftsvorfall != mako_pruefung::nb::types::Geschaeftsvorfall::Eins
-                    }))
-                .into(),
-            );
-        }
+    obj.insert(
+        "transaktionsgrund".into(),
+        anfrage.transaktionsgrund.clone().into(),
+    );
+    if anfrage.sparte == Sparte::Strom {
+        let object = match anfrage.marktlokationsart {
+            Marktlokationsart::Ruhend => "ZAP",
+            Marktlokationsart::Verbrauchend => "ZW4",
+            Marktlokationsart::Erzeugend if meldung.tranche => "ZW5",
+            Marktlokationsart::Erzeugend => "ZW3",
+        };
+        obj.insert("transaktionsgrund_ergaenzung".into(), object.into());
     }
     // `SG12 NAD+Z09` „Kunde des LF" — Muss on a verbrauchende oder ruhende
     // Marktlokation (Bedingung [279]), „der Kundenname aus der Anmeldung
@@ -1012,15 +981,7 @@ async fn dispatch_abmeldeanfrage(
     }
 
     let cmd = ForwardCommand {
-        // The Rollenmodell has one NB; the Gas commands are catalogued under
-        // the `GNB` sub-qualifier, as the Meldepflichten are.
-        marktrolle: Some(
-            match anfrage.sparte {
-                Sparte::Gas => "GNB",
-                _ => "NB",
-            }
-            .to_owned(),
-        ),
+        marktrolle: Some(nb_marktrolle(anfrage.sparte).to_owned()),
         command: command.to_owned(),
         malo_id: Some(malo_id.to_owned()),
         melo_id: None,
@@ -1091,22 +1052,22 @@ fn tranchen_lage(
     // missing `TranchenLage` — which is the § 20 EnWG-safe answer.
     let gewuenschter_prozentsatz = erz.gewuenschter_prozentsatz?;
     let direktvermarktungspflichtig = erz.direktvermarktungspflichtig?;
-    let tranchen = waiting
-        .lfa_mp_ids
-        .iter()
-        .map(|lfa| mako_pruefung::TranchenAntwort {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut tranchen = Vec::with_capacity(waiting.lfa_mp_ids.len());
+    for lfa in &waiting.lfa_mp_ids {
+        // One stored answer identifies one LF. It cannot release two independently assigned Tranchen.
+        if !seen.insert(lfa) {
+            return None;
+        }
+        tranchen.push(mako_pruefung::TranchenAntwort {
             lf_mp_id: lfa.clone(),
-            prozent: erz
-                .tranchen_prozent
-                .get(lfa)
-                .copied()
-                .unwrap_or(Decimal::ZERO),
+            prozent: *erz.tranchen_prozent.get(lfa)?,
             antwort: waiting
                 .antworten
                 .get(lfa)
                 .and_then(|v| lfa_antwort(v, anfrage.sparte)),
-        })
-        .collect();
+        });
+    }
     Some(mako_pruefung::TranchenLage {
         tranchen,
         gewuenschter_prozentsatz,
@@ -1161,6 +1122,12 @@ pub async fn resume_after_lfa_antwort(
         return Ok(false);
     };
 
+    let occurrence = crate::obs::project::occurrence_time(event)?;
+    let antwort_tag = data
+        .get("antwort_eingang_tag")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| time::Date::parse(s, time::macros::format_description!("[year]-[month]-[day]")))
+        .transpose()?;
     let zustimmung = data
         .get("zustimmung")
         .and_then(serde_json::Value::as_bool)
@@ -1192,6 +1159,8 @@ pub async fn resume_after_lfa_antwort(
     // Frist lapsed and the rest are silence), so a tranchierte Marktlokation is
     // not decided on the first share to reply.
     let antwort_json = serde_json::json!({
+        "event_id": event["id"], "event_source": event["source"], "occurrence": occurrence.unix_timestamp_nanos().to_string(),
+        "antwort_eingang_tag": antwort_tag.map(|tag| tag.to_string()),
         "lfa_mp_id":  lfa_mp_id,
         "zustimmung": zustimmung,
         "antwortcode": antwortcode,
@@ -1225,15 +1194,30 @@ pub async fn resume_after_lfa_antwort(
     // „teilt sein Lieferendedatum in der Antwort mit" (`A34`). That date is what
     // the Beendigung der Zuordnung has to name, so it is kept beside the answer
     // rather than only inside it. Only the verbrauchende branch admits it.
-    let lfa_zuordnungsende = (zustimmung
-        && anfrage.marktlokationsart.ist_verbrauchend_oder_ruhend())
-    .then(|| {
-        data.get("zuordnungsende")
-            .and_then(|v| v.as_str())
-            .and_then(|d| parse_civil_date(d, anfrage.sparte))
-    })
-    .flatten();
-
+    let gemeldet = data.get("zuordnungsende").and_then(|v| v.as_str());
+    let lfa_zuordnungsende = gemeldet.and_then(|date| parse_civil_date(date, anfrage.sparte));
+    let ende = if zustimmung
+        && !fristablauf
+        && anfrage.marktlokationsart.ist_verbrauchend_oder_ruhend()
+        && (anfrage.sparte == Sparte::Gas || antwortcode.as_deref() == Some("A34"))
+    {
+        match lfa_zuordnungsende {
+            Some(day) if anfrage.sparte == Sparte::Gas => antwort_tag.and_then(|tag| {
+                meldung.gas_zuordnungsende(
+                    day,
+                    tag,
+                    anfrage.transaktionsgrund.as_deref(),
+                    anfrage.messtyp,
+                )
+            }),
+            Some(day) => {
+                meldung.zuordnungsende(Some(day), mako_fristen::berlin_date(waiting.received_at))
+            }
+            None => None,
+        }
+    } else {
+        Some(meldung.zuordnungsbeginn)
+    };
     // Silence carries no code, which is exactly what `E_0623` Prüfschritt 30
     // „nein" reads: the tree goes straight to 60 and confirms.
     anfrage.abmeldeanfrage = mako_pruefung::Abmeldeanfrage::Gestellt {
@@ -1244,10 +1228,7 @@ pub async fn resume_after_lfa_antwort(
                     // **Fall b** — the LFA released the Marktlokation earlier
                     // than asked, and `A34` „teilt sein Lieferendedatum in der
                     // Antwort mit".
-                    zuordnungsende: data
-                        .get("zuordnungsende")
-                        .and_then(|v| v.as_str())
-                        .and_then(|d| parse_civil_date(d, anfrage.sparte)),
+                    zuordnungsende: lfa_zuordnungsende,
                 }
             } else {
                 mako_pruefung::LfaAntwort::Widerspruch { code, grund }
@@ -1263,7 +1244,12 @@ pub async fn resume_after_lfa_antwort(
     // replied; an LFA missing from it answered with silence, which GPKE
     // Teil 2 Kap. 2.1.2 makes a Zustimmung.
     let lage = tranchen_lage(&waiting, &anfrage);
-    let result = mako_pruefung::evaluate_lieferbeginn(&anfrage, lage.as_ref());
+    let result = match mako_pruefung::evaluate_lieferbeginn(&anfrage, lage.as_ref()) {
+        NbEntscheidung::Accept(_) if ende.is_none() => NbEntscheidung::Escalate {
+            reason: "supplier_end_unresolved: Check the incumbent’s end date, reply receipt, transaction reason and metering evidence before confirming this application.".into(),
+        },
+        verdict => verdict,
+    };
     let pid = waiting.pid as u32;
     let malo_id = waiting.malo_id.clone();
 
@@ -1339,17 +1325,25 @@ pub async fn resume_after_lfa_antwort(
     };
 
     match &result {
-        // Prozessschritt 10 (Strom) / 6 (Gas) rides with every one of these
-        // arms: „unverzüglich nach dem ÜZ von Nr. 5", so the LFA is told its
-        // Zuordnung ends exactly when — and only when — the Bestätigung goes
-        // out. A held decision carries the Meldung on the queue entry, so
-        // deferring the answer defers the Meldung with it instead of losing it.
+        // Keep the incumbent and its end date with the approved answer. The
+        // handoff acknowledges makod's command, while the transport owns the ÜZ.
         NbEntscheidung::Accept(_) => {
-            // The ÜT of the Anmeldung, in German local time: the day the Fall-b
-            // „mindestens 1 WT nach dem ÜT" floor counts from.
-            let uet = mako_fristen::berlin_date(waiting.received_at);
-            let zuordnungsende = meldung.zuordnungsende(lfa_zuordnungsende, uet);
-            let beendigung = meldung.beendigung(&malo_id, zuordnungsende);
+            let zuordnungsende = ende.expect("an unresolved end reaches operator review");
+            let beendigung =
+                if let Some((command, payload)) = meldung.beendigung(&malo_id, zuordnungsende) {
+                    // 55001 and 55077 share this catalogue row. Check its actual trigger as well.
+                    let duty = mako_fristen::meldung::meldepflichten_for(55_001)
+                        .find(|m| m.pid == 55_037 && m.triggered_by.contains(&pid))
+                        .ok_or("missing incumbent notice deadline for this Anmeldung")?;
+                    let deadline = duty.due_at(
+                        meta.received_at,
+                        meldung.zuordnungsbeginn,
+                        mako_fristen::HolidayCalendar::BdewMaKo,
+                    );
+                    Some((command, payload, deadline))
+                } else {
+                    None
+                };
             // The Zuordnungsende the LFA actually answered with, when it falls
             // *before* the Zuordnungsbeginn this answer confirms. Those days are
             // supplied by nobody, and `marktd` is the only place that holds both
@@ -1378,20 +1372,36 @@ pub async fn resume_after_lfa_antwort(
                 )
                 .await?;
             } else if config.auto_accept {
-                dispatch(
-                    makod,
-                    reader,
-                    pid,
-                    &malo_id,
-                    anmeldung_process_id,
-                    &result,
-                    dritter.as_ref(),
-                    fall_b,
-                )
-                .await?;
-                meldung
-                    .beenden(makod, &malo_id, anmeldung_process_id, zuordnungsende)
-                    .await;
+                if let Some((_, mut notice, _)) = beendigung {
+                    let confirmation = answer_command(
+                        reader,
+                        pid,
+                        &malo_id,
+                        anmeldung_process_id,
+                        &result,
+                        dritter.as_ref(),
+                        fall_b,
+                    )
+                    .await?;
+                    let mut answer = confirmation.payload;
+                    answer["malo_id"] = serde_json::json!(malo_id);
+                    notice["anmeldung_process_id"] = serde_json::json!(anmeldung_process_id);
+                    pending
+                        .schedule_notice(anmeldung_process_id, &config.tenant, &answer, &notice)
+                        .await?;
+                } else {
+                    dispatch(
+                        makod,
+                        reader,
+                        pid,
+                        &malo_id,
+                        anmeldung_process_id,
+                        &result,
+                        dritter.as_ref(),
+                        fall_b,
+                    )
+                    .await?;
+                }
             } else {
                 enqueue_held_accept(
                     queue,
@@ -1449,7 +1459,58 @@ pub async fn resume_after_lfa_antwort(
             .await?;
         }
     }
+    pending
+        .acknowledge_resolution(anmeldung_process_id, &config.tenant)
+        .await?;
     Ok(true)
+}
+
+/// Resume automatic incumbent notices with their original recipient, boundary and command key.
+#[must_use = "check the result of the delivery sweep"]
+pub async fn recover_automatic_notices(
+    pending: &PgAbmeldeanfrageRepository,
+    tenant: &str,
+    makod: &MakodClient,
+) -> Result<(), sqlx::Error> {
+    for _ in 0..32 {
+        let Some((parent, confirmation, notice)) = pending.claim_notice(tenant).await? else {
+            break;
+        };
+        let command = |name: &str, payload| ForwardCommand {
+            command: name.to_owned(),
+            marktrolle: Some(nb_marktrolle(Sparte::Strom).into()),
+            malo_id: None,
+            melo_id: None,
+            payload,
+        };
+        if let Some(body) = confirmation {
+            let answer = command(mako_markt::commands::GPKE_LIEFERBEGINN_BESTAETIGEN, body);
+            match makod
+                .resume_command(&format!("processd-nb-accept-{parent}"), &answer, None)
+                .await
+            {
+                Ok(ack) if ack.process_id == parent => {
+                    pending.acknowledge_confirmation(parent, tenant).await?
+                }
+                result => {
+                    warn!(%parent, ?result, "processd NB: automatic confirmation lacks its acknowledgement");
+                    continue;
+                }
+            }
+        }
+        let notice = command(mako_markt::commands::GPKE_ZUORDNUNG_BEENDEN, notice);
+        match makod
+            .resume_command(&format!("processd-nb-beenden-{parent}"), &notice, None)
+            .await
+        {
+            Ok(_) => pending.acknowledge_notice(parent, tenant).await?,
+            Err(mako_markt::error::MdmError::ConfirmationReceiptPending) => {}
+            Err(error) => {
+                warn!(%parent, %error, "processd NB: automatic incumbent notice awaits retry")
+            }
+        }
+    }
+    Ok(())
 }
 
 // ── Meldepflichten around the Lieferbeginn ────────────────────────────────────
@@ -1505,26 +1566,10 @@ struct MeldepflichtContext {
 }
 
 impl MeldepflichtContext {
-    /// The `makod` command names for this Sparte.
-    const fn commands(&self) -> (&'static str, &'static str) {
+    const fn information_command(&self) -> &'static str {
         match self.sparte {
-            Sparte::Gas => (
-                mako_markt::commands::GELI_ZUORDNUNG_INFORMIEREN,
-                mako_markt::commands::GELI_ZUORDNUNG_BEENDEN,
-            ),
-            _ => (
-                mako_markt::commands::GPKE_ZUORDNUNG_INFORMIEREN,
-                mako_markt::commands::GPKE_ZUORDNUNG_BEENDEN,
-            ),
-        }
-    }
-
-    /// The asserted Marktrolle. `makod` checks it against the deployment's
-    /// licensed roles, so a Gas Meldung must assert `GNB` and not `NB`.
-    const fn marktrolle(&self) -> &'static str {
-        match self.sparte {
-            Sparte::Gas => "GNB",
-            _ => "NB",
+            Sparte::Gas => mako_markt::commands::GELI_ZUORDNUNG_INFORMIEREN,
+            _ => mako_markt::commands::GPKE_ZUORDNUNG_INFORMIEREN,
         }
     }
 
@@ -1541,7 +1586,7 @@ impl MeldepflichtContext {
         let Some(altlieferant) = self.altlieferant.as_deref() else {
             return;
         };
-        let (command, _) = self.commands();
+        let command = self.information_command();
         let mut payload = serde_json::json!({
             "malo_id":                 malo_id,
             "empfaenger_mp_id":        self.lfn_mp_id,
@@ -1556,8 +1601,12 @@ impl MeldepflichtContext {
         if let Some(vorgang) = self.vorgangsnummer.as_deref() {
             payload["referenz_vorgangsnummer"] = serde_json::json!(vorgang);
         }
-        self.send(makod, command, malo_id, process_id, "informieren", payload)
-            .await;
+        if let Err(e) = self
+            .send(makod, command, malo_id, process_id, "informieren", payload)
+            .await
+        {
+            warn!(%e, %process_id, %malo_id, command, "processd NB: Information dispatch failed");
+        }
     }
 
     /// The Zuordnungsende the LFA is told about in Nr. 10.
@@ -1574,23 +1623,45 @@ impl MeldepflichtContext {
     /// `E_0623`; an erzeugende Marktlokation settles its Zuordnungsende through
     /// Geschäftsvorfall 2/3 arithmetic instead, so a stated date is ignored
     /// there rather than applied to a case the Festlegung does not describe.
-    fn zuordnungsende(&self, lfa_gemeldet: Option<time::Date>, uet: time::Date) -> time::Date {
-        let Some(gemeldet) = lfa_gemeldet else {
-            return self.zuordnungsbeginn;
+    fn zuordnungsende(
+        &self,
+        lfa_gemeldet: Option<time::Date>,
+        uet: time::Date,
+    ) -> Option<time::Date> {
+        let Some(gemeldet) = lfa_gemeldet.filter(|d| *d < self.zuordnungsbeginn) else {
+            return Some(self.zuordnungsbeginn);
         };
-        let floor = mako_fristen::add_werktage(
+        let floor = mako_fristen::checked_add_werktage(
             uet,
             mako_fristen::vorlauf::LFA_ZUORDNUNGSENDE_FALL_B_WT,
             mako_fristen::HolidayCalendar::BdewMaKo,
-        );
-        if gemeldet < self.zuordnungsbeginn && gemeldet >= floor {
+        )?;
+        Some(if gemeldet >= floor {
             gemeldet
         } else {
             self.zuordnungsbeginn
-        }
+        })
     }
 
-    /// Prozessschritt 10 (Strom) / 6 (Gas) — the command and body that tell the
+    /// AWH GeLi Gas 1.2 chapter 2.5.2 steps 4–6, pp. 41–45. DTM+93 is
+    /// the exclusive 06:00 boundary; the Abmeldedatum is the previous Gastag.
+    fn gas_zuordnungsende(
+        &self,
+        boundary: time::Date,
+        antwort_eingang: time::Date,
+        grund: Option<&str>,
+        messtyp: Messtyp,
+    ) -> Option<time::Date> {
+        mako_fristen::vorlauf::gas_lfa_zuordnungsende(
+            self.zuordnungsbeginn,
+            boundary,
+            antwort_eingang,
+            grund,
+            messtyp.registrierende_messung(),
+        )
+    }
+
+    /// Strom Prozessschritt 10 — the command and body that tell the
     /// LFA its Zuordnung ends, or `None` where nothing is owed.
     ///
     /// Separated from the sending because the Bestätigung it follows may be
@@ -1602,14 +1673,11 @@ impl MeldepflichtContext {
         malo_id: &str,
         zuordnungsende: time::Date,
     ) -> Option<(&'static str, serde_json::Value)> {
-        let altlieferant = self.altlieferant.as_deref()?;
-        // „Sofern LFA und LFN identisch sind" the Information is still owed
-        // (Nr. 2 says so), but there is no assignment to end: the supplier keeps
-        // supplying under a new Zuordnungsbeginn.
-        if altlieferant == self.lfn_mp_id {
-            return None;
+        if self.sparte == Sparte::Gas {
+            return None; // The 44002 command commits the Gas notice on the same stream.
         }
-        let (_, command) = self.commands();
+        let altlieferant = self.altlieferant.as_deref()?;
+        let command = mako_markt::commands::GPKE_ZUORDNUNG_BEENDEN;
         let mut payload = serde_json::json!({
             "malo_id":           malo_id,
             "empfaenger_mp_id":  altlieferant,
@@ -1618,35 +1686,13 @@ impl MeldepflichtContext {
             // the LFA's own earlier Lieferendedatum in Fall b.
             "process_date":      zuordnungsende.to_string(),
         });
-        if self.sparte != Sparte::Gas && self.tranche {
+        if self.tranche {
             payload["tranche"] = serde_json::json!(true);
         }
         Some((command, payload))
     }
 
-    /// Send the Beendigung der Zuordnung now — the path an automatically
-    /// dispatched Bestätigung takes.
-    async fn beenden(
-        &self,
-        makod: &MakodClient,
-        malo_id: &str,
-        process_id: Uuid,
-        zuordnungsende: time::Date,
-    ) {
-        let Some((command, payload)) = self.beendigung(malo_id, zuordnungsende) else {
-            return;
-        };
-        self.send(makod, command, malo_id, process_id, "beenden", payload)
-            .await;
-    }
-
     /// Post one Meldung to `makod`.
-    ///
-    /// A failure is logged, never propagated. The Meldepflicht is a side
-    /// obligation of the Anmeldung decision, and failing the decision because a
-    /// notification could not be queued would trade a missing Meldung for a
-    /// missed **Antwortfrist** — the one the counterparty is actually waiting
-    /// on, and the one § 20 EnWG is audited against.
     ///
     /// # Redelivery
     ///
@@ -1665,25 +1711,21 @@ impl MeldepflichtContext {
         malo_id: &str,
         process_id: Uuid,
         step: &'static str,
-        payload: serde_json::Value,
-    ) {
+        mut payload: serde_json::Value,
+    ) -> Result<(), mako_markt::error::MdmError> {
+        payload["anmeldung_process_id"] = serde_json::json!(process_id);
         let cmd = ForwardCommand {
-            marktrolle: Some(self.marktrolle().to_owned()),
+            marktrolle: Some(nb_marktrolle(self.sparte).to_owned()),
             command: command.to_owned(),
             malo_id: Some(malo_id.to_owned()),
             melo_id: None,
             payload,
         };
-        match makod
+        makod
             .post_command(&format!("processd-nb-{step}-{process_id}"), &cmd)
-            .await
-        {
-            Ok(_) => info!(%process_id, %malo_id, command, "processd NB: Meldepflicht dispatched"),
-            Err(e) => warn!(
-                %e, %process_id, %malo_id, command,
-                "processd NB: Meldepflicht dispatch failed — the Antwort is unaffected",
-            ),
-        }
+            .await?;
+        info!(%process_id, %malo_id, command, "processd NB: Meldepflicht dispatched");
+        Ok(())
     }
 }
 
@@ -1722,7 +1764,7 @@ async fn enqueue_held_accept(
     config: &NbModuleConfig,
     meta: &AnmeldungMeta,
     reason: &str,
-    followup: Option<(&'static str, serde_json::Value)>,
+    followup: Option<(&'static str, serde_json::Value, OffsetDateTime)>,
     answer: ForwardCommand,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     enqueue_entry(queue, config, meta, reason, followup, Some(answer.payload)).await
@@ -1740,7 +1782,7 @@ async fn enqueue_for_operator_with_followup(
     config: &NbModuleConfig,
     meta: &AnmeldungMeta,
     reason: &str,
-    followup: Option<(&'static str, serde_json::Value)>,
+    followup: Option<(&'static str, serde_json::Value, OffsetDateTime)>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     enqueue_entry(queue, config, meta, reason, followup, None).await
 }
@@ -1751,7 +1793,7 @@ async fn enqueue_entry(
     config: &NbModuleConfig,
     meta: &AnmeldungMeta,
     reason: &str,
-    followup: Option<(&'static str, serde_json::Value)>,
+    followup: Option<(&'static str, serde_json::Value, OffsetDateTime)>,
     answer: Option<serde_json::Value>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let entry = queue_entry(config, meta, reason, followup, answer);
@@ -1771,7 +1813,7 @@ fn queue_entry(
     config: &NbModuleConfig,
     meta: &AnmeldungMeta,
     reason: &str,
-    followup: Option<(&'static str, serde_json::Value)>,
+    followup: Option<(&'static str, serde_json::Value, OffsetDateTime)>,
     answer: Option<serde_json::Value>,
 ) -> ApprovalQueueEntry {
     let window = mako_fristen::antwort::operator_window(meta.pid, meta.received_at);
@@ -1788,12 +1830,13 @@ fn queue_entry(
         config.tenant.clone(),
         "nb-module",
     )
-    .with_commands(accept, reject, Some("NB"));
+    .with_commands(accept, reject, Some(nb_marktrolle(sparte_of(meta.pid))));
     if let Some(baum) = meta.baum {
         entry = entry.with_ebd(baum);
     }
-    if let Some((command, payload)) = followup {
-        entry = entry.with_followup(command, payload);
+    if let Some((command, mut payload, deadline)) = followup {
+        payload["anmeldung_process_id"] = serde_json::json!(meta.process_id);
+        entry = entry.with_followup(command, payload, deadline);
     }
     if let Some(answer) = answer {
         entry = entry.with_answer_payload(answer);
@@ -1910,7 +1953,7 @@ impl AbmeldungPayload {
             grid_operator_gln: self.grid_operator_gln,
             abmeldedatum: self.abmeldedatum,
             sparte: sparte_of(self.pid),
-            messtyp: messtyp_of(self.bilanzierungsmethode.as_deref()),
+            messtyp: Messtyp::from_bilanzierungsmethode(self.bilanzierungsmethode.as_deref()),
             transaktionsgrund: self.transaktionsgrund,
             marktlokationsart: marktlokationsart_of(
                 self.pid,
@@ -1941,17 +1984,6 @@ fn civil_date(d: time::Date) -> String {
         .unwrap_or_else(|_| d.to_string())
 }
 
-/// UTILMD TM+EM marker → `mako-pruefung` metering class. SLP is the default: it
-/// is the class with the *widest* retroactive window, so an unknown marker can
-/// never turn an admissible date into an auto-reject.
-fn messtyp_of(bilanzierungsmethode: Option<&str>) -> Messtyp {
-    match bilanzierungsmethode {
-        Some("RLM") => Messtyp::Rlm,
-        Some("IMS") => Messtyp::Imsys,
-        _ => Messtyp::Slp,
-    }
-}
-
 /// The NB's decision on an inbound Abmeldung (55004 / 44004), EBD `E_0607`.
 async fn decide_abmeldung(
     payload: AbmeldungPayload,
@@ -1972,7 +2004,7 @@ async fn decide_abmeldung(
     let malo_id = payload.malo_id.clone();
     let lf_mp_id = payload.lf_mp_id.clone();
     let initiator_is_affiliate = config.verbundene_lieferanten.contains(&lf_mp_id);
-    let received_at = received_at(event);
+    let received_at = crate::obs::project::occurrence_time(event)?;
 
     info!(%process_id, pid, %malo_id, %lf_mp_id, "processd NB: evaluating Abmeldung");
 
@@ -2151,14 +2183,16 @@ fn decide_anmeldung_im_baum(
         config,
     );
     if vorpruefung.is_accept() {
-        // Geschäftsvorfall 3 answers out of Prüfschritte 500–600, which read a
-        // Tranchen-Zuordnung `marktd` does not project — the tree escalates on
-        // its own rather than guessing between two Ablehnungen and two
-        // Zustimmungen.
-        (
-            mako_pruefung::evaluate_lieferbeginn(anfrage, None),
-            mako_pruefung::nb::baum::lieferbeginn(anfrage.sparte),
-        )
+        let baum = mako_pruefung::nb::baum::lieferbeginn(anfrage.sparte);
+        if let Some(reason) = tranche_review(anfrage) {
+            return (
+                NbEntscheidung::Escalate {
+                    reason: reason.to_owned(),
+                },
+                baum,
+            );
+        }
+        (mako_pruefung::evaluate_lieferbeginn(anfrage, None), baum)
     } else {
         (
             vorpruefung,
@@ -2167,13 +2201,88 @@ fn decide_anmeldung_im_baum(
     }
 }
 
-/// The answer Frist runs from receipt of the market message; the CloudEvent
-/// `time` is when `makod` emitted it, which is the closest instant available.
-fn received_at(event: &serde_json::Value) -> OffsetDateTime {
-    event["time"]
-        .as_str()
-        .and_then(|s| OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok())
-        .unwrap_or_else(OffsetDateTime::now_utc)
+/// Freeze the dated shares before an LFA can answer. For Geschäftsvorfall 3
+/// all assigned shares bound the shares in Direktvermarktung from above
+/// (GPKE Teil 2 chapter 2.1.2 step 1, check 4, pp. 19–20).
+fn set_inquiry_from_assignments(
+    anfrage: &mut AnmeldungAnfrage,
+    vs: &mako_markt::repository::VersorgungsStatusRecord,
+) {
+    use mako_pruefung::Abmeldeanfrage;
+    use mako_pruefung::nb::types::Geschaeftsvorfall;
+    let active = || vs.aktive_am(anfrage.process_date);
+    let within_capacity = anfrage.erzeugung.as_mut().is_some_and(|erz| {
+        erz.tranchen_prozent = active().map(|z| (z.lf_mp_id.clone(), z.prozent)).collect();
+        if erz.geschaeftsvorfall != Geschaeftsvorfall::Drei {
+            return false;
+        }
+        let valid = |share: &Decimal| *share > Decimal::ZERO && *share <= Decimal::ONE_HUNDRED;
+        erz.gewuenschter_prozentsatz
+            .filter(valid)
+            .and_then(|requested| {
+                active().try_fold(requested, |total, z| {
+                    if valid(&z.prozent) {
+                        total.checked_add(z.prozent)
+                    } else {
+                        None
+                    }
+                })
+            })
+            .is_some_and(|total| total <= Decimal::ONE_HUNDRED)
+    });
+    let lfa_mp_ids: Vec<_> = active().map(|z| z.lf_mp_id.clone()).collect();
+    anfrage.abmeldeanfrage = if within_capacity || lfa_mp_ids.is_empty() {
+        Abmeldeanfrage::NichtErforderlich
+    } else {
+        Abmeldeanfrage::Erforderlich { lfa_mp_ids }
+    };
+}
+
+/// The operator resolves a missing share or an inquiry whose answer cannot identify one Tranche.
+fn tranche_review(anfrage: &AnmeldungAnfrage) -> Option<&'static str> {
+    use mako_pruefung::nb::types::Geschaeftsvorfall;
+    if let mako_pruefung::Abmeldeanfrage::Erforderlich { lfa_mp_ids } = &anfrage.abmeldeanfrage
+        && lfa_mp_ids.len() != 1
+        && anfrage
+            .erzeugung
+            .as_ref()
+            .is_none_or(|e| e.geschaeftsvorfall == Geschaeftsvorfall::Eins)
+    {
+        return Some(
+            "supplier_assignment_ambiguous: Identify the incumbent on the requested assignment date before sending the inquiry.",
+        );
+    }
+    let erz = anfrage.erzeugung.as_ref()?;
+    match erz.geschaeftsvorfall {
+        Geschaeftsvorfall::Zwei => Some(
+            "tranche_assignment_unresolved: Resolve the existing Tranche and its share at the requested Zuordnungsbeginn.",
+        ),
+        Geschaeftsvorfall::Drei
+            if erz
+                .gewuenschter_prozentsatz
+                .is_none_or(|p| p <= Decimal::ZERO || p > Decimal::ONE_HUNDRED) =>
+        {
+            Some(
+                "tranche_percentage_unresolved: Resolve the Tranchengröße of the Anmeldung before contacting the incumbent suppliers.",
+            )
+        }
+        Geschaeftsvorfall::Drei => {
+            let mako_pruefung::Abmeldeanfrage::Erforderlich { lfa_mp_ids } =
+                &anfrage.abmeldeanfrage
+            else {
+                return None;
+            };
+            let mut seen = std::collections::BTreeSet::new();
+            if lfa_mp_ids.iter().any(|lf| !seen.insert(lf)) {
+                return Some(
+                    "tranche_inquiry_ambiguous: Identify each Tranche held by the same supplier before issuing its Anfrage.",
+                );
+            }
+            // GPKE Teil 2 chapter 2.1.2 step 2, p. 20 requires one Information with every LFA and share.
+            (!lfa_mp_ids.is_empty()).then_some("tranche_notice_roster: Review all incumbent suppliers and their shares together before sending the Information.")
+        }
+        Geschaeftsvorfall::Eins => None,
+    }
 }
 
 /// Map a `mako-pruefung` verdict onto the audit-log columns.
@@ -2349,7 +2458,7 @@ async fn answer_command(
     // Read from the NB's own Lokationszuordnung rather than asked of the ERP.
     // An empty result is an answer, not a gap: a pauschale Marktlokation has no
     // Messlokation, and `makod` then states `ZW6` instead of `ZW7`.
-    if accept {
+    if accept && sparte_of(pid) == Sparte::Strom {
         let at = mako_fristen::heute();
         match marktd.buendel_messlokationen_mit_msb(malo_id, at).await {
             Ok(melos) if !melos.is_empty() => {
@@ -2390,7 +2499,7 @@ async fn answer_command(
     }
 
     Ok(ForwardCommand {
-        marktrolle: Some("NB".to_owned()),
+        marktrolle: Some(nb_marktrolle(sparte_of(pid)).to_owned()),
         command: if accept { accept_cmd } else { reject_cmd }.to_owned(),
         malo_id: Some(malo_id.to_owned()),
         melo_id: None,
@@ -2744,23 +2853,17 @@ mod tests {
     #[test]
     fn each_sparte_asserts_its_own_marktrolle_and_commands() {
         let strom = meldung(Sparte::Strom, Some("9900111000002"));
-        assert_eq!(strom.marktrolle(), "NB");
+        assert_eq!(nb_marktrolle(strom.sparte), "NB");
         assert_eq!(
-            strom.commands(),
-            (
-                mako_markt::commands::GPKE_ZUORDNUNG_INFORMIEREN,
-                mako_markt::commands::GPKE_ZUORDNUNG_BEENDEN,
-            )
+            strom.information_command(),
+            mako_markt::commands::GPKE_ZUORDNUNG_INFORMIEREN
         );
 
         let gas = meldung(Sparte::Gas, Some("9870111000002"));
-        assert_eq!(gas.marktrolle(), "GNB");
+        assert_eq!(nb_marktrolle(gas.sparte), "GNB");
         assert_eq!(
-            gas.commands(),
-            (
-                mako_markt::commands::GELI_ZUORDNUNG_INFORMIEREN,
-                mako_markt::commands::GELI_ZUORDNUNG_BEENDEN,
-            )
+            gas.information_command(),
+            mako_markt::commands::GELI_ZUORDNUNG_INFORMIEREN
         );
     }
 
@@ -2773,17 +2876,72 @@ mod tests {
         assert!(m.altlieferant.is_none());
     }
 
-    /// „Die Information ist auch dann zu versenden, sofern LFA und LFN identisch
-    /// sind" (Nr. 2) — but there is no assignment to *end* in that case, so the
-    /// Beendigung is not owed. The two conditions are deliberately different.
+    /// Both notices concern the assignment, including an incumbent that is also the applicant.
     #[test]
-    fn an_identical_lfa_still_gets_the_information_but_no_beendigung() {
+    fn the_same_supplier_receives_the_notice_for_its_ending_assignment() {
         let m = MeldepflichtContext {
             altlieferant: Some("9900555000005".to_owned()),
             ..meldung(Sparte::Strom, None)
         };
         assert_eq!(m.altlieferant.as_deref(), Some(m.lfn_mp_id.as_str()));
-        assert!(m.beendigung("51238696012", m.zuordnungsbeginn).is_none());
+        let (_, body) = m.beendigung("51238696012", m.zuordnungsbeginn).unwrap();
+        assert_eq!(body["empfaenger_mp_id"], m.lfn_mp_id);
+    }
+
+    #[test]
+    fn gas_fall_b_counts_from_the_reply_to_the_last_assigned_gastag() {
+        use time::macros::date;
+        let m = meldung(Sparte::Gas, Some("9870111000002"));
+        let receipt = date!(2026 - 09 - 07);
+        for (boundary, expected) in [
+            (date!(2026 - 09 - 16), m.zuordnungsbeginn),
+            (date!(2026 - 09 - 17), date!(2026 - 09 - 17)),
+        ] {
+            assert_eq!(
+                m.gas_zuordnungsende(boundary, receipt, Some("E03"), Messtyp::Slp),
+                Some(expected)
+            );
+        }
+        assert_eq!(
+            m.gas_zuordnungsende(m.zuordnungsbeginn, receipt, None, Messtyp::Slp),
+            Some(m.zuordnungsbeginn)
+        );
+        assert_eq!(
+            m.gas_zuordnungsende(
+                m.zuordnungsbeginn.next_day().unwrap(),
+                receipt,
+                Some("E03"),
+                Messtyp::Slp
+            ),
+            None
+        );
+        // Six weeks from the final assigned Gastag, irrespective of dispatch time.
+        let six_weeks = receipt - time::Duration::weeks(6);
+        let boundary = six_weeks.next_day().unwrap();
+        assert_eq!(
+            m.gas_zuordnungsende(boundary, receipt, Some("E01"), Messtyp::Slp),
+            None
+        );
+        assert_eq!(
+            m.gas_zuordnungsende(six_weeks, receipt, Some("E01"), Messtyp::Slp),
+            Some(m.zuordnungsbeginn)
+        );
+        assert_eq!(
+            m.gas_zuordnungsende(boundary, receipt, Some("E01"), Messtyp::Rlm),
+            Some(m.zuordnungsbeginn)
+        );
+        assert_eq!(
+            m.gas_zuordnungsende(boundary, receipt, None, Messtyp::Slp),
+            None
+        );
+        assert_eq!(
+            m.gas_zuordnungsende(boundary, receipt, Some("E01"), Messtyp::Unbekannt),
+            None
+        );
+        assert_eq!(
+            m.gas_zuordnungsende(m.zuordnungsbeginn, receipt, Some("E03"), Messtyp::Unbekannt),
+            Some(m.zuordnungsbeginn)
+        );
     }
 
     /// An unassigned Marktlokation has nothing to end either.
@@ -2818,9 +2976,12 @@ mod tests {
         // before the 2026-10-01 Zuordnungsbeginn and well past the 1-WT floor.
         let uet = date(2026, time::Month::September, 7);
         let gemeldet = date(2026, time::Month::September, 21);
-        assert_eq!(m.zuordnungsende(Some(gemeldet), uet), gemeldet);
+        assert_eq!(m.zuordnungsende(Some(gemeldet), uet), Some(gemeldet));
         let (_, payload) = m
-            .beendigung("51238696012", m.zuordnungsende(Some(gemeldet), uet))
+            .beendigung(
+                "51238696012",
+                m.zuordnungsende(Some(gemeldet), uet).unwrap(),
+            )
             .expect("an LFA holds the MaLo");
         assert_eq!(payload["process_date"], "2026-09-21");
     }
@@ -2843,12 +3004,13 @@ mod tests {
         ] {
             assert_eq!(
                 m.zuordnungsende(Some(stated), uet),
-                m.zuordnungsbeginn,
+                Some(m.zuordnungsbeginn),
                 "{stated}"
             );
         }
         // And silence keeps it too.
-        assert_eq!(m.zuordnungsende(None, uet), m.zuordnungsbeginn);
+        assert_eq!(m.zuordnungsende(None, uet), Some(m.zuordnungsbeginn));
+        assert_eq!(m.zuordnungsende(Some(uet), time::Date::MAX), None);
     }
 
     /// Phase two runs hours after phase one, so the facts the Meldung states
@@ -2859,12 +3021,12 @@ mod tests {
         let m = meldung(Sparte::Gas, Some("9870111000002"));
         let stored = serde_json::to_value(&m).expect("serialisable");
         let back: MeldepflichtContext = serde_json::from_value(stored).expect("round-trips");
-        assert_eq!(back.marktrolle(), "GNB");
-        let (command, payload) = back
-            .beendigung("9870123456789", back.zuordnungsbeginn)
-            .expect("an LFA holds it");
-        assert_eq!(command, mako_markt::commands::GELI_ZUORDNUNG_BEENDEN);
-        assert_eq!(payload["empfaenger_mp_id"], "9870111000002");
+        assert_eq!(nb_marktrolle(back.sparte), "GNB");
+        assert_eq!(back.altlieferant.as_deref(), Some("9870111000002"));
+        assert!(
+            back.beendigung("9870123456789", back.zuordnungsbeginn)
+                .is_none()
+        );
     }
 
     /// `SG6 RFF+TN` is Muss on 55036 / 44036 and comes from the LFN's own
@@ -3100,7 +3262,28 @@ mod tests {
         assert_eq!(p.lf_mp_id, "9900357000004");
         let a = p.into_anfrage();
         assert!(matches!(a.sparte, Sparte::Strom));
-        assert_eq!(a.messtyp, Messtyp::Slp);
+        assert_eq!(a.messtyp, Messtyp::Unbekannt);
+    }
+
+    #[test]
+    fn a_metering_class_requires_a_recognized_marker() {
+        assert_eq!(Messtyp::from_bilanzierungsmethode(None), Messtyp::Unbekannt);
+        assert_eq!(
+            Messtyp::from_bilanzierungsmethode(Some("unexpected")),
+            Messtyp::Unbekannt
+        );
+        assert_eq!(
+            Messtyp::from_bilanzierungsmethode(Some("SLP")),
+            Messtyp::Slp
+        );
+        assert_eq!(
+            Messtyp::from_bilanzierungsmethode(Some("IMS")),
+            Messtyp::Imsys
+        );
+        assert_eq!(
+            Messtyp::from_bilanzierungsmethode(Some("RLM")),
+            Messtyp::Rlm
+        );
     }
 
     #[test]
@@ -3255,10 +3438,7 @@ mod tests {
         a
     }
 
-    /// The Tranchengröße `9991000002090` is not parsed off the wire yet. A
-    /// default of 100 % would make Prüfschritt 520 demand that *every* Tranche
-    /// come free and refuse each partial Anmeldung with `A54`, so the facts
-    /// stay incomplete and the tree escalates instead.
+    /// Missing share evidence keeps the Anmeldung out of the automatic decision path.
     #[test]
     fn a_missing_tranchengroesse_escalates_rather_than_claiming_the_whole_malo() {
         let a = gv3(None, Some(false));
@@ -3267,12 +3447,95 @@ mod tests {
         assert!(mako_pruefung::evaluate_lieferbeginn(&a, lage.as_ref()).is_escalate());
     }
 
+    #[test]
+    fn a_supplier_answer_requires_one_known_share() {
+        let lf = "9900111000006";
+        let mut a = gv3(Some(Decimal::from(40)), Some(false));
+        assert!(tranchen_lage(&waiting_record(&[lf]), &a).is_some());
+        assert!(tranchen_lage(&waiting_record(&[lf, lf]), &a).is_none());
+        assert!(tranchen_lage(&waiting_record(&["9900000000001"]), &a).is_none());
+        a.abmeldeanfrage = mako_pruefung::Abmeldeanfrage::Erforderlich {
+            lfa_mp_ids: vec![lf.into(), lf.into()],
+        };
+        assert!(tranche_review(&a).is_some());
+        a.abmeldeanfrage = mako_pruefung::Abmeldeanfrage::Erforderlich {
+            lfa_mp_ids: vec![lf.into(), "9900000000001".into()],
+        };
+        assert!(
+            tranche_review(&a)
+                .unwrap()
+                .starts_with("tranche_notice_roster:")
+        );
+        a.abmeldeanfrage = mako_pruefung::Abmeldeanfrage::Erforderlich {
+            lfa_mp_ids: vec![lf.into()],
+        };
+        assert!(
+            tranche_review(&a)
+                .unwrap()
+                .starts_with("tranche_notice_roster:")
+        );
+        assert!(tranche_review(&gv3(None, Some(false))).is_some());
+    }
+
+    #[test]
+    fn a_single_supplier_inquiry_requires_one_dated_assignment() {
+        let mut request = anmeldung(Marktlokationsart::Verbrauchend);
+        let mut supply = unbeliefert();
+        for lf in ["9900111000006", "9900000000001"] {
+            supply
+                .zuordnungen
+                .push(mako_markt::repository::LfZuordnung::ganz(
+                    lf,
+                    mako_markt::repository::ZuordnungsStatus::Aktiv,
+                ));
+            set_inquiry_from_assignments(&mut request, &supply);
+            assert_eq!(
+                tranche_review(&request).is_some(),
+                supply.zuordnungen.len() > 1
+            );
+        }
+    }
+
+    #[test]
+    fn gv3_counts_each_dated_share_before_requesting_release() {
+        use mako_markt::repository::{LfZuordnung, ZuordnungsStatus};
+        let mut vs = unbeliefert();
+        let mut a = gv3(Some(Decimal::from(40)), None);
+        let mut held = LfZuordnung::ganz("9900111000006", ZuordnungsStatus::Aktiv);
+        held.prozent = Decimal::from(30);
+        vs.zuordnungen = vec![held.clone(), held.clone()];
+        held.status = ZuordnungsStatus::Angekuendigt;
+        vs.zuordnungen.push(held);
+        set_inquiry_from_assignments(&mut a, &vs);
+        assert!(tranche_review(&a).is_none());
+        assert_eq!(
+            mako_pruefung::evaluate_lieferbeginn(&a, None).antwortcode(),
+            Some("A56")
+        );
+        vs.zuordnungen[0].prozent += Decimal::new(1, 3);
+        set_inquiry_from_assignments(&mut a, &vs);
+        assert!(
+            tranche_review(&a)
+                .unwrap()
+                .starts_with("tranche_inquiry_ambiguous:")
+        );
+        vs.zuordnungen.remove(1);
+        vs.zuordnungen[0].prozent = Decimal::ZERO;
+        set_inquiry_from_assignments(&mut a, &vs);
+        assert!(
+            tranche_review(&a)
+                .unwrap()
+                .starts_with("tranche_notice_roster:")
+        );
+    }
+
     /// Prüfschritt 540 reads the NB's EEG-Register. Defaulting it to „nein"
     /// settles the step for every Anmeldung and makes `A55` — the trigger for
     /// „Herstellung einer 100 % LF-Zuordnung" — unreachable.
     #[test]
     fn an_unread_direktvermarktungspflicht_escalates_rather_than_answering_a56() {
-        let a = gv3(Some(rust_decimal::Decimal::from(40)), None);
+        let mut a = gv3(Some(rust_decimal::Decimal::from(40)), None);
+        a.abmeldeanfrage = mako_pruefung::Abmeldeanfrage::Gestellt { antwort: None };
         let lage = tranchen_lage(&waiting_record(&["9900111000006"]), &a);
         assert!(lage.is_none(), "an unread §21b answer is not „nein\"");
         assert!(mako_pruefung::evaluate_lieferbeginn(&a, lage.as_ref()).is_escalate());
@@ -3399,6 +3662,11 @@ mod tests {
             Some(rust_decimal::Decimal::from(40))
         );
         assert_eq!(
+            share(serde_json::json!("17,25")),
+            Some(Decimal::new(1725, 2))
+        );
+        assert_eq!(share(serde_json::json!("17.250")), None);
+        assert_eq!(
             share(serde_json::json!("99.99")),
             Some(rust_decimal::Decimal::new(9999, 2))
         );
@@ -3428,6 +3696,19 @@ mod tests {
             auto_accept: false,
             gas_bearbeitungsfrist_wt: 3,
         }
+    }
+
+    #[test]
+    fn a_held_gas_application_dispatches_as_the_network_operator() {
+        let meta = AnmeldungMeta {
+            pid: 44_001,
+            process_id: Uuid::new_v4(),
+            malo_id: "51238696012".into(),
+            received_at: time::macros::datetime!(2026-09-30 10:00 UTC),
+            baum: None,
+        };
+        let entry = queue_entry(&nb_config(), &meta, "operator review", None, None);
+        assert_eq!(entry.marktrolle.as_deref(), Some("GNB"));
     }
 
     /// An escalation in the Vorprüfung is queued under `E_0622`, and an Accept

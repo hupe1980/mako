@@ -27,7 +27,11 @@ The walks — `nb::evaluate`, `lf::pruefe_beendigung_zuordnung`, `msb::…`,
 `esa::…`, `rechnung::…`, `mabis::…`, `emob::…` — take the message's facts plus
 the caller's records and return a decision carrying its code and tree. The
 Anmeldung walk (`E_0622`), for one, refuses a missing Zuordnungsermächtigung at
-Prüfschritt 60 with `A05` and at 260 with `A25`.
+Prüfschritt 60 with `A05` and at 260 with `A25`. For a BKV deactivation
+(`ZQ7`), the LF supplies the last covered day of the matching grant. An
+unknown or conflicting end date sends the case to review. With that evidence,
+the fifth Werktag of the final covered month is inclusive (EBD 4.3 ch. 6.4.1,
+pp. 61–65, steps 120/600; MaBiS ch. 10.3.1–2, pp. 122–123).
 
 ## What it covers
 

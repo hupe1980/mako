@@ -67,9 +67,10 @@ class TestReport:
         assert not envelope.test_indicator
         assert envelope.is_structurally_valid
 
-    def test_a_bare_message_validates_without_an_envelope(self):
+    @pytest.mark.parametrize("advice", [b"", b"UNA:+.? '"])
+    def test_a_bare_message_validates_without_an_envelope(self, advice):
         """The builders return UNH..UNT; validating one keeps the loop short."""
-        report = validate_edifact(_message(55001), ON)
+        report = validate_edifact(advice + _message(55001), ON)
         assert report.envelope is None
         assert report.pruefidentifikator == 55001
 
@@ -83,6 +84,13 @@ class TestReport:
         assert len(report.messages) == 2
         assert not report.is_valid, "one bad message invalidates the interchange"
         assert report.messages[0].is_valid and not report.messages[1].is_valid
+        assert not report.is_sendable
+        assert report.messages[0].is_sendable and not report.messages[1].is_sendable
+
+    def test_missing_trailer_prevents_sending_a_clean_message(self, anmeldung):
+        report = validate_edifact(anmeldung[: anmeldung.rindex(b"UNZ")], ON)
+        assert report.messages[0].is_sendable
+        assert not report.envelope.is_structurally_valid and not report.is_sendable
 
     def test_a_single_answer_is_refused_for_a_multi_message_interchange(self):
         """One PID cannot speak for two messages, so it raises instead of guessing."""
@@ -152,7 +160,7 @@ class TestVacuousValidation:
         assert not report.rules_applied
         with pytest.raises(AssertionError):
             assert_edifact_valid(wire, on=ON)
-        with pytest.raises(AssertionError, match="cannot fail as written"):
+        with pytest.raises(AssertionError, match="no AHB rules were applied"):
             assert_rules_applied(wire, on=ON)
 
 

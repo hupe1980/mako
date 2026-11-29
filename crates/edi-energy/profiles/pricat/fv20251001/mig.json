@@ -8,6 +8,7 @@
   "schema_version": 2,
   "source": {
     "file": "PRICAT_MIG_2.0e_-_konsolidierte_Lesefassung_Stand_30.09.2025.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "85a9bcf7f161a6ccf06a0a1e1288c953c68651a8b12a6d302d1416834b4b694e",
     "title": "PRICAT MIG 2.0e - konsolidierte Lesefassung mit Fehlerkorrekturen Stand: 30.09.2025"
   },

@@ -46,6 +46,10 @@ neither is restated here. This file is what an agent needs before touching code.
   --xtask-recipes` lists them) and the list grows with the defect list, not the
   feature list. `check-sql` needs a database and runs in
   `just test-db`.
+- **Qualify pre-release EDIFACT conformance offline.** Counterparty production
+  traffic is unavailable. Use the binding MIG/AHB, curated valid messages,
+  controlled violations and workflow tests. Report counts against the tested
+  corpus. Deployment counters belong to the operator.
 
 ## Language
 
@@ -382,7 +386,7 @@ reads clap flags with its TOML file as an overlay — none of which `run()` host
 | 17110 | `mako-gabi-gas` `gabi-gas-mmma` — the GNB receives the Anforderung der Allokationsliste and refuses a Start Abo on 19110 out of `E_0803` / `G_0001`; the LF sends it from `mako-gpke` `gpke-allokationsliste`, which does not route it | MMM AWH V2.1 Kap. 6.2 · ORDERS AHB 1.1b Kap. 4.2 |
 | 19110 | `mako-gpke` `gpke-allokationsliste` — the LF's copy of the Ablehnung (Gas twin of 19115) | ORDRSP AHB 1.1b Kap. 4.2 |
 | 31009 | `mako-wim` (MSB-Rechnung, multi-domain: GPKE Teil 3 / WiM Strom Teil 1 — routed via wim-invoic to avoid double-registration) | BK6-24-174 |
-| 31003 | `mako-wim` `wim-invoic` (WiM-Rechnung Gas) | AWH WiM Gas 2.0 Kap. 4.7 |
+| 31003 | `mako-wim` `wim-invoic` (WiM-Rechnung Strom and Gas) | PID-Übersicht 4.0 S. 60, 77 · WiM Strom Teil 1 Kap. 3.7.2 S. 80–81 · AWH WiM Gas 2.0 Kap. 4.7.2 S. 68–70 |
 | 31004 | `mako-wim` `wim-invoic` (Stornorechnung, Sparte-neutral) | INVOIC AHB Kap. 3.1.2 |
 | 31010 | `mako-gabi-gas` (Kapazitätsrechnung, Kapazitätsabrechnung Gas) | BK7 |
 | 31011 | `mako-geli-gas` (Rechnung sonstige Leistung, AWH Sperrprozesse Gas, NB → LF) | BK7-24-01-009 |
@@ -627,7 +631,7 @@ engine it silently becomes money.
 | "Blindmehrarbeit rests on StromNEV §18" | §18 StromNEV is the **Entgelt für dezentrale Erzeugung** (the crate's own `sect18.rs` says so). Reactive-energy excess is charged from the Netzbetreiber's **Preisblatt**, formed under StromNEV §17. §19 is Sonderformen der Netznutzung. The free share (cos φ 0,9 → tan φ ≈ 0,4843, often rounded to 50 %) is a price-sheet term and must be an input, not a constant |
 | "Parse-don't-validate applies uniformly to inbound and outbound" | It does not. A value the system **produces** should be a validating newtype (`MabisZaehlpunktId`) so a malformed one is unconstructible. A value it **receives** must stay representable — requiring the type on an inbound command leaves the workflow unable to record what arrived and therefore unable to reject it properly. Type the outbound side; keep the inbound side raw and refuse explicitly |
 | "A DB `CHECK` is enough to protect an identifier that reaches the wire" | A `CHECK` only guards rows written to *that* table. A payload assembled from a fixture, a replay, or a caller passing a value straight through never meets it. MSCONS SG6's `LOC+172`/`107`/`237` are free text at the MIG level, so a swapped pair parses, validates and is **accepted by the BIKO** — the guard has to live in the pure crate as well (`Summenzeitreihe::validate_identifiers`) |
-| "`asx-rs` accepts a sign-only override, so only our own floor rejects it" | **No such override exists.** asx-rs 0.19's `Profile::bdew()` fixes signing and encryption and exposes no setting that relaxes either; `As4::builder(..).build()` refuses a client without a decrypter, and an unencrypted inbound message is answered `EBMS:0103`. Run the repository's own tests before reporting an upstream defect. `build()` is only a control where something calls it, which is why `check-as4-controls` pins the preflight's `As4Clients::build` call site |
+| "`asx` accepts a sign-only override, so only our own floor rejects it" | **No such override exists.** asx 0.21's `Profile::bdew()` fixes signing and encryption and exposes no setting that relaxes either; `As4::builder(..).build()` refuses a client without a decrypter, and an unencrypted inbound message is answered `EBMS:0103`. Run the repository's own tests before reporting an upstream defect. `build()` is only a control where something calls it, which is why `check-as4-controls` pins the preflight's `As4Clients::build` call site |
 | "§13a Abs. 2 EnWG compensation uses one Ausfallarbeit basis" | The counterfactual differs by redispatch case: **Duldungsfall** derives it from the measured Lastgang (the NB steered, so nothing was transmitted), **Aufforderungsfall** from the schedule transmitted to the EIV (that schedule *is* the counterfactual). Resolving both from the Lastgang settles an Aufforderungsfall against what happened rather than what was instructed — a money error nothing downstream detects. `AusfallarbeitBasis` is a required input, carried into the result and trace |
 | "Gas NNE Grundpreis / Arbeitspreis rests on §14 GasNEV" | **§14 GasNEV is *Teilnetze*** — cost allocation when a Betreiber has formed Teilnetze under §6 Abs. 5 GasNZV. Netzentgelte are **§15 GasNEV** (*Ermittlung der Netzentgelte*), and the Verrechnungspreis specifically **§15 Abs. 7**: „Für leistungsgemessene Ausspeisepunkte sind … ein Entgelt für den Messstellenbetrieb, ein Entgelt … für die Messung und ein Entgelt für die Abrechnung festzulegen." A wrong § here lands in the audit trace of every gas NNE invoice |
 | "Gemeinschaftliche Gebäudeversorgung is §42b **EEG 2023**" | There is no §42b EEG 2023. GGV is **§42b EnWG**. §42a EnWG is Mieterstrom, §42c Energy Sharing; the Mieterstromzuschlag is §21 Abs. 3 EEG 2023 |

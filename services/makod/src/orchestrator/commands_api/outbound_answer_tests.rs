@@ -300,26 +300,140 @@ fn only_the_netzbetreiber_answers_a_stornierung() {
 
 // ── Ersteinbau eines iMS (21029 → 21030/21031) ───────────────────────────────
 
-fn berlin_date_in(days: i64) -> String {
-    let d = mako_fristen::heute() + time::Duration::days(days);
-    format!("{:04}-{:02}-{:02}", d.year(), u8::from(d.month()), d.day())
+async fn ersteinbau_party(mp_id: &str, role: &str) -> CommandsApiState {
+    let mut state = state_for(&[role]).await;
+    state.parties = Arc::new(
+        crate::party_registry::MpIdRegistry::from_config(&[crate::config::PartyConfig {
+            mp_id: mp_id.to_owned(),
+            roles: vec![role.to_owned()],
+            primary: true,
+            agency: None,
+            as4: None,
+        }])
+        .expect("Strom party"),
+    );
+    state
 }
 
-/// An IFTSTA 21030/21031 from the wMSB, `LOC+172` the Messlokation.
-fn ersteinbau_antwort(pid: u32, code: &str) -> String {
-    let status = if pid == 21031 { "Z31" } else { "Z30" };
-    format!(
-        "UNB+UNOC:3+{PARTNER_MP_ID}:500+{OWN_MP_ID}:500+230101:0000+1'\
-UNH+1+IFTSTA:D:18A:UN:2.1'\
-BGM+Z03+000{pid}'\
-DTM+137:202301010000?+00:303'\
-NAD+MS+{PARTNER_MP_ID}::293'\
-NAD+MR+{OWN_MP_ID}::293'\
-LOC+172+{MELO_ID}'\
-STS+Z19+{status}+{code}:E_0233'\
-UNT+8+1'\
-UNZ+1+1'"
-    )
+struct NoticeProjection {
+    expected_state: processd::obs::domain::ProcessState,
+    context: processd::obs::domain::AnswerContext,
+    event: serde_json::Value,
+    deadline: Option<time::OffsetDateTime>,
+}
+
+async fn receive_committed_iftsta(
+    sender: &CommandsApiState,
+    receiver: &CommandsApiState,
+    entry: &mako_engine::outbox::OutboxMessage,
+    received_at: time::OffsetDateTime,
+    sender_role: &str,
+    receiver_role: &str,
+) -> IngestOutcome {
+    use edi_energy::EdiEnergyMessage as _;
+    let wire = crate::edifact_renderer::render_to_wire_bytes(entry, &sender.parties).unwrap();
+    let message = edi_energy::parse(&wire.bytes).unwrap();
+    let roles = edi_energy::profile::Parteirollen {
+        absender: Some(sender_role.into()),
+        empfaenger: Some(receiver_role.into()),
+    };
+    let report = message
+        .validate_on_date_with_rollen(mako_fristen::berlin_date(received_at), &roles)
+        .unwrap();
+    assert!(report.sending_refusals().next().is_none(), "{report:?}");
+    let pid = message.detect_pruefidentifikator().unwrap().as_u32();
+    ingest(receiver)
+        .with_mp_id_registry(receiver.parties.clone())
+        .dispatch(
+            &message,
+            mako_wim::ersteinbau::WORKFLOW_NAME,
+            pid,
+            received_at,
+        )
+        .await
+        .unwrap()
+}
+
+async fn notice_projection(
+    state: &CommandsApiState,
+    kind: &str,
+    context: processd::obs::domain::AnswerContext,
+    due: Option<time::OffsetDateTime>,
+) -> NoticeProjection {
+    let entries = state.store.pending_now(100).await.unwrap();
+    let mut matching = entries
+        .iter()
+        .filter(|entry| entry.message_type.as_ref() == kind);
+    let entry = matching
+        .next()
+        .expect("the recipient publishes its notice context");
+    assert!(
+        matching.next().is_none(),
+        "one lifecycle event across redelivery"
+    );
+    let event = crate::erp_adapter::erp_event(entry).unwrap().unwrap();
+    let event: mako_markt::cloudevents::InboundMakoEvent =
+        serde_json::from_value(crate::erp_adapter::cloud_event_json(&event)).unwrap();
+    use processd::obs::domain::ProcessState;
+    let expected_state = match kind {
+        "ProcessInitiated" => ProcessState::Initiated,
+        "ProcessAnswered" => ProcessState::Running,
+        "ProcessCompleted" => ProcessState::Completed,
+        _ => panic!("unexpected notice lifecycle {kind}"),
+    };
+    NoticeProjection {
+        expected_state,
+        context,
+        event: serde_json::to_value(event.into_markt_event(&state.tenant)).unwrap(),
+        deadline: due,
+    }
+}
+
+fn ersteinbau_supply_record() -> serde_json::Value {
+    let assignment = |mp, status, start, end: Option<&str>| {
+        serde_json::json!({
+            "lf_mp_id":mp, "status":status, "prozent":"100", "zuordnungsbeginn":start, "zuordnungsende":end
+        })
+    };
+    serde_json::json!({
+        "malo_id":"51238696012", "lieferstatus":"Beliefert", "nb_mp_id":"9900077000006",
+        "updated_at":"2027-01-01T00:00:00Z", "version":1,
+        "zuordnungen":[
+            assignment("9900000000027","Abgeloest","2027-08-25",Some("2027-08-30")),
+            assignment("9900555000005","Abgeloest","2027-08-31",Some("2027-09-30")),
+            assignment("9900204000001","Aktiv","2027-10-01",None),
+            assignment("9900000000002","Angekuendigt","2027-09-09",None),
+            assignment("9900000000003","Abgeloest","2027-08-20",Some("2027-08-24"))
+        ]
+    })
+}
+
+async fn serve_ersteinbau_supply(
+    supply: serde_json::Value,
+) -> (
+    Arc<mako_markt::marktd_client::MarktdClient>,
+    Arc<std::sync::RwLock<serde_json::Value>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let supply_records = Arc::new(std::sync::RwLock::new(supply));
+    let router = axum::Router::new()
+        .route("/api/v1/melos/{id}/lokationen", axum::routing::get(|| async {
+            axum::Json(serde_json::json!([{"id": uuid::Uuid::new_v4(), "tenant": "stadtwerke-test", "von_typ":"MALO", "von_id":"51238696012", "nach_typ":"MELO", "nach_id":MELO_ID, "data":{}}]))
+        }))
+        .route("/api/v1/versorgung/{malo}", axum::routing::get(
+            |axum::extract::State(records): axum::extract::State<Arc<std::sync::RwLock<serde_json::Value>>>| async move {
+                axum::Json(records.read().unwrap().clone())
+            }))
+        .with_state(supply_records.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client = Arc::new(mako_markt::marktd_client::MarktdClient::new(
+        format!("http://{addr}"),
+        secrecy::SecretString::from("test"),
+        reqwest::Client::new(),
+    ));
+    (client, supply_records, server)
 }
 
 /// The gMSB's Vorabinformation command spawns the Vorgang keyed on the
@@ -327,17 +441,31 @@ UNZ+1+1'"
 /// 21030 resumes that very process.
 #[tokio::test]
 async fn the_gmsb_vorabinformation_opens_the_vorgang_the_inbound_21030_resumes() {
-    let state = state_for(&["MSB"]).await;
+    check_approved_notice(false, None).await;
+}
+
+#[tokio::test]
+async fn a_lapsed_notice_keeps_its_approved_cutoff() {
+    check_approved_notice(true, None).await;
+}
+
+async fn check_approved_notice(
+    fire_deadline: bool,
+    obs: Option<&processd::obs::project::ObsState>,
+) -> Vec<NoticeProjection> {
+    use mako_engine::event_store::EventStore as _;
+    let mut state = ersteinbau_party(OWN_MP_ID, "MSB").await;
+    use processd::obs::domain::AnswerContext;
+    let mut projections = Vec::new();
+    let initial = time::macros::datetime!(2027-04-15 10:00 UTC);
     let body = serde_json::json!({
         "melo_id": MELO_ID,
         "wmsb_mp_id": PARTNER_MP_ID,
-        "umstellungszeitpunkt": berlin_date_in(200),
+        "umstellungszeitpunkt": "2027-11-30",
     });
-    let DispatchOutcome::Spawned { process_id } = dispatch_command(
-        &state,
-        mako_engine::envelope::Akteur::System,
-        "wim.ersteinbau.vorabinformation-senden",
-        &body,
+    let DispatchOutcome::Spawned { process_id } = als(
+        Akteur::System,
+        super::ersteinbau::dispatch_wim_ersteinbau_vorabinformation(&state, &body, initial),
     )
     .await
     .expect("the gMSB sends its Vorabinformation") else {
@@ -352,11 +480,9 @@ async fn the_gmsb_vorabinformation_opens_the_vorgang_the_inbound_21030_resumes()
     // A second Vorabinformation on the same Messlokation is refused while the
     // first is unanswered.
     assert!(matches!(
-        dispatch_command(
-            &state,
-            mako_engine::envelope::Akteur::System,
-            "wim.ersteinbau.vorabinformation-senden",
-            &body
+        als(
+            Akteur::System,
+            super::ersteinbau::dispatch_wim_ersteinbau_vorabinformation(&state, &body, initial)
         )
         .await,
         Err(DispatchError::DuplicateProcess { .. })
@@ -375,17 +501,67 @@ async fn the_gmsb_vorabinformation_opens_the_vorgang_the_inbound_21030_resumes()
         "the E_0233 answer is the wMSB's"
     );
 
-    let edi = ersteinbau_antwort(21030, "A03");
-    let msg = edi_energy::parse(edi.as_bytes()).expect("parse IFTSTA 21030");
-    let outcome = ingest(&state)
-        .dispatch(
-            &msg,
-            mako_wim::ersteinbau::WORKFLOW_NAME,
-            21030,
-            time::OffsetDateTime::now_utc(),
-        )
+    let doc = iftsta[0].1["document_id"]
+        .as_str()
+        .expect("registered document number");
+    let wmsb = ersteinbau_party(PARTNER_MP_ID, "MSB").await;
+    let received_at = time::macros::datetime!(2027-04-16 10:00 UTC);
+    let entries = state.store.pending_now(100).await.unwrap();
+    let announcement = entries
+        .iter()
+        .find(|m| m.message_type.as_ref() == "IFTSTA")
+        .unwrap();
+    let receive = async || {
+        receive_committed_iftsta(&state, &wmsb, announcement, received_at, "MSB", "MSB").await
+    };
+    assert!(matches!(receive().await, IngestOutcome::Spawned { .. }));
+    assert!(matches!(receive().await, IngestOutcome::Dispatched { .. }));
+    let due = mako_wim::ersteinbau::antwort_deadline(received_at).unwrap();
+    projections
+        .push(notice_projection(&wmsb, "ProcessInitiated", AnswerContext::Owed, Some(due)).await);
+    projections
+        .push(notice_projection(&state, "ProcessInitiated", AnswerContext::Expected, None).await);
+    let answer = serde_json::json!({
+        "melo_id": MELO_ID, "gmsb_mp_id": OWN_MP_ID, "vorabinformation_ref": doc,
+        "vorgangsnummer": "1", "antwortcode": if fire_deadline { "A04" } else { "A03" }
+    });
+    dispatch_command(&wmsb, Akteur::System, "wim.ersteinbau.beantworten", &answer)
         .await
-        .expect("dispatch 21030");
+        .expect("the addressed wMSB can answer exactly this announcement");
+    let replies = wmsb.store.pending_now(100).await.unwrap();
+    let reply = replies
+        .iter()
+        .find(|m| m.message_type.as_ref() == "IFTSTA")
+        .unwrap();
+    assert_eq!(
+        reply.payload["pid"],
+        if fire_deadline { 21031 } else { 21030 }
+    );
+    let wire = crate::edifact_renderer::render_to_wire_bytes(reply, &wmsb.parties).unwrap();
+    let wire = std::str::from_utf8(&wire.bytes).unwrap();
+    let dispatcher = ingest(&state).with_mp_id_registry(Arc::clone(&state.parties));
+    for altered in [
+        wire.replace(&format!("ACW:{doc}"), "ACW:unannounced"),
+        wire.replace("ADY:1'", "ADY:2'"),
+        wire.replace(PARTNER_MP_ID, "9900077000006"),
+    ] {
+        assert_ne!(wire, altered);
+        let msg = edi_energy::parse(altered.as_bytes()).unwrap();
+        let result = dispatcher
+            .dispatch(
+                &msg,
+                mako_wim::ersteinbau::WORKFLOW_NAME,
+                if fire_deadline { 21031 } else { 21030 },
+                received_at,
+            )
+            .await;
+        assert!(
+            matches!(result, Err(_) | Ok(IngestOutcome::Skipped { .. })),
+            "{result:?}"
+        );
+    }
+    assert!(outbox(&state, "ProcessCompleted").await.is_empty());
+    let outcome = receive_committed_iftsta(&wmsb, &state, reply, received_at, "MSB", "MSB").await;
     match outcome {
         IngestOutcome::Dispatched {
             process_id: resumed,
@@ -393,52 +569,410 @@ async fn the_gmsb_vorabinformation_opens_the_vorgang_the_inbound_21030_resumes()
         } => assert_eq!(resumed, process_id, "the 21030 resumes the gMSB's Vorgang"),
         other => panic!("the 21030 must resume the Vorgang, got {other:?}"),
     }
-}
 
-/// A Vorabinformation inside the 3 Monate und 3 WT before the
-/// Umstellungszeitpunkt is refused, and nothing is sent.
-#[tokio::test]
-async fn a_late_vorabinformation_is_refused() {
-    let state = state_for(&["MSB"]).await;
-    let out = dispatch_command(
-        &state,
-        mako_engine::envelope::Akteur::System,
-        "wim.ersteinbau.vorabinformation-senden",
-        &serde_json::json!({
-            "melo_id": MELO_ID,
-            "wmsb_mp_id": PARTNER_MP_ID,
-            "umstellungszeitpunkt": berlin_date_in(30),
-        }),
+    assert!(
+        matches!(receive_committed_iftsta(&wmsb, &state, reply, received_at, "MSB", "MSB").await, IngestOutcome::Dispatched { process_id: resumed, .. } if resumed == process_id)
+    );
+    assert!(outbox(&state, "ProcessCompleted").await.is_empty());
+    assert_eq!(outbox(&state, "ProcessAnswered").await.len(), 1);
+
+    projections
+        .push(notice_projection(&state, "ProcessAnswered", AnswerContext::Expected, None).await);
+    assert!(
+        outbox(&state, "ProcessCompleted").await.is_empty(),
+        "the regular LF/NB notices are still owed"
+    );
+    let supply = ersteinbau_supply_record();
+    let (client, supply_records, server) = serve_ersteinbau_supply(supply.clone()).await;
+    state.marktd_client = Some(client);
+    let info = serde_json::json!({"melo_id": MELO_ID, "vorabinformation_ref": doc, "preisreferenz":{"preisschluesselstamm":"P1"}});
+    let send = super::ersteinbau::dispatch_wim_ersteinbau_information;
+    if fire_deadline {
+        use mako_engine::deadline::DeadlineStore as _;
+        use mako_engine::process::{Process, RunOptions};
+        use mako_wim::ersteinbau::{
+            INFORMATION_WINDOW_LABEL, WORKFLOW_NAME, WimErsteinbauWorkflow,
+        };
+        let identity = super::find_identity(&state, MELO_ID, WORKFLOW_NAME)
+            .await
+            .unwrap();
+        let process =
+            Process::<WimErsteinbauWorkflow, _>::from_identity(state.store.clone(), identity);
+        let deadlines = state
+            .store
+            .as_deadline_store()
+            .for_stream(process.stream_id())
+            .await
+            .unwrap();
+        let deadline = deadlines
+            .iter()
+            .find(|d| d.label() == INFORMATION_WINDOW_LABEL)
+            .unwrap();
+        assert!(
+            process
+                .run_timeout(deadline, RunOptions::system())
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+    if let Some(obs) = obs {
+        assert_eq!(projections.len(), 3);
+        assert_notice_projections(obs, std::mem::take(&mut projections)).await;
+    }
+    let pending_ids = async || {
+        state
+            .store
+            .pending_now(100)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|m| m.message_id.as_uuid())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let original_outbox = pending_ids().await;
+    let version = state
+        .store
+        .stream_version(&announcement.stream_id)
+        .await
+        .unwrap();
+    let late = als(
+        Akteur::System,
+        send(&state, &info, time::macros::datetime!(2027-08-31 08:00 UTC)),
     )
     .await;
     assert!(
-        matches!(out, Err(DispatchError::InvalidPayload(ref m)) if m.contains("late")),
-        "{out:?}"
+        matches!(late, Err(DispatchError::NoticeWindowClosed { latest_send }) if latest_send == time::macros::date!(2027-08-30)),
+        "{late:?}"
     );
-    assert!(outbox(&state, "IFTSTA").await.is_empty());
+    assert_eq!(
+        outbox(&state, "IFTSTA").await.len(),
+        1,
+        "the wMSB announcement is the only queued leg"
+    );
+
+    if fire_deadline {
+        server.abort();
+        return projections;
+    }
+    for (field, missing) in [
+        ("nb_mp_id", serde_json::json!("")),
+        ("zuordnungen", serde_json::json!([])),
+    ] {
+        let mut incomplete = supply.clone();
+        incomplete[field] = missing;
+        *supply_records.write().unwrap() = incomplete;
+        let result = als(
+            Akteur::System,
+            send(&state, &info, time::macros::datetime!(2027-08-30 08:00 UTC)),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(DispatchError::InvalidPayload(_))),
+            "{result:?}"
+        );
+        assert_eq!(
+            outbox(&state, "IFTSTA").await.len(),
+            1,
+            "unresolved recipient blocks the complete batch"
+        );
+    }
+    *supply_records.write().unwrap() = supply;
+    let mut continuation = info.clone();
+    continuation["fortsetzung"] = true.into();
+    assert!(matches!(
+        als(
+            Akteur::System,
+            send(
+                &state,
+                &continuation,
+                time::macros::datetime!(2027-08-31 08:00 UTC)
+            )
+        )
+        .await,
+        Err(DispatchError::InvalidPayload(_))
+    ));
+    assert_eq!(
+        outbox(&state, "IFTSTA").await.len(),
+        1,
+        "a retry flag cannot shorten the regular window"
+    );
+    for price in [
+        serde_json::Value::Null,
+        serde_json::json!({"artikel_id": "  "}),
+        serde_json::json!({"artikel_id":"A", "preisschluesselstamm":"P"}),
+    ] {
+        let mut incomplete = info.clone();
+        incomplete["preisreferenz"] = price;
+        assert!(matches!(
+            als(
+                Akteur::System,
+                send(
+                    &state,
+                    &incomplete,
+                    time::macros::datetime!(2027-08-30 08:00 UTC)
+                ),
+            )
+            .await,
+            Err(DispatchError::InvalidPayload(_))
+        ));
+        assert_eq!(
+            outbox(&state, "IFTSTA").await.len(),
+            1,
+            "no NB or LF can be queued on a partial batch"
+        );
+    }
+    assert_eq!(
+        pending_ids().await,
+        original_outbox,
+        "refusals must preserve every pending leg and notification"
+    );
+    assert_eq!(
+        state
+            .store
+            .stream_version(&announcement.stream_id)
+            .await
+            .unwrap(),
+        version,
+        "a refused batch cannot change gMSB history"
+    );
+    if let Some(obs) = obs {
+        let row = obs
+            .repo
+            .get(process_id.as_uuid(), &obs.tenant)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.state, processd::obs::domain::ProcessState::Running);
+        assert_eq!(row.antwort_code.as_deref(), Some("A03"));
+    }
+    let queue = || {
+        als(
+            Akteur::System,
+            send(&state, &info, time::macros::datetime!(2027-08-30 08:00 UTC)),
+        )
+    };
+    let (first, retry) = tokio::join!(queue(), queue());
+    assert_ne!(
+        first.is_ok(),
+        retry.is_ok(),
+        "one dispatch commits: {first:?} {retry:?}"
+    );
+    projections
+        .push(notice_projection(&state, "ProcessCompleted", AnswerContext::Expected, None).await);
+    let entries = state.store.pending_now(100).await.unwrap();
+    let mut recipients = Vec::new();
+    for entry in entries.iter().filter(|entry| {
+        entry.message_type.as_ref() == "IFTSTA" && entry.message_id != announcement.message_id
+    }) {
+        let recipient = entry.recipient.as_ref();
+        let role = if recipient == "9900077000006" {
+            "NB"
+        } else {
+            "LF"
+        };
+        let local = ersteinbau_party(recipient, role).await;
+        let receive = async || {
+            receive_committed_iftsta(
+                &state,
+                &local,
+                entry,
+                time::macros::datetime!(2027-08-30 08:00 UTC),
+                "MSB",
+                role,
+            )
+            .await
+        };
+        assert!(matches!(receive().await, IngestOutcome::Spawned { .. }));
+        assert!(matches!(receive().await, IngestOutcome::Dispatched { .. }));
+        projections.push(
+            notice_projection(
+                &local,
+                "ProcessCompleted",
+                AnswerContext::Informational,
+                None,
+            )
+            .await,
+        );
+        assert!(outbox(&local, "IFTSTA").await.is_empty());
+        recipients.push(recipient);
+    }
+    recipients.sort();
+    assert_eq!(
+        recipients,
+        [
+            "9900000000027",
+            "9900077000006",
+            "9900204000001",
+            "9900555000005"
+        ]
+    );
+    server.abort();
+    projections
 }
 
-async fn seed_wmsb_vorgang(state: &CommandsApiState) {
-    seed::<mako_wim::ersteinbau::WimErsteinbauWorkflow>(
-        state,
-        mako_wim::ersteinbau::WORKFLOW_NAME,
-        mako_wim::ersteinbau::ErsteinbauCommand::ReceiveVorabinformation {
-            pid: Pruefidentifikator::const_new(21029),
-            gmsb: MarktpartnerCode::new(PARTNER_MP_ID),
-            wmsb: MarktpartnerCode::new(OWN_MP_ID),
-            melo_id: MeLo::new(MELO_ID),
-            umstellungszeitpunkt: "20270601".to_owned(),
-            message_ref: MessageRef::new("VORAB-1"),
-            referenz: Some(mako_wim::geraetewechsel::IftstaReferenz {
-                dokumentennummer: "VORAB-BGM-1".to_owned(),
-                vorgangsnummer: "1".to_owned(),
-            }),
-            validation_passed: true,
-            validation_errors: vec![],
-        },
-        MELO_ID,
+#[path = "../../../../../crates/mako-service/tests/it/support/mod.rs"]
+mod postgres_fixture;
+
+/// fristen-and-deadlines/SR-022: processd reads the lifecycle events published by real addressed recipients.
+#[tokio::test]
+#[ignore = "requires PostgreSQL via Docker"]
+async fn ersteinbau_recipient_outbox_reaches_processd() {
+    use processd::obs::{pg::PgProcessProjectionRepository, project::ObsState};
+
+    let (pool, _container) = postgres_fixture::postgres(4).await;
+    processd::pg::MIGRATOR.run(&pool).await.unwrap();
+    let obs = ObsState {
+        repo: PgProcessProjectionRepository::new(pool),
+        tenant: "stadtwerke-test".into(),
+        verbundene_lieferanten: Arc::default(),
+    };
+    let projections = check_approved_notice(false, Some(&obs)).await;
+    assert_eq!(projections.len(), 5);
+    assert_notice_projections(&obs, projections).await;
+}
+
+async fn assert_notice_projections(
+    obs: &processd::obs::project::ObsState,
+    projections: Vec<NoticeProjection>,
+) {
+    use processd::obs::project::project;
+    for NoticeProjection {
+        expected_state,
+        context,
+        event,
+        deadline,
+    } in projections
+    {
+        if expected_state == processd::obs::domain::ProcessState::Running {
+            assert_eq!(
+                event["dataschema"],
+                mako_service::cloudevent::schema_url(mako_events::mako::PROCESS_ANSWERED)
+            );
+        }
+        project(obs, &event).await.unwrap();
+        let id = event["subject"].as_str().unwrap().parse().unwrap();
+        let row = obs.repo.get(id, &obs.tenant).await.unwrap().unwrap();
+        assert_eq!(row.pid, 21029);
+        assert_eq!(row.state, expected_state);
+        if context == processd::obs::domain::AnswerContext::Expected
+            && expected_state != processd::obs::domain::ProcessState::Initiated
+        {
+            assert_eq!(row.antwort_code.as_deref(), Some("A03"));
+            assert_eq!(
+                row.answered_at,
+                Some(time::macros::datetime!(2027-04-16 10:00 UTC))
+            );
+        }
+        assert_eq!(row.answer_context, Some(context));
+        assert_eq!(
+            row.eingriff,
+            Some(mako_engine::envelope::Eingriffsklasse::System)
+        );
+        // PostgreSQL timestamptz retains microseconds of the engine instant.
+        let micros = |at: time::OffsetDateTime| at.unix_timestamp_nanos() / 1_000;
+        assert_eq!(row.deadline_at.map(micros), deadline.map(micros));
+    }
+}
+
+#[tokio::test]
+async fn a_late_vorabinformation_can_be_resubmitted_for_the_recommended_date() {
+    let state = ersteinbau_party(OWN_MP_ID, "MSB").await;
+    // 26 February in Berlin. Three Werktage reach 3 March, then three months reach 3 June.
+    let sent = time::macros::datetime!(2027-02-25 23:30 UTC);
+    let mut body = serde_json::json!({
+        "melo_id": MELO_ID,
+        "wmsb_mp_id": PARTNER_MP_ID,
+        "umstellungszeitpunkt": "2027-06-02",
+    });
+    let send = super::ersteinbau::dispatch_wim_ersteinbau_vorabinformation;
+    let Err(DispatchError::InsufficientLeadTime {
+        earliest_possible, ..
+    }) = als(Akteur::System, send(&state, &body, sent)).await
+    else {
+        panic!("the day before the earliest reachable date must be refused");
+    };
+    assert_eq!(earliest_possible, time::macros::date!(2027 - 06 - 03));
+    assert!(outbox(&state, "IFTSTA").await.is_empty());
+    body["umstellungszeitpunkt"] = earliest_possible.to_string().into();
+    als(Akteur::System, send(&state, &body, sent))
+        .await
+        .expect("the recommended date passes the same command");
+    assert_eq!(outbox(&state, "IFTSTA").await.len(), 1);
+}
+
+#[tokio::test]
+async fn the_21029_http_refusal_offers_an_achievable_changeover_only_for_valid_input() {
+    let state = Arc::new(ersteinbau_party(OWN_MP_ID, "MSB").await);
+    let router = super::handler::router(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/api/v1/commands", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let http = reqwest::Client::new();
+    let submit = async |date: &str, recipient: &str| {
+        let response = http.post(&url).header("idempotency-key", uuid::Uuid::new_v4().to_string())
+            .json(&serde_json::json!({"command":"wim.ersteinbau.vorabinformation-senden","payload":{"melo_id":MELO_ID, "wmsb_mp_id":recipient, "umstellungszeitpunkt":date}}))
+            .send().await.unwrap();
+        (
+            response.status().as_u16(),
+            response.json::<serde_json::Value>().await.unwrap(),
+        )
+    };
+    for (date, recipient) in [
+        ("2099-01-01", OWN_MP_ID),
+        ("2026-01-01", ""),
+        ("2026-01-01", "unknown"),
+        ("bad-date", PARTNER_MP_ID),
+    ] {
+        let (status, invalid) = submit(date, recipient).await;
+        assert_eq!(status, 422, "{invalid}");
+        assert!(invalid.get("earliest_possible").is_none());
+    }
+    let (status, late) = submit("2000-01-01", PARTNER_MP_ID).await;
+    assert_eq!(status, 422, "{late}");
+    assert_eq!(late["code"], "insufficient_lead_time");
+    let offered = late["earliest_possible"].as_str().unwrap();
+    let previous = time::Date::parse(
+        offered,
+        time::macros::format_description!("[year]-[month]-[day]"),
     )
-    .await;
+    .unwrap()
+    .previous_day()
+    .unwrap();
+    let (status, early) = submit(&previous.to_string(), PARTNER_MP_ID).await;
+    assert_eq!(status, 422, "{early}");
+    assert_eq!(early["earliest_possible"], offered);
+    assert!(outbox(&state, "IFTSTA").await.is_empty());
+    let (status, accepted) = submit(offered, PARTNER_MP_ID).await;
+    assert_eq!(status, 202, "{accepted}");
+    assert_eq!(outbox(&state, "IFTSTA").await.len(), 1);
+    server.abort();
+}
+
+async fn receive_wmsb_vorgang(state: &CommandsApiState, doc: &str, cni: &str) -> IngestOutcome {
+    let msg = edi_energy::builders::IftstaBuilder::new(edi_energy::Release::new("2.1"))
+        .sender(PARTNER_MP_ID)
+        .receiver(OWN_MP_ID)
+        .document_code("Z09")
+        .document_id(doc)
+        .document_date("202607070959")
+        .pruefidentifikator(21029)
+        .vorgangsnummer(cni)
+        .meldepunkt(MELO_ID)
+        .status("Z19", "Z17")
+        .leistungsbeginn("20270601")
+        .build()
+        .unwrap();
+    ingest(state)
+        .with_mp_id_registry(Arc::clone(&state.parties))
+        .dispatch(
+            &edi_energy::AnyMessage::Iftsta(msg),
+            mako_wim::ersteinbau::WORKFLOW_NAME,
+            21029,
+            time::macros::datetime!(2026-07-07 10:00 UTC),
+        )
+        .await
+        .expect("valid addressed 21029")
 }
 
 /// The wMSB's `E_0233` answer: `A03` rides 21030, `A04` rides 21031 — the
@@ -446,9 +980,30 @@ async fn seed_wmsb_vorgang(state: &CommandsApiState) {
 #[tokio::test]
 async fn the_wmsb_answers_the_vorabinformation_with_21030_or_21031() {
     for (code, pid) in [("A03", 21030), ("A04", 21031)] {
-        let state = state_for(&["MSB"]).await;
-        seed_wmsb_vorgang(&state).await;
-        let body = serde_json::json!({ "melo_id": MELO_ID, "antwortcode": code });
+        let state = ersteinbau_party(OWN_MP_ID, "MSB").await;
+        assert!(matches!(
+            receive_wmsb_vorgang(&state, "VORAB-BGM-1", "1").await,
+            IngestOutcome::Spawned { .. }
+        ));
+        let body = serde_json::json!({ "melo_id": MELO_ID, "gmsb_mp_id": PARTNER_MP_ID, "vorabinformation_ref": "VORAB-BGM-1", "vorgangsnummer": "1", "antwortcode": code });
+        assert!(matches!(
+            receive_wmsb_vorgang(&state, "VORAB-BGM-2", "1").await,
+            IngestOutcome::Spawned { .. }
+        ));
+        for (field, value) in [
+            ("vorabinformation_ref", "OTHER"),
+            ("vorgangsnummer", "3"),
+            ("gmsb_mp_id", "9900077000006"),
+        ] {
+            let mut wrong = body.clone();
+            wrong[field] = value.into();
+            assert!(
+                dispatch_command(&state, Akteur::System, "wim.ersteinbau.beantworten", &wrong)
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(outbox(&state, "IFTSTA").await.is_empty());
         dispatch_command(
             &state,
             mako_engine::envelope::Akteur::System,
@@ -462,6 +1017,14 @@ async fn the_wmsb_answers_the_vorabinformation_with_21030_or_21031() {
         assert_eq!(iftsta[0].0, PARTNER_MP_ID, "the answer goes to the gMSB");
         assert_eq!(iftsta[0].1["pid"], pid);
         assert_eq!(iftsta[0].1["antwort_code"], code);
+        assert_eq!(iftsta[0].1["referenz_nachricht"], "VORAB-BGM-1");
+        assert_eq!(iftsta[0].1["referenz_vorgang"], "1");
+        assert!(matches!(
+            receive_wmsb_vorgang(&state, "VORAB-BGM-1", "1").await,
+            IngestOutcome::Dispatched { .. }
+        ));
+        assert_eq!(outbox(&state, "ProcessInitiated").await.len(), 2);
+        assert_eq!(outbox(&state, "ProcessCompleted").await.len(), 1);
         // Answered; the Vorgang owes nothing further.
         assert!(
             dispatch_command(
@@ -476,19 +1039,51 @@ async fn the_wmsb_answers_the_vorabinformation_with_21030_or_21031() {
     }
 }
 
+/// An MSB subrole in the command envelope addresses its own received copy.
+#[tokio::test]
+async fn the_answering_role_selects_the_received_copy_in_a_combined_deployment() {
+    let mut state = state_for(&["MSB", "NMSB"]).await;
+    let config = |id: &str, role: &str| crate::config::PartyConfig {
+        mp_id: id.into(),
+        roles: vec![role.into()],
+        primary: role == "MSB",
+        agency: None,
+        as4: None,
+    };
+    state.parties = Arc::new(
+        crate::party_registry::MpIdRegistry::from_config(&[
+            config("9900077000006", "MSB"),
+            config(OWN_MP_ID, "NMSB"),
+        ])
+        .unwrap(),
+    );
+    assert!(matches!(
+        receive_wmsb_vorgang(&state, "DOC", "1").await,
+        IngestOutcome::Spawned { .. }
+    ));
+    let body = serde_json::json!({ "melo_id": MELO_ID, "gmsb_mp_id": PARTNER_MP_ID, "vorabinformation_ref": "DOC", "vorgangsnummer": "1", "antwortcode": "A03" });
+    let answer = || dispatch_command(&state, Akteur::System, "wim.ersteinbau.beantworten", &body);
+    assert!(in_rolle("MSB", answer()).await.is_err());
+    in_rolle("NMSB", answer()).await.unwrap();
+    assert_eq!(outbox(&state, "IFTSTA").await[0].1["sender"], OWN_MP_ID);
+}
+
 /// After its `A02` Eigenausbau the wMSB reports the Scheitern
 /// (`wim.ersteinbau.scheitern-melden`) to every Marktrolle of the Use-Case:
 /// the gMSB by 21027; the NB (21027) and the LF (21025) come from marktd, and
 /// with no marktd both are escalated by name (IFTSTA AHB 2.1 Kap. 6.4, S. 24).
 #[tokio::test]
 async fn the_wmsb_reports_its_scheitern_to_every_role_or_escalates_it() {
-    let state = state_for(&["MSB"]).await;
-    seed_wmsb_vorgang(&state).await;
+    let state = ersteinbau_party(OWN_MP_ID, "MSB").await;
+    assert!(matches!(
+        receive_wmsb_vorgang(&state, "VORAB-BGM-1", "1").await,
+        IngestOutcome::Spawned { .. }
+    ));
     dispatch_command(
         &state,
         mako_engine::envelope::Akteur::System,
         "wim.ersteinbau.beantworten",
-        &serde_json::json!({ "melo_id": MELO_ID, "antwortcode": "A02" }),
+        &serde_json::json!({ "melo_id": MELO_ID, "gmsb_mp_id": PARTNER_MP_ID, "vorabinformation_ref": "VORAB-BGM-1", "vorgangsnummer": "1", "antwortcode": "A02" }),
     )
     .await
     .expect("A02 announces the Eigenausbau");
@@ -496,7 +1091,7 @@ async fn the_wmsb_reports_its_scheitern_to_every_role_or_escalates_it() {
         &state,
         mako_engine::envelope::Akteur::System,
         "wim.ersteinbau.scheitern-melden",
-        &serde_json::json!({ "melo_id": MELO_ID, "grund": "A99" }),
+        &serde_json::json!({ "melo_id": MELO_ID, "gmsb_mp_id": PARTNER_MP_ID, "vorabinformation_ref": "VORAB-BGM-1", "vorgangsnummer": "1", "grund": "A99" }),
     )
     .await;
     assert!(
@@ -507,7 +1102,7 @@ async fn the_wmsb_reports_its_scheitern_to_every_role_or_escalates_it() {
         &state,
         mako_engine::envelope::Akteur::System,
         "wim.ersteinbau.scheitern-melden",
-        &serde_json::json!({ "melo_id": MELO_ID, "grund": "Z74", "reason": "kein Zugang" }),
+        &serde_json::json!({ "melo_id": MELO_ID, "gmsb_mp_id": PARTNER_MP_ID, "vorabinformation_ref": "VORAB-BGM-1", "vorgangsnummer": "1", "grund": "Z74", "reason": "kein Zugang" }),
     )
     .await
     .expect("reported");
@@ -529,8 +1124,20 @@ async fn the_wmsb_reports_its_scheitern_to_every_role_or_escalates_it() {
 
 #[test]
 fn only_an_msb_runs_the_ersteinbau() {
+    for role in ["NMSB", "AMSB"] {
+        for command in [
+            "wim.ersteinbau.beantworten",
+            "wim.ersteinbau.scheitern-melden",
+        ] {
+            assert_eq!(
+                validate_command(command, Some(role), &roles(&["MSB", role])).unwrap(),
+                role
+            );
+        }
+    }
     for command in [
         "wim.ersteinbau.vorabinformation-senden",
+        "wim.ersteinbau.marktpartner-informieren",
         "wim.ersteinbau.beantworten",
         "wim.ersteinbau.scheitern-melden",
     ] {
@@ -541,7 +1148,7 @@ fn only_an_msb_runs_the_ersteinbau() {
             );
         }
         assert_eq!(
-            validate_command(command, None, &roles(&["MSB"])).unwrap(),
+            validate_command(command, Some("MSB"), &roles(&["MSB"])).unwrap(),
             "MSB"
         );
     }
@@ -551,18 +1158,8 @@ fn only_an_msb_runs_the_ersteinbau() {
 
 /// A QUOTES Angebot from the MSB, `LOC+172` the location the REQOTE named.
 fn quotes(pid: u32) -> String {
-    format!(
-        "UNB+UNOC:3+{PARTNER_MP_ID}:500+{OWN_MP_ID}:500+230101:0000+1'\
-UNH+1+QUOTES:D:10A:UN:1.3c'\
-BGM+310+000{pid}'\
-DTM+137:202301010000?+00:303'\
-RFF+Z13:{pid}'\
-NAD+MS+{PARTNER_MP_ID}::293'\
-NAD+MR+{OWN_MP_ID}::293'\
-LOC+172+{MELO_ID}'\
-UNT+8+1'\
-UNZ+1+1'"
-    )
+    profile_skeleton(pid, PARTNER_MP_ID, OWN_MP_ID)
+        .replace("DE00056266802AO6G56M11SN51G21M24S", MELO_ID)
 }
 
 /// The requester's command queues the REQOTE and opens the process the
@@ -712,6 +1309,38 @@ async fn outbox_messages(
         .collect()
 }
 
+#[tokio::test]
+async fn a_combined_deployment_sends_the_zuordnungsmeldung_as_its_nb() {
+    use crate::core::{config::PartyConfig, party_registry::MpIdRegistry};
+    let mut state = state_for(&["NB", "LF"]).await;
+    let party = |mp: &str, role: &str, primary| PartyConfig {
+        mp_id: mp.into(),
+        roles: vec![role.into()],
+        primary,
+        agency: None,
+        as4: None,
+    };
+    state.parties = Arc::new(
+        MpIdRegistry::from_config(&[
+            party(OWN_MP_ID, "LF", true),
+            party("9900077000006", "NB", false),
+        ])
+        .unwrap(),
+    );
+    dispatch_command(
+        &state,
+        mako_engine::envelope::Akteur::System,
+        "gpke.zuordnung.beenden",
+        &serde_json::json!({"malo_id":"51238696012","empfaenger_mp_id":PARTNER_MP_ID,
+            "transaktionsgrund":"ZD9","process_date":"20261201"}),
+    )
+    .await
+    .unwrap();
+    let messages = outbox(&state, "UTILMD").await;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].1["sender"], "9900077000006");
+}
+
 /// Render an outbox entry as `own` would send it and require the result to
 /// pass its AHB column.
 fn render_ahb_valid(msg: &mako_engine::outbox::OutboxMessage, own: &str, role: &str) -> String {
@@ -736,7 +1365,7 @@ fn render_ahb_valid(msg: &mako_engine::outbox::OutboxMessage, own: &str, role: &
 }
 
 /// The profile's own skeleton of an Anwendungsfall, from the NB to the partner.
-fn gda_skeleton(pid: u32) -> String {
+fn profile_skeleton(pid: u32, sender: &str, receiver: &str) -> String {
     use edi_energy::profile::SkeletonParties;
     let code = edi_energy::Pruefidentifikator::new(pid).expect("a Prüfidentifikator");
     let profile = edi_energy::ReleaseRegistry::global()
@@ -750,8 +1379,8 @@ fn gda_skeleton(pid: u32) -> String {
         .skeleton_interchange(
             af,
             &SkeletonParties {
-                sender: OWN_MP_ID.to_owned(),
-                receiver: PARTNER_MP_ID.to_owned(),
+                sender: sender.to_owned(),
+                receiver: receiver.to_owned(),
             },
         )
         .expect("skeleton");
@@ -824,7 +1453,7 @@ async fn the_anfrage_sends_17132_and_the_inbound_55035_resumes_it() {
         Err(DispatchError::DuplicateProcess { .. })
     ));
 
-    let edi = gda_skeleton(55_035)
+    let edi = profile_skeleton(55_035, OWN_MP_ID, PARTNER_MP_ID)
         .replace("RFF+AAV:REF55035", &format!("RFF+AAV:{GDA_NUMMER}"))
         // The NB answers: every party — UNB and NAD+MS/MR — the other way round.
         .replace(OWN_MP_ID, "\u{0}")

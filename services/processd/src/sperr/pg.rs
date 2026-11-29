@@ -86,23 +86,17 @@ pub fn vorlauffrist_befund(
         (None, None) => return None,
     };
     let obligation = mako_fristen::vorlauf::vorlauf(key)?;
-    let verdict = obligation.shape.check(
-        uebertragungstag,
+    let mako_fristen::vorlauf::VorlaufShape::LatestWerktageBefore(n) = obligation.shape else {
+        return None;
+    };
+    let spaetester_ut = mako_fristen::checked_sub_werktage(
         sperrtermin,
+        n,
         mako_fristen::HolidayCalendar::BdewMaKo,
-    );
+    )?;
     Some(VorlaufBefund {
-        eingehalten: verdict.is_ok(),
-        spaetester_ut: mako_fristen::sub_werktage(
-            sperrtermin,
-            match key {
-                "gpke.sperrauftrag.termingebunden" => {
-                    mako_fristen::vorlauf::SPERRAUFTRAG_TERMINGEBUNDEN_VORLAUF_WT
-                }
-                _ => mako_fristen::vorlauf::SPERRAUFTRAG_VORLAUF_WT,
-            },
-            mako_fristen::HolidayCalendar::BdewMaKo,
-        ),
+        eingehalten: uebertragungstag <= spaetester_ut,
+        spaetester_ut,
         obligation,
     })
 }
@@ -122,14 +116,17 @@ pub fn vorlauffrist_befund(
 /// With a generelle Zustimmung on file no Anfrage is sent at all and the NB may
 /// schedule freely.
 #[must_use]
-pub fn fruehester_sperrtermin_ohne_msb_zustimmung(heute: Date, lesart: MsbVorlaufLesart) -> Date {
+pub fn fruehester_sperrtermin_ohne_msb_zustimmung(
+    heute: Date,
+    lesart: MsbVorlaufLesart,
+) -> Option<Date> {
     let werktage = match lesart {
         MsbVorlaufLesart::Additiv => {
             mako_fristen::vorlauf::SPERRUNG_MSB_ANFRAGE_WT + MSB_ANTWORT_WERKTAGE
         }
         MsbVorlaufLesart::Wortlaut => mako_fristen::vorlauf::SPERRUNG_MSB_ANFRAGE_WT,
     };
-    mako_fristen::add_werktage(heute, werktage, mako_fristen::HolidayCalendar::BdewMaKo)
+    mako_fristen::checked_add_werktage(heute, werktage, mako_fristen::HolidayCalendar::BdewMaKo)
 }
 
 /// Whether the date a Sperrauftrag asks for leaves the MSB its window, when
@@ -159,7 +156,7 @@ pub fn msb_fenster(
     lesart: &mako_service::policy::Policy<MsbVorlaufLesart>,
 ) -> Option<MsbFenster> {
     let angefragt = ausfuehrung_am.or(fruehestens_am)?;
-    let fruehester_sperrtermin = fruehester_sperrtermin_ohne_msb_zustimmung(eingang, lesart.get());
+    let fruehester_sperrtermin = fruehester_sperrtermin_ohne_msb_zustimmung(eingang, lesart.get())?;
     Some(MsbFenster {
         angefragt,
         fruehester_sperrtermin,
@@ -183,8 +180,8 @@ pub fn ausfuehrung_faellig_am(
     ausfuehrung_am: Option<Date>,
     fruehestens_am: Option<Date>,
 ) -> Option<Date> {
-    ausfuehrung_am.or(fruehestens_am).map(|start| {
-        mako_fristen::add_werktage(
+    ausfuehrung_am.or(fruehestens_am).and_then(|start| {
+        mako_fristen::checked_add_werktage(
             start,
             AUSFUEHRUNG_WERKTAGE,
             mako_fristen::HolidayCalendar::BdewMaKo,
@@ -270,6 +267,10 @@ pub fn validate_external_ref(external_ref: &str) -> Result<(), String> {
 #[derive(Debug, thiserror::Error)]
 #[error("another order already carries this external_ref")]
 pub struct ExternalRefTaken;
+
+#[derive(Debug, thiserror::Error)]
+#[error("The Sperrtermin falls outside the supported calendar")]
+pub(super) struct SperrterminOutOfRange;
 
 /// Whether `e` is the unique index on `(tenant, external_ref)` refusing a write.
 fn external_ref_taken(e: &sqlx::Error) -> bool {
@@ -493,11 +494,26 @@ pub async fn create_order_pg(
     tenant: &str,
     req: &CreateOrderRequest,
 ) -> anyhow::Result<Option<Uuid>> {
+    create_order_at(pool, tenant, req, OffsetDateTime::now_utc()).await
+}
+
+pub(super) async fn create_order_at(
+    pool: &PgPool,
+    tenant: &str,
+    req: &CreateOrderRequest,
+    received_at: OffsetDateTime,
+) -> anyhow::Result<Option<Uuid>> {
     let befund = vorlauffrist_befund(
         req.ausfuehrung_am,
         req.fruehestens_am,
-        mako_fristen::heute(),
+        mako_fristen::berlin_date(received_at),
     );
+    let faellig = ausfuehrung_faellig_am(req.ausfuehrung_am, req.fruehestens_am);
+    if req.ausfuehrung_am.or(req.fruehestens_am).is_some()
+        && (befund.is_none() || faellig.is_none())
+    {
+        return Err(SperrterminOutOfRange.into());
+    }
     if let Some(b) = befund.filter(|b| !b.eingehalten) {
         tracing::warn!(
             malo_id = %req.malo_id,
@@ -515,9 +531,9 @@ pub async fn create_order_pg(
                ausfuehrung_am, fruehestens_am, arbeitszeit,
                treffpunkt_hinweis, treffpunkt_strasse, treffpunkt_plz,
                treffpunkt_ort, treffpunkt_land, hinweis, ausfuehrung_faellig_am,
-               vorlauffrist_eingehalten, vorlauffrist_spaetester_ut, external_ref)
+               vorlauffrist_eingehalten, vorlauffrist_spaetester_ut, external_ref, created_at)
           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-                  $17, $18, $19)
+                  $17, $18, $19, $20)
           ON CONFLICT (tenant, process_id) DO NOTHING
           RETURNING id::TEXT",
     )
@@ -536,16 +552,11 @@ pub async fn create_order_pg(
     .bind(&req.treffpunkt.ort)
     .bind(&req.treffpunkt.land)
     .bind(&req.hinweis)
-    .bind(ausfuehrung_faellig_am(
-        req.ausfuehrung_am,
-        req.fruehestens_am,
-    ))
-    // The Übertragungstag is the day the order reached us — an operator-created
-    // order has no ÜT of its own, and dating it today is the only reading that
-    // does not invent one.
+    .bind(faellig)
     .bind(befund.map(|b| b.eingehalten))
     .bind(befund.map(|b| b.spaetester_ut))
     .bind(&req.external_ref)
+    .bind(received_at)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| {
@@ -1607,11 +1618,11 @@ mod vorlauf_tests {
         let heute = d(2026, Month::November, 2);
         assert_eq!(
             fruehester_sperrtermin_ohne_msb_zustimmung(heute, MsbVorlaufLesart::Additiv),
-            d(2026, Month::November, 10)
+            Some(d(2026, Month::November, 10))
         );
         assert_eq!(
             fruehester_sperrtermin_ohne_msb_zustimmung(heute, MsbVorlaufLesart::Wortlaut),
-            d(2026, Month::November, 5)
+            Some(d(2026, Month::November, 5))
         );
         assert_eq!(
             mako_fristen::vorlauf::SPERRUNG_MSB_ANFRAGE_WT + MSB_ANTWORT_WERKTAGE,

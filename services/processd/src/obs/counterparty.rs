@@ -14,10 +14,9 @@
 //!
 //! ## Answered
 //!
-//! `completed_at` is written once, by the first terminal event. The answered
-//! states are `completed` and `rejected`; a `failed` process carries a
-//! `completed_at` too and is counted `abgebrochen`, never as answered. Late is
-//! the instant comparison `completed_at > deadline_at`.
+//! Timeliness uses the business reply's occurrence, including a reply with
+//! follow-up notices pending. A generic code-free completion can itself be
+//! the reply. Neither an informational copy nor queued notices answer a 21029.
 //!
 //! ## One query per page
 //!
@@ -38,6 +37,8 @@ use uuid::Uuid;
 /// Desk-wide rule.
 pub const MIN_FUER_QUOTE: u64 = 20;
 
+use super::domain::AnswerContext;
+
 /// One process of a counterparty, as the projection holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
@@ -46,10 +47,12 @@ pub struct Row {
     pub partner_mp_id: String,
     /// Our Marktrolle in the process.
     pub mdm_role: Option<String>,
+    pub answer_context: Option<AnswerContext>,
     pub state: String,
     pub started_at: OffsetDateTime,
     pub deadline_at: Option<OffsetDateTime>,
     pub completed_at: Option<OffsetDateTime>,
+    pub answered_at: Option<OffsetDateTime>,
     pub antwort_code: Option<String>,
     pub antwort_codeliste: Option<String>,
     pub erc_code: Option<String>,
@@ -85,7 +88,15 @@ fn rolle_von(answered_by: &str) -> Option<(&'static str, bool)> {
 
 /// Who owes the answer of a process of `pid` in which we act as `eigene`.
 #[must_use]
-pub fn schuldner(pid: u32, eigene: Option<&str>) -> Schuldner {
+pub fn schuldner(pid: u32, eigene: Option<&str>, context: Option<AnswerContext>) -> Schuldner {
+    if pid == mako_fristen::antwort::ERSTEINBAU_VORABINFORMATION_PID {
+        return match context {
+            Some(AnswerContext::Owed) => Schuldner::Wir,
+            Some(AnswerContext::Expected) => Schuldner::Gegenseite("MSB"),
+            Some(AnswerContext::Informational) => Schuldner::OhneFrist,
+            Some(AnswerContext::Unresolved) | None => Schuldner::Unbestimmt,
+        };
+    }
     let Some(obligation) = mako_fristen::antwort::antwort_obligation(pid) else {
         return Schuldner::OhneFrist;
     };
@@ -123,23 +134,38 @@ pub enum Kategorie {
     Abgebrochen,
     /// No Antwortfrist: counted apart, never as on time.
     OhneFrist,
+    /// The expected answer has no established peer receipt instant.
+    EingangUnbestaetigt,
     /// Whose answer it is cannot be told: counted apart.
     SchuldnerUnbestimmt,
 }
 
-fn beantwortet(state: &str) -> bool {
-    matches!(state, "completed" | "rejected")
+impl Row {
+    fn answer_time(&self) -> Option<OffsetDateTime> {
+        // Generic answer workflows can end without a code. A 21029 LF/NB
+        // notification or queued LF/NB notices can end without a business reply.
+        self.answered_at.or_else(|| {
+            self.completed_at.filter(|_| {
+                self.answer_context.is_none()
+                    && matches!(self.state.as_str(), "completed" | "rejected")
+            })
+        })
+    }
 }
 
 /// The category of a process the partner owes, at `now`.
 #[must_use]
 pub fn kategorie(row: &Row, now: OffsetDateTime) -> Kategorie {
     let Some(frist) = row.deadline_at else {
-        return Kategorie::OhneFrist;
+        return if row.answer_context == Some(AnswerContext::Expected) {
+            Kategorie::EingangUnbestaetigt
+        } else {
+            Kategorie::OhneFrist
+        };
     };
-    match (beantwortet(&row.state), row.completed_at) {
-        (true, Some(at)) if at <= frist => Kategorie::Fristgerecht,
-        (true, Some(_)) => Kategorie::Verspaetet,
+    match row.answer_time() {
+        Some(at) if at <= frist => Kategorie::Fristgerecht,
+        Some(_) => Kategorie::Verspaetet,
         _ if row.state == "failed" => Kategorie::Abgebrochen,
         _ if frist < now => Kategorie::Unbeantwortet,
         _ => Kategorie::Offen,
@@ -195,6 +221,7 @@ pub struct Verspaetung {
 pub struct Ausserhalb {
     pub ohne_frist: u64,
     pub schuldner_unbestimmt: u64,
+    pub eingang_unbestaetigt: u64,
 }
 
 /// One term of the figures and how it is computed.
@@ -214,12 +241,11 @@ pub const DEFINITIONEN: &[Definition] = &[
     },
     Definition {
         begriff: "fristgerecht",
-        definition: "State completed or rejected, completed_at <= deadline_at.",
+        definition: "Business answer at or before deadline_at. A generic code-free answer uses its completion time.",
     },
     Definition {
         begriff: "verspaetet",
-        definition: "State completed or rejected, completed_at > deadline_at; the delay is \
-                     completed_at - deadline_at.",
+        definition: "Business answer after deadline_at. The delay is the elapsed time from deadline to answer.",
     },
     Definition {
         begriff: "unbeantwortet",
@@ -242,7 +268,7 @@ pub const DEFINITIONEN: &[Definition] = &[
         begriff: "ausserhalb",
         definition: "Processes of the MP-ID not counted: ohne_frist (no Antwortfrist for the \
                      PID) and schuldner_unbestimmt (our role is missing, or answered_by names \
-                     one side of our own role).",
+                     one side of our own role), or eingang_unbestaetigt (peer receipt time unknown).",
     },
 ];
 
@@ -314,7 +340,7 @@ fn minuten(d: time::Duration) -> i64 {
 }
 
 fn prozess(row: &Row, kategorie: Kategorie) -> AkteProzess {
-    let verspaetung_minuten = match (kategorie, row.completed_at, row.deadline_at) {
+    let verspaetung_minuten = match (kategorie, row.answer_time(), row.deadline_at) {
         (Kategorie::Verspaetet, Some(at), Some(frist)) => Some(minuten(at - frist)),
         _ => None,
     };
@@ -324,10 +350,7 @@ fn prozess(row: &Row, kategorie: Kategorie) -> AkteProzess {
         kategorie,
         gestartet_um: rfc3339(row.started_at),
         frist: row.deadline_at.map(rfc3339),
-        beantwortet_um: row
-            .completed_at
-            .filter(|_| beantwortet(&row.state))
-            .map(rfc3339),
+        beantwortet_um: row.answer_time().map(rfc3339),
         verspaetung_minuten,
         antwort_code: row.antwort_code.clone(),
         antwort_codeliste: row.antwort_codeliste.clone(),
@@ -369,7 +392,7 @@ pub fn record(
     let mut delays = Vec::new();
     let mut ablehnungen: BTreeMap<(Option<String>, Option<String>), u64> = BTreeMap::new();
     for row in rows.iter().filter(|r| r.partner_mp_id == mp_id) {
-        let kategorie = match schuldner(row.pid, row.mdm_role.as_deref()) {
+        let kategorie = match schuldner(row.pid, row.mdm_role.as_deref(), row.answer_context) {
             Schuldner::Gegenseite(owed_by) if owed_by == rolle => kategorie(row, now),
             Schuldner::Gegenseite(_) | Schuldner::Wir => continue,
             Schuldner::OhneFrist => Kategorie::OhneFrist,
@@ -379,6 +402,11 @@ pub fn record(
         match kategorie {
             Kategorie::OhneFrist => {
                 r.ausserhalb.ohne_frist += 1;
+                apart.push(p);
+                continue;
+            }
+            Kategorie::EingangUnbestaetigt => {
+                r.ausserhalb.eingang_unbestaetigt += 1;
                 apart.push(p);
                 continue;
             }
@@ -445,10 +473,12 @@ pub fn record(
 pub fn summaries(von: Date, bis: Date, rows: &[Row], now: OffsetDateTime) -> Counterparties {
     let mut keys: Vec<(String, &'static str)> = rows
         .iter()
-        .filter_map(|r| match schuldner(r.pid, r.mdm_role.as_deref()) {
-            Schuldner::Gegenseite(rolle) => Some((r.partner_mp_id.clone(), rolle)),
-            _ => None,
-        })
+        .filter_map(
+            |r| match schuldner(r.pid, r.mdm_role.as_deref(), r.answer_context) {
+                Schuldner::Gegenseite(rolle) => Some((r.partner_mp_id.clone(), rolle)),
+                _ => None,
+            },
+        )
         .collect();
     keys.sort_unstable();
     keys.dedup();
@@ -595,8 +625,8 @@ pub async fn rows(
 ) -> Result<Vec<Row>, sqlx::Error> {
     let (from, to) = window(von, bis);
     let fetched = sqlx::query(
-        "SELECT process_id, pid, partner_mp_id, mdm_role, state, started_at, deadline_at, \
-                completed_at, antwort_code, antwort_codeliste, erc_code \
+        "SELECT process_id, pid, partner_mp_id, mdm_role, answer_context, state, started_at, deadline_at, \
+                completed_at, answered_at, antwort_code, antwort_codeliste, erc_code \
            FROM process_projections \
           WHERE tenant = $1 AND partner_mp_id IS NOT NULL \
             AND ($2::text IS NULL OR partner_mp_id = $2) \
@@ -617,10 +647,12 @@ pub async fn rows(
                 pid: u32::try_from(r.try_get::<i32, _>("pid")?).unwrap_or_default(),
                 partner_mp_id: r.try_get("partner_mp_id")?,
                 mdm_role: r.try_get("mdm_role")?,
+                answer_context: r.try_get("answer_context")?,
                 state: r.try_get("state")?,
                 started_at: r.try_get("started_at")?,
                 deadline_at: r.try_get("deadline_at")?,
                 completed_at: r.try_get("completed_at")?,
+                answered_at: r.try_get("answered_at")?,
                 antwort_code: r.try_get("antwort_code")?,
                 antwort_codeliste: r.try_get("antwort_codeliste")?,
                 erc_code: r.try_get("erc_code")?,
@@ -901,10 +933,12 @@ mod tests {
             pid,
             partner_mp_id: NB.to_owned(),
             mdm_role: Some("LF".to_owned()),
+            answer_context: None,
             state: state.to_owned(),
             started_at: datetime!(2026-10-01 08:00 UTC),
             deadline_at: Some(datetime!(2026-10-02 09:00 UTC)),
             completed_at: None,
+            answered_at: None,
             antwort_code: None,
             antwort_codeliste: None,
             erc_code: None,
@@ -916,12 +950,25 @@ mod tests {
     /// placed.
     #[test]
     fn the_debtor_is_the_role_answered_by_names_when_it_is_not_ours() {
-        assert_eq!(schuldner(55_001, Some("LF")), Schuldner::Gegenseite("NB"));
-        assert_eq!(schuldner(55_001, Some("NB")), Schuldner::Wir);
-        assert_eq!(schuldner(55_001, None), Schuldner::Unbestimmt);
+        assert_eq!(
+            schuldner(55_001, Some("LF"), None),
+            Schuldner::Gegenseite("NB")
+        );
+        assert_eq!(schuldner(55_001, Some("NB"), None), Schuldner::Wir);
+        assert_eq!(schuldner(55_001, None, None), Schuldner::Unbestimmt);
+        for role in ["LF", "NB"] {
+            assert_eq!(schuldner(21_029, Some(role), None), Schuldner::Unbestimmt);
+            assert_eq!(
+                schuldner(21_029, Some(role), Some(AnswerContext::Informational)),
+                Schuldner::OhneFrist
+            );
+        }
         // 55016 Kündigung LFN → LFA: an LF cannot tell which side it was.
-        assert_eq!(schuldner(55_016, Some("LF")), Schuldner::Unbestimmt);
-        assert_eq!(schuldner(55_016, Some("NB")), Schuldner::Gegenseite("LF"));
+        assert_eq!(schuldner(55_016, Some("LF"), None), Schuldner::Unbestimmt);
+        assert_eq!(
+            schuldner(55_016, Some("NB"), None),
+            Schuldner::Gegenseite("LF")
+        );
     }
 
     /// The seeded set: one on time, one late by one minute, one

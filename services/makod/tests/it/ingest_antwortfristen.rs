@@ -86,6 +86,17 @@ async fn registered_due(
     label: &str,
 ) -> time::OffsetDateTime {
     let (store, d) = dispatcher().await;
+    due_for(&store, &d, msg, workflow, pid, label).await
+}
+
+async fn due_for(
+    store: &SlateDbStore,
+    d: &EdifactIngestDispatcher,
+    msg: &edi_energy::AnyMessage,
+    workflow: &str,
+    pid: u32,
+    label: &str,
+) -> time::OffsetDateTime {
     let outcome = d
         .dispatch(msg, workflow, pid, RECEIVED_AT)
         .await
@@ -175,11 +186,52 @@ async fn an_invoic_is_due_at_its_zahlungsziel() {
     }
 }
 
+/// Every invoice family publishes the transport receipt as its process occurrence.
+#[tokio::test]
+async fn all_invoice_families_publish_the_original_receipt_instant() {
+    use mako_engine::outbox::OutboxStore as _;
+    let received = datetime!(2026-03-31 22:30 UTC);
+    for (pid, workflow) in [
+        (31_002, "gpke-abrechnung"),
+        (31_003, "wim-invoic"),
+        (31_010, "gabi-gas-invoic"),
+        (31_011, "geli-gas-sperrprozesse-invoic"),
+    ] {
+        let wire = skeleton(edi_energy::MessageType::Invoic, pid);
+        let (store, dispatcher) = dispatcher().await;
+        let IngestOutcome::Spawned { process_id, .. } = dispatcher
+            .dispatch(&parse(&wire), workflow, pid, received)
+            .await
+            .expect("invoice accepted")
+        else {
+            panic!("no invoice process for {pid}");
+        };
+        let messages = store.pending_now(100).await.unwrap();
+        let event = messages
+            .iter()
+            .find(|msg| {
+                msg.process_id == process_id && msg.message_type.as_ref() == "ProcessInitiated"
+            })
+            .unwrap_or_else(|| panic!("no invoice event for {pid}"));
+        assert_eq!(event.occurred_at, Some(received), "{pid}");
+        assert_eq!(event.payload["pid"], pid);
+    }
+}
+
 /// Without its Fälligkeitsdatum the window cannot be set: the invoice is
 /// refused, never given a Werktage count nobody stated.
 #[tokio::test]
 async fn an_invoic_without_its_zahlungsziel_is_refused() {
     for (pid, workflow) in [
+        (31_001, "gpke-abrechnung"),
+        (31_002, "gpke-abrechnung"),
+        (31_005, "gpke-abrechnung"),
+        (31_006, "gpke-abrechnung"),
+        (31_003, "wim-invoic"),
+        (31_004, "wim-invoic"),
+        (31_009, "wim-invoic"),
+        (31_007, "gabi-gas-invoic"),
+        (31_008, "gabi-gas-invoic"),
         (31_011, "geli-gas-sperrprozesse-invoic"),
         (31_010, "gabi-gas-invoic"),
     ] {
@@ -193,6 +245,58 @@ async fn an_invoic_without_its_zahlungsziel_is_refused() {
         assert!(
             matches!(refused, Err(ref e) if e.to_string().contains("DTM+265")),
             "PID {pid}: {refused:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_addressed_31009_payer_selects_the_berlin_cutoff() {
+    let own = "9900357000004";
+    let wire = replace_segment(
+        &super::support::profile_wire(
+            edi_energy::MessageType::Invoic,
+            31_009,
+            "4012345000023",
+            own,
+        ),
+        "DTM+265:",
+        "DTM+265:202612062300?+00:303'",
+    );
+    let msg = parse(&wire);
+    let (store, d) = dispatcher().await;
+    let unknown = d.dispatch(&msg, "wim-invoic", 31_009, RECEIVED_AT).await;
+    assert!(
+        matches!(unknown, Err(ref error) if error.to_string().contains("NAD+MR")),
+        "{unknown:?}"
+    );
+    drop(store);
+    for (role, due) in [
+        ("NB", datetime!(2026-12-01 23:59:59.999_999_999 +01:00)),
+        ("LF", datetime!(2026-12-06 23:00 UTC)),
+    ] {
+        let (store, d) = dispatcher().await;
+        let registry =
+            makod::party_registry::MpIdRegistry::from_config(&[makod::config::PartyConfig {
+                mp_id: own.into(),
+                roles: vec![role.into()],
+                agency: None,
+                as4: None,
+                primary: true,
+            }])
+            .expect("configured payer");
+        let d = d.with_mp_id_registry(Arc::new(registry));
+        assert_eq!(
+            due_for(
+                &store,
+                &d,
+                &msg,
+                "wim-invoic",
+                31_009,
+                mako_wim::INVOIC_SETTLEMENT_WINDOW_LABEL
+            )
+            .await,
+            due,
+            "{role}"
         );
     }
 }

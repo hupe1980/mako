@@ -41,7 +41,7 @@ use mako_engine::pid_router::PidRouter;
 use mako_engine::{ids::TenantId, store_slatedb::SlateDbStore};
 use makod::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};
 
-const OWN_MP: &str = "9900357000004";
+const OWN_MP: &str = "4078901000029";
 const LOC: &str = "51238696012";
 
 /// PIDs mako registers but deliberately does not receive, with the reason.
@@ -575,11 +575,37 @@ async fn every_conformant_skeleton_is_accepted_or_its_refusal_named() {
             continue;
         };
         let dispatcher = make_dispatcher().await;
-        if let Err(e) = dispatcher
+        // The 31009 skeleton needs the addressed payer's role to select its REMADV window.
+        let dispatcher = if pid == mako_fristen::vorlauf::MSB_RECHNUNG_PID {
+            let registry =
+                makod::party_registry::MpIdRegistry::from_config(&[makod::config::PartyConfig {
+                    mp_id: OWN_MP.into(),
+                    roles: vec!["NB".into()],
+                    primary: true,
+                    agency: None,
+                    as4: None,
+                }])
+                .expect("configured invoice recipient");
+            dispatcher.with_mp_id_registry(Arc::new(registry))
+        } else {
+            dispatcher
+        };
+        match dispatcher
             .dispatch(&msg, &wf, pid, time::OffsetDateTime::now_utc())
             .await
         {
-            refused.push((pid, wf, e.to_string()));
+            Err(e) => refused.push((pid, wf, e.to_string())),
+            Ok(IngestOutcome::Skipped {
+                reason: makod::ingest_dispatcher::SKIP_REFUSED_AT_DOOR,
+                ..
+            }) => {
+                refused.push((
+                    pid,
+                    wf,
+                    "profile skeleton refused before its adapter".into(),
+                ));
+            }
+            Ok(_) => {}
         }
     }
     let known: std::collections::BTreeSet<(u32, &str)> =

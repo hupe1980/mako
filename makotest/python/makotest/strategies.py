@@ -3,17 +3,8 @@
 Import requires `hypothesis` (`pip install makotest[hypothesis]`); the rest of
 `makotest` does not, so property-based testing stays opt-in.
 
-Why these live in the library rather than in each consumer: **a random
-identifier is almost never a valid one.** A random 11-digit string is a valid
-Marktlokations-ID one time in ten, a random 16-character string is essentially
-never a valid EIC, and a hand-rolled strategy therefore generates values the
-platform rejects on the check digit — so the test proves only that rejection
-works. Same for Prüfidentifikatoren: invent one and you exercise the unknown-PID
-path, where validation passes vacuously.
-
-Every strategy here constructs its values through the same Rust routines the
-platform validates with, so a drawn value is one the system under test genuinely
-accepts::
+Identifiers come from the Rust constructors and PIDs from the profile registry.
+Use these strategies to exercise valid inputs::
 
     >>> from hypothesis import given
     >>> from makotest.strategies import malo_ids, pruefidentifikatoren
@@ -210,21 +201,9 @@ def pruefidentifikatoren(
 ) -> SearchStrategy[int]:
     """Prüfidentifikatoren the compiled profile set actually validates.
 
-    Draws only from PIDs with real AHB rules. A PID without rules validates
-    vacuously — `is_valid` is `True` having checked nothing — so generating one
-    would produce a test that cannot fail.
-
-    `message_type` restricts to one EDIFACT type (e.g. `"UTILMD"`). Without it
-    the pool spans **every** type the BDEW assigns Prüfidentifikatoren to, asked
-    of the binding rather than listed here: a hand-kept subset would quietly
-    stop a property from ever drawing an IFTSTA or a QUOTES PID while the
-    docstring still claimed it covered what the build validates.
-
-    `sparte` restricts UTILMD to `"STROM"` (55xxx) or `"GAS"` (44xxx). `on`
-    (ISO 8601) restricts to the profile **active on that date**, which is
-    narrower and usually what you want: a PID retired at the last
-    Formatumstellung is still known to the registry through its old profile, but
-    a message carrying it today validates vacuously anyway.
+    `message_type` selects an EDIFACT type. With no type, the strategy draws
+    from all types that carry PIDs. `sparte` selects UTILMD Strom or Gas.
+    Supply `on` (ISO date) to restrict draws to the profiles active that day.
     """
     types = [message_type] if message_type is not None else pid_carrying_message_types()
     pool: list[int] = []

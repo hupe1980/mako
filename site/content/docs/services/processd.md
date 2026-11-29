@@ -192,6 +192,8 @@ true` accepts both, for local development (`just dev` runs processd on
 
 ## NB module — Anmeldung STP
 
+Open the Anmeldung from the NB worklist when a Tranche has an unresolved share or assignment, or one supplier’s answer could apply to several shares. A new Tranche with another pending Anmeldung also needs review. GPKE Teil 2 chapter 2.1.2, step 1, p. 19 limits the competing-registration refusal to cases 1 and 2. EBD 4.3 chapter 6.6.1, step 270, p. 76 checks for the competing Anmeldung before selecting a case.
+
 ### Decision pipeline (`nb_module.rs`)
 
 ```text
@@ -223,6 +225,38 @@ de.mako.engine.abmeldeanfrage.beantwortet
            → the Accept / Reject / Escalate paths above
 ```
 
+For Geschäftsvorfall 3 the NB adds the requested percentage to all confirmed
+shares in force on the requested day. If the total is at most 100%, the request
+needs no release. Otherwise the NB reviews the Direktvermarktung shares and
+each incumbent in the Anmeldung’s Freigabe before issuing inquiries. This
+also applies when one supplier holds all existing shares.
+GPKE Teil 2 chapter 2.1.2 step 2, p. 20 requires the Information to identify
+every incumbent and its share. The Desk shows the reason in the selected
+language and keeps the service evidence under Details.
+
+### Approved Strom notices
+
+With `auto_accept` enabled, processd freezes the confirmation and incumbent notice in PostgreSQL before it acknowledges the resolving webhook. Its worker retries each unfinished command with the same tenant, parent, recipient, end date and idempotency key. A restart or delayed receipt needs no new webhook delivery.
+
+When an approved 55001 or 55077 owes a 55037, processd saves the operator, confirmation and incumbent notice together before contacting makod. It uses the approved end date and incumbent even when the applicant has the same MP-ID. GPKE Teil 2 chapter 2.1.2 steps 2–3, pp. 20–21 and step 10, pp. 23–24 cover the old assignment. [BNetzA decision](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_GPKE_Teil2_Lesefassung.pdf?__blob=publicationFile&v=1#page=23)
+
+After a timeout, open the original Freigabe in the Desk or read `get_queue_entry`. An approved entry leaves the pending queue. Its `pending_delivery` value identifies the next handoff to makod. `confirmation` means the application still needs a command acknowledgement. `supplier_notice` means makod accepted the confirmation and the incumbent notice is outstanding. The periodic worker resumes that stage after restart. HTTP 202 records acceptance with work outstanding. HTTP 204 indicates completed handoff. The open Klärfall links to this read-only status. The Desk shows the most recent failed attempt and the notice’s original market deadline. Open the originating Klärfall to check delivery to each recipient.
+
+The original Klärfall keeps the two delivery legs visible after it closes. Find it from the process by business key or original process ID in the Desk, or pass its process UUID as `originating_process_id` to `list_klaerfaelle` or `GET /api/v1/klaerfaelle`. On its detail endpoint or `get_klaerfall`, `delivery_receipts.status` is `available` when makod returns valid evidence for the intended parties. The `parties` field identifies the applicant and incumbent from the recorded decision even while a receipt is outstanding or the reader is unavailable. Each populated leg identifies the PID, recipient, originating event, outbox entry, transport message and receipt time. An external AS4 leg includes the signed receipt ID. A local leg records acceptance by the addressed local party. An empty leg still awaits evidence. If the reader fails, the case returns its history with `status: unavailable`. The Desk refreshes the evidence while you keep the case open. With a site Cedar policy, grant the principal behind processd’s makod key `ReadProcess` on the NB workflow `gpke-supplier-change` for this tenant.
+
+
+For an earlier end reported by the Gas incumbent, the NB counts from receipt
+of the 44011 and checks the last assigned Gastag. For a switch, that Gastag
+may be the seventh Werktag after receipt. In the published 4 July 2016
+example, the last assigned day is 13 July and the exclusive end is 14 July
+at 06:00. For a move-in, a retrospective correction inside six weeks also
+needs evidence of the metering equipment. Freigaben holds the case when the
+Anmeldung cannot establish that fact. A missing metering class stays unknown.
+See AWH GeLi Gas 1.2 chapter 1.7, pp. 16–17, chapter 2.2, p. 25 and chapter
+2.5.2, steps 4–6, pp. 41–45.
+
+On a linked Gas confirmation, makod reads the incumbent and exclusive end from the released inquiry. It validates both outgoing messages and commits the 44002, the 44037 and their history entries in one append. The outbox can deliver either leg again after interruption. The same rule applies when the incumbent and applicant share an MP-ID (AWH GeLi Gas 1.2, chapter 2.5.2, pp. 41–45). processd retains the resolving reply until makod accepts the GNB command or Freigaben stores the decision. Redelivery reuses the original receipt day and command key.
+
 **Two trees, and on an assigned Marktlokation two phases.** `E_0622` is a
 Vorprüfung: surviving it means only that the Anmeldung is not directly
 refusable. If the Marktlokation is assigned at the Zuordnungsbeginn, the NB owes
@@ -236,9 +270,7 @@ Kap. 3.2.3; AWH GeLi Gas V1.2 Kap. 2.5.2 Nr. 3), which the LFA answers
 
 The waiting `AnmeldungAnfrage` is written to `abmeldeanfragen` **before** the
 Anfrage goes out, so a fast loopback answer always finds it; phase two replays
-the same pure evaluation with one more fact. Resolution is a single
-`UPDATE … WHERE resolved_at IS NULL`, so of the LFA's answer and the 09:00 lapse
-exactly one answers the LFN — the 09:00 lapse in Strom, Ablauf des 3. WT in Gas.
+the same pure evaluation with one more fact. The final incumbent reply freezes the resolution in PostgreSQL. A retry of that reply resumes dispatch or approval until processd acknowledges the durable result. The command uses the same idempotency key on every delivery.
 
 **Silence releases the Marktlokation.** „Verstreicht die Frist, ohne dass eine
 Antwort beim NB eingeht, gilt dies als Bestätigung nach Fall a)." A Widerspruch
@@ -337,8 +369,7 @@ The branches share no code (`A01`–`A09` verbrauchend, `A10`–`A19` erzeugend)
 The Vorlauffrist is measured against the Übertragungstag (GPKE Teil 1 Kap. 7
 „Fristenberechnung", S. 27) — processd reads it as the Berlin day of the
 CloudEvent `time`, which `makod` sets to the instant its door received the
-message, however much later the dispatch ran — and never against the moment processd
-evaluates. An Anmeldung received at 23:40 and evaluated after
+message. The marktd feed preserves this instant. A missing or malformed occurrence time is refused. An Anmeldung received at 23:40 and evaluated after
 midnight keeps its Werktag, the Abmeldung (`E_0607`) is judged the same way,
 and a re-evaluation on day 40 reaches the verdict of day one.
 
@@ -753,7 +784,7 @@ Vorlauffrist (BK6-24-174 GPKE Teil 2, SD Lieferbeginn Prozessschritt 1):
 day-granular, no time-of-day cutoff. The earliest Lieferbeginn is the calendar
 day after the next Werktag after today (Berlin date); a date before today is
 `RETROACTIVE_DATE`, a date before the earliest `VORLAUFFRIST_VIOLATION`, which
-carries `earliest_lieferbeginn` and `berlin_date`. The `202` carries
+carries `earliest_lieferbeginn` and `berlin_date`. On the same Berlin day, resubmit that date in `lieferbeginn_datum`. The `202` carries
 `vorlauffrist.earliest_allowed` and `vorlauffrist.berlin_date_at_submission`.
 
 ### Gas: `POST /api/v1/start-supply-gas`
@@ -805,10 +836,7 @@ curl -X POST http://processd:8580/api/v1/start-supply-gas \
 `ANMELDEDATEN_UNGUELTIG` (`maengel`), and a Transaktionsgrund outside the column
 — `e03` included — in `TRANSAKTIONSGRUND_UNZULAESSIG` (`zulaessig`). The body
 forwarded to `makod` is `mako_markt::commands::GeliLieferbeginnAnmelden`. A
-Lieferantenwechsel (`E03`) needs **10 WT** Mindestvorlauf (AWH GeLi Gas 2.0
-Kap. 2.5.2 Nr. 1), enforced here; an Einzug passes with a
-`vorlauffrist_hinweis`, because the NB corrects the date rather than rejecting
-(Kap. 4). The GNB answers 44002 / 44003 by **Ablauf des 4. WT** (Kap. 3.2.3).
+Lieferantenwechsel (`E03`) needs **ten full Werktage between the day of submission and the first day of supply**. In the published example, receipt on 4 July 2016 allows supply from 19 July. HTTP 422 returns `earliest_lieferbeginn` in ISO format. Resubmit it as `process_date` in YYYYMMDD. A move-in proceeds with a reminder to check the confirmed date if hourly balancing applies (AWH GeLi Gas 1.2, ch. 1.7 pp. 16–17, ch. 2.5.2 step 1 pp. 38–39, ch. 5.2 p. 122). The GNB answers 44002 / 44003 by **Ablauf des 4. WT** (Kap. 3.2.3).
 
 `POST /api/v1/end-supply` takes `malo_id`, `lieferende_datum` (ISO-8601) and the
 `transaktionsgrund` the Abmeldung 55004 makes Muss, and forwards
@@ -816,8 +844,7 @@ Kap. 2.5.2 Nr. 1), enforced here; an Einzug passes with a
 `malo_id`, `process_date` (YYYYMMDD, `INVALID_DATE` otherwise) and the
 `transaktionsgrund` the Abmeldung 44004 makes Muss (`SG4 STS+7`) — the fields
 `geli.lieferende.anmelden` reads — and forwards it as `LFG`, the only role that
-command is licensed to. All fields are mandatory; the notice period is
-`vertragd`'s to enforce.
+command is licensed to. For an ordinary Gas Wechsel (`E03`), the last assigned Gastag may be the seventh Werktag after submission. The exclusive end (`DTM+93`) falls on the next calendar day at 06:00. Receipt on 4 July 2016 permits `process_date=20160714`. HTTP 422 `VORLAUFFRIST_VIOLATION` returns that field as a ready-to-submit `earliest_possible` in YYYYMMDD format. The `DTM+92` date for cancelling a future assignment remains the confirmed start. Contractual notice periods are checked by vertragd. AWH GeLi Gas 1.2, ch. 1.7, pp. 16–17.
 
 `POST /api/v1/kuendigung` sends the Kündigung beim Vorversorger, LFN → LFA
 (55016, `gpke.kuendigung.anmelden`): `malo_id`, the previous supplier's
@@ -878,9 +905,11 @@ Antwortfrist sweep.
 | `malo_id` | 11-digit Marktlokations-ID |
 | `partner_mp_id` | MP-ID of the counterparty |
 | `mdm_role` | The operator's own Marktrolle in the process (`LF`, `NB`, `MSB`, `BIKO`), the `marktrole` marktd derives from the workflow name — not the counterparty's |
+| `answered_at` | Occurrence of the coded business reply, including where the process still owes its LF/NB notifications. |
+| `answer_context` | On IFTSTA 21029, `owed` for the receiving wMSB, `expected` for the sending gMSB, `informational` for the addressed LF or NB, and `unresolved` for incomplete or inconsistent context. Other PIDs carry `null`. |
 | `eingriff` | The most human actor any event named (`makoakteur`): `system` < `freigabe` < `freigabe-geaendert` < `person`; never lowered |
 | `started_at` / `last_event_at` | First and most recent event seen for this process |
-| `deadline_at` | The **business Antwortfrist**. `null` = no published window for this PID |
+| `deadline_at` | The **business Antwortfrist**. A missing deadline can indicate an informational copy, missing receipt time, unresolved responsibility or a process without a quantified window |
 | `deadline_source` | The Festlegung `deadline_at` came from |
 | `deadline_risk` | `unknown` \| `green` \| `amber` (< 24 h) \| `red` (past) |
 | `erc_code` | APERAK ERC code when an APERAK refused the message — not the Antwortcode of a business refusal |
@@ -892,6 +921,13 @@ Antwortfrist sweep.
 `data.codeliste`. makod states them on the `de.mako.engine.process.completed` of an
 answered Lieferbeginn (55002/55003, 44002/44003 and the other answers the LF
 Anmeldung receives); every other event leaves them unchanged.
+
+On an outgoing iMS 21029, a received A02, A03 or A04 emits `de.mako.engine.process.answered`, sets the process to
+`running` and records its code and occurrence. The gMSB completes the regular
+notification duty when it durably queues the LF/NB notices. A01 closes the
+process on receipt. The counterparty record reports the time of the answer,
+including while notices remain pending. See WiM Strom Teil 1 Kap. 3.5.2 Nr. 2–4,
+pp. 62–64.
 
 `completed_at` (not on the wire) is the time the first terminal event carries.
 It feeds cycle time and caps the breach test
@@ -909,6 +945,7 @@ sized by.
 | GPKE Strom | **a clock time on the 1. Werktag after the ÜT**: 11:00 Anmeldung (55001/55077), 06:00 Abmeldung (55004), 05:00 Lieferende NB→LF (55007), 09:00 Beendigung der Zuordnung (55010); Kündigung 55016 to the end of the 1. WT | BK6-24-174 GPKE Teil 2 |
 | GeLi Gas | Ablauf des **4. WT** Anmeldung (44001), **3. WT** Abmeldung (44004), **2. WT** Ersatz-/Grundversorgung (44013), **3. WT** Kündigung (44016) | BK7-24-01-009 Kap. 3.1–3.3 |
 | WiM (Strom + Gas) | **3 / 5 / 7 / 1 Werktage** (55039/55042/55051/55168 resp. 44039/44042/44051/44168), to the end of that Werktag in Berlin; REQOTE Preisanfrage 4/5/5 WT je PID; Rechnungsabwicklung 8 WT | BK6-24-174 Anlage 2a Kap. 2.2.2–2.5.2, 3.2.2, 3.6.3 · BDEW-AWH Änderung der Technik V1.1 Kap. 2.1.2 · AWH WiM Gas 2.0 |
+| Ersteinbau iMS (21029) | Third Werktag after receipt by the wMSB. On the gMSB’s outgoing announcement the receipt time is unknown. The counterparty record lists `eingang_unbestaetigt` outside measured performance. LF and NB receive informational copies. | [BK6-24-174, WiM Strom Teil 1 Kap. 3.5.2 Nr. 1–4, pp. 61–64](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_WiM_Teil1_Lesefassung_korr.pdf?__blob=publicationFile&v=4#page=61) |
 | Everything else | `null` — **unknown, never unbounded** | — |
 
 A PID with no published window carries no deadline, is absent from every breach
@@ -1089,7 +1126,7 @@ and `frist_ueberschritten` for the regulatory window; a pending order past its
 Vorlauffristen the *Lieferant* owes — 6 WT before the frühestmöglicher
 Sperrtermin, **12 WT** before a termingebundener one (Prozessschritt 1) — are
 recorded as `vorlauffrist_eingehalten` and counted as `vorlauffrist_verletzt`,
-never refused: Prozessschritt 2's checks do not include them.
+never refused: Prozessschritt 2's checks do not include them. For a market order, `created_at` is the original CloudEvent occurrence. Both the recorded finding and the MSB window use its Berlin date, including when the webhook arrives late or is delivered again.
 
 ### `[policy] msb_vorlauf_lesart` {#policy-msb-vorlauf-lesart}
 

@@ -678,18 +678,22 @@ impl SegmentPattern {
     /// Whether `seg` matches this pattern.
     #[must_use]
     pub fn matches(&self, seg: &edifact::Segment<'_>) -> bool {
-        if seg.tag != self.tag {
-            return false;
-        }
+        seg.tag == self.tag && self.matches_components(|ei, ci| seg.component_str(ei, ci))
+    }
+
+    pub(super) fn matches_components<'a>(
+        &self,
+        component: impl Fn(usize, usize) -> Option<&'a str>,
+    ) -> bool {
         self.elements.iter().enumerate().all(|(ei, comps)| {
             comps
                 .iter()
                 .enumerate()
                 .all(|(ci, alternatives)| match alternatives {
                     None => true,
-                    Some(alts) => seg
-                        .component_str(ei, ci)
-                        .is_some_and(|v| alts.iter().any(|a| code_matches(a, v))),
+                    Some(alts) => {
+                        component(ei, ci).is_some_and(|v| alts.iter().any(|a| code_matches(a, v)))
+                    }
                 })
         })
     }
@@ -953,6 +957,11 @@ fn first_group_segment(text: &str) -> Option<SegmentPattern> {
 /// A receiver-checkable Voraussetzung.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Voraussetzung {
+    /// UTILMD `[403]` and `[404]` compare a message party with the MSB assigned within a Vorgang.
+    AssignedMsbDiffers {
+        /// The NAD party, SEQ scope, CCI characteristic and CAV value named by the rule.
+        path: Box<[SegmentPattern; 4]>,
+    },
     /// „Wenn SG4 STS+7++xxx+ZAP vorhanden" / „… nicht vorhanden", and the
     /// **path** the AHBs write when the place sits inside another: „Wenn in
     /// dieser SG8 SEQ+Z01 SG10 CCI+++ZA6 … CAV+E02 (SLP/SEP) vorhanden".
@@ -988,8 +997,8 @@ pub enum Voraussetzung {
     ElementValue {
         /// Where to look.
         scope: Scope,
-        /// The segment tag.
-        tag: String,
+        /// The named segment and any qualifier that selects it.
+        pattern: SegmentPattern,
         /// The data element number.
         de: String,
         /// The values it may carry — any one satisfies the Voraussetzung.
@@ -1438,10 +1447,7 @@ fn parse_comparison(words: &[&str]) -> Option<Voraussetzung> {
     }
     let (scope, tag_idx) = locate_pattern(words);
     let seg = words[tag_idx?].trim_end_matches([',', '.', ';', ')']);
-    let tag = seg.split('+').next().unwrap_or("");
-    if tag.len() != 3 {
-        return None;
-    }
+    let pattern = SegmentPattern::parse(seg)?;
     // „Wenn BGM DE1373 = 11 (Dokument nicht verfügbar) nicht vorhanden" is a
     // comparison the clause then negates; reading only the operator inverts
     // the rule.
@@ -1450,7 +1456,7 @@ fn parse_comparison(words: &[&str]) -> Option<Voraussetzung> {
     Some(Voraussetzung::ElementValue {
         suffix: false,
         scope,
-        tag: tag.to_owned(),
+        pattern,
         de: words[di][2..].to_owned(),
         values,
         negate,
@@ -1467,6 +1473,11 @@ fn parse_comparison(words: &[&str]) -> Option<Voraussetzung> {
 /// followed by an article („SG27 LIN ein PIA+Z02", „S9 LIN das SG10 DTM+7")
 /// only names the group; the pattern comes later.
 fn locate_pattern(words: &[&str]) -> (Scope, Option<usize>) {
+    // UTILMD AHB Strom 2.2 ch. 13.2 [238], [564]: IDE+24 members are siblings
+    // of the IDE+Z01 header. Their presence is tested across the list.
+    if words.get(1..3) == Some(&["SG4", "IDE+24"]) {
+        return (Scope::Message, Some(2));
+    }
     let mut scope = named_scope(words).map_or(Scope::Message, Scope::Group);
     let mut tag_idx: Option<usize> = None;
     let mut after_group = false;
@@ -1562,7 +1573,7 @@ fn parse_element_value(
     scope: Scope,
     negate: bool,
 ) -> Option<Voraussetzung> {
-    let tag = seg_word[..3].to_owned();
+    let pattern = SegmentPattern::parse(seg_word)?;
     let de = words[di][2..].to_owned();
     // „TAG DExxxx mit Wert v" — also „TAG (…) das DExxxx mit dem Wert v".
     if lower.contains(" mit wert ") || lower.contains(" mit dem wert ") {
@@ -1575,7 +1586,7 @@ fn parse_element_value(
         return Some(Voraussetzung::ElementValue {
             suffix: lower.contains("letzten beiden stellen"),
             scope,
-            tag,
+            pattern,
             de,
             values: vec![value],
             negate,
@@ -1583,12 +1594,12 @@ fn parse_element_value(
     }
     // „… DExxxx … der Code EM vorhanden", „… der Code TE / FX / AJ / AL …",
     // „… in DE6411 KWH/K3 vorhanden", „… der Code Z35 … im DE1153 vorhanden".
-    let values = code_alternatives(words, di, &tag);
+    let values = code_alternatives(words, di, &pattern.tag);
     if !values.is_empty() {
         return Some(Voraussetzung::ElementValue {
             suffix: false,
             scope,
-            tag,
+            pattern,
             de,
             values,
             negate,
@@ -1610,7 +1621,7 @@ fn parse_element_value(
     Some(Voraussetzung::ElementValue {
         suffix: false,
         scope,
-        tag,
+        pattern,
         de,
         values: vec![(*value).to_owned()],
         negate,
@@ -1725,6 +1736,17 @@ impl Voraussetzung {
         // SEQ+Z27 …, mit dem RFF+Z18 … referenziert". A path is read as a
         // chain; a join is what Kap. 6.5 leaves undecided, and
         // [`names_a_relation`] is what tells them apart.
+        if lower.starts_with("wenn nicht dieselbe mp-id in sg2 ") {
+            let (patterns, alternatives) = segment_chain(&words, ti)?;
+            let path: [SegmentPattern; 4] = patterns.try_into().ok()?;
+            return (!alternatives
+                && path.each_ref().map(|p| p.tag.as_str()) == ["NAD", "SEQ", "CCI", "CAV"]
+                && t.contains("CCI+++ZB3")
+                && t.contains("CAV+Z91"))
+            .then(|| Self::AssignedMsbDiffers {
+                path: Box::new(path),
+            });
+        }
         if names_a_relation(&lower) {
             return None;
         }
@@ -1816,7 +1838,9 @@ fn code_alternatives(words: &[&str], de_idx: usize, tag: &str) -> Vec<String> {
     let mut labelled = false;
     for (i, w) in words.iter().enumerate() {
         let bare = w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '/');
-        if bare.eq_ignore_ascii_case("vorhanden") {
+        if bare.eq_ignore_ascii_case("vorhanden")
+            || (bare == "nicht" && words.get(i + 1).is_some_and(|w| w.starts_with("vorhanden")))
+        {
             break;
         }
         // „der Code 293", „mit dem Wert 1", „einer der Codes 1-01-6-005 /
@@ -1878,6 +1902,24 @@ fn code_alternatives(words: &[&str], de_idx: usize, tag: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_role_qualified_country_clause_keeps_its_qualifier_and_literal() {
+        let Some(Voraussetzung::ElementValue {
+            pattern,
+            values,
+            negate,
+            ..
+        }) = Voraussetzung::parse(
+            "Wenn SG4 NAD+DDM (Netzbetreiber) DE3207 der Code „DE“ nicht vorhanden ist",
+        )
+        else {
+            panic!("expected a country comparison")
+        };
+        assert_eq!(pattern, SegmentPattern::parse("NAD+DDM").unwrap());
+        assert_eq!(values, ["DE"]);
+        assert!(negate);
+    }
 
     #[test]
     fn statuses_parse() {

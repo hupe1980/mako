@@ -25,7 +25,7 @@ use makod::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};
 
 const OWN_MP: &str = "9900357000004";
 const SENDER_MP: &str = "4012345000023";
-const LOC: &str = "51238696012";
+const LOC: &str = "DE0000000000000000000000000000042";
 
 async fn dispatcher() -> EdifactIngestDispatcher {
     let store = SlateDbStore::open_in_memory()
@@ -54,22 +54,14 @@ fn utilmd(pid: u32) -> String {
 /// adapter refuses either without one rather than guessing (UTILMD AHB Strom
 /// 2.2 Kap. 13.1, S. 1100).
 fn utilmd_mit_serie(pid: u32, serie: Option<(&str, &str)>) -> String {
-    let sg10 = serie.map_or_else(String::new, |(cav, verantwortlicher)| {
-        format!("CCI+++ZB4'CAV+{cav}'CCI+6++{verantwortlicher}'")
-    });
-    format!(
-        "UNB+UNOC:3+{SENDER_MP}:14+{OWN_MP}:14+230101:0000+1'\
-UNH+1+UTILMD:D:11A:UN:S2.1'\
-BGM+E01:::+000{pid}::+9'\
-DTM+137:202301010000?+00:303'\
-RFF+Z13:REF001'\
-NAD+MS+{SENDER_MP}::293'\
-NAD+MR+{OWN_MP}::293'\
-IDE+24+{LOC}'\
-{sg10}\
-UNT+8+1'\
-UNZ+1+1'"
-    )
+    let wire =
+        super::support::profile_wire(edi_energy::MessageType::Utilmd, pid, SENDER_MP, OWN_MP);
+    match serie {
+        Some((code, responsible)) => wire
+            .replacen("CAV+Z95'", &format!("CAV+{code}'"), 1)
+            .replacen("CCI+6++ZA8'", &format!("CCI+6++{responsible}'"), 1),
+        None => wire,
+    }
 }
 
 /// A minimal ORDERS interchange announcing `pid`.
@@ -77,18 +69,13 @@ UNZ+1+1'"
 /// `function` is BGM DE1225: `9` = original (Bestellung), `1` = cancellation
 /// (Abbestellung). The adapter reads it to decide the Abonnement direction.
 fn orders(pid: u32, function: &str) -> String {
-    format!(
-        "UNB+UNOC:3+{SENDER_MP}:14+{OWN_MP}:14+230101:0000+1'\
-UNH+1+ORDERS:D:01B:UN:1.1b'\
-BGM+Z01+000{pid}+{function}'\
-DTM+137:202301010000?+00:303'\
-RFF+ON:REF001'\
-NAD+MS+{SENDER_MP}::293'\
-NAD+MR+{OWN_MP}::293'\
-LOC+172+{LOC}'\
-UNT+8+1'\
-UNZ+1+1'"
-    )
+    let wire =
+        super::support::profile_wire(edi_energy::MessageType::Orders, pid, SENDER_MP, OWN_MP);
+    if function == "1" {
+        wire.replace(&format!("DOK{pid}'"), &format!("DOK{pid}+1'"))
+    } else {
+        wire
+    }
 }
 
 /// Dispatch `edi` as `pid` on `workflow` and return the outcome.
@@ -129,8 +116,14 @@ fn cav_fuer(serie: mako_mabis::ZpSerie) -> Option<(&'static str, &'static str)> 
 /// A shared Anfrage code without the SG10 pair is refused, not guessed.
 #[tokio::test]
 async fn a_shared_anfrage_pid_without_its_series_is_refused() {
-    let msg = edi_energy::parse(utilmd(55062).as_bytes()).expect("parses");
-    let err = dispatcher()
+    let msg = edi_energy::parse(
+        utilmd(55062)
+            .replace("CCI+++ZB4'CAV+Z95'", "")
+            .replace("UNT+23+", "UNT+21+")
+            .as_bytes(),
+    )
+    .expect("parses");
+    let outcome = dispatcher()
         .await
         .dispatch(
             &msg,
@@ -139,11 +132,14 @@ async fn a_shared_anfrage_pid_without_its_series_is_refused() {
             time::OffsetDateTime::now_utc(),
         )
         .await
-        .expect_err("55062 alone does not say what was activated");
-    assert!(
-        format!("{err}").contains("Summenzeitreihen"),
-        "the error must say why: {err}"
-    );
+        .unwrap();
+    assert!(matches!(
+        outcome,
+        IngestOutcome::Skipped {
+            reason: makod::ingest_dispatcher::SKIP_REFUSED_AT_DOOR,
+            ..
+        }
+    ));
 }
 
 /// `true` when the dispatcher had no arm for the PID and dropped the message.
@@ -154,6 +150,10 @@ fn was_dropped(outcome: &IngestOutcome) -> bool {
 #[tokio::test]
 async fn every_zp_lifecycle_anfrage_reaches_its_arm() {
     for familie in mako_mabis::ZP_FAMILIEN {
+        // 55063 needs the activation exercised by a_deaktivierung_takes_the_series_of_its_activation.
+        if familie.anfrage == 55063 {
+            continue;
+        }
         // A shared Anfrage code needs the SG10 pair; a code used by exactly one
         // series does not.
         let serie = (mako_mabis::serien_fuer_pid(familie.anfrage).len() > 1)
@@ -179,19 +179,12 @@ async fn every_zp_lifecycle_anfrage_reaches_its_arm() {
 /// Entscheidungsbaum it is drawn from, and the same code means opposite things
 /// in two trees.
 fn utilmd_antwort(pid: u32, code: &str, ebd: &str) -> String {
-    format!(
-        "UNB+UNOC:3+{SENDER_MP}:14+{OWN_MP}:14+230101:0000+1'\
-UNH+1+UTILMD:D:11A:UN:S2.1'\
-BGM+E01:::+000{pid}::+9'\
-DTM+137:202301010000?+00:303'\
-RFF+Z13:REF001'\
-NAD+MS+{SENDER_MP}::293'\
-NAD+MR+{OWN_MP}::293'\
-IDE+24+{LOC}'\
-STS+E01++{code}:{ebd}'\
-UNT+9+1'\
-UNZ+1+1'"
-    )
+    let wire = utilmd(pid);
+    let sts = wire
+        .split('\'')
+        .find(|s| s.starts_with("STS+E01++"))
+        .expect("answer status");
+    wire.replacen(sts, &format!("STS+E01++{code}:{ebd}"), 1)
 }
 
 /// Prozessschritt 2 resumes the Anfrage this participant sent.

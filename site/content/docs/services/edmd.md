@@ -375,9 +375,9 @@ boundary.
 | Rule | Detail |
 |---|---|
 | **Tenant is part of a reading's identity** | `meter_reads` is keyed `(tenant, malo_id, dtm_from, obis_code_norm)`; `tenant` is meterstore's identity column, so two tenants' readings for one MaLo never merge, and every read binds it |
-| **One batched, validated write** | Every door goes through `store_reads`: one meterstore `append`, whole or not at all, accepting only a `ValidatedReads` — whose sole constructor runs the validation |
+| **One batched, validated write** | Interval storage accepts only `ValidatedReads`, whose constructor runs the validation. Each batch targets one storage tier. Register readings, derived intervals and business receipts have separate commit boundaries. |
 | **Reporting operator** | The version scope uses `sender_mp_id` or the deployment’s configured `[identity] own_mp_id`. A missing or malformed operator ID is refused. |
-| **Provenance rides along** | `source` (`IngestionSource`), `sender_mp_id` (§ 60 Abs. 1 per-interval MSB attribution) and `allocation_version` are meterstore attribute columns folded from the newest delivery; `source` is CHECK-constrained |
+| **Provenance rides along** | `source` (`IngestionSource`), `sender_mp_id` (§ 60 Abs. 1 per-interval MSB attribution) and `allocation_version` are meterstore attributes read from each resolved interval; `source` is CHECK-constrained |
 | **Billing unit** | Gas is converted with the Brennwert before storage, so the stored `unit` is the Sparte's billing unit (`kWh`); water stays `m³`; heat is `kWh_th`. The unit reaches BO4E `Mengeneinheit` and the Iceberg Parquet |
 | **Interval precision** | Meter readings, corrections and audit records use whole microseconds. Finer fractions are truncated. A span whose endpoints then coincide is refused. |
 | **Constraints** | The 8-value `QualityFlag` vocabulary is a `CHECK` on every quality column; every interval/period table enforces `dtm_to > dtm_from`, and a read whose end is not after its start is refused at the store boundary |
@@ -503,12 +503,12 @@ Content-Type: application/json
 ```
 
 `/api/v1/meter-reads/gas/{malo_id}` takes m³ plus `brennwert_kwh_per_m3`
-(required) and optional `zustandszahl`, and stores kWh_Hs.
+and `zustandszahl`. Both factors must be positive for m³. A delivery in kWh needs neither.
 
 | Field | Note |
 |---|---|
-| `source` | Optional; one of `MSCONS`, `DIRECT_PUSH`, `DIRECT_GAS`, `API_IMPORT`, `AUTO_SUBSTITUTE`, `CORRECTION`, `MANUAL`, `ESTIMATED`, `IOT_PUSH`. Anything else is `422`. Default `DIRECT_PUSH` / `DIRECT_GAS`, `API_IMPORT` on bulk |
-| `sender_mp_id` | The reporting MSB/NB's Codenummer; keys the version scope, so omitting it means the push cannot supersede the MSCONS delivery it corrects. Check digit as in the [storage model](#storage-model); absent, the tenant keys the scope |
+| `source` | Optional delivery label: `DIRECT_PUSH`, `DIRECT_GAS`, `API_IMPORT` or `IOT_PUSH`. Omit it to use the endpoint default. edmd assigns protocol, correction and operator provenance on their dedicated paths. An invalid label returns `422 invalid_reading_source`. |
+| `sender_mp_id` | The reporting MSB/NB's Codenummer; keys the version scope, so omitting it means the push cannot supersede the MSCONS delivery it corrects. Check digit as in the [storage model](#storage-model); absent, edmd uses the configured operator MP-ID and refuses a reading without one |
 | `max_plant_power_kw` | Enables `CAPACITY`; absent, the rule is off |
 | `mscons_version` | Correction version (≥ 14 digits); absent, arrival order decides |
 | `unit` | Parsed with `metering::Unit::parse_scaled` and checked against the Sparte's measured or billing unit |
@@ -546,7 +546,7 @@ Content-Type: application/json
 | `session_id` | **Required** — `devEUI:fCnt` (LoRaWAN) or the telegram access number (OMS/M-Bus) |
 | `device_id`, `transport` | Recorded on the session row; `device_id` is **not** the `sender_mp_id` (that is a BDEW Codenummer keying the version scope) |
 | Payload | Must be decoded upstream — edmd does not decode wM-Bus/OMS frames (vendor payloads and keys are proprietary). `raw_payload` is kept verbatim for re-derivation |
-| Units | `STROM` kWh · `GAS` m³ or kWh · `WAERME` kWh · `WASSER` m³; gas in m³ requires `brennwert_kwh_per_m3` (`zustandszahl` default 1.0). Scaled units (`Wh`…`GWh`, `GJ`, `MJ`, `m3`, `cbm`, `l`) are rescaled exactly; the response reports `unit_submitted`, `unit_stored`, `converted` |
+| Units | `STROM` kWh · `GAS` m³ or kWh · `WAERME` kWh · `WASSER` m³; gas in m³ requires positive `brennwert_kwh_per_m3` and `zustandszahl`; preconverted kWh needs neither. Scaled units (`Wh`…`GWh`, `GJ`, `MJ`, `m3`, `cbm`, `l`) are rescaled exactly; the response reports `unit_submitted`, `unit_stored`, `converted` |
 | Negative values | Rejected — direction belongs in the OBIS code |
 | Outliers (`SPIKE`, `CAPACITY`) | Stored as `PRELIMINARY` (MSCONS Z84), not discarded |
 | Eichfrist | An expired `eichung_bis` is a **warning**, never a rejection — see below |
@@ -567,19 +567,28 @@ unset for Heizkostenverteiler, which are not Messgeräte under MessEG (Heizkoste
 
 ### Push-session idempotency
 
-RLM, Gas, IoT and Zählerstandsgang share `direct_push_sessions`, keyed
-`(tenant, session_id)`. The key is claimed before the work
-(`INSERT … ON CONFLICT DO NOTHING`, `status = 'partial'`) and flipped to
-`committed` after it.
+RLM, Gas, IoT, bulk and Zählerstandsgang use a tenant-scoped `session_id`.
+The key binds the MaLo, endpoint and typed request, including quantities,
+meter identity and origin. Retries can reorder JSON object keys. The IoT
+endpoint requires a key. The other endpoints derive one from the request
+when it is omitted. Gas volume submissions, including register differences,
+require both positive conversion factors. For a value already expressed in kWh,
+submit the energy unit directly.
 
-| Outcome | Response |
+| Response | Caller action |
 |---|---|
-| Claim taken | ingest, then commit |
-| Row `committed` | `200`, recorded result replayed |
-| Row `partial` | this request takes it over — an uncommitted batch stays retryable |
-| Row for a **different** `malo_id` | `409`, naming both |
-| Claim unreadable/unwritable | `500` with an `error_id` — the emitter retries it like any 5xx |
-| Commit not written | `500` with an `error_id` — retry under the same key |
+| `200` for an identical committed session | Accept the recorded result. |
+| `409 push_session_conflict` | The key belongs to different content or another endpoint. Give a distinct delivery its own key. |
+| `422 mixed_tier_batch` | Split by interval start or register-reading instant. Submit starts before `watermark` separately from starts at or after it. Give each batch its own key. |
+| `422 reading_refused` | Check the supplied register, version, provenance and quantity. `constraint: quantity_precision` means the quantity cannot be represented exactly in the settlement format. |
+| `500` with `error_id` | Retry the identical request and key. Storage may already have accepted the readings. |
+
+An unfinished session accepts an identical retry. Its original receipt time
+orders unversioned readings, so a retry preserves a later delivery. The session,
+its notifications and the Zählerstandsgang conversion audit commit in one
+PostgreSQL transaction, even if two requests finish together. The
+bulk endpoint reports a zero stored count for a mixed-tier refusal and omits
+the count when the storage outcome is unknown.
 
 ### Kafka batch ingest (head-end systems)
 
@@ -611,9 +620,9 @@ One JSON document per record, the bulk-endpoint shape:
   logged like any poison pill.
 - With `message_hmac_secret`, every record must carry the Standard Webhooks
   headers (`webhook-id`, `webhook-timestamp`, `webhook-signature`) over
-  `{id}.{timestamp}.{record value}`; failures are skipped. No freshness check —
-  the offset is the replay boundary. Without it, the topic ACL is the trust
-  boundary.
+  the original UTF-8 JSON bytes. The signature covers the ID, timestamp and value.
+  edmd checks retained records at their signed timestamp and skips records that
+  fail verification. With signing disabled, access relies on the topic ACL.
 - At-least-once: offsets commit after the store; a storage failure redelivers
   the batch. A new consumer group starts at the **earliest** offset.
 - The consumer leaves its group whenever it stops, so a reconnect or the next
@@ -643,6 +652,7 @@ Content-Type: application/json
   "sparte": "STROM",
   "obis_code": "1-0:1.8.0",
   "sender_mp_id": "9900000000003",
+  "melo_id": "DE0001234567890123456789012345678",
   "register_digits": 6,
   "max_plant_power_kw": "30.0",
   "readings": [
@@ -727,11 +737,13 @@ its Satz 2 lets the MSB do it outside the gateway meanwhile, for gas permanently
 ### Corrections
 
 `POST /api/v1/corrections/{malo_id}` appends the corrected value at a higher
-version under the original reading's `sender_mp_id`, keyed on
+version in the configured tenant under the original reading's `sender_mp_id`, keyed on
 `(tenant, malo_id, dtm_from, obis_code_norm)` — so only the named register
-changes — and advances `allocation_version` to `CORRECTION`. The audit row and
-the value commit together. History: `GET /api/v1/corrections/{malo_id}` and its
-MCP twin `get_correction_history` (`meter_read_corrections`).
+changes — and advances `allocation_version` to `CORRECTION`. edmd checks the
+original span, quantity and quality before writing. MeterStore commits the values
+before edmd commits the audit rows. If the latter commit fails, check the current
+values and correction history before retrying. Read the history with
+`GET /api/v1/corrections/{malo_id}` or the MCP tool `get_correction_history`.
 
 ### § 60 Abs. 1 MsbG confirmation loop {#confirmation-loop}
 
@@ -1082,9 +1094,16 @@ partitioning, layout, overlap exclusion and version resolution. edmd's
 `TableConfig` sets the daily partition and archival steps, the settlement lag and
 the `tenant` identity column, and edmd starts meterstore's maintenance loop,
 which advances the watermark. The hot tier is reclaimed by tiering, not
-`DELETE`. Startup runs meterstore's `create_tables` over the catalog: it
-provisions both tiers and adds every declared column a table lacks, and until it
-has run a store refuses to build, archive or write.
+`DELETE`. At startup edmd provisions and validates each table against its declared schema.
+Provision fresh tier tables for this pre-release schema. An existing table with
+a different quantity scale requires recreation before it can accept readings.
+
+The interval, register and ESA Typ-2 tables use the same five-place quantity
+scale in PostgreSQL and Iceberg. Extra fractional digits are accepted only when
+they are zero. A specific delivery version fixes its reading and provenance.
+Read-back returns the origin of each individual slot. The store refuses an
+equal-version assertion with changed content, and a write spanning hot and cold
+rows returns the archive boundary.
 
 Rows meterstore cannot decode (substitute payloads, resolutions spelled in
 seconds, Marktpartner-IDs failing both check-digit procedures) and an erasure
@@ -1352,15 +1371,39 @@ cut to six places toward zero, so the shares never exceed the generation.
 
 ### §42c allocation and readiness
 
+Supply `from` (inclusive) and `to` (exclusive) on quarter-hour boundaries.
+The default window ends at the last completed quarter. Supply and consumption
+must each have a billable Strom interval for every quarter in that window.
+Each reading must name the plant or participant MeLo in the agreement. A
+MaLo aggregate cannot identify which of its MeLos supplied an interval.
+A measured zero and a billable Ersatzwert are valid observations.
+`422 sharing_quarter_unavailable` identifies the earliest unusable quarter across the plant and participants by
+`interval_from`, `melo_id` and direction. `422 sharing_roster_changes`
+means a single roster does not cover the requested range. Split at the
+reported validity boundary or supply the missing evidence before billing.
+
+Record `valid_from` and the inclusive `valid_to` as Berlin calendar dates on
+a sharing agreement. The start defaults to today. A label can change and an
+open agreement can be closed for today or a later date. New economic terms
+belong to a new virtual MaLo with its own validity. Following erasure, a
+surviving agreement can return `422 sharing_roster_unavailable` for a period
+whose participants can no longer be established. Explicit-weight agreements
+need replacement terms when an erased party supplied one of their keys.
+Read the retained rule and both validity dates with `GET /api/v1/virtual/{id}`.
+When `valid_to` is null, POST the same `virtual_malo_id`, `display_name`,
+`sparte`, `legal_basis`, `valid_from` and scrubbed `rule_json` to
+`/api/v1/virtual`, setting `valid_to` to today or later. Start the successor
+under a new ID on the following Berlin day so its window has one effective rule.
+
 `GET /api/v1/sharing/{community_id}/allocation` — `community_id` is the plant's
 MeLo; participants are the `COMMUNITY_SHARE` rules naming it. Per interval it
 reports the generation, each participant's consumption, nominal share,
 allocation and net grid draw (`max(0, consumption) == allocated + net_grid_draw`),
 `capped`, and the residual that fed the grid
 (`Σ allocated + residual == generation`). A failed source read is `500` with an
-`error_id`. An equal or proportional key is divided multiply-first —
-`pool × wᵢ ÷ Σ w`, cut to six places toward zero — not by a fraction formed
-first, so a three-way split of 10 kWh credits 3.333333 kWh each, not 3.333330.
+`error_id`. For equal or proportional shares, edmd calculates `pool × wᵢ ÷ Σ w` and
+truncates to six decimal places. Three uncapped equal shares of 10 kWh
+receive 3.333333 kWh each. The residual is 0.000001 kWh.
 
 `GET /api/v1/sharing/participants/{malo_id}/allocation` — one participant's
 period sum, found by the MaLo its consumption is filed under (the rule's tenant
@@ -1596,9 +1639,9 @@ erasure_secret          = "env:EDMD_ERASURE_SECRET"    # ≥ 32 bytes
 retired_erasure_secrets = ["env:EDMD_ERASURE_SECRET_2025"]
 ```
 
-With a key, an erasure records `HMAC(key, identifier)` and later registrations of
-that identifier are refused — so a redelivery cannot re-link the subject, and a
-request arriving before the data is honoured. Rotation is additive: move the old
+With a key, erasure records `HMAC(key, identifier)`, even when the request arrives
+before the data. A later ingest receives `422 reading_refused` with the constraint
+`subject_suppressed`. To rotate the key, move the old
 key to `retired_erasure_secrets`, which stay as long as their erasures must stay
 suppressed. Retired keys without a current one are refused at startup; omitting
 the section disables suppression (logged at startup).

@@ -148,11 +148,9 @@ async fn run_consumer(
         .transpose()
         .map_err(|e| anyhow::anyhow!("kafka message_hmac_secret: {e}"))?
         .as_deref()
-        .map(mako_service::webhook::signing_key);
-    anyhow::ensure!(
-        message_secret.as_ref().is_none_or(|key| !key.is_empty()),
-        "kafka message_hmac_secret is empty"
-    );
+        .map(mako_service::webhook::signing_key)
+        .transpose()
+        .map_err(|e| anyhow::anyhow!("kafka message_hmac_secret: {e}"))?;
 
     let kafka = Kafka::builder(cfg.bootstrap_servers.clone())
         .client_id("edmd-kafka-ingest")
@@ -237,12 +235,8 @@ async fn consume(
             // records are skipped like poison pills — one forged producer
             // must not wedge the partition, and must not store data either.
             //
-            // Standard Webhooks headers, on a Kafka record rather than an HTTP
-            // request: `webhook-id` is the producer's message id and is what
-            // binds the signature to *this* record, so a value replayed onto
-            // another offset does not verify. The broker gives ordering and
-            // retention that HTTP does not, so there is no timestamp-freshness
-            // check here — the offset is the replay boundary.
+            // The signature binds the producer's ID, timestamp and raw value.
+            // Retention can delay consumption beyond the HTTP freshness window.
             if let Some(secret) = message_secret
                 && !record_signature_verifies(record, value, secret)
             {
@@ -320,24 +314,24 @@ async fn consume(
 /// Whether `record` carries Standard Webhooks headers whose signature over
 /// `value` verifies under `secret`.
 fn record_signature_verifies(record: &ConsumerRecord, value: &[u8], secret: &[u8]) -> bool {
-    let header = |name: &str| {
-        record
+    use mako_service::webhook::{
+        ID_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, verify_retained_record,
+    };
+
+    let mut headers = axum::http::HeaderMap::new();
+    for name in [ID_HEADER, TIMESTAMP_HEADER, SIGNATURE_HEADER] {
+        let Some(value) = record
             .headers
             .iter()
-            .find(|(k, _)| k == name)
-            .and_then(|(_, v)| v.as_ref())
-            .and_then(|v| std::str::from_utf8(v).ok())
-    };
-    match (
-        header(mako_service::webhook::ID_HEADER),
-        header(mako_service::webhook::TIMESTAMP_HEADER).and_then(|t| t.trim().parse::<i64>().ok()),
-        header(mako_service::webhook::SIGNATURE_HEADER),
-    ) {
-        (Some(id), Some(ts), Some(sig)) => {
-            mako_service::webhook::verify_signature(secret, id, ts, value, sig)
-        }
-        _ => false,
+            .find(|(key, _)| key == name)
+            .and_then(|(_, value)| value.as_deref())
+            .and_then(|bytes| axum::http::HeaderValue::from_bytes(bytes).ok())
+        else {
+            return false;
+        };
+        headers.insert(name, value);
     }
+    verify_retained_record(secret, &headers, value).is_ok()
 }
 
 /// Convert one wire batch into `MeterRead`s, or name why it is refused.
@@ -378,11 +372,11 @@ fn to_reads(tenant: &str, batch: &WireBatch) -> anyhow::Result<Vec<MeterRead>> {
         .filter(|s| !s.is_empty())
     {
         None => IngestionSource::IotPush,
-        Some(raw) => IngestionSource::parse_db_str(raw).ok_or_else(|| {
+        Some(raw) => IngestionSource::parse_push_source(raw).ok_or_else(|| {
             anyhow::anyhow!(
                 "malo {}: unknown source `{raw}`; expected one of {:?}",
                 batch.malo_id,
-                IngestionSource::ALL.map(IngestionSource::as_str)
+                IngestionSource::PUSH_SOURCES.map(IngestionSource::as_str)
             )
         })?,
     };
@@ -544,6 +538,15 @@ mod tests {
         );
         assert!(to_reads("T1", &batch("KOHLE", "MEASURED")).is_err());
         assert!(to_reads("T1", &batch("STROM", "GUESSED")).is_err());
+        for source in IngestionSource::ALL {
+            let mut record = batch("STROM", "MEASURED");
+            record.source = Some(source.as_str().into());
+            assert_eq!(
+                to_reads("T1", &record).is_ok(),
+                !source.is_edmd_authored() && source != IngestionSource::Mscons,
+                "{source:?}"
+            );
+        }
     }
 
     /// A batch naming no Sparte is refused like one naming an unknown Sparte:

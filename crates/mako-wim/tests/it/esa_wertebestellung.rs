@@ -76,7 +76,10 @@ fn werteanfrage() -> C {
         ebene: Lokationsebene::Marktlokation,
         lokations_id: "51238696012".to_owned(),
         message_ref: mref("ESA-WA-1"),
-        ansprechpartner: None,
+        ansprechpartner: mako_wim::esa_wertebestellung::Ansprechpartner {
+            name: "Messservice".into(),
+            kommunikation: "service@example.de".into(),
+        },
     }
 }
 
@@ -162,10 +165,10 @@ fn the_ansprechpartner_reaches_the_reqote_payload() {
         ansprechpartner, ..
     } = &mut cmd
     {
-        *ansprechpartner = Some(mako_wim::esa_wertebestellung::Ansprechpartner {
+        *ansprechpartner = mako_wim::esa_wertebestellung::Ansprechpartner {
             name: "Acme ESA Service".to_owned(),
             kommunikation: "mako@acme-esa.example".to_owned(),
-        });
+        };
     }
     let (_, out) = step(&S::default(), cmd).unwrap();
     let ob = out.outbox.first().expect("REQOTE sent");
@@ -837,7 +840,10 @@ fn a_one_shot_is_stornierbar_not_abbestellbar() {
         ebene: Lokationsebene::Marktlokation,
         lokations_id: "51238696012".to_owned(),
         message_ref: mref("ESA-WA-1"),
-        ansprechpartner: None,
+        ansprechpartner: mako_wim::esa_wertebestellung::Ansprechpartner {
+            name: "Messservice".into(),
+            kommunikation: "service@example.de".into(),
+        },
     };
     let (s, _) = step(&S::default(), einmalig).unwrap();
     let (s, _) = step(

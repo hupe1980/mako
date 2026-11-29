@@ -1211,7 +1211,7 @@ mod webhook_signing_tests {
         let ts = now();
 
         let mut headers = axum::http::HeaderMap::new();
-        for (name, value) in webhook::headers(secret, id, ts, body) {
+        for (name, value) in webhook::headers(secret, id, ts, body).expect("sign fixture") {
             headers.insert(
                 axum::http::HeaderName::from_static(name),
                 value.parse().expect("ascii"),
@@ -1232,8 +1232,8 @@ mod webhook_signing_tests {
         let (secret, ts) = (b"test-secret".as_slice(), now());
         let body = br#"{"specversion":"1.0"}"#;
         assert_ne!(
-            webhook::sign(secret, "angebot/a1b2c3d4", ts, body),
-            webhook::sign(secret, "angebot/different-id", ts, body),
+            webhook::sign(secret, "angebot/a1b2c3d4", ts, body).unwrap(),
+            webhook::sign(secret, "angebot/different-id", ts, body).unwrap(),
         );
     }
 
@@ -1241,8 +1241,8 @@ mod webhook_signing_tests {
     fn different_payloads_produce_different_signatures() {
         let (secret, ts) = (b"test-secret".as_slice(), now());
         assert_ne!(
-            webhook::sign(secret, "angebot/a", ts, br#"{"angebot_id":"a1b2c3d4"}"#),
-            webhook::sign(secret, "angebot/a", ts, br#"{"angebot_id":"different"}"#),
+            webhook::sign(secret, "angebot/a", ts, br#"{"angebot_id":"a1b2c3d4"}"#).unwrap(),
+            webhook::sign(secret, "angebot/a", ts, br#"{"angebot_id":"different"}"#).unwrap(),
         );
     }
 }

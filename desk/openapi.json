@@ -9157,6 +9157,16 @@
               }
             }
           },
+          "409": {
+            "description": "Session ID already bound to another request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Refused on its content",
             "content": {
@@ -9253,6 +9263,16 @@
               }
             }
           },
+          "409": {
+            "description": "Session ID already bound to another request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Refused on its content",
             "content": {
@@ -9333,6 +9353,16 @@
               }
             }
           },
+          "409": {
+            "description": "Session ID already bound to another request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Refused on its content",
             "content": {
@@ -9352,7 +9382,7 @@
           "ingest"
         ],
         "summary": "`POST /api/v1/meter-reads/{malo_id}/bulk`",
-        "description": "Batch ingestion endpoint. Accepts up to 50 000 intervals per request.\n\nThe whole batch is validated, register by register, and then written in one statement, so\n`stored_count` reflects rows that actually committed and a failure leaves\nnothing behind for the caller to reconcile.\n\nReturns a summary of stored intervals and any validation issues.",
+        "description": "Batch ingestion endpoint. Accepts up to 50 000 intervals per request.\n\nA mixed-tier refusal returns the split instant and a zero stored count. A storage\nfailure returns the session ID for retry and leaves the committed count unknown.\n\nReturns a summary of stored intervals and any validation issues.",
         "operationId": "post_bulk_reads",
         "parameters": [
           {
@@ -9421,6 +9451,16 @@
           },
           "403": {
             "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Session ID already bound to another request",
             "content": {
               "application/json": {
                 "schema": {
@@ -10634,7 +10674,7 @@
           {
             "name": "from",
             "in": "query",
-            "description": "RFC 3339 start (inclusive). Defaults to Unix epoch.",
+            "description": "Inclusive RFC 3339 quarter-hour boundary. Defaults to 31 days before the end.",
             "required": false,
             "schema": {
               "type": "string"
@@ -10643,16 +10683,7 @@
           {
             "name": "to",
             "in": "query",
-            "description": "RFC 3339 end (inclusive). Defaults to now.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "as_of",
-            "in": "query",
-            "description": "Bitemporal point-in-time query (RFC 3339).\n\nWhen set, the query returns the meter reads **as they were stored at this timestamp**,\nnot the current (potentially corrected) values. Enables § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) point-in-time\nbilling reconstruction: \"what did we know at invoice date 2026-07-01T00:00:00Z?\".\n\nImplementation: queries `meter_read_corrections` to find the state before any\ncorrections applied after `as_of`. When `None`, returns current (latest) values.",
+            "description": "Exclusive RFC 3339 quarter-hour boundary. Defaults to the last completed quarter's end.",
             "required": false,
             "schema": {
               "type": "string"
@@ -10843,7 +10874,7 @@
           {
             "name": "from",
             "in": "query",
-            "description": "RFC 3339 start (inclusive). Defaults to Unix epoch.",
+            "description": "Inclusive RFC 3339 quarter-hour boundary. Defaults to 31 days before the end.",
             "required": false,
             "schema": {
               "type": "string"
@@ -10852,16 +10883,7 @@
           {
             "name": "to",
             "in": "query",
-            "description": "RFC 3339 end (inclusive). Defaults to now.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "as_of",
-            "in": "query",
-            "description": "Bitemporal point-in-time query (RFC 3339).\n\nWhen set, the query returns the meter reads **as they were stored at this timestamp**,\nnot the current (potentially corrected) values. Enables § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) point-in-time\nbilling reconstruction: \"what did we know at invoice date 2026-07-01T00:00:00Z?\".\n\nImplementation: queries `meter_read_corrections` to find the state before any\ncorrections applied after `as_of`. When `None`, returns current (latest) values.",
+            "description": "Exclusive RFC 3339 quarter-hour boundary. Defaults to the last completed quarter's end.",
             "required": false,
             "schema": {
               "type": "string"
@@ -10899,6 +10921,16 @@
           },
           "403": {
             "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Incomplete billable quarter-hour series or conflicting allocation rules",
             "content": {
               "application/json": {
                 "schema": {
@@ -11609,6 +11641,16 @@
               }
             }
           },
+          "409": {
+            "description": "The existing sharing rule has different terms",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Refused on its content",
             "content": {
@@ -11724,6 +11766,16 @@
           },
           "403": {
             "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Removing the rule would change its sharing roster",
             "content": {
               "application/json": {
                 "schema": {
@@ -12589,6 +12641,16 @@
           },
           "403": {
             "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/edmd.ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Session ID already bound to another request",
             "content": {
               "application/json": {
                 "schema": {
@@ -17067,6 +17129,9 @@
           "409": {
             "description": "duplicate_process (adopt the returned process_id) or invalid_state"
           },
+          "412": {
+            "description": "The incumbent notice awaits a verified confirmation receipt"
+          },
           "422": {
             "description": "Unknown command, missing marktrolle, missing or reused Idempotency-Key, or an invalid payload"
           },
@@ -17332,6 +17397,57 @@
         },
         "security": [
           {},
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
+    "/svc/makod/api/v1/processes/{process_id}/lieferbeginn-receipts": {
+      "get": {
+        "tags": [
+          "commands"
+        ],
+        "operationId": "get_receipts",
+        "parameters": [
+          {
+            "name": "process_id",
+            "in": "path",
+            "description": "Originating NB Lieferbeginn UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The first durable receipt for each leg, null while pending",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/makod.LieferbeginnReceipts"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "ReadProcess denied for the NB workflow"
+          },
+          "404": {
+            "description": "Unknown Strom Lieferbeginn"
+          },
+          "422": {
+            "description": "Invalid process UUID"
+          },
+          "500": {
+            "description": "Receipt evidence unavailable"
+          }
+        },
+        "security": [
           {
             "bearer_token": []
           }
@@ -30256,7 +30372,7 @@
           "supply"
         ],
         "summary": "`POST /api/v1/end-supply-gas` — ERP initiates a GeLi Gas Lieferende (44004).",
-        "description": "Forwards to makod `geli.lieferende.anmelden`, which is licensed to the\n**Gas** supplier (`LFG`) and reads the Marktlokation, the `YYYYMMDD`\n`process_date` and the Transaktionsgrund.",
+        "description": "Forwards to makod `geli.lieferende.anmelden`, which is licensed to the\n**Gas** supplier (`LFG`) and reads the Marktlokation, the `YYYYMMDD`\n`process_date` and the Transaktionsgrund. For a Wechsel (`E03`), the\nearliest exclusive DTM+93 end follows the seventh Werktag. A late\nrequest returns the usable `process_date` in the 422 `earliest_possible`\nfield (AWH GeLi Gas 1.2 ch. 1.7, pp. 16–17).",
         "operationId": "end_supply_gas",
         "requestBody": {
           "content": {
@@ -30298,7 +30414,7 @@
             }
           },
           "422": {
-            "description": "A refusal naming the missing field",
+            "description": "An invalid request or an E03 end before the earliest exclusive DTM+93 boundary",
             "content": {
               "application/json": {
                 "schema": {
@@ -30439,12 +30555,44 @@
         ],
         "summary": "`GET /api/v1/klaerfaelle` — the open Klärfälle, the earliest due date\nfirst (`crate::klaerfall`).",
         "operationId": "list_klaerfaelle",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum number of cases (default 200, range 1 to 200)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "originating_process_id",
+            "in": "query",
+            "description": "Only the original operator-decision case of this process, including after closure",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "The open Klärfälle of the caller's Marktrollen, the earliest due first",
+            "description": "Role-visible open cases, or the original case of the requested process",
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid case-list query",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/processd.ApiError"
+                }
               }
             }
           },
@@ -31113,6 +31261,9 @@
           "required": true
         },
         "responses": {
+          "202": {
+            "description": "Approval persisted, delivery of the confirmation or dependent notice is pending"
+          },
           "204": {
             "description": "Claimed and dispatched"
           },
@@ -31930,7 +32081,7 @@
           "supply"
         ],
         "summary": "`POST /api/v1/start-supply-gas` — ERP initiates a GeLi Gas Lieferbeginn (Gas 44001).",
-        "description": "Dispatches `geli.lieferbeginn.anmelden` to `makod` with the body\n[`mako_markt::commands::GeliLieferbeginnAnmelden`].\n\n## Request body (JSON) — [`StartSupplyGasRequest`]\n\n| Field | Required | Segment (UTILMD AHB Gas 1.2 Kap. 5.6) |\n|---|---|---|\n| `malo_id` | ✓ | `SG5 LOC+172` under `IMD++Z36+Z12` |\n| `process_date` | ✓ | `SG4 DTM+92`, `YYYYMMDD` |\n| `transaktionsgrund` | ✓ | `SG4 STS+7` — a code the column admits, else `TRANSAKTIONSGRUND_UNZULAESSIG` |\n| `bilanzkreis` | config | `SG10 CCI+Z19`; else the single `standard` `[[lf.bilanzkreise]]` entry |\n| `abrechnungsintervall_monate` | ✓ | `SG6 DTM+Z20` |\n| `haushaltskunde` | ✓ | `SG10 CCI+++Z15`/`Z18` |\n| `netznutzungsvertrag`, `netznutzung_zahler` | ✓ | `CCI+++Z88` `CAV+Z74`/`CAV+Z73` |\n| `gemeinderabatt_prozent` | ✓ | `SG8 SEQ+Z12 QTY+Z16` |\n| `kunde` | ✓ | `SG12 NAD+Z09`, `NAD+Z04` |\n| `ablesekarte` | ✓ | `SG12 NAD+Z05` |\n\nEvery missing fact is named in one `422` `ANMELDEDATEN_UNVOLLSTAENDIG`\n(`fehlend`), every malformed one in `ANMELDEDATEN_UNGUELTIG`\n(`maengel`). There is no Gas equivalent of API-Webdienste Strom — the\nERP must supply the Gas-MaLo-ID upfront.\n\n## Mindestvorlauffrist\n\n**10 Werktage** for a Lieferantenwechsel (`E03`, AWH GeLi Gas 2.0 Kap.\n2.5.2 SD „Lieferbeginn\" Nr. 1), enforced here. For an Einzug the NB\ncorrects the date instead of rejecting, so those pass with a\n`vorlauffrist_hinweis`.",
+        "description": "Dispatches `geli.lieferbeginn.anmelden` to `makod` with the body\n[`mako_markt::commands::GeliLieferbeginnAnmelden`].\n\n## Request body (JSON) — [`StartSupplyGasRequest`]\n\n| Field | Required | Segment (UTILMD AHB Gas 1.2 Kap. 5.6) |\n|---|---|---|\n| `malo_id` | ✓ | `SG5 LOC+172` under `IMD++Z36+Z12` |\n| `process_date` | ✓ | `SG4 DTM+92`, `YYYYMMDD` |\n| `transaktionsgrund` | ✓ | `SG4 STS+7` — a code the column admits, else `TRANSAKTIONSGRUND_UNZULAESSIG` |\n| `bilanzkreis` | config | `SG10 CCI+Z19`; else the single `standard` `[[lf.bilanzkreise]]` entry |\n| `abrechnungsintervall_monate` | ✓ | `SG6 DTM+Z20` |\n| `haushaltskunde` | ✓ | `SG10 CCI+++Z15`/`Z18` |\n| `netznutzungsvertrag`, `netznutzung_zahler` | ✓ | `CCI+++Z88` `CAV+Z74`/`CAV+Z73` |\n| `gemeinderabatt_prozent` | ✓ | `SG8 SEQ+Z12 QTY+Z16` |\n| `kunde` | ✓ | `SG12 NAD+Z09`, `NAD+Z04` |\n| `ablesekarte` | ✓ | `SG12 NAD+Z05` |\n\nEvery missing fact is named in one `422` `ANMELDEDATEN_UNVOLLSTAENDIG`\n(`fehlend`), every malformed one in `ANMELDEDATEN_UNGUELTIG`\n(`maengel`). There is no Gas equivalent of API-Webdienste Strom — the\nERP must supply the Gas-MaLo-ID upfront.\n\n## Mindestvorlauffrist\n\nA Wechsel (`E03`) requires ten full Werktage between submission and supply\n(AWH GeLi Gas 1.2 ch. 1.7, pp. 16–17 and ch. 2.5.2 step 1). An Einzug\nproceeds with a `vorlauffrist_hinweis` on the GNB’s possible correction\nfor hourly balancing (ch. 5.2, p. 122).",
         "operationId": "start_supply_gas",
         "requestBody": {
           "content": {
@@ -37027,7 +37178,7 @@
           "vertraege"
         ],
         "summary": "`GET /api/v1/lieferbeginn/fruehestens` — the earliest Lieferbeginn an order\nplaced today may name, and each bound that sets it.",
-        "description": "The answer is what the order route and processd's Anmeldung check accept\ntoday: both compute it with the same function.",
+        "description": "Orders also apply the minimum date on the frozen offer.",
         "operationId": "fruehester_lieferbeginn",
         "parameters": [
           {
@@ -37113,7 +37264,7 @@
             }
           },
           "422": {
-            "description": "A Sparte other than STROM or GAS",
+            "description": "An unsupported Sparte or an unrepresentable date",
             "content": {
               "application/json": {
                 "schema": {
@@ -46359,6 +46510,14 @@
           }
         }
       },
+      "makod.DeliveryKind": {
+        "type": "string",
+        "description": "How a Lieferbeginn message reached its recipient.",
+        "enum": [
+          "signed_as4",
+          "local"
+        ]
+      },
       "makod.ErpCommand": {
         "type": "object",
         "description": "Inbound ERP command envelope.\n\nThe ERP explicitly names the MaKo process command it wants to trigger and\nits own Marktrolle.  The BO4E object(s) carrying domain data are placed in\n`payload` — they are never used for routing.",
@@ -46660,6 +46819,88 @@
             "description": "Number of messages that could not be parsed at all.",
             "example": 0,
             "minimum": 0
+          }
+        }
+      },
+      "makod.LieferbeginnLeg": {
+        "type": "object",
+        "description": "First evidenced delivery of one message belonging to the originating Anmeldung.",
+        "required": [
+          "kind",
+          "pid",
+          "recipient",
+          "outbox_id",
+          "cause_event_id",
+          "message_id",
+          "received_at"
+        ],
+        "properties": {
+          "cause_event_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Sender event committed in the same transaction as the outbox entry."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/makod.DeliveryKind",
+            "description": "Source of the delivery evidence."
+          },
+          "message_id": {
+            "type": "string",
+            "description": "AS4 UserMessage ID or the local UNH message reference."
+          },
+          "outbox_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Sender’s durable outbox entry."
+          },
+          "pid": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Prüfidentifikator carried by the delivered message.",
+            "minimum": 0
+          },
+          "receipt_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Signed AS4 SignalMessage ID."
+          },
+          "received_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Signed signal timestamp or the local recipient event’s commit timestamp."
+          },
+          "recipient": {
+            "type": "string",
+            "description": "Receiving market participant."
+          }
+        }
+      },
+      "makod.LieferbeginnReceipts": {
+        "type": "object",
+        "properties": {
+          "confirmation": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/makod.LieferbeginnLeg",
+                "description": "The applicant's receipt for 55002 or 55078."
+              }
+            ]
+          },
+          "supplier_notice": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/makod.LieferbeginnLeg",
+                "description": "The incumbent's receipt for 55037."
+              }
+            ]
           }
         }
       },
@@ -49750,10 +49991,11 @@
       },
       "marktd.Zuordnungsstatus": {
         "type": "string",
-        "description": "Whether a Zuordnung is announced (Anmeldung in flight) or running.",
+        "description": "The NB's decision state for one supplier assignment.",
         "enum": [
           "Angekuendigt",
-          "Aktiv"
+          "Aktiv",
+          "Abgeloest"
         ]
       },
       "netzbilanzd.ApiError": {

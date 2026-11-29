@@ -8,6 +8,8 @@ API-Webdienste Strom.
 Eight modules register **83 workflows** over 499 Prüfidentifikatoren; which
 ones run is decided by `[deployment] rollen`.
 
+makod answers detected format violations with APERAK Z35. Coded AHB findings use Z29 for a missing mandatory field and Z39 for an inadmissible code. Check an outbound file with `makotest validate outbound.edi --on YYYY-MM-DD --for-sending`. For routing, receipts and command fields, see the [operator guide](../../site/content/docs/services/makod.md).
+
 | | |
 |---|---|
 | **Port** | 8080 REST (`deploy/ports.toml`); 4080 AS4 inbound and 8090 API-Webdienste when enabled |
@@ -15,7 +17,7 @@ ones run is decided by `[deployment] rollen`.
 | **MCP** | 18 tools, 6 prompts at `/mcp` |
 | **Emits** | `de.mako.engine.*` to `[erp] webhook_url` — `process.*`, `aperak.*`, `antwortfrist.abgelaufen`, `edifact.outbound` |
 | **Consumes** | EDIFACT and Redispatch XML over AS4; `de.mako.markt.malo.updated` at `POST /webhooks/marktd` |
-| **Depends on** | marktd (optional: MaLo cache, ESA consent gate) |
+| **Depends on** | marktd (optional: MaLo cache, ESA consent gate, iMS notice recipients) |
 
 ## Run
 
@@ -50,6 +52,8 @@ For a local Strom NB rehearsal, `makod shadow` opens its own SlateDB and capture
 | `GET /admin/einrichtung`, `GET /api/v1/policy` | Configuration findings and policy report |
 | `GET /api/v1/openapi.json` | OpenAPI 3.1 |
 
+Retry a linked supplier notice with its original Anmeldung process ID and application reference. The originating process exposes each delivery receipt. [Command registry](../../site/content/docs/services/makod.md#command-registry)
+
 ## Configuration
 
 `makod.toml` (`--config`, `MAKOD_CONFIG`; CLI flag → `MAKOD_*` → file →
@@ -64,6 +68,8 @@ default) requires:
 - `[[as4.partner]]` — `mp_id`, `endpoint` and `encryption_cert_pem_file` for a
   partner makod sends to; a receive-only partner omits both.
   `[[as4.partner]] quirks` and `[as4] lenient_receipts` are refused at load.
+
+AS4 evidence retains each signed receipt by leg. Routed EDIFACT deadlines use the first positive receipt’s wire timestamp (GPKE Teil 1, chapter 7, p. 27).
 
 Policy: [`[policy.as4] unbekannte_absender`](https://hupe1980.github.io/mako/docs/services/makod/#policy-as4-unbekannte-absender),
 [`[policy.ingest] unbekannter_vorgang`](https://hupe1980.github.io/mako/docs/services/makod/#policy-ingest-unbekannter-vorgang).

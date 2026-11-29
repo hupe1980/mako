@@ -85,6 +85,25 @@ impl Harness {
             .flatten()
     }
 
+    async fn ingest(&self, event: &serde_json::Value) -> reqwest::Response {
+        let body = event.to_string();
+        let mut req = self
+            .http
+            .post(format!("{}/api/v1/events", self.base))
+            .header("content-type", "application/cloudevents+json");
+        for (name, value) in mako_service::webhook::headers(
+            b"dev-webhook-secret",
+            event["id"].as_str().unwrap(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
+            body.as_bytes(),
+        )
+        .expect("sign fixture")
+        {
+            req = req.header(name, value);
+        }
+        req.body(body).send().await.expect("answered")
+    }
+
     async fn lose_events(&self) {
         self.sql("ALTER TABLE event_outbox RENAME TO event_outbox_away")
             .await;
@@ -343,26 +362,8 @@ async fn a_failed_stammdaten_apply_leaves_the_event_redeliverable() {
             "stammdaten_patch": { "netzebene": "MSP" }
         }
     });
-    let body = event.to_string();
-    let post = || async {
-        let mut req = h
-            .http
-            .post(format!("{}/api/v1/events", h.base))
-            .header("content-type", "application/cloudevents+json");
-        // Signed with the demo configuration's inbound secret, freshly stamped.
-        for (name, value) in mako_service::webhook::headers(
-            b"dev-webhook-secret",
-            "evt-stammdaten-1",
-            time::OffsetDateTime::now_utc().unix_timestamp(),
-            body.as_bytes(),
-        ) {
-            req = req.header(name, value);
-        }
-        req.body(body.clone()).send().await.expect("answered")
-    };
-
     h.sql("ALTER TABLE nelo RENAME TO nelo_away").await;
-    let first = post().await;
+    let first = h.ingest(&event).await;
     let first_status = first.status();
     h.sql("ALTER TABLE nelo_away RENAME TO nelo").await;
     assert_eq!(
@@ -370,12 +371,60 @@ async fn a_failed_stammdaten_apply_leaves_the_event_redeliverable() {
         "a Stammdatenänderung that could not be applied must be redelivered"
     );
 
-    let second = post().await;
+    let second = h.ingest(&event).await;
     assert_eq!(second.status(), 202);
     assert_eq!(
         h.scalar("SELECT netzebene FROM nelo").await.as_deref(),
         Some("MSP"),
         "the redelivery applies the change"
     );
+    let forwarded = h.scalar("SELECT envelope->>'time' FROM event_outbox WHERE ce_type = 'de.mako.engine.process.completed'").await;
+    assert_eq!(
+        forwarded.as_deref(),
+        event["time"].as_str(),
+        "redelivery preserves the receipt instant"
+    );
     assert_eq!(h.events(mako_events::markt::STAMMDATEN_GEAENDERT).await, 1);
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn an_anmeldung_uses_the_process_subject_across_signed_deliveries() {
+    let h = harness().await;
+    let origin = uuid::Uuid::new_v4();
+    let mut event = serde_json::json!({
+        "specversion": "1.0", "id": "application-1", "source": "/makod/test",
+        "time": "2026-11-10T08:00:00Z", "type": mako_events::mako::PROCESS_INITIATED,
+        "makopid": 55_001, "data": {"malo_id": "51238696012", "new_supplier": "9911111111111",
+        "grid_operator": NB, "process_date": "20261201"}
+    });
+    for subject in [serde_json::Value::Null, serde_json::json!("unknown")] {
+        event["subject"] = subject;
+        let response = h.ingest(&event).await;
+        assert_eq!(response.status(), 422);
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap()["code"],
+            "invalid_process_subject"
+        );
+    }
+    event["subject"] = serde_json::json!(origin);
+    assert_eq!(h.ingest(&event).await.status(), 202);
+    event["type"] = serde_json::json!(mako_events::mako::PROCESS_COMPLETED);
+    event["makopid"] = serde_json::json!(55_002);
+    event["id"] = serde_json::json!("confirmation-1");
+    event["subject"] = serde_json::json!(uuid::Uuid::new_v4());
+    assert_eq!(h.ingest(&event).await.status(), 202);
+    assert_eq!(
+        h.scalar("SELECT status FROM lf_zuordnung").await.as_deref(),
+        Some("Angekuendigt")
+    );
+    event["id"] = serde_json::json!("confirmation-2");
+    event["subject"] = serde_json::json!(origin);
+    assert_eq!(h.ingest(&event).await.status(), 202);
+    assert_eq!(h.ingest(&event).await.status(), 202);
+    assert_eq!(
+        h.scalar("SELECT status FROM lf_zuordnung").await.as_deref(),
+        Some("Aktiv")
+    );
+    assert_eq!(h.events(mako_events::markt::VERSORGUNG_CHANGED).await, 2);
 }

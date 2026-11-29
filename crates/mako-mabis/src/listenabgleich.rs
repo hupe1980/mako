@@ -93,9 +93,10 @@
 //! version is not admitted, the Zeitraum is implausible, or (`E_0070`) the list
 //! arrived outside the Clearingphase DZÜ.
 //!
-//! They are not interchangeable: an empty Korrekturliste states „reconciled,
-//! nothing to correct", and a whole-list refusal throws away every position the
-//! receiver did check. The whole-list Prüfschritte
+//! With no disputed position, reconciliation closes locally. BK6-24-174 Anlage 3
+//! MaBiS ch. 7.5.2 step 3, p. 86 and ch. 17.3.2.6.2 step 2, p. 246 make the
+//! correction conditional on need. The DZÜ-Korrekturliste accompanies a negative
+//! Prüfmitteilung (ch. 12.6.1, p. 174). The whole-list Prüfschritte
 //! therefore run **first and to completion**
 //! ([`mako_pruefung::mabis::pruefe_liste`]), and which command the caller sends
 //! is checked against what that walk decides rather than trusted.
@@ -421,8 +422,7 @@ pub struct GesendeteListe {
 /// What a received Korrekturliste / Prüfmitteilung states.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EingehendeAntwort {
-    /// The list was assessed: one `(Marktlokation, Antwortcode)` per disputed
-    /// position, empty when nothing was found.
+    /// One `(Marktlokation, Antwortcode)` per disputed position.
     Korrekturliste {
         /// The disputed positions.
         positionen: Vec<(String, String)>,
@@ -461,12 +461,13 @@ pub enum ListenabgleichEvent {
         /// `SG4 IDE+Z01` DE 7402 — the Listennummer.
         listennummer: String,
     },
-    /// Korrekturliste / Prüfmitteilung dispatched back to the distributor.
+    /// Reconciliation finds no disputed positions.
+    OhneKorrekturbedarf,
+    /// Korrekturliste dispatched back to the distributor.
     KorrekturGesendet {
         /// Prüfidentifikator of the reply actually sent.
         antwort_pid: Pruefidentifikator,
-        /// Number of corrected positions — `0` means the list was confirmed
-        /// unchanged, which is still an obligatory reply.
+        /// Number of disputed positions.
         korrekturen: u32,
     },
     /// The list was refused **entire** — it carried no assessable positions.
@@ -517,6 +518,7 @@ impl EventPayload for ListenabgleichEvent {
     fn event_type(&self) -> &'static str {
         match self {
             Self::ListeErhalten { .. } => "MabisListeErhalten",
+            Self::OhneKorrekturbedarf => "MabisOhneKorrekturbedarf",
             Self::KorrekturGesendet { .. } => "MabisKorrekturGesendet",
             Self::GesamtAblehnungGesendet { .. } => "MabisGesamtAblehnungGesendet",
             Self::ListeGesendet(_) => "MabisListeGesendet",
@@ -562,7 +564,7 @@ impl EventPayload for ListenabgleichEvent {
                 pid: Some(antwort_pid.as_u32()),
                 message_ref: Some(message_ref.as_str().to_owned()),
             }),
-            Self::ValidationFailed { .. } => None,
+            Self::OhneKorrekturbedarf | Self::ValidationFailed { .. } => None,
         }
     }
 
@@ -704,9 +706,7 @@ pub enum ListenabgleichCommand {
         /// How the list was ordered; required wherever EBD 4.3 publishes one
         /// tree per Anforderungsart (every list but the DZÜ-Liste).
         anforderungsart: Option<Anforderungsart>,
-        /// The disputed positions, one per Marktlokation. An **empty** vector
-        /// is valid and still sends a reply — silence would read as acceptance
-        /// of whatever the sender filed.
+        /// Disputed positions. An empty list completes the local assessment.
         positionen: Vec<Korrekturposition>,
     },
     /// Refuse the **whole list** and demand a new one.
@@ -888,6 +888,13 @@ impl Workflow for MabisListenabgleichWorkflow {
                 message_ref: message_ref.clone(),
             })),
 
+            ListenabgleichEvent::OhneKorrekturbedarf => match state {
+                ListenabgleichState::ListeErhalten(d) => ListenabgleichState::Abgeglichen {
+                    typ: d.typ,
+                    korrekturen: 0,
+                },
+                _ => state.clone(),
+            },
             ListenabgleichEvent::KorrekturGesendet { korrekturen, .. } => match state {
                 ListenabgleichState::ListeErhalten(d) => ListenabgleichState::Abgeglichen {
                     typ: d.typ,
@@ -996,6 +1003,12 @@ impl Workflow for MabisListenabgleichWorkflow {
                 let (familie, ebd, antwort_pid) =
                     answer_shape(data, &sender_rolle, anforderungsart)?;
 
+                if positionen.is_empty() {
+                    return Ok(WorkflowOutput::events(vec![
+                        ListenabgleichEvent::OhneKorrekturbedarf,
+                    ]));
+                }
+
                 // `SendKorrektur` *is* the Korrekturlisten leg: the caller has
                 // already established that the list is assessable. So resolve
                 // each position against the tree directly rather than walking
@@ -1009,7 +1022,7 @@ impl Workflow for MabisListenabgleichWorkflow {
                                 pos.grund
                             ))
                         })?;
-                    eintraege.push((pos.malo.clone(), code));
+                    eintraege.push((pos, code));
                 }
 
                 let korrekturen = u32::try_from(eintraege.len()).unwrap_or(u32::MAX);
@@ -1033,8 +1046,9 @@ impl Workflow for MabisListenabgleichWorkflow {
                         referenz_listennummer: Some(data.listennummer.clone()),
                         positionen: eintraege
                             .iter()
-                            .map(|(malo, code)| ListenPosition {
-                                malo: malo.clone(),
+                            .map(|(pos, code)| ListenPosition {
+                                malo: pos.malo.clone(),
+                                referenz_vorgangsnummer: pos.referenz_vorgangsnummer.clone(),
                                 antwort_code: code.code.to_owned(),
                                 ..Default::default()
                             })
@@ -1251,6 +1265,11 @@ impl Workflow for MabisListenabgleichWorkflow {
                 }
                 match antwort {
                     EingehendeAntwort::Korrekturliste { positionen } => {
+                        if positionen.is_empty() {
+                            return Err(WorkflowError::rejected(
+                                "a correction must identify a disputed position",
+                            ));
+                        }
                         for (_, code) in &positionen {
                             pruefe_eingangscode(
                                 ebd,
@@ -1298,6 +1317,7 @@ mod tests {
     /// becomes is the tree's decision, not the caller's.
     fn pos(n: usize, grund: mako_pruefung::mabis::Korrekturgrund) -> Korrekturposition {
         Korrekturposition {
+            referenz_vorgangsnummer: Some("ORIGINAL-1".to_owned()),
             malo: format!("5123869678{n}"),
             grund,
         }
@@ -1526,24 +1546,17 @@ mod tests {
     }
 
     #[test]
-    fn a_clean_reconciliation_still_sends_a_reply() {
-        // Zero corrections is not silence: the AHB obliges a Prüfmitteilung
-        // either way, so `korrekturen: 0` must still put a message on the wire.
+    fn a_clean_reconciliation_closes_locally() {
         let out =
             MabisListenabgleichWorkflow::handle(&ListenabgleichState::New, receive(55223)).unwrap();
         let state = fold(&out.events);
-        assert_eq!(state.label(), "ListeErhalten");
-
-        let out = MabisListenabgleichWorkflow::handle(&state, korrektur("ÜNB", None, vec![]))
-            .expect("clean reply");
-        assert_eq!(out.outbox.len(), 1, "a clean list still owes a reply");
-        assert_eq!(out.outbox[0].payload["pid"], 55224);
-        assert_eq!(
-            out.outbox[0].payload["positionen"]
-                .as_array()
-                .map_or(0, Vec::len),
-            0
-        );
+        let result =
+            MabisListenabgleichWorkflow::handle(&state, korrektur("ÜNB", None, vec![])).unwrap();
+        assert!(result.outbox.is_empty());
+        assert!(matches!(
+            fold_from(state, &result.events),
+            ListenabgleichState::Abgeglichen { korrekturen: 0, .. }
+        ));
     }
 
     #[test]
@@ -1678,13 +1691,7 @@ mod tests {
 
     // ── The whole-list refusal ────────────────────────────────────────────────
 
-    /// A list nobody ordered is refused **entire**, and the answer carries no
-    /// positions at all.
-    ///
-    /// Answering it with an empty Korrekturliste would say „assessed, nothing to
-    /// correct" — the opposite statement, on a list the receiver never agreed to
-    /// receive. The ÜNB's Lieferantenclearingliste is answered out of `E_0004`,
-    /// which is the tree that asks about the Abonnement.
+    /// An unordered Abonnement is refused at the list header under E_0004.
     #[test]
     fn an_unordered_abonnement_refuses_the_whole_list() {
         let state = after(&[receive(55_065)]);
@@ -1960,17 +1967,11 @@ mod tests {
         );
     }
 
-    /// An empty Korrekturliste is the ordinary „assessed, nothing to correct"
-    /// answer, and a whole-list refusal states its code and tree.
     #[test]
-    fn an_empty_korrekturliste_and_a_whole_list_refusal_both_close_the_vorgang() {
+    fn a_correction_needs_a_position_or_a_whole_list_status() {
         let state = after(&[sende(55_201, ABO)]);
-        let out = MabisListenabgleichWorkflow::handle(&state, korrekturliste(55_202, &[], None))
-            .expect("an empty Korrekturliste");
-        assert!(matches!(
-            fold_from(state.clone(), &out.events),
-            ListenabgleichState::Korrigiert { korrekturen: 0, .. }
-        ));
+        MabisListenabgleichWorkflow::handle(&state, korrekturliste(55_202, &[], None))
+            .expect_err("a correction must identify what is disputed");
 
         let out = MabisListenabgleichWorkflow::handle(
             &state,

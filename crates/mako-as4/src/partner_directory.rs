@@ -12,7 +12,7 @@
 //! The inbox address is the encryption certificate's URI subject alternative
 //! name — Kap. 2 (S. 4): „Die URI des AS4-Webservices muss aus den vorliegenden
 //! Zertifikaten dem Feld des Alternativnamens vom Typ URI entnommen werden." An
-//! entry without an endpoint leaves `asx-rs` to take it from there; one with an
+//! entry without an endpoint leaves `asx` to take it from there; one with an
 //! endpoint is held to it. Both, and the certificate rules of Kap. 5.2 and the
 //! DNS host SNI needs (Kap. 3), are checked by `build()` of every client.
 //!

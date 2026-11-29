@@ -15,7 +15,7 @@
 
 use time::Date;
 
-use mako_fristen::{HolidayCalendar, berlin_date};
+use mako_fristen::HolidayCalendar;
 
 use crate::codes::{E_0609_CODES, E_3002_CODES, EBD_ABMELDUNG, EBD_ABMELDUNG_GAS};
 use crate::lf::types::{Bekannt, LfAnfrage, LfEntscheidung, LfVertragslage, Lokationsart};
@@ -23,7 +23,7 @@ use crate::lf::types::{Bekannt, LfAnfrage, LfEntscheidung, LfVertragslage, Lokat
 /// Resolve a code from its Codeliste. A miss is a bug in this module, not a
 /// runtime condition — the walk only ever names codes the catalogue publishes.
 macro_rules! antwort {
-    ($list:expr, $ebd:expr, $code:expr, $schritt:literal, $termin:expr) => {{
+    ($list:expr, $ebd:expr, $code:expr, $schritt:expr, $termin:expr) => {{
         let entry = $list
             .iter()
             .find(|c| c.code == $code)
@@ -35,7 +35,7 @@ macro_rules! antwort {
 /// Resolve a Gas code from its Codeliste. A miss is a bug in this module, not a
 /// runtime condition — the walk only ever names codes the catalogue publishes.
 macro_rules! gas_code {
-    ($list:expr, $ebd:expr, $code:literal, $schritt:literal, $termin:expr) => {{
+    ($list:expr, $ebd:expr, $code:literal, $schritt:expr, $termin:expr) => {{
         let entry = $list
             .iter()
             .find(|c| c.code == $code)
@@ -77,7 +77,7 @@ pub fn pruefe_abmeldung(anfrage: &LfAnfrage, lage: &LfVertragslage) -> LfEntsche
     let termin = anfrage.termin;
 
     macro_rules! code {
-        ($code:expr, $schritt:literal) => {{
+        ($code:expr, $schritt:expr) => {{
             let want = $code;
             let entry = list
                 .iter()
@@ -87,7 +87,8 @@ pub fn pruefe_abmeldung(anfrage: &LfAnfrage, lage: &LfVertragslage) -> LfEntsche
         }};
     }
 
-    if let Some(e) = unroutbarer_grund(anfrage) {
+    let step = |consuming, tranche| if verbrauchend { consuming } else { tranche };
+    if let Some(e) = unroutbarer_grund(anfrage, step(50, 530)) {
         return e;
     }
 
@@ -118,17 +119,17 @@ pub fn pruefe_abmeldung(anfrage: &LfAnfrage, lage: &LfVertragslage) -> LfEntsche
             Err(e) => return *e,
         };
     if lage.bestaetigtes_zuordnungsende == Some(abmeldedatum) {
-        code!(c("A02", "A21"), 30);
+        code!(c("A02", "A21"), step(30, 510));
     }
 
     // Prüfschritt 40/520 — Vorlauffrist (Minimum und Maximum) eingehalten?
     match lage.vorlauffrist_eingehalten {
-        Bekannt::Nein => code!(c("A03", "A22"), 40),
+        Bekannt::Nein => code!(c("A03", "A22"), step(40, 520)),
         Bekannt::Unbekannt => {
             return LfEntscheidung::eskalation(
-                40,
+                step(40, 520),
                 "Vorlauffrist der Abmeldung nicht bewertet — die minimale und die maximale \
-                 Vorlauffrist sind beide zu prüfen (E_0609 Prüfschritt 40).",
+                 Vorlauffrist sind beide zu prüfen.",
             );
         }
         Bekannt::Ja => {}
@@ -139,14 +140,13 @@ pub fn pruefe_abmeldung(anfrage: &LfAnfrage, lage: &LfVertragslage) -> LfEntsche
         return match lage.keine_stilllegung {
             // 60/540 — the LF holds information that the MaLo is *not* being
             // decommissioned.
-            Bekannt::Ja => antwort!(list, ebd, c("A04", "A23"), 60, termin),
+            Bekannt::Ja => antwort!(list, ebd, c("A04", "A23"), step(60, 540), termin),
             Bekannt::Nein => zustimmung(verbrauchend, termin),
             Bekannt::Unbekannt => LfEntscheidung::eskalation(
-                60,
+                step(60, 540),
                 format!(
                     "Abmeldung wegen Stilllegung für MaLo {}: zu prüfen ist, ob dem LF \
-                     Informationen vorliegen, dass die Marktlokation nicht stillgelegt wird \
-                     (E_0609 Prüfschritt 60 → A04).",
+                     Informationen vorliegen, dass die Marktlokation nicht stillgelegt wird.",
                     anfrage.malo_id
                 ),
             ),
@@ -188,23 +188,28 @@ fn pruefe_zuordnungsermaechtigung(
         // 90/570 — ZRT auf einen Typ geändert, für den eine
         // Zuordnungsermächtigung bestehen müsste?
         return match lage.zrt_wechsel_mit_ermaechtigung {
-            Bekannt::Ja => code(c("A06", "A25"), 90),
+            Bekannt::Ja => code(c("A06", "A25"), if verbrauchend { 90 } else { 570 }),
             Bekannt::Nein => None,
             Bekannt::Unbekannt => Some(LfEntscheidung::eskalation(
-                90,
+                if verbrauchend { 90 } else { 570 },
                 "Zeitreihentyp-Wechsel nicht bewertet — liegt keine Änderung des \
                  Zeitreihentyps zum übermittelten Lieferende vor, ist die Frage laut EBD \
-                 mit ja zu beantworten (E_0609 Prüfschritt 90 → A06).",
+                 mit ja zu beantworten.",
             )),
         };
     }
 
+    let (monatsschritt, deaktivierungsschritt, fristschritt) = if verbrauchend {
+        (85, 100, 120)
+    } else {
+        (565, 580, 600)
+    };
     // 85/565 — Lieferende muss der nächste Monatserste 00:00 Uhr sein.
     let Some(termin) = anfrage.termin else {
         return Some(LfEntscheidung::eskalation(
-            85,
+            monatsschritt,
             "Abmeldung wegen Deaktivierung der Zuordnungsermächtigung ohne Lieferende \
-             (SG4 DTM+93) — Prüfschritt 85 vergleicht es mit dem nächsten Monatsersten.",
+             (SG4 DTM+93) — erforderlich ist der nächste Monatserste.",
         ));
     };
     // „Ist das angegebene Datum ‚Lieferende' der **nächste** 1. eines
@@ -212,25 +217,57 @@ fn pruefe_zuordnungsermaechtigung(
     // Monatserster *and* the next one after the Nachrichteneingang. A first of
     // the month two years out is a Monatserster too, and the Zuordnungs-
     // ermächtigung it claims to end has nothing to do with it.
-    if termin != naechster_monatserster(berlin_date(anfrage.eingang)) {
-        return code(c("A05", "A24"), 85);
+    let Some(eingang) = mako_fristen::checked_in_berlin(anfrage.eingang) else {
+        return Some(LfEntscheidung::eskalation(
+            monatsschritt,
+            "Der Eingang liegt außerhalb des Berliner Kalenders.",
+        ));
+    };
+    let eingang = eingang.date();
+    let Some(monatserster) = naechster_monatserster(eingang) else {
+        return Some(LfEntscheidung::eskalation(
+            monatsschritt,
+            "Der nächste Monatserste liegt außerhalb des darstellbaren Kalenders.",
+        ));
+    };
+    if termin != monatserster {
+        return code(c("A05", "A24"), monatsschritt);
     }
     // 100/580 — hat der BKV die Deaktivierung vorgenommen?
     match lage.zuordnungsermaechtigung_deaktiviert {
-        Bekannt::Nein => return code(c("A07", "A26"), 100),
+        Bekannt::Nein => return code(c("A07", "A26"), deaktivierungsschritt),
         Bekannt::Unbekannt => {
             return Some(LfEntscheidung::eskalation(
-                100,
+                deaktivierungsschritt,
                 "Deaktivierung der Zuordnungsermächtigung durch den BKV nicht bekannt — \
-                 der LF klärt den Sachverhalt mit dem BKV (E_0609 Prüfschritt 100 → A07).",
+                 der LF klärt den Sachverhalt mit dem BKV.",
             ));
         }
         Bekannt::Ja => {}
     }
     // 120/600 — Eingang nach dem 5. WT des Monats, in dem die
     // Zuordnungsermächtigung endet?
-    if eingang_nach_fuenftem_werktag(anfrage, termin) {
-        return code(c("A09", "A28"), 120);
+    // MaBiS ch. 10.3.1–2, pp. 122–123: the 00:00 end is the first
+    // unassigned instant. The received 55007 alone does not identify the grant.
+    let Some(ende) = lage
+        .zuordnungsermaechtigung_letzter_tag
+        .filter(|tag| tag.next_day() == Some(termin))
+    else {
+        return Some(LfEntscheidung::eskalation(
+            fristschritt,
+            "Für das angegebene Lieferende fehlt der letzte gedeckte Tag der zugehörigen Zuordnungsermächtigung.",
+        ));
+    };
+    let Some(frist) =
+        mako_fristen::abmeldung::bkv_deaktivierung_spaetester_uet(ende, HolidayCalendar::BdewMaKo)
+    else {
+        return Some(LfEntscheidung::eskalation(
+            fristschritt,
+            "Der fünfte Werktag des Endmonats ist nicht berechenbar.",
+        ));
+    };
+    if eingang > frist {
+        return code(c("A09", "A28"), fristschritt);
     }
     None
 }
@@ -241,14 +278,14 @@ fn pruefe_zuordnungsermaechtigung(
 /// somewhere — but only for the three grounds the UTILMD AHB admits on a 55007.
 /// A message carrying anything else, or nothing, would fall past both branches
 /// to the terminal and be **confirmed** without the walk ever examining it.
-fn unroutbarer_grund(anfrage: &LfAnfrage) -> Option<LfEntscheidung> {
+fn unroutbarer_grund(anfrage: &LfAnfrage, schritt: u16) -> Option<LfEntscheidung> {
     let Some(grund) = anfrage.transaktionsgrund.as_deref() else {
         return Some(LfEntscheidung::eskalation(
-            50,
+            schritt,
             format!(
                 "Abmeldung für MaLo {}: die Nachricht nennt keinen Transaktionsgrund \
                  (SG4 STS+7 DE 9013), obwohl die UTILMD AHB ihn für 55007 als Muss führt — \
-                 E_0609 verzweigt ab Prüfschritt 50 darauf.",
+                 E_0609 verzweigt ab Prüfschritt {schritt} darauf.",
                 anfrage.malo_id
             ),
         ));
@@ -257,7 +294,7 @@ fn unroutbarer_grund(anfrage: &LfAnfrage) -> Option<LfEntscheidung> {
         return None;
     }
     Some(LfEntscheidung::eskalation(
-        50,
+        schritt,
         format!(
             "Abmeldung für MaLo {}: Transaktionsgrund `{grund}` ist für 55007 nicht \
              zugelassen (erlaubt sind {}). E_0609 kennt für ihn keinen Pfad.",
@@ -280,7 +317,7 @@ fn zustimmung(verbrauchend: bool, termin: Option<Date>) -> LfEntscheidung {
         .iter()
         .find(|c| c.code == code)
         .expect("E_0609 publishes its Zustimmungscodes");
-    LfEntscheidung::antwort(entry, 130, termin, None)
+    LfEntscheidung::antwort(entry, if verbrauchend { 130 } else { 610 }, termin, None)
 }
 
 /// The first day of the month **after** `von`.
@@ -288,34 +325,14 @@ fn zustimmung(verbrauchend: bool, termin: Option<Date>) -> LfEntscheidung {
 /// `E_0609` Prüfschritt 85 / 565 asks for „der nächste 1. eines Kalendermonats"
 /// measured from the Nachrichteneingang, so a Lieferende on the 1st of the
 /// current month is already in the past and one further out is not the next.
-fn naechster_monatserster(von: Date) -> Date {
+fn naechster_monatserster(von: Date) -> Option<Date> {
     let (jahr, monat) = (von.year(), von.month());
     let (jahr, monat) = if monat == time::Month::December {
         (jahr + 1, time::Month::January)
     } else {
         (jahr, monat.next())
     };
-    Date::from_calendar_date(jahr, monat, 1).unwrap_or(von)
-}
-
-/// `E_0609` Prüfschritt 120/600 — „Liegt das Eingangsdatum der Abmeldung nach
-/// dem 5. WT des Monats, in dem die Zuordnungsermächtigung endet?"
-///
-/// „Der Monat, in dem die Zuordnungsermächtigung endet" is the month of the
-/// **Zuordnungsende** — the Monatserster Prüfschritt 85 fixes the Lieferende
-/// to. GPKE Teil 2 (BK6-24-174 Lesefassung) states the window explicitly for
-/// the Ankündigung der Beendigung der Zuordnung: „der früheste ÜT [ist] in dem
-/// Monat, in dem die Zuordnungsermächtigung endet, jedoch spätester ÜT ist der
-/// 5. WT des Monats, in dem die Zuordnungsermächtigung endet". Both bounds name
-/// the same month, so the window opens on its 1st and closes on its 5th
-/// Werktag — which is inside the MaBiS Erstaufschlag for the month that has
-/// just been supplied, the settlement run that needs the Zuordnung right.
-fn eingang_nach_fuenftem_werktag(anfrage: &LfAnfrage, lieferende: Date) -> bool {
-    let fuenfter_wt = mako_fristen::abmeldung::bkv_deaktivierung_spaetester_uet(
-        lieferende,
-        HolidayCalendar::BdewMaKo,
-    );
-    berlin_date(anfrage.eingang) > fuenfter_wt
+    Date::from_calendar_date(jahr, monat, 1).ok()
 }
 
 // ── Gas ───────────────────────────────────────────────────────────────────────

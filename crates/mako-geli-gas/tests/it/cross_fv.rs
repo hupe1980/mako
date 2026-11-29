@@ -147,6 +147,8 @@ async fn cross_fv_antwort_accepted_on_fv_start_process() {
 
     gnb.run(
         GasSupplierChangeCommand::SendAntwort {
+            bilanzierungsbeginn: None,
+            beendigung: None,
             accepted: true,
             antwort_code: "E15".to_owned(),
             antwort_ebd: None,

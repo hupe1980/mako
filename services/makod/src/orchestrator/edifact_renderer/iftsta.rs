@@ -169,6 +169,13 @@ pub(super) fn render_iftsta(
     if let Some(malo) = text(&p.malo) {
         builder = builder.marktlokation(malo);
     }
+    if let Some(reference) = &p.preisreferenz {
+        use mako_engine::types::Preisreferenz;
+        builder = match reference {
+            Preisreferenz::Preisschluesselstamm(code) => builder.preisschluesselstamm(code),
+            Preisreferenz::ArtikelId(code) => builder.artikel_id(code),
+        };
+    }
     // `SG15 DTM+76` — the planned Umstellungszeitpunkt.
     if let Some(geplant) = text(&p.umstellungszeitpunkt) {
         builder = builder.leistungsbeginn(normalise_date(geplant));
@@ -185,9 +192,11 @@ pub(super) fn render_iftsta(
     if let Some(id) = text(&p.document_id) {
         builder = builder.document_id(id);
     }
-    if let Some(d) = text(&p.document_date) {
-        builder = builder.document_date(dokumentdatum_303(mt, d)?);
-    }
+    let document_date = match text(&p.document_date) {
+        Some(date) => dokumentdatum_303(mt, date)?,
+        None => super::ccyymmddhhmm(msg.created_at),
+    };
+    builder = builder.document_date(document_date);
     if let Some(order_ref) = text(&p.korrelation_ref) {
         builder = builder.order_reference(order_ref);
     }

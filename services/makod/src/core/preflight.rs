@@ -1071,7 +1071,7 @@ mod tests {
     }
 
     /// The trust anchor is the SM-PKI root only: a signing certificate under
-    /// another CA does not build, and the asx-rs refusal reaches the operator.
+    /// another CA does not build, and the asx refusal reaches the operator.
     #[test]
     fn a_signer_outside_the_trust_anchor_is_rejected() {
         let f = As4Files::new();

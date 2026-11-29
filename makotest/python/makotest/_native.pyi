@@ -59,8 +59,9 @@ class MessageReport:
     message_type: str | None
     release: str | None
     is_valid: bool
+    is_sendable: bool
     rules_applied: bool
-    """`False` when this PID has no AHB rules, so `is_valid` means nothing."""
+    """Whether the selected release applied an AHB column to this message."""
     vorgaenge: list[Vorgang]
     """The SG4 Vorgänge this message carries, in wire order."""
     findings: list[Finding]
@@ -86,6 +87,7 @@ class ValidationReport:
     """The outcome of parsing and validating one interchange."""
 
     is_valid: bool
+    is_sendable: bool
     envelope: Envelope | None
     messages: list[MessageReport]
     @property

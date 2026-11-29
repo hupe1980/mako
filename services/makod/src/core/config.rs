@@ -673,7 +673,7 @@ pub struct As4Config {
     pub trust_anchor_pem_file: Option<PathBuf>,
 
     /// The SM-PKI CCRL-S(Root) certificate, which signs the indirect CRL of
-    /// the Root-CA (BSI TR-03109-4 §4.2.1); `asx-rs` checks it chains to the
+    /// the Root-CA (BSI TR-03109-4 §4.2.1); `asx` checks it chains to the
     /// trust anchor and asserts `cRLSign`.
     pub crl_signer_pem_file: Option<PathBuf>,
 

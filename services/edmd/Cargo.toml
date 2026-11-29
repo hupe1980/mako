@@ -27,20 +27,13 @@ mako-markt = { workspace = true, features = ["marktd-client"] }
 # silence threshold from the cadence the ordered product publishes.
 mako-wim   = { workspace = true }
 metering  = { workspace = true, features = ["serde"] }
-# `default-features = false` drops meterstore's `rest-catalog` default
-# (`iceberg-catalog-rest`): edmd constructs its cold tier with a `SqlCatalog`, not
-# the REST *client* — so `sql-catalog` is named back, because that is the feature
-# `meterstore::IcebergSqlCatalog` sits behind and `store.rs` builds one.
-# `catalog-facade` is the read-only Iceberg REST *server* edmd mounts so external
-# engines (DuckDB/Spark/Trino/PyIceberg) can read the cold tier directly — it
-# pulls only `axum` (already a dep), not `reqwest`. `object-store-all` enables
-# meterstore's S3/GCS/Azure cold-tier backends: meterstore owns the whole Iceberg
-# catalog stack, so edmd links none of it directly (see below). `file://` and
-# `memory://` warehouses need none of them and reach `iceberg`'s own factories.
-meterstore = { version = "0.16", default-features = false, features = ["catalog-facade", "object-store-all", "sql-catalog"] }
+# edmd opens the SQL catalog and serves it through a read-only REST facade.
+# Cloud warehouses use meterstore’s object-store backends.
+meterstore = { version = "0.19.1", default-features = false, features = ["catalog-facade", "object-store-all", "sql-catalog"] }
 rubo4e     = { workspace = true }
 
 anyhow             = { workspace = true }
+sha2               = "0.10"
 thiserror          = { workspace = true }
 axum               = { version = "0.8", features = [] }
 serde              = { workspace = true }
@@ -53,9 +46,7 @@ tracing            = "0.1"
 mako-service       = { workspace = true, features = ["otel", "cedar", "oidc", "rate-limit", "metrics", "mcp"] }
 krafka             = { workspace = true }
 rmcp               = { workspace = true }
-# `rust_decimal1` gives `JsonSchema` for `Decimal`, which the MCP tool schemas
-# need for their money and energy fields. Declared here, where it is used,
-# rather than left to arrive through another crate's feature unification.
+# MCP schemas expose Decimal fields for money and energy.
 schemars           = { workspace = true, features = ["rust_decimal1"] }
 utoipa             = { workspace = true }
 utoipa-axum        = { workspace = true }
@@ -63,15 +54,7 @@ secrecy            = "0.10"
 sqlx               = { workspace = true, features = ["rust_decimal"] }
 rust_decimal       = { workspace = true }
 
-# ── meterstore cold-tier plumbing ────────────────────────────────────────────
-#
-# The hot (PostgreSQL) + cold (Apache Iceberg) tiering is owned by `meterstore`,
-# including the Iceberg *catalog* stack: `meterstore::IcebergSqlCatalog` builds the
-# `SqlCatalog` + object-store backend from a warehouse URI, so edmd links neither
-# `iceberg`, `iceberg-catalog-sql` nor `iceberg-storage-opendal` directly — the
-# cloud backends come in through meterstore's `object-store-all` feature above.
-# `datafusion 53` is here only to name `ScalarValue` for the `tenant` identity
-# column; `arrow 58` (workspace) matches the `RecordBatch` major meterstore returns.
+# Match meterstore’s DataFusion and Arrow types for tenant filters and IPC.
 datafusion = { version = "54", default-features = false }
 arrow      = { workspace = true, features = ["ipc", "prettyprint"] }
 

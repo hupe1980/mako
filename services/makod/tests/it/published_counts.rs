@@ -1,20 +1,5 @@
-//! Guard: the workflow and Prüfidentifikator counts the published docs state
-//! must be the counts the daemon actually registers.
-//!
-//! Two claims live here. "71 workflows over 469 Prüfidentifikatoren" appears in the
-//! landing docs, in the `makod` operator guide and in the `agentd` concept as
-//! the scope claim a reader sizes the platform by. Nothing held it to the
-//! registry, so registering a workflow or routing a PID moved the truth and
-//! left five documents stating the old number — the same drift
-//! `xtask check-bo4e-coverage` exists to stop for the BO4E type count.
-//!
-//! Both numbers come from the one production module list
-//! (`makod::startup::production_modules`) with every Marktrolle active, which is
-//! the widest configuration and therefore the one a scope claim describes.
-//!
-//! The second is the answer-obligation catalogue and its two splits. A total on
-//! its own does not hold them: an obligation that moves between family tables
-//! leaves the total right and two family figures wrong.
+//! Published workflow and PID counts must match production registration with every Marktrolle active.
+//! Answer-obligation totals and their per-family splits must match the catalogue.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -143,10 +128,7 @@ fn every_published_scope_claim_matches_the_registry() {
             eprintln!("skipping: {} is not present", full.display());
             continue;
         };
-        // The landing page states both numbers as markup
-        // (`<strong>469</strong><span>Prüfidentifikatoren routed</span>`), so tags
-        // become spaces and runs of whitespace collapse. On a Markdown file this
-        // is a no-op.
+        // A count and its unit may occupy adjacent HTML elements.
         let text = collapse(&strip_tags(&raw));
 
         // "Prüfidentifikatoren" and "PIDs" are the same claim in different
@@ -314,11 +296,13 @@ fn the_routed_total_is_split_against_the_published_inventory() {
     ));
     let total = published.len();
     for claim in [
-        format!("{published_routed} of them are routed"),
-        format!("those {published_routed}"),
-        format!("{} published codes not routed", total - published_routed),
-        format!("{} further DVGW gas codes", dvgw),
-        format!("{} that AHB editions in force carry", number_word(ahb_only)),
+        format!("{published_routed} appear in that overview"),
+        format!(
+            "{} overview codes without a route",
+            total - published_routed
+        ),
+        format!("{dvgw} in DVGW formats"),
+        format!("{} more in binding AHB editions", number_word(ahb_only)),
     ] {
         assert!(page.contains(&claim), "the landing page must say `{claim}`");
     }

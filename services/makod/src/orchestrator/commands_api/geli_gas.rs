@@ -44,14 +44,7 @@ pub(super) fn cmd_geli_lieferbeginn_bestaetigen<'a>(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
 > {
-    Box::pin(async move {
-        let pid = p
-            .get("response_pid")
-            .and_then(|v| v.as_u64())
-            .map(|n| n as u32)
-            .unwrap_or(44003);
-        dispatch_geli_gas_antwort(s, p, true, pid).await
-    })
+    Box::pin(dispatch_geli_gas_antwort(s, p, true, 44_001))
 }
 
 pub(super) fn cmd_geli_lieferbeginn_ablehnen<'a>(
@@ -60,14 +53,7 @@ pub(super) fn cmd_geli_lieferbeginn_ablehnen<'a>(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
 > {
-    Box::pin(async move {
-        let pid = p
-            .get("response_pid")
-            .and_then(|v| v.as_u64())
-            .map(|n| n as u32)
-            .unwrap_or(44004);
-        dispatch_geli_gas_antwort(s, p, false, pid).await
-    })
+    Box::pin(dispatch_geli_gas_antwort(s, p, false, 44_001))
 }
 
 pub(super) fn cmd_geli_lieferende_bestaetigen<'a>(
@@ -76,14 +62,7 @@ pub(super) fn cmd_geli_lieferende_bestaetigen<'a>(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
 > {
-    Box::pin(async move {
-        let pid = p
-            .get("response_pid")
-            .and_then(|v| v.as_u64())
-            .map(|n| n as u32)
-            .unwrap_or(44005);
-        dispatch_geli_gas_antwort(s, p, true, pid).await
-    })
+    Box::pin(dispatch_geli_gas_antwort(s, p, true, 44_004))
 }
 
 pub(super) fn cmd_geli_lieferende_ablehnen<'a>(
@@ -92,14 +71,7 @@ pub(super) fn cmd_geli_lieferende_ablehnen<'a>(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
 > {
-    Box::pin(async move {
-        let pid = p
-            .get("response_pid")
-            .and_then(|v| v.as_u64())
-            .map(|n| n as u32)
-            .unwrap_or(44006);
-        dispatch_geli_gas_antwort(s, p, false, pid).await
-    })
+    Box::pin(dispatch_geli_gas_antwort(s, p, false, 44_004))
 }
 
 pub(super) fn cmd_geli_gas_stornierung_initiieren<'a>(
@@ -500,6 +472,13 @@ async fn dispatch_geli_beendigung_zuordnung_anfragen(
 
     let pid = Pruefidentifikator::new(lieferbeginn::ABMELDUNGSANFRAGE_PID)
         .map_err(DispatchError::InvalidPayload)?;
+    let vorgang = super::vorgangsnummer::neu("ANF");
+    let antwort_key = lieferbeginn::abmeldungsantwort_key(
+        malo_id.as_str(),
+        &state.own_mp_id(&["GNB"], "")?,
+        body.lfa_mp_id.trim(),
+        &vorgang,
+    );
     let domain_cmd = GasSupplierChangeCommand::InitiateGnbProcess {
         pid,
         sender: MarktpartnerCode::new(state.own_mp_id(&["GNB"], "")?),
@@ -516,11 +495,12 @@ async fn dispatch_geli_beendigung_zuordnung_anfragen(
         stammdaten: mako_engine::payload::Stammdaten::default(),
         abmeldungsanfrage: Some(Box::new(mako_geli_gas::GnbAbmeldungsanfrage {
             anmeldung_process_id: body.anmeldung_process_id.trim().to_owned(),
+            anmeldung_vorgangsnummer: body.anmeldung_vorgangsnummer,
             lfn_mp_id: body.lfn_mp_id.trim().to_owned(),
             kunde_name: body.kunde_name,
             kunde_namensformat: body.kunde_namensformat,
             // `SG4 IDE+24` must be unique per outbound Vorgang.
-            vorgangsnummer: super::vorgangsnummer::neu("ANF"),
+            vorgangsnummer: vorgang,
         })),
     };
     {
@@ -537,6 +517,7 @@ async fn dispatch_geli_beendigung_zuordnung_anfragen(
     }
 
     // Duplicate guard: one running Anfrage per Gas-MaLo and GNB-side key.
+    let notice_key = anmeldung_meldepflicht_key(body.anmeldung_process_id.trim())?;
     let gnb_key = mako_geli_gas::gnb_anfrage_key(malo_id.as_str());
     let occupancy = find_occupying_process::<GeliGasSupplierChangeWorkflow>(
         state,
@@ -597,41 +578,101 @@ async fn dispatch_geli_beendigung_zuordnung_anfragen(
         workflow_id,
         domain_cmd,
         &deadlines,
-        &[&gnb_key],
+        &[&gnb_key, &notice_key, &antwort_key],
     )
     .await?;
     Ok(DispatchOutcome::Spawned { process_id })
 }
 
-/// After the Bestätigung 44002 of the Anmeldung `anmeldung` went out: the
-/// Beendigung 44037 is now owed to the LFA of every Abmeldungsanfrage that
-/// Anmeldung sent — „Am selben Tag wie in Prozessschritt 5, wenn die
-/// Anmeldung bestätigt wurde" (AWH GeLi Gas V1.2 Kap. 2.5.2 Nr. 6, S. 45).
-async fn anmeldung_bestaetigt(
+/// Resolve the released 44010 by the exact application it serves.
+async fn linked_inquiry(
     state: &CommandsApiState,
-    malo_id: &str,
-    anmeldung: &ProcessId,
-    gesendet: time::OffsetDateTime,
-) {
-    let Some(row) = mako_fristen::meldung::meldepflichten_for(44_001)
-        .find(|m| m.pid == mako_geli_gas::lieferbeginn::BEENDIGUNG_PID)
-    else {
-        return;
+    parent_id: ProcessId,
+) -> Result<Option<mako_geli_gas::GasSupplierChangeData>, DispatchError> {
+    let key = anmeldung_meldepflicht_key(&parent_id.to_string())?;
+    let inquiry = match find_identity(state, &key, mako_geli_gas::WORKFLOW_NAME).await {
+        Ok(identity) => identity,
+        Err(DispatchError::ProcessNotFound { .. }) => return Ok(None),
+        Err(e) => return Err(e),
     };
-    // The Zuordnungsbeginn does not move a `SameDay` window.
-    let beendigung_faellig = row.due_at(
-        gesendet,
-        mako_fristen::berlin_date(gesendet),
-        mako_fristen::HolidayCalendar::BdewMaKo,
+    let process = mako_engine::process::Process::<GeliGasSupplierChangeWorkflow, _>::from_identity(
+        Arc::clone(&state.store),
+        inquiry,
     );
-    let anmeldung = anmeldung.to_string();
-    auf_abmeldungsanfragen(
-        state,
-        malo_id,
-        |a| a.anmeldung_process_id == anmeldung,
-        GasSupplierChangeCommand::AnmeldungBestaetigt { beendigung_faellig },
-    )
-    .await;
+    let current = process.state().await?;
+    let mako_geli_gas::GasSupplierChangeState::Completed(data) = current.offen() else {
+        return Err(DispatchError::InvalidPayload(
+            "the incumbent has not released this Gas assignment".into(),
+        ));
+    };
+    Ok(Some(data.clone()))
+}
+
+/// AWH GeLi Gas 1.2 chapter 2.5.2, pp. 41–45 binds step 6 to this release and step 5.
+fn confirmed_end(
+    parent: &mako_geli_gas::GasSupplierChangeData,
+    inquiry: &mako_geli_gas::GasSupplierChangeData,
+    parent_id: ProcessId,
+    proposed: Option<time::Date>,
+    confirmed_at: time::OffsetDateTime,
+) -> Result<mako_geli_gas::lieferbeginn::BestaetigteBeendigung, DispatchError> {
+    use super::eog_stammdaten::stichtag;
+    let release = inquiry
+        .abmeldungsanfrage
+        .as_ref()
+        .ok_or_else(|| DispatchError::InvalidPayload("expected a Gas Abmeldungsanfrage".into()))?;
+    let requested = stichtag(&parent.process_date)?;
+    if parent.pruefidentifikator.as_u32() != 44_001
+        || inquiry.pruefidentifikator.as_u32() != 44_010
+        || release.zustimmung != Some(true)
+        || release.anmeldung_process_id != parent_id.to_string()
+        || parent.vorgang.vorgangsnummer.as_deref() != Some(&release.anmeldung_vorgangsnummer)
+        || parent.malo_id != inquiry.malo_id
+        || parent.sender.as_str() != release.lfn_mp_id
+        || parent.receiver != inquiry.sender
+        || stichtag(&inquiry.process_date)? != requested
+    {
+        return Err(DispatchError::InvalidPayload(
+            "the release does not match the confirmed Gas application".into(),
+        ));
+    }
+    let ende = if let Some(reply) = &release.antwort {
+        let boundary = reply.ende.as_deref().ok_or_else(|| {
+            DispatchError::InvalidPayload("44011 requires its reported end".into())
+        })?;
+        mako_fristen::vorlauf::gas_lfa_zuordnungsende(
+            requested,
+            stichtag(boundary)?,
+            reply.eingang,
+            parent.vorgang.transaktionsgrund.as_deref(),
+            mako_pruefung::Messtyp::from_bilanzierungsmethode(
+                parent.bilanzierungsmethode.as_deref(),
+            )
+            .registrierende_messung(),
+        )
+        .ok_or_else(|| {
+            DispatchError::InvalidPayload("the reported Gas end needs operator evidence".into())
+        })?
+    } else {
+        requested
+    };
+    if proposed.is_some_and(|d| d != ende) {
+        return Err(DispatchError::InvalidPayload(
+            "lfa_lieferende differs from the effective end of the released Gas inquiry".into(),
+        ));
+    }
+    let row = mako_fristen::meldung::meldepflichten_for(44_001)
+        .find(|m| m.pid == mako_geli_gas::lieferbeginn::BEENDIGUNG_PID)
+        .ok_or_else(|| DispatchError::InvalidPayload("missing 44037 dispatch window".into()))?;
+    Ok(mako_geli_gas::lieferbeginn::BestaetigteBeendigung {
+        lfa: inquiry.receiver.clone(),
+        ende,
+        faellig: row.due_at(
+            confirmed_at,
+            mako_fristen::berlin_date(confirmed_at),
+            mako_fristen::HolidayCalendar::BdewMaKo,
+        ),
+    })
 }
 
 /// Dispatch `geli.stornierung.initiieren` — LFN/LFA initiates a Gas
@@ -1003,9 +1044,21 @@ pub(super) async fn dispatch_geli_gas_antwort(
     state: &CommandsApiState,
     payload: &serde_json::Value,
     positive: bool,
-    response_pid_code: u32,
+    request_pid: u32,
 ) -> Result<DispatchOutcome, DispatchError> {
     let malo_id = extract_malo_id(payload)?;
+
+    let response_pid_code = mako_geli_gas::response_pid_for(request_pid, positive)
+        .expect("registered answer pair")
+        .as_u32();
+    if payload
+        .get("response_pid")
+        .is_some_and(|v| v.as_u64() != Some(u64::from(response_pid_code)))
+    {
+        return Err(DispatchError::InvalidPayload(format!(
+            "this command requires response_pid {response_pid_code}"
+        )));
+    }
 
     // `SG4 STS+E01` is Muss on every Antwortnachricht, and the Gas Codelisten
     // are a different alphabet from Strom's: `A16` where `E_0622` says `A02`,
@@ -1073,34 +1126,140 @@ pub(super) async fn dispatch_geli_gas_antwort(
     // The tree the code was resolved in rides the event, so the Verlauf
     // reads its wording: a Lieferbeginn is answered from two.
     let antwort_ebd = tree.to_owned();
-    let outcome = dispatch_to_process::<GeliGasSupplierChangeWorkflow, _>(
+    let identity = supplier_decision_identity(
         state,
         malo_id.as_str(),
         mako_geli_gas::WORKFLOW_NAME,
-        move || GasSupplierChangeCommand::SendAntwort {
-            accepted: positive,
-            antwort_code: antwort_code.clone(),
-            antwort_ebd: Some(antwort_ebd.clone()),
-            bemerkung: bemerkung.clone(),
-            obligations: vec![],
-            stammdaten: mako_engine::payload::Stammdaten::default(),
-        },
+        payload,
     )
     .await?;
-    // A Bestätigung 44002 opens the Beendigung 44037 the Abmeldungsanfrage of
-    // this Anmeldung owes the LFA. After the answer's own write.
-    // Only an Anmeldung's process is ever named as the one an Abmeldungsanfrage
-    // serves, so a Bestätigung of anything else finds none.
-    if positive && let DispatchOutcome::Dispatched { process_id } = &outcome {
-        anmeldung_bestaetigt(
-            state,
-            malo_id.as_str(),
-            process_id,
-            time::OffsetDateTime::now_utc(),
-        )
-        .await;
+    let parent_id = identity.process_id;
+    let process = mako_engine::process::Process::<GeliGasSupplierChangeWorkflow, _>::from_identity(
+        Arc::clone(&state.store),
+        identity.clone(),
+    );
+    let current = process.state().await?;
+    let data = current
+        .data()
+        .filter(|d| d.pruefidentifikator.as_u32() == request_pid)
+        .ok_or_else(|| {
+            DispatchError::InvalidPayload(format!("this decision requires a {request_pid} process"))
+        })?;
+    let confirmation = response_pid_code == 44_002;
+    let proposed = payload
+        .get("lfa_lieferende")
+        .map(|_| {
+            require_payload_str(payload, "lfa_lieferende")
+                .and_then(|d| super::eog_stammdaten::stichtag(&d))
+        })
+        .transpose()?;
+    let mut stammdaten = mako_engine::payload::Stammdaten::default();
+    let mut bilanzierungsbeginn = None;
+    if confirmation {
+        if let Some(committed) = &data.beendigung {
+            use mako_engine::event_store::EventStore as _;
+            let stream = mako_engine::ids::StreamId::for_process(state.tenant_id, &parent_id);
+            let events = state.store.load(&stream).await?;
+            let answer = events
+                .iter()
+                .rev()
+                .find(|event| event.event_type.as_ref() == "GasSupplierChangeAntwortGesendet")
+                .and_then(|event| {
+                    serde_json::from_value::<mako_geli_gas::GasSupplierChangeEvent>(
+                        event.payload.clone(),
+                    )
+                    .ok()
+                });
+            let matches = matches!(
+                answer,
+                Some(mako_geli_gas::GasSupplierChangeEvent::AntwortGesendet {
+                    pid: 44_002,
+                    accepted: true,
+                    antwort_code: Some(code),
+                    antwort_ebd: Some(tree),
+                    reason,
+                    ..
+                }) if code == antwort_code && tree == antwort_ebd && reason == bemerkung
+            );
+            if matches && proposed.is_none_or(|d| committed["process_date"] == d.to_string()) {
+                return Ok(DispatchOutcome::Dispatched {
+                    process_id: parent_id,
+                });
+            }
+            return Err(DispatchError::InvalidPayload(
+                "decision differs from the committed Gas confirmation".into(),
+            ));
+        }
+        let original =
+            data.vorgang.gas_anmeldung.as_deref().ok_or_else(|| {
+                DispatchError::InvalidPayload("missing LF facts from 44001".into())
+            })?;
+        if original.befristet {
+            return Err(DispatchError::InvalidPayload(
+                "a fixed-term Gas confirmation requires the contractual and balancing end dates"
+                    .into(),
+            ));
+        }
+        let start = super::eog_stammdaten::stichtag(&data.process_date)?;
+        let record = super::eog_stammdaten::lesen(state, malo_id.as_str(), start).await?;
+        stammdaten = super::eog_stammdaten::gas_44002(
+            &record,
+            data.vorgang.transaktionsgrund.as_deref().unwrap_or(""),
+            &original.stammdaten,
+            &identity.workflow_id.format_version,
+        )?;
+        // Hourly balancing starts on the Netznutzungsbeginn (AWH GeLi Gas 1.2, chapter 5.2, p. 121).
+        bilanzierungsbeginn = Some(start);
     }
-    Ok(outcome)
+    let inquiry = if confirmation {
+        linked_inquiry(state, parent_id).await?
+    } else {
+        None
+    };
+    dispatch_to_identity_in_version::<GeliGasSupplierChangeWorkflow, _>(
+        state,
+        identity,
+        move |current, fv| {
+            let beendigung = match inquiry.as_ref() {
+                Some(inquiry) => {
+                    let parent = current.data().ok_or_else(|| {
+                        DispatchError::InvalidPayload("missing Gas application".into())
+                    })?;
+                    Some(confirmed_end(
+                        parent,
+                        inquiry,
+                        parent_id,
+                        proposed,
+                        time::OffsetDateTime::now_utc(),
+                    )?)
+                }
+                None if proposed.is_some() => {
+                    return Err(DispatchError::InvalidPayload(
+                        "an earlier Gas end requires its released inquiry".into(),
+                    ));
+                }
+                None => None,
+            };
+            let cmd = GasSupplierChangeCommand::SendAntwort {
+                bilanzierungsbeginn,
+                beendigung,
+                accepted: positive,
+                antwort_code,
+                antwort_ebd: Some(antwort_ebd),
+                bemerkung,
+                obligations: vec![],
+                stammdaten,
+            };
+            if confirmation {
+                use mako_engine::workflow::Workflow as _;
+                let out = GeliGasSupplierChangeWorkflow::handle(current, cmd.clone())
+                    .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
+            }
+            Ok(cmd)
+        },
+    )
+    .await
 }
 
 /// The Gas Codeliste that governs an answer PID, when the caller does not name
@@ -1395,6 +1554,8 @@ pub(super) async fn dispatch_geli_eog_antwort(
         move |current, fv| {
             use mako_engine::workflow::Workflow as _;
             let cmd = GasSupplierChangeCommand::SendAntwort {
+                bilanzierungsbeginn: None,
+                beendigung: None,
                 accepted: true,
                 antwort_code,
                 antwort_ebd: Some(ebd.to_owned()),
@@ -1487,19 +1648,25 @@ async fn answer_gas_supplier_change(
         .and_then(|v| v.as_str())
         .map(str::to_owned);
 
-    dispatch_to_process::<GeliGasSupplierChangeWorkflow, _>(
-        state,
-        malo_id.as_str(),
-        mako_geli_gas::WORKFLOW_NAME,
-        move || GasSupplierChangeCommand::SendAntwort {
+    let key = if ebd == Some(mako_pruefung::codes::EBD_ABMELDUNGSANFRAGE_GAS) {
+        mako_geli_gas::lieferbeginn::lfa_anfrage_key(malo_id.as_str())
+    } else {
+        malo_id.as_str().to_owned()
+    };
+    let identity =
+        supplier_decision_identity(state, &key, mako_geli_gas::WORKFLOW_NAME, payload).await?;
+    dispatch_to_identity::<GeliGasSupplierChangeWorkflow, _>(state, identity, &[], move || {
+        GasSupplierChangeCommand::SendAntwort {
+            bilanzierungsbeginn: None,
+            beendigung: None,
             accepted,
             antwort_code: antwort_code.clone(),
             antwort_ebd: antwort_ebd.clone(),
             bemerkung: reason.clone(),
             obligations: vec![],
             stammdaten: mako_engine::payload::Stammdaten::default(),
-        },
-    )
+        }
+    })
     .await
 }
 
@@ -1524,11 +1691,47 @@ pub(super) fn cmd_geli_zuordnung_beenden<'a>(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
 > {
-    Box::pin(dispatch_geli_zuordnungsmeldung(
-        s,
-        p,
-        mako_geli_gas::zuordnungsmeldung::Zuordnungsmeldung::Beendigung,
-    ))
+    Box::pin(replay_gas_beendigung(s, p))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GasBeendigungReplay {
+    anmeldung_process_id: ProcessId,
+    malo_id: MaloId,
+    empfaenger_mp_id: MarktpartnerCode,
+    transaktionsgrund: String,
+    process_date: String,
+}
+
+async fn replay_gas_beendigung(
+    state: &CommandsApiState,
+    payload: &serde_json::Value,
+) -> Result<DispatchOutcome, DispatchError> {
+    let body: GasBeendigungReplay = serde_json::from_value(payload.clone())
+        .map_err(|e| DispatchError::InvalidPayload(format!("44037 replay: {e}")))?;
+    let identity = find_correlated_identity(
+        state,
+        body.malo_id.as_ref(),
+        mako_geli_gas::WORKFLOW_NAME,
+        Some(body.anmeldung_process_id),
+    )
+    .await?;
+    let notice = mako_geli_gas::zuordnungsmeldung::ZuordnungsmeldungCommand::Senden {
+        meldung: mako_geli_gas::zuordnungsmeldung::Zuordnungsmeldung::Beendigung,
+        sender: MarktpartnerCode::new(state.own_mp_id(&["GNB"], "")?),
+        receiver: body.empfaenger_mp_id,
+        location_id: MaLo::new(body.malo_id.as_ref()),
+        transaktionsgrund: body.transaktionsgrund,
+        process_date: Some(super::eog_stammdaten::stichtag(&body.process_date)?.to_string()),
+        bilanzierungsende: None,
+        beteiligte: vec![],
+        referenz_vorgangsnummer: None,
+    };
+    dispatch_to_identity::<GeliGasSupplierChangeWorkflow, _>(state, identity, &[], || {
+        GasSupplierChangeCommand::SendeMeldung(Box::new(notice))
+    })
+    .await
 }
 
 pub(super) fn cmd_geli_zuordnung_aufheben<'a>(
@@ -1580,89 +1783,31 @@ async fn dispatch_geli_zuordnungsmeldung(
             .map(ToOwned::to_owned),
     };
 
-    let outcome = spawn_meldung_process::<mako_geli_gas::GeliGasZuordnungsmeldungWorkflow>(
+    if payload.get("anmeldung_process_id").is_some() {
+        let key =
+            anmeldung_meldepflicht_key(&require_payload_str(payload, "anmeldung_process_id")?)?;
+        return dispatch_to_process_in_version::<GeliGasSupplierChangeWorkflow, _>(
+            state,
+            &key,
+            mako_geli_gas::WORKFLOW_NAME,
+            move |current, fv| {
+                use mako_engine::workflow::Workflow as _;
+                let cmd = GasSupplierChangeCommand::SendeMeldung(Box::new(domain_cmd));
+                let out = GeliGasSupplierChangeWorkflow::handle(current, cmd.clone())
+                    .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
+                Ok(cmd)
+            },
+        )
+        .await;
+    }
+    spawn_meldung_process::<mako_geli_gas::GeliGasZuordnungsmeldungWorkflow>(
         state,
         mako_geli_gas::GAS_ZUORDNUNGSMELDUNG_WORKFLOW_NAME,
         &malo_id,
         domain_cmd,
     )
-    .await?;
-    // The Information (44036) and the Beendigung (44037) discharge the window
-    // the Abmeldungsanfrage on the same Marktlokation carries for them. After
-    // the Meldung's own write: a discharge that fails leaves the window to
-    // fire on a Meldung already sent — a false alarm, never a silent miss.
-    let pid = meldung.pid();
-    if mako_geli_gas::lieferbeginn::meldepflicht_label(pid).is_some() {
-        auf_abmeldungsanfragen(
-            state,
-            malo_id.as_str(),
-            |_| true,
-            GasSupplierChangeCommand::MeldungGesendet { pid },
-        )
-        .await;
-    }
-    Ok(outcome)
-}
-
-/// Run `command` on every Abmeldungsanfrage 44010 this GNB sent for `malo_id`
-/// that `which` selects. Each process decides whether the command changes it;
-/// a failure is logged, never returned — the Meldung or Bestätigung it
-/// follows is already written.
-async fn auf_abmeldungsanfragen(
-    state: &CommandsApiState,
-    malo_id: &str,
-    which: impl Fn(&mako_geli_gas::AbmeldungsanfrageStand) -> bool,
-    command: GasSupplierChangeCommand,
-) {
-    let key = mako_geli_gas::gnb_anfrage_key(malo_id);
-    let identities = match state
-        .store
-        .as_process_registry()
-        .lookup_correlated(state.tenant_id, &key)
-        .await
-    {
-        Ok(ids) => ids,
-        Err(e) => {
-            tracing::warn!(%e, malo_id, "Abmeldungsanfrage lookup failed");
-            return;
-        }
-    };
-    for identity in identities
-        .into_iter()
-        .filter(|id| id.workflow_id.name.as_ref() == mako_geli_gas::WORKFLOW_NAME)
-    {
-        let process_id = identity.process_id;
-        let process = mako_engine::process::Process::<
-            GeliGasSupplierChangeWorkflow,
-            Arc<mako_engine::store_slatedb::SlateDbStore>,
-        >::from_identity(Arc::clone(&state.store), identity);
-        let selected = match process.state().await {
-            Ok(s) => s
-                .data()
-                .and_then(|d| d.abmeldungsanfrage.as_ref())
-                .is_some_and(&which),
-            Err(e) => {
-                tracing::warn!(%e, malo_id, %process_id, "Abmeldungsanfrage state unreadable");
-                false
-            }
-        };
-        if !selected {
-            continue;
-        }
-        if let Err(e) = process
-            .run(
-                command.clone(),
-                RunOptions::system().snapshot(&state.snapshot_store, state.snapshot_interval),
-            )
-            .await
-        {
-            tracing::warn!(
-                %e, malo_id, %process_id,
-                "Abmeldungsanfrage not updated; a Meldepflicht window may fire on a Meldung \
-                 already sent, or never open"
-            );
-        }
-    }
+    .await
 }
 
 /// The Antwortfrist of the message a Gas Stornierung cancels — the GNB answer

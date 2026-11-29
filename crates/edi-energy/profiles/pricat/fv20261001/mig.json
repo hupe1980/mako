@@ -8,6 +8,7 @@
   "schema_version": 2,
   "source": {
     "file": "PRICAT_MIG_2.1.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "553a608a4b77042f17452c8c2f58031ee16ded57bb1d026fe9aaedebfafba46c",
     "title": "PRICAT MIG 2.1"
   },

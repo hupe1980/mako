@@ -260,7 +260,7 @@ fn fidelity(src: &str, log: Option<String>) -> Result<Value, String> {
             "status": MEASURED,
             "budgets": budgets,
             "measured": { "DAMAGE_BUDGET": d, "SILENT_PERMIT_BUDGET": s },
-            "within_budget": d <= damage && s <= silent,
+            "within_budget": d == damage && s == silent,
         })),
         _ => {
             let mut v = not_measured(
@@ -508,7 +508,7 @@ pub fn check(pack: &Value) -> Vec<String> {
         }
     }
     if pack["fidelity"]["within_budget"] == Value::Bool(false) {
-        findings.push("`fidelity` is over budget".into());
+        findings.push("`fidelity` differs from the recorded budgets".into());
     }
     for r in pack["guards"]["recipes"].as_array().into_iter().flatten() {
         if let Some(code) = r["exit"].as_i64() {
@@ -535,7 +535,7 @@ mod tests {
     }
 
     const SRC: &str =
-        "const DAMAGE_BUDGET: usize = 46;\nconst SILENT_PERMIT_BUDGET: usize = 2203;\n";
+        "const DAMAGE_BUDGET: usize = 44;\nconst SILENT_PERMIT_BUDGET: usize = 2100;\n";
     const JUSTFILE: &str = "\
 ci: check check-vex check-licenses
 
@@ -612,8 +612,21 @@ binding places gated by an unreadable Voraussetzung: 2100 of 24000, in 300 of th
         }
         assert_eq!(p["fidelity"]["measured"]["DAMAGE_BUDGET"], 44);
         assert_eq!(p["fidelity"]["measured"]["SILENT_PERMIT_BUDGET"], 2100);
-        assert_eq!(p["fidelity"]["budgets"]["SILENT_PERMIT_BUDGET"], 2203);
+        assert_eq!(p["fidelity"]["budgets"]["SILENT_PERMIT_BUDGET"], 2100);
         assert!(check(&p).is_empty(), "{:?}", check(&p));
+    }
+
+    #[test]
+    fn either_direction_of_fidelity_drift_requires_review() {
+        for (before, after) in [
+            ("44", "43"),
+            ("44", "45"),
+            ("2100", "2099"),
+            ("2100", "2101"),
+        ] {
+            let result = fidelity(SRC, Some(LOG.replace(before, after))).unwrap();
+            assert_eq!(result["within_budget"], false);
+        }
     }
 
     #[test]

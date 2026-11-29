@@ -347,23 +347,19 @@ pub(crate) async fn serve_as4(
         usize::try_from(mako_as4::constants::MAX_MESSAGE_BYTES).unwrap_or(usize::MAX),
         Some(deps.contrl_ack()),
     );
-    let evidence = crate::as4_evidence::As4Evidence::new(deps.store.clone());
+    let evidence = crate::as4_evidence::As4Evidence::new(deps.store.clone(), deps.tenant_id);
     let clients = cfg.clients.clone();
-    let app = as4_ingest::router(
-        &cfg.clients,
-        as4_ingest::SlateDbDedup::new(cfg.inbox_store),
-        |mp_id| {
-            Arc::new(
-                as4_ingest::BdewAs4IngestHandler::new(
-                    Arc::clone(&ingest_state),
-                    mp_id,
-                    clients.clone(),
-                )
-                .with_evidence(evidence.clone())
-                .with_contrl_ack(deps.contrl_ack()),
+    let app = as4_ingest::router(&cfg.clients, cfg.inbox_store, |mp_id| {
+        Arc::new(
+            as4_ingest::BdewAs4IngestHandler::new(
+                Arc::clone(&ingest_state),
+                mp_id,
+                clients.clone(),
+                evidence.clone(),
             )
-        },
-    )
+            .with_contrl_ack(deps.contrl_ack()),
+        )
+    })
     .merge(health::router(deps.health_state.clone()))
     // OWASP A05 — per-peer and per-sender GCRA limits before any cryptography.
     .layer(axum::middleware::from_fn(

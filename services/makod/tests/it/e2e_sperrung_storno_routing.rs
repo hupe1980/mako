@@ -1,19 +1,5 @@
-//! Ingest coverage for the Sperrung Storno/response reply PIDs.
-//!
-//! These ORDRSP replies were registered in the PID router but had no ingest
-//! dispatch arm, so they fell through to `Skipped { pid_not_in_dispatch_table }`
-//! — silently dropping the counterparty's answer:
-//!
-//! - `gpke-sperrung-lf` / `geli-gas-sperrung-lf`: **19128/19129** (ORDRSP answering
-//!   the LF's Stornierung, ORDCHG 39000).
-//! - `geli-gas-sperrung-nb`: **19118/19119** (ORDRSP gMSB answer to the forwarded
-//!   Anfrage Sperrung).
-//!
-//! Each has an arm that resumes the process by MaLo (the ORDRSP carries it in
-//! LOC, exactly like the sibling 19116/19117 arms). With no
-//! process registered the outcome is `Skipped { process_not_found }` — proving the
-//! PID reaches the resume path (adapter built the command, MaLo looked up) rather
-//! than being dropped at routing.
+//! A Sperrung ORDRSP names the order by RFF+ON or its cancellation by RFF+ACW.
+//! A published reply with no matching process reaches the orphan handler.
 
 use std::sync::Arc;
 
@@ -21,22 +7,13 @@ use mako_engine::{ids::TenantId, store_slatedb::SlateDbStore};
 use makod::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};
 
 const OWN_MP: &str = "9900357000004";
-const MALO: &str = "51238696012";
 
-/// A minimal ORDRSP for `pid` carrying the MaLo in a LOC segment, so
-/// `extract_malo_from_msg` resolves a non-empty correlation key.
 fn ordrsp(pid: u32) -> String {
-    format!(
-        "UNB+UNOC:3+4012345000023:14+9900357000004:500+230101:0000+1'\
-UNH+1+ORDRSP:D:10A:UN:1.4c'\
-BGM+7+000{pid}'\
-DTM+137:202301010000?+00:303'\
-RFF+Z13:{pid}'\
-NAD+MS+4012345000023::293'\
-NAD+MR+9900357000004::293'\
-LOC+172+{MALO}'\
-UNT+8+1'\
-UNZ+1+1'"
+    super::support::profile_wire(
+        edi_energy::MessageType::Ordrsp,
+        pid,
+        "4012345000023",
+        OWN_MP,
     )
 }
 

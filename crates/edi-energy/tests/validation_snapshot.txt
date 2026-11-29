@@ -1,6 +1,6 @@
 # Validation verdict per fixture: <path>\t<severity>\t<rule id>.
 # Regenerate with BLESS_VALIDATION_SNAPSHOT=1; read the diff before committing.
-# 79 fixtures, 89 lines.
+# 80 fixtures, 90 lines.
 aperak/invalid/missing_acw_ref.edi	error	AHB-29001-SG5-00012-MISSING
 aperak/invalid/missing_acw_ref.edi	error	MIG-SG5-00012-REQUIRED
 aperak/valid/beispiel_29001_verarbeitbarkeitsfehler.edi	clean
@@ -27,6 +27,7 @@ ordchg/valid/beispiel_39000_bestellaenderung.edi	clean
 orders/valid/beispiel_17132_bestellung.edi	clean
 ordrsp/valid/pid_19003_1_4b.edi	clean
 partin/valid/pid_37001_1_0f.edi	clean
+pricat/valid/pid_27001_2_1.edi	clean
 pricat/valid/pid_27002_2_0e.edi	clean
 quotes/valid/pid_15005_1_3b.edi	clean
 remadv/valid/beispiel_33001_zahlungsavis.edi	clean

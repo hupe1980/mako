@@ -161,6 +161,8 @@ impl NetzzugangSender {
                 self.webhook_secret
                     .as_ref()
                     .map(|s| mako_service::webhook::signing_key(s.expose_secret()))
+                    .transpose()
+                    .map_err(|e| EngineError::store(format!("netzzugang webhook: {e}")))?
                     .as_deref(),
             )
             .await

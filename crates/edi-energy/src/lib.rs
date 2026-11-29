@@ -2,13 +2,16 @@
 //!
 //! # Quick start
 //!
-//! ```rust,no_run
-//! use edi_energy::{Platform, AnyMessage, EdiEnergyMessage};
+//! ```rust
+//! use edi_energy::{parse, EdiEnergyMessage, Error};
 //!
-//! let input: &[u8] = b"UNB+UNOA:3+SENDER+RECEIVER+200101:0900+1'UNH+1+UTILMD:D:11A:UN:S2.2'BGM+E01+11001+9'UNT+2+1'UNZ+1+1'";
-//! let msg = Platform::with_all_profiles().parse(input)?;
-//! let report = msg.validate()?;
-//! assert!(report.is_valid());
+//! fn can_send(wire: &[u8], on: time::Date) -> Result<bool, Error> {
+//!     Ok(parse(wire)?.validate_on_date(on)?.is_sendable())
+//! }
+//! # #[cfg(feature = "aperak")] {
+//! # let receipt = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/aperak/valid/beispiel_29002_anerkennungsmeldung.edi"));
+//! # assert!(can_send(receipt, time::macros::date!(2026-10-01))?);
+//! # }
 //! # Ok::<(), edi_energy::Error>(())
 //! ```
 //!
@@ -122,60 +125,24 @@ pub use messages::mscons::{
 #[cfg(feature = "utilmd")]
 pub use messages::utilmd::{UtilmdReference, UtilmdTransaction};
 
-/// Validate `msg` and additionally enforce that its Prüfidentifikator matches
-/// `expected`.
-///
-/// This is the free-function replacement for the former
-/// `EdiEnergyMessage::validate_pruefidentifikator` trait method.  Splitting the
-/// concern out of the trait reduces boilerplate in every implementation and
-/// keeps the trait surface minimal.
-///
-/// Behaviour:
-/// - Calls [`EdiEnergyMessage::validate`] to obtain the standard validation
-///   report (all layers L1–L5).
-/// - If [`EdiEnergyMessage::detect_pruefidentifikator`] returns `Ok(pid)` and
-///   `pid == expected`, the report is returned unchanged.
-/// - If the detected PID does not match `expected`, or if no PID can be
-///   detected, a rule-`EE-PID-001` error is appended to the report and the
-///   (now-invalid) report is returned.
+/// Validate the message and add `EE-PID-001` if the report's Prüfidentifikator differs from `expected`.
 ///
 /// # Errors
-///
-/// Returns `Err` only when [`EdiEnergyMessage::validate`] itself fails (e.g.
-/// parse failure, profile not registered).  A PID mismatch is always surfaced
-/// as a validation issue inside the returned `Ok(EdiEnergyReport)`, not as an
-/// `Err`.
+/// Returns the error from [`EdiEnergyMessage::validate`] if validation cannot run.
 #[must_use = "validation result must be checked for errors"]
 pub fn validate_and_check_pid(
     msg: &impl EdiEnergyMessage,
     expected: Pruefidentifikator,
 ) -> Result<EdiEnergyReport, Error> {
-    let report = msg.validate()?;
-    match msg.detect_pruefidentifikator() {
-        Ok(actual) if actual == expected => Ok(report),
-        Ok(actual) => {
-            let mut inner = report.into_inner();
-            inner.add_error(
-                edifact::ValidationIssue::new(
-                    edifact::ValidationSeverity::Error,
-                    format!("expected Pruefidentifikator {expected}, found {actual}"),
-                )
-                .with_rule_id("EE-PID-001")
-                .with_segment("BGM"),
-            );
-            Ok(EdiEnergyReport::new(inner))
-        }
-        Err(_) => {
-            let mut inner = report.into_inner();
-            inner.add_error(
-                edifact::ValidationIssue::new(
-                    edifact::ValidationSeverity::Error,
-                    format!("expected Pruefidentifikator {expected}, but none was found"),
-                )
-                .with_rule_id("EE-PID-001")
-                .with_segment("BGM"),
-            );
-            Ok(EdiEnergyReport::new(inner))
-        }
-    }
+    let mut report = msg.validate()?;
+    let message = match report.pruefidentifikator() {
+        Some(actual) if actual == expected.as_u32() => return Ok(report),
+        Some(actual) => format!("expected Pruefidentifikator {expected}, found {actual}"),
+        None => format!("expected Pruefidentifikator {expected}, but none was found"),
+    };
+    report.add_error(
+        edifact::ValidationIssue::new(edifact::ValidationSeverity::Error, message)
+            .with_rule_id("EE-PID-001"),
+    );
+    Ok(report)
 }

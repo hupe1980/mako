@@ -1117,6 +1117,7 @@
   "schema_version": 2,
   "source": {
     "file": "COMDIS_AHB_1.0h.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "5c72326a5d70b4e330bb792550661d692ed92d6de21ed34240b88da837146dac",
     "title": "COMDIS AHB 1.0h"
   }

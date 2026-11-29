@@ -5,7 +5,7 @@
 /// „Im BDEW AS4-Profil ist das AS4-Protokoll vom Geschäftsprozess entkoppelt.
 /// Daher ERFORDERT dieses Profil einen vordefinierten Wert für den Service beim
 /// Austausch von Nutzdaten". The test service (Kap. 2.3.6) and the path-switch
-/// service (Kap. 2.3.7) are the profile's own and set by `asx-rs`.
+/// service (Kap. 2.3.7) are the profile's own and set by `asx`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Service {
     /// Marktprozesse — every EDIFACT Übertragungsdatei of the Marktkommunikation.

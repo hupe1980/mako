@@ -10,24 +10,21 @@ documents and embedded at build time. Stateless — no async, no I/O — on
 standalone for gateways, converters and test harnesses; transport (AS4) and
 process state are not here.
 
+REQOTE and QUOTES contact builders select the COM qualifier from the address. An international telephone number uses TE and an email address uses EM.
+
 ## Example
 
 ```rust,no_run
-// `detect_*` are methods of the `EdiEnergyMessage` trait — it has to be in scope.
 use edi_energy::{parse, EdiEnergyMessage, EdiEnergyReport};
 
 let bytes = std::fs::read("message.edi")?;
 let msg = parse(&bytes)?;
 
-// A message whose Formatversion or Prüfidentifikator cannot be read is an
-// error, not a `None`.
-let pid = msg.detect_pruefidentifikator()?.as_u32();
-let fv  = msg.detect_release()?.to_string();
-println!("PID {pid}  FV {fv}");
-
-let report: EdiEnergyReport = msg.validate()?; // AHB + MIG rules
-for err in report.errors() {
-    eprintln!("[{}] {}", err.rule_id.as_deref().unwrap_or("-"), err.message);
+let on = time::Date::from_calendar_date(2026, time::Month::October, 1)?;
+let report: EdiEnergyReport = msg.validate_on_date(on)?;
+println!("sendable {}", report.is_sendable());
+for issue in report.iter_issues() {
+    eprintln!("[{}] {}", issue.rule_id.as_deref().unwrap_or("-"), issue.message);
 }
 ```
 
@@ -62,12 +59,14 @@ column needs, `profile.validate` names every place still missing, and
 `profile.completion` lists in `unstated` every element it could only have filled
 with a made-up value — the places to refuse rather than send.
 
+REQOTE and UTILMD carry SM-PKI issuer and subject names as free text. Serialization preserves each name across up to five FTX components and returns an error if it cannot fit.
+
 ## What it covers
 
 - **Profiles** — one MIG + AHB per format version
   (`profiles/<message>/fv<yyyymmdd>/`), chosen by the `UNH` DE 0057 wire code
   and the date, so several format versions coexist; `profiles/sources.json`
-  names every source PDF.
+  names every source PDF. Each MIG and AHB records its PDF digest and Poppler version. The validator checks the selected PID’s fields, codes and format rules, including DIN 43863-5 device numbers in UTILMD.
 - **Findings name the place** — `AHB-55001-SG6-00057-MISSING`,
   `MIG-00050-LOC-3225-FORMAT`.
 - **Envelope identity** — `parse` refuses a message whose `NAD+MS`/`NAD+MR`

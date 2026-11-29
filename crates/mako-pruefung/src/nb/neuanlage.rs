@@ -54,7 +54,7 @@ use time::Date;
 
 use crate::codes::{self, AntwortCode, EBD_NEUANLAGE};
 
-use super::anmeldung::{has_werktag_strictly_between, months_before};
+use super::anmeldung::has_werktag_strictly_between;
 use super::config::NetzCheckConfig;
 use super::types::{
     AntwortDetail, ErzeugungsAnmeldung, Marktlokationsart, RejectReason, Veraeusserungsform,
@@ -421,10 +421,14 @@ fn check_vorlauffrist(
     config: NetzCheckConfig,
 ) -> Option<NeuanlageEntscheidung> {
     if direktvermarktung_ab_inbetriebnahme(anfrage) {
-        let latest_ut = months_before(
+        let Some(latest_ut) = mako_fristen::subtract_months(
             anfrage.zuordnungsbeginn,
             config.eeg_zuordnung_vorlauf_monate,
-        );
+        ) else {
+            return Some(NeuanlageEntscheidung::Escalate {
+                reason: "Die Monatsfrist liegt außerhalb des darstellbaren Kalenders.".into(),
+            });
+        };
         return (anfrage.uebertragungstag > latest_ut).then(|| {
             reject(
                 c.vorlauffrist.0,

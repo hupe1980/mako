@@ -31,6 +31,7 @@ use crate::meterstore_integration::setup;
 
 const TOPIC: &str = "edmd.meter-reads";
 const GROUP: &str = "edmd-e2e";
+const SECRET: &str = "retained-record-key";
 const TENANT: &str = "9910000000010";
 
 fn interval(from: OffsetDateTime, value: &str) -> serde_json::Value {
@@ -77,21 +78,34 @@ async fn produced_batches_are_stored_and_poison_pills_committed_past() {
         "intervals": [interval(t + time::Duration::minutes(45), "-4")],
     });
 
-    for value in [
+    for (index, value) in [
         valid.to_string().into_bytes(),
         b"{ this is not json".to_vec(),
         refused.to_string().into_bytes(),
         anomalous.to_string().into_bytes(),
-    ] {
-        let _metadata = producer
-            .send(Record::new(TOPIC, value).key(&b"51238696012"[..]))
-            .await
-            .expect("produce");
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("reading-{index}");
+        let headers = mako_service::webhook::headers(SECRET.as_bytes(), &id, 1_700_000_000, &value)
+            .expect("sign retained record");
+        let mut record = Record::new(TOPIC, value).key(&b"51238696012"[..]);
+        for (name, value) in headers {
+            record = record.header(name, value);
+        }
+        let _metadata = producer.send(record).await.expect("produce");
     }
+    let mut unsigned = valid.clone();
+    unsigned["intervals"] = serde_json::json!([interval(t + time::Duration::hours(1), "99")]);
+    let _metadata = producer
+        .send(Record::new(TOPIC, unsigned.to_string()))
+        .await
+        .expect("produce unsigned record");
     producer.close().await.expect("producer close");
 
     let cfg = edmd::config::KafkaIngestConfig {
-        message_hmac_secret: None,
+        message_hmac_secret: Some(SECRET.into()),
         enabled: true,
         bootstrap_servers: broker.bootstrap_servers(),
         topic: TOPIC.to_owned(),
@@ -101,12 +115,12 @@ async fn produced_batches_are_stored_and_poison_pills_committed_past() {
     let shutdown = CancellationToken::new();
     edmd::kafka_ingest::spawn(cfg, repo.clone(), TENANT.to_owned(), shutdown.clone());
 
-    // Every offset — the two poison pills included — is committed past.
+    // Malformed, refused and unsigned records must all leave the partition consumable.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    while broker.committed_offset(GROUP, TOPIC, 0) != Some(4) {
+    while broker.committed_offset(GROUP, TOPIC, 0) != Some(5) {
         assert!(
             tokio::time::Instant::now() < deadline,
-            "expected committed offset 4, got {:?}",
+            "expected committed offset 5, got {:?}",
             broker.committed_offset(GROUP, TOPIC, 0)
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -130,7 +144,7 @@ async fn produced_batches_are_stored_and_poison_pills_committed_past() {
     assert_eq!(
         values,
         ["1.25", "2.5", "-4"],
-        "the two well-formed batches are stored and the refused one is not"
+        "only authenticated, well-formed batches are stored"
     );
     // The read-back carries no verdict; the warning is the outbox event every
     // ingest door raises, naming this one.

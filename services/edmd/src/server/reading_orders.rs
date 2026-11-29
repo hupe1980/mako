@@ -508,12 +508,11 @@ pub(crate) async fn complete_reading_order(
             .store_readings(std::slice::from_ref(&reading))
             .await
         {
-            // Returning drops the transaction: the order stays open.
-            tracing::error!(
-                order = %id, malo_id = %malo_id, error = %e,
-                "edmd: the Zählerstand of a reading order could not be filed; the order stays open"
-            );
-            return ApiError::internal(e).into_response();
+            return crate::handler::ingest_refusal(
+                e,
+                format!("reading order {id} for MaLo {malo_id}"),
+            )
+            .into_response();
         }
     }
 

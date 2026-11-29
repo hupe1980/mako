@@ -58,6 +58,14 @@ pub fn pruefe_verpflichtungsanfrage_frist(
         .check(uebertragungstag, vorlaeufiges_zuordnungsende, cal)
     {
         VorlaufVerdict::Ok => None,
+        VorlaufVerdict::Unavailable(_) | VorlaufVerdict::OutsideCorridor { .. } => {
+            Some(MsbEntscheidung::Escalate {
+                reason: "Kein erreichbarer Zuordnungstermin".into(),
+            })
+        }
+        VorlaufVerdict::ReportOverdue { latest_uet, .. } => Some(MsbEntscheidung::Escalate {
+            reason: format!("Meldung nach dem spätesten Übertragungstag {latest_uet}"),
+        }),
         VorlaufVerdict::TooLate { shortfall_wt, .. } => {
             let befund = format!(
                 "Verpflichtungsanfrage am {uebertragungstag} übertragen, {shortfall_wt} WT nach \

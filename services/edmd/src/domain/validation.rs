@@ -102,6 +102,7 @@ pub fn batch_period(reads: &[MeterRead]) -> (Option<OffsetDateTime>, Option<Offs
 /// Constructing one runs the validation; there is no other constructor.
 pub struct ValidatedReads {
     reads: Vec<MeterRead>,
+    pub(crate) arrival: Option<OffsetDateTime>,
 }
 
 impl ValidatedReads {
@@ -118,7 +119,20 @@ impl ValidatedReads {
             read.dtm_to = storage_instant(read.dtm_to);
         }
         let summary = validate_and_annotate(&mut batch, ctx);
-        (Self { reads: batch }, summary)
+        (
+            Self {
+                reads: batch,
+                arrival: None,
+            },
+            summary,
+        )
+    }
+
+    /// Keep the receipt's ordering on retry while storage records when the append succeeds.
+    #[must_use]
+    pub(crate) fn with_arrival(mut self, arrival: OffsetDateTime) -> Self {
+        self.arrival = Some(arrival);
+        self
     }
 
     /// The validated rows, for the repository to persist.

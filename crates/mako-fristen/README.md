@@ -2,19 +2,25 @@
 
 [![Crates.io](https://img.shields.io/crates/v/mako-fristen?label=mako-fristen&color=f59e0b&logo=rust)](https://crates.io/crates/mako-fristen)
 
-Every Frist in German market communication, in one leaf crate: Werktage and the
-BDEW MaKo holiday calendar, the Berlin business date, the CONTRL and APERAK
-clocks, and the per-Prüfidentifikator Antwort-, Meldungs- and Vorlauffristen.
-It depends only on `time` and `time-tz`, so a service reads its deadlines here
-instead of carrying a copy. A window no document states is absent, never
-guessed: `antwort::antwort_obligation` answers `None`, which means unknown, not
-unbounded.
+Berlin business dates, the BDEW MaKo holiday calendar, CONTRL and APERAK clocks, and catalogued Antwort-, Meldungs- and Vorlauffristen. Services share these calculations through a leaf crate built on `time` and `time-tz`. When a PID has no published answer window in the catalogue, `antwort::antwort_obligation` returns `None`.
 
 The Werktag here is the market's: a holiday in any one Bundesland counts
 nationwide, and 24.12. and 31.12. are holidays (GPKE Teil 1 Kap. 7). It is the
 wrong calendar for an appointment in one place — for the holidays of a single
 Bundesland use `metering::time::holiday::Bundesland` from the
 [`metering`](https://crates.io/crates/metering) crate.
+
+For a missed minimum lead time, `VorlaufShape::check` returns the first calendar date the same Übertragungstag can reach. A one-month rule with an ÜT of 31 January 2028 first permits 1 March. A deadline one Werktag before the anchor with an ÜT of Friday 13 November 2026 first permits Saturday 14 November. `TooLate.shortfall_wt` can be zero when a weekend separates a late Übertragungstag from its cutoff.
+
+A late report returns its original cutoff in `ReportOverdue`. A request outside a fixed corridor returns both limits in `OutsideCorridor`. `Unavailable` distinguishes an invalid window, an empty range of candidate dates and a calendar limit. `AbmeldungVorlauf::check` distinguishes a measured verdict, missing EEG classification and the separately measured BKV deactivation deadline. The earliest-Lieferbeginn helpers and `checked_widerrufsfrist` return `None` when their advice exceeds the supported calendar.
+
+For a Gas Wechsel received on 4 July 2016, the earliest supply start is
+19 July. The ten full Werktage end on 18 July. For a supply end, the seventh
+Werktag itself can be the last assigned Gastag. That gives 13 July as the last
+day of supply and 14 July at 06:00 as the exclusive assignment end. The same
+end boundary applies to a Fall-b correction. [AWH GeLi Gas 1.2, ch. 1.7,
+pp. 15–17 and ch. 2.5.2 step 4, p. 42](https://www.bdew-mako.de/pdf/BDEW_VKU_GEODE_FNBGas_AWH_GeLiGas_V1_2_20260326.pdf#page=16)
+
 
 ## Example
 
@@ -64,7 +70,7 @@ Netzbetreiber's answer window (`antwort::TEN_WERKTAGE_IS_THE_SUPPLIERS_VORLAUFFR
 - **`HolidayCalendar::BdewMaKo`** counts every holiday observed in any
   Bundesland, plus 24.12. and 31.12.; Saturday is not a Werktag (BK6-24-174 GPKE Teil 1 Kap. 7).
 - **Every window carries its source.** `cargo xtask check-vorlauf-consulted`
-  holds every `vorlauf` row to having a reader.
+  checks each `vorlauf` row for a production reader or a named exemption.
 
 ## Sources
 

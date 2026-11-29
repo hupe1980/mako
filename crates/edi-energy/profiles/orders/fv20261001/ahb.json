@@ -24331,7 +24331,7 @@
     "105": "Wenn die bisherige Konfiguration mit Zählzeiten des LF vom LF beendet werden soll",
     "106": "Wenn IMD++Z60 (Abbestellung Messprodukt mit Zählzeitdefinition des LF) nicht vorhanden",
     "107": "Wenn IMD++Z57 (Abbestellung Zählzeitdefinition) nicht vorhanden",
-    "108": "Wenn RFF+AGK (Konfigurations- ID) nicht vorhanden",
+    "108": "Wenn RFF+AGK (Konfigurations-ID) nicht vorhanden",
     "109": "Wenn LOC+172 (Meldepunkt) nicht vorhanden",
     "110": "Wenn DTM+163 (Beginn Zeitraum für Wertanfrage) vorhanden",
     "113": "Wenn LIN DE1229 mit Code Z42 (Zählzeitdefinition) vorhanden",
@@ -24420,7 +24420,7 @@
     "2006": "Pro SG29 LIN ist die SG34 RFF+Z09 (Gerätenummer) bis zu dreimal anzugeben",
     "2007": "Die SG29 ist so oft zu wiederholen, wie ab dem DTM+203 (Ausführungsdatum) Messlokationen zu der in der SG2 genannten Netzlokation vorhanden sind und für jede dieser Messlokationen müssen alle Messprodukte genannt sein, die ab dem DTM+203 (Ausführungsdatum) in der SG2 genannten Netzlokation vorhanden sind.",
     "201": "Zulässig sind ausschließlich Codes aus der Spalte „Code“ der Codeliste der Verwendungszwecke (Kapitel 2), sofern in derselben Zeile sowohl in der Spalte „Lokation/Tranche“ als auch in der Spalte „Verwendbar für Marktrolle/NB“ jeweils ein „X“ gesetzt ist und die Aussagen der Spalte „Erläuterung“ zu dem im DE7140 genannten Produkt-Code desselben PIA passen",
-    "202": "Zulässig sind ausschließlich Codes aus der Spalte „Code“ der Codeliste der Verwendungszwecke (Kapitel 2), sofern in derselben Zeile sowohl in der Spalte „Lokation/Tranche“ als auch in der Spalte „Verwendbar für Marktrolle/LF“ jeweils ein „X“ gesetzt ist und die Aussagen der Spalte „Erläuterung“ zu dem im DE7140 genannten Produkt- Code desselben PIA passen",
+    "202": "Zulässig sind ausschließlich Codes aus der Spalte „Code“ der Codeliste der Verwendungszwecke (Kapitel 2), sofern in derselben Zeile sowohl in der Spalte „Lokation/Tranche“ als auch in der Spalte „Verwendbar für Marktrolle/LF“ jeweils ein „X“ gesetzt ist und die Aussagen der Spalte „Erläuterung“ zu dem im DE7140 genannten Produkt-Code desselben PIA passen",
     "203": "Zulässig sind ausschließlich Codes aus der Spalte „Code“ der Codeliste der Verwendungszwecke (Kapitel 2), sofern in derselben Zeile sowohl in der Spalte „Lokation/Tranche“ als auch in der Spalte „Verwendbar für Marktrolle/ÜNB“ jeweils ein „X“ gesetzt ist und die Aussagen der Spalte „Erläuterung“ zu dem im DE7140 genannten Produkt-Code desselben PIA passen",
     "2050": "Pro Nachricht ist die SG29 genau einmal anzugeben",
     "2060": "Pro Nachricht ist die SG29 LIN+Z64 (Erforderliches Produkt Schaltzeitdefinitionen) maximal einmal anzugeben",
@@ -24486,7 +24486,7 @@
     "543": "Hinweis: Wert aus BGM+Z57 DE1004 der ORDERS mit der die Bestellung der Werte erfolgt ist.",
     "545": "Hinweis: Es werden nur die Messprodukte der Messlokationen angegeben, die für die in der SG2 genannte Marktlokation bzw. deren Tranchen erforderlich sind. Messprodukte an der Messlokation für weitere Marktlokationen bleiben unverändert.",
     "547": "Hinweis: Dokumentennummer aus BGM+Z60 DE1004 der UTILTS",
-    "548": "Hinweis: Wenn die Änderung der Gerätekonfiguration mit einer Zählzeit übermittelt wird, ist hier die MP-ID des Eigentümers der Liste der Zählzeit einzutragen. Wenn anstatt der bisherigen Zählzeit keine Zählzeit mehr verwendet werden soll ist hier die MP- ID des Eigentümers der Liste der Zählzeit einzutragen aus welcher bisher die Zählzeit verwendet wurde.",
+    "548": "Hinweis: Wenn die Änderung der Gerätekonfiguration mit einer Zählzeit übermittelt wird, ist hier die MP-ID des Eigentümers der Liste der Zählzeit einzutragen. Wenn anstatt der bisherigen Zählzeit keine Zählzeit mehr verwendet werden soll ist hier die MP-ID des Eigentümers der Liste der Zählzeit einzutragen aus welcher bisher die Zählzeit verwendet wurde.",
     "549": "Hinweis: Findet bei der Reklamation von Zählerständen immer Anwendung. Einzige Ausnahme ist, wenn es sich um die Reklamation eines fehlenden Zählerstandes aufgrund einer Turnusablesung handelt, bei welcher der MSB am Objekt der Marktlokation die Information zur \"geplanten Turnusablesung des MSB (Strom)\" in der UTILMD im SG6 DTM+752 als Ablesezeitraum (DE2379 mit Code 104 MMWW-MMWW) in den vorherigen Stammdaten übermittelt hatte, denn dann ist keine Zeitpunktangabe möglich, sondern das Zeitintervall in der Segmentausprägung DTM+163 / DTM+164 zu verwenden.",
     "55": "Wenn DTM+469 (Beginn zum nächstmöglichen Termin) nicht vorhanden",
     "550": "Hinweis: Findet nur dann Anwendung, wenn es sich um die Reklamation eines fehlenden Zählerstandes aufgrund einer Turnusablesung handelt, bei welcher der MSB am Objekt der Marktlokation die Information zur \"geplanten Turnusablesung des MSB (Strom)\" in der UTILMD im SG6 DTM+752 als Ablesezeitraum (DE2379 mit Code 104 MMWW-MMWW) in den vorherigen Stammdaten übermittelt hatte.",
@@ -24555,7 +24555,7 @@
     "94": "Wenn in derselben Nachricht eine SG29 mit Z54 in LIN DE1229 (Erforderliches Produkt der Marktlokation) nicht vorhanden",
     "940": "Format: Die Zeichenkette muss mit dem Zeichen + beginnen und danach dürfen nur noch Ziffern folgen",
     "95": "Messprodukt-Code aus dem Kapitel 2.1 \"Standard-Messprodukte der Marktlokation\" der Codeliste der Konfigurationen",
-    "950": "Format: Marktlokations- ID",
+    "950": "Format: Marktlokations-ID",
     "951": "Format: Zählpunktbezeichnung",
     "955": "Format: Möglicher Wert: <100",
     "96": "Messprodukt-Code aus dem Kapitel 2.2 \"Standard-Messprodukte der Tranche\" der Codeliste der Konfigurationen",
@@ -24576,6 +24576,7 @@
   "schema_version": 2,
   "source": {
     "file": "ORDERS_AHB_1.1b_-_konsolidierte_Lesefassung_mit_Fehlerkorrekturen_Stand_29.06.2026.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "6b8826a89fcb89cd867c702f810e62294ac320bccaa19a3e2360aab3dbd42ac1",
     "title": "ORDERS AHB 1.1b - konsolidierte Lesefassung mit Fehlerkorrekturen Stand: 29.06.2026"
   }

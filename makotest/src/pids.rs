@@ -1,18 +1,7 @@
 //! Prüfidentifikator introspection.
 //!
-//! Which PIDs exist, which of them the compiled profiles carry AHB rules for,
-//! and what a counterparty is entitled to answer with, are all properties of
-//! the BDEW documents. They are answered from the profile registry rather than
-//! duplicated as hand-maintained lists in Python, so a generated PID is always
-//! one this build can really validate.
-//!
-//! ## Vacuous validation
-//!
-//! A code the profile has no column for validates with the `AHB-UNKNOWN-PID`
-//! warning and no AHB rules. A message with such a PID therefore validates —
-//! `is_valid` comes back `True` having checked nothing.
-//! [`pid_has_ahb_rules`] is the only sound way to ask whether a PID is really
-//! known; `rule_count() > 0` is true for every code, including nonsense.
+//! The registry supplies published AHB columns for PID lookup and test generation.
+//! For a validated message, read `rules_applied` on its report.
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;

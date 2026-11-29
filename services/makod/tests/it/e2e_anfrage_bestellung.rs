@@ -61,10 +61,8 @@ const FV: &str = "FV2025-10-01";
 // Minimal EDIFACT UTILMD — Anfrage Daten der individuellen Bestellung (PID 55555).
 // Direction: LFN (sender NAD+MS) → NB (receiver NAD+MR).
 //
-// BGM qualifier E03 (Änderungsmeldung) + PID 55555 in element 2 per BDEW GPKE AHB.
 // STS+E07 = Anfrage für aktiven/bestätigten Vorgang.
 // IDE+24 carries the Vorgangsnummer.
-// RFF+Z13 provides the correlating reference (UNH 0062 of the original UTILMD).
 const UTILMD_55555_BYTES: &[u8] = b"\
 UNB+UNOC:3+4012345000023:14+9900357000004:500+250115:0800+ANFRAGE-2025-001'\
 UNH+MSG-ANF-001+UTILMD:D:11A:UN:S2.1'\
@@ -74,7 +72,7 @@ NAD+MS+4012345000023::293'\
 NAD+MR+9900357000004::293'\
 IDE+24+DE0000000000000000000000000012345'\
 STS+E07'\
-RFF+Z13:ANFRAGE-REF-001'\
+RFF+Z13:55555'\
 UNT+8+MSG-ANF-001'\
 UNZ+1+ANFRAGE-2025-001'";
 

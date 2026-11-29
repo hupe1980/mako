@@ -27,7 +27,7 @@ use uuid::Uuid;
 pub enum ProcessState {
     /// `de.mako.engine.process.initiated` received — process started.
     Initiated,
-    /// `de.mako.engine.aperak.accepted` received — APERAK acknowledged.
+    /// A technical acknowledgement arrived, or a business answer left further work pending.
     Running,
     /// `de.mako.engine.antwortfrist.abgelaufen` received — the GPKE / GeLi Gas
     /// workflow saw its business Antwortfrist lapse unanswered.
@@ -61,7 +61,9 @@ impl ProcessState {
     pub fn from_event(ce_type: &str, data: &serde_json::Value) -> Option<Self> {
         match ce_type {
             mako_events::mako::PROCESS_INITIATED => Some(Self::Initiated),
-            mako_events::mako::APERAK_ACCEPTED => Some(Self::Running),
+            mako_events::mako::APERAK_ACCEPTED | mako_events::mako::PROCESS_ANSWERED => {
+                Some(Self::Running)
+            }
             mako_events::mako::APERAK_REJECTED => Some(Self::Rejected),
             mako_events::mako::ANTWORTFRIST_ABGELAUFEN => Some(Self::AntwortfristAbgelaufen),
             mako_events::mako::PROCESS_COMPLETED => Some(if verdict_is_negative(data) {
@@ -145,7 +147,7 @@ fn verdict_is_negative(data: &serde_json::Value) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeadlineRisk {
-    /// No Antwortfrist is published for this PID, so no risk can be stated.
+    /// The process has no dated business answer to assess.
     Unknown,
     /// More than [`AMBER_HOURS`] before the deadline.
     Green,
@@ -203,6 +205,23 @@ impl DeadlineRisk {
     }
 }
 
+/// The business answer on a recipient-specific IFTSTA 21029 leg.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
+pub enum AnswerContext {
+    /// We are the wMSB receiving the decision request.
+    Owed,
+    /// We are the gMSB awaiting the wMSB's decision.
+    Expected,
+    /// The addressed LF or NB receives a notice.
+    Informational,
+    /// The projection lacks consistent evidence of the addressed leg.
+    Unresolved,
+}
+
 /// Per-process read-model projection.
 ///
 /// One row per live or recently completed process, updated on every
@@ -228,15 +247,15 @@ pub struct ProcessProjection {
     /// marktd derives from the workflow name (e.g. `"LF"`, `"NB"`) — not the
     /// counterparty's.
     pub mdm_role: Option<String>,
+    /// Recipient-specific answer responsibility. Other processes carry `None`.
+    pub answer_context: Option<AnswerContext>,
     /// The most human actor any of the process's events named
     /// (`makoakteur`); `None` until an event names one.
     pub eingriff: Option<mako_engine::envelope::Eingriffsklasse>,
     /// The **business Antwortfrist**, from `mako_fristen::antwort`.
     ///
-    /// `None` when no Festlegung this codebase has read quantifies the window
-    /// for this PID. That is *unknown*, not unbounded — such a process is
-    /// deliberately absent from every breach sweep rather than measured against
-    /// an instant nobody can cite.
+    /// Absent on informational copies and when the Frist or its receipt anchor
+    /// cannot be established. Only a dated process enters a breach sweep.
     ///
     /// RFC 3339 on the wire, so the REST and MCP surfaces state one deadline the
     /// same way. `time`'s derived `serde` format is not ISO 8601
@@ -256,6 +275,9 @@ pub struct ProcessProjection {
     pub last_event_at: OffsetDateTime,
     /// BDEW ERC error code when `state == Rejected` (e.g. `"E01"`, `"Z29"`).
     pub erc_code: Option<String>,
+    /// Occurrence time of the recorded business answer.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub answered_at: Option<OffsetDateTime>,
     /// The Antwortcode the counterparty's business answer carried — `SG4
     /// STS+E01` DE 9013 on a UTILMD, `SG2 AJT` DE 4465 on an ORDRSP — as makod states it
     /// on `data.antwortcode`. Not the APERAK's `erc_code`: an APERAK refuses
@@ -273,7 +295,8 @@ pub struct ProcessProjection {
     /// key of the Gleichbehandlungsbericht evidence — see
     /// [`ParityGroup`].
     pub initiator_is_affiliate: bool,
-    /// Operator tenant — MP-ID of the deploying market participant.
+    /// Tenant identifier — data-isolation key written to every database row.
+    /// Typically the operator’s BDEW- or DVGW-Codenummer, but any stable unique string is valid.
     pub tenant: String,
 }
 
@@ -287,7 +310,7 @@ pub struct ObsQuery {
     pub mdm_role: Option<String>,
     /// Include only processes started on or after this time.
     pub since: Option<OffsetDateTime>,
-    /// Filter by operator tenant (MP-ID). `None` = no tenant filter.
+    /// Tenant data-isolation key required for the projection query.
     pub tenant: Option<String>,
     /// Maximum number of results.
     pub limit: u32,
@@ -624,6 +647,7 @@ mod tests {
             malo_id: None,
             partner_mp_id: None,
             mdm_role: None,
+            answer_context: None,
             eingriff: None,
             deadline_at: None,
             deadline_source: None,
@@ -631,6 +655,7 @@ mod tests {
             started_at: OffsetDateTime::UNIX_EPOCH,
             last_event_at: OffsetDateTime::UNIX_EPOCH,
             erc_code: None,
+            answered_at: None,
             antwort_code: code.map(str::to_owned),
             antwort_codeliste: codeliste.map(str::to_owned),
             initiator_is_affiliate: false,

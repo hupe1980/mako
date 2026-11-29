@@ -1323,6 +1323,7 @@
   "schema_version": 2,
   "source": {
     "file": "ORDCHG_AHB_1.0a.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "38a279be25df5aa8279b7a1ee68d9fe600638037d4fdd688e0f42b70b5d0a07e",
     "title": "ORDCHG AHB 1.0a"
   }

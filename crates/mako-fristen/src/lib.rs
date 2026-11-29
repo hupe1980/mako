@@ -708,6 +708,16 @@ pub fn in_berlin(instant: OffsetDateTime) -> OffsetDateTime {
     instant.to_timezone(timezones::db::europe::BERLIN)
 }
 
+/// The instant in Europe/Berlin, when its local date is representable.
+#[must_use]
+pub fn checked_in_berlin(instant: OffsetDateTime) -> Option<OffsetDateTime> {
+    use time_tz::{Offset as _, TimeZone as _};
+    let offset = timezones::db::europe::BERLIN
+        .get_offset_utc(&instant)
+        .to_utc();
+    instant.checked_to_offset(offset)
+}
+
 /// Now, expressed in the Europe/Berlin offset.
 ///
 /// The same instant `OffsetDateTime::now_utc()` returns, carrying the German
@@ -1057,19 +1067,21 @@ pub fn add_months(date: Date, n: u32) -> Date {
 /// The mirror of [`add_months`]; see it for why `Date::replace_month` is not a
 /// substitute.
 #[must_use]
-pub fn subtract_months(date: Date, n: u32) -> Date {
-    shift_months(date, -i32::try_from(n).unwrap_or(i32::MAX))
+pub fn subtract_months(date: Date, n: u32) -> Option<Date> {
+    checked_shift_months(date, -i64::from(n))
 }
 
-/// The shared body of [`add_months`] and [`subtract_months`].
+/// Calendar shift for the scalar forward-date helper.
 fn shift_months(date: Date, delta: i32) -> Date {
-    let total = i32::from(u8::from(date.month())) - 1 + delta;
-    let year = date.year() + total.div_euclid(12);
-    let month = time::Month::try_from(u8::try_from(total.rem_euclid(12) + 1).unwrap_or(1))
-        .unwrap_or(time::Month::January);
-    // § 188 Abs. 3 BGB: a day the target month does not have becomes its last.
-    let last = time::util::days_in_month(month, year);
-    Date::from_calendar_date(year, month, date.day().min(last)).unwrap_or(date)
+    checked_shift_months(date, i64::from(delta)).unwrap_or(date)
+}
+
+fn checked_shift_months(date: Date, delta: i64) -> Option<Date> {
+    let total = i64::from(date.year()) * 12 + i64::from(u8::from(date.month())) - 1 + delta;
+    let year = i32::try_from(total.div_euclid(12)).ok()?;
+    let month = Month::try_from(u8::try_from(total.rem_euclid(12) + 1).ok()?).ok()?;
+    let day = date.day().min(time::util::days_in_month(month, year));
+    Date::from_calendar_date(year, month, day).ok()
 }
 
 /// Add `n` Werktage (working days) to `from`.
@@ -1105,15 +1117,25 @@ fn shift_months(date: Date, delta: i32) -> Date {
 /// realistic date within the Gregorian calendar range).
 #[must_use]
 pub fn add_werktage(from: Date, n: u32, cal: HolidayCalendar) -> Date {
+    checked_add_werktage(from, n, cal).expect("date overflow")
+}
+
+/// Add Werktage when the result fits in the calendar.
+#[must_use]
+pub fn checked_add_werktage(from: Date, n: u32, cal: HolidayCalendar) -> Option<Date> {
+    let limit = Date::MAX - from;
+    if i64::from(n) > limit.whole_days() {
+        return None;
+    }
     let mut current = from;
     let mut remaining = n;
     while remaining > 0 {
-        current = current.next_day().expect("date overflow");
+        current = current.next_day()?;
         if is_werktag(current, cal) {
             remaining -= 1;
         }
     }
-    current
+    Some(current)
 }
 
 /// Subtract `n` Werktage from `from` — the mirror of [`add_werktage`].
@@ -1150,15 +1172,25 @@ pub fn add_werktage(from: Date, n: u32, cal: HolidayCalendar) -> Date {
 /// realistic date within the Gregorian calendar range).
 #[must_use]
 pub fn sub_werktage(from: Date, n: u32, cal: HolidayCalendar) -> Date {
+    checked_sub_werktage(from, n, cal).expect("date overflow")
+}
+
+/// Subtract Werktage when the result fits in the calendar.
+#[must_use]
+pub fn checked_sub_werktage(from: Date, n: u32, cal: HolidayCalendar) -> Option<Date> {
+    let limit = from - Date::MIN;
+    if i64::from(n) > limit.whole_days() {
+        return None;
+    }
     let mut current = from;
     let mut remaining = n;
     while remaining > 0 {
-        current = current.previous_day().expect("date underflow");
+        current = current.previous_day()?;
         if is_werktag(current, cal) {
             remaining -= 1;
         }
     }
-    current
+    Some(current)
 }
 
 /// How many Werktage separate `from` and `to` — the inverse of [`add_werktage`].
@@ -1231,11 +1263,15 @@ pub fn werktage_between(from: Date, to: Date, cal: HolidayCalendar) -> u32 {
 /// realistic date within the Gregorian calendar range).
 #[must_use]
 pub fn next_werktag(from: Date, cal: HolidayCalendar) -> Date {
+    checked_next_werktag(from, cal).expect("date overflow")
+}
+
+fn checked_next_werktag(from: Date, cal: HolidayCalendar) -> Option<Date> {
     let mut current = from;
     while !is_werktag(current, cal) {
-        current = current.next_day().expect("date overflow");
+        current = current.next_day()?;
     }
-    current
+    Some(current)
 }
 
 /// Compute a deadline `werktage` Werktage after `from`, running to the **end of
@@ -1411,20 +1447,20 @@ fn buss_und_bettag(year: i32) -> Date {
     reason = "the variable names are those of the published Easter algorithm"
 )]
 fn easter_sunday(year: i32) -> Date {
-    let a = year % 19;
-    let b = year / 100;
-    let c = year % 100;
-    let d = b / 4;
-    let e = b % 4;
-    let f = (b + 8) / 25;
-    let g = (b - f + 1) / 3;
-    let h = (19 * a + b - d - g + 15) % 30;
-    let i = c / 4;
-    let k = c % 4;
-    let l = (32 + 2 * e + 2 * i - h - k) % 7;
-    let m = (a + 11 * h + 22 * l) / 451;
-    let month = (h + l - 7 * m + 114) / 31;
-    let day = (h + l - 7 * m + 114) % 31 + 1;
+    let a = year.rem_euclid(19);
+    let b = year.div_euclid(100);
+    let c = year.rem_euclid(100);
+    let d = b.div_euclid(4);
+    let e = b.rem_euclid(4);
+    let f = (b + 8).div_euclid(25);
+    let g = (b - f + 1).div_euclid(3);
+    let h = (19 * a + b - d - g + 15).rem_euclid(30);
+    let i = c.div_euclid(4);
+    let k = c.rem_euclid(4);
+    let l = (32 + 2 * e + 2 * i - h - k).rem_euclid(7);
+    let m = (a + 11 * h + 22 * l).div_euclid(451);
+    let month = (h + l - 7 * m + 114).div_euclid(31);
+    let day = (h + l - 7 * m + 114).rem_euclid(31) + 1;
     // The algorithm guarantees month in 3..=4 and day in 1..=31; both casts are safe.
     let month_u8 = u8::try_from(month).expect("algorithm yields valid month index");
     let day_u8 = u8::try_from(day).expect("algorithm yields valid day");
@@ -1461,6 +1497,17 @@ pub fn is_werktag(date: Date, cal: HolidayCalendar) -> bool {
 mod tests {
     use super::*;
     use time::{Date, Month, OffsetDateTime, Time};
+
+    #[test]
+    fn subtracting_past_the_calendar_has_no_cutoff() {
+        assert_eq!(subtract_months(Date::MIN, 1), None);
+        assert_eq!(subtract_months(Date::MAX, u32::MAX), None);
+        // The first calendar day is New Year, so even a single Werktag is unavailable.
+        assert_eq!(
+            checked_sub_werktage(Date::MIN.next_day().unwrap(), 1, HolidayCalendar::BdewMaKo),
+            None
+        );
+    }
 
     #[test]
     fn berlin_date_is_not_the_utc_date_at_the_turn_of_the_day() {

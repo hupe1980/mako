@@ -13,7 +13,7 @@ use tracing::{debug, info};
 use uuid::Uuid;
 
 use crate::obs::{
-    domain::{DeadlineRisk, ProcessProjection, ProcessState},
+    domain::{AnswerContext, DeadlineRisk, ProcessProjection, ProcessState},
     error::ObsError,
     pg::PgProcessProjectionRepository,
     repository::ProcessProjectionRepository,
@@ -52,6 +52,13 @@ pub enum Projected {
     },
 }
 
+pub(crate) fn occurrence_time(event: &serde_json::Value) -> Result<OffsetDateTime, ObsError> {
+    event["time"]
+        .as_str()
+        .and_then(|s| OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok())
+        .ok_or(ObsError::InvalidEventTime)
+}
+
 /// Project one CloudEvent into `process_projections`.
 ///
 /// # Errors
@@ -88,10 +95,7 @@ pub async fn project(state: &ObsState, event: &serde_json::Value) -> Result<Proj
             return Ok(Projected::Ignored);
         }
     };
-    let event_time = event["time"]
-        .as_str()
-        .and_then(|s| OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok())
-        .unwrap_or_else(OffsetDateTime::now_utc);
+    let event_time = occurrence_time(event)?;
 
     let data = &event["data"];
 
@@ -140,7 +144,9 @@ pub async fn project(state: &ObsState, event: &serde_json::Value) -> Result<Proj
     // Look up existing projection to preserve started_at. A read failure is not
     // "no row": treating it as one re-anchors the deadline on this event.
     let existing = state.repo.get(process_id, &state.tenant).await?;
-    let started_at = existing.as_ref().map_or(event_time, |e| e.started_at);
+    let started_at = existing
+        .as_ref()
+        .map_or(event_time, |e| e.started_at.min(event_time));
     // The most human actor seen so far: a later system event never undoes a
     // person's touch. The upsert keeps the greater one too, against a
     // concurrent delivery.
@@ -151,17 +157,27 @@ pub async fn project(state: &ObsState, event: &serde_json::Value) -> Result<Proj
 
     // The Frist is anchored once and never moved. The fan-out is at-least-once,
     // so a redelivered `process.initiated` must not recompute it from its own
-    // arrival — that would silently extend a regulatory window. The upsert
-    // refuses to overwrite a stored `deadline_at`, but `deadline_risk` is
-    // written unconditionally, so the guard has to be here too.
-    let frist = if existing_deadline.is_some() {
-        None
-    } else if matches!(state_val, ProcessState::Initiated) {
-        answer_frist(pid, event_time)
-    } else {
-        // A projection with no prior row: events arrived out of order, so the
-        // clock starts at the earliest instant seen for this process.
-        answer_frist(pid, started_at)
+    // arrival: that would silently extend a regulatory window.
+    // PID 21029 also identifies the LF/NB informational copy and the mME
+    // notice. Only an explicitly addressed iMS wMSB event starts this clock.
+    let answer_context = ersteinbau_answer_context(pid, &workflow_name, mdm_role.as_deref(), data);
+    let stored_context = existing.as_ref().and_then(|p| p.answer_context);
+    if let (Some(stored), Some(incoming)) = (stored_context, answer_context)
+        && stored != AnswerContext::Unresolved
+        && incoming != AnswerContext::Unresolved
+        && stored != incoming
+    {
+        return Err(ObsError::ConflictingProjection(process_id));
+    }
+    let frist = match (existing_deadline, answer_context, state_val) {
+        (Some(_), _, _) => None,
+        // Nr. 2 measures from receipt by the wMSB. The gMSB's outgoing
+        // announcement establishes who must answer, but proves no receipt time.
+        (None, Some(AnswerContext::Owed) | None, ProcessState::Initiated) => {
+            answer_frist(pid, event_time)
+        }
+        (None, Some(_), _) => None,
+        (None, None, _) => answer_frist(pid, started_at),
     };
     let (deadline_at, deadline_source) = match frist {
         Some(f) => (Some(f.due_at), Some(f.source.to_owned())),
@@ -169,7 +185,10 @@ pub async fn project(state: &ObsState, event: &serde_json::Value) -> Result<Proj
     };
     // No published Frist is `Unknown`, never `Green`: "we have not read that
     // Festlegung" and "there is time" must not render the same on a dashboard.
-    let deadline_risk = DeadlineRisk::classify_opt(deadline_at, event_time);
+    let latest_event = existing
+        .as_ref()
+        .map_or(event_time, |p| p.last_event_at.max(event_time));
+    let deadline_risk = DeadlineRisk::classify_opt(deadline_at, latest_event);
 
     // § 7a Abs. 5 EnWG Gleichbehandlung: detect affiliate initiators.
     //
@@ -194,6 +213,10 @@ pub async fn project(state: &ObsState, event: &serde_json::Value) -> Result<Proj
         malo_id,
         partner_mp_id,
         mdm_role,
+        answer_context: match answer_context {
+            Some(AnswerContext::Unresolved) => stored_context.or(answer_context),
+            context => context,
+        },
         eingriff,
         deadline_at,
         deadline_source,
@@ -201,6 +224,7 @@ pub async fn project(state: &ObsState, event: &serde_json::Value) -> Result<Proj
         started_at,
         last_event_at: event_time,
         erc_code,
+        answered_at: antwort_code.as_ref().map(|_| event_time),
         antwort_code,
         antwort_codeliste,
         initiator_is_affiliate,
@@ -223,6 +247,38 @@ pub async fn project(state: &ObsState, event: &serde_json::Value) -> Result<Proj
         return Ok(Projected::Beendet { pid, eingriff });
     }
     Ok(Projected::Upserted)
+}
+
+/// WiM Strom Teil 1 Kap. 3.5.2 Nr. 1–4, pp. 61–64 assigns these legs to
+/// different parties even when a single deployment holds every Marktrolle.
+fn ersteinbau_answer_context(
+    pid: u32,
+    workflow: &str,
+    own_role: Option<&str>,
+    data: &serde_json::Value,
+) -> Option<AnswerContext> {
+    if pid != mako_fristen::antwort::ERSTEINBAU_VORABINFORMATION_PID {
+        return None;
+    }
+    if workflow != mako_wim::ersteinbau::WORKFLOW_NAME
+        || data["sparte"] != "STROM"
+        || data["own_role"].as_str() != own_role
+    {
+        return Some(AnswerContext::Unresolved);
+    }
+    Some(
+        match (
+            data["answer_context"].as_str(),
+            own_role,
+            data["empfaengerrolle"].as_str(),
+        ) {
+            (Some("owed"), Some("MSB"), Some("MSB")) => AnswerContext::Owed,
+            (Some("expected"), Some("MSB"), Some("MSB")) => AnswerContext::Expected,
+            (Some("informational"), Some("LF"), Some("LF"))
+            | (Some("informational"), Some("NB"), Some("NB")) => AnswerContext::Informational,
+            _ => AnswerContext::Unresolved,
+        },
+    )
 }
 
 /// The Antwortcode a counterparty's business answer carried, and the tree or

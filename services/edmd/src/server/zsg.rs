@@ -53,7 +53,7 @@ use super::*;
 use metering::series::reading::{LastgangConfig, MeterReading as Zaehlerstand, to_lastgang};
 
 /// One register reading in a Zählerstandsgang push.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ZsgReading {
     /// The instant the register held this value (RFC 3339 UTC).
@@ -84,10 +84,11 @@ pub struct ZsgReading {
 ///   ]
 /// }
 /// ```
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ZsgPushRequest {
     /// Caller-supplied idempotency key (e.g. SMGW serial + timestamp).
+    #[serde(skip_serializing)]
     pub session_id: Option<String>,
     /// Ingestion source, from the `IngestionSource` vocabulary. Defaults to
     /// `DIRECT_PUSH` — a Zählerstandsgang comes from a gateway.
@@ -126,7 +127,7 @@ pub struct ZsgPushRequest {
     /// Brennwert Hs in kWh/m³ — required when the Sparte is gas, because the
     /// **difference** is converted before it is stored (§ 25 Nr. 4 MessEV).
     pub brennwert_kwh_per_m3: Option<Decimal>,
-    /// Zustandszahl; defaults to 1.0.
+    /// Positive Zustandszahl, required for gas volume.
     pub zustandszahl: Option<Decimal>,
     /// MSCONS correction version this Zählerstandsgang is delivered under.
     #[serde(default)]
@@ -160,6 +161,7 @@ pub struct ZsgPushRequest {
         (status = 401, description = "No or unverifiable token", body = mako_service::ApiError),
         (status = 403, description = "Cedar refused the action", body = mako_service::ApiError),
         (status = 413, description = "Batch too large", body = mako_service::ApiError),
+        (status = 409, description = "Session ID already bound to another request", body = mako_service::ApiError),
         (status = 422, description = "Refused on its content", body = mako_service::ApiError),
         (status = 500, description = "Internal error, with an `error_id` the log carries", body = mako_service::ApiError),
     )
@@ -217,57 +219,35 @@ pub async fn post_zaehlerstandsgang(
         },
     };
 
-    let ingestion_source = match req
-        .source
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        None => IngestionSource::DirectPush,
-        Some(raw) => match IngestionSource::parse_db_str(raw) {
-            Some(s) => s,
-            None => {
-                return ApiError::unprocessable_with(
-                    format!("unknown source `{raw}`"),
-                    serde_json::json!({ "expected": IngestionSource::ALL
-                            .iter().map(|s| s.as_str()).collect::<Vec<_>>() }),
-                )
-                .into_response();
-            }
-        },
+    let ingestion_source =
+        match super::ingest::push_source(req.source.as_deref(), IngestionSource::DirectPush) {
+            Ok(source) => source,
+            Err(error) => return error.into_response(),
+        };
+
+    let factors = if sparte.requires_conversion() {
+        match super::convert::gas_factors(req.brennwert_kwh_per_m3, req.zustandszahl) {
+            Ok(pair) => Some(pair),
+            Err(error) => return error.into_response(),
+        }
+    } else {
+        None
     };
+    let digest = match super::session::fingerprint(&tenant, &malo_id, "zaehlerstandsgang", &req) {
+        Ok(digest) => digest,
+        Err(error) => return error.into_response(),
+    };
+    let session_id = req.session_id.clone().unwrap_or_else(|| digest.clone());
 
-    // Gas is metered in m³ and settled in kWh, so the **difference** needs the
-    // Brennwert before it can be stored. Required rather than defaulted: the
-    // calorific value varies by supply area and month, and a national average
-    // would systematically mis-bill an L-Gas network.
-    if sparte.requires_conversion() && req.brennwert_kwh_per_m3.is_none() {
-        return ApiError::unprocessable(
-            "brennwert_kwh_per_m3 is required for a gas Zählerstandsgang \
-                          (§ 25 Nr. 4 MessEV) — the register counts m³ and the difference \
-                          is stored in kWh_Hs",
-        )
-        .into_response();
-    }
-
-    let session_id = req.session_id.clone().unwrap_or_else(|| {
-        req.readings.first().map_or_else(
-            || uuid::Uuid::new_v4().to_string(),
-            |r| format!("{malo_id}-{}", r.at),
-        )
-    });
-
-    // Claim the key on the same table and with the same tenant scoping as every
-    // other push door. A failed claim is not evidence that the session is new —
-    // re-ingesting would re-emit the CloudEvents a billing recompute hangs off.
     let session = super::session::Session {
+        request_sha256: &digest,
         tenant: &tenant,
         session_id: &session_id,
         malo_id: &malo_id,
         source: ingestion_source.as_str(),
     };
-    match super::session::claim(state.repo.pool(), session).await {
-        Ok(super::session::Claim::Claimed | super::session::Claim::Resumed) => {}
+    let arrival = match super::session::claim(state.repo.pool(), session).await {
+        Ok(super::session::Claim::Pending(arrival)) => arrival,
         Ok(super::session::Claim::Committed { .. }) => {
             return (
                 StatusCode::OK,
@@ -279,11 +259,9 @@ pub async fn post_zaehlerstandsgang(
             )
                 .into_response();
         }
-        Ok(super::session::Claim::MaloMismatch { recorded }) => {
-            return super::session::malo_mismatch(&session_id, &malo_id, &recorded);
-        }
+        Ok(super::session::Claim::Conflict) => return super::session::conflict(),
         Err(e) => return super::session::unverifiable(&malo_id, "zaehlerstandsgang", &e),
-    }
+    };
 
     // ── Parse the readings ───────────────────────────────────────────────────
     let mut zsg: Vec<Zaehlerstand> = Vec::with_capacity(req.readings.len());
@@ -349,31 +327,20 @@ pub async fn post_zaehlerstandsgang(
     // tenfold too loose. The conversion is the same one the difference itself
     // gets, run backwards: `m³ = kWh / (Hs × Z)`.
     let cadence_secs = observed_cadence_secs(&zsg, sparte);
-    let z = req.zustandszahl.unwrap_or(Decimal::ONE);
     if let Some(kw) = req.max_plant_power_kw.filter(|v| *v > Decimal::ZERO) {
         let hours = Decimal::from(cadence_secs) / Decimal::from(3600u32);
-        let max_delta_kwh = kw * hours;
-        let max_delta = if sparte.requires_conversion() {
-            // Refuse the cap rather than apply it in the wrong dimension: a
-            // ceiling ten times too loose catches nothing and reads as though it
-            // does. The gas door already requires the Brennwert, so this is only
-            // reachable for a zero or negative one.
-            let factor = req.brennwert_kwh_per_m3.unwrap_or(Decimal::ZERO) * z;
-            (factor > Decimal::ZERO).then(|| max_delta_kwh / factor)
-        } else {
-            Some(max_delta_kwh)
+        let Some(limit) = kw.checked_mul(hours).and_then(|energy| match factors {
+            Some((hs, z)) => hs
+                .checked_mul(z)
+                .and_then(|factor| energy.checked_div(factor)),
+            None => Some(energy),
+        }) else {
+            return ApiError::unprocessable("the capacity limit leaves the decimal range")
+                .into_response();
         };
-        if let Some(max_delta) = max_delta {
-            config = config.max_delta(max_delta);
-        } else {
-            tracing::warn!(
-                malo_id,
-                sparte = sparte.as_str(),
-                "edmd: ZSG capacity ceiling not applied — it is stated in kW and the \
-                 register counts m³, and no usable Brennwert was supplied to convert it"
-            );
-        }
+        config = config.max_delta(limit);
     }
+
     // Every reading carries the request's one register, so the difference is
     // one Lastgang.
     let Some(lastgang) = to_lastgang(&zsg, &config).into_iter().next() else {
@@ -402,7 +369,11 @@ pub async fn post_zaehlerstandsgang(
             ablesung_herkunft: None,
         })
         .collect();
-    if let Err(e) = state.repo.store_readings(&readings).await {
+    if let Err(e) = state
+        .repo
+        .store_readings_versioned(&readings, req.mscons_version, arrival)
+        .await
+    {
         tracing::warn!(malo_id, error = %e, "edmd: Zählerstandsgang not stored");
         return crate::handler::ingest_refusal(e, format!("Zählerstandsgang for MaLo {malo_id}"))
             .into_response();
@@ -443,26 +414,15 @@ pub async fn post_zaehlerstandsgang(
             session_id: Some(session_id.clone()),
         });
     }
-    if !audit.is_empty()
-        && let Err(e) = state.repo.log_zsg_conversion(&audit).await
-    {
-        // The readings are stored and the intervals are about to be. A missing
-        // audit row is a gap in the § 146 Abs. 4 AO trail rather than lost data,
-        // so it is surfaced and the request continues.
-        tracing::warn!(malo_id, error = %e, "edmd: ZSG conversion audit could not be written");
-    }
-
     // ── Store the derived Lastgang through the ordinary validated path ───────
     let mut batch: Vec<MeterRead> = Vec::with_capacity(lastgang.intervals.len());
     for iv in &lastgang.intervals {
         // Gas registers m³ and settles in kWh_Hs. The conversion is applied to
         // the **difference**, which is the quantity § 25 Nr. 4 MessEV is about —
         // the register value itself stays as the meter displays it.
-        let quantity = match req.brennwert_kwh_per_m3 {
-            Some(hs) if sparte.requires_conversion() => {
-                metering::gas::conversion::gas_m3_to_kwh_hs(iv.value(), hs, z)
-            }
-            _ => Some(iv.value()),
+        let quantity = match factors {
+            Some((hs, z)) => metering::gas::conversion::gas_m3_to_kwh_hs(iv.value(), hs, z),
+            None => Some(iv.value()),
         };
         let Some(quantity_kwh) = quantity else {
             return ApiError::unprocessable(format!(
@@ -507,29 +467,17 @@ pub async fn post_zaehlerstandsgang(
     let (period_from, period_to) = crate::domain::batch_period(validated.as_slice());
     let hampel = crate::server::score_batch(validated.as_slice());
     let stored = validated.len();
-    if let Err(e) = state.repo.store_reads(validated).await {
+    if let Err(e) = state
+        .repo
+        .store_reads(validated.with_arrival(arrival))
+        .await
+    {
         tracing::warn!(malo_id, error = %e, "edmd: derived Lastgang not stored");
         return crate::handler::ingest_refusal(e, format!("derived Lastgang for MaLo {malo_id}"))
             .into_response();
     }
     if let Some(q) = &hampel {
         q.record(state.repo.pool(), &tenant, &malo_id).await;
-    }
-
-    if let Err(e) = super::session::commit(
-        state.repo.pool(),
-        session,
-        super::session::Committed {
-            obis_code: req.obis_code.as_deref(),
-            interval_count: i32::try_from(stored).unwrap_or(i32::MAX),
-            period_from,
-            period_to,
-            ..Default::default()
-        },
-    )
-    .await
-    {
-        return super::session::commit_failed(&malo_id, "zaehlerstandsgang", &e);
     }
 
     let alert = crate::server::quality_alert::QualityAlert {
@@ -545,7 +493,23 @@ pub async fn post_zaehlerstandsgang(
             .as_ref()
             .map(|q| crate::server::hampel_summary(&q.report)),
     };
-    crate::server::quality_alert::raise_quality_warning(state.repo.pool(), &tenant, &alert).await;
+    if let Err(e) = super::session::commit(
+        state.repo.pool(),
+        session,
+        super::session::Committed {
+            zsg_audit: &audit,
+            obis_code: req.obis_code.as_deref(),
+            interval_count: i32::try_from(stored).unwrap_or(i32::MAX),
+            period_from,
+            period_to,
+            ..Default::default()
+        },
+        &[alert.event(session.tenant)],
+    )
+    .await
+    {
+        return super::session::commit_failed(session, &e);
+    }
 
     let anomalies: Vec<serde_json::Value> = lastgang
         .anomalies

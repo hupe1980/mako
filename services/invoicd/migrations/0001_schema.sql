@@ -110,7 +110,8 @@ CREATE TABLE invoic_receipts (
     dispute_resolved_by     TEXT,
     dispute_resolution_note TEXT,
 
-    received_at             TIMESTAMPTZ NOT NULL DEFAULT now(),
+    received_at             TIMESTAMPTZ NOT NULL,
+    initial_event_handled   BOOLEAN     NOT NULL DEFAULT false,
     checked_at              TIMESTAMPTZ,
     dispatched_at           TIMESTAMPTZ,
     -- The answer command's payload as built at the check — Antwortcode, EBD,

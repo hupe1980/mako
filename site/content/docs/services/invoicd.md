@@ -43,7 +43,16 @@ graph TB
 
 `/webhook` is HMAC-authenticated (`marktd`, with timestamp replay protection);
 marktd delivers to it through the endpoint its own configuration names for
-invoicd, so invoicd registers nothing at startup.
+invoicd, so invoicd registers nothing at startup. Configure the signing secret
+on that endpoint and the matching `webhook.inbound_secret` on invoicd. Invoice
+events require a signature even when development API authentication is disabled.
+
+The CloudEvent’s RFC 3339 `time` records the original transport receipt.
+invoicd uses its Berlin calendar date and keeps the instant when a held invoice
+is checked again. A missing or malformed occurrence returns HTTP 400 with
+`invoice_receipt_time_invalid`. The Standard Webhooks signature timestamp
+authenticates this delivery attempt.
+
 Every `/api/v1/*` route needs a JWT and a Cedar action (paths under `/api/v1`):
 
 | Routes | Action | Granted to |
@@ -269,7 +278,7 @@ alone; Gas prices are per Marktgebiet (Trading Hub Europe).
 The recipient's Sparte — which the Gas-only rows depend on (INVOIC AHB `[493]`) — is read off the
 `NAD+MR` MP-ID: a DVGW-Codenummer (`98…`) is Gas, a BDEW-Codenummer (`99…`) Strom (BDEW-AWH
 Identifikatoren V1.2, Kap. 2.2). A GS1 GLN names no Sparte, and those rows are then not applied.
-| 3a | **WiM 31003 send window** — a Dienstleistungsrechnung dated more than 20 Werktage after the period it bills (WiM Teil 1 Kap. 3.7.2 Nr. 1) | `RechnungZuSpaet` | `Warn` |
+| 3a | **WiM 31003 send window** — Strom equipment rental uses the original Berlin receipt and the inclusive period end (WiM Teil 1 ch. 3.7.2 no. 1, pp. 80–81; INVOIC AHB 1.0b ch. 3.1.1, pp. 8–9, condition [2]). Gas and other service triggers require separate evidence (AWH WiM Gas 2.0 ch. 4.7.2, pp. 68–70) | `RechnungZuSpaet` / `DienstleistungsfristUngeklaert` | `Warn` |
 | 4 | **Currency agreement** — every monetary field on one currency | `WaehrungMismatch` | `Dispute` |
 | 5 | **Position arithmetic** — quantity × unit price = line net | `ArithmeticError` | `Dispute` |
 | 6 | **Document total** — Σ line nets = `gesamtnetto` | `TotalMismatch` | `Warn` |

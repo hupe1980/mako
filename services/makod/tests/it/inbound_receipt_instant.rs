@@ -21,7 +21,7 @@ use mako_engine::{
 };
 use makod::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};
 
-const OWN: &str = "9900357000004";
+const OWN: &str = "4078901000029";
 
 /// Tue 2026-07-07 12:00 CEST — months before any dispatch of this suite.
 const RECEIVED_AT: time::OffsetDateTime = time::macros::datetime!(2026-07-07 10:00 UTC);
@@ -73,7 +73,7 @@ async fn setup() -> (SlateDbStore, EdifactIngestDispatcher) {
         Arc::new(store.clone()),
         store.as_snapshot_store(),
         100,
-        TenantId::from_tenant(OWN),
+        TenantId::from_tenant("stadtwerke-test"),
     );
     (store, dispatcher)
 }
@@ -141,9 +141,9 @@ fn the_adapter_command_carries_the_receipt_instant() {
 #[tokio::test]
 async fn a_strom_mscons_spawn_carries_the_next_werktag_window() {
     let (store, d) = setup().await;
-    let msg = located(edi_energy::MessageType::Mscons, 13018);
+    let msg = located(edi_energy::MessageType::Mscons, 13025);
     let outcome = d
-        .dispatch(&msg, "gpke-messwerte", 13018, RECEIVED_AT)
+        .dispatch(&msg, "gpke-messwerte", 13025, RECEIVED_AT)
         .await
         .expect("dispatch");
     assert!(
@@ -169,9 +169,9 @@ async fn a_resume_carries_its_aperak_window() {
         .await
         .expect("spawn");
     let later = RECEIVED_AT + time::Duration::hours(1);
-    let vollzug = located(edi_energy::MessageType::Iftsta, 21024);
+    let vollzug = located(edi_energy::MessageType::Iftsta, 21045);
     let outcome = d
-        .dispatch(&vollzug, "gpke-supplier-change", 21024, later)
+        .dispatch(&vollzug, "gpke-supplier-change", 21045, later)
         .await
         .expect("resume");
     assert!(
@@ -275,8 +275,8 @@ async fn one_anerkennung(msg: edi_energy::AnyMessage, pid: u32, workflow: &str) 
 #[tokio::test]
 async fn a_strom_mscons_is_acknowledged() {
     one_anerkennung(
-        located(edi_energy::MessageType::Mscons, 13018),
-        13018,
+        located(edi_energy::MessageType::Mscons, 13025),
+        13025,
         "gpke-messwerte",
     )
     .await;

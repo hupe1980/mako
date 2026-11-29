@@ -1,7 +1,7 @@
 //! `eb:MessageId` values.
 //!
 //! ebMS3 requires an RFC 2822 `msg-id` — `id-left "@" id-right` — and
-//! `asx-rs` refuses any other form at send time. The right-hand side is a
+//! `asx` refuses any other form at send time. The right-hand side is a
 //! domain the operator controls; the left-hand side is the outbox entry id,
 //! so every retry of one entry carries the same message id.
 

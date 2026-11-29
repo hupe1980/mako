@@ -797,32 +797,32 @@ impl Produktpaket {
 /// `10.500` is a third decimal place whatever its value.
 #[must_use]
 pub fn is_valid_prozent_wert(wert: &str) -> bool {
-    let (ganz, bruch) = match wert.split_once(['.', ',']) {
-        Some((g, b)) => (g, b),
-        None => (wert, ""),
-    };
-    if ganz.is_empty() && bruch.is_empty() {
-        return false;
+    prozent_hundertstel(wert).is_some()
+}
+
+/// Read the percentage share in hundredths of a percent under the Tranchengröße wire conditions.
+#[must_use]
+pub fn prozent_hundertstel(wert: &str) -> Option<u16> {
+    let (whole, fraction) = wert.split_once(['.', ',']).unwrap_or((wert, ""));
+    if whole.len() > 3 || !whole.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
     }
-    if !ganz.chars().all(|c| c.is_ascii_digit())
-        || !bruch.chars().all(|c| c.is_ascii_digit())
-        || bruch.len() > 2
-    {
-        return false;
-    }
-    // `[914]` > 0 and `[955]` < 100, on the digits themselves: no decimal type
-    // here, and a parse would turn a malformed value into a plausible one.
-    let ganz_wert: u32 = if ganz.is_empty() {
+    let whole = if whole.is_empty() {
         0
-    } else if ganz.len() > 3 {
-        return false;
     } else {
-        ganz.parse().unwrap_or(u32::MAX)
+        whole.parse::<u16>().ok()?
     };
-    if ganz_wert >= 100 {
-        return false;
+    if whole >= 100 {
+        return None;
     }
-    ganz_wert > 0 || bruch.chars().any(|c| c != '0')
+    let fraction = match fraction.as_bytes() {
+        [] => 0,
+        [a @ b'0'..=b'9'] => u16::from(a - b'0') * 10,
+        [a @ b'0'..=b'9', b @ b'0'..=b'9'] => u16::from(a - b'0') * 10 + u16::from(b - b'0'),
+        _ => return None,
+    };
+    let share = 100 * whole + fraction;
+    (share > 0).then_some(share)
 }
 
 /// `SG4 STS+7` — Transaktionsgrund, Ergänzung and befristete Anmeldung.

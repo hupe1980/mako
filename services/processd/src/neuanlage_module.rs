@@ -385,12 +385,7 @@ impl NeuanlagePayload {
         }
         let process_id: Uuid = event["subject"].as_str()?.parse().ok()?;
         let zuordnungsbeginn = parse_civil_date(data.get("process_date")?.as_str()?)?;
-        let received_at = event["time"]
-            .as_str()
-            .and_then(|s| {
-                OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()
-            })
-            .unwrap_or_else(OffsetDateTime::now_utc);
+        let received_at = crate::obs::project::occurrence_time(event).ok()?;
         Some(Self {
             pid,
             process_id,

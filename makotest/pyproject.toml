@@ -34,7 +34,7 @@ dependencies = []
 # Property-based strategies over the domain types. The only extra: `hypothesis`
 # is genuinely imported by `makotest.strategies` and by nothing else.
 hypothesis = ["hypothesis>=6.100"]
-dev = ["pytest>=8.0", "ruff>=0.6", "makotest[hypothesis]"]
+dev = ["standardwebhooks==1.3.0", "pytest>=8.0", "ruff>=0.6", "makotest[hypothesis]"]
 
 # A domain validator you cannot point at a file from a shell is a library, not a
 # toolkit — and the people debugging a real inbound message are not always the

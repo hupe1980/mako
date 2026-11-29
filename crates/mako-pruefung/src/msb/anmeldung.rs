@@ -87,38 +87,8 @@ pub fn pruefe_anmeldung(
     }
 
     // Kap. 2.3.2 Nr. 2 Ziff. 2 — the Mindestvorlaufzeit.
-    let shape = anmeldung_vorlauf(anfrage.einrichtungsart.ist_erstmalig());
-    match shape.check(eingangsdatum, anfrage.gewuenschter_zuordnungsbeginn, cal) {
-        VorlaufVerdict::Ok => {}
-        VorlaufVerdict::TooLate {
-            shortfall_wt,
-            earliest_possible,
-        } => {
-            return MsbEntscheidung::Reject(
-                RejectReason::new(
-                    tree,
-                    code("E17"),
-                    2,
-                    format!(
-                        "Mindestvorlaufzeit um {shortfall_wt} Werktage unterschritten; \
-                         frühestmöglicher Zuordnungsbeginn ist {earliest_possible}"
-                    ),
-                )
-                .mit_termin(earliest_possible),
-            );
-        }
-        // „Zu früh" is not a published Ablehnungsgrund. An Anmeldung far ahead
-        // of its Zuordnungsbeginn is unusual but lawful, so it goes to an
-        // operator rather than being refused with a code that means something
-        // else.
-        VorlaufVerdict::TooEarly { excess_wt } => {
-            return MsbEntscheidung::Escalate {
-                reason: format!(
-                    "Zuordnungsbeginn liegt {excess_wt} Werktage weiter in der Zukunft als \
-                     üblich — E_0201 kennt hierfür keinen Ablehnungscode"
-                ),
-            };
-        }
+    if let Some(decision) = pruefe_vorlauf(anfrage, eingangsdatum, cal) {
+        return decision;
     }
 
     // Kap. 2.3.2 Nr. 2 Ziff. 3 — the Rahmenvertrag nach § 9 Abs. 1 Nr. 3 MsbG.
@@ -159,6 +129,58 @@ pub fn pruefe_anmeldung(
     }
 
     MsbEntscheidung::accept(tree, code("E15"))
+}
+
+fn pruefe_vorlauf(
+    anfrage: &AnmeldungMsb,
+    eingangsdatum: Date,
+    cal: HolidayCalendar,
+) -> Option<MsbEntscheidung> {
+    let tree = super::baum::anmeldung(anfrage.sparte);
+    let shape = anmeldung_vorlauf(anfrage.einrichtungsart.ist_erstmalig());
+    match shape.check(eingangsdatum, anfrage.gewuenschter_zuordnungsbeginn, cal) {
+        VorlaufVerdict::Ok => {}
+        VorlaufVerdict::Unavailable(_) | VorlaufVerdict::OutsideCorridor { .. } => {
+            return Some(MsbEntscheidung::Escalate {
+                reason: "Kein erreichbarer Zuordnungstermin".into(),
+            });
+        }
+        VorlaufVerdict::ReportOverdue { latest_uet, .. } => {
+            return Some(MsbEntscheidung::Escalate {
+                reason: format!("Meldung nach dem spätesten Übertragungstag {latest_uet}"),
+            });
+        }
+        VorlaufVerdict::TooLate {
+            shortfall_wt,
+            earliest_possible,
+        } => {
+            return Some(MsbEntscheidung::Reject(
+                RejectReason::new(
+                    tree,
+                    lookup(tree, "E17").expect("E17 belongs to the Anmeldung tree"),
+                    2,
+                    format!(
+                        "Mindestvorlaufzeit um {shortfall_wt} Werktage unterschritten; \
+                         frühestmöglicher Zuordnungsbeginn ist {earliest_possible}"
+                    ),
+                )
+                .mit_termin(earliest_possible),
+            ));
+        }
+        // „Zu früh" is not a published Ablehnungsgrund. An Anmeldung far ahead
+        // of its Zuordnungsbeginn is unusual but lawful, so it goes to an
+        // operator rather than being refused with a code that means something
+        // else.
+        VorlaufVerdict::TooEarly { excess_wt } => {
+            return Some(MsbEntscheidung::Escalate {
+                reason: format!(
+                    "Zuordnungsbeginn liegt {excess_wt} Werktage weiter in der Zukunft als \
+                     üblich — E_0201 kennt hierfür keinen Ablehnungscode"
+                ),
+            });
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -207,18 +229,19 @@ mod tests {
     /// reach.
     #[test]
     fn a_short_vorlauffrist_is_e17_and_names_the_next_possible_date() {
-        let beginn = d(2026, Month::June, 1);
-        let uet = mako_fristen::sub_werktage(beginn, 5, CAL);
-        let e = pruefe_anmeldung(
-            &anfrage(Einrichtungsart::BestehenderMessstellenbetrieb, beginn),
-            uet,
-            CAL,
-        );
-        assert_eq!(e.antwortcode(), Some("E17"));
-        assert_eq!(
-            e.abweichender_termin(),
-            Some(mako_fristen::add_werktage(uet, 15, CAL))
-        );
+        let uet = d(2026, Month::October, 5);
+        let check = |tag| {
+            pruefe_anmeldung(
+                &anfrage(Einrichtungsart::BestehenderMessstellenbetrieb, tag),
+                uet,
+                CAL,
+            )
+        };
+        let first = d(2026, Month::October, 24);
+        let decision = check(first.previous_day().unwrap());
+        assert_eq!(decision.antwortcode(), Some("E17"));
+        assert_eq!(decision.abweichender_termin(), Some(first));
+        assert_eq!(check(first).antwortcode(), Some("E15"));
     }
 
     /// The same message is lawful when it sets the Messstellenbetrieb up for

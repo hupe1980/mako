@@ -17,7 +17,7 @@ The profiles under `crates/edi-energy/profiles/<type>/<fvYYYYMMDD>/{mig.json, ah
 cargo xtask sync-regulatories --download   # mirror the BDEW documents into regulatories/bdew-mako/
 cargo xtask import-profiles                # every profile in profiles/sources.json, from its MIG + AHB PDF
 cargo xtask import-profiles --profile utilmd/fv20261001
-cargo xtask import-profiles --check        # a committed profile drifted from its PDF (SKIPs without the mirror)
+cargo xtask import-profiles --check        # compare verified imports; on an empty mirror, check recorded provenance
 cargo xtask pdf-grid <pdf>                 # the character grid the importer reads, for debugging a table
 cargo xtask validate-profiles              # sources ↔ directories, dates and continuity, Prüfidentifikatoren, AHB rows ↔ MIG
 cargo xtask check-pid-coverage             # the shipped columns against the published Prüfidentifikator inventory
@@ -25,7 +25,7 @@ cargo xtask check-pid-coverage             # the shipped columns against the pub
 
 `xtask/src/bdew/` holds the readers: `mod.rs` renders `pdftotext -bbox-layout` onto a character grid, `mig.rs` reads the Nachrichtenstruktur and the Segmentlayouts, `ahb.rs` reads one Prüfschablone per AHB column. `BDEW_DEBUG=1` traces every row the AHB reader assigns. A new format version is one entry in `profiles/sources.json` (release, dates, AHB version, the two PDF file names) followed by `import-profiles`.
 
-Every parser change must keep `cargo test -p edi-energy --all-features --test skeletons` at 100 %: the skeleton of every Anwendungsfall validates against its own Prüfschablone, which is the witness that extraction and validator agree.
+Use the Poppler version in `xtask/pdftotext-version`. Every parser change must keep `cargo test -p edi-energy --all-features --test it -- skeletons::` at 100 %: the skeleton of every Anwendungsfall validates against its own Prüfschablone, which is the witness that extraction and validator agree.
 
 ## Release tooling
 

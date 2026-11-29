@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.47.0"
+    "version": "0.48.0"
   },
   "paths": {
     "/api/v1/bilanzierungsgebiete/{eic}/mabis-zp": {
@@ -10593,10 +10593,11 @@
       },
       "Zuordnungsstatus": {
         "type": "string",
-        "description": "Whether a Zuordnung is announced (Anmeldung in flight) or running.",
+        "description": "The NB's decision state for one supplier assignment.",
         "enum": [
           "Angekuendigt",
-          "Aktiv"
+          "Aktiv",
+          "Abgeloest"
         ]
       }
     }

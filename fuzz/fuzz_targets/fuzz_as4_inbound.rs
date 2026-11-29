@@ -1,6 +1,6 @@
 //! Fuzz target: `fuzz_as4_inbound`
 //!
-//! Feeds arbitrary requests to the `asx-rs` AS4 inbox (`asx::Inbound` built on
+//! Feeds arbitrary requests to the `asx` AS4 inbox (`asx::Inbound` built on
 //! `Profile::bdew()`), the service `makod` mounts at `/as4/inbox/<MP-ID>`.
 //!
 //! ## What is fuzzed

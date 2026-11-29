@@ -299,6 +299,37 @@ pub struct Ftx {
     pub text: Option<String>,
 }
 
+pub(crate) const NAME_COMPONENTS: usize = 5;
+pub(crate) const NAME_COMPONENT_WIDTH: usize = 512;
+
+/// Decode an FTX+Z23/Z24 name from its consecutive C108 components.
+#[must_use]
+pub fn certificate_name(segment: &edifact::OwnedSegment) -> Option<String> {
+    if segment.tag != "FTX" || !matches!(segment.element_str(0), Some("Z23" | "Z24")) {
+        return None;
+    }
+    let mut name = String::new();
+    let mut finished = false;
+    for (index, part) in segment.get_element(3)?.components().enumerate() {
+        if index >= NAME_COMPONENTS {
+            return None;
+        }
+        if part.is_empty() {
+            finished = true;
+            continue;
+        }
+        if finished
+            || part.starts_with(' ')
+            || part.ends_with(' ')
+            || part.chars().nth(NAME_COMPONENT_WIDTH).is_some()
+        {
+            return None;
+        }
+        name.push_str(part);
+    }
+    (!name.is_empty()).then_some(name)
+}
+
 // ── QTY ───────────────────────────────────────────────────────────────────────
 
 /// `QTY` — Quantity.

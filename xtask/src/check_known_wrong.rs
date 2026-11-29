@@ -194,9 +194,9 @@ const RULES: &[Rule] = &[
     },
     Rule {
         id: "asx-sign-only",
-        row: "`asx-rs` accepts a sign-only override",
-        pattern: r"(?i)asx-rs.{0,30}refuses (a|the) (policy )?layer only when|sign-only (override|overlay).{0,30}(passes|is valid|validates)",
-        reason: "asx-rs 0.19 has no setting that relaxes signing or encryption: \
+        row: "`asx` accepts a sign-only override",
+        pattern: r"(?i)asx.{0,30}refuses (a|the) (policy )?layer only when|sign-only (override|overlay).{0,30}(passes|is valid|validates)",
+        reason: "asx 0.21 has no setting that relaxes signing or encryption: \
                  Profile::bdew() signs and encrypts, build() refuses a client without a \
                  decrypter, and an unencrypted inbound message is answered EBMS:0103",
     },

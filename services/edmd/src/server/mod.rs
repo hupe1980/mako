@@ -15,7 +15,7 @@ use axum::{
 };
 use mako_service::cedar::CedarEnforcer;
 use mako_service::oidc::{Claims, OidcVerifier};
-use mako_service::{ApiError, Json, Lenient};
+use mako_service::{ApiError, ApiResult, Json, Lenient};
 use rubo4e::current::{
     Energiemenge, Lastgang, Medium, Menge, Mengeneinheit, Messart, Messwertstatus,
     Sparte as Bo4eSparte, Zeitraum, Zeitreihe, Zeitreihenwert,
@@ -303,6 +303,15 @@ pub(crate) fn read_window(
     from: Option<&str>,
     to: Option<&str>,
 ) -> Result<(OffsetDateTime, OffsetDateTime), WindowRefusal> {
+    read_window_ending_at(from, to, OffsetDateTime::now_utc())
+}
+
+#[must_use = "invalid time bounds must be reported"]
+fn read_window_ending_at(
+    from: Option<&str>,
+    to: Option<&str>,
+    default_end: OffsetDateTime,
+) -> Result<(OffsetDateTime, OffsetDateTime), WindowRefusal> {
     use time::format_description::well_known::Rfc3339;
 
     let refuse = WindowRefusal;
@@ -316,7 +325,7 @@ pub(crate) fn read_window(
 
     let to = match to {
         Some(raw) => parse("to", raw)?,
-        None => OffsetDateTime::now_utc(),
+        None => default_end,
     };
     let from = match from {
         Some(raw) => parse("from", raw)?,

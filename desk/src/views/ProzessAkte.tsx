@@ -9,7 +9,7 @@ import {
   SliderThumb,
   SliderTrack,
 } from "react-aria-components";
-import { family } from "../app/codes";
+import { family, freigabeGrund } from "../app/codes";
 import { DIENST } from "../app/dienste";
 import { disclosure } from "../app/disclosure";
 import { useImDrift } from "../app/imDrift";
@@ -284,7 +284,7 @@ function Entscheidungsleiste({ processId }: { processId: string }) {
             {k.entscheidung}
           </h2>
           <p className="m-0 mt-1 flex flex-wrap items-center gap-2 text-body text-text-2">
-            <span>{f.grund}</span>
+            <span>{freigabeGrund(f.grund)}</span>
             {ebd && <SourceChip quelle={{ dokument: ebd }} />}
           </p>
         </div>
@@ -376,6 +376,22 @@ export function ProzessAkte({
     queryFn: () => call("processd", "get_process", { process_id: process.process_id }),
   });
   const p = projektion.data;
+  const marktrolle = ROLLEN[rolle].marktrolle;
+  const fall = useQuery({
+    queryKey: [rolle, "processd", "list_klaerfaelle", "origin", process.process_id],
+    queryFn: () =>
+      call("processd", "list_klaerfaelle", { originating_process_id: process.process_id }),
+    enabled: marktrolle === "NB" && process.workflow_name === "gpke-supplier-change",
+    select: (cases) =>
+      cases.klaerfaelle?.find(
+        (entry) =>
+          entry.process_id === process.process_id &&
+          entry.owner_role?.toUpperCase() === marktrolle &&
+          entry.message_ref === `process:${process.process_id}` &&
+          entry.partner_mp_id === null &&
+          entry.origins.includes("operator_decision"),
+      ),
+  });
   const partner = p?.partner_mp_id ?? null;
   const namen = useQuery({
     queryKey: [rolle, "marktd", "partner_namen", partner ? [partner] : []],
@@ -386,6 +402,7 @@ export function ProzessAkte({
   const partnerName = namen.data?.partner?.find((n) => n.mp_id === partner)?.name ?? partner;
   const alle = history.data?.eintraege ?? [];
   const eintraege = alle.filter((e) => bis === null || e.sequence <= bis);
+  const vorabinformation = eintraege.find((entry) => entry.vorabinformation)?.vorabinformation;
   const naechste = offeneFristen(process.deadlines)[0];
   // The Gegenpartei's record is processd's, by MP-ID and the role it held;
   // linked only where processd lists exactly one such role for the MP-ID.
@@ -498,6 +515,17 @@ export function ProzessAkte({
             bis={bis}
             vorspann={<StandRegler eintraege={alle} bis={bis} onBis={setBis} />}
           />
+          {fall.data && (
+            <div className="border-t border-separator px-6 py-3">
+              <Link
+                to="/klaerfall/$id"
+                params={{ id: fall.data.id }}
+                className="focus-ring rounded-[4px] text-body text-accent underline underline-offset-2"
+              >
+                {t.klaerfall.zustellbelege.fallOeffnen}
+              </Link>
+            </div>
+          )}
           {history.data && (
             <Nachweise
               eintraege={eintraege}
@@ -519,7 +547,7 @@ export function ProzessAkte({
                 <Wert value={process.stream_id} label={k.stream} copy />
               </Angabe>
               {p && <Angabe name={k.familie}>{family(p.family)}</Angabe>}
-              {partner && (
+              {partner && partner !== vorabinformation?.gmsb_mp_id && (
                 <Angabe name={k.marktpartner}>
                   <Wert value={partner} label={k.marktpartner} copy />
                 </Angabe>
@@ -527,6 +555,39 @@ export function ProzessAkte({
               {p?.started_at && <Angabe name={k.begonnen}>{formatInstant(p.started_at)}</Angabe>}
               {p?.last_event_at && (
                 <Angabe name={k.letztes}>{formatInstant(p.last_event_at)}</Angabe>
+              )}
+              {p?.answer_context && (
+                <Angabe name={k.antwortpflicht}>{k.antwortkontext[p.answer_context]}</Angabe>
+              )}
+              {p?.answered_at && (
+                <Angabe name={k.antwortzeit}>{formatInstant(p.answered_at)}</Angabe>
+              )}
+              {vorabinformation && (
+                <>
+                  <Angabe name={k.messlokation}>
+                    <Wert value={vorabinformation.melo_id} label={k.messlokation} copy />
+                  </Angabe>
+                  <Angabe name={k.gmsb}>
+                    <Wert value={vorabinformation.gmsb_mp_id} label={k.gmsb} copy />
+                  </Angabe>
+                  <Angabe name={k.adressierteMpId}>
+                    <Wert
+                      value={vorabinformation.empfaenger_mp_id}
+                      label={k.adressierteMpId}
+                      copy
+                    />
+                  </Angabe>
+                  <Angabe name={k.vorabinfoRef}>
+                    <Wert
+                      value={vorabinformation.vorabinformation_ref}
+                      label={k.vorabinfoRef}
+                      copy
+                    />
+                  </Angabe>
+                  <Angabe name={k.vorgangsnummer}>
+                    <Wert value={vorabinformation.vorgangsnummer} label={k.vorgangsnummer} copy />
+                  </Angabe>
+                </>
               )}
               {p?.deadline_at && (
                 <Angabe name={k.antwortfrist}>

@@ -128,6 +128,104 @@ fn the_weiterverpflichtung_answers_name_the_orders_and_the_abmeldetermin() {
 }
 
 #[test]
+fn a_cleared_gmsb_queues_each_regular_notice_once_with_its_published_columns() {
+    use mako_engine::{types::MaLo, types::Preisreferenz};
+    use mako_wim::ersteinbau::{
+        ErsteinbauCommand as C, ErsteinbauState as S, INFORMATION_WINDOW_LABEL,
+        Marktpartnerinformation, WimErsteinbauWorkflow as W,
+    };
+    let mp = |s: &str| MarktpartnerCode::new(s);
+    let start = W::handle(
+        &S::New,
+        C::SendVorabinformation {
+            gmsb: mp(MSB),
+            wmsb: mp(WMSB),
+            melo_id: MeLo::new(MELO),
+            umstellungszeitpunkt: time::macros::date!(2027 - 03 - 01),
+            message_ref: MessageRef::new("ROLL-1"),
+        },
+    )
+    .unwrap();
+    let open = start.events.iter().fold(S::New, W::apply);
+    let grant = W::handle(
+        &open,
+        C::ReceiveAntwort {
+            referenz: mako_wim::geraetewechsel::IftstaReferenz {
+                dokumentennummer: "ROLL-1".into(),
+                vorgangsnummer: "1".into(),
+            },
+            pid: Pruefidentifikator::new(21030).unwrap(),
+            wmsb: mp(WMSB),
+            gmsb: mp(MSB),
+            antwort_code: "A03".into(),
+            message_ref: MessageRef::new("WAIVER-1"),
+        },
+    )
+    .unwrap();
+    let cutoff = time::macros::date!(2026 - 12 - 01);
+    assert_eq!(grant.deadlines.len(), 1);
+    assert_eq!(grant.deadlines[0].label, INFORMATION_WINDOW_LABEL);
+    assert_eq!(
+        grant.deadlines[0].due_at,
+        mako_fristen::end_of_day_berlin(cutoff)
+    );
+    let cleared = grant.events.iter().fold(open.clone(), W::apply);
+    for (reference, wire) in [
+        (
+            Preisreferenz::ArtikelId("9991000002090".into()),
+            "RFF+Z45:9991000002090",
+        ),
+        (
+            Preisreferenz::Preisschluesselstamm("P1".into()),
+            "RFF+Z17:P1",
+        ),
+    ] {
+        let send = |date| C::InformiereMarktpartner {
+            gmsb: mp(MSB),
+            versandtag: date,
+            information: Marktpartnerinformation {
+                malo: MaLo::new("51238696012"),
+                nb: mp(NB),
+                lieferanten: [mp(LF), mp("9905550000005")].into(),
+                preisreferenz: reference.clone(),
+            },
+        };
+        assert!(W::handle(&open, send(cutoff)).is_err());
+        assert!(W::handle(&cleared, send(cutoff.next_day().unwrap())).is_err());
+        let sent = W::handle(&cleared, send(cutoff)).unwrap();
+        let notices: Vec<_> = sent
+            .outbox
+            .iter()
+            .filter(|m| m.message_type.as_ref() == "IFTSTA")
+            .collect();
+        assert_eq!(notices.len(), 3);
+        for notice in notices {
+            let text = sendable(notice);
+            let lf = notice.recipient.as_ref() != NB;
+            let roles = edi_energy::profile::Parteirollen {
+                absender: Some("MSB".into()),
+                empfaenger: Some(if lf { "LF" } else { "NB" }.into()),
+            };
+            let report = edi_energy::parse(text.as_bytes())
+                .unwrap()
+                .validate_on_date_with_rollen(mako_fristen::heute(), &roles)
+                .unwrap();
+            assert!(
+                report.is_sendable(),
+                "{text}: {:?}",
+                report.sending_refusals().collect::<Vec<_>>()
+            );
+            assert!(text.contains("RFF+Z13:21029"));
+            assert!(text.contains("DTM+76:20270301:102"));
+            assert_eq!(text.contains("RFF+AVE:51238696012"), lf);
+            assert_eq!(text.contains(wire), lf);
+        }
+        let done = sent.events.iter().fold(cleared.clone(), W::apply);
+        assert!(W::handle(&done, send(cutoff)).is_err());
+    }
+}
+
+#[test]
 fn the_ersteinbau_answers_name_the_vorabinformation() {
     use mako_wim::ersteinbau::{
         ErsteinbauCommand as C, ErsteinbauState as S, WimErsteinbauWorkflow as W,
@@ -138,14 +236,15 @@ fn the_ersteinbau_answers_name_the_vorabinformation() {
             C::ReceiveVorabinformation {
                 pid: Pruefidentifikator::new(21_029).expect("pid"),
                 gmsb: MarktpartnerCode::new(MSB),
-                wmsb: MarktpartnerCode::new(WMSB),
+                information_an: None,
+                empfaenger: MarktpartnerCode::new(WMSB),
                 melo_id: MeLo::new(MELO),
-                umstellungszeitpunkt: "20270601".to_owned(),
+                umstellungszeitpunkt: time::macros::date!(2027 - 06 - 01),
                 message_ref: MessageRef::new("UNH-21029"),
-                referenz: Some(mako_wim::geraetewechsel::IftstaReferenz {
+                referenz: mako_wim::geraetewechsel::IftstaReferenz {
                     dokumentennummer: "IFT-21029-1".to_owned(),
                     vorgangsnummer: "1".to_owned(),
-                }),
+                },
                 validation_passed: true,
                 validation_errors: Vec::new(),
             },
@@ -181,14 +280,15 @@ fn the_wmsbs_scheitermeldung_renders_its_21027_column() {
         C::ReceiveVorabinformation {
             pid: Pruefidentifikator::new(21_029).expect("pid"),
             gmsb: MarktpartnerCode::new(MSB),
-            wmsb: MarktpartnerCode::new(WMSB),
+            information_an: None,
+            empfaenger: MarktpartnerCode::new(WMSB),
             melo_id: MeLo::new(MELO),
-            umstellungszeitpunkt: "20270601".to_owned(),
+            umstellungszeitpunkt: time::macros::date!(2027 - 06 - 01),
             message_ref: MessageRef::new("UNH-21029"),
-            referenz: Some(mako_wim::geraetewechsel::IftstaReferenz {
+            referenz: mako_wim::geraetewechsel::IftstaReferenz {
                 dokumentennummer: "IFT-21029-1".to_owned(),
                 vorgangsnummer: "1".to_owned(),
-            }),
+            },
             validation_passed: true,
             validation_errors: Vec::new(),
         },

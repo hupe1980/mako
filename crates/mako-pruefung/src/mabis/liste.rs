@@ -24,7 +24,8 @@ use crate::codes::AntwortCode;
 use super::types::{MabisAntwort, MabisEntscheidung};
 
 /// Why a single position is disputed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Korrekturgrund {
     /// The receiver holds a Marktlokation the list does not name.
     Ergaenzt,
@@ -41,10 +42,13 @@ pub enum Korrekturgrund {
 }
 
 /// One disputed position.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Korrekturposition {
     /// The Marktlokations-ID the correction is about.
     pub malo: String,
+    /// The original member’s IDE+24 transaction number, when the correction refers to it.
+    pub referenz_vorgangsnummer: Option<String>,
     /// Why it is disputed.
     pub grund: Korrekturgrund,
 }

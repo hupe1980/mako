@@ -8,6 +8,7 @@
   "schema_version": 2,
   "source": {
     "file": "ORDERS_MIG_1.4c.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "d7c1f804d0b36a000a734948b27a5bdc05bf5da0fa0553437f88737144538690",
     "title": "ORDERS MIG 1.4c"
   },
@@ -7273,6 +7274,7 @@
               "status": "R"
             }
           ],
+          "example": "FTX+Z23+++L = Stadt, SERIALNUMBER = 1, C = DE,OU = Firma GmbH, O = SM-PKI-DE,CN = Firma.EMT.Erweiterung:X:X:X:X'",
           "max": 1,
           "name": "Zertifikatsnutzer (Subject)",
           "nr": "00116",

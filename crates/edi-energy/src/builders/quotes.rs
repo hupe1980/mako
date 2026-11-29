@@ -245,7 +245,7 @@ impl<S, R> QuotesBuilder<S, R> {
         self
     }
 
-    /// Set the Prüfidentifikator (BGM DE 1004) — e.g. 15003 (ESA Angebot).
+    /// Set the offer’s Prüfidentifikator in `SG1 RFF+Z13`.
     pub fn pruefidentifikator(mut self, pid: u32) -> Self {
         self.inner.pruefidentifikator = Some(pid);
         self
@@ -368,7 +368,7 @@ impl<S, R> QuotesBuilder<S, R> {
         self
     }
 
-    /// Set the SG14 contact — emits `CTA+IC+:<name>` and `COM+<comm>:EM`.
+    /// Set the SG14 contact — emits `CTA+IC+:<name>` and the matching EM or TE channel.
     pub fn contact(mut self, name: impl Into<String>, comm: impl Into<String>) -> Self {
         self.inner.contact = Some((name.into(), comm.into()));
         self
@@ -480,7 +480,7 @@ impl<S, R> QuotesBuilder<S, R> {
         // sender's `SG11`.
         if let Some((name, comm)) = &self.inner.contact {
             emit_comp!(w, "CTA", ["IC"], ["", name]);
-            emit_comp!(w, "COM", [comm, "EM"]);
+            emit_comp!(w, "COM", [comm, super::contact_channel(comm)?]);
         }
         if let Some(id) = &self.inner.receiver_id {
             emit_comp!(

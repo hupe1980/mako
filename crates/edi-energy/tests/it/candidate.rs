@@ -15,14 +15,16 @@ const MIG: &str = include_str!("../../profiles/utilmd/fv20261001/mig.json");
 const AHB: &str = include_str!("../../profiles/utilmd/fv20261001/ahb.json");
 
 fn manifest(changed: &[u32]) -> String {
+    let sources = [MIG, AHB].map(|text| {
+        let doc: serde_json::Value = serde_json::from_str(text).unwrap();
+        json!({"file": doc["source"]["file"], "sha256": doc["source"]["sha256"]})
+    });
     json!({
         "message_type": "UTILMD",
         "fv": "fv20270401",
         "status": "Konsultationsfassung",
         "against": "fv20261001",
-        "sources": [
-            { "file": "UTILMD_AHB_Strom_Konsultation.pdf", "sha256": "a".repeat(64) },
-        ],
+        "sources": sources,
         "changed_pids": changed,
         "added_pids": [],
         "removed_pids": [],
@@ -30,10 +32,30 @@ fn manifest(changed: &[u32]) -> String {
     .to_string()
 }
 
-/// The binding AHB with one condition on PID 55001 tightened: the first data
-/// element whose column admits two or more codes loses the first of them.
-/// Returns the AHB and the `(nr, de, code)` it removed.
-fn tightened() -> (String, (String, String, String)) {
+#[test]
+fn the_manifest_identifies_both_extracted_sources_in_either_order() {
+    let mut doc: Value = serde_json::from_str(&manifest(&[])).unwrap();
+    doc["sources"].as_array_mut().unwrap().reverse();
+    Candidate::from_json(&doc.to_string(), MIG, AHB).unwrap();
+    let sources = doc["sources"].clone();
+    for invalid in [
+        json!([sources[0]]),
+        json!([sources[0], sources[1], sources[1]]),
+        json!([sources[0], {"file": sources[1]["file"], "sha256": "a".repeat(64)}]),
+        json!([sources[0], {"file": "other.pdf", "sha256": sources[1]["sha256"]}]),
+    ] {
+        doc["sources"] = invalid;
+        assert!(
+            Candidate::from_json(&doc.to_string(), MIG, AHB)
+                .unwrap_err()
+                .to_string()
+                .contains("sources")
+        );
+    }
+}
+
+/// The candidate admits only the BDEW agency for the sender of PID 55001.
+fn tightened() -> String {
     let mut ahb: Value = serde_json::from_str(AHB).expect("the binding AHB parses");
     let af = ahb["anwendungsfaelle"]
         .as_array_mut()
@@ -45,24 +67,13 @@ fn tightened() -> (String, (String, String, String)) {
         .as_array_mut()
         .expect("element rules")
         .iter_mut()
-        .find(|e| {
-            e["operands"]
-                .as_array()
-                .is_some_and(|o| o.iter().filter(|o| o["code"].is_string()).count() >= 2)
-        })
-        .expect("a 55001 data element with a choice of codes");
-    let nr = rule["nr"].as_str().unwrap_or_default().to_owned();
-    let de = rule["de"].as_str().unwrap_or_default().to_owned();
-    let operands = rule["operands"].as_array_mut().expect("operands");
-    let at = operands
-        .iter()
-        .position(|o| o["code"].is_string())
-        .expect("a code");
-    let code = operands.remove(at)["code"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
-    (ahb.to_string(), (nr, de, code))
+        .find(|e| e["nr"] == "00008" && e["de"] == "3055")
+        .expect("sender agency");
+    rule["operands"]
+        .as_array_mut()
+        .expect("operands")
+        .retain(|o| o["code"] != "9");
+    ahb.to_string()
 }
 
 fn binding() -> &'static edi_energy::Profile {
@@ -104,12 +115,21 @@ fn compare_all(candidate: &Candidate, corpus: &[Vec<u8>]) -> Vec<(usize, Compari
 /// meets it and the 55002 message are not.
 #[test]
 fn a_tightened_condition_lists_exactly_the_messages_it_refuses() {
-    let (ahb, (nr, de, code)) = tightened();
+    let ahb = tightened();
     let candidate =
         Candidate::from_json(&manifest(&[55001]), MIG, &ahb).expect("the candidate loads");
 
     let violating = interchange(binding(), 55001);
-    let meeting = interchange(candidate.profile(), 55001);
+    let profile = candidate.profile();
+    let meeting = profile
+        .skeleton_interchange(
+            profile.anwendungsfall(55001).unwrap(),
+            &SkeletonParties {
+                sender: "9900357000004".into(),
+                ..SkeletonParties::default()
+            },
+        )
+        .unwrap();
     let other_pid = interchange(binding(), 55002);
     let results = compare_all(&candidate, &[violating, meeting, other_pid]);
 
@@ -123,13 +143,13 @@ fn a_tightened_condition_lists_exactly_the_messages_it_refuses() {
     assert_eq!(
         worse.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
         [0],
-        "only the message using the removed code {code} ({nr} DE {de}) is listed: {results:?}"
+        "only the message using the removed GS1 sender agency is listed: {results:?}"
     );
     let refusal = &worse[0].1[0];
     let rule = refusal.rule_id.as_deref().unwrap_or_default();
-    assert!(
-        rule.contains(&nr),
-        "the refusal names the tightened place {nr}: {refusal:?}"
+    assert_eq!(
+        rule, "AHB-55001-00008-NAD-3055-CODE",
+        "the refusal names the tightened sender agency: {refusal:?}"
     );
     assert!(refusal.segment_position.is_some(), "{refusal:?}");
     assert!(

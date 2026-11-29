@@ -183,6 +183,7 @@ fn the_short_form_trees_have_their_own_numbering() {
 #[test]
 fn a_whole_list_refusal_carries_no_positions() {
     let positionen = [Korrekturposition {
+        referenz_vorgangsnummer: Some("ORIGINAL-1".to_owned()),
         malo: "51238696781".into(),
         grund: Korrekturgrund::Entfallen,
     }];
@@ -220,6 +221,7 @@ fn an_empty_korrekturliste_is_still_an_answer() {
 #[test]
 fn the_same_grund_gets_a_different_code_in_each_tree() {
     let positionen = [Korrekturposition {
+        referenz_vorgangsnummer: Some("ORIGINAL-1".to_owned()),
         malo: "51238696781".into(),
         grund: Korrekturgrund::DatenFehlerhaft,
     }];
@@ -248,6 +250,7 @@ fn the_same_grund_gets_a_different_code_in_each_tree() {
 #[test]
 fn a_grund_a_tree_does_not_publish_escalates() {
     let positionen = [Korrekturposition {
+        referenz_vorgangsnummer: Some("ORIGINAL-1".to_owned()),
         malo: "51238696781".into(),
         grund: Korrekturgrund::Ergaenzt,
     }];

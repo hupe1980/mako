@@ -158,22 +158,20 @@ pub(crate) async fn build_quantities(
                 Some(resolve_strom_meter(req, malo_id, period_from, period_to, edmd).await?);
             let allocation = edmd
                 .get_sharing_allocation(malo_id, period_from, period_to)
-                .await
-                .map_err(|e| BillingError::upstream("edmd", format!("sharing allocation: {e}")))?
-                .filter(|a| a.interval_count > 0)
+                .await?
                 .ok_or_else(|| {
                     BillingError::unprocessable(
                         "SHARING_ALLOCATION_MISSING",
                         format!(
                             "§42c EnWG: edmd holds no community allocation for MaLo {malo_id} \
                              in {period_from}..{period_to} — no COMMUNITY_SHARE rule names \
-                             it, or the plant reported no quarter hour. Billed without it, \
+                             it. Billed without it, \
                              the invoice would charge the full supply and drop the \
                              community credit."
                         ),
                     )
                 })?;
-            q.energy_share = Some(allocation.share);
+            q.energy_share = Some(allocation);
         }
         other => {
             // Every `Product` variant is named above. A category that is not is
@@ -1788,22 +1786,35 @@ mod sharing_allocation_tests {
 
     /// An edmd that knows the participant `51238696012` and no other MaLo.
     async fn edmd() -> String {
+        allocation_server(
+            axum::http::StatusCode::OK,
+            serde_json::json!({
+                "malo_id": "51238696012",
+                "community_id": "DE0001234567890000000000000000001",
+                "interval_count": 2976,
+                "allocated_kwh": "123.456789",
+                "total_production_kwh": "900",
+            }),
+        )
+        .await
+    }
+
+    async fn allocation_server(
+        status: axum::http::StatusCode,
+        response: serde_json::Value,
+    ) -> String {
         use axum::routing::get;
         let app = axum::Router::new().route(
             "/api/v1/sharing/participants/{malo_id}/allocation",
             get(
-                |axum::extract::Path(malo): axum::extract::Path<String>| async move {
-                    if malo == "51238696012" {
-                        axum::Json(serde_json::json!({
-                            "malo_id": malo,
-                            "community_id": "DE0001234567890000000000000000001",
-                            "interval_count": 2976,
-                            "allocated_kwh": "123.456789",
-                            "total_production_kwh": "900",
-                        }))
-                        .into_response()
-                    } else {
-                        axum::http::StatusCode::NOT_FOUND.into_response()
+                move |axum::extract::Path(malo): axum::extract::Path<String>| {
+                    let body = response.clone();
+                    async move {
+                        if malo == "51238696012" {
+                            (status, axum::Json(body)).into_response()
+                        } else {
+                            axum::http::StatusCode::NOT_FOUND.into_response()
+                        }
                     }
                 },
             ),
@@ -1903,6 +1914,58 @@ mod sharing_allocation_tests {
         .await
         .expect_err("no allocation, no invoice");
         assert_eq!(err.code(), "SHARING_ALLOCATION_MISSING");
+    }
+
+    #[tokio::test]
+    async fn an_incomplete_or_refused_allocation_never_becomes_an_invoice_credit() {
+        use axum::http::StatusCode;
+        use serde_json::json;
+        let day = date!(2026 - 10 - 25);
+        let unavailable = json!({"code":"sharing_quarter_unavailable","melo_id":"DE0001234567890000000000000000001",
+            "interval_from":"2026-10-25T01:00:00Z","direction":"EXPORT"});
+        let url = allocation_server(StatusCode::UNPROCESSABLE_ENTITY, unavailable).await;
+        let err = build_quantities(&deps(&url), &sharing(), &req(), "51238696012", day, day)
+            .await
+            .expect_err("a refused quarter prevents the credit");
+        assert_eq!(err.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(err.code(), "SHARING_ALLOCATION_INCOMPLETE");
+        assert_eq!(err.body()["error"]["interval_from"], "2026-10-25T01:00:00Z");
+        let url = allocation_server(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({"code":"sharing_roster_changes", "virtual_malo_id":"10001234558",
+                    "community_id":"DE0001234567890000000000000000001","valid_from":"2026-10-25"}),
+        )
+        .await;
+        let err = build_quantities(&deps(&url), &sharing(), &req(), "51238696012", day, day)
+            .await
+            .expect_err("a changing roster prevents the credit");
+        assert_eq!(err.code(), "SHARING_ALLOCATION_REFUSED");
+        assert_eq!(err.body()["error"]["valid_from"], "2026-10-25");
+        assert_eq!(err.body()["error"]["virtual_malo_id"], "10001234558");
+        let url = allocation_server(
+            StatusCode::OK,
+            json!({"interval_count":96,"allocated_kwh":"0"}),
+        )
+        .await;
+        let err = build_quantities(&deps(&url), &sharing(), &req(), "51238696012", day, day)
+            .await
+            .expect_err("the autumn clock change requires 100 quarters");
+        assert_eq!(err.code(), "SHARING_ALLOCATION_INCOMPLETE");
+        assert_eq!(err.body()["error"]["expected_intervals"], 100);
+        let url = allocation_server(
+            StatusCode::OK,
+            json!({"interval_count":100,"allocated_kwh":"0"}),
+        )
+        .await;
+        let q = build_quantities(&deps(&url), &sharing(), &req(), "51238696012", day, day)
+            .await
+            .expect("complete zero generation is billable");
+        assert_eq!(q.energy_share.unwrap().allocated_kwh, dec!(0));
+        let url = allocation_server(StatusCode::SERVICE_UNAVAILABLE, json!({})).await;
+        let err = build_quantities(&deps(&url), &sharing(), &req(), "51238696012", day, day)
+            .await
+            .expect_err("an unavailable source stops the invoice");
+        assert_eq!(err.code(), "UPSTREAM_UNAVAILABLE");
     }
 
     /// **Invariant: the share edmd allocates is the credit on the invoice, and

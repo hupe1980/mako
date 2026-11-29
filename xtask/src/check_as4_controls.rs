@@ -2,7 +2,7 @@
 //!
 //! The AS4 port is the only door a counterparty knocks on directly, and every
 //! control on it fails in the same quiet way: the code exists, reads as though
-//! it runs, and does not. `asx-rs` 0.19 owns the cryptography, mutual TLS and
+//! it runs, and does not. `asx` 0.21 owns the cryptography, mutual TLS and
 //! the certificate rules — `Profile::bdew()` cannot be relaxed — so what remains
 //! on mako's side is the call sites that make the library's checks apply to the
 //! deployment that boots, and the settlement order the inbox depends on.
@@ -37,7 +37,7 @@
 //!    not preceded by an awaited dead-letter write. A permanent refusal
 //!    answers `EBMS:0004`, which the sender does not retry; without the dead
 //!    letter the message is gone and nobody holds a record of it.
-//! 8. An `asx-rs` pin in `fuzz/Cargo.toml` other than the workspace's. The
+//! 8. An `asx` pin in `fuzz/Cargo.toml` other than the workspace's. The
 //!    fuzz crate is excluded from the workspace, so nothing else compares the
 //!    two, and a fuzz run against another version is a green signal about an
 //!    inbound parser nobody deploys.
@@ -73,7 +73,7 @@ const REQUIRED: &[Required] = &[
     Required {
         file: "services/makod/src/transport/as4_clients.rs",
         needle: "configure(builder).build()",
-        reason: "`build()` is where asx-rs validates the identity against the BDEW profile; a \
+        reason: "`build()` is where asx validates the identity against the BDEW profile; a \
                  client assembled without it is never checked",
     },
     Required {
@@ -93,7 +93,7 @@ const REQUIRED: &[Required] = &[
         file: "crates/mako-as4/src/identity.rs",
         needle: ".max_message_bytes(crate::constants::MAX_MESSAGE_BYTES)",
         reason: "the message size cap bounds what one request makes the inbox buffer and what \
-                 its payloads may decompress to; without it the cap is asx-rs's 256 MiB ceiling",
+                 its payloads may decompress to; without it the cap is asx's 256 MiB ceiling",
     },
     Required {
         file: "services/makod/src/transport/as4_sender.rs",
@@ -216,7 +216,7 @@ pub fn run(workspace_root: &Path) -> bool {
         }
     }
 
-    // Rule 8 — the fuzz crate fuzzes the asx-rs that ships.
+    // Rule 8 — the fuzz crate fuzzes the asx that ships.
     let manifests = ["Cargo.toml", "fuzz/Cargo.toml"];
     let pins: Vec<Option<String>> = manifests
         .iter()
@@ -226,7 +226,7 @@ pub fn run(workspace_root: &Path) -> bool {
         checked += 1;
         if workspace.is_empty() || workspace != fuzz {
             findings.push(format!(
-                "fuzz/Cargo.toml pins asx-rs {fuzz:?}, the workspace (Cargo.toml) {workspace:?}.\n      \
+                "fuzz/Cargo.toml pins asx {fuzz:?}, the workspace (Cargo.toml) {workspace:?}.\n      \
                  The fuzz run must exercise the AS4 inbound parser that ships: pin the same \
                  version."
             ));
@@ -308,11 +308,13 @@ fn awaited_reject(window: &str) -> bool {
         .is_some_and(|at| flat[at..].contains(".await"))
 }
 
-/// The `version` of the `asx-rs` dependency line in a manifest.
+/// The `version` of the `asx` dependency line in a manifest.
 fn asx_pin(manifest: &str) -> Option<String> {
-    let line = manifest
-        .lines()
-        .find(|l| l.trim_start().starts_with("asx-rs") && l.contains("version"))?;
+    let line = manifest.lines().find(|l| {
+        l.split_once('=')
+            .is_some_and(|(key, _)| key.trim() == "asx")
+            && l.contains("version")
+    })?;
     let after = &line[line.find("version")?..];
     let start = after.find('"')? + 1;
     let len = after[start..].find('"')?;
@@ -369,11 +371,11 @@ mod tests {
         w("services/makod/src/startup/servers.rs", servers);
         w(
             "Cargo.toml",
-            "asx-rs           = { version = \"0.17\", default-features = false }\n",
+            "asx           = { version = \"0.17\", default-features = false }\n",
         );
         w(
             "fuzz/Cargo.toml",
-            "asx-rs = { version = \"0.17\", features = [\"test-util\"] }\n",
+            "asx = { version = \"0.17\", features = [\"test-util\"] }\n",
         );
         dir
     }
@@ -452,20 +454,20 @@ mod tests {
         );
     }
 
-    /// A fuzz crate pinned to another asx-rs than the workspace is refused,
+    /// A fuzz crate pinned to another asx than the workspace is refused,
     /// and the finding names both versions.
     #[test]
     fn a_fuzz_pin_off_the_workspace_pin_is_refused() {
         let dir = tree("fuzz-pin", HANDLER_OK, "");
         std::fs::write(
             dir.join("fuzz/Cargo.toml"),
-            "asx-rs = { version = \"0.13\", features = [\"test-util\"] }\n",
+            "asx = { version = \"0.13\", features = [\"test-util\"] }\n",
         )
         .unwrap();
         assert!(!run(&dir), "a differing fuzz pin must be refused");
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(
-            asx_pin("asx-rs = { version = \"0.13\" }\n").as_deref(),
+            asx_pin("asx = { version = \"0.13\" }\n").as_deref(),
             Some("0.13")
         );
     }

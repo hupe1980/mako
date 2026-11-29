@@ -140,6 +140,16 @@ domain_id!(
     "Messlokations-ID — metering point identifier (33 chars, country-code prefixed)"
 );
 
+/// One price reference for the LF's installation notice (IFTSTA AHB 2.1 Kap. 6.7, S. 34).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Preisreferenz {
+    /// RFF+Z17, the price list's Preisschlüsselstamm.
+    Preisschluesselstamm(String),
+    /// RFF+Z45, the Artikel-ID.
+    ArtikelId(String),
+}
+
 domain_id!(
     /// Market-participant identifier (Marktpartner-Code).
     ///

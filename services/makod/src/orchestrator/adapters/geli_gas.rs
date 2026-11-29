@@ -5,6 +5,84 @@
 use super::*;
 // ── GeLi Gas ORDERS Sperrung NB-side (PIDs 17115, 17116, 17117) ──────────────
 
+/// Preserve the LF's statements in the first Vorgang, scoped to their MIG groups.
+fn anmeldung_fakten(
+    message: &edi_energy::messages::utilmd::UtilmdMessage,
+) -> mako_engine::lf_vorgang::GasAnmeldefakten {
+    use mako_engine::payload::{Stammdaten, StammdatenBlock, StammdatenSegment};
+    let mut facts = Stammdaten::default();
+    let mut z01 = Vec::new();
+    // UTILMD AHB Gas 1.2, chapter 5.6, p. 48: SG4 STS+Z17 marks a fixed-term Anmeldung.
+    let mut befristet = message.transactions().first().is_some_and(|first| {
+        first
+            .sts
+            .iter()
+            .any(|status| status.category.as_deref() == Some("Z17"))
+    });
+    let mut section = "";
+    let mut characteristic = "";
+    for seg in message
+        .segments()
+        .iter()
+        .skip_while(|s| s.tag != "IDE")
+        .skip(1)
+        .take_while(|s| s.tag != "IDE" && s.tag != "UNT")
+    {
+        let q = seg.element_str(0).unwrap_or("");
+        let value = || StammdatenSegment {
+            tag: seg.tag.to_string(),
+            elemente: seg
+                .elements
+                .iter()
+                .map(|e| e.components().map(str::to_owned).collect())
+                .collect(),
+        };
+        match seg.tag.as_ref() {
+            "SEQ" | "NAD" => {
+                section = q;
+                characteristic = "";
+            }
+            "RFF" if !matches!(section, "Z09" | "Z04" | "Z05") => section = q,
+            _ => {}
+        }
+        match (section, seg.tag.as_ref()) {
+            ("", "DTM") if q == "93" => befristet = true,
+            ("Z18", "DTM") if q == "Z20" => facts.sg6.push(value()),
+            ("Z01", "CCI") => {
+                characteristic = if q == "Z19" {
+                    "bilanzkreis"
+                } else if seg.element_str(2) == Some("Z88") {
+                    "netznutzung"
+                } else {
+                    ""
+                };
+                if characteristic == "bilanzkreis" {
+                    z01.push(value());
+                }
+            }
+            ("Z01", "CAV")
+                if characteristic == "bilanzkreis"
+                    || (characteristic == "netznutzung" && matches!(q, "Z73" | "Z74")) =>
+            {
+                z01.push(value())
+            }
+            ("Z09" | "Z04" | "Z05", "NAD") => facts.sg12.push(value()),
+            ("Z09", "RFF") if q == "AVC" => facts.sg12.push(value()),
+            ("Z05", "RFF") if q == "Z19" => facts.sg12.push(value()),
+            _ => {}
+        }
+    }
+    facts.bloecke.push(StammdatenBlock {
+        seq: "Z01".into(),
+        zeitraum_id: None,
+        segmente: z01,
+    });
+    mako_engine::lf_vorgang::GasAnmeldefakten {
+        befristet,
+        stammdaten: facts,
+    }
+}
+
 /// Build an [`AdapterRegistry`] for [`GeliGasSperrungNbWorkflow`].
 ///
 /// Extracts ORDERS fields from an inbound Gas-Sperrauftrag / Gas-Entsperrauftrag
@@ -266,7 +344,13 @@ pub fn geli_gas_registry(
                 // Transaktionsgrund *and* its Ergänzung, the Vorgangsnummer,
                 // `DTM+154` and `DTM+471`. Reading the Grund alone escalated
                 // every Gas answer at Prüfschritt 10.
-                vorgang: Box::new(super::lf_vorgangsdaten(u)?),
+                vorgang: Box::new({
+                    let mut vorgang = super::lf_vorgangsdaten(u)?;
+                    if pid.as_u32() == 44_001 {
+                        vorgang.gas_anmeldung = Some(Box::new(anmeldung_fakten(u)));
+                    }
+                    vorgang
+                }),
                 // No gas-quality characteristic exists in UTILMD G; see
                 // `extract_gasqualitaet`. Always `None` until an AHB defines one.
                 gasqualitaet: extract_gasqualitaet(u.segments()).map(str::to_owned),
@@ -290,11 +374,13 @@ pub fn geli_gas_registry(
 /// Built as an Anfrage instead (`ReceiveUtilmd`), the answer is refused inside
 /// the workflow and the GNB's process never records what the LF said.
 #[must_use]
-pub fn geli_gas_gnb_antwort_registry() -> AdapterRegistry<GeliGasSupplierChangeWorkflow> {
+pub fn geli_gas_gnb_antwort_registry(
+    received_at: time::OffsetDateTime,
+) -> AdapterRegistry<GeliGasSupplierChangeWorkflow> {
     let mut registry = AdapterRegistry::new();
     registry.register(FnAdapter::new(
         is_known_fv,
-        |raw: &dyn Any, _fv: &FormatVersion| {
+        move |raw: &dyn Any, _fv: &FormatVersion| {
             let msg = raw.downcast_ref::<AnyMessage>().ok_or_else(|| {
                 EngineError::Deserialization(
                     "expected AnyMessage for GeLi Gas GNB-Antwort adapter".into(),
@@ -323,6 +409,7 @@ pub fn geli_gas_gnb_antwort_registry() -> AdapterRegistry<GeliGasSupplierChangeW
             })?;
             let first_tx = u.transactions().first();
             Ok(GasSupplierChangeCommand::ReceiveGnbAntwort {
+                antwort_tag: mako_fristen::berlin_date(received_at),
                 response_pid: pid,
                 accepted,
                 reason: first_tx

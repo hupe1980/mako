@@ -77,7 +77,7 @@ What an implementer needs beyond the snippet:
 | `json` | `Json`, `Lenient`, `nur_json` | request bodies; an undeclared key is a 422 naming its JSON path; a state-changing route without a body still requires `application/json` (`415 json_required`) |
 | `headers`, `dates` | `single_str`, `parse_iso_date` | a repeated header and a malformed date are refused by name |
 | `config` | `load_config`, `DatabaseConfig`, `HttpConfig` | layered TOML and environment config |
-| `webhook` | `sign`, `sign_all`, `signing_key`, `headers`, `verify_request` | [Standard Webhooks](https://www.standardwebhooks.com/): `webhook-signature: v1,<base64>` over `{id}.{timestamp}.{body}` |
+| `webhook` | `sign`, `sign_all`, `signing_key`, `headers`, `verify_request`, `verify_retained_record` | Signs UTF-8 bodies and verifies HTTP deliveries and retained Kafka records with the [Standard Webhooks SDK](https://docs.rs/standardwebhooks/). |
 | `cloudevent` | `CloudEvent`, `CloudEvent::typed`, `EventPayload`, `source`, `post_ce_with_retry` | CloudEvents 1.0 envelope, a payload bound to its type and schema (`dataschema`), the signed, retried publisher |
 | `outbox` | `enqueue`, `enqueue_ordered`, `OutboxWorker`, `ensure_schema` | transactional outbox in commit order (`txid`, `seq`) with an ordering key, drained by a worker |
 | `subscriptions` | `Subscriptions`, `SubscriptionsConfig`, `Partner` | webhook endpoints, signed fan-out ordered per key, rotation, replay and `GET /api/v1/events` on the outbox (features `cedar` + `oidc`) |
@@ -85,7 +85,7 @@ What an implementer needs beyond the snippet:
 | `page` | `PageQuery`, `Page`, `capped_count` | keyset pagination: `limit` ≤ 200, a cursor bound to its filter |
 | `oidc`, `cedar`, `mcp_auth` | `OidcVerifier`, `Claims`, `CedarEnforcer`, `McpAuth` | authentication and Cedar authorisation |
 | `mcp`, `mcp_snapshot` | `REVISIONS` | the MCP revisions served; the pinned tool contract |
-| `telemetry`, `metrics` | `init_tracing`, `init_metrics` | JSON logs, OTLP export, Prometheus |
+| `telemetry`, `metrics` | `init_tracing`, `init_metrics` | JSON logs, OTLP export, Prometheus. The `rmcp` info ceiling applies with every `RUST_LOG` setting. |
 | `builder`, `health`, `http`, `shutdown` | `ServiceBuilder`, `health_routes`, `default_client` | router, probes, HTTP client, SIGINT/SIGTERM |
 | `rate_limit`, `worker_lock` | `RateLimitConfig` | GCRA limiting; one runner per periodic worker across replicas |
 | `schema_check`, `sql` | `check_values_in`, `dynamic` | hold a SQL `CHECK` list against Rust; the one runtime-SQL assertion |

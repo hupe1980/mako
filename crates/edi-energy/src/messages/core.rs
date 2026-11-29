@@ -31,10 +31,7 @@ pub(crate) struct MessageCore {
     /// Release derived from `assoc_code`, cached at construction time to avoid
     /// re-allocating `Box<str>` + `ReleaseKind::parse` on every `validate()` call.
     pub(crate) release: Option<Release>,
-    /// Prüfidentifikator extracted at parse time.
-    ///
-    /// For most message types this comes from BGM element 1 (DE 1004).
-    /// For COMDIS it is extracted from the top-level `RFF+Z13` reference.
+    /// Prüfidentifikator detected during parsing.
     pub(crate) pruefidentifikator: Option<u32>,
     /// The resolved message type discriminant.
     pub(crate) message_type: MessageType,
@@ -252,7 +249,12 @@ impl MessageCore {
                         tracing::debug!(warnings = warning_count, "validation passed");
                     }
                 }
-                let mut report_out = EdiEnergyReport::new_with_pid(report, self.pruefidentifikator)
+                let column = crate::profile::validate::column_pid(
+                    profile,
+                    &message_segments,
+                    self.pruefidentifikator,
+                );
+                let mut report_out = EdiEnergyReport::new_with_pid(report, column)
                     .with_profile_meta(profile.release().clone(), Some(profile.ahb_version()));
                 if let Some(hdr) = interchange_header {
                     report_out = report_out.with_interchange_header(hdr);

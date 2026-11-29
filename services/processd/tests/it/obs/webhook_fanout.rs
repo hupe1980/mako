@@ -123,7 +123,7 @@ async fn one_sperrauftrag_delivery_projects_and_queues() {
     let (marktd, _) = unavailable_marktd().await;
     let base = processd(pool.clone(), &marktd).await;
     let process = "00000000-0000-4000-8000-0000000017a1";
-    let event = initiated(
+    let mut event = initiated(
         process,
         17_115,
         serde_json::json!({
@@ -133,6 +133,10 @@ async fn one_sperrauftrag_delivery_projects_and_queues() {
         }),
     );
 
+    event["time"] = serde_json::Value::Null;
+    assert_eq!(post(&base, &event).await, reqwest::StatusCode::BAD_REQUEST);
+    assert_eq!(projected_pid(&pool, process).await, None);
+    event["time"] = "2026-08-13T22:30:00Z".into();
     assert_eq!(post(&base, &event).await, reqwest::StatusCode::CREATED);
     assert_eq!(projected_pid(&pool, process).await, Some(17_115));
     let orders: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sperr_orders WHERE process_id = $1")
@@ -153,6 +157,22 @@ async fn one_sperrauftrag_delivery_projects_and_queues() {
     assert_eq!(
         rows, 2,
         "a redelivery duplicates neither the order nor the projection"
+    );
+    let (id, tenant, received, within, latest): (uuid::Uuid, String, time::OffsetDateTime, bool, time::Date) = sqlx::query_as(
+        "SELECT id, tenant, created_at, vorlauffrist_eingehalten, vorlauffrist_spaetester_ut FROM sperr_orders WHERE process_id = $1"
+    ).bind(process).fetch_one(&pool).await.unwrap();
+    assert_eq!(received, time::macros::datetime!(2026-08-13 22:30 UTC));
+    assert_eq!(latest, time::macros::date!(2026 - 08 - 14));
+    assert!(within);
+    use processd::{config::ProcessdPolicy, sperr::pg};
+    let row = pg::fetch_order_pg(&pool, id, &tenant)
+        .await
+        .unwrap()
+        .unwrap();
+    let view = pg::SperrOrderView::new(row, &ProcessdPolicy::default().msb_vorlauf_lesart);
+    assert_eq!(
+        view.msb_fenster.unwrap().fruehester_sperrtermin,
+        time::macros::date!(2026 - 08 - 24)
     );
 }
 

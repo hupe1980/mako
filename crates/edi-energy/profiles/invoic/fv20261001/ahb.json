@@ -16595,8 +16595,8 @@
     "47": "Wenn IMD++Z43 vorhanden",
     "48": "Wenn IMD++Z44 vorhanden",
     "49": "Wenn IMD++Z43 und IMD+Z44 nicht vorhanden",
-    "492": "Wenn MP-ID in NAD+MR (Nachrichtenempfänge r) aus Sparte Strom",
-    "493": "Wenn MP-ID in NAD+MR (Nachrichtenempfänge r) aus Sparte Gas",
+    "492": "Wenn MP-ID in NAD+MR (Nachrichtenempfänger) aus Sparte Strom",
+    "493": "Wenn MP-ID in NAD+MR (Nachrichtenempfänger) aus Sparte Gas",
     "5": "Wenn NAD+MR DE3207 <> \"DE\"",
     "50": "Wenn IMD++SOR nicht vorhanden",
     "501": "Hinweis: Dokumentennummer der ORDERS",
@@ -16612,7 +16612,7 @@
     "513": "Hinweis: Hier ist das Ergebnis der Multiplikation von MOA+25 mit PCD+3 anzugeben.",
     "514": "Hinweis: Dokumentennummer der Lieferschein- MSCONS",
     "515": "Hinweis: BGM DE1004 aus INVOIC-Nachricht, die storniert werden soll",
-    "516": "Hinweis: Ein Lieferschein zu einer Rechnung ist für alle Abrechnungszeiträum e, die erstmals nach dem 1.12.2019 abgerechnet werden und für alle Abrechnungszeiträum e, für die sich nach dem 1.12.2019 geänderte Mengen oder Leistungswerte ergeben, nötig.",
+    "516": "Hinweis: Ein Lieferschein zu einer Rechnung ist für alle Abrechnungszeiträume, die erstmals nach dem 1.12.2019 abgerechnet werden und für alle Abrechnungszeiträume, für die sich nach dem 1.12.2019 geänderte Mengen oder Leistungswerte ergeben, nötig.",
     "517": "Hinweis: Dokumentennummer der PDF-Kapazitätsrechnung",
     "518": "Hinweis: Im Fall der Stornierung des Auftrags der Unterbrechung: Der Tag an dem der NB die Stornierung empfangen hat Bei erfolgreicher Sperrung: Tag der durchgeführten Sperrung Bei erfolgloser Sperrung: Letzter Sperrversuchstag",
     "519": "Hinweis: Stornierte Abschlagsrechnungen sind nicht aufzuführen",
@@ -16640,7 +16640,7 @@
     "67": "Es sind nur die Artikelnummern erlaubt, die im Kapitel 2 „Codeliste der Artikelnummer“ in der Codeliste der Artikelnummern und Artikel-ID ein „X“ für den entsprechenden Prüfidentifikator haben.",
     "68": "Es sind nur die Artikel-ID erlaubt, die im Kapitel 3 „Codeliste der Gruppenartikel-ID und Artikel-ID“ in der Codeliste der Artikelnummern und Artikel-ID ein „X“ in der Spalte „INVOIC Codeverwendung“ haben.",
     "69": "Es sind nur die Artikel-ID erlaubt, die im Kapitel 3 „Codeliste der Gruppenartikel-ID und Artikel-ID“ in der Codeliste der Artikelnummern und Artikel-ID ein „SOR“ in der Spalte „INVOIC Codeverwendung“ haben.",
-    "7": "Sofern keine Großkundenpostleitza hl verwendet wird",
+    "7": "Sofern keine Großkundenpostleitzahl verwendet wird",
     "70": "Wenn IMD++Z45 nicht vorhanden",
     "71": "Wenn DTM+155 (Abrechnungszeitraum Beginn) ≥ 1.1.2024 0:00 gesetzlicher deutscher Zeit",
     "72": "Wenn MP-ID in NAD+MR in der Rolle LF",
@@ -16691,6 +16691,7 @@
   "schema_version": 2,
   "source": {
     "file": "INVOIC_AHB_1.0b.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "6f8218ab4c84e593306d32ee80267bae81ce44532d1255fcae2bd20d2ca3de5a",
     "title": "INVOIC AHB 1.0b"
   }

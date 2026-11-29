@@ -128,7 +128,9 @@ class TestAcknowledgements:
         assert "BGM+313" in text, "an error APERAK is a Verarbeitbarkeitsfehlermeldung"
 
     def test_a_positive_aperak_is_an_anerkennungsmeldung(self, anmeldung):
-        assert b"BGM+312" in build_aperak_for(anmeldung, on=ON)
+        receipt = build_aperak_for(anmeldung, on=ON)
+        assert b"BGM+312" in receipt
+        assert assert_edifact_valid(receipt, on=ON).pruefidentifikator == 29002
 
     def test_a_contrl_echoes_the_datenaustauschreferenz(self, anmeldung):
         contrl = build_contrl_for(anmeldung, on=ON, accept=False)

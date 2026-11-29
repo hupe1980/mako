@@ -37,7 +37,7 @@ assert!(ctx.registered_workflows().contains(&mako_gpke::wechselprozesse::WORKFLO
 | Kündigung (LFN → LFA) | `kuendigung` | 55016 → 55017/55018 |
 | Stornierung | `stornierung` | 55022 → 55023/55024 |
 | Lieferende von NB an LF | `nb-lieferende`, `lf-abmeldung` | 55007 → 55008/55009 |
-| Beendigung der Zuordnung | `beendigung-zuordnung` | 55010 → 55011/55012 |
+| Beendigung der Zuordnung | `beendigung-zuordnung` | 55010 → 55011/55012, correlated by the issuing NB, responding LF and inquiry reference |
 | Ersatz-/Grundversorgung (§§ 36, 38 EnWG) | `eog` | 55013 → 55014/55015 |
 | Zuordnungsmeldungen | `zuordnungsmeldung`, `ankuendigung-zuordnung-lf` | 55036–55038, 55611; 55607 → 55608/55609 |
 | Neuanlage | `neuanlage` | 55600/55601 → 55602–55605 |

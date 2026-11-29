@@ -110,21 +110,17 @@ pub(super) async fn lesen(
 
 /// The Zuordnungsbeginn of a command as a date — `YYYY-MM-DD` or `YYYYMMDD`.
 pub(super) fn stichtag(process_date: &str) -> Result<time::Date, DispatchError> {
-    let digits: String = process_date
-        .chars()
-        .take(10)
-        .filter(char::is_ascii_digit)
-        .collect();
-    let parsed = (digits.len() == 8)
-        .then(|| {
-            time::Date::parse(
-                &digits,
-                time::macros::format_description!("[year][month][day]"),
-            )
-            .ok()
-        })
-        .flatten();
-    parsed.ok_or_else(|| {
+    time::Date::parse(
+        process_date,
+        time::macros::format_description!("[year]-[month]-[day]"),
+    )
+    .or_else(|_| {
+        time::Date::parse(
+            process_date,
+            time::macros::format_description!("[year][month][day]"),
+        )
+    })
+    .map_err(|_| {
         DispatchError::InvalidPayload(format!(
             "\"process_date\" {process_date:?} is not a date (YYYY-MM-DD or YYYYMMDD)"
         ))
@@ -205,6 +201,36 @@ fn edifact_findings(
     pending: &PendingOutbox,
     format_version: &mako_engine::version::FormatVersion,
 ) -> Result<Vec<String>, String> {
+    // The sender's role decides an AHB role Bedingung; this door knows it when
+    // the deployment plays one AHB role. A combined deployment leaves it
+    // undecided here, and the outbox's pre-send gate decides it per MP-ID.
+    let mut rollen = state
+        .configured_marktrollen
+        .iter()
+        .filter_map(|r| crate::party_registry::ahb_rolle(r));
+    let absender = rollen
+        .next()
+        .filter(|erste| rollen.all(|r| r == *erste))
+        .map(str::to_owned);
+    edifact_findings_for_roles(
+        state,
+        pending,
+        format_version,
+        mako_fristen::heute(),
+        &edi_energy::profile::Parteirollen {
+            absender,
+            empfaenger: None,
+        },
+    )
+}
+
+pub(super) fn edifact_findings_for_roles(
+    state: &CommandsApiState,
+    pending: &PendingOutbox,
+    format_version: &mako_engine::version::FormatVersion,
+    date: time::Date,
+    rollen: &edi_energy::profile::Parteirollen,
+) -> Result<Vec<String>, String> {
     use edi_energy::EdiEnergyMessage as _;
     use mako_engine::ids::{ConversationId, CorrelationId, EventId, ProcessId, StreamId};
     let registry = &*state.parties;
@@ -224,24 +250,10 @@ fn edifact_findings(
     let rendered = crate::orchestrator::edifact_renderer::render_to_wire_bytes(&msg, registry)
         .map_err(|e| e.to_string())?;
     let parsed = edi_energy::parse(&rendered.bytes).map_err(|e| e.to_string())?;
-    // The sender's role decides an AHB role Bedingung; this door knows it when
-    // the deployment plays one AHB role. A combined deployment leaves it
-    // undecided here, and the outbox's pre-send gate decides it per MP-ID.
-    let mut rollen = state
-        .configured_marktrollen
-        .iter()
-        .filter_map(|r| crate::party_registry::ahb_rolle(r));
-    let absender = rollen
-        .next()
-        .filter(|erste| rollen.all(|r| r == *erste))
-        .map(str::to_owned);
     let report = parsed
         .validate_on_date_with_rollen(
-            mako_fristen::heute(),
-            &edi_energy::profile::Parteirollen {
-                absender,
-                empfaenger: None,
-            },
+            crate::edifact_renderer::outbound_profile_date(&msg, date),
+            rollen,
         )
         .map_err(|e| e.to_string())?;
     Ok(report
@@ -514,7 +526,7 @@ pub(super) fn gas_44013(
     sd: &MaloUtilmdStammdaten,
     transaktionsgrund: &str,
 ) -> Result<Stammdaten, DispatchError> {
-    gas_eog(sd, transaktionsgrund, None)
+    gas_zuordnung(sd, transaktionsgrund, None, None)
 }
 
 /// What the E/G Lieferant states on a Bestätigung EoG 44014 beside the
@@ -542,14 +554,47 @@ pub(super) fn gas_44014(
     transaktionsgrund: &str,
     lf: &LfEogFakten<'_>,
 ) -> Result<Stammdaten, DispatchError> {
-    gas_eog(sd, transaktionsgrund, Some(lf))
+    gas_zuordnung(sd, transaktionsgrund, Some(lf), None)
 }
 
-/// The shared body of [`gas_44013`] and [`gas_44014`].
-fn gas_eog(
+/// A 44002 combines the LF's original facts with the GNB's record on the Zuordnungsbeginn.
+pub(super) fn gas_44002(
+    sd: &MaloUtilmdStammdaten,
+    grund: &str,
+    lf: &Stammdaten,
+    fv: &mako_engine::version::FormatVersion,
+) -> Result<Stammdaten, DispatchError> {
+    let mut out = gas_zuordnung(sd, grund, None, Some(lf))?;
+    // UTILMD AHB Gas 1.1, chapter 5.6, p. 51, condition [19]. G1.2 omits DTM+155.
+    if fv
+        .date()
+        .is_some_and(|day| day < time::macros::date!(2026 - 10 - 01))
+    {
+        let start = sd
+            .netznutzung
+            .as_ref()
+            .and_then(|n| n.abrechnungsjahresbeginn)
+            .ok_or_else(|| DispatchError::StammdatenUnvollstaendig {
+                malo_id: sd.malo_id.clone(),
+                fehlend: vec!["abrechnungsjahresbeginn (SG6 DTM+155)".into()],
+            })?;
+        let instant = mako_fristen::tagesbeginn_utc(start, mako_fristen::Sparte::Gas);
+        let stamp = instant
+            .format(time::macros::format_description!(
+                "[year][month][day][hour][minute]+00"
+            ))
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        out.sg6
+            .insert(1, seg("DTM", vec![vec!["155", &stamp, "303"]]));
+    }
+    Ok(out)
+}
+
+fn gas_zuordnung(
     sd: &MaloUtilmdStammdaten,
     transaktionsgrund: &str,
     lf: Option<&LfEogFakten<'_>>,
+    anmeldung: Option<&Stammdaten>,
 ) -> Result<Stammdaten, DispatchError> {
     let mut f = Fehlend::default();
     let mut out = Stammdaten::default();
@@ -586,6 +631,9 @@ fn gas_eog(
         );
         if let (Some(termin), Some(jahr), Some(intervall)) = (termin, jahr, intervall) {
             out.sg6.push(seg("RFF", vec![vec!["Z18", &sd.malo_id]]));
+            if let Some(a) = anmeldung {
+                out.sg6.extend_from_slice(&a.sg6);
+            }
             if let Some(lf) = lf {
                 out.sg6.push(seg(
                     "DTM",
@@ -607,6 +655,20 @@ fn gas_eog(
     // `SG8 SEQ+Z01` Daten der Marktlokation — on a 44014 headed by the LF's
     // Bilanzkreis.
     let mut z01 = Vec::new();
+    let original = anmeldung
+        .and_then(|a| a.bloecke.first())
+        .map(|b| b.segmente.as_slice())
+        .unwrap_or_default();
+    let vertrag = |s: &StammdatenSegment| {
+        matches!(
+            s.elemente
+                .first()
+                .and_then(|v| v.first())
+                .map(String::as_str),
+            Some("Z74" | "Z73")
+        )
+    };
+    z01.extend(original.iter().filter(|s| !vertrag(s)).cloned());
     if let Some(lf) = lf {
         z01.push(seg("CCI", vec![vec!["Z19"], vec![], vec![lf.bilanzkreis]]));
     }
@@ -696,8 +758,12 @@ fn gas_eog(
         match n.abrechnungsvariante {
             Some(v) => {
                 z01.push(seg("CCI", vec![vec![], vec![], vec!["Z88"]]));
-                z01.push(seg("CAV", vec![vec!["Z74", "", "", "Z09"]]));
-                z01.push(seg("CAV", vec![vec!["Z73", "", "", "Z11"]]));
+                if anmeldung.is_some() {
+                    z01.extend(original.iter().filter(|s| vertrag(s)).cloned());
+                } else {
+                    z01.push(seg("CAV", vec![vec!["Z74", "", "", "Z09"]]));
+                    z01.push(seg("CAV", vec![vec!["Z73", "", "", "Z11"]]));
+                }
                 z01.push(seg("CAV", vec![vec!["ZB1", "", "", variante(v)]]));
             }
             None => f.push(
@@ -706,6 +772,7 @@ fn gas_eog(
         }
         match (n.betriebszustand, lf) {
             (_, Some(_)) => {}
+            (_, None) if anmeldung.is_some() => {}
             (Some(b), None) => z01.push(seg("CCI", vec![vec!["Z42"], vec![], vec![betrieb(b)]])),
             (None, None) => {
                 f.push("betriebszustand (SG10 CCI+Z42 Betriebszustand)".to_owned());
@@ -795,19 +862,65 @@ fn gas_eog(
     zaehler_bloecke.sort_by_key(|b| b.seq != "Z03");
     out.bloecke.extend(zaehler_bloecke);
 
-    kunde_und_anschrift(
-        sd,
-        transaktionsgrund,
-        Qualifier {
-            kunde: "Z09",
-            korrespondenz: "Z04",
-            marktlokation: Some("DP"),
-            ablesekarte: Some("Z05"),
-        },
-        &mut out,
-        &mut f,
-    );
-
+    if let Some(a) = anmeldung {
+        let cards_start = a
+            .sg12
+            .iter()
+            .position(|s| {
+                s.tag == "NAD"
+                    && s.elemente
+                        .first()
+                        .and_then(|v| v.first())
+                        .is_some_and(|q| q == "Z05")
+            })
+            .unwrap_or(a.sg12.len());
+        let (parties, cards) = a.sg12.split_at(cards_start);
+        out.sg12.extend_from_slice(parties);
+        if let Some(address) = f.need(
+            sd.anschrift.as_ref().and_then(anschrift_elemente),
+            "Marktlokationsanschrift (SG12 NAD+DP)",
+        ) {
+            out.sg12.push(nad("DP", vec![], vec![], Some(&address)));
+        }
+        let mut assigned = std::collections::BTreeSet::new();
+        for group in cards.split_inclusive(|s| s.tag == "RFF") {
+            let id = match group {
+                [card, reference] if card.tag == "NAD" && reference.tag == "RFF" => reference
+                    .elemente
+                    .first()
+                    .and_then(|v| v.get(1))
+                    .map(String::as_str),
+                [card] if card.tag == "NAD" && melos.len() == 1 => Some(melos[0].melo_id.as_str()),
+                _ => None,
+            };
+            if let Some(id) =
+                id.filter(|id| melos.iter().any(|m| m.melo_id == *id) && assigned.insert(*id))
+            {
+                out.sg12.push(group[0].clone());
+                out.sg12.push(seg("RFF", vec![vec!["Z19", id]]));
+            } else {
+                f.push("an unambiguous reading-card address for each Messlokation (SG12 NAD+Z05/RFF+Z19)".to_owned());
+            }
+        }
+        if assigned.len() != melos.len() {
+            f.push(
+                "missing reading-card address for a Messlokation (SG12 NAD+Z05/RFF+Z19)".to_owned(),
+            );
+        }
+    } else {
+        kunde_und_anschrift(
+            sd,
+            transaktionsgrund,
+            Qualifier {
+                kunde: "Z09",
+                korrespondenz: "Z04",
+                marktlokation: Some("DP"),
+                ablesekarte: Some("Z05"),
+            },
+            &mut out,
+            &mut f,
+        );
+    }
     f.refuse(&sd.malo_id)?;
     Ok(out)
 }

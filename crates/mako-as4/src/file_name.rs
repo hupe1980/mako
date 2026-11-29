@@ -10,7 +10,7 @@
 /// - `year`, `month`, `day` — the creation date **in UTC**
 /// - `dar` — the UNB DE0020 Datenaustauschreferenz
 ///
-/// The name rides the payload part (`Payload::named`); `asx-rs` refuses the
+/// The name rides the payload part (`Payload::named`); `asx` refuses the
 /// send when it is not a valid part file name rather than dropping it.
 #[must_use]
 pub fn uebertragungsdatei_name(

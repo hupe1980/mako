@@ -1,13 +1,6 @@
 {% extends "base.html" %}
 
-{#- ⚠ Guarded numbers. `services/makod/tests/it/published_counts.rs` reads this file
-    and requires the phrases "499 Prüfidentifikatoren" and "83 workflows" to
-    survive tag-stripping, so a number must stay immediately before its unit with
-    only markup between them. `e2e_ahb_rule_coverage_guard.rs` reads the AHB-rule
-    count out of the last <strong> element preceding the words it greps for in
-    the paragraph under the stats band — so neither that phrase nor a stand-in
-    number may appear anywhere earlier in this file, this comment included.
-    Restyle and rearrange freely; do not edit the values. -#}
+{# Scope figures are verified by the published count and AHB coverage tests. #}
 
 {% block content %}
 <section class="hero">
@@ -46,22 +39,18 @@
     <div><strong>6</strong><span>deployable roles</span></div>
   </div>
   <p class="stats-note wrap">Every one of the 483 Prüfidentifikatoren the BDEW
-    Anwendungsübersicht publishes is imported, and 461 of them are routed to a workflow. In all,
-    499 Prüfidentifikatoren are <em>routed</em>: those 461, five that AHB editions in force carry
-    beyond the overview, and 33 further DVGW gas codes BDEW does not publish. <strong>464</strong>
-    additionally carry validated AHB segment rules; the 35 that do not are the DVGW codes —
-    ALOCAT, NOMINT/NOMRES and SSQNOT ride <code>dvgw-edi</code>, for which no BDEW AHB exists.
-    The 22 published codes not routed are listed in the PID reference. A release that would shrink
-    any of these figures fails the build.</p>
+    Anwendungsübersicht publishes is imported. Of the 499 Prüfidentifikatoren routed,
+    461 appear in that overview, five more in binding AHB editions and 33 in DVGW formats.
+    <strong>464</strong> additionally carry validated AHB segment rules. See the
+    <a href="{{ get_url(path='@/docs/regulatory/pid-reference.md') | safe }}">PID reference</a>
+    for the 22 overview codes without a route.</p>
 </section>
 
 <section class="roles section-pad" aria-labelledby="who">
   <div class="wrap">
     <h2 id="who">Who runs this</h2>
-    <p class="section-lead">Every MaKo message names a Marktrolle on each end. The BDEW
-      Rollenmodell V2.2 defines twelve of them; these six carry the mass-market processes, their balancing and Redispatch 2.0.
-      A deployment declares the roles it plays and registers only their processes; which
-      principal may read which role's processes is a Cedar policy.</p>
+    <p class="section-lead">Choose the Marktrollen your installation serves. mako registers their workflows.
+      Cedar policies control who can read each role’s processes.</p>
     <div class="card-grid card-grid-3">
       <div class="card">
         <h3><span class="role-abbr">NB</span> Netzbetreiber</h3>
@@ -120,24 +109,18 @@
 <section class="features section-pad">
   <div class="wrap">
     <h2>What it looks like</h2>
-    <p class="section-lead">The format layer stands alone. Add one crate and an interchange
-      becomes a typed message, validated against the AHB profile in force on its date.</p>
+    <p class="section-lead">Parse an EDIFACT message and check whether you can send it on a given date.</p>
 
-<pre><code class="language-rust">use edi_energy::{EdiEnergyMessage, Platform};
+<pre><code class="language-rust">use edi_energy::{parse, EdiEnergyMessage, Error};
 
-let msg = Platform::with_all_profiles().parse(wire)?;
-
-msg.try_message_type();            // Some(Utilmd)
-msg.detect_release()?.as_str();    // "S2.2"
-msg.detect_pruefidentifikator()?;  // 55001 — Anmeldung Lieferbeginn
-
-let report = msg.validate()?;      // MIG + AHB + semantic
-report.is_valid();                 // true
+fn can_send(wire: &amp;[u8], on: time::Date) -&gt; Result&lt;bool, Error&gt; {
+    let msg = parse(wire)?;
+    Ok(msg.validate_on_date(on)?.is_sendable())
+}
 </code></pre>
 
-    <p>An unregistered Prüfidentifikator is reported, never silently accepted — and the
-      profile is chosen by the message's own date, because two Formatversionen can share one
-      wire release code and only the date tells them apart.</p>
+    <p>Supply the validation date to distinguish Formatversionen that share a wire release code.
+      An unknown Prüfidentifikator makes a message unsendable. For incoming messages, makod answers a format violation with APERAK Z35 and identifies the affected segment.</p>
     <p><a href="{{ get_url(path='@/docs/reference/parsing.md') | safe }}">Parsing reference →</a>
       &nbsp;<a href="{{ get_url(path='@/docs/reference/validation.md') | safe }}">Validation reference →</a></p>
   </div>
@@ -259,23 +242,21 @@ graph TB
 <section class="why section-pad alt">
   <div class="wrap why-grid">
     <div>
-      <h2>Built for the regulatory pace</h2>
-      <p>German market communication moves fast — LFW24, § 14a, § 41a dynamic tariffs,
-        § 42b Gebäudeversorgung and § 42c Energy Sharing, the API-Webdienste beside EDIFACT, the MaBiS-Hub. mako's
-        domain layer is deliberately split from transport and format, so when the market
-        moves, the platform moves with an import run — not a rewrite.</p>
+      <h2>How format changes reach your deployment</h2>
+      <p>Each dated profile identifies its BDEW source PDFs by filename and digest. At cutover,
+        running processes keep their original Formatversion.</p>
       <ul class="check">
         <li><strong>Operator approval</strong> — an assistant can propose a response. You inspect its evidence and decide whether to send it.</li>
         <li><strong>Auditable by construction</strong> — event-sourced processes, replayable state, hash-chained ledger with § 147 AO period seals.</li>
         <li><strong>Six market roles, one engine</strong> — NB, LF, MSB and ESA answer from the published Entscheidungsbäume, the BKV takes its MaBiS share, the EIV its Redispatch 2.0 share, and a deployment registers only the processes of the roles it declares.</li>
-        <li><strong>Validation that fails loudly</strong> — an unregistered Prüfidentifikator is reported, never quietly accepted.</li>
+        <li><strong>Validation findings</strong> — inspect the rule and field that prevent sending.</li>
         <li><strong>Fristen that agree with each other</strong> — one BDEW Werktag calendar, from the APERAK clock to an agent's approval window.</li>
       </ul>
     </div>
     <div>
       <h2>Start in minutes</h2>
-      <pre><code># Parse &amp; validate an EDIFACT interchange
-cargo add edi-energy
+      <pre><code># Validate an EDIFACT message for a given date
+cargo add edi-energy time
 
 # Run the whole estate, seeded with one Stadtwerk, with the Desk
 just doctor &amp;&amp; just dev

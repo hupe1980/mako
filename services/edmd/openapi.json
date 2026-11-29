@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.47.0"
+    "version": "0.48.0"
   },
   "paths": {
     "/api/v1/archive/olap/{malo_id}": {
@@ -1982,6 +1982,16 @@
               }
             }
           },
+          "409": {
+            "description": "Session ID already bound to another request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Refused on its content",
             "content": {
@@ -2078,6 +2088,16 @@
               }
             }
           },
+          "409": {
+            "description": "Session ID already bound to another request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Refused on its content",
             "content": {
@@ -2158,6 +2178,16 @@
               }
             }
           },
+          "409": {
+            "description": "Session ID already bound to another request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Refused on its content",
             "content": {
@@ -2177,7 +2207,7 @@
           "ingest"
         ],
         "summary": "`POST /api/v1/meter-reads/{malo_id}/bulk`",
-        "description": "Batch ingestion endpoint. Accepts up to 50 000 intervals per request.\n\nThe whole batch is validated, register by register, and then written in one statement, so\n`stored_count` reflects rows that actually committed and a failure leaves\nnothing behind for the caller to reconcile.\n\nReturns a summary of stored intervals and any validation issues.",
+        "description": "Batch ingestion endpoint. Accepts up to 50 000 intervals per request.\n\nA mixed-tier refusal returns the split instant and a zero stored count. A storage\nfailure returns the session ID for retry and leaves the committed count unknown.\n\nReturns a summary of stored intervals and any validation issues.",
         "operationId": "post_bulk_reads",
         "parameters": [
           {
@@ -2246,6 +2276,16 @@
           },
           "403": {
             "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Session ID already bound to another request",
             "content": {
               "application/json": {
                 "schema": {
@@ -3459,7 +3499,7 @@
           {
             "name": "from",
             "in": "query",
-            "description": "RFC 3339 start (inclusive). Defaults to Unix epoch.",
+            "description": "Inclusive RFC 3339 quarter-hour boundary. Defaults to 31 days before the end.",
             "required": false,
             "schema": {
               "type": "string"
@@ -3468,16 +3508,7 @@
           {
             "name": "to",
             "in": "query",
-            "description": "RFC 3339 end (inclusive). Defaults to now.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "as_of",
-            "in": "query",
-            "description": "Bitemporal point-in-time query (RFC 3339).\n\nWhen set, the query returns the meter reads **as they were stored at this timestamp**,\nnot the current (potentially corrected) values. Enables § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) point-in-time\nbilling reconstruction: \"what did we know at invoice date 2026-07-01T00:00:00Z?\".\n\nImplementation: queries `meter_read_corrections` to find the state before any\ncorrections applied after `as_of`. When `None`, returns current (latest) values.",
+            "description": "Exclusive RFC 3339 quarter-hour boundary. Defaults to the last completed quarter's end.",
             "required": false,
             "schema": {
               "type": "string"
@@ -3668,7 +3699,7 @@
           {
             "name": "from",
             "in": "query",
-            "description": "RFC 3339 start (inclusive). Defaults to Unix epoch.",
+            "description": "Inclusive RFC 3339 quarter-hour boundary. Defaults to 31 days before the end.",
             "required": false,
             "schema": {
               "type": "string"
@@ -3677,16 +3708,7 @@
           {
             "name": "to",
             "in": "query",
-            "description": "RFC 3339 end (inclusive). Defaults to now.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "as_of",
-            "in": "query",
-            "description": "Bitemporal point-in-time query (RFC 3339).\n\nWhen set, the query returns the meter reads **as they were stored at this timestamp**,\nnot the current (potentially corrected) values. Enables § 147 Abs. 1 AO / § 146 Abs. 4 AO (GoBD) point-in-time\nbilling reconstruction: \"what did we know at invoice date 2026-07-01T00:00:00Z?\".\n\nImplementation: queries `meter_read_corrections` to find the state before any\ncorrections applied after `as_of`. When `None`, returns current (latest) values.",
+            "description": "Exclusive RFC 3339 quarter-hour boundary. Defaults to the last completed quarter's end.",
             "required": false,
             "schema": {
               "type": "string"
@@ -3724,6 +3746,16 @@
           },
           "403": {
             "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Incomplete billable quarter-hour series or conflicting allocation rules",
             "content": {
               "application/json": {
                 "schema": {
@@ -4434,6 +4466,16 @@
               }
             }
           },
+          "409": {
+            "description": "The existing sharing rule has different terms",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Refused on its content",
             "content": {
@@ -4549,6 +4591,16 @@
           },
           "403": {
             "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Removing the rule would change its sharing roster",
             "content": {
               "application/json": {
                 "schema": {
@@ -5414,6 +5466,16 @@
           },
           "403": {
             "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Session ID already bound to another request",
             "content": {
               "application/json": {
                 "schema": {

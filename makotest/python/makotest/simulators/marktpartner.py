@@ -560,8 +560,7 @@ class Exchange:
     request_pids: tuple[int | None, ...]
     request_valid: bool
     reply: Reply
-    #: `False` when some request carried a PID the profiles have no rules for,
-    #: so `request_valid` was decided vacuously.
+    #: Whether every request message had an applied AHB column.
     request_checked: bool = True
 
     @property
@@ -896,12 +895,7 @@ class MarktpartnerSim:
 
     @property
     def unvalidated_requests(self) -> list[int]:
-        """PIDs received whose AHB rules were never applied.
-
-        Non-empty means some assertion in the test passed vacuously: the request
-        "validated" because the profile set has no rules for that PID, not
-        because it was correct.
-        """
+        """Request PIDs from exchanges where at least one message lacked an AHB column."""
         return [
             pid
             for exchange in self.exchanges

@@ -11,7 +11,8 @@
 //! OutboxWorker::run()            stamps first_attempt_at durably, once
 //!   → BdewAs4Sender::send(OutboxMessage)
 //!       ├── MaloIdentCallback / NetzzugangAntrag → their own senders
-//!       ├── recipient is an own MP-ID           → in-process loopback
+//!       ├── linked Lieferbeginn confirmation   → signed AS4 delivery
+//!       ├── other messages to an own MP-ID     → in-process loopback
 //!       └── EDIFACT to a partner
 //!             1. look up the [[as4.partner]] (endpoint + encryption cert)
 //!             2. render the Übertragungsdatei, run the AHB gate
@@ -103,6 +104,7 @@ use crate::party_registry::MpIdRegistry;
 #[derive(Clone)]
 pub struct WebhookEdifactSender {
     webhook_url: Arc<str>,
+    evidence: As4Evidence,
     mp_id_registry: Arc<MpIdRegistry>,
     /// `[deployment] tenant`, the CloudEvent source's tenant.
     tenant: Arc<str>,
@@ -134,9 +136,11 @@ impl WebhookEdifactSender {
         http_client: reqwest::Client,
         malo_sender: MaloIdentSender,
         shared_secret: Option<secrecy::SecretString>,
+        evidence: As4Evidence,
     ) -> Self {
         Self {
             webhook_url: webhook_url.into(),
+            evidence,
             mp_id_registry,
             tenant,
             http_client,
@@ -168,6 +172,7 @@ impl As4Sender for WebhookEdifactSender {
         msg: &OutboxMessage,
     ) -> impl std::future::Future<Output = Result<(), EngineError>> + Send {
         let webhook_url = Arc::clone(&self.webhook_url);
+        let evidence = self.evidence.clone();
         let mp_id_registry: Arc<MpIdRegistry> = Arc::clone(&self.mp_id_registry);
         let tenant = Arc::clone(&self.tenant);
         let http_client = self.http_client.clone();
@@ -190,9 +195,25 @@ impl As4Sender for WebhookEdifactSender {
             }
 
             // Render domain-intent JSON to EDIFACT wire bytes.
+            let tracked = evidence.lieferbeginn_owner(&msg_owned)?;
+            if let Some((parent, 55_037)) = tracked {
+                evidence.require_signed_confirmation(parent).await?;
+            }
             let edifact_str =
                 match edifact_renderer::render_to_wire_bytes(&msg_owned, &mp_id_registry) {
+                    Ok(rendered)
+                        if tracked.is_some() && rendered.receiver_mp_id != msg_owned.recipient =>
+                    {
+                        return Err(EngineError::Serialization(
+                            "Lieferbeginn wire and outbox recipients differ".into(),
+                        ));
+                    }
                     Ok(rendered) => String::from_utf8_lossy(&rendered.bytes).into_owned(),
+                    Err(e) if tracked.is_some() => {
+                        return Err(EngineError::Serialization(format!(
+                            "Lieferbeginn EDIFACT render failed: {e}"
+                        )));
+                    }
                     Err(ref e) if edifact_renderer::is_suppressed(e) => {
                         // Gas positive APERAK: silence = acceptance per APERAK AHB 1.1 Kap. 2.3.
                         // No wire EDIFACT sent; deliver domain JSON to ERP webhook so the
@@ -255,12 +276,14 @@ impl As4Sender for WebhookEdifactSender {
             // canonical signer, shared with the ERP adapter.
             if let Some(secret) = &shared_secret {
                 use secrecy::ExposeSecret as _;
-                for (name, value) in mako_service::webhook::headers(
-                    &mako_service::webhook::signing_key(secret.expose_secret()),
+                for (name, value) in mako_service::webhook::configured_headers(
+                    secret.expose_secret(),
                     &msg_owned.message_id.to_string(),
                     time::OffsetDateTime::now_utc().unix_timestamp(),
                     &body,
-                ) {
+                )
+                .map_err(|e| EngineError::Serialization(format!("webhook signing: {e}")))?
+                {
                     builder = builder.header(name, value);
                 }
             }
@@ -331,9 +354,8 @@ pub struct BdewAs4Sender {
     mp_id_registry: Arc<MpIdRegistry>,
     /// Optional in-process loopback handle for combined-role deployments.
     ///
-    /// When `Some`, outbox messages addressed to an own MP-ID are delivered
-    /// in-process via [`crate::edifact_api::EdifactApiState`] instead of being
-    /// dead-lettered.  Required for NB+MSB, GNB+gMSB, and NB+LF deployments.
+    /// A hosted recipient receives its message via [`crate::edifact_api::EdifactApiState`].
+    /// A linked Lieferbeginn confirmation takes the signed AS4 route even for a hosted LF.
     loopback: Option<Arc<crate::edifact_api::EdifactApiState>>,
     /// Parse/validation platform for the pre-send AHB conformance gate.
     platform: Arc<edi_energy::Platform>,
@@ -511,7 +533,36 @@ impl As4Sender for BdewAs4Sender {
             //
             // The registry is_own_mp_id check covers ALL own MP-IDs, so loopback works
             // even when NB and MSB have DIFFERENT MP-IDs on the same makod instance.
-            if mp_id_registry.is_own_mp_id(recipient.as_ref()) {
+            let tracked = evidence.lieferbeginn_owner(&msg_owned)?;
+            let own_recipient = mp_id_registry.is_own_mp_id(recipient.as_ref());
+            if let Some((parent, 55_037)) = tracked
+                && !own_recipient
+            {
+                evidence.require_signed_confirmation(parent).await?;
+            }
+            // GPKE Teil 2 ch. 2.1.2, step 10, pp. 23–24 requires the step-5 ÜZ even for a hosted LF.
+            let signed_confirmation = match tracked {
+                Some((parent, 55_002 | 55_078)) if own_recipient => {
+                    evidence.needs_partner_receipt(parent).await?
+                }
+                _ => false,
+            };
+            if let Some((parent, pid)) = tracked
+                && let Some(committed) = evidence.lieferbeginn_leg(parent, pid).await?
+            {
+                if committed.outbox_id != msg_owned.message_id
+                    || committed.cause_event_id != msg_owned.causation_event_id
+                    || committed.recipient != recipient.as_ref()
+                {
+                    return Err(EngineError::Serialization(
+                        "Lieferbeginn leg belongs to a different delivery".into(),
+                    ));
+                }
+                if own_recipient && !signed_confirmation {
+                    return Ok(());
+                }
+            }
+            if own_recipient && !signed_confirmation {
                 if let Some(ref loopback_state) = loopback {
                     // Runaway guard — see `loopback_hops`. Dead-letter rather
                     // than retry: a cycle is a workflow defect, and retrying it
@@ -537,11 +588,11 @@ impl As4Sender for BdewAs4Sender {
                         }
                     }
                     // ── In-process loopback delivery ──────────────────────────
-                    let payload_bytes = match edifact_renderer::render_to_wire_bytes(
+                    let rendered = match edifact_renderer::render_to_wire_bytes(
                         &msg_owned,
                         &mp_id_registry,
                     ) {
-                        Ok(rendered) => rendered.bytes,
+                        Ok(rendered) => rendered,
                         Err(ref e) if edifact_renderer::is_insufficient_payload(e) => {
                             tracing::error!(
                                 message_id   = %message_id_str,
@@ -561,6 +612,7 @@ impl As4Sender for BdewAs4Sender {
                         }
                     };
 
+                    let payload_bytes = rendered.bytes;
                     // ── Pre-send AHB conformance gate ─────────────────────
                     //
                     // The same gate the network path runs, for the same reason.
@@ -576,7 +628,10 @@ impl As4Sender for BdewAs4Sender {
                         &loopback_state.platform,
                         &payload_bytes,
                         &mp_id_registry,
-                        mako_fristen::heute(),
+                        crate::edifact_renderer::outbound_profile_date(
+                            &msg_owned,
+                            mako_fristen::heute(),
+                        ),
                     ) {
                         return Err(EngineError::Serialization(gate_refusal(
                             "loopback gate",
@@ -593,6 +648,62 @@ impl As4Sender for BdewAs4Sender {
                         .parse_interchange_full(&payload_bytes[..])
                         .map(|pi| pi.header.receiver_id.to_string())
                         .unwrap_or_default();
+
+                    if let Some((parent, pid)) = tracked {
+                        use edi_energy::EdiEnergyMessage as _;
+                        // A local proof binds exactly one committed recipient message to the sender's entry.
+                        let mut members = loopback_state
+                            .platform
+                            .parse_interchange(&payload_bytes[..]);
+                        let parsed = members
+                            .next()
+                            .transpose()
+                            .map_err(|e| EngineError::Serialization(e.to_string()))?;
+                        let Some(parsed) = parsed.filter(|message| {
+                            loopback_recipient == recipient.as_ref()
+                                && crate::edifact_api::routing_pid(message)
+                                    .is_some_and(|wire_pid| wire_pid.as_u32() == pid)
+                        }) else {
+                            return Err(EngineError::Serialization(
+                                "local Lieferbeginn receipt PID or recipient mismatch".into(),
+                            ));
+                        };
+                        if members.next().is_some() {
+                            return Err(EngineError::Serialization(
+                                "local Lieferbeginn proof requires a single wire message".into(),
+                            ));
+                        }
+                        let workflow = loopback_state
+                            .resolve_workflow(pid, &loopback_recipient)
+                            .ok_or_else(|| {
+                                EngineError::store(
+                                    "no recipient workflow for the local Lieferbeginn message",
+                                )
+                            })?;
+                        let dispatcher = loopback_state.dispatcher.as_ref().ok_or_else(|| {
+                            EngineError::store("no local Lieferbeginn dispatcher")
+                        })?;
+                        let key = As4Evidence::local_receipt_key(msg_owned.message_id);
+                        let reference = parsed.message_ref().to_owned();
+                        dispatcher
+                            .dispatch_with_receipt(
+                                &parsed,
+                                workflow,
+                                pid,
+                                time::OffsetDateTime::now_utc(),
+                                Some(crate::ingest_dispatcher::IngestReceipt::Local(&key)),
+                            )
+                            .await?;
+                        return evidence
+                            .record_local_delivery(
+                                &msg_owned,
+                                parent,
+                                pid,
+                                &reference,
+                                &rendered.sender_mp_id,
+                            )
+                            .await;
+                    }
 
                     // A self-addressed DVGW interchange loops back through the
                     // DVGW parser, for the same reason the inbound paths sniff
@@ -828,7 +939,7 @@ impl As4Sender for BdewAs4Sender {
                 &platform,
                 &rendered.bytes,
                 &mp_id_registry,
-                mako_fristen::heute(),
+                crate::edifact_renderer::outbound_profile_date(&msg_owned, mako_fristen::heute()),
             ) {
                 return Err(EngineError::Serialization(gate_refusal(
                     "pre-send gate",
@@ -841,6 +952,11 @@ impl As4Sender for BdewAs4Sender {
             // The interchange's sender (UNB DE0004) selects the client: the
             // partner checks that the signing certificate's OU carries the
             // `eb:From` MP-ID, and it is this MP-ID's certificate that does.
+            if tracked.is_some() && rendered.receiver_mp_id.as_ref() != recipient.as_ref() {
+                return Err(EngineError::Serialization(
+                    "Lieferbeginn wire and outbox recipients differ".into(),
+                ));
+            }
             let Some(client) = clients.client(&rendered.sender_mp_id) else {
                 return Err(EngineError::Serialization(format!(
                     "the interchange {message_id_str} is sent by {}, which has no AS4 identity \
@@ -930,7 +1046,12 @@ impl As4Sender for BdewAs4Sender {
             // entry, and the resend is answered as a duplicate with a fresh
             // receipt.
             if let Err(e) = evidence
-                .record_outbound(&message_id_str, receipt.evidence())
+                .record_delivery(
+                    &msg_owned,
+                    &as4_message_id,
+                    (&rendered.sender_mp_id, &rendered.receiver_mp_id),
+                    &receipt,
+                )
                 .await
             {
                 EngineMetrics::global().outbox_delivery_attempted("evidence_unrecorded");

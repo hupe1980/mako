@@ -4,8 +4,7 @@ description = "Complete BNetzA ruling index for German energy market communicati
 weight = 10
 +++
 The Bundesnetzagentur rulings that govern German market communication (MaKo),
-from the official BNetzA pages as of 2026-07-23; Mitteilung Nr. 58, the MiSpeL
-Festlegung and KoV XV as of 2026-10-05.
+from the official BNetzA pages. Each entry identifies its ruling and source.
 
 Sources:
 - BK6 Netzzugang/Messwesen: <https://www.bundesnetzagentur.de/DE/Beschlusskammern/BK06/BK6_83_Zug_Mess/NetzZ.html>
@@ -231,9 +230,9 @@ compensation); from **2032** the Netzbetreiber-Ausgleich returns.
 **Ruling:** Festlegung **Az. 618-25-02**, entschieden am **01.10.2026**
 ([Tenor mit Begründung](https://www.bundesnetzagentur.de/DE/Fachthemen/ElektrizitaetundGas/ErneuerbareEnergien/EEG_Aufsicht/MiSpeL/DL/MiSpeL_TenorMitBegruendung.pdf?__blob=publicationFile)).
 
-- **Wirksam mit der Bekanntgabe** (Tenorziffer 8, S. 2); published on the
-  MiSpeL page on 01.10.2026 and in the Amtsblatt der Bundesnetzagentur on
-  07.10.2026 (Begründung, S. 7).
+- **Effective 21.10.2026.** Tenorziffer 8 (p. 2) ties the ruling to
+  Bekanntgabe. The notice in the Amtsblatt dated 07.10.2026 deems the ruling
+  served two weeks after publication. [Amtsblatt 19/2026, Verfügung 73/2026, pp. 1024–1025](https://www.bundesnetzagentur.de/DE/Allgemeines/Presse/Amtsblatt/Einzeldownloads/Amtsblatt_26_19.pdf?__blob=publicationFile&v=2#page=5)
 - **Übergang bis 30.09.2027:** the Abgrenzungs- and Pauschaloption apply only
   „im Einverständnis mit dem jeweiligen Netzbetreiber und Messstellenbetreiber"
   (Tenorziffer 9 a, S. 3). The Pauschaloption (Tenorziffern 2 and 4) applies at

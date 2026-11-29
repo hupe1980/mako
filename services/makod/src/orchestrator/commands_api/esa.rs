@@ -249,37 +249,28 @@ fn parse_gegenstand(
     }))
 }
 
-/// `contact` / `contact_comm` → the REQOTE's `SG14 CTA+IC` / `COM`. They name
-/// one Ansprechpartner, so one without the other is refused rather than paired
-/// with the deployment default.
+/// The sender’s SG14 contact on a Werteanfrage or Angebot.
 fn parse_ansprechpartner(
     payload: &serde_json::Value,
-) -> Result<Option<mako_wim::esa_wertebestellung::Ansprechpartner>, DispatchError> {
-    let field = |key: &str| -> Result<Option<String>, DispatchError> {
-        match payload.get(key) {
-            None | Some(serde_json::Value::Null) => Ok(None),
-            Some(serde_json::Value::String(v)) if !v.trim().is_empty() => {
-                Ok(Some(v.trim().to_owned()))
-            }
-            Some(_) => Err(DispatchError::InvalidPayload(format!(
-                "{key} must be a non-empty string"
-            ))),
-        }
+) -> Result<mako_wim::esa_wertebestellung::Ansprechpartner, DispatchError> {
+    let field = |key: &str| {
+        payload
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| {
+                DispatchError::InvalidPayload(format!("{key} is required for the SG14 contact"))
+            })
     };
-    match (field("contact")?, field("contact_comm")?) {
-        (None, None) => Ok(None),
-        (Some(name), Some(kommunikation)) => {
-            Ok(Some(mako_wim::esa_wertebestellung::Ansprechpartner {
-                name,
-                kommunikation,
-            }))
-        }
-        _ => Err(DispatchError::InvalidPayload(
-            "contact and contact_comm name one Ansprechpartner (CTA+IC / COM) — give both or \
-             neither"
-                .to_owned(),
-        )),
-    }
+    let name = field("contact")?.to_owned();
+    let address = field("contact_comm")?;
+    edi_energy::builders::contact_channel(address)
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    Ok(mako_wim::esa_wertebestellung::Ansprechpartner {
+        name,
+        kommunikation: address.to_owned(),
+    })
 }
 
 /// How a Werteanfrage's MSB is determined — decided purely from the payload.
@@ -622,6 +613,7 @@ pub(super) async fn dispatch_wim_wertebestellung_anbieten(
             time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()
         });
     let angebot = parse_angebot(payload)?;
+    let ansprechpartner = parse_ansprechpartner(payload)?;
     // The Angebot's Belegnummer must equal the wire UNH reference: the ESA's
     // ORDERS echoes it in `RFF+AAG` (`ZG-T24`), so the process is indexed under
     // it for the Bestellung to come.
@@ -634,6 +626,7 @@ pub(super) async fn dispatch_wim_wertebestellung_anbieten(
         mako_wim::wertebestellung::WORKFLOW_NAME,
         &[key.as_str()],
         move || mako_wim::wertebestellung::WertebestellungCommand::SendAngebot {
+            ansprechpartner,
             message_ref: MessageRef::new(message_ref),
             bindungsfrist,
             fruehester_start,
@@ -1099,13 +1092,14 @@ mod werteanfrage_msb_tests {
     fn half_an_ansprechpartner_is_refused() {
         let both =
             json!({ "contact": "Acme ESA Service", "contact_comm": "mako@acme-esa.example" });
-        let a = parse_ansprechpartner(&both).unwrap().expect("both given");
+        let a = parse_ansprechpartner(&both).expect("both given");
         assert_eq!(
             (a.name.as_str(), a.kommunikation.as_str()),
             ("Acme ESA Service", "mako@acme-esa.example")
         );
-        assert!(parse_ansprechpartner(&json!({})).unwrap().is_none());
+        assert!(parse_ansprechpartner(&json!({})).is_err());
         for half in [
+            json!({"contact":"Service", "contact_comm":"9900357000004"}),
             json!({ "contact": "Acme ESA Service" }),
             json!({ "contact_comm": "mako@acme-esa.example" }),
             json!({ "contact": " ", "contact_comm": "mako@acme-esa.example" }),

@@ -70,6 +70,23 @@ const MELO_ID: &str = "DE0001000001234567890000000000001"; // Messlokations-ID
 const DEVICE_ID: &str = "ZHR-12345678"; // Zählernummer / Geräte-ID
 const FV: &str = "FV2025-10-01";
 
+#[test]
+fn the_confirmed_zuordnungsbeginn_is_the_german_supply_day_in_each_sparte() {
+    let platform = Platform::with_all_profiles();
+    let fv = FormatVersion::parse("FV2026-10-01").unwrap();
+    let registry = wim_registry(time::macros::datetime!(2026-10-01 08:00 UTC));
+    for wire in [
+        include_bytes!("../../../../crates/edi-energy/tests/fixtures/utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi").as_slice(),
+        include_bytes!("../../../../crates/edi-energy/tests/fixtures/utilmd/valid/beispiel_44043_bestaetigung_anmeldung_msb_gas.edi").as_slice(),
+    ] {
+        let raw = platform.parse(wire).expect("parse Bestätigung");
+        let command = registry.dispatch(&raw as &dyn Any, &fv).expect("read the confirmed date");
+        assert!(matches!(command, DeviceChangeCommand::ReceiveAntwort {
+            bestaetigter_termin: Some(day), ..
+        } if day == "20261001"));
+    }
+}
+
 // ── UTILMD S2.1 PID 55042 wire fixture ────────────────────────────────────────
 //
 // Minimal EDIFACT UTILMD S2.1 Anmeldung Messstellenbetrieb (PID 55042).
@@ -84,12 +101,12 @@ UNB+UNOC:3+4012345000023:14+9900357000004:500+250115:0800+WIM-2025-001'\
 UNH+MSG-WIM-001+UTILMD:D:11A:UN:S2.1'\
 BGM+E01:::+00055042::+9'\
 DTM+137:202501150800?+00:303'\
-RFF+Z13:WIM-REF-001'\
 NAD+MS+4012345000023::293'\
 NAD+MR+9900357000004::293'\
 IDE+24+VORGANG-0001'\
 LOC+Z17+DE0001000001234567890000000000001'\
 LOC+172+ZHR-12345678::'\
+RFF+Z13:55042'\
 UNT+10+MSG-WIM-001'\
 UNZ+1+WIM-2025-001'";
 
@@ -479,9 +496,7 @@ async fn e2e_wim_geraetewechsel_ahb_validation_failure() {
                 vorgangsnummer: Some("VG-E2E-001".to_owned()),
                 process_date: Some("20260401".to_owned()),
                 validation_passed: false,
-                validation_errors: vec![
-                    "UTILMD WiM segment RFF missing mandatory Z13 Auftragsreferenz".to_owned(),
-                ],
+                validation_errors: vec!["UTILMD WiM missing RFF+Z13 Prüfidentifikator".to_owned()],
                 received_at: time::OffsetDateTime::now_utc(),
             },
             RunOptions::system(),

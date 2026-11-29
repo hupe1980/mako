@@ -68,14 +68,8 @@ __all__ = [
 def assert_edifact_valid(raw: bytes, *, on: str) -> ValidationReport:
     """Assert an interchange passes MIG + AHB + semantic validation.
 
-    `on` is the date the message would really be sent, and selects the BDEW
-    format version in force. It is required: a message valid under FV2025-10-01
-    can be invalid under FV2026-10-01, and a default of "today" would make the
-    same test mean different things in different months.
-
-    Also asserts the AHB rules were **applied**. A Prüfidentifikator the profile
-    set has no rules for validates vacuously — `is_valid` comes back true having
-    checked nothing — so a bare validity assertion over one proves nothing.
+    `on` selects the format version by date. Each message must have an applied
+    AHB column and the interchange must pass receiver validation.
     """
     __tracebackhide__ = True
     report = validate_edifact(raw, on)
@@ -95,9 +89,7 @@ def assert_edifact_valid(raw: bytes, *, on: str) -> ValidationReport:
 def assert_rules_applied(raw: bytes, *, on: str) -> ValidationReport:
     """Assert every message in `raw` was checked against real AHB rules.
 
-    Use this on a message you expect to be *invalid*, where
-    `assert_edifact_valid` is not the assertion you want but a vacuous pass is
-    still the failure mode you care about.
+    Use this when you expect a validation error and still need AHB coverage.
     """
     __tracebackhide__ = True
     report = validate_edifact(raw, on)
@@ -112,9 +104,7 @@ def _assert_rules_applied(report: ValidationReport, on: str) -> None:
         pids = ", ".join(str(m.pruefidentifikator) for m in unchecked)
         raise AssertionError(
             f"no AHB rules were applied on {on} to Prüfidentifikator(s) {pids}. "
-            f"The message 'validated' because the profile set has no rules for "
-            f"that code, not because it was correct — this test cannot fail as "
-            f"written. Check the PID, or the format version you validated on."
+            "Check the PID and the format version selected for that date."
         )
 
 

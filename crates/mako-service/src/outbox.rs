@@ -685,9 +685,13 @@ impl OutboxWorker {
                 .as_ref()
                 .map(|s| crate::webhook::signing_key(s.expose_secret())),
             Target::Commands { .. } => None,
-        };
+        }
+        .transpose();
         for row in rows {
-            let outcome = self.deliver(row.envelope, secret.as_deref()).await;
+            let outcome = match &secret {
+                Ok(key) => self.deliver(row.envelope, key.as_deref()).await,
+                Err(e) => Err((false, format!("webhook signing failed: {e}"))),
+            };
             match outcome {
                 Ok(delivered) => {
                     if let Err(db) = self.mark_delivered(row.id, &delivered).await {
@@ -791,12 +795,14 @@ impl OutboxWorker {
         if let Some(b) = bearer {
             req = req.bearer_auth(b.expose_secret());
             if signed {
-                for (name, value) in crate::webhook::headers(
-                    &crate::webhook::signing_key(b.expose_secret()),
+                for (name, value) in crate::webhook::configured_headers(
+                    b.expose_secret(),
                     &cmd.key,
                     time::OffsetDateTime::now_utc().unix_timestamp(),
                     &payload,
-                ) {
+                )
+                .map_err(|e| (false, format!("command signing failed: {e}")))?
+                {
                     req = req.header(name, value);
                 }
             }

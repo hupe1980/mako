@@ -378,10 +378,13 @@ pre.mermaid, .mermaid { background: var(--surface); color: var(--text); border: 
 .ps-chip-btn:hover { border-color: var(--primary); color: var(--primary); }
 
 .ps-result { margin-top: 1.75rem; }
+.ps-batch { margin: 0 0 .45rem; font-weight: 650; }
+.ps-batch.blocked { border-left: 3px solid var(--accent); padding-left: .65rem; }
 .ps-tabs { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .75rem; }
 .ps-tab { font: inherit; font-size: .85rem; padding: .3rem .75rem; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
 .ps-tab[aria-selected="true"] { border-color: var(--primary); box-shadow: inset 0 -2px 0 var(--primary); }
 .ps-tab.bad::before { content: "✗ "; color: var(--danger); }
+.ps-tab.format::before { content: "! "; color: var(--accent); }
 .ps-tab.ok::before { content: "✓ "; color: var(--primary); }
 
 .ps-verdict {
@@ -392,13 +395,14 @@ pre.mermaid, .mermaid { background: var(--surface); color: var(--text); border: 
 }
 .ps-verdict.is-ok { border-left-color: var(--primary); }
 .ps-verdict.is-bad { border-left-color: var(--danger); }
-.ps-verdict.is-refused { border-left-color: var(--accent); }
+.ps-verdict.is-format, .ps-verdict.is-refused { border-left-color: var(--accent); }
 .ps-verdict-icon {
   width: 2.6rem; height: 2.6rem; border-radius: 50%; display: grid; place-items: center;
   font-weight: 800; font-size: 1.3rem; color: #fff; background: var(--text-soft);
 }
 .is-ok .ps-verdict-icon { background: var(--primary); }
 .is-bad .ps-verdict-icon { background: var(--danger); }
+.is-format .ps-verdict-icon { color: var(--text); background: var(--bg); border: 2px solid var(--accent); }
 .is-refused .ps-verdict-icon { background: var(--accent); }
 .ps-verdict h2 { margin: 0 0 .35rem; font-size: 1.35rem; letter-spacing: -.01em; }
 .ps-verdict p { margin: .2rem 0; }

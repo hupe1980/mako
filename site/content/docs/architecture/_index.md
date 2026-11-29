@@ -179,7 +179,7 @@ HTTP client or serialisation — `mako_service::CloudEvent` is the envelope,
 graph TD
     subgraph pure ["Pure calculation crates (zero I/O)"]
         billing["billing 0.16 (crates.io)<br/>Document · Line · Tariff/Tiers · rate_series<br/>VAT per line — BG-23 groups derived once<br/>split · Advance/Payment · residual_vat<br/>AmountScale · integer-cent money"]
-        metering["metering 0.25 (crates.io)<br/>Series · vee validate / substitute<br/>Formula · community allocate · G 685"]
+        metering["metering (crates.io)<br/>Series · vee validate / substitute<br/>Formula · community allocate · G 685"]
         eeg["eeg-billing<br/>10 EEG/KWKG schemes · §51/§52/§36h<br/>§14 UStG Gutschrift → BO4E Rechnung (bo4e)"]
         grid["grid-billing<br/>NNE · KA · MMM · MSB · §13a<br/>CalculationTrace · into_rechnung (bo4e)"]
         energy["energy-billing<br/>Product (13 typed variants)<br/>BillingEngine · §41a guard · Invoice.warnings<br/>to_rechnung (bo4e)"]
@@ -248,7 +248,7 @@ Pass 5  Cancellation sign reversal   (Stornorechnung)
 | [`doubleentry`](https://crates.io/crates/doubleentry) | Double-entry ledger — append-only BLAKE3 Merkle log, inclusion and consistency proofs, period seals |
 | [`rubo4e`](https://crates.io/crates/rubo4e) | BO4E business-object types — the `rubo4e::current` versioned schema with validation |
 | [`agentplane`](https://crates.io/crates/agentplane) | Durable agent runtime behind `agentd` — journaled effects, typed manifests, human triage |
-| [`asx-rs`](https://crates.io/crates/asx-rs) | AS4/ebMS3 — `Profile::bdew()` fixes BDEW AS4-Profil 1.2's security and wire settings, SM-PKI mutual TLS and the certificate rules of Regelungen zum Übertragungsweg für AS4 2.6; one client per MP-ID, the `Inbound` service, token-fenced `DedupStore`, verified receipts, part properties |
+| [`asx`](https://crates.io/crates/asx) | AS4/ebMS3 — `Profile::bdew()` fixes BDEW AS4-Profil 1.2's security and wire settings, SM-PKI mutual TLS and the certificate rules of Regelungen zum Übertragungsweg für AS4 2.6; one client per MP-ID, the `Inbound` service, token-fenced `DedupStore`, verified receipts, part properties |
 | [`edifact`](https://crates.io/crates/edifact) | EDIFACT syntax layer beneath `edi-energy` — parse, serialise, directory validation, recovering scan for CONTRL fault locations |
 
 The pinned versions are in the root `Cargo.toml`.
@@ -512,7 +512,7 @@ The APERAK goes out within 45 minutes (APERAK AHB 1.1 Kap. 2.4.1).
 encryption certificate), renders the interchange through the `edi-energy`
 builders and passes it back through the AHB gate, then sends it with the AS4
 client of the interchange's sender (UNB DE0004, its `[[party]]` keys), which
-signs, encrypts and verifies the receipt (`asx-rs`). Success acknowledges the
+signs, encrypts and verifies the receipt (`asx`). Success acknowledges the
 entry; a failure retries inside the 72-hour window, then dead-letters. An
 unknown recipient dead-letters at once.
 

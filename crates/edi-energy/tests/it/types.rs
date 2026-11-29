@@ -119,9 +119,20 @@ fn pruefidentifikator_parse_via_fromstr() {
 
 #[test]
 fn pruefidentifikator_fromstr_invalid() {
-    assert!("99".parse::<Pruefidentifikator>().is_err());
-    assert!("abc".parse::<Pruefidentifikator>().is_err());
-    assert!("100000".parse::<Pruefidentifikator>().is_err());
+    for raw in ["99", "abc", "100000", "00000", "055001", "+55001"] {
+        assert!(raw.parse::<Pruefidentifikator>().is_err(), "{raw}");
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn pruefidentifikator_json_checks_the_numeric_range() {
+    for value in [0, 9999, 10000, 55001, 99999, 100000] {
+        let decoded = serde_json::from_value::<Pruefidentifikator>(value.into());
+        assert_eq!(decoded.ok(), Pruefidentifikator::new(value).ok());
+    }
+    let pid = Pruefidentifikator::new(55001).unwrap();
+    assert_eq!(serde_json::to_string(&pid).unwrap(), "55001");
 }
 
 #[test]

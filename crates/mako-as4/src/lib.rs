@@ -1,5 +1,5 @@
 //! BDEW AS4-Profil 1.2 for German energy market communication, on
-//! [`asx-rs`](https://docs.rs/asx-rs) 0.19.
+//! [`asx`](https://docs.rs/asx) 0.21.
 //!
 //! `asx::Profile::bdew()` fixes every security and wire setting of the
 //! profile — ECDSA on brainpoolP256r1 with an `X509PKIPathv1` token, ECDH-ES

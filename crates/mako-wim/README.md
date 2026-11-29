@@ -10,6 +10,8 @@ workflows and covers both Sparten; there is no separate Gas module. The crate
 does no I/O and parses no EDIFACT; the host (`makod`) builds each command at the
 transport boundary.
 
+For a Gerätewechsel, the provisional Zuordnungsbeginn from the NB anchors the Realisierungskorridor. The final Zuordnung uses the day reported by the MSBN. A positive assignment requires both dates (BK6-24-174, WiM Teil 1 chapter 2.3.2, steps 5–8, pp. 26–29).
+
 ## Example
 
 ```rust
@@ -36,13 +38,15 @@ assert!(ctx.registered_workflows().contains(&mako_wim::geraetewechsel::WORKFLOW_
 | `geraeteubernahme`, `geraeteubernahme_msbn` | `wim-geraeteubernahme`, `wim-geraeteubernahme-msbn` | ORDERS 17001 → ORDRSP 19001/19002, 17009 → 19015/19016; MSBA and MSBN side |
 | `weiterverpflichtung` | `wim-weiterverpflichtung` | ORDERS 17002 → ORDRSP 19003/19004 (`E_0203`) |
 | `technik_aenderung` | `wim-technik-aenderung` | ORDERS 17011 → ORDRSP 19005/19006, both sides; 10 WT |
-| `ersteinbau` | `wim-ersteinbau` | IFTSTA 21029 → 21030/21031 (`E_0233`), Strom |
+| `ersteinbau` | `wim-ersteinbau` | Strom iMS notice 21029. The wMSB answers the addressed BGM/CNI with 21030/21031 (`E_0233`) within three Werktage of receipt. LF and NB receive an informational copy (WiM Teil 1 Kap. 3.5.2, pp. 61–64) |
 | `preisanfrage`, `preisliste` | `wim-preisanfrage`, `wim-preisliste` | REQOTE 35001/35002/35004/35005 → QUOTES 15001/15002/15004/15005; PRICAT 27001–27003 |
 | `wertebestellung`, `esa_wertebestellung` | `wim-wertebestellung`, `esa-wertebestellung` | REQOTE 35003 → QUOTES 15003, ORDERS 17007/17008, ORDCHG 39002, ORDRSP 19011–19014, IFTSTA 21042; MSB and ESA side |
 | `rechnungsabwicklung` | `wim-rechnungsabwicklung` | ORDERS 17005/17006 → ORDRSP 19009/19010; 8 WT |
 | `insrpt` | `wim-insrpt` | INSRPT 23001 → 23003/23004, 23005/23009/23011/23012, 23008; both sides |
 | `invoic` | `wim-invoic` | INVOIC 31009 (MSB-Rechnung), 31003, 31004 (Stornorechnung); REMADV, COMDIS 29001 |
 | `steuerungsauftrag` | `wim-steuerungsauftrag` | Steuerbefehl over the API-Webdienste Strom `controlMeasuresV1` channel |
+
+Geräteübernahme orders expose their offer number and ordered positions (17001) or their Messlokation and device numbers (17009).
 
 AWH WiM Gas 2.0 restates WiM Strom Teil 1 use-case for use-case, so one
 workflow is parameterised by `Sparte`: only the UTILMD PID namespace, the

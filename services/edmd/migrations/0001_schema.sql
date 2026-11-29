@@ -324,6 +324,7 @@ CREATE INDEX ablese_anlass_rolle   ON ablese_auftraege (anlass, auftraggeber_rol
 -- tenant-blind primary key the ingest upsert's `ON CONFLICT` landed on the other
 -- tenant's row and overwrote its status and quality summary.
 CREATE TABLE direct_push_sessions (
+    request_sha256  TEXT        NOT NULL CHECK (length(request_sha256) = 64),
     session_id      TEXT        NOT NULL,
     malo_id         TEXT        NOT NULL,
     source          TEXT        NOT NULL DEFAULT 'DIRECT_PUSH',
@@ -430,6 +431,8 @@ CREATE TABLE virtual_meter_configs (
     sparte          TEXT        CHECK (sparte IS NULL OR sparte IN ('STROM', 'GAS', 'WAERME', 'WASSER')),
     valid_from      DATE        NOT NULL DEFAULT heute(),
     valid_to        DATE,
+    -- Overlaps lost from this roster through erasure. Only dates survive.
+    sharing_unavailable DATEMULTIRANGE NOT NULL DEFAULT '{}',
     tenant          TEXT        NOT NULL,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),

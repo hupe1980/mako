@@ -147,7 +147,12 @@ impl As4Sender for Capture {
             return Ok(());
         }
         let effect = if let Some(event) = crate::erp_adapter::erp_event(msg) {
-            json!({"kind": "erp", "event": crate::erp_adapter::cloud_event_json(&event)})
+            match event {
+                Ok(event) => {
+                    json!({"kind": "erp", "event": crate::erp_adapter::cloud_event_json(&event)})
+                }
+                Err(err) => json!({"kind": "refused", "reason": err.to_string()}),
+            }
         } else if matches!(
             msg.message_type.as_ref(),
             "MaloIdentCallback" | crate::netzzugang::NETZZUGANG_MESSAGE_TYPE
@@ -160,7 +165,7 @@ impl As4Sender for Capture {
                         &self.platform,
                         &wire.bytes,
                         &self.parties,
-                        self.day,
+                        crate::edifact_renderer::outbound_profile_date(msg, self.day),
                     )
                     .is_ok();
                     let kind = if valid { "edifact" } else { "refused" };

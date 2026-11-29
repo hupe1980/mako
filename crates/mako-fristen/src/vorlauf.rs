@@ -15,7 +15,7 @@
 //! counterparty picked, and `E17` (Ablehnung wg. Fristüberschreitung) — a code
 //! the Entscheidungsbaum publishes for exactly this — can never be reached.
 //!
-//! ## The five shapes
+//! ## Vorlauf shapes
 //!
 //! | Shape | Wording |
 //! |---|---|
@@ -24,6 +24,9 @@
 //! | [`VorlaufShape::LatestWerktageAfter`] | „Spätester ÜT ist der *n*. WT nach dem …" |
 //! | [`VorlaufShape::EarliestWerktageAfter`] | „… frühestens am *n*. auf diese Aktion folgenden WT" |
 //! | [`VorlaufShape::Korridor`] | „… muss in einem Zeitraum vom *n*. WT vor bis zum *n*. WT nach dem … liegen" |
+//! | [`VorlaufShape::TagVorDemLetztenWerktagVor`] | Calendar day before the final Werktag before the anchor |
+//! | [`VorlaufShape::LatestMonateBefore`] | Calendar months before the anchor |
+//! | [`VorlaufShape::LatestMonateUndWerktageBefore`] | Calendar months, then Werktage, before the anchor |
 //!
 //! The Korridor is not two independent bounds: WiM Teil 1 Kap. 2.3.2 Nr. 5/6
 //! calls it the *Realisierungskorridor* and it is symmetric by construction.
@@ -159,6 +162,17 @@ impl Anchor {
     }
 }
 
+/// Why a Vorlauf calculation cannot return a date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VorlaufUnavailable {
+    /// The opening offset is smaller than the closing offset.
+    InvalidWindow,
+    /// No anchor can satisfy both bounds for this Übertragungstag.
+    NoCandidate,
+    /// A required date lies outside the supported calendar.
+    DateOutOfRange,
+}
+
 /// The verdict of a Vorlauffrist check.
 ///
 /// `TooLate` is the one that carries a published Antwortcode — `E17`,
@@ -178,6 +192,22 @@ pub enum VorlaufVerdict {
         shortfall_wt: u32,
         /// The earliest anchor date this Übertragungstag could still reach.
         earliest_possible: Date,
+    },
+    /// The window or its correction has no representable date.
+    Unavailable(VorlaufUnavailable),
+    /// The requested date lies outside the fixed Realisierungskorridor.
+    OutsideCorridor {
+        /// First permitted date.
+        opens: Date,
+        /// Last permitted date.
+        closes: Date,
+    },
+    /// A report arrived after its historical deadline.
+    ReportOverdue {
+        /// Last permitted Übertragungstag for the recorded event.
+        latest_uet: Date,
+        /// Werktage between the deadline and the actual Übertragungstag.
+        overdue_wt: u32,
     },
     /// The Übertragungstag is earlier than the window opens.
     TooEarly {
@@ -201,9 +231,7 @@ impl VorlaufShape {
     /// `anchor` is the date it carries (or, for the anchored-after shapes, the
     /// business date the report follows).
     ///
-    /// # Panics
-    ///
-    /// Panics only if date arithmetic overflows the Gregorian calendar.
+    /// An invalid window or an unrepresentable correction returns `Unavailable`.
     #[must_use]
     pub fn check(
         self,
@@ -211,105 +239,146 @@ impl VorlaufShape {
         anchor: Date,
         cal: HolidayCalendar,
     ) -> VorlaufVerdict {
+        self.checked_verdict(uebertragungstag, anchor, cal)
+            .unwrap_or(VorlaufVerdict::Unavailable(
+                VorlaufUnavailable::DateOutOfRange,
+            ))
+    }
+
+    fn checked_verdict(
+        self,
+        sent: Date,
+        anchor: Date,
+        cal: HolidayCalendar,
+    ) -> Option<VorlaufVerdict> {
+        use crate::{
+            checked_add_werktage as forward, checked_shift_months as months,
+            checked_sub_werktage as back,
+        };
         match self {
             Self::LatestWerktageBefore(n) => {
-                let latest_uet = crate::sub_werktage(anchor, n, cal);
-                if uebertragungstag <= latest_uet {
-                    VorlaufVerdict::Ok
-                } else {
-                    VorlaufVerdict::TooLate {
-                        shortfall_wt: crate::werktage_between(latest_uet, uebertragungstag, cal),
-                        earliest_possible: crate::add_werktage(uebertragungstag, n, cal),
-                    }
-                }
+                latest_with_recovery(sent, back(anchor, n, cal)?, cal, || {
+                    first_anchor_after_workdays(sent, n, cal)
+                })
             }
             Self::WindowWerktageBefore { earliest, latest } => {
-                let opens = crate::sub_werktage(anchor, earliest, cal);
-                let closes = crate::sub_werktage(anchor, latest, cal);
-                if uebertragungstag < opens {
-                    VorlaufVerdict::TooEarly {
-                        excess_wt: crate::werktage_between(uebertragungstag, opens, cal),
-                    }
-                } else if uebertragungstag > closes {
-                    VorlaufVerdict::TooLate {
-                        shortfall_wt: crate::werktage_between(closes, uebertragungstag, cal),
-                        earliest_possible: crate::add_werktage(uebertragungstag, latest, cal),
-                    }
-                } else {
-                    VorlaufVerdict::Ok
+                if earliest < latest {
+                    return Some(VorlaufVerdict::Unavailable(
+                        VorlaufUnavailable::InvalidWindow,
+                    ));
                 }
+                let opens = back(anchor, earliest, cal)?;
+                // Both limits of a positive equal-count window are the very same Werktag.
+                if earliest == latest && latest > 0 && !crate::is_werktag(sent, cal) {
+                    return Some(VorlaufVerdict::Unavailable(VorlaufUnavailable::NoCandidate));
+                }
+                if sent < opens {
+                    return Some(VorlaufVerdict::TooEarly {
+                        excess_wt: crate::werktage_between(sent, opens, cal),
+                    });
+                }
+                let verdict = latest_with_recovery(sent, back(anchor, latest, cal)?, cal, || {
+                    first_anchor_after_workdays(sent, latest, cal)
+                })?;
+                if let VorlaufVerdict::TooLate {
+                    earliest_possible, ..
+                } = verdict
+                    && back(earliest_possible, earliest, cal)? > sent
+                {
+                    return Some(VorlaufVerdict::Unavailable(VorlaufUnavailable::NoCandidate));
+                }
+                Some(verdict)
             }
             Self::LatestWerktageAfter(n) => {
-                let latest_uet = crate::add_werktage(anchor, n, cal);
-                if uebertragungstag <= latest_uet {
+                let latest_uet = forward(anchor, n, cal)?;
+                Some(if sent <= latest_uet {
                     VorlaufVerdict::Ok
                 } else {
-                    VorlaufVerdict::TooLate {
-                        shortfall_wt: crate::werktage_between(latest_uet, uebertragungstag, cal),
-                        earliest_possible: anchor,
+                    VorlaufVerdict::ReportOverdue {
+                        latest_uet,
+                        overdue_wt: crate::werktage_between(latest_uet, sent, cal),
                     }
-                }
+                })
             }
             Self::EarliestWerktageAfter(n) => {
-                // Here `anchor` is the *requested* date and `uebertragungstag`
-                // the day the notice went out: the requested date must be at
-                // least `n` Werktage away.
-                let earliest_possible = crate::add_werktage(uebertragungstag, n, cal);
-                if anchor >= earliest_possible {
+                let earliest_possible = forward(sent, n, cal)?;
+                Some(if anchor >= earliest_possible {
                     VorlaufVerdict::Ok
                 } else {
                     VorlaufVerdict::TooLate {
                         shortfall_wt: crate::werktage_between(anchor, earliest_possible, cal),
                         earliest_possible,
                     }
-                }
+                })
             }
             Self::TagVorDemLetztenWerktagVor => {
-                let letzter_wt = crate::sub_werktage(anchor, 1, cal);
-                let latest_uet = letzter_wt.previous_day().unwrap_or(letzter_wt);
-                if uebertragungstag <= latest_uet {
-                    VorlaufVerdict::Ok
-                } else {
-                    VorlaufVerdict::TooLate {
-                        shortfall_wt: crate::werktage_between(latest_uet, uebertragungstag, cal),
-                        earliest_possible: fruehester_termin_nach_tag_vor_dem_letzten_werktag(
-                            uebertragungstag,
-                            cal,
-                        ),
-                    }
-                }
+                latest_with_recovery(sent, back(anchor, 1, cal)?.previous_day()?, cal, || {
+                    fruehester_termin_nach_tag_vor_dem_letzten_werktag(sent, cal)
+                })
             }
-            Self::LatestMonateUndWerktageBefore { monate, werktage } => not_after(
-                uebertragungstag,
-                crate::sub_werktage(crate::subtract_months(anchor, monate), werktage, cal),
-                crate::add_months(crate::add_werktage(uebertragungstag, werktage, cal), monate),
-                cal,
-            ),
-            Self::LatestMonateBefore(n) => not_after(
-                uebertragungstag,
-                crate::subtract_months(anchor, n),
-                crate::add_months(uebertragungstag, n),
-                cal,
-            ),
+            Self::LatestMonateUndWerktageBefore { monate, werktage } => {
+                let cutoff = back(months(anchor, -i64::from(monate))?, werktage, cal)?;
+                latest_with_recovery(sent, cutoff, cal, || {
+                    first_anchor_after_months(
+                        first_anchor_after_workdays(sent, werktage, cal)?,
+                        monate,
+                    )
+                })
+            }
+            Self::LatestMonateBefore(n) => {
+                latest_with_recovery(sent, months(anchor, -i64::from(n))?, cal, || {
+                    first_anchor_after_months(sent, n)
+                })
+            }
             Self::Korridor(n) => {
-                // `anchor` is the confirmed Zuordnungstermin, `uebertragungstag`
-                // the requested Übernahme-/Wechselzeitpunkt.
-                let opens = crate::sub_werktage(anchor, n, cal);
-                let closes = crate::add_werktage(anchor, n, cal);
-                if uebertragungstag < opens {
-                    VorlaufVerdict::TooEarly {
-                        excess_wt: crate::werktage_between(uebertragungstag, opens, cal),
-                    }
-                } else if uebertragungstag > closes {
-                    VorlaufVerdict::TooLate {
-                        shortfall_wt: crate::werktage_between(closes, uebertragungstag, cal),
-                        earliest_possible: opens,
-                    }
-                } else {
+                let opens = back(anchor, n, cal)?;
+                let closes = forward(anchor, n, cal)?;
+                Some(if (opens..=closes).contains(&sent) {
                     VorlaufVerdict::Ok
-                }
+                } else {
+                    VorlaufVerdict::OutsideCorridor { opens, closes }
+                })
             }
         }
+    }
+}
+
+// A representable passing cutoff needs no calculation of a future anchor.
+fn latest_with_recovery(
+    sent: Date,
+    cutoff: Date,
+    cal: HolidayCalendar,
+    recover: impl FnOnce() -> Option<Date>,
+) -> Option<VorlaufVerdict> {
+    if sent <= cutoff {
+        return Some(VorlaufVerdict::Ok);
+    }
+    Some(VorlaufVerdict::TooLate {
+        earliest_possible: recover()?,
+        shortfall_wt: crate::werktage_between(cutoff, sent, cal),
+    })
+}
+
+// Count the first eligible Werktag inclusively. The anchor itself may be a weekend.
+fn first_anchor_after_workdays(sent: Date, count: u32, cal: HolidayCalendar) -> Option<Date> {
+    if count == 0 {
+        return Some(sent);
+    }
+    let additional = if crate::is_werktag(sent, cal) {
+        count - 1
+    } else {
+        count
+    };
+    crate::checked_add_werktage(sent, additional, cal)?.next_day()
+}
+
+// A clamped February date can map back before the required day in November.
+fn first_anchor_after_months(sent: Date, months: u32) -> Option<Date> {
+    let candidate = crate::checked_shift_months(sent, i64::from(months))?;
+    if crate::checked_shift_months(candidate, -i64::from(months))? < sent {
+        candidate.next_day()
+    } else {
+        Some(candidate)
     }
 }
 
@@ -321,35 +390,13 @@ impl VorlaufShape {
 /// reaches Wednesday, never Tuesday — Tuesday's last Werktag before it is the
 /// Monday itself, and the day before that is the Sunday.
 ///
-/// # Panics
-///
-/// Only if date arithmetic overflows the Gregorian calendar.
+/// Returns `None` when the calendar has no reachable date.
 #[must_use]
 pub fn fruehester_termin_nach_tag_vor_dem_letzten_werktag(
     uebertragungstag: Date,
     cal: HolidayCalendar,
-) -> Date {
-    crate::next_werktag(uebertragungstag.next_day().expect("date overflow"), cal)
-        .next_day()
-        .expect("date overflow")
-}
-
-/// `Ok` while `uebertragungstag` is at or before `latest_uet`, else `TooLate`
-/// naming `earliest_possible` as the first anchor date it could still reach.
-fn not_after(
-    uebertragungstag: Date,
-    latest_uet: Date,
-    earliest_possible: Date,
-    cal: HolidayCalendar,
-) -> VorlaufVerdict {
-    if uebertragungstag <= latest_uet {
-        VorlaufVerdict::Ok
-    } else {
-        VorlaufVerdict::TooLate {
-            shortfall_wt: crate::werktage_between(latest_uet, uebertragungstag, cal),
-            earliest_possible,
-        }
-    }
+) -> Option<Date> {
+    crate::checked_add_werktage(uebertragungstag, 1, cal)?.next_day()
 }
 
 /// One Prozessschritt's Vorlauffrist, with its Fundstelle.
@@ -385,6 +432,10 @@ pub const ANMELDUNG_ERSTMALIG_WT: u32 = 7;
 /// Mindestvorlaufzeit for an ordinary Anmeldung MSB, in Werktagen
 /// (WiM Teil 1 Kap. 2.3.2 Nr. 1).
 pub const ANMELDUNG_WT: u32 = 15;
+
+const STANDARD_MSB_ANMELDUNG: VorlaufShape = VorlaufShape::LatestWerktageBefore(ANMELDUNG_WT);
+const FIRST_SETUP_MSB_ANMELDUNG: VorlaufShape =
+    VorlaufShape::LatestWerktageBefore(ANMELDUNG_ERSTMALIG_WT);
 
 /// Mindestvorlaufzeit for an Abmeldung (Ende MSB), in Werktagen
 /// (WiM Teil 1 Kap. 2.4.2 Nr. 1).
@@ -532,7 +583,8 @@ pub const GAS_WECHSEL_VORLAUF_WT: u32 = 10;
 ///   letzten WT vor dem Zuordnungsbeginn" (BK6-24-174 GPKE Teil 2 Kap. 2.1.2,
 ///   SD Lieferbeginn Nr. 1) — [`fruehester_termin_nach_tag_vor_dem_letzten_werktag`].
 /// - **Gas, Wechsel**: „mindestens 10 WT vor Aufnahme der Belieferung"
-///   ([`GAS_WECHSEL_VORLAUF_WT`]).
+///   ([`GAS_WECHSEL_VORLAUF_WT`]). Neither receipt nor supply start counts
+///   (AWH GeLi Gas 1.2 ch. 1.7, pp. 16–17; ch. 2.5.2 step 1, p. 39).
 /// - **Gas, Einzug or Neuanlage**: no lead time; the NB corrects a date it
 ///   cannot serve instead of refusing it (AWH GeLi Gas 2.0 Kap. 4), so the
 ///   bound is the ÜT itself.
@@ -542,15 +594,15 @@ pub fn fruehester_lieferbeginn(
     wechsel: bool,
     uebertragungstag: Date,
     cal: HolidayCalendar,
-) -> Date {
+) -> Option<Date> {
     match (sparte, wechsel) {
         (crate::Sparte::Strom, _) => {
             fruehester_termin_nach_tag_vor_dem_letzten_werktag(uebertragungstag, cal)
         }
         (crate::Sparte::Gas, true) => {
-            crate::add_werktage(uebertragungstag, GAS_WECHSEL_VORLAUF_WT, cal)
+            crate::checked_add_werktage(uebertragungstag, GAS_WECHSEL_VORLAUF_WT, cal)?.next_day()
         }
-        (crate::Sparte::Gas, false) => uebertragungstag,
+        (crate::Sparte::Gas, false) => Some(uebertragungstag),
     }
 }
 
@@ -559,6 +611,63 @@ pub fn fruehester_lieferbeginn(
 /// einer zu berücksichtigenden Bearbeitungsfrist nach An- oder
 /// Abmeldedatum").
 pub const GAS_RUECKWIRKUNG_WOCHEN: i64 = 6;
+
+/// Full Werktage between receipt of a Wechsel correction and the last assigned Gastag
+/// (GeLi Gas 3.0 chapters 2.6 and 3.2.2; AWH GeLi Gas 1.2 chapter 2.5.2 step 4, p. 42).
+pub const GAS_ABMELDUNG_WECHSEL_WT: u32 = 7;
+
+/// First excluded date of a Gas Wechsel after seven full Werktage including the last assigned Gastag
+/// (AWH GeLi Gas 1.2 ch. 1.7, pp. 15–17).
+#[must_use]
+pub fn gas_wechsel_fruehestes_zuordnungsende(
+    received: Date,
+    calendar: HolidayCalendar,
+) -> Option<Date> {
+    crate::checked_add_werktage(received, GAS_ABMELDUNG_WECHSEL_WT, calendar)?.next_day()
+}
+
+/// Exclusive end boundary of a released Gas assignment, or an unresolved decision.
+/// AWH GeLi Gas 1.2 chapter 2.2, p. 25 and chapter 2.5.2 steps 4–6, pp. 41–45.
+#[must_use]
+pub fn gas_lfa_zuordnungsende(
+    requested: time::Date,
+    boundary: time::Date,
+    antwort_eingang: time::Date,
+    grund: Option<&str>,
+    registrierende_messung: Option<bool>,
+) -> Option<time::Date> {
+    match boundary.cmp(&requested) {
+        std::cmp::Ordering::Greater => return None,
+        std::cmp::Ordering::Equal => return Some(requested),
+        std::cmp::Ordering::Less => {}
+    }
+    let last_gastag = boundary.previous_day()?;
+    let valid = match grund? {
+        "E03" => {
+            let first_end = gas_wechsel_fruehestes_zuordnungsende(
+                antwort_eingang,
+                crate::HolidayCalendar::BdewMaKo,
+            )?;
+            boundary >= first_end
+        }
+        "E01" | "E02" => {
+            let age = antwort_eingang - last_gastag;
+            if age > time::Duration::weeks(GAS_RUECKWIRKUNG_WOCHEN) {
+                false
+            } else if last_gastag > antwort_eingang {
+                true
+            } else if registrierende_messung != Some(true) {
+                // AWH GeLi Gas 1.2 chapter 2.2, p. 25 also requires kME/nME.
+                // The Anmeldung gives no device evidence for a retroactive correction.
+                return None;
+            } else {
+                false
+            }
+        }
+        _ => return None,
+    };
+    Some(if valid { boundary } else { requested })
+}
 
 /// The Bearbeitungsfrist added to [`GAS_RUECKWIRKUNG_WOCHEN`], in Werktagen.
 ///
@@ -614,18 +723,14 @@ pub const MSB_RECHNUNG_PID: u32 = 31_009;
 /// caller names is the orphan [`WIM`] exists to make visible, whatever its
 /// value.
 ///
-/// # Panics
-///
-/// Panics if a catalogued row is missing or is not a `LatestWerktageBefore`
-/// window, which means the key was renamed without this helper, and only if
-/// date arithmetic overflows the Gregorian calendar.
+/// Returns `None` when the deadline lies outside the calendar or its rule is unavailable.
 #[must_use]
 pub fn rechnung_antwort_spaetester_uet(
     pid: u32,
     empfaenger: RechnungEmpfaenger,
     zahlungsziel: Date,
     cal: HolidayCalendar,
-) -> Date {
+) -> Option<Date> {
     let key = if pid == MSB_RECHNUNG_PID {
         match empfaenger {
             RechnungEmpfaenger::Netzbetreiber => "wim.antwort-rechnung-ims-nb",
@@ -638,13 +743,10 @@ pub fn rechnung_antwort_spaetester_uet(
         // it once for both).
         "wim.antwort-rechnung"
     };
-    let VorlaufShape::LatestWerktageBefore(wt) = vorlauf(key)
-        .unwrap_or_else(|| panic!("{key} is catalogued in WIM"))
-        .shape
-    else {
-        panic!("{key} must be a LatestWerktageBefore window")
+    let VorlaufShape::LatestWerktageBefore(wt) = vorlauf(key)?.shape else {
+        return None;
     };
-    crate::sub_werktage(zahlungsziel, wt, cal)
+    crate::checked_sub_werktage(zahlungsziel, wt, cal)
 }
 
 /// The latest Übertragungstag for the **COMDIS 29001** with which the MSB tells
@@ -654,12 +756,10 @@ pub fn rechnung_antwort_spaetester_uet(
 /// Zahlungsziel in der Rechnung". The answer to *that* message (Nr. 4) is due
 /// **zum** Zahlungsziel — [`esa_zweite_antwort_spaetester_uet`].
 ///
-/// # Panics
-///
-/// Panics only if date arithmetic overflows the Gregorian calendar.
+/// Returns `None` if the cutoff lies outside the calendar.
 #[must_use]
-pub fn esa_comdis_spaetester_uet(zahlungsziel: Date, cal: HolidayCalendar) -> Date {
-    crate::sub_werktage(zahlungsziel, MITTEILUNG_ESA_RECHNUNG_KORREKT_WT, cal)
+pub fn esa_comdis_spaetester_uet(zahlungsziel: Date, cal: HolidayCalendar) -> Option<Date> {
+    crate::checked_sub_werktage(zahlungsziel, MITTEILUNG_ESA_RECHNUNG_KORREKT_WT, cal)
 }
 
 /// The latest Übertragungstag for the ESA's **second** REMADV — its answer to
@@ -706,7 +806,7 @@ pub const WIM: &[VorlaufObligation] = &[
         pid_gas: Some(44_042),
         name: "Anmeldung MSB",
         anchor: Anchor::GewuenschterZuordnungsbeginn,
-        shape: VorlaufShape::LatestWerktageBefore(ANMELDUNG_WT),
+        shape: STANDARD_MSB_ANMELDUNG,
         source: "WiM Strom Teil 1 Kap. 2.3.2 Nr. 1 — spätester ÜT ist der 15. WT vor dem \
                  gewünschten Zuordnungsbeginn",
     },
@@ -716,7 +816,7 @@ pub const WIM: &[VorlaufObligation] = &[
         pid_gas: Some(44_042),
         name: "Anmeldung MSB (erstmalige Einrichtung des Messstellenbetriebes)",
         anchor: Anchor::GewuenschterZuordnungsbeginn,
-        shape: VorlaufShape::LatestWerktageBefore(ANMELDUNG_ERSTMALIG_WT),
+        shape: FIRST_SETUP_MSB_ANMELDUNG,
         source: "WiM Strom Teil 1 Kap. 2.3.2 Nr. 1 — bei erstmaliger Einrichtung des \
                  Messstellenbetriebes: spätester ÜT ist der 7. WT",
     },
@@ -871,12 +971,12 @@ pub const WIM: &[VorlaufObligation] = &[
     },
     VorlaufObligation {
         key: "wim.vorabinformation-ersteinbau-ims.an-lf-und-nb",
-        pid: None,
+        pid: Some(21_029),
         pid_gas: None,
         name: "Vorabinformation zum Gerätewechsel an LF und NB (Ersteinbau iMS)",
         anchor: Anchor::Umstellungszeitpunkt,
         shape: VorlaufShape::LatestMonateBefore(3),
-        source: "WiM Strom Teil 1 Kap. 3.5.2 Nr. 3/4 — spätester ÜT liegt 3 Monate vor dem \
+        source: "WiM Strom Teil 1 Kap. 3.5.2 Nr. 3/4, S. 62–64 — bei regulärem Neustart liegt der späteste ÜT 3 Monate vor dem \
                  geplanten Zeitpunkt der Ausstattung der Messlokation",
     },
     VorlaufObligation {
@@ -922,11 +1022,11 @@ pub const WIM: &[VorlaufObligation] = &[
     VorlaufObligation {
         key: "wim.rechnung-dienstleistungen",
         pid: Some(31_003),
-        pid_gas: Some(31_003),
+        pid_gas: None,
         name: "Rechnung über Dienstleistungen im Messwesen",
         anchor: Anchor::Leistungsende,
         shape: VorlaufShape::LatestWerktageAfter(20),
-        source: "WiM Strom Teil 1 Kap. 3.7.2 Nr. 1 — spätester ÜT ist der 20. WT nach \
+        source: "WiM Strom Teil 1 Kap. 3.7.2 Nr. 1, S. 80–81 — spätester ÜT ist der 20. WT nach \
                  Beendigung der Leistung",
     },
     VorlaufObligation {
@@ -1019,40 +1119,29 @@ pub fn vorlauf(key: &str) -> Option<&'static VorlaufObligation> {
 /// early; picking the short one for a Wechsel confirms a date the NB cannot
 /// honour, because the Realisierungskorridor around it no longer fits.
 ///
-/// Reads [`WIM`] rather than rebuilding the shape from the same constants. A
-/// helper that rebuilds it is a second copy of a published window, and the two
-/// have no runtime dependency to keep them equal — editing one leaves the
-/// checker disagreeing with the Fundstelle its own refusal cites.
-///
-/// # Panics
-///
-/// Panics if the catalogued row is missing, which means the key was renamed
-/// without this helper. `catalogued_rows_back_every_helper` pins it.
+/// The catalogue and this selector share their rule constants.
 #[must_use]
-pub fn anmeldung_vorlauf(erstmalige_einrichtung: bool) -> VorlaufShape {
-    let key = if erstmalige_einrichtung {
-        "wim.anmeldung-msb.erstmalige-einrichtung"
+pub const fn anmeldung_vorlauf(erstmalige_einrichtung: bool) -> VorlaufShape {
+    if erstmalige_einrichtung {
+        FIRST_SETUP_MSB_ANMELDUNG
     } else {
-        "wim.anmeldung-msb"
-    };
-    vorlauf(key)
-        .unwrap_or_else(|| panic!("{key} is catalogued in WIM"))
-        .shape
+        STANDARD_MSB_ANMELDUNG
+    }
 }
 
 /// The Realisierungskorridor around a confirmed Zuordnungstermin, as a closed
 /// date range.
 ///
-/// # Panics
-///
-/// Panics only if date arithmetic overflows the Gregorian calendar.
+/// Returns `None` if either end lies outside the calendar.
 #[must_use]
 pub fn realisierungskorridor(
     bestaetigter_termin: Date,
     cal: HolidayCalendar,
-) -> std::ops::RangeInclusive<Date> {
-    crate::sub_werktage(bestaetigter_termin, REALISIERUNGSKORRIDOR_WT, cal)
-        ..=crate::add_werktage(bestaetigter_termin, REALISIERUNGSKORRIDOR_WT, cal)
+) -> Option<std::ops::RangeInclusive<Date>> {
+    Some(
+        crate::checked_sub_werktage(bestaetigter_termin, REALISIERUNGSKORRIDOR_WT, cal)?
+            ..=crate::checked_add_werktage(bestaetigter_termin, REALISIERUNGSKORRIDOR_WT, cal)?,
+    )
 }
 
 /// The latest clock time on the letzter Werktag vor dem Zuordnungsbeginn at
@@ -1077,23 +1166,19 @@ pub const EOG_ANKUENDIGUNG_SPAETESTENS: time::Time = time::macros::time!(13:00);
 /// The Zuordnungsbeginn is the start of its day in gesetzlicher deutscher
 /// Zeit; „in der Zukunft" compares the instant of receipt against it.
 ///
-/// # Panics
-///
-/// Only if date arithmetic underflows the Gregorian calendar.
+/// Returns `None` if the preceding Werktag is outside the calendar.
 #[must_use]
 pub fn eog_ankuendigung_fristgerecht(
     uez: time::OffsetDateTime,
     zuordnungsbeginn: Date,
     cal: HolidayCalendar,
 ) -> Option<bool> {
-    if uez >= crate::berlin_midnight(zuordnungsbeginn) {
+    let local = crate::checked_in_berlin(uez)?;
+    if local.date() >= zuordnungsbeginn {
         return None;
     }
-    let letzter_wt = crate::sub_werktage(zuordnungsbeginn, 1, cal);
-    Some(
-        crate::berlin_date(uez) == letzter_wt
-            && uez <= crate::berlin_at(letzter_wt, EOG_ANKUENDIGUNG_SPAETESTENS),
-    )
+    let letzter_wt = crate::checked_sub_werktage(zuordnungsbeginn, 1, cal)?;
+    Some(local.date() == letzter_wt && local.time() <= EOG_ANKUENDIGUNG_SPAETESTENS)
 }
 
 // ── Widerrufsfrist (§§ 355, 356 BGB) ─────────────────────────────────────────
@@ -1166,25 +1251,35 @@ pub fn widerrufsfrist(
     belehrung: Option<Date>,
     cal: HolidayCalendar,
 ) -> Widerrufsfrist {
-    let tag_193 = |d: Date| crate::next_werktag(d, cal);
-    let erloeschen = tag_193(
-        crate::add_months(vertragsschluss, WIDERRUF_ERLOESCHEN_MONATE)
-            + time::Duration::days(WIDERRUF_ERLOESCHEN_TAGE),
-    );
-    let Some(belehrung) = belehrung else {
-        return Widerrufsfrist {
-            beginn: None,
-            ende: erloeschen,
-            erloeschen,
-        };
+    checked_widerrufsfrist(vertragsschluss, belehrung, cal)
+        .expect("Widerrufsfrist exceeds the calendar")
+}
+
+/// The same [`widerrufsfrist`] when its statutory cap fits in the calendar.
+#[must_use]
+pub fn checked_widerrufsfrist(
+    vertragsschluss: Date,
+    belehrung: Option<Date>,
+    cal: HolidayCalendar,
+) -> Option<Widerrufsfrist> {
+    let cap = crate::checked_shift_months(vertragsschluss, i64::from(WIDERRUF_ERLOESCHEN_MONATE))?
+        .checked_add(time::Duration::days(WIDERRUF_ERLOESCHEN_TAGE))?;
+    let erloeschen = crate::checked_next_werktag(cap, cal)?;
+    let beginn = belehrung.map(|d| vertragsschluss.max(d));
+    let ende = match beginn {
+        Some(start) if (erloeschen - start).whole_days() > WIDERRUFSFRIST_TAGE => {
+            crate::checked_next_werktag(
+                start.checked_add(time::Duration::days(WIDERRUFSFRIST_TAGE))?,
+                cal,
+            )?
+        }
+        _ => erloeschen,
     };
-    let beginn = vertragsschluss.max(belehrung);
-    let ende = tag_193(beginn + time::Duration::days(WIDERRUFSFRIST_TAGE)).min(erloeschen);
-    Widerrufsfrist {
-        beginn: Some(beginn),
+    Some(Widerrufsfrist {
+        beginn,
         ende,
         erloeschen,
-    }
+    })
 }
 
 // ── § 40c EnWG — when an invoice is owed, and its credit paid out ────────────
@@ -1399,6 +1494,19 @@ mod tests {
         // Zuordnungsbeginn Mon 16.11.2026 → letzter WT Fri 13.11.2026 (CET).
         let zb = d(2026, Month::November, 16);
         let ok = |uez| eog_ankuendigung_fristgerecht(uez, zb, CAL);
+        assert_eq!(
+            ok(datetime!(2026-11-12 22:59:59.999999999 UTC)),
+            Some(false)
+        );
+        assert_eq!(ok(datetime!(2026-11-12 23:00 UTC)), Some(true));
+        assert_eq!(
+            ok(datetime!(2026-11-13 12:00:00.000000001 UTC)),
+            Some(false)
+        );
+        assert_eq!(
+            ok(datetime!(2026-11-15 22:59:59.999999999 UTC)),
+            Some(false)
+        );
         assert_eq!(ok(datetime!(2026-11-13 08:00 UTC)), Some(true));
         assert_eq!(ok(datetime!(2026-11-13 12:00 UTC)), Some(true), "13:00 MEZ");
         assert_eq!(ok(datetime!(2026-11-13 12:01 UTC)), Some(false));
@@ -1414,6 +1522,508 @@ mod tests {
             "Zuordnungsbeginn reached"
         );
         assert_eq!(ok(datetime!(2026-11-20 09:00 UTC)), None);
+    }
+
+    /// A recovery is the first *calendar* date satisfying the original predicate.
+    #[test]
+    fn exact_retry_dates_and_their_predecessors() {
+        use VorlaufShape::*;
+        use time::macros::date;
+        let friday = date!(2026 - 11 - 13);
+        let saturday = date!(2026 - 11 - 14);
+        let mixed = |monate, werktage| LatestMonateUndWerktageBefore { monate, werktage };
+        for (shape, sent, earliest) in [
+            (
+                LatestMonateBefore(1),
+                date!(2026 - 01 - 30),
+                date!(2026 - 03 - 01),
+            ),
+            (
+                LatestMonateBefore(1),
+                date!(2026 - 01 - 31),
+                date!(2026 - 03 - 01),
+            ),
+            (
+                LatestMonateBefore(1),
+                date!(2026 - 12 - 31),
+                date!(2027 - 01 - 31),
+            ),
+            (
+                LatestMonateBefore(1),
+                date!(2028 - 01 - 30),
+                date!(2028 - 03 - 01),
+            ),
+            (
+                LatestMonateBefore(1),
+                date!(2028 - 01 - 31),
+                date!(2028 - 03 - 01),
+            ),
+            (
+                LatestMonateBefore(3),
+                date!(2026 - 08 - 31),
+                date!(2026 - 12 - 01),
+            ),
+            (mixed(3, 3), date!(2026 - 02 - 25), date!(2026 - 05 - 28)),
+            (mixed(3, 3), date!(2026 - 02 - 26), date!(2026 - 06 - 03)),
+            (LatestWerktageBefore(1), friday, saturday),
+            (LatestWerktageBefore(1), saturday, date!(2026 - 11 - 17)),
+            (
+                LatestWerktageBefore(1),
+                date!(2026 - 12 - 24),
+                date!(2026 - 12 - 29),
+            ),
+            (LatestWerktageBefore(0), saturday, saturday),
+            (LatestMonateBefore(0), saturday, saturday),
+            (mixed(0, 1), saturday, date!(2026 - 11 - 17)),
+            (mixed(1, 0), date!(2026 - 01 - 31), date!(2026 - 03 - 01)),
+            (mixed(0, 0), saturday, saturday),
+            (
+                TagVorDemLetztenWerktagVor,
+                date!(2026 - 11 - 09),
+                date!(2026 - 11 - 11),
+            ),
+            (TagVorDemLetztenWerktagVor, saturday, date!(2026 - 11 - 17)),
+            (EarliestWerktageAfter(1), saturday, date!(2026 - 11 - 16)),
+            (EarliestWerktageAfter(4), date!(2026 - 11 - 09), friday),
+            (EarliestWerktageAfter(0), saturday, saturday),
+            (
+                WindowWerktageBefore {
+                    earliest: 8,
+                    latest: 5,
+                },
+                saturday,
+                date!(2026 - 11 - 24),
+            ),
+            (
+                WindowWerktageBefore {
+                    earliest: 1,
+                    latest: 1,
+                },
+                friday,
+                saturday,
+            ),
+            (
+                WindowWerktageBefore {
+                    earliest: 0,
+                    latest: 0,
+                },
+                saturday,
+                saturday,
+            ),
+        ] {
+            let previous = earliest.previous_day().unwrap();
+            assert!(
+                matches!(shape.check(sent, previous, CAL),
+                    VorlaufVerdict::TooLate { earliest_possible, .. } if earliest_possible == earliest
+                ),
+                "{shape:?}: sent {sent}, previous {previous}"
+            );
+            assert_eq!(
+                shape.check(sent, earliest, CAL),
+                VorlaufVerdict::Ok,
+                "{shape:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_and_fixed_anchors_distinguish_both_edges_and_empty_ranges() {
+        use VorlaufShape::*;
+        use VorlaufVerdict::*;
+        use time::macros::date;
+        let anchor = date!(2026 - 11 - 16);
+        let window = WindowWerktageBefore {
+            earliest: 8,
+            latest: 5,
+        };
+        assert_eq!(
+            window.check(date!(2026 - 11 - 03), anchor, CAL),
+            TooEarly { excess_wt: 1 }
+        );
+        for sent in [date!(2026 - 11 - 04), date!(2026 - 11 - 09)] {
+            assert_eq!(window.check(sent, anchor, CAL), Ok);
+        }
+        assert!(matches!(
+            window.check(date!(2026 - 11 - 10), anchor, CAL),
+            TooLate { .. }
+        ));
+        let single = WindowWerktageBefore {
+            earliest: 1,
+            latest: 1,
+        };
+        for anchor in [
+            date!(2026 - 11 - 09),
+            date!(2026 - 11 - 16),
+            date!(2026 - 11 - 24),
+        ] {
+            assert_eq!(
+                single.check(date!(2026 - 11 - 14), anchor, CAL),
+                Unavailable(VorlaufUnavailable::NoCandidate)
+            );
+        }
+        assert_eq!(
+            single.check(date!(2026 - 11 - 13), date!(2026 - 11 - 16), CAL),
+            Ok
+        );
+        assert!(matches!(
+            single.check(date!(2026 - 11 - 13), date!(2026 - 11 - 17), CAL),
+            TooEarly { .. }
+        ));
+        let june = date!(2026 - 06 - 01);
+        for (shape, cutoff) in [
+            (LatestMonateBefore(3), date!(2026 - 03 - 01)),
+            (
+                LatestMonateUndWerktageBefore {
+                    monate: 3,
+                    werktage: 3,
+                },
+                date!(2026 - 02 - 25),
+            ),
+        ] {
+            assert_eq!(shape.check(cutoff, june, CAL), Ok);
+            assert!(matches!(
+                shape.check(cutoff.next_day().unwrap(), june, CAL),
+                TooLate { .. }
+            ));
+        }
+        let anchor = date!(2026 - 11 - 10);
+        let opens = date!(2026 - 11 - 09);
+        let closes = date!(2026 - 11 - 11);
+        for requested in [opens, closes] {
+            assert_eq!(Korridor(1).check(requested, anchor, CAL), Ok);
+        }
+        for requested in [date!(2026 - 11 - 08), date!(2026 - 11 - 12)] {
+            assert_eq!(
+                Korridor(1).check(requested, anchor, CAL),
+                OutsideCorridor { opens, closes }
+            );
+        }
+        assert_eq!(
+            LatestWerktageAfter(3).check(date!(2026 - 11 - 12), opens, CAL),
+            Ok
+        );
+        assert_eq!(
+            LatestWerktageAfter(3).check(date!(2026 - 11 - 13), opens, CAL),
+            ReportOverdue {
+                latest_uet: date!(2026 - 11 - 12),
+                overdue_wt: 1
+            }
+        );
+        assert_eq!(
+            LatestWerktageAfter(0).check(date!(2026 - 11 - 14), date!(2026 - 11 - 13), CAL),
+            ReportOverdue {
+                latest_uet: date!(2026 - 11 - 13),
+                overdue_wt: 0
+            }
+        );
+        assert_eq!(Korridor(0).check(anchor, anchor, CAL), Ok);
+        assert_eq!(
+            Korridor(0).check(closes, anchor, CAL),
+            OutsideCorridor {
+                opens: anchor,
+                closes: anchor
+            }
+        );
+    }
+
+    #[test]
+    fn invoice_cutoffs_admit_the_boundary_and_refuse_the_following_calendar_day() {
+        use RechnungEmpfaenger::{Esa, LieferantOderMsb, Netzbetreiber};
+        use time::macros::date;
+        let ziel = date!(2026 - 06 - 19);
+        let check = |key, cutoff, expected| {
+            let shape = vorlauf(key).expect("catalogued invoice window").shape;
+            assert_eq!(cutoff, expected);
+            assert!(shape.check(cutoff, ziel, CAL).is_ok());
+            assert!(!shape.check(cutoff.next_day().unwrap(), ziel, CAL).is_ok());
+        };
+        for (pid, party, key, cutoff) in [
+            (
+                31_009,
+                Netzbetreiber,
+                "wim.antwort-rechnung-ims-nb",
+                date!(2026 - 06 - 15),
+            ),
+            (
+                31_009,
+                Esa,
+                "wim.antwort-rechnung-esa",
+                date!(2026 - 06 - 15),
+            ),
+            (31_009, LieferantOderMsb, "wim.antwort-rechnung", ziel),
+            (31_003, Netzbetreiber, "wim.antwort-rechnung", ziel),
+            (31_003, Esa, "wim.antwort-rechnung", ziel),
+            (31_003, LieferantOderMsb, "wim.antwort-rechnung", ziel),
+            (u32::MAX, Esa, "wim.antwort-rechnung", ziel),
+        ] {
+            check(
+                key,
+                rechnung_antwort_spaetester_uet(pid, party, ziel, CAL).unwrap(),
+                cutoff,
+            );
+        }
+        check(
+            "wim.mitteilung-rechnung-korrekt",
+            esa_comdis_spaetester_uet(ziel, CAL).unwrap(),
+            date!(2026 - 06 - 17),
+        );
+        check(
+            "wim.antwort-rechnung",
+            esa_zweite_antwort_spaetester_uet(ziel),
+            ziel,
+        );
+    }
+
+    #[test]
+    fn public_helpers_keep_their_dates_at_the_calendar_limits() {
+        use time::macros::date;
+        assert_eq!(
+            eog_ankuendigung_fristgerecht(time::OffsetDateTime::UNIX_EPOCH, Date::MIN, CAL),
+            None
+        );
+        assert_eq!(
+            eog_ankuendigung_fristgerecht(
+                time::PrimitiveDateTime::MAX.assume_utc(),
+                Date::MAX,
+                CAL
+            ),
+            None
+        );
+        assert_eq!(
+            fruehester_lieferbeginn(crate::Sparte::Gas, false, Date::MAX, CAL),
+            Some(Date::MAX)
+        );
+        for wechsel in [false, true] {
+            assert_eq!(
+                fruehester_lieferbeginn(crate::Sparte::Strom, wechsel, date!(2026 - 11 - 14), CAL),
+                Some(date!(2026 - 11 - 17))
+            );
+        }
+        for recipient in [
+            RechnungEmpfaenger::Netzbetreiber,
+            RechnungEmpfaenger::Esa,
+            RechnungEmpfaenger::LieferantOderMsb,
+        ] {
+            for pid in [31_003, u32::MAX] {
+                assert_eq!(
+                    rechnung_antwort_spaetester_uet(pid, recipient, Date::MIN, CAL),
+                    Some(Date::MIN)
+                );
+            }
+        }
+        assert_eq!(realisierungskorridor(Date::MIN, CAL), None);
+        assert_eq!(
+            fruehester_termin_nach_tag_vor_dem_letzten_werktag(Date::MAX, CAL),
+            None
+        );
+        // Passing near the upper limit needs no forward calculation.
+        let upper = Date::MAX;
+        for shape in [
+            VorlaufShape::LatestWerktageBefore(1),
+            VorlaufShape::LatestMonateBefore(1),
+        ] {
+            assert_eq!(
+                shape.check(
+                    upper
+                        .replace_day(1)
+                        .unwrap()
+                        .replace_month(time::Month::January)
+                        .unwrap(),
+                    upper,
+                    CAL
+                ),
+                VorlaufVerdict::Ok
+            );
+        }
+    }
+
+    #[test]
+    fn a_zero_werktag_shortfall_does_not_relax_the_calendar_predicate() {
+        use time::macros::date;
+        let weekend = date!(2026 - 11 - 14);
+        let verdict =
+            VorlaufShape::LatestWerktageBefore(1).check(weekend, date!(2026 - 11 - 16), CAL);
+        assert_eq!(
+            verdict,
+            VorlaufVerdict::TooLate {
+                shortfall_wt: 0,
+                earliest_possible: date!(2026 - 11 - 17)
+            }
+        );
+        assert!(!verdict.is_ok());
+    }
+
+    #[test]
+    fn every_shape_refuses_unrepresentable_boundaries() {
+        use VorlaufShape::*;
+        for (shape, sent, anchor) in [
+            (LatestWerktageBefore(1), Date::MIN, Date::MIN),
+            (
+                WindowWerktageBefore {
+                    earliest: 2,
+                    latest: 1,
+                },
+                Date::MIN,
+                Date::MIN,
+            ),
+            (LatestWerktageAfter(1), Date::MAX, Date::MAX),
+            (EarliestWerktageAfter(1), Date::MAX, Date::MAX),
+            (TagVorDemLetztenWerktagVor, Date::MIN, Date::MIN),
+            (LatestMonateBefore(1), Date::MIN, Date::MIN),
+            (
+                LatestMonateUndWerktageBefore {
+                    monate: 0,
+                    werktage: 1,
+                },
+                Date::MAX,
+                Date::MAX,
+            ),
+            (Korridor(1), Date::MIN, Date::MIN),
+            (Korridor(1), Date::MAX, Date::MAX),
+            (LatestWerktageAfter(u32::MAX), Date::MIN, Date::MIN),
+        ] {
+            assert_eq!(
+                shape.check(sent, anchor, CAL),
+                VorlaufVerdict::Unavailable(VorlaufUnavailable::DateOutOfRange),
+                "{shape:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn order_advice_needs_a_representable_widerrufsfrist() {
+        use time::macros::date;
+        assert!(checked_widerrufsfrist(Date::MAX, Some(Date::MAX), CAL).is_none());
+        let contract = date!(2026 - 11 - 09);
+        let cap = checked_widerrufsfrist(contract, None, CAL)
+            .unwrap()
+            .erloeschen;
+        let late = checked_widerrufsfrist(contract, Some(Date::MAX), CAL).unwrap();
+        assert_eq!(late.ende, cap);
+        assert_eq!(late.beginn, Some(Date::MAX));
+    }
+
+    #[test]
+    fn an_unreachable_window_has_no_retry_date() {
+        assert_eq!(
+            fruehester_lieferbeginn(crate::Sparte::Strom, true, Date::MAX, CAL),
+            None
+        );
+        assert_eq!(
+            fruehester_lieferbeginn(crate::Sparte::Gas, true, Date::MAX, CAL),
+            None
+        );
+        assert_eq!(
+            rechnung_antwort_spaetester_uet(
+                MSB_RECHNUNG_PID,
+                RechnungEmpfaenger::Esa,
+                Date::MIN,
+                CAL
+            ),
+            None
+        );
+        assert_eq!(esa_comdis_spaetester_uet(Date::MIN, CAL), None);
+        assert_eq!(realisierungskorridor(Date::MAX, CAL), None);
+        let saturday = d(2026, Month::November, 14);
+        for (shape, sent, anchor, reason) in [
+            (
+                VorlaufShape::WindowWerktageBefore {
+                    earliest: 1,
+                    latest: 1,
+                },
+                saturday,
+                saturday,
+                VorlaufUnavailable::NoCandidate,
+            ),
+            (
+                VorlaufShape::WindowWerktageBefore {
+                    earliest: 1,
+                    latest: 2,
+                },
+                saturday,
+                saturday,
+                VorlaufUnavailable::InvalidWindow,
+            ),
+            (
+                VorlaufShape::LatestWerktageBefore(1),
+                Date::MAX,
+                Date::MAX,
+                VorlaufUnavailable::DateOutOfRange,
+            ),
+            (
+                VorlaufShape::LatestMonateBefore(u32::MAX),
+                saturday,
+                saturday,
+                VorlaufUnavailable::DateOutOfRange,
+            ),
+            (
+                VorlaufShape::LatestMonateBefore(3),
+                Date::MAX,
+                Date::MAX,
+                VorlaufUnavailable::DateOutOfRange,
+            ),
+        ] {
+            assert_eq!(
+                shape.check(sent, anchor, CAL),
+                VorlaufVerdict::Unavailable(reason),
+                "{shape:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_late_report_keeps_its_historical_cutoff() {
+        let anchor = d(2025, Month::March, 3);
+        let limit = d(2025, Month::March, 6);
+        let shape = VorlaufShape::LatestWerktageAfter(3);
+        assert_eq!(shape.check(limit, anchor, CAL), VorlaufVerdict::Ok);
+        assert_eq!(
+            shape.check(d(2025, Month::March, 7), anchor, CAL),
+            VorlaufVerdict::ReportOverdue {
+                latest_uet: limit,
+                overdue_wt: 1
+            }
+        );
+    }
+
+    #[test]
+    fn a_suggested_start_date_is_the_first_one_that_passes_the_same_check() {
+        let mut sent = d(2023, Month::December, 1);
+        let end = d(2025, Month::April, 1);
+        while sent < end {
+            for shape in [
+                VorlaufShape::LatestWerktageBefore(3),
+                VorlaufShape::WindowWerktageBefore {
+                    earliest: 8,
+                    latest: 5,
+                },
+                VorlaufShape::LatestMonateBefore(3),
+                VorlaufShape::LatestMonateUndWerktageBefore {
+                    monate: 3,
+                    werktage: 3,
+                },
+            ] {
+                let VorlaufVerdict::TooLate {
+                    earliest_possible, ..
+                } = shape.check(sent, sent, CAL)
+                else {
+                    panic!("{shape:?} requires notice");
+                };
+                assert_eq!(
+                    shape.check(sent, earliest_possible, CAL),
+                    VorlaufVerdict::Ok,
+                    "{shape:?} sent {sent}, suggested {earliest_possible}"
+                );
+                assert!(
+                    matches!(
+                        shape.check(sent, earliest_possible.previous_day().unwrap(), CAL),
+                        VorlaufVerdict::TooLate { .. }
+                    ),
+                    "{shape:?} sent {sent}, suggested {earliest_possible}"
+                );
+            }
+            sent = sent.next_day().unwrap();
+        }
     }
 
     const CAL: HolidayCalendar = HolidayCalendar::BdewMaKo;
@@ -1435,7 +2045,7 @@ mod tests {
         ] {
             assert_eq!(
                 fruehester_termin_nach_tag_vor_dem_letzten_werktag(uet, CAL),
-                erwartet,
+                Some(erwartet),
                 "ÜT {uet}"
             );
             assert!(shape.check(uet, erwartet, CAL).is_ok(), "ÜT {uet}");
@@ -1487,7 +2097,8 @@ mod tests {
         // Zahlungsziel Fri 2026-06-19; 4 WT before is Mon 2026-06-15.
         let ziel = d(2026, Month::June, 19);
         assert_eq!(
-            rechnung_antwort_spaetester_uet(MSB_RECHNUNG_PID, RechnungEmpfaenger::Esa, ziel, CAL),
+            rechnung_antwort_spaetester_uet(MSB_RECHNUNG_PID, RechnungEmpfaenger::Esa, ziel, CAL)
+                .unwrap(),
             d(2026, Month::June, 15)
         );
         assert_eq!(
@@ -1496,18 +2107,22 @@ mod tests {
                 RechnungEmpfaenger::Netzbetreiber,
                 ziel,
                 CAL
-            ),
-            rechnung_antwort_spaetester_uet(MSB_RECHNUNG_PID, RechnungEmpfaenger::Esa, ziel, CAL),
+            )
+            .unwrap(),
+            rechnung_antwort_spaetester_uet(MSB_RECHNUNG_PID, RechnungEmpfaenger::Esa, ziel, CAL)
+                .unwrap(),
             "Teil 1 Kap. 6.2 Nr. 2 and Teil 2 Kap. 4.5.2 Nr. 2 state the same lead"
         );
         assert_ne!(
-            rechnung_antwort_spaetester_uet(MSB_RECHNUNG_PID, RechnungEmpfaenger::Esa, ziel, CAL),
+            rechnung_antwort_spaetester_uet(MSB_RECHNUNG_PID, RechnungEmpfaenger::Esa, ziel, CAL)
+                .unwrap(),
             rechnung_antwort_spaetester_uet(
                 MSB_RECHNUNG_PID,
                 RechnungEmpfaenger::LieferantOderMsb,
                 ziel,
                 CAL
-            ),
+            )
+            .unwrap(),
         );
     }
 
@@ -1518,16 +2133,19 @@ mod tests {
     fn the_esa_billing_round_trip_has_three_windows() {
         let ziel = d(2026, Month::June, 19);
         assert_eq!(
-            esa_comdis_spaetester_uet(ziel, CAL),
+            esa_comdis_spaetester_uet(ziel, CAL).unwrap(),
             d(2026, Month::June, 17)
         );
         assert_eq!(esa_zweite_antwort_spaetester_uet(ziel), ziel);
         // Strictly ordered: answer → COMDIS → second answer.
         assert!(
             rechnung_antwort_spaetester_uet(MSB_RECHNUNG_PID, RechnungEmpfaenger::Esa, ziel, CAL)
-                < esa_comdis_spaetester_uet(ziel, CAL)
+                .unwrap()
+                < esa_comdis_spaetester_uet(ziel, CAL).unwrap()
         );
-        assert!(esa_comdis_spaetester_uet(ziel, CAL) < esa_zweite_antwort_spaetester_uet(ziel));
+        assert!(
+            esa_comdis_spaetester_uet(ziel, CAL).unwrap() < esa_zweite_antwort_spaetester_uet(ziel)
+        );
     }
 
     /// Only 31009 to a Netzbetreiber gets the 4-Werktage lead; the same PID to
@@ -1542,7 +2160,8 @@ mod tests {
                 RechnungEmpfaenger::Netzbetreiber,
                 ziel,
                 CAL
-            ),
+            )
+            .unwrap(),
             d(2026, Month::June, 15)
         );
         assert_eq!(
@@ -1551,11 +2170,13 @@ mod tests {
                 RechnungEmpfaenger::LieferantOderMsb,
                 ziel,
                 CAL
-            ),
+            )
+            .unwrap(),
             ziel
         );
         assert_eq!(
-            rechnung_antwort_spaetester_uet(31_003, RechnungEmpfaenger::Netzbetreiber, ziel, CAL),
+            rechnung_antwort_spaetester_uet(31_003, RechnungEmpfaenger::Netzbetreiber, ziel, CAL)
+                .unwrap(),
             ziel
         );
     }
@@ -1598,7 +2219,7 @@ mod tests {
             VorlaufShape::Korridor(REALISIERUNGSKORRIDOR_WT)
         );
         let termin = d(2025, Month::February, 3);
-        let range = realisierungskorridor(termin, CAL);
+        let range = realisierungskorridor(termin, CAL).unwrap();
         assert_eq!(
             *range.start(),
             crate::sub_werktage(termin, REALISIERUNGSKORRIDOR_WT, CAL)
@@ -1647,7 +2268,7 @@ mod tests {
                 earliest_possible,
             } => {
                 assert!(shortfall_wt > 0);
-                assert_eq!(earliest_possible, crate::add_werktage(uet, 15, CAL));
+                assert_eq!(earliest_possible, d(2025, Month::February, 8));
             }
             other => panic!("expected TooLate, got {other:?}"),
         }
@@ -1676,7 +2297,7 @@ mod tests {
     #[test]
     fn realisierungskorridor_is_symmetric() {
         let beginn = d(2025, Month::April, 1);
-        let korridor = realisierungskorridor(beginn, CAL);
+        let korridor = realisierungskorridor(beginn, CAL).unwrap();
         assert_eq!(*korridor.start(), crate::sub_werktage(beginn, 9, CAL));
         assert_eq!(*korridor.end(), crate::add_werktage(beginn, 9, CAL));
         let shape = VorlaufShape::Korridor(REALISIERUNGSKORRIDOR_WT);
@@ -1805,17 +2426,47 @@ mod fruehester_lieferbeginn_tests {
         for wechsel in [true, false] {
             assert_eq!(
                 fruehester_lieferbeginn(Sparte::Strom, wechsel, date!(2026 - 11 - 23), CAL),
-                date!(2026 - 11 - 25)
+                Some(date!(2026 - 11 - 25))
             );
         }
     }
 
-    /// Gas Wechsel: 10 Werktage from Monday 23.11.2026 is Monday 07.12.2026.
+    /// AWH GeLi Gas 1.2 ch. 1.7 p. 17 gives both dates of the July fixture.
     #[test]
     fn gas_wechsel_needs_ten_werktage() {
         assert_eq!(
+            fruehester_lieferbeginn(Sparte::Gas, true, date!(2016 - 07 - 04), CAL),
+            Some(date!(2016 - 07 - 19))
+        );
+        assert_eq!(
             fruehester_lieferbeginn(Sparte::Gas, true, date!(2026 - 11 - 23), CAL),
-            date!(2026 - 12 - 07)
+            Some(date!(2026 - 12 - 08))
+        );
+    }
+
+    /// AWH GeLi Gas 1.2 ch. 1.7 p. 16 gives 13 July as the last supplied day.
+    #[test]
+    fn gas_wechsel_and_fall_b_admit_the_seventh_werktag_as_the_last_gastag() {
+        let receipt = date!(2016 - 07 - 04);
+        let end = date!(2016 - 07 - 14);
+        let requested = date!(2016 - 08 - 01);
+        assert_eq!(
+            gas_wechsel_fruehestes_zuordnungsende(receipt, CAL),
+            Some(end)
+        );
+        assert_eq!(
+            gas_lfa_zuordnungsende(requested, end, receipt, Some("E03"), None),
+            Some(end)
+        );
+        assert_eq!(
+            gas_lfa_zuordnungsende(
+                requested,
+                end.previous_day().unwrap(),
+                receipt,
+                Some("E03"),
+                None
+            ),
+            Some(requested)
         );
     }
 
@@ -1824,7 +2475,7 @@ mod fruehester_lieferbeginn_tests {
     fn gas_einzug_has_no_lead_time() {
         assert_eq!(
             fruehester_lieferbeginn(Sparte::Gas, false, date!(2026 - 11 - 23), CAL),
-            date!(2026 - 11 - 23)
+            Some(date!(2026 - 11 - 23))
         );
     }
 }

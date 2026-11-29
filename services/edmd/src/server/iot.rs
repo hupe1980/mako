@@ -5,7 +5,7 @@ use super::*;
 // ── IoT meter ingest (LoRaWAN / M-Bus / REST heat meters) ────────────────────
 
 /// One decoded interval in an IoT push.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct IotInterval {
     /// RFC 3339 interval start (inclusive).
@@ -20,7 +20,7 @@ pub(crate) struct IotInterval {
 ///
 /// The envelope is **transport-agnostic and already decoded**. See
 /// [`post_iot_reads`] for why `edmd` does not decode wM-Bus frames itself.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct IotPushRequest {
     /// `WAERME` · `WASSER` · `STROM` · `GAS`.
@@ -29,6 +29,7 @@ pub(crate) struct IotPushRequest {
     unit: String,
     /// Stable per-batch idempotency key. For LoRaWAN use `devEUI:fCnt`; for
     /// OMS/M-Bus the telegram access number.
+    #[serde(skip_serializing)]
     session_id: String,
     /// Transport the reading arrived over, for provenance:
     /// `LORAWAN` · `MBUS` · `WMBUS` · `REST`.
@@ -70,7 +71,7 @@ pub(crate) struct IotPushRequest {
     /// Published monthly per supply area by the NB. There is no safe
     /// default: the calorific value determines the billed quantity.
     brennwert_kwh_per_m3: Option<rust_decimal::Decimal>,
-    /// Zustandszahl (dimensionless), default 1.0 when not separately metered.
+    /// Positive Zustandszahl, required for gas volume.
     zustandszahl: Option<rust_decimal::Decimal>,
     /// Physical capacity ceiling of the metered plant, in kW.
     ///
@@ -132,6 +133,7 @@ pub(crate) struct IotPushRequest {
         (status = 400, description = "Malformed request", body = mako_service::ApiError),
         (status = 401, description = "No or unverifiable token", body = mako_service::ApiError),
         (status = 403, description = "Cedar refused the action", body = mako_service::ApiError),
+        (status = 409, description = "Session ID already bound to another request", body = mako_service::ApiError),
         (status = 422, description = "Refused on its content", body = mako_service::ApiError),
     )
 )]
@@ -201,14 +203,10 @@ pub(crate) async fn post_iot_reads(
     // Brennwert before it can be stored in an energy column. The calorific value
     // varies by supply area and month, so it is required rather than defaulted.
     let conversion = if sparte.requires_conversion() && unit == sparte.measured_unit() {
-        let Some(hs) = req.brennwert_kwh_per_m3 else {
-            return ApiError::unprocessable(
-                "brennwert_kwh_per_m3 is required when submitting gas in m³ \
-                              (§25 Nr. 4 MessEV); submit unit=KWH to supply pre-converted values",
-            )
-            .into_response();
-        };
-        Some((hs, req.zustandszahl.unwrap_or(rust_decimal::Decimal::ONE)))
+        match super::convert::gas_factors(req.brennwert_kwh_per_m3, req.zustandszahl) {
+            Ok(factors) => Some(factors),
+            Err(error) => return error.into_response(),
+        }
     } else {
         None
     };
@@ -227,14 +225,19 @@ pub(crate) async fn post_iot_reads(
 
     // Claim the key before any work: a committed session replays as 200, never
     // as a second set of CloudEvents.
+    let digest = match super::session::fingerprint(resource_tenant, &malo_id, "iot-push", &req) {
+        Ok(digest) => digest,
+        Err(error) => return error.into_response(),
+    };
     let session = super::session::Session {
+        request_sha256: &digest,
         tenant: resource_tenant,
         session_id: &req.session_id,
         malo_id: &malo_id,
         source: "IOT_PUSH",
     };
-    match super::session::claim(pool, session).await {
-        Ok(super::session::Claim::Claimed | super::session::Claim::Resumed) => {}
+    let arrival = match super::session::claim(pool, session).await {
+        Ok(super::session::Claim::Pending(arrival)) => arrival,
         Ok(super::session::Claim::Committed { .. }) => {
             return (
                 StatusCode::OK,
@@ -246,11 +249,9 @@ pub(crate) async fn post_iot_reads(
             )
                 .into_response();
         }
-        Ok(super::session::Claim::MaloMismatch { recorded }) => {
-            return super::session::malo_mismatch(&req.session_id, &malo_id, &recorded);
-        }
+        Ok(super::session::Claim::Conflict) => return super::session::conflict(),
         Err(e) => return super::session::unverifiable(&malo_id, "iot-push", &e),
-    }
+    };
 
     // Calibration check. Expired → warn, never reject (see fn docs).
     let mut warnings: Vec<String> = Vec::new();
@@ -422,7 +423,10 @@ pub(crate) async fn post_iot_reads(
     let (period_from, period_to) = crate::domain::batch_period(validated.as_slice());
 
     if !validated.is_empty()
-        && let Err(e) = state.repo.store_reads(validated).await
+        && let Err(e) = state
+            .repo
+            .store_reads(validated.with_arrival(arrival))
+            .await
     {
         tracing::warn!(malo_id = %malo_id, error = %e, "edmd: IoT batch not stored");
         return crate::handler::ingest_refusal(e, format!("IoT batch for MaLo {malo_id}"))
@@ -448,25 +452,6 @@ pub(crate) async fn post_iot_reads(
 
     // Commit the session only when something landed, so a wholly-failed batch
     // stays retryable.
-    if stored > 0
-        && let Err(e) = super::session::commit(
-            pool,
-            session,
-            super::session::Committed {
-                obis_code: req.obis_code.as_deref(),
-                interval_count: i32::try_from(stored).unwrap_or(i32::MAX),
-                period_from,
-                period_to,
-                raw_payload: req.raw_payload.as_deref(),
-                transport: Some(req.transport.trim()),
-                device_id: req.device_id.as_deref(),
-                ..Default::default()
-            },
-        )
-        .await
-    {
-        return super::session::commit_failed(&malo_id, "iot-push", &e);
-    }
 
     // Same warning every other ingest door raises. Without it a FAULTY reading
     // pushed by a LoRaWAN device is annotated and then silent — agentd's
@@ -493,8 +478,26 @@ pub(crate) async fn post_iot_reads(
         validation: &validation,
         hampel,
     };
-    crate::server::quality_alert::raise_quality_warning(state.repo.pool(), &state.tenant, &alert)
-        .await;
+    if stored > 0
+        && let Err(e) = super::session::commit(
+            pool,
+            session,
+            super::session::Committed {
+                obis_code: req.obis_code.as_deref(),
+                interval_count: i32::try_from(stored).unwrap_or(i32::MAX),
+                period_from,
+                period_to,
+                raw_payload: req.raw_payload.as_deref(),
+                transport: Some(req.transport.trim()),
+                device_id: req.device_id.as_deref(),
+                ..Default::default()
+            },
+            &[alert.event(session.tenant)],
+        )
+        .await
+    {
+        return super::session::commit_failed(session, &e);
+    }
 
     let status = if stored == 0 {
         StatusCode::UNPROCESSABLE_ENTITY

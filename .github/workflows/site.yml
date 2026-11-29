@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - "site/**"
+      - "crates/mako-service/tests/fixtures/webhook.json"
       - ".github/workflows/site.yml"
       # The validator's module is built from these; a validator change
       # redeploys it.
@@ -15,6 +16,7 @@ on:
   pull_request:
     paths:
       - "site/**"
+      - "crates/mako-service/tests/fixtures/webhook.json"
       - ".github/workflows/site.yml"
       # The validator's module is built from these; a validator change
       # redeploys it.
@@ -104,6 +106,7 @@ jobs:
         working-directory: site
         run: |
           npx playwright install --with-deps --only-shell chromium firefox webkit
+          npm run check:receivers
           npm run check:layout
           npm run check:validator
 

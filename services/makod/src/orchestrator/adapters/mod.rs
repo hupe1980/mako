@@ -63,6 +63,7 @@ pub(crate) fn lf_vorgangsdaten(
     let first = u.transactions().first();
     let grund = first.and_then(|t| t.transaktionsgrund());
     Ok(mako_engine::lf_vorgang::LfVorgangsdaten {
+        gas_anmeldung: None,
         transaktionsgrund: grund.as_ref().map(|g| g.grund.clone()),
         transaktionsgrund_ergaenzung: grund.and_then(|g| g.ergaenzung),
         vorgangsnummer: first
@@ -421,7 +422,7 @@ pub(crate) fn erc_of(rule: &str) -> Option<&'static str> {
 /// them is named in the first one's text, so nothing the check found goes
 /// unreported. Formatbedingung findings take part only with
 /// `formatbedingungen` — the door reports them where it refuses their class,
-/// and nowhere else while their inbound count is unexplained.
+/// so a counted-only format finding does not change the answer.
 pub(crate) fn ahb_befund(msg: &AnyMessage, formatbedingungen: bool) -> AhbBefund {
     use crate::ingest_dispatcher::Fehlerklasse;
     let Some(report) = ahb_pruefung(msg) else {
@@ -788,7 +789,7 @@ fn iftsta_zuordnungsbeginn(
 
 /// The report a Gesamtvorgang IFTSTA is: its `BGM` DE 1004 and its `SG14 CNI`
 /// DE 1490, both Muss (IFTSTA AHB 2.1 Kap. 6.2).
-fn iftsta_referenz(
+pub(super) fn iftsta_referenz(
     i: &edi_energy::messages::iftsta::IftstaMessage,
 ) -> Option<mako_wim::geraetewechsel::IftstaReferenz> {
     let dokumentennummer = i.bgm()?.document_id.clone()?;
@@ -819,14 +820,20 @@ fn iftsta_location(i: &edi_energy::messages::iftsta::IftstaMessage) -> Option<St
         .map(ToOwned::to_owned)
 }
 
-/// The Antwortcode an IFTSTA answer leg carries — `SG4 STS`, DE 9013.
-///
-/// Used by the Ersteinbau answers 21030/21031, whose `E_0233` code is the whole
-/// content of the message: the PID says only which side of the axis the answer
-/// sits on, and three of the four codes ride the same PID.
-///
-/// `None` when the segment is absent, which is a finding rather than a default
-/// — the caller decides what an answer with no readable code means.
+/// The single iMS SG15 status for this leg (IFTSTA AHB 2.1, Kap. 6.7, pp. 31–34).
+pub(crate) fn ersteinbau_status<'a>(
+    message: &'a edi_energy::messages::iftsta::IftstaMessage,
+    expected: &str,
+) -> Option<&'a OwnedSegment> {
+    let mut statuses = message.segments().iter().filter(|s| s.tag == "STS");
+    let status = statuses.next()?;
+    (statuses.next().is_none()
+        && status.component_str(0, 0) == Some("Z19")
+        && status.component_str(1, 0) == Some(expected))
+    .then_some(status)
+}
+
+/// Read the IFTSTA Antwortcode from C556 DE 9013.
 fn iftsta_antwortcode(i: &edi_energy::messages::iftsta::IftstaMessage) -> Option<String> {
     i.segments()
         .iter()
@@ -1051,7 +1058,7 @@ coverage_table! {
     geli_gas_datenabruf_ablehnung_registry,
     geli_gas_datenabruf_receive_registry,
     geli_gas_geschaeftsdatenanfrage_registry,
-    geli_gas_gnb_antwort_registry,
+    geli_gas_gnb_antwort_registry(time::OffsetDateTime::UNIX_EPOCH),
     geli_gas_lf_anmeldung_registry,
     geli_gas_mscons_registry,
     geli_gas_partin_registry,
@@ -1123,8 +1130,8 @@ coverage_table! {
     wim_registry(time::OffsetDateTime::UNIX_EPOCH),
     wim_technik_aenderung_registry,
     wim_weiterverpflichtung_registry(mako_engine::types::Sparte::Strom),
-    wim_ersteinbau_registry(),
-    wim_wertebestellung_registry,
+    wim_ersteinbau_registry("MSB"),
+    wim_wertebestellung_registry(time::OffsetDateTime::UNIX_EPOCH),
     wim_geraeteubernahme_msbn_registry,
 }
 

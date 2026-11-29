@@ -8,6 +8,7 @@
 //!
 //! [`ReleaseRegistry`]: crate::ReleaseRegistry
 
+mod article;
 pub mod conditions;
 pub mod formatbedingung;
 pub mod model;

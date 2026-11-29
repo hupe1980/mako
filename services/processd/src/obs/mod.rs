@@ -36,6 +36,7 @@
 //! | `ce_type`                    | Resulting `ProcessState` |
 //! |------------------------------|--------------------------|
 //! | `de.mako.engine.process.initiated`  | `Initiated`              |
+//! | `de.mako.engine.process.answered` | `Running`, with the actual business answer and its occurrence retained |
 //! | `de.mako.engine.aperak.accepted`    | `Running`                |
 //! | `de.mako.engine.aperak.rejected`    | `Rejected` + ERC code    |
 //! | `de.mako.engine.antwortfrist.abgelaufen`     | `AntwortfristAbgelaufen`          |

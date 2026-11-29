@@ -8,6 +8,7 @@
   "schema_version": 2,
   "source": {
     "file": "COMDIS_MIG_1.0g.pdf",
+    "pdftotext": "26.10.0",
     "sha256": "674a8c42546231e55dba25b34413ddce1228738a7fe0a979dee475156b4e8037",
     "title": "COMDIS MIG 1.0g"
   },

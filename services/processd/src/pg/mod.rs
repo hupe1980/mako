@@ -1,5 +1,8 @@
 //! PostgreSQL repository implementations for `processd`.
 
+/// The processd schema deployed by the runner and exercised by its PostgreSQL suites.
+pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
+
 pub mod abmeldeanfrage;
 pub mod anmeldung;
 pub mod approval;

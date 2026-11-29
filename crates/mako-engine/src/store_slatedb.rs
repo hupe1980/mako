@@ -686,11 +686,44 @@ impl SlateDbStore {
         messages: &[crate::outbox::OutboxMessage],
         deadlines: &[crate::deadline::Deadline],
     ) -> Result<(), EngineError> {
+        self.enqueue_protocol_answer(messages, deadlines, None)
+            .await
+    }
+
+    /// Persist protocol messages, their deadlines and an optional receipt in one transaction.
+    /// A repeated receipt already owns its answer and delivery window.
+    ///
+    /// # Errors
+    /// Returns a storage error if the receipt lookup, writes or commit fail.
+    #[must_use = "the answer must be persisted before acknowledging receipt"]
+    pub async fn enqueue_protocol_answer(
+        &self,
+        messages: &[crate::outbox::OutboxMessage],
+        deadlines: &[crate::deadline::Deadline],
+        receipt: Option<&crate::event_store::CorrelationEntry>,
+    ) -> Result<(), EngineError> {
         let txn = self
             .db
             .begin(IsolationLevel::SerializableSnapshot)
             .await
             .map_err(to_store_err)?;
+
+        if let Some(c) = receipt {
+            validate_correlation_tag(&c.tag)?;
+            let prefix = ci_tag_prefix(c.tenant_id, &c.tag);
+            let mut existing = txn
+                .scan_prefix(prefix.as_bytes(), ..)
+                .await
+                .map_err(to_registry_err)?;
+            if existing.next().await.map_err(to_registry_err)?.is_some() {
+                return Ok(());
+            }
+            let key = ci_key(c.tenant_id, &c.tag, c.process_id);
+            let value = serde_json::to_vec(&c.identity)
+                .map_err(|e| EngineError::registry(e.to_string()))?;
+            txn.put(key.as_bytes(), value.as_slice())
+                .map_err(to_registry_err)?;
+        }
 
         if !messages.is_empty() {
             let current_count = read_om_count_txn(&txn).await?;
@@ -785,6 +818,89 @@ impl SlateDbStore {
         self.db.write(batch).await.map_err(to_store_err).map(|_| ())
     }
 
+    /// Store temporary data until the given lifetime elapses.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error if the write fails or the lifetime is out of range.
+    pub async fn kv_put_expiring(
+        &self,
+        ns: KvNamespace,
+        suffix: &str,
+        value: &[u8],
+        lifetime: std::time::Duration,
+    ) -> Result<(), EngineError> {
+        let millis = u64::try_from(lifetime.as_millis())
+            .map_err(|_| EngineError::store("KV lifetime exceeds the storage range"))?;
+        let mut batch = WriteBatch::new();
+        batch.put_with_options(
+            ns.key(suffix).as_bytes(),
+            value,
+            &slatedb::config::PutOptions {
+                ttl: slatedb::config::Ttl::ExpireAfter(millis),
+            },
+        );
+        self.db.write(batch).await.map_err(to_store_err).map(|_| ())
+    }
+
+    /// Keep the first value for a key, including when writers race.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error if the value cannot be read or committed.
+    pub async fn kv_put_if_absent(
+        &self,
+        ns: KvNamespace,
+        suffix: &str,
+        value: &[u8],
+    ) -> Result<(), EngineError> {
+        self.kv_put_missing(ns, &[(suffix, value)]).await
+    }
+
+    /// Insert absent entries in one transaction, keeping the first value of each key.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error if the entries cannot be read or committed.
+    pub async fn kv_put_missing(
+        &self,
+        ns: KvNamespace,
+        entries: &[(&str, &[u8])],
+    ) -> Result<(), EngineError> {
+        for _ in 0..8 {
+            let txn = self
+                .db
+                .begin(IsolationLevel::SerializableSnapshot)
+                .await
+                .map_err(to_store_err)?;
+            let mut changed = false;
+            for &(suffix, value) in entries {
+                let key = ns.key(suffix);
+                if txn
+                    .get(key.as_bytes())
+                    .await
+                    .map_err(to_store_err)?
+                    .is_none()
+                {
+                    txn.put(key.as_bytes(), value).map_err(to_store_err)?;
+                    changed = true;
+                }
+            }
+            if !changed {
+                txn.rollback();
+                return Ok(());
+            }
+            match txn.commit().await {
+                Ok(_) => return Ok(()),
+                Err(e) if e.kind() == ErrorKind::Transaction => {}
+                Err(e) => return Err(to_store_err(e)),
+            }
+        }
+        Err(EngineError::store(
+            "KV insert conflict after repeated attempts",
+        ))
+    }
+
     /// Delete a raw byte blob. A no-op when the key is absent.
     ///
     /// The full storage key is `ns.as_str() + suffix`.
@@ -813,7 +929,20 @@ impl SlateDbStore {
         &self,
         ns: KvNamespace,
     ) -> Result<Vec<(String, Vec<u8>)>, EngineError> {
-        let prefix = ns.as_str();
+        self.kv_scan_prefix_at(ns, "").await
+    }
+
+    /// Scan only the matching suffixes, returning keys relative to the namespace.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error if a key cannot be read or decoded.
+    pub async fn kv_scan_prefix_at(
+        &self,
+        ns: KvNamespace,
+        suffix: &str,
+    ) -> Result<Vec<(String, Vec<u8>)>, EngineError> {
+        let prefix = ns.key(suffix);
         let mut iter = self
             .db
             .scan_prefix(prefix.as_bytes(), ..)
@@ -824,7 +953,10 @@ impl SlateDbStore {
             let full_key =
                 std::str::from_utf8(&kv.key).map_err(|e| EngineError::store(e.to_string()))?;
             // Strip the namespace prefix so callers receive the suffix only.
-            let suffix = full_key.strip_prefix(prefix).unwrap_or(full_key).to_owned();
+            let suffix = full_key
+                .strip_prefix(ns.as_str())
+                .unwrap_or(full_key)
+                .to_owned();
             results.push((suffix, kv.value.to_vec()));
         }
         Ok(results)
@@ -2190,7 +2322,7 @@ impl SnapshotStore for SlateDbSnapshotStore {
 ///
 /// Call [`purge_expired`] periodically to reclaim storage; nothing else
 /// purges. The retention is the caller's: `makod` keeps keys for 8 days,
-/// above the 7 days asx-rs 0.19 requires of an AS4 dedup store.
+/// above the 7 days asx 0.21 requires of an AS4 dedup store.
 ///
 /// Obtain via [`SlateDbStore::as_inbox_store`].
 ///

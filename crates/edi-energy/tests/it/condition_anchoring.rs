@@ -53,7 +53,9 @@ fn misplaced(pattern: &SegmentPattern, layouts: &[SegmentNode]) -> Vec<String> {
 fn patterns(v: &Voraussetzung) -> Vec<&SegmentPattern> {
     match v {
         Voraussetzung::Present { patterns, .. } => patterns.iter().collect(),
-        Voraussetzung::ElementShape { pattern, .. } | Voraussetzung::Count { pattern, .. } => {
+        Voraussetzung::ElementValue { pattern, .. }
+        | Voraussetzung::ElementShape { pattern, .. }
+        | Voraussetzung::Count { pattern, .. } => {
             vec![pattern]
         }
         _ => Vec::new(),

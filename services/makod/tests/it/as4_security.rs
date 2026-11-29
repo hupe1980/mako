@@ -1,4 +1,4 @@
-//! The AS4 boundary on `asx-rs` 0.19: makod's clients against a BDEW partner
+//! The AS4 boundary on `asx` 0.21: makod's clients against a BDEW partner
 //! client over an in-process loopback or a socket-bound TLS MSH, with test
 //! SM-PKI material.
 //!
@@ -141,7 +141,7 @@ impl Pki {
         }
     }
 
-    /// A counterparty's own `asx-rs` client, with makod as its partner.
+    /// A counterparty's own `asx` client, with makod as its partner.
     fn counterparty(&self, party: &TestParty, loopback: &Loopback) -> asx::as4::As4 {
         self.counterparty_of(party, &self.own, loopback)
     }
@@ -183,6 +183,7 @@ impl Log {
 #[derive(Clone, Debug)]
 struct RecordingDedup {
     inner: SlateDbDedup,
+    lose_settlement: Arc<std::sync::atomic::AtomicBool>,
     log: Arc<Mutex<Vec<&'static str>>>,
 }
 
@@ -197,6 +198,15 @@ impl DedupStore for RecordingDedup {
         t: &'a ClaimToken,
     ) -> BoxFuture<'a, Result<(), BoxError>> {
         self.log.lock().unwrap().push("accept");
+        if self
+            .lose_settlement
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Box::pin(async move {
+                self.inner.abandon(key, t).await?;
+                Err("claim settlement unavailable".into())
+            });
+        }
         self.inner.accept(key, t)
     }
     fn abandon<'a>(
@@ -266,6 +276,7 @@ fn registry() -> Arc<makod::party_registry::MpIdRegistry> {
 /// routing nothing when `dispatch` is false), with the recording seams.
 struct Inbox {
     log: Log,
+    lose_settlement: Arc<std::sync::atomic::AtomicBool>,
     fail_dead_letters: Arc<std::sync::atomic::AtomicBool>,
     sink: Arc<RecordingSink>,
     store: SlateDbStore,
@@ -319,20 +330,29 @@ async fn mount_inbox_with(clients: As4Clients, loopback: &Loopback, dispatch: bo
         dispatcher,
         contrl_ack: None,
     });
-    let handler = Arc::new(
-        BdewAs4IngestHandler::new(state, OWN, clients.clone())
-            .with_evidence(As4Evidence::new(store.clone())),
-    );
+    let handler = Arc::new(BdewAs4IngestHandler::new(
+        state,
+        OWN,
+        clients.clone(),
+        As4Evidence::new(store.clone(), mako_engine::ids::TenantId::from_tenant(OWN)),
+    ));
+    let lose_settlement = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let dedup = RecordingDedup {
-        inner: SlateDbDedup::new(store.as_inbox_store()),
+        lose_settlement: Arc::clone(&lose_settlement),
+        inner: SlateDbDedup::new(
+            store.as_inbox_store(),
+            mako_engine::ids::TenantId::from_tenant(OWN),
+            OWN,
+        ),
         log: Arc::clone(&log.0),
     };
     loopback.mount(
         OWN_URL,
-        as4_ingest::inbound(&clients.client(OWN).unwrap(), dedup, handler),
+        as4_ingest::inbound(dedup, handler).unwrap().unwrap(),
     );
     Inbox {
         log,
+        lose_settlement,
         fail_dead_letters: fail,
         sink,
         store,
@@ -400,7 +420,11 @@ async fn slatedb_dedup_conforms() {
                 tokio::runtime::Handle::current().block_on(SlateDbStore::open_in_memory())
             })
             .expect("open the in-memory SlateDB");
-            SlateDbDedup::new(store.as_inbox_store().with_claim_lease(self.lease()))
+            SlateDbDedup::new(
+                store.as_inbox_store().with_claim_lease(self.lease()),
+                mako_engine::ids::TenantId::from_tenant(OWN),
+                OWN,
+            )
         }
 
         fn lease(&self) -> std::time::Duration {
@@ -468,27 +492,90 @@ async fn sender(pki: &Pki, loopback: &Loopback) -> (makod::as4_sender::BdewAs4Se
     sender_over(pki.makod(loopback, UnbekannteAbsender::NurKonfigurierte)).await
 }
 
+/// Deliver this exact outbox body and retain its verified AS4 signal in the originating store.
+pub(super) async fn deliver_with_receipt(
+    store: &SlateDbStore,
+    msg: &mako_engine::outbox::OutboxMessage,
+    parties: &makod::party_registry::MpIdRegistry,
+) {
+    let ca = TestCa::sm_pki();
+    let rendered = makod::edifact_renderer::render_to_wire_bytes(msg, parties).unwrap();
+    let from = ca.bdew_party_at(&rendered.sender_mp_id, OWN_URL);
+    let to = ca.bdew_party_at(&rendered.receiver_mp_id, PARTNER_URL);
+    let responder = ca
+        .crl_signer("CCRL-S(Root)", KeyAlg::EcBrainpoolP256r1)
+        .certificate();
+    let network = Loopback::new();
+    let client = |local: &TestParty, remote: &TestParty, url: &str| {
+        asx::as4::As4::builder(asx::Profile::bdew())
+            .local(local.local())
+            .trust_anchor(ca.anchor())
+            .crl_signer(responder.clone())
+            .partner(remote.partner(url))
+            .http_client(network.clone())
+            .build()
+            .unwrap()
+    };
+    let receiver = client(&to, &from, OWN_URL);
+    network.mount(
+        PARTNER_URL,
+        receiver.inbound(
+            asx::MemoryDedup::default(),
+            |_: asx::Verified<asx::as4::UserMessage>| async { Ok(()) },
+        ),
+    );
+    let signal = client(&from, &to, PARTNER_URL)
+        .send(push(
+            &to.partner(PARTNER_URL),
+            rendered.bytes,
+            &msg.message_id.to_string(),
+        ))
+        .await
+        .unwrap();
+    let user_message_id = signal.evidence().message_id();
+    As4Evidence::new(store.clone(), msg.tenant_id)
+        .record_delivery(
+            msg,
+            user_message_id,
+            (&rendered.sender_mp_id, &rendered.receiver_mp_id),
+            &signal,
+        )
+        .await
+        .unwrap();
+}
+
 /// makod's AS4 sender over `clients`.
 async fn sender_over(clients: As4Clients) -> (makod::as4_sender::BdewAs4Sender, As4Evidence) {
     let store = SlateDbStore::open_in_memory().await.unwrap();
-    let evidence = As4Evidence::new(store.clone());
-    let malo_sender = makod::malo_ident_sender::MaloIdentSender::new(
+    sender_with_parties(clients, store, registry())
+}
+
+fn sender_with_parties(
+    clients: As4Clients,
+    store: SlateDbStore,
+    parties: Arc<makod::party_registry::MpIdRegistry>,
+) -> (makod::as4_sender::BdewAs4Sender, As4Evidence) {
+    let evidence = As4Evidence::new(store.clone(), mako_engine::ids::TenantId::from_tenant(OWN));
+    let sender = makod::as4_sender::BdewAs4Sender::new(
+        clients,
+        evidence.clone(),
+        malo_sender(&store),
+        parties,
+        None,
+        Arc::new(edi_energy::Platform::with_all_profiles()),
+    );
+    (sender, evidence)
+}
+
+fn malo_sender(store: &SlateDbStore) -> makod::malo_ident_sender::MaloIdentSender {
+    makod::malo_ident_sender::MaloIdentSender::new(
         makod::malo_cache::SlateDbMaloCache::new(store.clone(), mako_engine::ids::TenantId::new()),
         reqwest::Client::new(),
         std::collections::HashMap::new(),
         None,
         store.clone(),
         None,
-    );
-    let sender = makod::as4_sender::BdewAs4Sender::new(
-        clients,
-        evidence.clone(),
-        malo_sender,
-        registry(),
-        None,
-        Arc::new(edi_energy::Platform::with_all_profiles()),
-    );
-    (sender, evidence)
+    )
 }
 
 /// An APERAK 29002 from makod (NB) to the partner (LF), stamped as the
@@ -528,7 +615,7 @@ async fn an_outbound_message_is_delivered_with_its_receipt_evidence() {
     );
     assert!(
         name.is_none(),
-        "asx-rs does not surface the part's file name inbound"
+        "asx does not surface the part's file name inbound"
     );
     // The file name rides the part's Content-Disposition on the wire.
     let wire = loopback.last_request().expect("the request");
@@ -546,6 +633,34 @@ async fn an_outbound_message_is_delivered_with_its_receipt_evidence() {
         .expect("the receipt evidence is kept");
     assert_eq!(record.message_id(), id);
     assert!(record.signal().is_some(), "the partner's signed receipt");
+
+    // A crash between retaining the receipt and acknowledging the outbox can redeliver this entry.
+    sender
+        .send(&msg)
+        .await
+        .expect("duplicate delivery is receipted");
+    let retained = evidence
+        .outbound(&msg.message_id.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retained.record_id(), record.record_id());
+    let legs = evidence
+        .outbound_legs(&msg.message_id.to_string())
+        .await
+        .unwrap();
+    assert_eq!(legs.len(), 2);
+    assert!(
+        legs.iter()
+            .all(|leg| leg.outcome() == asx::AuditOutcome::Delivered
+                && leg.receipt().and_then(|r| r.timestamp()).is_some())
+    );
+    assert_ne!(
+        legs[0].receipt().unwrap().message_id(),
+        legs[1].receipt().unwrap().message_id()
+    );
+
+    assert_eq!(received.0.lock().unwrap().len(), 1);
 }
 
 /// Every attempt of one outbox entry is the same AS4 message: id, timestamp
@@ -622,6 +737,33 @@ async fn a_partner_refusal_is_retried_and_a_receipt_failure_is_not_acknowledged(
 
 // ── Inbound ───────────────────────────────────────────────────────────────────
 
+#[tokio::test]
+async fn each_local_recipient_claims_its_own_delivery() {
+    let store = SlateDbStore::open_in_memory().await.unwrap();
+    let first = SlateDbDedup::new(
+        store.as_inbox_store(),
+        mako_engine::ids::TenantId::from_tenant(OWN),
+        OWN,
+    );
+    let second = SlateDbDedup::new(
+        store.as_inbox_store(),
+        mako_engine::ids::TenantId::from_tenant(OWN),
+        PARTNER,
+    );
+    let Claim::Claimed(token) = first.claim("transmission").await.unwrap() else {
+        panic!("first receipt")
+    };
+    first.accept("transmission", &token).await.unwrap();
+    assert!(matches!(
+        first.claim("transmission").await.unwrap(),
+        Claim::Duplicate
+    ));
+    assert!(matches!(
+        second.claim("transmission").await.unwrap(),
+        Claim::Claimed(_)
+    ));
+}
+
 /// A correctly signed interchange from a pinned partner, addressed to us,
 /// passes the UNB guards and spawns its process; the partner holds a verified
 /// receipt.
@@ -656,14 +798,31 @@ async fn an_interchange_from_a_configured_partner_is_routed() {
             .any(|id| id.workflow_id.name.as_ref() == "gpke-supplier-change"),
         "the interchange spawned its process: {found:?}"
     );
-    let kept = As4Evidence::new(inbox.store.clone())
-        .inbound(OWN)
-        .await
-        .unwrap();
+    let kept = As4Evidence::new(
+        inbox.store.clone(),
+        mako_engine::ids::TenantId::from_tenant(OWN),
+    )
+    .inbound(OWN)
+    .await
+    .unwrap();
     assert_eq!(kept.len(), 1, "the inbound evidence is kept");
 
-    // The retransmission is a duplicate: a fresh receipt, no second dispatch.
-    partner
+    let issued = kept[0]
+        .signal()
+        .expect("the inbox retains its signed receipt");
+    assert_eq!(Some(issued), receipt.evidence().signal());
+    assert_eq!(kept[0].partner(), PARTNER);
+    assert_eq!(kept[0].message_id(), receipt.evidence().message_id());
+
+    use mako_engine::outbox::OutboxStore as _;
+    let queued = inbox.store.pending_now(20).await.unwrap();
+    let signed_at = time::OffsetDateTime::from(receipt.timestamp().unwrap());
+    assert!(
+        !queued.is_empty(),
+        "the routed Anmeldung enqueues its notifications"
+    );
+    assert!(queued.iter().all(|msg| msg.occurred_at == Some(signed_at)));
+    let duplicate = partner
         .send(push(
             &pki.own.partner(OWN_URL),
             utilmd_55001(PARTNER, OWN),
@@ -671,7 +830,93 @@ async fn an_interchange_from_a_configured_partner_is_routed() {
         ))
         .await
         .expect("a duplicate is receipted");
+    assert_ne!(Some(issued), duplicate.evidence().signal());
+    assert_eq!(kept[0].outcome(), asx::AuditOutcome::Accepted);
+    assert!(kept[0].handed_off_at().is_some());
+    let local_receipt = kept[0].receipt().unwrap();
+    assert_eq!(local_receipt.message_id(), receipt.message_id());
+    assert_eq!(local_receipt.timestamp(), receipt.timestamp());
+    let all = As4Evidence::new(
+        inbox.store.clone(),
+        mako_engine::ids::TenantId::from_tenant(OWN),
+    )
+    .inbound(OWN)
+    .await
+    .unwrap();
+    assert!(
+        As4Evidence::new(
+            inbox.store.clone(),
+            mako_engine::ids::TenantId::from_tenant("another-operator")
+        )
+        .inbound(OWN)
+        .await
+        .unwrap()
+        .is_empty()
+    );
+    assert_eq!(all.len(), 2);
+    assert!(all.contains(&kept[0]));
+    let retry = all
+        .iter()
+        .find(|r| r.outcome() == asx::AuditOutcome::Duplicate)
+        .unwrap();
+    assert!(retry.handed_off_at().is_none());
+    let retry_receipt = retry.receipt().unwrap();
+    assert_ne!(retry_receipt.message_id(), local_receipt.message_id());
+    assert_eq!(retry_receipt.message_id(), duplicate.message_id());
+    assert_eq!(retry_receipt.timestamp(), duplicate.timestamp());
     assert_eq!(inbox.log.take(), ["claim"]);
+}
+
+/// A retry after the workflow commit can reconstruct the first receipt and committed member.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unsettled_claim_keeps_the_committed_receipt_and_workflow() {
+    use mako_engine::outbox::OutboxStore as _;
+    use mako_engine::store_slatedb::KvNamespace;
+
+    let pki = Pki::new();
+    let loopback = Loopback::new();
+    let inbox = mount_inbox(&pki, &loopback, UnbekannteAbsender::NurKonfigurierte, true).await;
+    let partner = pki.counterparty(&pki.partner, &loopback);
+    let message = push(
+        &pki.own.partner(OWN_URL),
+        utilmd_55001(PARTNER, OWN),
+        "settlement",
+    );
+    inbox
+        .lose_settlement
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(partner.send(message.clone()).await.is_err());
+    let evidence = As4Evidence::new(
+        inbox.store.clone(),
+        mako_engine::ids::TenantId::from_tenant(OWN),
+    );
+    let first = evidence.inbound(OWN).await.unwrap().pop().unwrap();
+    let signed_at = time::OffsetDateTime::from(first.receipt().unwrap().timestamp().unwrap());
+    let queued = inbox.store.pending_now(20).await.unwrap();
+    assert!(!queued.is_empty());
+    assert!(queued.iter().all(|m| m.occurred_at == Some(signed_at)));
+
+    // The workflow commit survives interruption before the per-member bookkeeping write.
+    inbox
+        .store
+        .kv_delete(
+            KvNamespace::new("as4ev/"),
+            &format!(
+                "{}/done/{}/0",
+                mako_engine::ids::TenantId::from_tenant(OWN),
+                first.record_id()
+            ),
+        )
+        .await
+        .unwrap();
+    let retry = partner.send(message.clone()).await.unwrap();
+    assert_ne!(retry.message_id(), first.receipt().unwrap().message_id());
+    let after = inbox.store.pending_now(20).await.unwrap();
+    assert_eq!(
+        after.iter().map(|m| m.message_id).collect::<Vec<_>>(),
+        queued.iter().map(|m| m.message_id).collect::<Vec<_>>()
+    );
+    assert_eq!(evidence.inbound(OWN).await.unwrap().len(), 2);
 }
 
 /// A refused message is durably dead-lettered before its claim is
@@ -851,13 +1096,27 @@ async fn a_tampered_request_is_refused_ebms_0101() {
             contrl_ack: None,
         });
         as4_ingest::inbound(
-            &clients.client(OWN).unwrap(),
             RecordingDedup {
-                inner: SlateDbDedup::new(inbox.store.as_inbox_store()),
+                lose_settlement: Arc::clone(&inbox.lose_settlement),
+                inner: SlateDbDedup::new(
+                    inbox.store.as_inbox_store(),
+                    mako_engine::ids::TenantId::from_tenant(OWN),
+                    OWN,
+                ),
                 log: Arc::clone(&inbox.log.0),
             },
-            Arc::new(BdewAs4IngestHandler::new(state, OWN, clients.clone())),
+            Arc::new(BdewAs4IngestHandler::new(
+                state,
+                OWN,
+                clients.clone(),
+                As4Evidence::new(
+                    inbox.store.clone(),
+                    mako_engine::ids::TenantId::from_tenant(OWN),
+                ),
+            )),
         )
+        .unwrap()
+        .unwrap()
     };
     let response = inbound.call(request).await.unwrap();
     assert_eq!(response.status(), 400);
@@ -1056,10 +1315,17 @@ async fn a_rotated_identity_serves_without_a_restart() {
         contrl_ack: None,
     });
     let mut inbox = as4_ingest::RotatingInbound::new(
-        clients.clone(),
-        OWN,
-        SlateDbDedup::new(store.as_inbox_store()),
-        Arc::new(BdewAs4IngestHandler::new(state, OWN, clients.clone())),
+        SlateDbDedup::new(
+            store.as_inbox_store(),
+            mako_engine::ids::TenantId::from_tenant(OWN),
+            OWN,
+        ),
+        Arc::new(BdewAs4IngestHandler::new(
+            state,
+            OWN,
+            clients.clone(),
+            As4Evidence::new(store.clone(), mako_engine::ids::TenantId::from_tenant(OWN)),
+        )),
     );
 
     // Before: only the current certificate's messages are readable.
@@ -1276,7 +1542,7 @@ async fn the_tls_identity_reaches_the_handshake() {
 }
 
 /// A server whose certificate does not chain to the SM-PKI root is refused
-/// in the handshake: `asx-rs` reports `ErrorKind::Transport` with nothing
+/// in the handshake: `asx` reports `ErrorKind::Transport` with nothing
 /// written, and makod keeps the entry for the outbox to retry.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tls_refusal_is_a_retryable_transport_error() {
@@ -1306,4 +1572,265 @@ async fn a_tls_refusal_is_a_retryable_transport_error() {
         "a TLS refusal is retried: {err:?}"
     );
     assert_eq!(msh.requests(), 0, "nothing was written");
+}
+
+/// A linked notice retains the first signed positive leg at its own Anmeldung.
+#[tokio::test]
+async fn a_signed_lieferbeginn_notice_belongs_to_its_exact_parent_and_first_receipt() {
+    use mako_engine::builder::As4Sender as _;
+    use mako_engine::envelope::Akteur;
+    use mako_engine::ids::TenantId;
+    use mako_engine::outbox::OutboxStore as _;
+    use makod::as4_evidence::DeliveryKind;
+    let pki = Pki::new();
+    let transport = Loopback::new();
+    let received = mount_partner(&pki, &transport, 1);
+    let store = SlateDbStore::open_in_memory().await.unwrap();
+    let (sender, evidence) = sender_with_parties(
+        pki.makod(&transport, UnbekannteAbsender::NurKonfigurierte),
+        store.clone(),
+        registry(),
+    );
+    let mut state = super::erp_response_dispatch::state_over(store.clone(), &["NB"]);
+    state.tenant_id = TenantId::from_tenant(OWN);
+    let malo = "51238696012";
+    let parent =
+        super::erp_response_dispatch::spawn_supplier_change(&store, state.tenant_id, malo, 55_001)
+            .await;
+    makod::commands_api::dispatch_command(
+        &state, Akteur::System, "gpke.lieferbeginn.bestaetigen",
+        &serde_json::json!({
+            "malo_id": malo, "process_id": parent, "antwort_code": "A51", "antwort_codeliste": "E_0623",
+        }),
+    ).await.unwrap();
+    let confirmation = store
+        .pending_now(100)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|m| m.process_id == parent && m.message_type.as_ref() == "UTILMD")
+        .unwrap();
+    let mut msg = crate::support::outbox_message(
+        "UTILMD",
+        PARTNER,
+        serde_json::json!({
+            "pid": 55037, "document_code": "E02", "sender": OWN, "receiver": PARTNER,
+            "malo": "51238696012", "lokationstyp": "Z16", "transaktionsgrund": "ZC8",
+            "process_date": "20261101", "anmeldung_process_id": parent,
+        }),
+    );
+    msg.workflow_name = "gpke-beendigung-zuordnung".into();
+    msg.tenant_id = TenantId::from_tenant(OWN);
+    msg.first_attempt_at = Some(time::OffsetDateTime::now_utc());
+
+    let endpoint = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = endpoint.local_addr().unwrap();
+    let (sent, mut posted) = tokio::sync::mpsc::unbounded_channel();
+    let receiver = axum::Router::new().route(
+        "/",
+        axum::routing::post(move || {
+            let sent = sent.clone();
+            async move {
+                sent.send(()).unwrap();
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(endpoint, receiver).await.unwrap() });
+    let relay = makod::as4_sender::WebhookEdifactSender::new(
+        format!("http://{addr}/"),
+        registry(),
+        Arc::from(OWN),
+        reqwest::Client::new(),
+        malo_sender(&store),
+        None,
+        evidence.clone(),
+    );
+    let mut standalone = msg.clone();
+    standalone.workflow_name = "gpke-zuordnungsmeldung".into();
+    standalone
+        .payload
+        .as_object_mut()
+        .unwrap()
+        .remove("anmeldung_process_id");
+    assert!(sender.send(&standalone).await.is_err());
+    assert!(relay.send(&standalone).await.is_err());
+    let mut malformed = msg.clone();
+    malformed.payload["anmeldung_process_id"] = "bad-id".into();
+    assert!(sender.send(&malformed).await.is_err());
+    assert!(relay.send(&malformed).await.is_err());
+    assert!(relay.send(&msg).await.is_err());
+    assert!(posted.try_recv().is_err());
+    standalone.payload["transaktionsgrund"] = "ZD9".into();
+    relay.send(&standalone).await.unwrap();
+    assert_eq!(posted.try_recv(), Ok(()));
+
+    let local =
+        super::e2e_loopback::local_sender(&store, &Arc::new(super::e2e_loopback::viu_registry()));
+    local.send(&msg).await.unwrap();
+    let local_leg = evidence
+        .lieferbeginn_leg(parent, 55037)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(local_leg.kind, DeliveryKind::Local);
+    let pending = sender.send(&msg).await.unwrap_err();
+    assert!(
+        pending
+            .to_string()
+            .contains("awaits its signed confirmation receipt"),
+        "{pending}"
+    );
+    assert!(received.0.lock().unwrap().is_empty());
+    deliver_with_receipt(&store, &confirmation, &state.parties).await;
+    relay.send(&msg).await.unwrap();
+    assert_eq!(posted.try_recv(), Ok(()));
+    assert!(sender.send(&msg).await.is_err()); // partner withholds the first signal
+    assert_eq!(
+        evidence.lieferbeginn_leg(parent, 55037).await.unwrap(),
+        Some(local_leg)
+    );
+    sender.send(&msg).await.unwrap();
+    let leg = evidence
+        .lieferbeginn_leg(parent, 55037)
+        .await
+        .unwrap()
+        .unwrap();
+    let signed = evidence
+        .outbound(&msg.message_id.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(signed.outcome(), asx::AuditOutcome::Delivered);
+    assert_eq!(leg.kind, DeliveryKind::SignedAs4);
+    assert_eq!(leg.recipient, PARTNER);
+    assert_eq!(leg.outbox_id, msg.message_id);
+    assert_eq!(leg.cause_event_id, msg.causation_event_id);
+    assert_eq!(
+        Some(leg.message_id.as_str()),
+        received
+            .0
+            .lock()
+            .unwrap()
+            .first()
+            .map(|delivery| delivery.0.as_str())
+    );
+    let receipt = signed.receipt().unwrap();
+    assert_eq!(leg.receipt_id.as_deref(), receipt.message_id());
+    assert_eq!(
+        leg.received_at,
+        time::OffsetDateTime::from(receipt.timestamp().unwrap())
+    );
+    assert!(
+        evidence
+            .lieferbeginn_leg(msg.process_id, 55037)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        evidence
+            .lieferbeginn_leg(parent, 55078)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    sender.send(&msg).await.unwrap();
+    assert_eq!(
+        evidence.lieferbeginn_leg(parent, 55037).await.unwrap(),
+        Some(leg)
+    );
+    assert_eq!(
+        evidence
+            .outbound_legs(&msg.message_id.to_string())
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    let ns = mako_engine::store_slatedb::KvNamespace::new("as4ev/");
+    let key = format!(
+        "{}/out/{}/{}",
+        msg.tenant_id,
+        msg.message_id,
+        signed.record_id()
+    );
+    let mut incomplete = serde_json::to_value(&signed).unwrap();
+    incomplete["signal"]["signed"] = false.into();
+    store
+        .kv_put(ns, &key, &serde_json::to_vec(&incomplete).unwrap())
+        .await
+        .unwrap();
+    assert!(evidence.lieferbeginn_leg(parent, 55037).await.is_err());
+    store.kv_delete(ns, &key).await.unwrap();
+    assert!(evidence.lieferbeginn_leg(parent, 55037).await.is_err());
+}
+
+/// The step-5 signal must be signed even when the applicant is hosted by this deployment.
+#[tokio::test]
+async fn a_linked_confirmation_to_a_hosted_supplier_uses_its_signed_market_route() {
+    use mako_engine::{
+        builder::As4Sender as _,
+        ids::{ProcessId, ProcessIdentity, TenantId},
+        registry::ProcessRegistry as _,
+        version::WorkflowId,
+    };
+    use makod::{as4_evidence::DeliveryKind, config::PartyConfig, party_registry::MpIdRegistry};
+    let pki = Pki::new();
+    let transport = Loopback::new();
+    let received = mount_partner(&pki, &transport, 0);
+    let store = SlateDbStore::open_in_memory().await.unwrap();
+    let tenant = TenantId::from_tenant(OWN);
+    let own = |id: &str, role: &str, primary| PartyConfig {
+        mp_id: id.into(),
+        roles: vec![role.into()],
+        primary,
+        as4: None,
+        agency: None,
+    };
+    let parties = Arc::new(
+        MpIdRegistry::from_config(&[own(OWN, "NB", true), own(PARTNER, "LF", false)]).unwrap(),
+    );
+    let (sender, evidence) = sender_with_parties(
+        pki.makod(&transport, UnbekannteAbsender::NurKonfigurierte),
+        store.clone(),
+        parties,
+    );
+
+    let mut payload = super::e2e_gpke_antwort_conformance::antwort_payload(55002, true);
+    payload["sender"] = OWN.into();
+    payload["receiver"] = PARTNER.into();
+    let mut msg = crate::support::outbox_message("UTILMD", PARTNER, payload);
+    msg.tenant_id = tenant;
+    msg.workflow_name = "gpke-supplier-change".into();
+    msg.first_attempt_at = Some(time::OffsetDateTime::now_utc());
+
+    // Without a linked inquiry the ordinary recipient route has no configured local dispatcher here.
+    assert!(sender.send(&msg).await.is_err());
+    assert!(received.0.lock().unwrap().is_empty());
+    let inquiry = ProcessId::new();
+    store
+        .as_process_registry()
+        .register_correlated(
+            tenant,
+            &format!("meldepflicht:{}", msg.process_id),
+            inquiry,
+            ProcessIdentity::new(
+                inquiry,
+                tenant,
+                WorkflowId::new("gpke-beendigung-zuordnung", "FV2026-10-01"),
+            ),
+        )
+        .await
+        .unwrap();
+    sender.send(&msg).await.unwrap();
+    let leg = evidence
+        .lieferbeginn_leg(msg.process_id, 55002)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(leg.kind, DeliveryKind::SignedAs4);
+    assert_eq!(leg.recipient, PARTNER);
+    assert_eq!(leg.cause_event_id, msg.causation_event_id);
+    assert_eq!(received.0.lock().unwrap().len(), 1);
 }

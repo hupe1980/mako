@@ -38,32 +38,18 @@ use mako_wim::{DeviceChangeCommand, DeviceChangeState, WimDeviceChangeWorkflow};
 
 // ── UTILMD W PID 55042 test fixture ──────────────────────────────────────────
 
-/// A minimal WiM UTILMD Anmeldung MSB (PID 55042) in EDIFACT format.
-///
-/// Follows the S2.1 schema (`fv20251001`):
-///
-/// - UNB  — interchange header (sender 4012345000023, receiver 9900357000004)
-/// - UNH  — message header (UTILMD:D:11A:UN:S2.1)
-/// - BGM  — document type E01, PID 55042
-/// - DTM  — document date 2025-01-15
-/// - RFF  — Z13 reference (Auftragsreferenz)
-/// - NAD+MS — new MSB (MSBN, sender)
-/// - NAD+MR — grid operator (NB, receiver)
-/// - IDE  — messlokation (Z19 qualifier)
-/// - LOC  — device ID (LOC+172)
-/// - UNT  — message trailer
-/// - UNZ  — interchange trailer
+/// UTILMD fixture for the parse-to-workflow boundary.
 const UTILMD_55042_BYTES: &[u8] = b"\
 UNB+UNOC:3+4012345000023:14+9900357000004:500+250115:0800+WIM-2025-001'\
 UNH+MSG-001+UTILMD:D:11A:UN:S2.1'\
 BGM+E01:::+00055042::+9'\
 DTM+137:202501150800?+00:303'\
-RFF+Z13:WIM-REF-001'\
 NAD+MS+4012345000023::293'\
 NAD+MR+9900357000004::293'\
 IDE+24+VORGANG-0001'\
 LOC+Z17+DE0001000001234567890000000000001'\
 LOC+172+ZHR-12345678::'\
+RFF+Z13:55042'\
 UNT+10+MSG-001'\
 UNZ+1+WIM-2025-001'";
 
@@ -142,7 +128,6 @@ async fn end_to_end_geraetewechsel_pipeline() {
 
     // ── Step 4: Build command ─────────────────────────────────────────────────
     //
-    // In production the device_id is extracted from LOC+172 in the transaction.
     // The UtilmdMessage API does not expose LOC segments directly, so we
     // fall back to a well-known value from the fixture for this test.
     let device_id = DeviceId::new("ZHR-12345678");

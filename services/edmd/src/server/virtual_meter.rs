@@ -7,40 +7,30 @@ use crate::domain::virtual_meter::VirtualMeterRule;
 
 // ── Virtual meter endpoints ──────────────────────────────────────────────
 
-/// One Messlokation register as a series, read from the Marktlokation its
-/// readings are filed under.
-///
-/// A Marktlokation delivers *all* its OBIS registers (1.8.x Bezug, 2.8.x
-/// Einspeisung, HT/NT splits), and a formula operand names one register by its
-/// Energieflussrichtung. So the MaLo's readings are put through the canonical
-/// projection in [`crate::domain::register`] — non-billable qualities dropped,
-/// the other direction dropped, reactive and fault registers refused, the total
-/// register preferred over its own HT/NT decomposition — the one every
-/// aggregate uses.
-///
-/// Readings that name a **different** Messlokation are left out; readings that
-/// name none are the MaLo's own and stay.
-///
-/// # Errors
-///
-/// A ready response: `500` when the read failed — a read that failed is not a
-/// source that is missing — and `422` when the Messlokation has no series in
-/// the window, which a formula cannot be evaluated without.
-pub(crate) async fn melo_series(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum VirtualReadKind {
+    Formula,
+    CommunityShare,
+}
+
+/// Project the billable energy for one Messlokation and direction.
+#[must_use = "the requested source register must be available"]
+pub(super) async fn melo_energy(
     state: &HandlerState,
     malo_id: &metering::MaloId,
     melo_id: &metering::MeloId,
     direction: metering::Direction,
-    from: OffsetDateTime,
-    to: OffsetDateTime,
-) -> Result<metering::Series, axum::response::Response> {
+    window: (OffsetDateTime, OffsetDateTime),
+    kind: VirtualReadKind,
+) -> ApiResult<(Option<metering::Sparte>, Vec<metering::MeterInterval>)> {
+    let (from, to) = window;
     let reads = state
         .repo
         .query(&TimeSeriesQuery {
             malo_id: malo_id.as_str().to_owned(),
             from,
             to,
-            sparte: None,
+            sparte: (kind == VirtualReadKind::CommunityShare).then_some(metering::Sparte::Strom),
             tenant: state.tenant.clone(),
         })
         .await
@@ -48,19 +38,16 @@ pub(crate) async fn melo_series(
             ApiError::internal(anyhow::anyhow!(
                 "virtual meter source series {malo_id} could not be read: {e}"
             ))
-            .into_response()
         })?;
+    // A formula can use its supplying MaLo. A community must distinguish all
+    // named MeLos behind that MaLo to keep a shared reading from counting twice.
     let reads: Vec<MeterRead> = reads
         .into_iter()
-        .filter(|r| r.melo_id.as_deref().is_none_or(|m| m == melo_id.as_str()))
+        .filter(|r| match r.melo_id.as_deref() {
+            Some(melo) => melo == melo_id.as_str(),
+            None => kind == VirtualReadKind::Formula,
+        })
         .collect();
-    let Some(sparte) = reads.first().map(|r| r.sparte) else {
-        return Err(ApiError::unprocessable(format!(
-            "Messlokation {melo_id} ({} via MaLo {malo_id}) has no series in the window",
-            direction.as_str()
-        ))
-        .into_response());
-    };
     let projected = crate::domain::energy_intervals(
         &reads,
         match direction {
@@ -68,13 +55,7 @@ pub(crate) async fn melo_series(
             _ => crate::domain::EnergyDirection::Bezug,
         },
     );
-    crate::domain::vee::energy_series(sparte, &projected).map_err(|defect| {
-        ApiError::unprocessable(format!(
-            "Messlokation {melo_id} ({} via MaLo {malo_id}) has no series in the window: {defect}",
-            direction.as_str()
-        ))
-        .into_response()
-    })
+    Ok((reads.first().map(|read| read.sparte), projected))
 }
 
 /// Load a stored rule.
@@ -146,7 +127,15 @@ pub(crate) async fn get_virtual_lastgang(
         Ok(rule) => rule,
         Err(response) => return response,
     };
-    let (from, to) = match read_window(params.from.as_deref(), params.to.as_deref()) {
+    let window = match rule {
+        VirtualMeterRule::CommunityShare { .. } => {
+            sharing_window(params.from.as_deref(), params.to.as_deref())
+        }
+        VirtualMeterRule::Formula { .. } => {
+            read_window(params.from.as_deref(), params.to.as_deref())
+        }
+    };
+    let (from, to) = match window {
         Ok(w) => w,
         Err(refusal) => return refusal.into_response(),
     };
@@ -170,11 +159,33 @@ pub(crate) async fn get_virtual_lastgang(
                     ));
                 };
                 let direction = flow.direction();
-                match melo_series(&state, malo, &melo, direction, from, to).await {
+                let (sparte, intervals) = match melo_energy(
+                    &state,
+                    malo,
+                    &melo,
+                    direction,
+                    (from, to),
+                    VirtualReadKind::Formula,
+                )
+                .await
+                {
+                    Ok(reads) => reads,
+                    Err(error) => return error.into_response(),
+                };
+                let Some(sparte) = sparte else {
+                    return unprocessable(format!(
+                        "Messlokation {melo} via MaLo {malo} has no series in the window"
+                    ));
+                };
+                match crate::domain::vee::energy_series(sparte, &intervals) {
                     Ok(series) => {
                         inputs.insert((melo, direction), series);
                     }
-                    Err(response) => return response,
+                    Err(defect) => {
+                        return unprocessable(format!(
+                            "invalid series for Messlokation {melo}: {defect}"
+                        ));
+                    }
                 }
             }
             match formula.eval(|melo, direction| inputs.get(&(*melo, direction))) {
@@ -183,22 +194,25 @@ pub(crate) async fn get_virtual_lastgang(
             }
         }
         VirtualMeterRule::CommunityShare { plant, tenant, .. } => {
-            match community_allocation(&state, plant, from, to).await {
+            match community_allocation(&state, plant, Some(&virtual_malo_id), from, to).await {
                 Ok(community) => {
-                    let draw: Vec<metering::MeterInterval> = community
-                        .rows
-                        .iter()
-                        .filter_map(|row| {
-                            let share = row.share(tenant)?;
-                            metering::MeterInterval::new(
-                                row.from,
-                                row.to,
-                                share.net_grid_draw(),
-                                row.quality,
-                            )
-                            .ok()
-                        })
-                        .collect();
+                    let mut draw = Vec::with_capacity(community.rows.len());
+                    for row in &community.rows {
+                        let Some(share) = row.share(tenant) else {
+                            return unprocessable(format!(
+                                "no share for the addressed participant {tenant}"
+                            ));
+                        };
+                        match metering::MeterInterval::new(
+                            row.from,
+                            row.to,
+                            share.net_grid_draw(),
+                            row.quality,
+                        ) {
+                            Ok(interval) => draw.push(interval),
+                            Err(error) => return unprocessable(error.to_string()),
+                        }
+                    }
                     match metering::Series::new(
                         community.plant.resolution(),
                         community.plant.boundary(),
@@ -405,6 +419,10 @@ pub struct CreateVirtualMeterRequest {
     /// (e.g. `§42b EnWG`).
     #[serde(default)]
     pub legal_basis: Option<String>,
+    /// First Berlin day covered by a sharing agreement. New agreements default to today.
+    pub valid_from: Option<time::Date>,
+    /// Last covered Berlin day. An open sharing agreement may be closed prospectively.
+    pub valid_to: Option<time::Date>,
     /// The rule; its tag becomes `rule_type`.
     pub rule_json: VirtualMeterRule,
 }
@@ -420,6 +438,7 @@ pub struct CreateVirtualMeterRequest {
         (status = 400, description = "Malformed request", body = mako_service::ApiError),
         (status = 401, description = "No or unverifiable token", body = mako_service::ApiError),
         (status = 403, description = "Cedar refused the action", body = mako_service::ApiError),
+        (status = 409, description = "The existing sharing rule has different terms", body = mako_service::ApiError),
         (status = 422, description = "Refused on its content", body = mako_service::ApiError),
         (status = 500, description = "Internal error, with an `error_id` the log carries", body = mako_service::ApiError),
     )
@@ -448,6 +467,22 @@ pub(crate) async fn create_virtual_meter(
         ))
         .into_response();
     }
+    if !matches!(rule, VirtualMeterRule::CommunityShare { .. })
+        && (body.valid_from.is_some() || body.valid_to.is_some())
+    {
+        return ApiError::unprocessable("agreement validity dates require a community share")
+            .into_response();
+    }
+    if matches!(rule, VirtualMeterRule::CommunityShare { .. }) && body.sparte.as_str() != "STROM" {
+        return ApiError::unprocessable("a community share requires electricity").into_response();
+    }
+    if body
+        .valid_from
+        .zip(body.valid_to)
+        .is_some_and(|(start, end)| end < start)
+    {
+        return ApiError::unprocessable("valid_to must be on or after valid_from").into_response();
+    }
     let rule_type = rule.kind();
     let virtual_malo_id = body.virtual_malo_id.as_str();
     if virtual_malo_id.is_empty() {
@@ -468,15 +503,28 @@ pub(crate) async fn create_virtual_meter(
     let legal_basis: Option<&str> = body.legal_basis.as_deref();
 
     match sqlx::query(
-        "INSERT INTO virtual_meter_configs (virtual_malo_id, display_name, rule_type, rule_json, legal_basis, sparte, valid_from, tenant)
-         VALUES ($1, $2, $3, $4, $5, $6, heute(), $7)
+        "WITH validity AS (
+             SELECT COALESCE($8::date, (SELECT valid_from FROM virtual_meter_configs
+                    WHERE virtual_malo_id = $1 AND tenant = $7), heute()) AS starts, $9::date AS ends
+         )
+         INSERT INTO virtual_meter_configs (virtual_malo_id, display_name, rule_type, rule_json, legal_basis, sparte, valid_from, valid_to, tenant)
+         SELECT $1, $2, $3, $4, $5, $6, starts, ends, $7 FROM validity WHERE ends IS NULL OR ends >= starts
          ON CONFLICT (virtual_malo_id, tenant) DO UPDATE
             SET display_name = EXCLUDED.display_name,
                 rule_type = EXCLUDED.rule_type,
                 rule_json = EXCLUDED.rule_json,
                 legal_basis = EXCLUDED.legal_basis,
                 sparte = EXCLUDED.sparte,
+                valid_to = COALESCE(EXCLUDED.valid_to, virtual_meter_configs.valid_to),
                 updated_at = now()
+         WHERE (virtual_meter_configs.rule_type <> 'COMMUNITY_SHARE' AND EXCLUDED.rule_type <> 'COMMUNITY_SHARE')
+            OR (virtual_meter_configs.rule_json = EXCLUDED.rule_json
+                AND virtual_meter_configs.sparte IS NOT DISTINCT FROM EXCLUDED.sparte
+                AND virtual_meter_configs.legal_basis IS NOT DISTINCT FROM EXCLUDED.legal_basis
+                AND ($8 IS NULL OR virtual_meter_configs.valid_from = $8)
+                AND (EXCLUDED.valid_to IS NULL OR virtual_meter_configs.valid_to = EXCLUDED.valid_to
+                     OR (virtual_meter_configs.valid_to IS NULL
+                         AND EXCLUDED.valid_to >= GREATEST(heute(), virtual_meter_configs.valid_from))))
          RETURNING id"
     )
     .bind(virtual_malo_id)
@@ -486,9 +534,13 @@ pub(crate) async fn create_virtual_meter(
     .bind(legal_basis)
     .bind(sparte)
     .bind(&state.tenant)
-    .fetch_one(state.repo.pool())
+    .bind(body.valid_from)
+    .bind(body.valid_to)
+    .fetch_optional(state.repo.pool())
     .await {
-        Ok(_) => (StatusCode::CREATED, Json(serde_json::json!({
+        Ok(None) => ApiError::conflict("the sharing terms or dates conflict with the recorded agreement")
+            .with_code("sharing_rule_conflict").with_fields(serde_json::json!({"virtual_malo_id": virtual_malo_id})).into_response(),
+        Ok(Some(_)) => (StatusCode::CREATED, Json(serde_json::json!({
             "virtual_malo_id": virtual_malo_id, "rule_type": rule_type, "status": "created"
         }))).into_response(),
         Err(e) => {
@@ -523,26 +575,22 @@ pub(crate) async fn get_virtual_meter(
     ) {
         return ApiError::forbidden(e.to_string()).into_response();
     }
-    match sqlx::query("SELECT virtual_malo_id, display_name, rule_type, rule_json, legal_basis, sparte, valid_from, valid_to, created_at FROM virtual_meter_configs WHERE virtual_malo_id = $1 AND tenant = $2")
-        .bind(&virtual_malo_id)
-        .bind(&state.tenant)
-        .fetch_optional(state.repo.pool())
-        .await {
-        Ok(Some(r)) => {
-            use sqlx::Row;
-            Json(serde_json::json!({
-                "virtual_malo_id": r.try_get::<String, _>("virtual_malo_id").unwrap_or_default(),
-                "display_name": r.try_get::<String, _>("display_name").unwrap_or_default(),
-                "rule_type": r.try_get::<String, _>("rule_type").unwrap_or_default(),
-                "rule_json": r.try_get::<serde_json::Value, _>("rule_json").ok(),
-                "legal_basis": r.try_get::<Option<String>, _>("legal_basis").unwrap_or_default(),
-                "sparte": r.try_get::<String, _>("sparte").unwrap_or_default(),
-            })).into_response()
-        }
+    match sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT jsonb_build_object('virtual_malo_id', virtual_malo_id,
+                    'display_name', COALESCE(display_name, ''), 'rule_type', rule_type,
+                    'rule_json', rule_json, 'legal_basis', legal_basis, 'sparte', sparte,
+                    'valid_from', valid_from, 'valid_to', valid_to)
+         FROM virtual_meter_configs WHERE virtual_malo_id = $1 AND tenant = $2",
+    )
+    .bind(&virtual_malo_id)
+    .bind(&state.tenant)
+    .fetch_optional(state.repo.pool())
+    .await
+    {
+        Ok(Some(config)) => Json(config).into_response(),
         Ok(None) => ApiError::NotFound.into_response(),
-        Err(e) => {
-            ApiError::internal(anyhow::Error::from(e).context("get_virtual_meter failed")).into_response()
-        }
+        Err(e) => ApiError::internal(anyhow::Error::from(e).context("get_virtual_meter failed"))
+            .into_response(),
     }
 }
 
@@ -556,6 +604,7 @@ pub(crate) async fn get_virtual_meter(
         (status = 204, description = "Done, no body"),
         (status = 401, description = "No or unverifiable token", body = mako_service::ApiError),
         (status = 403, description = "Cedar refused the action", body = mako_service::ApiError),
+        (status = 409, description = "Removing the rule would change its sharing roster", body = mako_service::ApiError),
         (status = 500, description = "Internal error, with an `error_id` the log carries", body = mako_service::ApiError),
     )
 )]
@@ -572,16 +621,28 @@ pub(crate) async fn delete_virtual_meter(
     ) {
         return ApiError::forbidden(e.to_string()).into_response();
     }
-    match sqlx::query(
-        "DELETE FROM virtual_meter_configs WHERE virtual_malo_id = $1 AND tenant = $2",
+    let outcome: Result<(bool, bool), _> = sqlx::query_as(
+        "WITH removed AS (
+            DELETE FROM virtual_meter_configs WHERE virtual_malo_id = $1 AND tenant = $2
+                AND rule_type <> 'COMMUNITY_SHARE' RETURNING id
+         )
+         SELECT EXISTS(SELECT 1 FROM removed),
+                EXISTS(SELECT 1 FROM virtual_meter_configs WHERE virtual_malo_id = $1 AND tenant = $2
+                       AND rule_type = 'COMMUNITY_SHARE')",
     )
     .bind(&virtual_malo_id)
     .bind(&state.tenant)
-    .execute(state.repo.pool())
-    .await
-    {
-        Ok(res) if res.rows_affected() > 0 => StatusCode::NO_CONTENT.into_response(),
-        Ok(_) => ApiError::NotFound.into_response(),
+    .fetch_one(state.repo.pool())
+    .await;
+    match outcome {
+        Ok((true, _)) => StatusCode::NO_CONTENT.into_response(),
+        Ok((false, true)) => ApiError::conflict(
+            "deleting a sharing rule would change the recorded allocation roster",
+        )
+        .with_code("sharing_rule_conflict")
+        .with_fields(serde_json::json!({"virtual_malo_id": virtual_malo_id}))
+        .into_response(),
+        Ok((false, false)) => ApiError::NotFound.into_response(),
         Err(e) => ApiError::internal(anyhow::Error::from(e).context("delete_virtual_meter failed"))
             .into_response(),
     }

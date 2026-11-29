@@ -10,7 +10,7 @@
     "license": {
       "name": "MIT OR Apache-2.0"
     },
-    "version": "0.47.0"
+    "version": "0.48.0"
   },
   "paths": {
     "/admin/malo/stats": {
@@ -445,6 +445,9 @@
           "409": {
             "description": "duplicate_process (adopt the returned process_id) or invalid_state"
           },
+          "412": {
+            "description": "The incumbent notice awaits a verified confirmation receipt"
+          },
           "422": {
             "description": "Unknown command, missing marktrolle, missing or reused Idempotency-Key, or an invalid payload"
           },
@@ -716,6 +719,57 @@
         ]
       }
     },
+    "/api/v1/processes/{process_id}/lieferbeginn-receipts": {
+      "get": {
+        "tags": [
+          "commands"
+        ],
+        "operationId": "get_receipts",
+        "parameters": [
+          {
+            "name": "process_id",
+            "in": "path",
+            "description": "Originating NB Lieferbeginn UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The first durable receipt for each leg, null while pending",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LieferbeginnReceipts"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "ReadProcess denied for the NB workflow"
+          },
+          "404": {
+            "description": "Unknown Strom Lieferbeginn"
+          },
+          "422": {
+            "description": "Invalid process UUID"
+          },
+          "500": {
+            "description": "Receipt evidence unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearer_token": []
+          }
+        ]
+      }
+    },
     "/edifact": {
       "post": {
         "tags": [
@@ -954,6 +1008,14 @@
             "example": "9904829000001"
           }
         }
+      },
+      "DeliveryKind": {
+        "type": "string",
+        "description": "How a Lieferbeginn message reached its recipient.",
+        "enum": [
+          "signed_as4",
+          "local"
+        ]
       },
       "ErpCommand": {
         "type": "object",
@@ -1256,6 +1318,88 @@
             "description": "Number of messages that could not be parsed at all.",
             "example": 0,
             "minimum": 0
+          }
+        }
+      },
+      "LieferbeginnLeg": {
+        "type": "object",
+        "description": "First evidenced delivery of one message belonging to the originating Anmeldung.",
+        "required": [
+          "kind",
+          "pid",
+          "recipient",
+          "outbox_id",
+          "cause_event_id",
+          "message_id",
+          "received_at"
+        ],
+        "properties": {
+          "cause_event_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Sender event committed in the same transaction as the outbox entry."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DeliveryKind",
+            "description": "Source of the delivery evidence."
+          },
+          "message_id": {
+            "type": "string",
+            "description": "AS4 UserMessage ID or the local UNH message reference."
+          },
+          "outbox_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Sender’s durable outbox entry."
+          },
+          "pid": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Prüfidentifikator carried by the delivered message.",
+            "minimum": 0
+          },
+          "receipt_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Signed AS4 SignalMessage ID."
+          },
+          "received_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Signed signal timestamp or the local recipient event’s commit timestamp."
+          },
+          "recipient": {
+            "type": "string",
+            "description": "Receiving market participant."
+          }
+        }
+      },
+      "LieferbeginnReceipts": {
+        "type": "object",
+        "properties": {
+          "confirmation": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LieferbeginnLeg",
+                "description": "The applicant's receipt for 55002 or 55078."
+              }
+            ]
+          },
+          "supplier_notice": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LieferbeginnLeg",
+                "description": "The incumbent's receipt for 55037."
+              }
+            ]
           }
         }
       },

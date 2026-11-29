@@ -21,7 +21,7 @@ use mako_engine::store_slatedb::SlateDbStore;
 use makod::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};
 use time::macros::datetime;
 
-const OWN: &str = "9800357000005";
+const OWN: &str = "4078901000029";
 const LF: &str = "9800555000006";
 
 /// Friday 2026-10-23, 12:00 MESZ — two days before summer time ends.
@@ -130,12 +130,32 @@ async fn a_brennwert_anfrage_about_an_old_zeitspanne_is_due_ten_werktage_after_e
     assert_eq!(due, datetime!(2026-11-06 23:59:59.999_999_999 +01:00));
 }
 
-/// An Ende on the Strom day boundary (00:00) names the same last Gastag.
+/// The 17103 end names the 06:00 Gas day boundary (ORDERS AHB 1.1b, [UB2]).
 #[tokio::test]
-async fn an_ende_at_midnight_names_the_same_gastag() {
-    // 23.10.2026 00:00 MESZ — the last Gastag is 22.10. either way.
-    let due = registered_due(&anfrage(17103, Some("202610222200?+00")), 17103).await;
-    assert_eq!(due, datetime!(2026-11-13 23:59:59.999_999_999 +01:00));
+async fn an_ende_at_midnight_is_refused_before_the_business_window() {
+    let store = SlateDbStore::open_in_memory().await.unwrap();
+    let d = EdifactIngestDispatcher::new(
+        Arc::new(store.clone()),
+        store.as_snapshot_store(),
+        100,
+        TenantId::from_tenant(OWN),
+    );
+    let outcome = d
+        .dispatch(
+            &anfrage(17103, Some("202610222200?+00")),
+            mako_geli_gas::GELI_GAS_DATENABRUF_WORKFLOW_NAME,
+            17103,
+            RECEIVED_AT,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        outcome,
+        IngestOutcome::Skipped {
+            reason: makod::ingest_dispatcher::SKIP_REFUSED_AT_DOOR,
+            ..
+        }
+    ));
 }
 
 /// Without its `DTM+164` the window cannot be computed: the Anfrage is

@@ -60,6 +60,7 @@ fn lage() -> LfVertragslage {
         keine_stilllegung: Bekannt::Nein,
         zrt_wechsel_mit_ermaechtigung: Bekannt::Nein,
         zuordnungsermaechtigung_deaktiviert: Bekannt::Ja,
+        zuordnungsermaechtigung_letzter_tag: Some(date!(2026 - 08 - 31)),
         vorlauffrist_eingehalten: Bekannt::Ja,
         ..LfVertragslage::default()
     }
@@ -172,11 +173,45 @@ fn e0609_the_zq7_branch_walks_past_pruefschritt_40() {
     let mut l = lage();
     l.vorlauffrist_eingehalten = Bekannt::Ja;
     l.zuordnungsermaechtigung_deaktiviert = Bekannt::Ja;
+    assert_eq!(code_of(&pruefe_abmeldung(&a, &l)), "A09");
+    a.lokationsart = Some(Lokationsart::Tranche);
+    let tranche = pruefe_abmeldung(&a, &l);
+    let answer = tranche.as_antwort().expect("assessed deactivation");
+    assert_eq!((answer.code.as_str(), answer.pruefschritt), ("A28", 600));
+    a = anfrage(55_007, Some("ZQ7"));
+    a.termin = Some(date!(2026 - 09 - 01));
+    a.eingang = time::macros::datetime!(2026-08-07 10:00 UTC);
     assert_eq!(code_of(&pruefe_abmeldung(&a, &l)), "A10");
+    for end in [None, Some(date!(2026 - 09 - 30))] {
+        l.zuordnungsermaechtigung_letzter_tag = end;
+        assert!(matches!(
+            pruefe_abmeldung(&a, &l),
+            LfEntscheidung::Eskalation {
+                pruefschritt: 120,
+                ..
+            }
+        ));
+    }
 
     // 100 → A07: the LF has no record of the BKV deactivating anything.
     l.zuordnungsermaechtigung_deaktiviert = Bekannt::Nein;
     assert_eq!(code_of(&pruefe_abmeldung(&a, &l)), "A07");
+}
+
+#[test]
+fn a_missing_next_month_escalates_without_a_market_refusal() {
+    let mut a = anfrage(55_007, Some("ZQ7"));
+    a.termin = Some(time::Date::MAX);
+    for hour in [12, 23] {
+        a.eingang = time::Date::MAX.with_hms(hour, 59, 59).unwrap().assume_utc();
+        assert!(matches!(
+            pruefe_abmeldung(&a, &lage()),
+            LfEntscheidung::Eskalation {
+                pruefschritt: 85,
+                ..
+            }
+        ));
+    }
 }
 
 /// Prüfschritt 85 asks for the **next** Monatserster, not merely a Monatserster:

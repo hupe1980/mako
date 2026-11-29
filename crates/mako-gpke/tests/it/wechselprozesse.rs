@@ -38,31 +38,17 @@ use mako_gpke::{GpkeSupplierChangeWorkflow, SupplierChangeCommand, SupplierChang
 
 // ── UTILMD PID 55001 test fixture ─────────────────────────────────────────────
 
-/// A minimal UTILMD Lieferbeginn Strom message (PID 55001) in EDIFACT format.
-///
-/// Follows the S2.1 schema (`fv20251001`):
-///
-/// - UNB  — interchange header (sender 4012345000023, receiver 9900357000004)
-/// - UNH  — message header (UTILMD:D:11A:UN:S2.1)
-/// - BGM  — document type E01, PID 55001
-/// - DTM  — document date 2025-01-15
-/// - RFF  — Z13 reference (SG1, Auftragsreferenz)
-/// - NAD+MS — sender (new supplier GLN)
-/// - NAD+MR — receiver (grid operator GLN)
-/// - IDE  — `24` Vorgang plus the Vorgangsnummer (SG4)
-/// - LOC  — `Z16` Marktlokation (SG5); the MaLo lives here, not in IDE
-/// - UNT  — message trailer
-/// - UNZ  — interchange trailer
+/// UTILMD fixture for the parse-to-workflow boundary.
 const UTILMD_55001_BYTES: &[u8] = b"\
 UNB+UNOC:3+4012345000023:14+9900357000004:500+250115:0800+INTER-2025-001'\
 UNH+MSG-001+UTILMD:D:11A:UN:S2.1'\
 BGM+E01:::+00055001::+9'\
 DTM+137:202501150800?+00:303'\
-RFF+Z13:REF-2025-001'\
 NAD+MS+4012345000023::293'\
 NAD+MR+9900357000004::293'\
 IDE+24+VORGANG-0001'\
 LOC+Z16+51238696781'\
+RFF+Z13:55001'\
 UNT+9+MSG-001'\
 UNZ+1+INTER-2025-001'";
 

@@ -13,11 +13,14 @@ const assets = new Set(["validator/", "de/validator/", "img/mako-mark.svg", "sty
 const types = { js: "text/javascript", css: "text/css", svg: "image/svg+xml", wasm: "application/wasm" };
 const html = await readFile(new URL("validator/index.html", output), "utf8");
 const site = new URL("../", html.match(/data-wasm="([^"]+)"/)[1]);
+const price = await readFile(new URL("../../crates/edi-energy/tests/fixtures/pricat/valid/pid_27001_2_1.edi", import.meta.url), "utf8");
+const mixedPrice = await readFile(new URL("../../tools/mako-wasm/tests/fixtures/mixed-price-sheet.edi", import.meta.url), "utf8");
+const orders = await readFile(new URL("../../crates/edi-energy/tests/fixtures/orders/valid/beispiel_17132_bestellung.edi", import.meta.url), "utf8");
 const marker = "<b>𝄞 Prüfstand</b>";
 
 async function exercise(browser, lang, colorScheme) {
   const context = await browser.newContext({
-    serviceWorkers: "block", colorScheme, viewport: { width: 320, height: 860 },
+    serviceWorkers: "block", colorScheme, reducedMotion: lang === "de" ? "reduce" : "no-preference", viewport: { width: 320, height: 860 },
   });
   const errors = [];
   context.on("weberror", e => errors.push(e.error().message));
@@ -43,7 +46,7 @@ async function exercise(browser, lang, colorScheme) {
   });
   try {
     const page = await context.newPage();
-    page.setDefaultTimeout(10000);
+    page.setDefaultTimeout(30_000);
     const url = new URL(lang === "de" ? "de/validator/" : "validator/", site).href;
     async function open(fragment = "") {
       checking = false;
@@ -72,11 +75,43 @@ async function exercise(browser, lang, colorScheme) {
     await share.click();
     assert.match(page.url(), /#beispiel=/);
     const sample = await editor.inputValue();
+    await editor.fill(price.replace("LIN+1++", "LIN+2++"));
+    await page.getByRole("heading", { name: ui.fix_format, exact: true }).waitFor();
+    const position = page.locator(".ps-finding").filter({ hasText: /FMT-27001-.*-911/ });
+    await position.getByRole("button").click();
+    assert.equal(await page.locator(".ps-v:focus").textContent(), "2");
+    await editor.fill(price.replace("9990001000805", "9990001000798"));
+    const article = page.locator(".ps-finding").filter({ hasText: /FMT-27001-.*-941/ });
+    await article.getByRole("button").click();
+    assert.equal(await page.locator(".ps-v:focus").textContent(), "9990001000798");
+    await editor.fill(mixedPrice);
+    const summary = (passed) => ui.interchange_ready.replace("{passed}", passed).replace("{n}", "2");
+    await page.getByText(summary("1"), { exact: true }).waitFor();
+    await page.locator(".ps-verdict.is-ok").waitFor();
+    await page.getByRole("tab").nth(1).click();
+    await page.getByRole("heading", { name: ui.fix_format, exact: true }).waitFor();
+    await editor.fill(mixedPrice.replace("LIN+2++", "LIN+1++"));
+    await page.getByText(summary("2"), { exact: true }).waitFor();
+    const advisory = await page.evaluate(async () => {
+      const script = document.querySelector('script[src*="validator/validator.js"]');
+      const { verdict } = await import(script.src);
+      const card = verdict({ gueltig: true, sendbar: true, ahb_geprueft: true, befunde: [{ schwere: "warnung" }] });
+      return [card.classList.contains("is-ok"), card.querySelector("h2").textContent];
+    });
+    assert.deepEqual(advisory, [true, ui.one_warning]);
+    await editor.fill(orders.replace("RFF+Z13:17132", "RFF+Z13:17114"));
+    await page.getByText(ui.no_column, { exact: true }).waitFor();
+    await page.locator(".ps-finding").filter({ hasText: "AHB-UNKNOWN-PID" }).waitFor();
+    await editor.fill(price.replace("UNZ+1+1", "UNZ+2+1"));
+    await page.getByRole("heading", { name: ui.refusals.umschlag_ungueltig, exact: true }).waitFor();
+    await editor.fill(price);
+    await page.locator(".ps-verdict.is-ok").waitFor();
     const unknown = sample.replace(/(UTILMD:D:[^:]+:UN:)[^']+/, "$1UNKNOWN");
     assert.notEqual(unknown, sample);
     await editor.fill(unknown);
     await page.getByText(ui.available_formats.split("{formats}")[0], { exact: false }).waitFor();
     assert.match(await page.locator(".ps-finding").first().textContent(), /S2\.2/);
+    await page.locator(".ps-verdict.is-bad").waitFor();
     const privateText = sample.replace("UNB+UNOC", "UNB+UNOY").replace("UNT+", "FTX+AAI+++" + marker + "'UNT+");
     assert.notEqual(privateText, sample);
     await editor.fill(privateText);

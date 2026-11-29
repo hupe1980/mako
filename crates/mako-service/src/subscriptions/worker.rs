@@ -269,14 +269,17 @@ impl Subscriptions {
             .header(crate::webhook::ID_HEADER, event_id)
             .header(crate::webhook::TIMESTAMP_HEADER, now.to_string());
         if !secrets.is_empty() {
-            let keys: Vec<Vec<u8>> = secrets
-                .iter()
-                .map(|s| crate::webhook::signing_key(s))
-                .collect();
-            req = req.header(
-                crate::webhook::SIGNATURE_HEADER,
-                crate::webhook::sign_all(&keys, event_id, now, &body),
-            );
+            let signature = match crate::webhook::sign_all(secrets, event_id, now, &body) {
+                Ok(signature) => signature,
+                Err(e) => {
+                    return Outcome::Failed {
+                        status: None,
+                        latency_ms: None,
+                        error: format!("webhook signing failed: {e}"),
+                    };
+                }
+            };
+            req = req.header(crate::webhook::SIGNATURE_HEADER, signature);
         }
         let started = Instant::now();
         let res = req.body(body).send().await;

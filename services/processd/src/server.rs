@@ -349,8 +349,13 @@ pub async fn build_router(cfg: RunConfig, ctx: ServiceContext) -> anyhow::Result
     {
         let expiry_pool = pool.clone();
         let expiry_shutdown = ctx.shutdown.clone();
+        let delivery_client = makod.clone();
+        let tenant = cfg.tenant.clone();
         tokio::spawn(async move {
-            let queue = PgApprovalQueue::new(expiry_pool);
+            let queue = PgApprovalQueue::new(expiry_pool.clone());
+            #[cfg(feature = "role-nb-strom")]
+            let automatic_notices =
+                crate::pg::abmeldeanfrage::PgAbmeldeanfrageRepository::new(expiry_pool.clone());
             let mut interval = tokio::time::interval(Duration::from_secs(60));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
@@ -373,6 +378,25 @@ pub async fn build_router(cfg: RunConfig, ctx: ServiceContext) -> anyhow::Result
                                 tracing::warn!(error = %e, "processd: approval queue expiry failed");
                             }
                             _ => {}
+                        }
+                        tokio::select! {
+                            _ = expiry_shutdown.cancelled() => break,
+                            result = rest::recover_approved_notices(&queue, &expiry_pool, &tenant, &delivery_client) => {
+                                if let Err(error) = result {
+                                    tracing::warn!(%error, "processd: approval delivery sweep interrupted");
+                                }
+                            }
+                        }
+                        #[cfg(feature = "role-nb-strom")]
+                        tokio::select! {
+                            _ = expiry_shutdown.cancelled() => break,
+                            result = crate::nb_module::recover_automatic_notices(
+                                &automatic_notices, &tenant, &delivery_client
+                            ) => {
+                                if let Err(error) = result {
+                                    tracing::warn!(%error, "processd: automatic incumbent notice sweep interrupted");
+                                }
+                            }
                         }
                     }
                     _ = expiry_shutdown.cancelled() => break,
@@ -399,7 +423,9 @@ pub async fn build_router(cfg: RunConfig, ctx: ServiceContext) -> anyhow::Result
             outbound_secret: cfg
                 .obs_outbound_secret
                 .as_ref()
-                .map(|s| Arc::from(mako_service::webhook::signing_key(s.expose_secret()))),
+                .map(|s| mako_service::webhook::signing_key(s.expose_secret()))
+                .transpose()?
+                .map(Arc::from),
             tenant: cfg.tenant.clone(),
             deadline_sweep_secs: cfg.obs_worker.deadline_sweep_secs,
             deadline_warn_hours: cfg.obs_worker.deadline_warn_hours,
@@ -624,6 +650,7 @@ pub async fn build_router(cfg: RunConfig, ctx: ServiceContext) -> anyhow::Result
             Some(cfg.cedar.clone()),
             &cfg.tenant,
         ),
+        makod: makod.clone(),
         makod_url: cfg.makod_url.clone(),
         makod_api_key: cfg.makod_api_key.clone(),
         policy: ctx.einrichtung.policy.clone(),
@@ -669,6 +696,25 @@ pub use rest::{
     EndSupplyGasRequest, EndSupplyRequest, KuendigungGasRequest, KuendigungRequest,
     StartSupplyGasRequest, StartSupplyRequest, transaktionsgruende_44001,
 };
+
+/// The Berlin business date captured for one submission.
+#[derive(Clone, Copy)]
+pub struct SubmissionDay(pub time::Date);
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for SubmissionDay {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(parts
+            .extensions
+            .get::<Self>()
+            .copied()
+            .unwrap_or_else(|| Self(mako_fristen::heute())))
+    }
+}
 
 /// The `SG4 STS+7` DE 9013 codes `start-supply` admits — the 55001 column's
 /// `E01` and `E03` (UTILMD AHB Strom 2.2 Kap. 8.2, S. 73).
@@ -869,6 +915,16 @@ pub(crate) mod rest {
         refuse_with(code, detail, serde_json::json!({}))
     }
 
+    fn require_supply_malo(value: &str) -> ApiResult<()> {
+        if value.is_empty() {
+            return Err(refuse("MISSING_MALO_ID", "malo_id is required"));
+        }
+        value
+            .parse::<mako_markt::domain::MaloId>()
+            .map(|_| ())
+            .map_err(|e| refuse("INVALID_MALO_ID", format!("Invalid malo_id: {e}")))
+    }
+
     /// [`refuse`] with further machine-readable keys beside `code`.
     fn refuse_with(
         code: &'static str,
@@ -1011,8 +1067,10 @@ pub(crate) mod rest {
         get,
         path = "/api/v1/klaerfaelle",
         tag = "klaerfaelle",
+        params(("limit" = Option<u32>, Query, description = "Maximum number of cases (default 200, range 1 to 200)"),("originating_process_id" = Option<String>, Query, description = "Only the original operator-decision case of this process, including after closure")),
         responses(
-            (status = 200, description = "The open Klärfälle of the caller's Marktrollen, the earliest due first", body = serde_json::Value),
+            (status = 200, description = "Role-visible open cases, or the original case of the requested process", body = serde_json::Value),
+            (status = 400, description = "Invalid case-list query", body = ApiError),
             (status = 403, description = "Cedar `read-case` refused", body = ApiError),
         ),
     )]
@@ -1021,16 +1079,25 @@ pub(crate) mod rest {
         Extension(pool): Extension<PgPool>,
         Extension(enforcer): Extension<Arc<CedarEnforcer>>,
         claims: Claims,
+        query: Result<
+            axum::extract::Query<crate::klaerfall::ListKlaerfaelleParams>,
+            axum::extract::rejection::QueryRejection,
+        >,
     ) -> ApiResult<Json<crate::klaerfall::Klaerfaelle>> {
         authorize(&enforcer, &claims, "read-case", &state.tenant)?;
+        let axum::extract::Query(q) = query.map_err(|_| {
+            ApiError::bad_request("invalid limit or originating_process_id")
+                .with_code("invalid_case_filter")
+        })?;
         // Kept to the caller's own Marktrollen: an LF reads no case
         // of the NB side.
         Ok(Json(
-            crate::klaerfall::list_open(
+            crate::klaerfall::list(
                 &pool,
                 &state.tenant,
                 &claims.principal().roles,
-                200,
+                q.originating_process_id,
+                i64::from(q.limit.unwrap_or(200).clamp(1, 200)),
                 time::OffsetDateTime::now_utc(),
             )
             .await
@@ -1091,6 +1158,7 @@ pub(crate) mod rest {
             id,
             &claims.principal().roles,
             time::OffsetDateTime::now_utc(),
+            None,
         )
         .await
         .map_err(ApiError::internal)?
@@ -1098,6 +1166,13 @@ pub(crate) mod rest {
     }
 
     fn case_closed(akte: &crate::klaerfall::KlaerfallAkte) -> ApiError {
+        if let Some(id) = akte.klaerfall.delivery_approval_id {
+            return ApiError::conflict_with(
+                "approval_delivery_pending",
+                "approved delivery is pending",
+                serde_json::json!({"approval_id": id}),
+            );
+        }
         ApiError::conflict_with(
             "case_closed",
             format!(
@@ -1133,7 +1208,18 @@ pub(crate) mod rest {
     ) -> ApiResult<Json<crate::klaerfall::KlaerfallAkte>> {
         authorize(&enforcer, &claims, "read-case", &state.tenant)?;
         let id = case_id(&id)?;
-        Ok(Json(visible_case(&pool, &state.tenant, id, &claims).await?))
+        let case = crate::klaerfall::get(
+            &pool,
+            &state.tenant,
+            id,
+            &claims.principal().roles,
+            time::OffsetDateTime::now_utc(),
+            Some(&state.makod),
+        )
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or(ApiError::NotFound)?;
+        Ok(Json(case))
     }
 
     /// `POST /api/v1/klaerfaelle/{id}/assign` — take the case, or release it;
@@ -1305,7 +1391,9 @@ pub(crate) mod rest {
     ) -> ApiResult<Json<crate::klaerfall::KlaerfallAkte>> {
         let id = case_id(id)?;
         let akte = visible_case(&pool, &state.tenant, id, claims).await?;
-        if akte.klaerfall.zustand != crate::klaerfall::Zustand::Open {
+        if akte.klaerfall.zustand != crate::klaerfall::Zustand::Open
+            || akte.klaerfall.delivery_approval_id.is_some()
+        {
             return Err(case_closed(&akte));
         }
         let befehl = crate::klaerfall::waehle_befehl(
@@ -1345,6 +1433,17 @@ pub(crate) mod rest {
             .filter(|b| !b.is_empty());
         let by = decided_by(claims, headers);
         let approve = entry.approve_command.as_deref() == Some(befehl.as_str());
+
+        if entry.dispatch_due_at.is_some()
+            || (entry.status != crate::pg::approval::QueueStatus::Pending
+                && !akte
+                    .klaerfall
+                    .origins
+                    .iter()
+                    .any(|origin| origin == crate::klaerfall::Herkunft::Aperak.as_str()))
+        {
+            return Err(super::unclaimable(entry.id, Some(&entry)));
+        }
 
         // A pending Freigabe is decided by its own route, which closes the
         // case with the journal.
@@ -1610,9 +1709,7 @@ pub(crate) mod rest {
 
     /// Close the `operator_decision` Klärfall of a decided Freigabe: dispatched
     /// with the proposal and the command sent, or resolved where the decision
-    /// sends no market message. The decision is already out, so a failure here
-    /// is logged rather than returned — reporting the decision as failed would
-    /// invite a second one.
+    /// sends no market message. Repeating the close preserves the original journal entry.
     async fn close_freigabe_case(
         pool: &PgPool,
         tenant: &str,
@@ -1620,7 +1717,7 @@ pub(crate) mod rest {
         decided_by: &str,
         command: Option<&str>,
         begruendung: Option<&str>,
-    ) {
+    ) -> Result<(), sqlx::Error> {
         let closed = async {
             let Some(case) =
                 crate::klaerfall::freigabe_case(pool, tenant, entry.process_id).await?
@@ -1661,13 +1758,113 @@ pub(crate) mod rest {
             Ok(())
         }
         .await;
-        if let Err(e) = closed {
+        closed.inspect_err(|e| {
             tracing::error!(
                 process_id = %entry.process_id,
                 error = %e,
                 "processd: the Freigabe was decided but its Klärfall stays open"
             );
+        })
+    }
+
+    /// Drain due approvals with their original operator attribution after a process restart.
+    pub(super) async fn recover_approved_notices(
+        queue: &PgApprovalQueue,
+        pool: &PgPool,
+        tenant: &str,
+        client: &mako_markt::makod_client::MakodClient,
+    ) -> Result<(), sqlx::Error> {
+        for _ in 0..32 {
+            let Some(entry) = queue.next_dispatch(tenant).await? else {
+                break;
+            };
+            if let Err(error) = deliver_approved_notice(queue, pool, &entry, client).await {
+                tracing::warn!(id = %entry.id, %error, "processd: approval delivery awaits retry");
+                queue.dispatch_failed(&entry).await?;
+            }
         }
+        Ok(())
+    }
+
+    async fn deliver_approved_notice(
+        queue: &PgApprovalQueue,
+        pool: &PgPool,
+        entry: &crate::pg::approval::ApprovalQueueEntry,
+        client: &mako_markt::makod_client::MakodClient,
+    ) -> anyhow::Result<StatusCode> {
+        use anyhow::{Context as _, ensure};
+        use mako_markt::makod_client::ForwardCommand;
+
+        let pending = entry
+            .approved_dispatch
+            .as_ref()
+            .context("approval has no pending delivery")?;
+        let answer = entry
+            .approve_command
+            .as_deref()
+            .context("approval has no confirmation command")?;
+        let actor = serde_json::to_value(&pending.actor)?;
+        let command = |name: &str, payload: &serde_json::Value| ForwardCommand {
+            command: name.to_owned(),
+            marktrolle: entry.marktrolle.clone(),
+            malo_id: entry.malo_id.clone(),
+            melo_id: None,
+            payload: payload.clone(),
+        };
+
+        if entry.confirmation_accepted_at.is_none() {
+            let ack = client
+                .resume_command(
+                    &format!("processd-queue-approve-{}", entry.id),
+                    &command(answer, &pending.answer),
+                    Some(&actor),
+                )
+                .await?;
+            ensure!(
+                ack.process_id == entry.process_id,
+                "confirmation acknowledged a different parent"
+            );
+            anyhow::ensure!(
+                queue.answer_dispatched(entry).await?,
+                "confirmation delivery lease was reclaimed"
+            );
+        }
+        let notice = entry
+            .followup_command
+            .as_deref()
+            .context("approval has no notice command")?;
+        let body = entry
+            .followup_payload
+            .as_ref()
+            .context("approval has no frozen notice body")?;
+        match client
+            .resume_command(
+                &format!("processd-queue-followup-{}", entry.id),
+                &command(notice, body),
+                Some(&actor),
+            )
+            .await
+        {
+            Ok(_) => {}
+            Err(mako_markt::error::MdmError::ConfirmationReceiptPending) => {
+                return Ok(StatusCode::ACCEPTED);
+            }
+            Err(error) => return Err(error.into()),
+        }
+        close_freigabe_case(
+            pool,
+            &entry.tenant,
+            entry,
+            &pending.actor.principal,
+            Some(answer),
+            pending.begruendung.as_deref(),
+        )
+        .await?;
+        ensure!(
+            queue.notice_dispatched(entry).await?,
+            "notice delivery lease was reclaimed"
+        );
+        Ok(StatusCode::NO_CONTENT)
     }
 
     /// Check a pending entry's decision, claim it, dispatch its market command,
@@ -1759,7 +1956,9 @@ pub(crate) mod rest {
                 return Err(super::unclaimable(id, found.as_ref()));
             }
             tracing::info!(%id, pid = entry.pid, approve, "processd: queue entry decided without a market message");
-            close_freigabe_case(&pool, &state.tenant, &entry, decided_by, None, begruendung).await;
+            let _ =
+                close_freigabe_case(&pool, &state.tenant, &entry, decided_by, None, begruendung)
+                    .await;
             return Ok(StatusCode::NO_CONTENT);
         };
 
@@ -1813,17 +2012,42 @@ pub(crate) mod rest {
 
         // The checks passed; claim it. Losing the race to another decision
         // is the same 409 as finding it decided.
-        if queue
-            .claim(id, &state.tenant, target, decided_by, Some(&gesendet))
+        let pending = (approve && entry.followup_command.is_some()).then(|| {
+            crate::pg::approval::ApprovedDispatch {
+                answer: payload.clone(),
+                actor: akteur.clone(),
+                begruendung: begruendung.map(str::to_owned),
+            }
+        });
+        let Some(claimed) = queue
+            .claim_for_dispatch(
+                id,
+                &state.tenant,
+                target,
+                decided_by,
+                Some(&gesendet),
+                pending.as_ref(),
+            )
             .await
             .map_err(ApiError::internal)?
-            .is_none()
-        {
+        else {
             let found = queue
                 .find_by_id(id, &state.tenant)
                 .await
                 .map_err(ApiError::internal)?;
             return Err(super::unclaimable(id, found.as_ref()));
+        };
+        if claimed.approved_dispatch.is_some() {
+            return match deliver_approved_notice(&queue, &pool, &claimed, &state.makod).await {
+                Ok(status) => Ok(status),
+                Err(error) => {
+                    tracing::warn!(%id, %error, "processd: decision recorded, market delivery awaits retry");
+                    if let Err(error) = queue.dispatch_failed(&claimed).await {
+                        tracing::error!(%id, %error, "processd: could not record delivery failure");
+                    }
+                    Ok(StatusCode::ACCEPTED)
+                }
+            };
         }
 
         // The key names the queue entry, not a role — the NB, LF and MSB all
@@ -1862,7 +2086,7 @@ pub(crate) mod rest {
         }
 
         tracing::info!(%id, process_id = %entry.process_id, command, "processd: queue entry {verb}d — command dispatched");
-        close_freigabe_case(
+        let _ = close_freigabe_case(
             &pool,
             &state.tenant,
             &entry,
@@ -1872,39 +2096,6 @@ pub(crate) mod rest {
         )
         .await;
 
-        // A **Meldepflicht** the approved answer carries with it — a message
-        // owed „unverzüglich nach dem ÜZ" of that answer, with no answer of its
-        // own. It rides only the approval, and only after the answer reached
-        // makod: a Meldung stating an outcome the market never saw is worse
-        // than a late one. A failure is logged, not returned — the answer is
-        // already out, and reporting the approval as failed would invite an
-        // operator to send it twice.
-        if approve && let Some(followup) = entry.followup_command.as_deref() {
-            let cmd = mako_markt::makod_client::ForwardCommand {
-                marktrolle: entry.marktrolle.clone(),
-                command: followup.to_owned(),
-                malo_id: entry.malo_id.clone(),
-                melo_id: None,
-                payload: entry
-                    .followup_payload
-                    .clone()
-                    .unwrap_or_else(|| serde_json::json!({})),
-            };
-            match state
-                .makod
-                .post_command_on_behalf(&format!("processd-queue-followup-{id}"), &cmd, &akteur)
-                .await
-            {
-                Ok(_) => tracing::info!(
-                    %id, process_id = %entry.process_id, followup,
-                    "processd: Meldepflicht dispatched with the approved answer"
-                ),
-                Err(e) => tracing::warn!(
-                    %id, process_id = %entry.process_id, followup, error = %e,
-                    "processd: Meldepflicht dispatch failed — the answer is already out"
-                ),
-            }
-        }
         Ok(StatusCode::NO_CONTENT)
     }
 
@@ -1926,6 +2117,7 @@ pub(crate) mod rest {
         params(("id" = String, Path, description = "The approval-queue entry id (UUID)")),
         request_body = serde_json::Value,
         responses(
+            (status = 202, description = "Approval persisted, delivery of the confirmation or dependent notice is pending"),
             (status = 204, description = "Claimed and dispatched"),
             (status = 403, description = "Cedar `decide-queue` refused", body = ApiError),
             (status = 404, description = "No such entry", body = ApiError),
@@ -2091,6 +2283,7 @@ pub(crate) mod rest {
         State(state): State<ProcessdState>,
         Extension(enforcer): Extension<Arc<CedarEnforcer>>,
         claims: Claims,
+        super::SubmissionDay(today_berlin): super::SubmissionDay,
         Json(body): Json<StartSupplyRequest>,
     ) -> ApiResult<axum::response::Response> {
         authorize(&enforcer, &claims, "initiate-supply", &state.tenant)?;
@@ -2111,12 +2304,7 @@ pub(crate) mod rest {
             kunde,
         } = body;
 
-        if malo_id.is_empty() {
-            return Err(refuse(
-                "MISSING_MALO_ID",
-                "\"malo_id\" is required (11-digit Strom Marktlokations-ID)",
-            ));
-        }
+        require_supply_malo(&malo_id)?;
         if lieferbeginn_str.is_empty() {
             return Err(refuse(
                 "MISSING_LIEFERBEGINN",
@@ -2234,7 +2422,6 @@ pub(crate) mod rest {
         // The Frist is day-granular — there is no time-of-day cutoff. Inverted:
         // the earliest Zuordnungsbeginn is the calendar day after the next
         // Werktag after the submission day (German local date).
-        let today_berlin = mako_fristen::heute();
 
         if lieferbeginn < today_berlin {
             return Err(refuse(
@@ -2253,7 +2440,13 @@ pub(crate) mod rest {
             true,
             today_berlin,
             HolidayCalendar::BdewMaKo,
-        );
+        )
+        .ok_or_else(|| {
+            refuse(
+                "INVALID_DATE",
+                "The supply start lies outside the supported calendar".to_owned(),
+            )
+        })?;
 
         if lieferbeginn < base {
             return Err(refuse_with(
@@ -2312,11 +2505,11 @@ pub(crate) mod rest {
     ///
     /// Read, never typed here: a code list beside the profile is a second
     /// authority that drifts from it with the next format version.
-    pub fn transaktionsgruende_44001() -> Vec<String> {
+    pub fn transaktionsgruende_44001(tag: time::Date) -> Vec<String> {
         use edi_energy::{MessageType, ReleaseRegistry, ReleaseTrack};
         let Some(profile) = ReleaseRegistry::global().profile_for_date_and_track(
             MessageType::Utilmd,
-            mako_fristen::heute(),
+            tag,
             ReleaseTrack::Gas,
         ) else {
             return Vec::new();
@@ -2370,10 +2563,10 @@ pub(crate) mod rest {
     ///
     /// ## Mindestvorlauffrist
     ///
-    /// **10 Werktage** for a Lieferantenwechsel (`E03`, AWH GeLi Gas 2.0 Kap.
-    /// 2.5.2 SD „Lieferbeginn" Nr. 1), enforced here. For an Einzug the NB
-    /// corrects the date instead of rejecting, so those pass with a
-    /// `vorlauffrist_hinweis`.
+    /// A Wechsel (`E03`) requires ten full Werktage between submission and supply
+    /// (AWH GeLi Gas 1.2 ch. 1.7, pp. 16–17 and ch. 2.5.2 step 1). An Einzug
+    /// proceeds with a `vorlauffrist_hinweis` on the GNB’s possible correction
+    /// for hourly balancing (ch. 5.2, p. 122).
     #[utoipa::path(
         post,
         path = "/api/v1/start-supply-gas",
@@ -2391,6 +2584,7 @@ pub(crate) mod rest {
         State(state): State<ProcessdState>,
         Extension(enforcer): Extension<Arc<CedarEnforcer>>,
         claims: Claims,
+        super::SubmissionDay(today_berlin): super::SubmissionDay,
         Json(body): Json<StartSupplyGasRequest>,
     ) -> ApiResult<axum::response::Response> {
         authorize(&enforcer, &claims, "initiate-supply", &state.tenant)?;
@@ -2408,12 +2602,7 @@ pub(crate) mod rest {
             ablesekarte,
         } = body;
         // Validate mandatory Gas fields before forwarding.
-        if malo_id.is_empty() {
-            return Err(refuse(
-                "MISSING_MALO_ID",
-                "\"malo_id\" is required (11-digit Gas-MaLo-ID)",
-            ));
-        }
+        require_supply_malo(&malo_id)?;
         if process_date.is_empty() {
             return Err(refuse(
                 "MISSING_PROCESS_DATE",
@@ -2497,7 +2686,7 @@ pub(crate) mod rest {
         // `SG4 STS+7` DE 9013 — a code the column admits, case and all: `e03`
         // is no code, and reading it as an Einzug would skip the binding
         // Vorlauffrist below.
-        let zulaessig = transaktionsgruende_44001();
+        let zulaessig = transaktionsgruende_44001(today_berlin);
         if !zulaessig.contains(&transaktionsgrund) {
             return Err(refuse_with(
                 "TRANSAKTIONSGRUND_UNZULAESSIG",
@@ -2549,65 +2738,36 @@ pub(crate) mod rest {
             ));
         }
 
-        // ── GeLi Gas Mindestvorlauffrist ──────────────────────────────────
-        //
-        // AWH GeLi Gas 2.0 Kap. 2.5.2, SD „Lieferbeginn" Nr. 1: „Bei Anmeldungen
-        // anlässlich eines Lieferantenwechsels **mindestens 10 WT** vor Aufnahme
-        // der Belieferung."
-        //
-        // The rule is Transaktionsgrund-dependent, and the two halves have
-        // *different consequences*:
-        //
-        // - **Wechsel (E03):** the lead time is binding. Sending it short earns
-        //   an Ablehnung, so it is refused here rather than on the wire.
-        // - **Einzug / Neuanlage (E01, E02):** Kap. 4 has the NB *correct* the
-        //   date to „den zweiten, auf das Bestätigungsdatum folgenden WT"
-        //   instead. Refusing those would block an Anmeldung the market
-        //   accepts, so they pass with the correction flagged.
-        //
-        // The Transaktionsgrund is stated and is a code of the column (above),
-        // so no spelling of `E03` can pass as an Einzug.
-        let ist_wechsel = transaktionsgrund == "E03";
-
-        let mut vorlauf_hinweis = None;
-        {
-            use mako_fristen::HolidayCalendar;
-            use mako_fristen::vorlauf::{GAS_WECHSEL_VORLAUF_WT, fruehester_lieferbeginn};
-
-            let today_berlin = mako_fristen::heute();
-            // The Wechsel bound either way: a Wechsel short of it is refused,
-            // an Einzug short of it is passed with the NB's correction named.
-            let fruehestens = fruehester_lieferbeginn(
+        // AWH GeLi Gas 1.2, ch. 1.7, pp. 16–17 and ch. 2.5.2 step 1, pp. 38–39.
+        // Only the Wechsel needs ten full Werktage between receipt and supply.
+        if transaktionsgrund == "E03" {
+            let fruehestens = mako_fristen::vorlauf::fruehester_lieferbeginn(
                 mako_fristen::Sparte::Gas,
                 true,
                 today_berlin,
-                HolidayCalendar::BdewMaKo,
-            );
-
+                mako_fristen::HolidayCalendar::BdewMaKo,
+            )
+            .ok_or_else(|| {
+                refuse(
+                    "INVALID_DATE",
+                    "The supply start lies outside the supported calendar",
+                )
+            })?;
             if lieferbeginn < fruehestens {
-                if ist_wechsel {
-                    return Err(refuse_with(
-                        "VORLAUFFRIST_VIOLATION",
-                        format!(
-                            "GeLi Gas Mindestvorlauffrist not met. Earliest allowed \
-                                 Lieferbeginn for a Lieferantenwechsel: {fruehestens}. \
-                                 Requested: {lieferbeginn}. (Mindestens {wt} WT vor Aufnahme \
-                                 der Belieferung — AWH GeLi Gas 2.0 Kap. 2.5.2 SD Lieferbeginn Nr. 1)",
-                            wt = mako_fristen::vorlauf::GAS_WECHSEL_VORLAUF_WT,
-                        ),
-                        serde_json::json!({ "earliest_lieferbeginn": fruehestens.to_string(),
-                            "berlin_date": today_berlin.to_string(),
-                            "transaktionsgrund": transaktionsgrund }),
-                    ));
-                }
-                vorlauf_hinweis = Some(format!(
-                    "Lieferbeginn {lieferbeginn} liegt weniger als {GAS_WECHSEL_VORLAUF_WT} WT in \
-                     der Zukunft (frühestens {fruehestens}). Bei Einzug/Neuanlage setzt der NB \
-                     den Netznutzungswechsel auf den zweiten auf das Bestätigungsdatum \
-                     folgenden WT fest (AWH GeLi Gas 2.0 Kap. 4)."
+                return Err(refuse_with(
+                    "VORLAUFFRIST_VIOLATION",
+                    format!(
+                        "The earliest Gas Lieferantenwechsel on this submission day starts on {fruehestens}. Requested: {lieferbeginn}."
+                    ),
+                    serde_json::json!({ "earliest_lieferbeginn": fruehestens.to_string(),
+                        "berlin_date": today_berlin.to_string(), "transaktionsgrund": transaktionsgrund }),
                 ));
             }
         }
+        // AWH GeLi Gas 1.2 ch. 5.2, p. 122 ties this correction to hourly balancing.
+        let vorlauf_hinweis = matches!(transaktionsgrund.as_str(), "E01" | "E02").then_some(
+            "Bei Stundenbilanzierung kann der GNB den Termin für den Einzug anpassen. Prüfe das bestätigte Datum."
+        );
 
         // Forward to makod `geli.lieferbeginn.anmelden`.
         //
@@ -2721,7 +2881,10 @@ pub(crate) mod rest {
     ///
     /// Forwards to makod `geli.lieferende.anmelden`, which is licensed to the
     /// **Gas** supplier (`LFG`) and reads the Marktlokation, the `YYYYMMDD`
-    /// `process_date` and the Transaktionsgrund.
+    /// `process_date` and the Transaktionsgrund. For a Wechsel (`E03`), the
+    /// earliest exclusive DTM+93 end follows the seventh Werktag. A late
+    /// request returns the usable `process_date` in the 422 `earliest_possible`
+    /// field (AWH GeLi Gas 1.2 ch. 1.7, pp. 16–17).
     #[utoipa::path(
         post,
         path = "/api/v1/end-supply-gas",
@@ -2731,7 +2894,7 @@ pub(crate) mod rest {
             (status = 202, description = "makod opened the Lieferende (44004)", body = serde_json::Value),
             (status = 403, description = "Cedar `initiate-supply` refused", body = ApiError),
             (status = 409, description = "makod refused the command in the process's state", body = ApiError),
-            (status = 422, description = "A refusal naming the missing field", body = ApiError),
+            (status = 422, description = "An invalid request or an E03 end before the earliest exclusive DTM+93 boundary", body = ApiError),
             (status = 502, description = "makod did not answer", body = ApiError),
         ),
     )]
@@ -2739,6 +2902,7 @@ pub(crate) mod rest {
         State(state): State<ProcessdState>,
         Extension(enforcer): Extension<Arc<CedarEnforcer>>,
         claims: Claims,
+        super::SubmissionDay(today_berlin): super::SubmissionDay,
         Json(body): Json<EndSupplyGasRequest>,
     ) -> ApiResult<axum::response::Response> {
         authorize(&enforcer, &claims, "initiate-supply", &state.tenant)?;
@@ -2747,31 +2911,51 @@ pub(crate) mod rest {
             process_date,
             transaktionsgrund,
         } = body;
-        if malo_id.is_empty() {
-            return Err(refuse("MISSING_MALO_ID", "\"malo_id\" is required"));
-        }
+        require_supply_malo(&malo_id)?;
         if process_date.is_empty() {
             return Err(refuse(
                 "MISSING_PROCESS_DATE",
                 "\"process_date\" is required (Lieferende date, YYYYMMDD in CET/CEST)",
             ));
         }
-        if time::Date::parse(
-            &process_date,
-            time::macros::format_description!("[year][month][day]"),
-        )
-        .is_err()
-        {
-            return Err(refuse(
+        let format = time::macros::format_description!("[year][month][day]");
+        let end = time::Date::parse(&process_date, format).map_err(|_| {
+            refuse(
                 "INVALID_DATE",
-                format!("\"process_date\" is not a YYYYMMDD date: {process_date:?}"),
-            ));
-        }
+                format!("process_date is not a YYYYMMDD date: {process_date:?}"),
+            )
+        })?;
         if transaktionsgrund.trim().is_empty() {
             return Err(refuse(
                 "MISSING_TRANSAKTIONSGRUND",
                 "\"transaktionsgrund\" is required — SG4 STS+7 is Muss on the Abmeldung 44004",
             ));
+        }
+        if transaktionsgrund.trim() == "E03" {
+            let outside_calendar = || {
+                refuse(
+                    "INVALID_DATE",
+                    "The assignment end lies outside the supported calendar",
+                )
+            };
+            let earliest = mako_fristen::vorlauf::gas_wechsel_fruehestes_zuordnungsende(
+                today_berlin,
+                mako_fristen::HolidayCalendar::BdewMaKo,
+            )
+            .ok_or_else(outside_calendar)?;
+            if end < earliest {
+                return Err(refuse_with(
+                    "VORLAUFFRIST_VIOLATION",
+                    format!(
+                        "The earliest exclusive DTM+93 end for this Gas Wechsel is {earliest}. Requested: {end}."
+                    ),
+                    serde_json::json!({
+                        "field": "process_date",
+                        "earliest_possible": earliest.format(format).map_err(|_| outside_calendar())?,
+                        "berlin_date": today_berlin.to_string(),
+                    }),
+                ));
+            }
         }
         // The fields `dispatch_geli_lf_anmeldung` reads, and no others.
         let payload = serde_json::json!({

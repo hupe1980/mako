@@ -105,7 +105,7 @@ impl Daemon for Processd {
     const NAME: &'static str = "processd";
 
     async fn migrate(_cfg: &Self::Config, pool: &sqlx::PgPool) -> anyhow::Result<()> {
-        sqlx::migrate!("./migrations")
+        crate::pg::MIGRATOR
             .run(pool)
             .await
             .context("run processd migrations")?;

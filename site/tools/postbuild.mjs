@@ -17,8 +17,8 @@
 // different number of pages than the content tree holds (a template lost its
 // `data-pagefind-body`, and the page silently dropped out of search).
 
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
 import * as pagefind from "pagefind";
 
 const SITE = new URL("..", import.meta.url).pathname;
@@ -177,8 +177,14 @@ const { index, errors } = await pagefind.createIndex({});
 if (errors.length) throw new Error(`pagefind: ${errors.join("; ")}`);
 const added = await index.addDirectory({ path: PUBLIC });
 if (added.errors.length) throw new Error(`pagefind: ${added.errors.join("; ")}`);
-const written = await index.writeFiles({ outputPath: join(PUBLIC, "pagefind") });
-if (written.errors.length) throw new Error(`pagefind: ${written.errors.join("; ")}`);
+const bundle = await index.getFiles();
+if (bundle.errors.length) throw new Error(`pagefind: ${bundle.errors.join("; ")}`);
+for (const { path, content } of bundle.files) {
+  if (!content.length) throw new Error(`pagefind produced an empty ${path}`);
+  const dest = join(PUBLIC, "pagefind", path);
+  mkdirSync(dirname(dest), { recursive: true });
+  writeFileSync(dest, content);
+}
 await pagefind.close();
 
 // Only pages marked `data-pagefind-body` are indexed, so the count is exact.

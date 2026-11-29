@@ -44,6 +44,7 @@
 //! [`recommended_action`]: mako_engine::erc::recommended_action
 //! [`action_for_label`]: mako_engine::dead_letter::action_for_label
 
+use mako_markt::makod_client::{LieferbeginnReceipts, MakodClient};
 use serde::Serialize;
 use sqlx::{PgPool, Row as _};
 use time::OffsetDateTime;
@@ -297,6 +298,12 @@ pub fn signal_of(event: &serde_json::Value) -> Option<Signal> {
             })
         }
         mako_events::mako::PROCESS_COMPLETED => {
+            // A wMSB sending its own E_0233 decision has no peer refusal to investigate.
+            if pid == Some(mako_fristen::antwort::ERSTEINBAU_VORABINFORMATION_PID)
+                && data["answer_context"] != "expected"
+            {
+                return None;
+            }
             let code = data["antwortcode"].as_str().filter(|c| !c.is_empty())?;
             let liste = data["codeliste"].as_str().filter(|l| !l.is_empty())?;
             if !ist_ablehnung(data, code, liste) {
@@ -431,6 +438,9 @@ pub struct Korrektur {
 #[must_use]
 pub fn korrektur(origins: &[String], entry: Option<&ApprovalQueueEntry>) -> Option<Korrektur> {
     let entry = entry?;
+    if entry.dispatch_due_at.is_some() {
+        return None;
+    }
     let hat = |h: Herkunft| origins.iter().any(|o| o == h.as_str());
     let erlaubt: Vec<String> = [
         entry.approve_command.as_deref(),
@@ -591,6 +601,10 @@ pub struct Klaerfall {
     /// a dispatch may send instead ([`korrektur`]); `None` where the case's
     /// answer is not correctable here, and it escalates.
     pub korrektur: Option<Korrektur>,
+    /// Approved Freigabe whose unfinished handoff the case follows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub delivery_approval_id: Option<Uuid>,
     /// The business Antwortfrist the case races (`mako_fristen::antwort`, via
     /// the read model), RFC 3339; `None` is „keine Frist", never a default.
     #[serde(with = "time::serde::rfc3339::option")]
@@ -615,6 +629,16 @@ pub struct Klaerfall {
     #[serde(with = "time::serde::rfc3339::option")]
     #[schemars(with = "Option<String>", extend("format" = "date-time"))]
     pub closed_at: Option<OffsetDateTime>,
+}
+
+/// Select the open inbox or the originating case of one process.
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct ListKlaerfaelleParams {
+    /// Only this process’s original operator-decision case, including after closure.
+    #[schemars(with = "Option<String>")]
+    pub originating_process_id: Option<uuid::Uuid>,
+    /// At most this many cases (default 50, at most 200).
+    pub limit: Option<u32>,
 }
 
 /// What `list_klaerfaelle` returns.
@@ -651,6 +675,29 @@ pub struct VerlaufEintrag {
 pub struct KlaerfallAkte {
     pub klaerfall: Klaerfall,
     pub verlauf: Vec<VerlaufEintrag>,
+    /// Transport evidence on the original case of an approved Strom pair.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery_receipts: Option<CaseReceipts>,
+}
+
+/// Whether the originating case could read its two delivery legs.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum CaseReceipts {
+    /// Each absent leg still awaits evidence.
+    Available {
+        parties: ReceiptParties,
+        receipts: Box<LieferbeginnReceipts>,
+    },
+    /// The evidence store could not establish the state of either leg.
+    Unavailable { parties: ReceiptParties },
+}
+
+/// Intended recipients from the NB decision and its approved dependent notice.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub struct ReceiptParties {
+    pub confirmation: Option<String>,
+    pub supplier_notice: Option<String>,
 }
 
 /// The columns every read selects, `k` the case and `p` its projection.
@@ -694,6 +741,7 @@ fn row_to_case(
         } else {
             None
         },
+        delivery_approval_id: entry.filter(|e| e.dispatch_due_at.is_some()).map(|e| e.id),
         origins,
         zustand,
         bedeutung: mako_pruefung::codes::lies(&ursache_liste, &ursache_code).map(|c| c.bedeutung),
@@ -736,7 +784,8 @@ async fn freigabe_of(
     }
 }
 
-/// The open cases of `tenant` the caller may read, the earliest due date
+/// Open cases, or the original operator-decision case of one process in any state.
+/// Results list the earliest due date
 /// first, those without a Frist last.
 ///
 /// `rollen` are the caller's Marktrollen: a case is listed when mako acted in
@@ -747,10 +796,11 @@ async fn freigabe_of(
 /// # Errors
 ///
 /// A database failure, or a stored literal no variant spells.
-pub async fn list_open(
+pub async fn list(
     pool: &PgPool,
     tenant: &str,
     rollen: &[String],
+    originating_process_id: Option<Uuid>,
     limit: i64,
     now: OffsetDateTime,
 ) -> Result<Klaerfaelle, sqlx::Error> {
@@ -760,7 +810,10 @@ pub async fn list_open(
            FROM klaerfaelle k
            LEFT JOIN process_projections p
                   ON p.process_id = k.process_id AND p.tenant = k.tenant
-          WHERE k.tenant = $1 AND k.state = 'open' AND {ROLE_FILTER}
+          WHERE k.tenant = $1 AND {ROLE_FILTER}
+            AND (($5::uuid IS NULL AND k.state = 'open')
+                 OR (k.process_id = $5 AND k.message_ref = 'process:' || $5::text
+                     AND k.partner_mp_id IS NULL AND 'operator_decision' = ANY(k.origins)))
           ORDER BY p.deadline_at ASC NULLS LAST, k.opened_at ASC, k.id
           LIMIT $2"
     )))
@@ -768,6 +821,7 @@ pub async fn list_open(
     .bind(limit)
     .bind(&rollen)
     .bind(admin)
+    .bind(originating_process_id)
     .fetch_all(pool)
     .await?;
     let mut klaerfaelle = Vec::with_capacity(rows.len());
@@ -797,6 +851,7 @@ pub async fn get(
     id: Uuid,
     rollen: &[String],
     now: OffsetDateTime,
+    receipt_reader: Option<&MakodClient>,
 ) -> Result<Option<KlaerfallAkte>, sqlx::Error> {
     let (rollen, admin) = rollen_und_admin(rollen);
     let Some(row) = sqlx::query(mako_service::sql::dynamic(format!(
@@ -840,7 +895,72 @@ pub async fn get(
         })
     })
     .collect::<Result<Vec<_>, sqlx::Error>>()?;
-    Ok(Some(KlaerfallAkte { klaerfall, verlauf }))
+    // A process can have further cases for unrelated messages. Only the Freigabe
+    // opens the operator decision keyed on the process without a partner.
+    let delivery_receipts = match (receipt_reader, entry) {
+        (Some(reader), Some(entry))
+            if entry.approved_dispatch.is_some()
+                && entry.followup_command.as_deref()
+                    == Some(mako_markt::commands::GPKE_ZUORDNUNG_BEENDEN)
+                && klaerfall.message_ref == format!("process:{}", entry.process_id)
+                && klaerfall.partner_mp_id.is_none()
+                && klaerfall
+                    .origins
+                    .iter()
+                    .any(|o| o == Herkunft::OperatorDecision.as_str()) =>
+        {
+            let decision = crate::pg::PgAnmeldungRepository::new(pool.clone())
+                .find_by_process_id(entry.process_id, tenant)
+                .await?;
+            let parties = ReceiptParties {
+                confirmation: decision.map(|d| d.lf_mp_id),
+                supplier_notice: entry
+                    .followup_payload
+                    .as_ref()
+                    .and_then(|p| p["empfaenger_mp_id"].as_str())
+                    .map(str::to_owned),
+            };
+            Some(match reader.lieferbeginn_receipts(entry.process_id).await {
+                Ok(receipts)
+                    if receipt_matches(
+                        parties.confirmation.as_deref(),
+                        receipts.confirmation.as_ref(),
+                    ) && receipt_matches(
+                        parties.supplier_notice.as_deref(),
+                        receipts.supplier_notice.as_ref(),
+                    ) =>
+                {
+                    CaseReceipts::Available {
+                        parties,
+                        receipts: Box::new(receipts),
+                    }
+                }
+                Ok(_) => {
+                    tracing::warn!(case_id = %id, "Lieferbeginn receipt names a different recipient");
+                    CaseReceipts::Unavailable { parties }
+                }
+                Err(e) => {
+                    tracing::debug!(case_id = %id, process_id = %entry.process_id, error = %e, "could not read Lieferbeginn receipts");
+                    CaseReceipts::Unavailable { parties }
+                }
+            })
+        }
+        _ => None,
+    };
+    Ok(Some(KlaerfallAkte {
+        klaerfall,
+        verlauf,
+        delivery_receipts,
+    }))
+}
+
+fn receipt_matches(
+    expected: Option<&str>,
+    actual: Option<&mako_markt::makod_client::DeliveryReceipt>,
+) -> bool {
+    expected
+        .zip(actual)
+        .is_none_or(|(peer, leg)| peer == leg.recipient)
 }
 
 /// The Freigabe a case's correction is decided through, read again for a
@@ -953,7 +1073,9 @@ pub async fn resolve(
     let mut tx = pool.begin().await?;
     let done = sqlx::query(
         "UPDATE klaerfaelle SET state = 'resolved', closed_at = now(), decided_by = $3
-          WHERE tenant = $1 AND id = $2 AND state = 'open'",
+          WHERE tenant = $1 AND id = $2 AND state = 'open'
+            AND NOT EXISTS (SELECT 1 FROM approval_queue q WHERE q.tenant = $1
+                            AND q.process_id = klaerfaelle.process_id AND q.dispatch_due_at IS NOT NULL)",
     )
     .bind(tenant)
     .bind(id)

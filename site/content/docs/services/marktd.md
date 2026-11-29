@@ -19,7 +19,7 @@ entity state in a MaKo deployment, on port **8180**. It stores:
 It also runs the **durable fan-out**: inbound `de.mako.engine.*` events from `makod`
 and its own `de.mako.markt.*` events reach every webhook endpoint whose filter
 matches (`makod`, `processd`, `invoicd`, `edmd` from its config, an ERP through
-the API) as signed webhooks.
+the API) as signed webhooks. Forwarded events retain the original occurrence time through retries and replay.
 
 `marktd` holds **no domain policy**. Automated Anmeldung decisions belong to
 [`processd`](@/docs/services/processd.md), which reads `marktd` and decides with
@@ -629,10 +629,10 @@ it and a release should not have to carry it. The catalogue is
 | `reihe` | Value | Period | Dimensions | Publisher | Anchor | Licence | Reader |
 |---|---|---|---|---|---|---|---|
 | `kav_grenzpreis_strom` | Durchschnittserlös Strom aller Sondervertragskunden, ct/kWh | Kalenderjahr | — | Statistisches Bundesamt | KAV § 2 Abs. 4 | DL-DE/BY 2.0 (frei) | netzbilanzd, for the vorletzte Kalenderjahr |
-| `kav_durchschnittserloes_gas` | Durchschnittserlös Gas aller Letztverbraucher, ct/kWh | Kalenderjahr | — | Statistisches Bundesamt | KAV § 2 Abs. 5 Nr. 2 | DL-DE/BY 2.0 (frei) | none yet — the Gas Grenzpreis stays the caller's |
-| `eeg_monatsmarktwert` | Monatsmarktwert, ct/kWh | Kalendermonat | `spot` · `wind_an_land` · `wind_auf_see` · `solar` | Übertragungsnetzbetreiber | EEG 2023 Anlage 1 Nr. 3 | Betreiber | none yet |
-| `eeg_jahresmarktwert` | Jahresmarktwert, ct/kWh | Kalenderjahr | as above | Übertragungsnetzbetreiber | EEG 2023 Anlage 1 Nr. 4 | Betreiber | none yet |
-| `day_ahead_de_lu` | Spotmarktpreis, ct/kWh | Viertelstunde | — | Strombörsen | EEG 2023 § 3 Nr. 42a | Betreiber | none yet |
+| `kav_durchschnittserloes_gas` | Durchschnittserlös Gas aller Letztverbraucher, ct/kWh | Kalenderjahr | — | Statistisches Bundesamt | KAV § 2 Abs. 5 Nr. 2 | DL-DE/BY 2.0 (frei) | caller supplies the Gas Grenzpreis |
+| `eeg_monatsmarktwert` | Monatsmarktwert, ct/kWh | Kalendermonat | `spot` · `wind_an_land` · `wind_auf_see` · `solar` | Übertragungsnetzbetreiber | EEG 2023 Anlage 1 Nr. 3 | Betreiber | — |
+| `eeg_jahresmarktwert` | Jahresmarktwert, ct/kWh | Kalenderjahr | as above | Übertragungsnetzbetreiber | EEG 2023 Anlage 1 Nr. 4 | Betreiber | — |
+| `day_ahead_de_lu` | Spotmarktpreis, ct/kWh | Viertelstunde | — | Strombörsen | EEG 2023 § 3 Nr. 42a | Betreiber | — |
 
 **Bitemporal, append-only.** `referenzwerte` keeps `gilt` (when the value holds
 — an annual or monthly value between the Berlin midnights that bound it) and
@@ -675,8 +675,8 @@ a decimal with both marks — is refused whole (`422 datei_unlesbar`). The same
 file twice is answered `bereits_importiert` with the earlier import and adds
 nothing. `?vorschau=true` runs the same transaction and rolls it back, so the
 preview lists exactly the rows (`neu`, `ersetzt`, `unveraendert`) the import
-would write. The netztransparenz Marktwert CSV and the Destatis GENESIS table
-have no reader yet; load them as `generisch`.
+would write. Convert the netztransparenz Marktwert CSV and the Destatis GENESIS table
+to the `generisch` format before import.
 
 ```bash
 curl -s -X POST "http://marktd:8180/api/v1/referenzreihen/kav_grenzpreis_strom/import?format=generisch&status=endgueltig&quelle_url=https://www-genesis.destatis.de/&vorschau=true" \
@@ -838,7 +838,7 @@ source is resolved for it.
 | Messlokationen | the `MELO → MALO` edges of the location graph covering the Stichtag |
 | MSB, its Rolle and Grundlage, the gMSB | `melo_msb_zuordnungen` on the Stichtag |
 | Zähler (Nummer, Typ, Größe, fernauslesbar) and their OBIS | `zaehler` (BO4E `Zaehler`) and the `zaehler_register` rows active on the Stichtag |
-| Haushaltskunde, Betriebszustand, Termin / nächstes Jahr / Intervall der Netznutzungsabrechnung, Abrechnungsvariante, Gemeinderabatt, Turnusablesung des NB (`MMDD` or `MMWWMMWW`, never `0229`), Netznutzungsvertrag (`KUNDE_NB`/`LIEFERANT_NB`) and its Zahler (`KUNDE` only under `KUNDE_NB`) | `malo_netznutzungsdaten`, written by `PUT /api/v1/malos/{malo_id}/netznutzungsdaten` (NB) |
+| Haushaltskunde, Betriebszustand, Termin / nächstes Jahr / Intervall der Netznutzungsabrechnung, `abrechnungsjahresbeginn` for Gas G1.1 DTM+155, Abrechnungsvariante, Gemeinderabatt, Turnusablesung des NB (`MMDD` or `MMWWMMWW`, never `0229`), Netznutzungsvertrag (`KUNDE_NB`/`LIEFERANT_NB`) and its Zahler (`KUNDE` only under `KUNDE_NB`) | `malo_netznutzungsdaten`, written by `PUT /api/v1/malos/{malo_id}/netznutzungsdaten` (NB) |
 
 A fact no row holds is `null` (or an empty list), never a default: the message
 that needs it is refused by makod, naming it. The type is
@@ -940,7 +940,7 @@ before deciding an Anmeldung.
 | `nb_energiemix` | §42 EnWG energy mix per NB and year |
 | `mmma_preise_gas` · `mmm_preise_strom` | MMM prices |
 | `referenzwerte` · `referenz_importe` | [Referenzreihen](#referenzreihen) values, bitemporal and append-only; one row per imported document |
-| `versorgungsstatus` · `lf_zuordnung` · `versorgungsstatus_history` | Supply state, the supplier list, the append-only history |
+| `versorgungsstatus` · `lf_zuordnung` · `versorgungsstatus_history` | Supply state, effective LF assignments and the append-only history of decisions |
 | `grundversorger` | §36 Abs. 2 EnWG Feststellung per (NB, Sparte) and `default_bilanzkreis` |
 | `mabis_zaehlpunkte` | Bilanzierungsgebiet → MaBiS-Zählpunkt |
 | `nb_contracts` | NB contracts |
@@ -950,6 +950,8 @@ before deciding an Anmeldung.
 | `event_outbox` · `webhook_endpoints` · `webhook_deliveries` | The shared outbox, the webhook endpoints and the per-endpoint delivery log (`mako_service::subscriptions`) |
 | `esa_einwilligungen` · `esa_framework_agreements` · `esa_messprodukt_preise` · `esa_messprodukt_katalog` | ESA consents, agreements, accepted prices, product catalogue |
 | `netzzugang_antraege` · `msb_rahmenvertraege` | §20b requests; MSB-Rahmenverträge, both Sparten |
+
+A switch keeps the outgoing LF through the inclusive `zuordnungsende`. Its assignment carries `Abgeloest`, even when the end lies in the future. `Angekuendigt` marks a pending application. The scalar `lf_mp_id` on the supply read names the sole supplier in force on the requested Berlin day.
 
 ### Temporal integrity
 
@@ -998,10 +1000,10 @@ at-least-once delivery.
 | Phase | CloudEvent | PID | Operation | Effect |
 |---|---|---|---|---|
 | Announce | `process.initiated` | 55001 / 55077 / 44001 | `announce_lf_next` | Adds an `Angekuendigt` assignment (100 % or the Tranche share) with its Zuordnungsbeginn; `lieferstatus` unchanged |
-| Confirm | `process.completed` | 55002 / 55078 / 44002 | `confirm_supply` | Promotes the named supplier to `Aktiv`, displacing only the running assignment on the same Tranche; `Beliefert` |
+| Confirm | `process.completed` | 55002 / 55078 / 44002 | `confirm_supply` | Promotes the originating Anmeldung to `Aktiv`. A named Tranche replaces its own running assignment |
 | End | `process.completed` | 55005 / 44005, 55008, 55007 with `ohne_antwort` | `end_supply` | Removes the named running assignment (all when none named); `Unbeliefert` only when none is left. An uncovered interval emits `de.mako.markt.versorgung.gap-detected` |
 | EoG | `process.completed` | 55013 / 44013 | `begin_eog_supply` | `Ersatzversorgung`/`Grundversorgung` (per `eog_art`), `eog_seit` = Zuordnungsbeginn; Bilanzkreis from the payload, else the NB's `default_bilanzkreis`. Emits `de.mako.markt.versorgung.eog-begonnen` |
-| Clear | `process.completed` | 55003 / 55080 / 44003 | `clear_lf_next` | Drops the refused supplier's announcement; also the write behind 55038 / 44038 |
+| Clear | `process.completed` | 55003 / 55080 / 44003 | `clear_lf_next` | Removes the one announcement identified by the process subject and any supplier named in the refusal |
 | Stammdatenänderung | `process.completed` | GPKE Teil 4 / GeLi Gas | `patch_stammdaten` | See below |
 
 ```
@@ -1011,15 +1013,16 @@ VersorgungsStatusRecord
 ├── zuordnungen[]        — the authoritative supplier list
 │   ├── lf_mp_id, prozent, tranche_id (SG5 LOC+Z21; null untranchiert)
 │   ├── status           — Angekuendigt | Aktiv
-│   └── zuordnungsbeginn, zuordnungsende
+│   └── zuordnungsbeginn, zuordnungsende, process_id
 ├── lf_mp_id, lf_mp_id_next, lieferbeginn, lf_next_lieferbeginn
 │                        — derived; null when there are 0 OR several
 ├── lieferende, eog_seit, last_process_id, updated_at
 └── version              — OCC counter
 ```
 
-**A `null` derived supplier does not mean unsupplied** — it also means
-„several", the normal state of a tranchierte Marktlokation. Read `zuordnungen`.
+Use `zuordnungen` when a scalar supplier is null. Several pending Anmeldungen can name the same LF and Tranche. An unmatched decision leaves the supply status, version and event stream unchanged.
+
+For 55077, ZW0 replaces the active shares with a whole assignment. ZW2 projects the exact percentage in `tranchengroesse_prozent`. An unresolved share, including a ZW1 transfer without a dated percentage, stays in the forwarded Anmeldung for NB review. It creates no supplier assignment.
 
 ```mermaid
 stateDiagram-v2
@@ -1456,7 +1459,7 @@ Source: `urn:mako:marktd:tenant:{tenant}`.
 | `de.mako.markt.mmma.import.success` · `.failed` | year-month | Monthly MMM import | `netzbilanzd`, `invoicd`; operator |
 
 Relayed from makod unchanged: `de.mako.engine.process.initiated`,
-`de.mako.engine.process.completed`, `de.mako.engine.process.failed`,
+`de.mako.engine.process.answered`, `de.mako.engine.process.completed`, `de.mako.engine.process.failed`,
 `de.mako.engine.aperak.accepted`, `de.mako.engine.aperak.rejected`, `de.mako.engine.antwortfrist.abgelaufen`.
 
 | Extension | Meaning |
@@ -1467,9 +1470,11 @@ Relayed from makod unchanged: `de.mako.engine.process.initiated`,
 | `markterpref` | ERP `Idempotency-Key` |
 | `makoconvid` · `makopid` · `makoworkflow` | Forwarded from makod |
 | `makoerc` | ERC code on `aperak.rejected` |
+| `makoakteur` | Engine actor class, such as `system` or `freigabe`, preserved through fan-out |
+| `dataschema` | Schema URI for a typed payload, preserved from the producer |
 | `traceparent` · `tracestate` | W3C Trace Context |
 
-`marktrole` on a relayed event comes from `makoworkflow`: ending in `-lf` or
+For `wim-ersteinbau`, `marktrole` comes from the local party on that announcement. For other relayed events it follows `makoworkflow`. A name ending in `-lf` or
 containing `-lf-` → `LF`; `wim-` → `MSB`; `mabis-` → `BIKO`; otherwise `NB`.
 
 ```json

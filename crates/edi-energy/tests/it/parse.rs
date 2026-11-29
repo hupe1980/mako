@@ -4,19 +4,9 @@
 //! terminator and include a well-formed UNB/UNZ envelope so that
 //! `validate_envelope` can succeed.
 
-// Some imports and constants are used exclusively inside feature-gated test
-// fns and will warn about dead-code under `--no-default-features`; they are
-// annotated with `#[allow(dead_code)]` individually below.
-// Some items (`EdiEnergyMessage`, `Error`, `MessageType`) are only used in
-// feature-gated test fns.
-#[expect(
-    unused_imports,
-    reason = "used only in some feature or target combinations"
-)]
-use edi_energy::{
-    AnyMessage, DEFAULT_MAX_SEGMENT_BYTES, EdiEnergyMessage, Error, MessageType, ParseConfig,
-    Parser, Platform,
-};
+use edi_energy::{AnyMessage, DEFAULT_MAX_SEGMENT_BYTES, ParseConfig, Parser, Platform};
+#[cfg(feature = "utilmd")]
+use edi_energy::{EdiEnergyMessage, MessageType};
 
 // ── Minimal valid EDIFACT interchanges ───────────────────────────────────────
 
@@ -56,14 +46,14 @@ UNB+UNOC:3+4012345000023:14+9900357000004:500+190101:0000+1'\
 UNH+1+UTILMD:D:11A:UN:5.5.3a'\
 BGM+E03+00011001+9'\
 DTM+137:202301010000?+00:303'\
-RFF+ACE:REF001'\
+RFF+Z13:55001'\
 NAD+MS+4012345000023::293'\
 IDE+24+51238696781'\
 UNT+7+1'\
 UNH+2+UTILMD:D:11A:UN:5.5.3a'\
 BGM+E03+00011002+9'\
 DTM+137:202301010000?+00:303'\
-RFF+ACE:REF002'\
+RFF+Z13:55002'\
 NAD+MS+4012345000023::293'\
 IDE+24+51238696129'\
 UNT+7+2'\
@@ -267,7 +257,7 @@ fn parse_interchange_yields_correct_pids() {
         .iter()
         .map(|m| m.detect_pruefidentifikator().unwrap().as_u32())
         .collect();
-    assert_eq!(pids, [11001, 11002]);
+    assert_eq!(pids, [55001, 55002]);
 }
 
 /// `parse_interchange` returns an iterator, not a `Result<Vec<_>>`.
@@ -412,7 +402,7 @@ BGM+380+00011001+9'\
 UNT+3+1'\
 UNZ+1+1'";
     match Platform::with_all_profiles().parse(INVOIC) {
-        Err(Error::FeatureNotEnabled {
+        Err(edi_energy::Error::FeatureNotEnabled {
             message_type,
             feature,
         }) => {

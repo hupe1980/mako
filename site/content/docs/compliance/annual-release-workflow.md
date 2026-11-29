@@ -23,6 +23,7 @@ MaBiS-Hub Anwendungsfälle in EDIFACT.
 
 ## Prerequisites
 
+- Use the Poppler version in `xtask/pdftotext-version`. Check both `pdftotext -v` and `pdftohtml -v`.
 - The BDEW PDFs live in a local mirror that `cargo xtask sync-regulatories
   --download` populates (Step 0); they are third-party publications and not in
   the repository.
@@ -65,13 +66,15 @@ Candidates live in `candidates/` at the workspace root and are read at runtime
 only.
 
 1. Add the consultation to `candidates/sources.json` under `candidates`, keyed by
-   `<message-type>/<fv>`. Use the document's MIG and AHB filenames, versions,
-   track and application date. Set `status` to `Konsultationsfassung` and
-   `against` to the binding profile directory for that track.
+   `<message-type>/<fv>`. Record the versions, track, application date and filenames.
+   Use `shasum -a 256` on the reviewed PDFs for `mig_sha256` and `ahb_sha256`.
+   Set `status` to `Konsultationsfassung` and `against` to the binding directory
+   name for that track (e.g. `fv20261001` for UTILMD Strom).
 2. Set `candidate_fv` and `binding_fv` to those directory names. For UTILMD, run
 
    ```bash
    cargo xtask import-profiles --candidate "utilmd/$candidate_fv"
+   cargo xtask import-profiles --check --candidate "utilmd/$candidate_fv"
    cargo xtask profile-diff utilmd "$binding_fv" "$candidate_fv" --candidate --json
    cargo xtask validate-profiles
    ```
@@ -171,7 +174,7 @@ cargo test -p edi-energy --all-features
 `tests/it/skeletons.rs` generates the minimal message of every column and
 validates it against that column: an extraction gap (a lost row, a mis-assigned
 status) or a validator gap shows up as a failing Anwendungsfall, with its
-skeleton and findings. The fixture snapshot names every verdict that moved.
+skeleton and findings. The fixture snapshot names every verdict that moved. `extraction_fidelity` reports suspect condition text by profile and condition number. Each accepted printed anomaly is pinned to its PDF digest, page and text in `tests/fixtures/condition-readings.tsv`. The same suite checks PID columns, data-element occurrences and closed-list codes independently.
 
 ---
 

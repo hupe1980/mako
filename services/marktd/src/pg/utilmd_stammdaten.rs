@@ -57,10 +57,11 @@ impl PgUtilmdStammdatenRepository {
                   (tenant, malo_id, valid_from, valid_to, haushaltskunde, betriebszustand,
                    abrechnungstermin, naechste_abrechnung_jahr, abrechnungsintervall_monate,
                    abrechnungsvariante, gemeinderabatt_prozent, turnusablesung,
-                   netznutzungsvertrag, netznutzung_zahler)
-              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                   netznutzungsvertrag, netznutzung_zahler, abrechnungsjahresbeginn)
+              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
               ON CONFLICT (tenant, malo_id, valid_from) DO UPDATE
               SET valid_to = EXCLUDED.valid_to,
+                  abrechnungsjahresbeginn = EXCLUDED.abrechnungsjahresbeginn,
                   haushaltskunde = EXCLUDED.haushaltskunde,
                   betriebszustand = EXCLUDED.betriebszustand,
                   abrechnungstermin = EXCLUDED.abrechnungstermin,
@@ -87,6 +88,7 @@ impl PgUtilmdStammdatenRepository {
         .bind(row.turnusablesung.as_deref())
         .bind(row.netznutzungsvertrag.map(Netznutzungsvertrag::as_str))
         .bind(row.netznutzung_zahler.map(NetznutzungZahler::as_str))
+        .bind(row.abrechnungsjahresbeginn)
         .execute(&self.pool)
         .await
         .map_err(super::write_error)?;
@@ -101,7 +103,7 @@ impl PgUtilmdStammdatenRepository {
         stichtag: Date,
     ) -> Result<Option<Netznutzungsdaten>, MdmError> {
         let row = sqlx::query(
-            r"SELECT valid_from, valid_to, haushaltskunde, betriebszustand, abrechnungstermin,
+            r"SELECT valid_from, valid_to, abrechnungsjahresbeginn, haushaltskunde, betriebszustand, abrechnungstermin,
                      naechste_abrechnung_jahr, abrechnungsintervall_monate, abrechnungsvariante,
                      gemeinderabatt_prozent, turnusablesung, netznutzungsvertrag,
                      netznutzung_zahler
@@ -130,6 +132,7 @@ impl PgUtilmdStammdatenRepository {
                 .as_deref()
                 .and_then(Betriebszustand::from_wire),
             abrechnungstermin: row.try_get("abrechnungstermin").map_err(internal)?,
+            abrechnungsjahresbeginn: row.try_get("abrechnungsjahresbeginn").map_err(internal)?,
             naechste_abrechnung_jahr: row.try_get("naechste_abrechnung_jahr").map_err(internal)?,
             abrechnungsintervall_monate: row
                 .try_get("abrechnungsintervall_monate")

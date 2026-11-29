@@ -7,6 +7,9 @@ malformed — a CI gate built on this command is decoration otherwise.
 """
 
 import json
+import subprocess
+import sysconfig
+from pathlib import Path
 
 import pytest
 
@@ -38,6 +41,82 @@ class TestValidate:
         assert "valid on" in out
         assert "55001" in out
 
+    def test_sender_checks_report_the_format_warning_without_changing_receiver_validity(
+        self, capsys, tmp_path
+    ):
+        fixture = (
+            Path(__file__).resolve().parents[2]
+            / "crates/edi-energy/tests/fixtures"
+            / "pricat/valid/pid_27001_2_1.edi"
+        )
+        args = ["validate", str(fixture), "--on", "2026-10-01"]
+        assert run(capsys, *args, "--for-sending")[0] == 0
+        path = tmp_path / "price.edi"
+        path.write_bytes(fixture.read_bytes().replace(b"LIN+1++", b"LIN+2++"))
+        args[1] = str(path)
+        code, received = run_json(capsys, *args)
+        assert code == 0 and received["valid"]
+        code, sent = run_json(capsys, *args, "--for-sending")
+        assert sent == received
+        assert code == 1 and not sent["sendable"] and not sent["messages"][0]["sendable"]
+        assert any(
+            f["rule_id"].endswith("-911")
+            for f in sent["messages"][0]["findings"]
+            if f["rule_id"]
+        )
+
+    def test_installed_cli_returns_the_receiver_and_sender_verdicts(self, tmp_path):
+        root = Path(__file__).resolve().parents[2]
+        fixtures = root / "crates/edi-energy/tests/fixtures"
+        price = (fixtures / "pricat/valid/pid_27001_2_1.edi").read_bytes()
+        orders = (fixtures / "orders/valid/beispiel_17132_bestellung.edi").read_bytes()
+        mixed = (
+            root / "tools/mako-wasm/tests/fixtures/mixed-price-sheet.edi"
+        ).read_bytes()
+        path = tmp_path / "interchange.edi"
+        command = Path(sysconfig.get_path("scripts")) / "makotest"
+        for wire, receive_status, sender_status, members in [
+            (price, 0, 0, [True]),
+            (price.replace(b"LIN+1++", b"LIN+2++"), 0, 1, [False]),
+            (mixed, 0, 1, [True, False]),
+            (price[: price.index(b"UNZ+")], 1, 1, [True]),
+            (price.replace(b"UNZ+1+1", b"UNZ+2+1"), 2, 2, []),
+            (orders.replace(b"RFF+Z13:17132", b"RFF+Z13:17114"), 1, 1, [False]),
+        ]:
+            path.write_bytes(wire)
+            for flags, status in [
+                ([], receive_status),
+                (["--for-sending"], sender_status),
+            ]:
+                result = subprocess.run(
+                    [
+                        str(command),
+                        "--json",
+                        "validate",
+                        str(path),
+                        "--on",
+                        "2026-10-01",
+                        *flags,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                    check=False,
+                )
+                assert result.returncode == status, (wire, flags, result.stderr)
+                if status == 2:
+                    assert result.stderr and not result.stdout
+                    continue
+                report = json.loads(result.stdout)
+                assert report["sendable"] == (sender_status == 0)
+                assert [m["sendable"] for m in report["messages"]] == members
+                if b"RFF+Z13:17114" in wire:
+                    message = report["messages"][0]
+                    assert not message["rules_applied"]
+                    assert any(
+                        f["rule_id"] == "AHB-UNKNOWN-PID" for f in message["findings"]
+                    )
+
     def test_an_invalid_interchange_exits_one_and_names_the_rule(self, capsys, tmp_path):
         path = tmp_path / "bad.edi"
         path.write_bytes(utilmd_interchange(lokation="NOTAMELO"))
@@ -47,11 +126,7 @@ class TestValidate:
         assert "SEM-UTILMD-LOKATIONS-ID" in out
 
     def test_a_vacuous_pass_exits_one(self, capsys, tmp_path):
-        """`is_valid` is true and nothing was checked, so this is not a pass.
-
-        The exit status has to say so, or a shell gate reports success for a
-        message no rule ever looked at.
-        """
+        """A missing AHB column makes the CLI exit with status 1."""
         path = tmp_path / "vacuous.edi"
         path.write_bytes(utilmd_interchange(pid=56001))
         code, out = run(capsys, "validate", str(path), "--on", ON)
@@ -67,6 +142,16 @@ class TestValidate:
         assert payload["envelope"]["sender_qualifier"] == "14"
         rules = {f["rule_id"] for f in payload["messages"][0]["findings"]}
         assert "SEM-UTILMD-LOKATIONS-ID" in rules
+
+    def test_unavailable_release_returns_a_diagnostic(self, tmp_path, capsys):
+        path = tmp_path / "unavailable.edi"
+        fixture = (
+            Path(__file__).resolve().parents[2]
+            / "crates/edi-energy/tests/fixtures/pricat/valid/pid_27001_2_1.edi"
+        )
+        path.write_bytes(fixture.read_bytes().replace(b":UN:2.1'", b":UN:UNKNOWN'"))
+        assert main(["validate", str(path), "--on", "2026-10-01", "--for-sending"]) == 2
+        assert "UNKNOWN" in capsys.readouterr().err
 
     def test_a_missing_file_is_a_usage_error_not_a_verdict(self, capsys, tmp_path):
         assert main(["validate", str(tmp_path / "nope.edi"), "--on", ON]) == 2

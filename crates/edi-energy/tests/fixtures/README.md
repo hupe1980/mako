@@ -13,7 +13,7 @@ fixtures/
 
 | Directory | Asserted by | Claim |
 |---|---|---|
-| `valid/` | `conformance.rs` | mako reads this Anwendungsfall and finds nothing wrong |
+| `valid/` | `conformance.rs` | the selected AHB column applies and the message passes sender validation |
 | `invalid/` | `conformance.rs` + `.expected.json` | mako refuses it, for the stated reason |
 
 The corpus is curated: every Anwendungsfall of every profile is already

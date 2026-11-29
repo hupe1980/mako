@@ -110,8 +110,7 @@ async fn a_contract_event_reaches_the_default_endpoint_signed() {
     .await
     .expect("the event is delivered to the endpoint `default`");
 
-    let key = mako_service::webhook::signing_key(&secret);
-    let id = mako_service::webhook::verify_request(Some(&key), &headers, &body)
+    let id = mako_service::webhook::verify_configured_request(Some(&secret), &headers, &body)
         .expect("the delivery verifies with the configured secret")
         .expect("the delivery carries webhook-id");
     let event: serde_json::Value = serde_json::from_slice(&body).expect("JSON");

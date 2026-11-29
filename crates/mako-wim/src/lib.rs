@@ -205,6 +205,16 @@ pub use weiterverpflichtung::{
 
 // ── EngineModule ──────────────────────────────────────────────────────────────
 
+/// The calendar date from a workflow command or its ISO representation.
+fn parse_yyyymmdd(raw: &str) -> Option<time::Date> {
+    let format = match raw.len() {
+        8 => time::macros::format_description!("[year][month][day]"),
+        10 => time::macros::format_description!("[year]-[month]-[day]"),
+        _ => return None,
+    };
+    time::Date::parse(raw, format).ok()
+}
+
 /// Engine module for the WiM process family.
 ///
 /// Registers all WiM `Prüfidentifikator` values into the
@@ -517,15 +527,9 @@ impl mako_engine::builder::EngineModule for WimModule {
         // Ersteinbau eines iMS in eine bestehende Messlokation — WiM Strom
         // Teil 1 Kap. 3.5 (IFTSTA 21029 → 21030/21031, `E_0233`).
         //
-        // Registered unconditionally because both sides of it are MSB work and
-        // a deployment can hold either: the grundzuständiger MSB sends the
-        // Vorabinformation and receives the answer, the wettbewerblicher MSB
-        // receives it and owes one in three Werktagen. Nothing else claims
-        // 21029–21031 — the Anwendungsübersicht 4.0 publishes them under
-        // „WiM Strom Teil 1 / Ersteinbau" alone.
-        //
-        // Strom only: there is no iMS rollout obligation in Gas, so AWH WiM Gas
-        // 2.0 has no Kap. 3.5 equivalent.
+        // PID 21029 addresses the wMSB, LF or NB. The configured Strom
+        // recipient and SG15 STS determine the iMS leg at ingest (WiM Teil 1
+        // Kap. 3.5.2 Nr. 1–4, S. 61–64; IFTSTA AHB 2.1 Kap. 6.7, S. 31–34).
         for &pid in ersteinbau::ERSTEINBAU_PIDS {
             router.register(pid, ersteinbau::WORKFLOW_NAME);
         }

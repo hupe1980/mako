@@ -68,7 +68,7 @@ pub fn mdm_error(e: MdmError) -> ApiError {
         | MdmError::InvalidMpId { .. }
         | MdmError::Unprocessable { .. }) => ApiError::unprocessable(e.to_string()).with_code(code),
         e @ MdmError::NotFound { .. } => ApiError::not_found(e.to_string()).with_code(code),
-        e @ MdmError::VersionConflict { .. } => {
+        e @ (MdmError::VersionConflict { .. } | MdmError::ConfirmationReceiptPending) => {
             ApiError::precondition_failed(e.to_string()).with_code(code)
         }
         e @ MdmError::Forbidden { .. } => ApiError::forbidden(e.to_string()).with_code(code),

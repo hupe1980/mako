@@ -373,23 +373,9 @@ impl ReleaseRegistry {
             .copied()
     }
 
-    /// Returns `true` if at least one registered profile for `message_type`
-    /// carries real AHB rules for `pid`.
-    ///
-    /// Returns `false` when no profile exists for `message_type`, or when every
-    /// matching profile falls back to the stand-in pack — the case for unknown
-    /// or not-yet-imported Prüfidentifikatoren.
-    ///
-    /// Use this to detect **vacuous validation**: `msg.validate()` returns
-    /// `Ok(report)` with `report.is_valid() == true` for an unregistered PID,
-    /// so the report alone cannot distinguish a genuinely-validated message
-    /// from one that passed because no rules applied to it.
-    ///
-    /// # Detection idiom
-    ///
-    /// Whether the profile has a column (Prüfschablone) for the code. A code
-    /// without one validates with the `AHB-UNKNOWN-PID` warning and no AHB
-    /// rules — `is_valid()` says nothing about it.
+    /// Whether any registered profile for this message type has an AHB column for the PID.
+    /// For a particular message and its selected profile, use [`crate::EdiEnergyReport::is_sendable`]
+    /// to decide whether it can be sent.
     ///
     /// # Example
     /// ```rust,no_run

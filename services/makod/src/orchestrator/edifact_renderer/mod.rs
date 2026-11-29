@@ -355,14 +355,15 @@ fn finish_interchange_with_app_ref(
 ) -> Result<RenderedInterchange, RenderError> {
     let message = serialized.map_err(|e| RenderError::BuilderError(e.to_string()))?;
     let dar = dar_for(msg);
-    let now = time::OffsetDateTime::now_utc();
+    // A retransmission of this DAR carries the original interchange preparation time.
+    let prepared = msg.created_at.to_offset(time::UtcOffset::UTC);
     let date = format!(
         "{:02}{:02}{:02}",
-        now.year() % 100,
-        now.month() as u8,
-        now.day()
+        prepared.year() % 100,
+        prepared.month() as u8,
+        prepared.day()
     );
-    let hhmm = format!("{:02}{:02}", now.hour(), now.minute());
+    let hhmm = format!("{:02}{:02}", prepared.hour(), prepared.minute());
 
     let mut interchange = edi_energy::builders::InterchangeBuilder::new(sender, receiver, &dar)
         .transmission(&date, &hhmm);
@@ -440,35 +441,24 @@ pub(crate) use utilmd::{utilmd_ahb_findings, utilmd_gate_check};
 use utilts::*;
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-/// The `Release` `msg` is rendered under — the one rule every renderer asks.
-///
-/// **A process step goes out in the release of its process.** A process keeps
-/// the format version it started under until it completes (AGENTS.md
-/// *Format-version coexistence*), so its UTILMD, ORDERS, ORDRSP, REQOTE,
-/// QUOTES, ORDCHG, INVOIC, REMADV, MSCONS, IFTSTA and INSRPT go out in the
-/// release in force on the Anwendungszeitpunkt of that format version
-/// (`OutboxMessage::format_version`), not in the one in force on the day they
-/// are sent. A process whose release is not mirrored is a refusal
-/// ([`RenderError::NoActiveProfile`]), never a substitution.
-///
-/// **An APERAK or CONTRL goes out in the release in force on the day it is
-/// sent.** It acknowledges an interchange, not a process step: the process's
-/// format version says nothing about the message it answers, whose own format
-/// version may be newer — a process started under FV2026-04-01 accepts a
-/// counterparty's FV2026-10-01 message. The same holds for a message no
-/// process owns, which carries no format version.
+/// Profile date shared by rendering and sender validation, including editions with identical UNH release codes.
+pub(crate) fn outbound_profile_date(msg: &OutboxMessage, send_date: time::Date) -> time::Date {
+    if matches!(msg.message_type.as_ref(), "APERAK" | "CONTRL") {
+        return send_date;
+    }
+    msg.format_version
+        .as_ref()
+        .and_then(mako_engine::version::FormatVersion::date)
+        .unwrap_or(send_date)
+}
+
+/// Resolve the process edition, or the current edition for an interchange acknowledgement.
 fn release_for(
     msg: &OutboxMessage,
     message_type: MessageType,
     track: ReleaseTrack,
 ) -> Result<Release, RenderError> {
-    let quittung = matches!(message_type, MessageType::Aperak | MessageType::Contrl);
-    let date = msg
-        .format_version
-        .as_ref()
-        .and_then(mako_engine::version::FormatVersion::date)
-        .filter(|_| !quittung)
-        .unwrap_or_else(mako_fristen::heute);
+    let date = outbound_profile_date(msg, mako_fristen::heute());
     ReleaseRegistry::global()
         .profile_for_date_and_track(message_type, date, track)
         .map(|p| p.release().clone())
@@ -708,12 +698,7 @@ mod tests {
     use super::*;
     use crate::config::PartyConfig;
 
-    /// `release_for` is the one place a renderer's release is decided: a
-    /// renderer that looks a profile up by date itself — today's or any other —
-    /// is how a process step comes to go out in a release its process never
-    /// ran under. The per-type renderers name neither the date lookup nor the
-    /// clock; `utilmd.rs`'s `validate_on_date(heute())` is the pre-send gate's
-    /// judgement day, not a release choice.
+    /// Rendering and sender validation must select the same profile edition.
     #[test]
     fn only_release_for_picks_a_release() {
         for (file, text) in [
@@ -744,6 +729,24 @@ mod tests {
     use crate::party_registry::MpIdRegistry;
     use mako_engine::ids::{ConversationId, CorrelationId, EventId, ProcessId, StreamId, TenantId};
     use mako_engine::outbox::OutboxMessage;
+
+    #[test]
+    fn an_invoic_keeps_its_process_ahb_when_the_wire_release_is_reused() {
+        let sent = time::macros::date!(2026 - 10 - 01);
+        let started = time::macros::date!(2026 - 04 - 01);
+        for (kind, expected) in [("INVOIC", started), ("APERAK", sent), ("CONTRL", sent)] {
+            let mut msg = fake_msg(kind, "9900000000003", serde_json::json!({}));
+            msg.format_version = Some(mako_engine::version::FormatVersion::new("FV2026-04-01"));
+            assert_eq!(outbound_profile_date(&msg, sent), expected);
+        }
+        let profile = |date| {
+            ReleaseRegistry::global()
+                .profile_for_date_and_track(MessageType::Invoic, date, ReleaseTrack::Short)
+                .unwrap()
+        };
+        assert_eq!(profile(started).release(), profile(sent).release());
+        assert_ne!(profile(started).ahb_version(), profile(sent).ahb_version());
+    }
 
     pub(super) fn test_registry(mp_id: &str) -> MpIdRegistry {
         let party = PartyConfig {
@@ -2228,7 +2231,7 @@ mod tests {
             "REQOTE",
             "9900357000004",
             serde_json::json!({
-                "pid": 35003_u32,
+                "pid": 35003_u32, "contact": "Service", "contact_comm": "service@example.de",
                 "sender": "9900555000005",
                 "receiver": "9900357000004",
                 "location": "51238696781",
@@ -2272,7 +2275,7 @@ mod tests {
     fn a_reqote_35003_without_a_catalogue_messprodukt_is_refused() {
         for produkt in [None, Some("9992000000011")] {
             let mut payload = serde_json::json!({
-                "pid": 35003_u32,
+                "pid": 35003_u32, "contact": "Service", "contact_comm": "service@example.de",
                 "sender": "9900555000005",
                 "receiver": "9900357000004",
                 "location": "51238696781",
@@ -2295,7 +2298,7 @@ mod tests {
             "QUOTES",
             esa,
             serde_json::json!({
-                "pid": 15003_u32,
+                "pid": 15003_u32, "contact": "Service", "contact_comm": "service@example.de",
                 "sender": "9900357000004",
                 "receiver": esa,
                 "location": "51238696781",
@@ -2341,7 +2344,7 @@ mod tests {
             "QUOTES",
             esa,
             serde_json::json!({
-                "pid": 15003_u32,
+                "pid": 15003_u32, "contact": "Service", "contact_comm": "service@example.de",
                 "sender": "9900357000004",
                 "receiver": esa,
                 "location": "51238696781",
@@ -2392,7 +2395,7 @@ mod tests {
         // a refusal carries one too and reading its absence as the signal made
         // every conformant Angebot parse as an Ablehnung.
         let angebot = render(serde_json::json!({
-            "pid": 15003_u32, "sender": "9900357000004", "receiver": esa,
+            "pid": 15003_u32, "contact": "Service", "contact_comm": "service@example.de", "sender": "9900357000004", "receiver": esa,
             "location": "51238696781", "bindungsfrist_tage": 14,
             "korrelation_ref": "ESA-WA-1",
             "messprodukt": "9991000003056",
@@ -2419,7 +2422,7 @@ mod tests {
 
         // Ablehnung — no priced position, grounds in `FTX+ACB`.
         let ablehnung = render(serde_json::json!({
-            "pid": 15003_u32, "sender": "9900357000004", "receiver": esa,
+            "pid": 15003_u32, "contact": "Service", "contact_comm": "service@example.de", "sender": "9900357000004", "receiver": esa,
             "location": "51238696781", "reason": "Messprodukt nicht lieferbar",
         }));
         let msg = edi_energy::parse(&ablehnung).expect("parse ablehnung");
@@ -2883,6 +2886,8 @@ mod envelope_tests {
             "korrelation_ref": "ANFRAGE-REF-1",
         });
         if message_type == "QUOTES" {
+            payload["contact"] = "Service".into();
+            payload["contact_comm"] = "service@example.de".into();
             payload["bindungsfrist_tage"] = 14.into();
             payload["messprodukt"] = "9991000003056".into();
         }
