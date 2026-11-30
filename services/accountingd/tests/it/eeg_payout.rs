@@ -38,7 +38,7 @@ async fn app_with(
         .start()
         .await
         .expect("start PostgreSQL");
-    // Docker can publish its ephemeral host port after reporting the container ready.
+    // On Docker Desktop the port mapping can appear before it forwards PostgreSQL traffic.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     let port = loop {
         match pg.get_host_port_ipv4(5432).await {
@@ -56,7 +56,13 @@ async fn app_with(
         clippy::disallowed_methods,
         reason = "the test connects straight to its throwaway container; pool sizing is a deployment concern"
     )]
-    let pool = sqlx::PgPool::connect(&url).await.expect("connect");
+    let pool = loop {
+        match sqlx::PgPool::connect(&url).await {
+            Ok(pool) => break pool,
+            Err(error) if tokio::time::Instant::now() >= deadline => panic!("connect: {error}"),
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+        }
+    };
     let mut cfg: toml::Value =
         toml::from_str(include_str!("../../../../deploy/demo/accountingd.toml"))
             .expect("the demo configuration parses");

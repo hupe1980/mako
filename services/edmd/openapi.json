@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.48.0"
+    "version": "0.49.0"
   },
   "paths": {
     "/api/v1/archive/olap/{malo_id}": {
@@ -3499,7 +3499,7 @@
           {
             "name": "from",
             "in": "query",
-            "description": "Inclusive RFC 3339 quarter-hour boundary. Defaults to 31 days before the end.",
+            "description": "Inclusive RFC 3339 quarter-hour boundary.",
             "required": false,
             "schema": {
               "type": "string"
@@ -3508,7 +3508,16 @@
           {
             "name": "to",
             "in": "query",
-            "description": "Exclusive RFC 3339 quarter-hour boundary. Defaults to the last completed quarter's end.",
+            "description": "Exclusive RFC 3339 quarter-hour boundary.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "community_id",
+            "in": "query",
+            "description": "Plant MeLo named by the participant's agreement.",
             "required": false,
             "schema": {
               "type": "string"

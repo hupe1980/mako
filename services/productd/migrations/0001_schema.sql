@@ -241,7 +241,7 @@ CREATE TABLE angebote (
     id                  UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant              TEXT        NOT NULL,
     lf_mp_id            TEXT        NOT NULL,
-    kunden_id           UUID,                               -- NULL = new prospect
+    customer_id           UUID,                               -- NULL = new prospect
     interessent_name    TEXT,
     contact_email       TEXT,
     contact_phone       TEXT,
@@ -324,7 +324,7 @@ COMMENT ON COLUMN angebote.varianten IS
     'gewaehlte_variante is the index selected by customer on acceptance.';
 
 CREATE INDEX angebote_tenant_status ON angebote (tenant, lf_mp_id, status);
-CREATE INDEX angebote_kunden        ON angebote (kunden_id) WHERE kunden_id IS NOT NULL;
+CREATE INDEX angebote_kunden        ON angebote (customer_id) WHERE customer_id IS NOT NULL;
 CREATE INDEX angebote_gueltig       ON angebote (gueltig_bis)
     WHERE status IN ('ANGELEGT', 'VERSANDT');
 
@@ -346,22 +346,6 @@ CREATE INDEX angebote_gueltig       ON angebote (gueltig_bis)
 CREATE TABLE endkunden_angebote (
     id                         UUID          PRIMARY KEY,
     tenant                     TEXT          NOT NULL,
-    lf_mp_id                   TEXT          NOT NULL,
-    product_code               TEXT          NOT NULL,
-    -- SHA-256 of the product's `data` (RFC 8785) — the Preisblatt version priced.
-    product_version            TEXT          NOT NULL CHECK (product_version ~ '^[0-9a-f]{64}$'),
-    sparte                     TEXT          NOT NULL CHECK (sparte IN ('STROM', 'GAS')),
-    -- Check digit verified before insert; NULL when the caller named the NB.
-    malo_id                    TEXT          CHECK (malo_id IS NULL OR malo_id ~ '^[0-9]{11}$'),
-    nb_mp_id                   TEXT          NOT NULL,
-    verbrauch_kwh              NUMERIC(14,3) NOT NULL CHECK (verbrauch_kwh > 0),
-    gewuenschter_lieferbeginn  DATE          NOT NULL,
-    lieferbeginn_fruehestens   DATE          NOT NULL,
-    -- Every price line with its source (product version, marktd sheet, dated series).
-    preise                     JSONB         NOT NULL,
-    jahreskosten_brutto_eur    NUMERIC(16,2) NOT NULL,
-    abschlag_monat_brutto_eur  NUMERIC(16,2) NOT NULL,
-    gueltig_bis                TIMESTAMPTZ   NOT NULL,
     kanonisch                  BYTEA         NOT NULL,
     -- The hash is held to the bytes by the schema, not only by the writer.
     content_sha256             TEXT          NOT NULL

@@ -24,19 +24,26 @@ pub struct Preis {
 /// it reads tolerantly: a field `productd` adds is not an error here.
 #[derive(Debug, Clone, Deserialize)]
 pub struct EndkundenAngebot {
+    pub lf_mp_id: String,
     pub id: Uuid,
     pub product_code: String,
     pub product_version: String,
     /// `STROM` | `GAS`.
     pub sparte: String,
-    pub malo_id: Option<String>,
-    pub nb_mp_id: String,
-    pub verbrauch_kwh: String,
+    pub items: Vec<PricedPoint>,
     pub lieferbeginn_fruehestens: Date,
-    pub preise: Vec<Preis>,
     #[serde(with = "time::serde::rfc3339")]
     pub gueltig_bis: OffsetDateTime,
     pub content_sha256: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PricedPoint {
+    pub id: String,
+    pub malo_id: Option<String>,
+    pub nb_mp_id: String,
+    pub verbrauch_kwh: rust_decimal::Decimal,
+    pub preise: Vec<Preis>,
 }
 
 /// Client for `productd`.
@@ -96,7 +103,7 @@ pub enum Abweichung {
 pub fn pruefe(
     angebot: &EndkundenAngebot,
     sha256: &str,
-    malo_id: Option<&str>,
+    items: &[(&str, Option<&str>)],
     lieferbeginn: Date,
     jetzt: OffsetDateTime,
 ) -> Option<Abweichung> {
@@ -106,7 +113,15 @@ pub fn pruefe(
     if jetzt > angebot.gueltig_bis {
         return Some(Abweichung::Abgelaufen);
     }
-    if angebot.malo_id.as_deref() != malo_id {
+    let covered: std::collections::HashMap<_, _> = angebot
+        .items
+        .iter()
+        .map(|i| (i.id.as_str(), i.malo_id.as_deref()))
+        .collect();
+    if covered.len() != angebot.items.len()
+        || items.len() != covered.len()
+        || items.iter().any(|(id, malo)| covered.get(id) != Some(malo))
+    {
         return Some(Abweichung::MaloId);
     }
     (lieferbeginn < angebot.lieferbeginn_fruehestens).then_some(Abweichung::LieferbeginnZuFrueh(
@@ -122,14 +137,18 @@ mod tests {
     fn angebot() -> EndkundenAngebot {
         EndkundenAngebot {
             id: Uuid::nil(),
+            lf_mp_id: "9900000000001".into(),
             product_code: "STROM-OEKO-24".to_owned(),
             product_version: "v".to_owned(),
             sparte: "STROM".to_owned(),
-            malo_id: Some("51238696012".to_owned()),
-            nb_mp_id: "9900000000001".to_owned(),
-            verbrauch_kwh: "3500".to_owned(),
+            items: vec![PricedPoint {
+                id: "supply-1".into(),
+                malo_id: Some("51238696012".into()),
+                nb_mp_id: "9900000000001".into(),
+                verbrauch_kwh: 3500.into(),
+                preise: vec![],
+            }],
             lieferbeginn_fruehestens: date!(2027 - 02 - 01),
-            preise: Vec::new(),
             gueltig_bis: datetime!(2026-11-29 23:59:59 +01:00),
             content_sha256: "aa".to_owned(),
         }
@@ -141,7 +160,13 @@ mod tests {
     fn a_matching_order_passes() {
         let a = angebot();
         assert_eq!(
-            pruefe(&a, "aa", Some("51238696012"), date!(2027 - 02 - 01), JETZT),
+            pruefe(
+                &a,
+                "aa",
+                &[("supply-1", Some("51238696012"))],
+                date!(2027 - 02 - 01),
+                JETZT
+            ),
             None
         );
     }
@@ -153,14 +178,20 @@ mod tests {
             pruefe(
                 &a,
                 "aa",
-                Some("51238696012".replace('0', "1").as_str()),
+                &[("supply-1", Some("51238696020"))],
                 date!(2027 - 02 - 01),
                 JETZT
             ),
             Some(Abweichung::MaloId)
         );
         assert_eq!(
-            pruefe(&a, "aa", None, date!(2027 - 02 - 01), JETZT),
+            pruefe(
+                &a,
+                "aa",
+                &[("supply-1", None)],
+                date!(2027 - 02 - 01),
+                JETZT
+            ),
             Some(Abweichung::MaloId)
         );
     }
@@ -169,14 +200,20 @@ mod tests {
     fn an_expired_or_altered_offer_is_refused() {
         let a = angebot();
         assert_eq!(
-            pruefe(&a, "bb", Some("51238696012"), date!(2027 - 02 - 01), JETZT),
+            pruefe(
+                &a,
+                "bb",
+                &[("supply-1", Some("51238696012"))],
+                date!(2027 - 02 - 01),
+                JETZT
+            ),
             Some(Abweichung::Hash)
         );
         assert_eq!(
             pruefe(
                 &a,
                 "aa",
-                Some("51238696012"),
+                &[("supply-1", Some("51238696012"))],
                 date!(2027 - 02 - 01),
                 datetime!(2026-11-30 00:00 +01:00)
             ),
@@ -188,7 +225,13 @@ mod tests {
     fn a_lieferbeginn_before_the_offers_earliest_names_it() {
         let a = angebot();
         assert_eq!(
-            pruefe(&a, "aa", Some("51238696012"), date!(2027 - 01 - 31), JETZT),
+            pruefe(
+                &a,
+                "aa",
+                &[("supply-1", Some("51238696012"))],
+                date!(2027 - 01 - 31),
+                JETZT
+            ),
             Some(Abweichung::LieferbeginnZuFrueh(date!(2027 - 02 - 01)))
         );
     }

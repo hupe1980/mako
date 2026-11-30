@@ -83,7 +83,7 @@ pub struct Ctx {
     /// The tools its reference snapshot declares.
     pub mcp_tools: Vec<String>,
     /// Validators compiled from the selected service's published event schemas.
-    pub(crate) event_schemas: std::collections::BTreeMap<&'static str, jsonschema::Validator>,
+    pub(crate) event_schemas: std::collections::BTreeMap<&'static str, crate::events::EventSchema>,
     /// The client every call goes through.
     pub http: reqwest::Client,
     /// What the run found.

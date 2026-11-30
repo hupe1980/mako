@@ -3,7 +3,7 @@
 //! # Architecture
 //!
 //! ```text
-//! crates/mako-markt/   ← record types, domain types, CloudEvents structs, makod HTTP client
+//! crates/mako-markt/   ← record types, domain types, optional HTTP clients
 //!                         NO axum, NO utoipa, NO server framework
 //! services/marktd/     ← axum handlers, routes, config, PostgreSQL impls, main.rs
 //! ```
@@ -17,7 +17,6 @@
 //! |--------|----------|
 //! | [`domain`] | `Sparte`, `ProcessStatus`; re-exports `MaloId`, `MeloId`, `MarktpartnerId` from [`rubo4e::identifiers`]; `nad_agency_code()` for NAD DE3055 coding authority |
 //! | [`repository`] | The record types of every `marktd` aggregate, incl. `VersorgungsStatusRecord`, `LieferStatus`, `NbContractRecord`, **`MaloGridRecord`**, **`NbEnergiemixRecord`** |
-//! | [`cloudevents`] | CloudEvents 1.0 envelope types: `InboundMakoEvent` (from `makod`) and `MarktEvent` (`marktd`-emitted `de.mako.markt.*`) |
 //! | [`commands`] | ERP command-name constants shared between `makod`'s registry and dispatching services (`processd`, …) |
 //! | [`makod_client`] | Typed HTTP client for `makod` admin + command APIs (reqwest-backed); requires `makod-client` feature |
 //! | [`error`] | `MdmError` — all domain-level error variants |
@@ -25,7 +24,7 @@
 //! | [`referenzreihen`] | The catalogue of published reference series billing reads (`Reihe`, `ReiheInfo`), the period a value covers and the `referenzwert_fehlt` refusal |
 //! | [`utilmd_stammdaten`] | `MaloUtilmdStammdaten` — the UTILMD Stammdaten of a Marktlokation on a Stichtag, as marktd serves them |
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 #![warn(clippy::pedantic)]
 #![expect(
     clippy::module_name_repetitions,
@@ -37,7 +36,6 @@
 )]
 
 pub mod bo4e;
-pub mod cloudevents;
 pub mod commands;
 pub mod domain;
 pub mod error;

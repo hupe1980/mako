@@ -8,7 +8,9 @@ pub enum ObsError {
     #[error("the event requires an RFC 3339 occurrence time")]
     InvalidEventTime,
 
-    #[error("process {0} already has a different tenant or recipient-specific answer context")]
+    #[error(
+        "process {0} already has a different tenant, market reference or recipient-specific answer context"
+    )]
     ConflictingProjection(uuid::Uuid),
 
     #[error("database error: {0}")]

@@ -59,7 +59,7 @@ async fn serve(url: &str, pool: &PgPool, webhook: &str) -> String {
 async fn priced_angebot(pool: &PgPool) -> uuid::Uuid {
     let req = pg::CreateAngebotRequest {
         lf_mp_id: Some(LF.to_owned()),
-        kunden_id: None,
+        customer_id: None,
         interessent_name: Some("ACME GmbH".to_owned()),
         contact_email: None,
         contact_phone: None,

@@ -1,3 +1,4 @@
+use crate::calendar::as_timestamp;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use time::{Date, OffsetDateTime};
@@ -891,6 +892,14 @@ pub(crate) fn storage_instant(at: OffsetDateTime) -> OffsetDateTime {
     at - time::Duration::nanoseconds(i64::from(at.nanosecond() % 1_000))
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum ReadIntervalError {
+    #[error(transparent)]
+    OutsideCalendar(#[from] metering::jiff::Error),
+    #[error(transparent)]
+    InvalidSpan(#[from] metering::series::interval::IntervalError),
+}
+
 impl MeterRead {
     /// The read as a typed `metering` interval on its own register.
     ///
@@ -900,14 +909,11 @@ impl MeterRead {
     ///
     /// # Errors
     ///
-    /// An empty or reversed span. The store refuses such a read at the boundary
-    /// (`read_to_stored`), so a read that came back from the store always has one.
-    pub fn interval(
-        &self,
-    ) -> Result<metering::MeterInterval, metering::series::interval::IntervalError> {
+    /// Empty or reversed spans and instants outside the metering calendar are refused.
+    pub fn interval(&self) -> Result<metering::MeterInterval, ReadIntervalError> {
         let iv = metering::MeterInterval::new(
-            self.dtm_from,
-            self.dtm_to,
+            as_timestamp(self.dtm_from)?,
+            as_timestamp(self.dtm_to)?,
             self.quantity_kwh,
             self.quality,
         )?;

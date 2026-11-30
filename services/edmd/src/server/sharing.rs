@@ -1,7 +1,9 @@
 //! §42c EnWG energy sharing: VZW allocation and readiness report.
 
 use super::*;
+use crate::calendar::{as_time, as_timestamp};
 use metering::allocation::community::{AllocationError, AllocationSource, ShareRounding};
+use time::format_description::well_known::Rfc3339;
 
 // ── §42b / §42c community allocation ──────────────────────────────────────────
 
@@ -16,27 +18,40 @@ pub(crate) struct SharingTimeParams {
     to: Option<String>,
 }
 
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct ParticipantParams {
+    /// Inclusive RFC 3339 quarter-hour boundary.
+    from: Option<String>,
+    /// Exclusive RFC 3339 quarter-hour boundary.
+    to: Option<String>,
+    /// Plant MeLo named by the participant's agreement.
+    #[param(value_type = Option<String>)]
+    community_id: Option<metering::MeloId>,
+}
+
 #[must_use = "sharing requires aligned window boundaries"]
 pub(super) fn sharing_window(
     from: Option<&str>,
     to: Option<&str>,
-) -> Result<(OffsetDateTime, OffsetDateTime), WindowRefusal> {
+) -> ApiResult<(OffsetDateTime, OffsetDateTime)> {
     use metering::{DayBoundary, Resolution};
 
-    let quarter = |at| DayBoundary::Strom.bucket(at, Resolution::QUARTER_HOUR);
+    let quarter = |at| DayBoundary::Strom.bucket(as_timestamp(at).ok()?, Resolution::QUARTER_HOUR);
     let default_end = quarter(OffsetDateTime::now_utc())
-        .ok_or_else(|| {
-            WindowRefusal("the current day is outside the metering calendar".to_owned())
-        })?
+        .ok_or_else(|| ApiError::bad_request("the current day is outside the metering calendar"))?
         .start();
-    let (from, to) = read_window_ending_at(from, to, default_end)?;
+    let (from, to) = read_window_ending_at(from, to, as_time(default_end))
+        .map_err(|err| ApiError::bad_request(err.0))?;
     if [from, to]
         .into_iter()
-        .any(|at| quarter(at).is_none_or(|slot| slot.start() != at))
+        .any(|at| quarter(at).is_none_or(|slot| as_time(slot.start()) != at))
     {
-        return Err(WindowRefusal(
-            "sharing allocation requires quarter-hour boundaries for `from` and `to`".to_owned(),
-        ));
+        return Err(ApiError::bad_request("sharing allocation requires quarter-hour boundaries")
+            .with_code("sharing_window_unaligned")
+            .with_fields(serde_json::json!({"from":from.format(&time::format_description::well_known::Rfc3339).map_err(ApiError::internal)?,
+                "until":to.format(&time::format_description::well_known::Rfc3339).map_err(ApiError::internal)?})));
     }
     Ok((from, to))
 }
@@ -47,7 +62,6 @@ fn unavailable_quarter(
     direction: metering::Direction,
     at: OffsetDateTime,
 ) -> ApiError {
-    use time::format_description::well_known::Rfc3339;
     ApiError::unprocessable(
         "a complete series of billable electricity quarters is required for sharing",
     )
@@ -123,8 +137,8 @@ struct CommunityRule {
 pub(crate) struct CommunityAllocation {
     /// The plant's generation series.
     pub(crate) plant: metering::Series,
-    /// One row per interval of the plant's series.
-    pub(crate) rows: Vec<metering::allocation::community::AllocationRow>,
+    /// The validated window, per-meter totals and interval shares.
+    pub(crate) allocation: metering::allocation::community::Allocation,
     /// `(virtual_malo_id, display_name, tenant MeLo)` per participant.
     pub(crate) participants: Vec<(String, String, metering::MeloId)>,
     /// The key every participant's rule carries.
@@ -291,47 +305,32 @@ pub(crate) async fn community_allocation(
         .zip(&consumption)
         .map(|((_, _, tenant), series)| (*tenant, series))
         .collect();
+    let (Ok(start), Ok(end)) = (as_timestamp(from), as_timestamp(to)) else {
+        return Err(unprocessable(
+            "allocation window outside the metering calendar".to_owned(),
+        ));
+    };
     let allocated = metering::allocation::community::allocate(
-        (from, to),
+        (start, end),
         &plant_series,
         &inputs,
         &key,
         ShareRounding::Quantity,
     )
     .map_err(|err| {
-        if let AllocationError::Unavailable { meter, reason } = &err {
-            match meter {
-                AllocationSource::Plant => {
-                    return unavailable_quarter(
-                        &plant_malo,
-                        plant,
-                        metering::Direction::Export,
-                        reason.at(),
-                    )
-                    .into_response();
-                }
-                AllocationSource::Participant(id) => {
-                    if let Some((_, malo)) = participants
-                        .iter()
-                        .zip(&tenant_malos)
-                        .find(|((_, _, tenant), _)| tenant == id)
-                    {
-                        return unavailable_quarter(
-                            malo,
-                            id,
-                            metering::Direction::Import,
-                            reason.at(),
-                        )
-                        .into_response();
-                    }
-                }
-            }
-        }
-        unprocessable(err.to_string())
+        allocation_refusal(
+            err,
+            plant,
+            &plant_malo,
+            participants
+                .iter()
+                .zip(&tenant_malos)
+                .map(|((_, _, id), malo)| (id, malo)),
+        )
     })?;
     Ok(CommunityAllocation {
         plant: plant_series,
-        rows: allocated,
+        allocation: allocated,
         participants,
         key,
         legal_basis,
@@ -407,7 +406,7 @@ pub async fn community_participations(
     get,
     path = "/api/v1/sharing/participants/{malo_id}/allocation",
     tag = "sharing",
-    params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID"), SharingTimeParams),
+    params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID"), ParticipantParams),
     responses(
         (status = 200, description = "OK", body = serde_json::Value),
         (status = 400, description = "Malformed request", body = mako_service::ApiError),
@@ -423,10 +422,8 @@ pub(crate) async fn get_participant_allocation(
     Extension(enforcer): Extension<Arc<CedarEnforcer>>,
     State(state): State<HandlerState>,
     Path(malo_id): Path<String>,
-    Query(params): Query<SharingTimeParams>,
+    Query(params): Query<ParticipantParams>,
 ) -> impl IntoResponse {
-    use rust_decimal::Decimal;
-
     if let Err(e) = enforcer.check(
         &claims.principal(),
         "read-timeseries",
@@ -443,11 +440,14 @@ pub(crate) async fn get_participant_allocation(
         Err(e) => return ApiError::bad_request(format!("malo_id: {e}")).into_response(),
     };
 
-    let found =
+    let mut found =
         match community_participations(state.repo.pool(), &state.tenant, &malo, from, to).await {
             Ok(found) => found,
             Err(e) => return ApiError::internal(e).into_response(),
         };
+    if let Some(plant) = params.community_id {
+        found.retain(|(candidate, _)| *candidate == plant);
+    }
     let (plant, tenant) = match found.as_slice() {
         [] => {
             return ApiError::not_found("no community names this MaLo as a participant")
@@ -473,34 +473,73 @@ pub(crate) async fn get_participant_allocation(
         Ok(c) => c,
         Err(response) => return response,
     };
-    let mut allocated_kwh = Decimal::ZERO;
-    let mut production_kwh = Decimal::ZERO;
-    for row in &community.rows {
-        let Some(share) = row.share(&tenant) else {
-            return ApiError::unprocessable(
-                "the participant is absent from the resolved sharing roster",
+    participant_document(&community, &plant, &tenant, &malo, from, to)
+        .map(Json)
+        .into_response()
+}
+
+fn allocation_refusal<'a>(
+    error: AllocationError,
+    plant: &metering::MeloId,
+    plant_malo: &metering::MaloId,
+    mut participants: impl Iterator<Item = (&'a metering::MeloId, &'a metering::MaloId)>,
+) -> axum::response::Response {
+    let source = match &error {
+        AllocationError::Unavailable { meter, .. } | AllocationError::TotalOverflow { meter } => {
+            meter
+        }
+        _ => {
+            return ApiError::unprocessable_with(
+                error.to_string(),
+                serde_json::json!({"community_id":plant.as_str()}),
             )
-            .with_code("sharing_roster_changes")
             .into_response();
-        };
-        allocated_kwh += share.allocated;
-        production_kwh += row.pool();
+        }
+    };
+    let (melo, malo, direction) = match source {
+        AllocationSource::Plant => (plant, plant_malo, metering::Direction::Export),
+        AllocationSource::Participant(id) => {
+            let Some((melo, malo)) = participants.find(|(melo, _)| *melo == id) else {
+                return ApiError::internal(anyhow::anyhow!(
+                    "allocation names an unknown participant"
+                ))
+                .into_response();
+            };
+            (melo, malo, metering::Direction::Import)
+        }
+    };
+    if let AllocationError::Unavailable { reason, .. } = error {
+        return unavailable_quarter(malo, melo, direction, as_time(reason.at())).into_response();
     }
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({
+    ApiError::unprocessable("sharing total exceeds the decimal range")
+        .with_code("sharing_total_unrepresentable")
+        .with_fields(serde_json::json!({"community_id":plant.as_str(), "malo_id":malo.as_str()}))
+        .into_response()
+}
+
+fn participant_document(
+    community: &CommunityAllocation,
+    plant: &metering::MeloId,
+    tenant: &metering::MeloId,
+    malo: &metering::MaloId,
+    from: OffsetDateTime,
+    to: OffsetDateTime,
+) -> ApiResult<serde_json::Value> {
+    let participant = community.allocation.participant(tenant).ok_or_else(|| {
+        ApiError::unprocessable("the participant is absent from the resolved sharing roster")
+            .with_code("sharing_roster_changes")
+    })?;
+    Ok(serde_json::json!({
             "malo_id":              malo.as_str(),
             "community_id":         plant.as_str(),
             "tenant_melo_id":       tenant.as_str(),
             "key":                  serde_json::to_value(&community.key).unwrap_or_default(),
-            "from":                 from,
-            "to":                   to,
-            "interval_count":       community.rows.len(),
-            "allocated_kwh":        allocated_kwh.to_string(),
-            "total_production_kwh": production_kwh.to_string(),
-        })),
-    )
-        .into_response()
+            "from":                 from.format(&Rfc3339).map_err(ApiError::internal)?,
+            "to":                   to.format(&Rfc3339).map_err(ApiError::internal)?,
+            "interval_count":       community.allocation.len(),
+            "allocated_kwh":        participant.allocated.to_string(),
+            "total_production_kwh": community.allocation.totals().generation.to_string(),
+    }))
 }
 
 /// `GET /api/v1/sharing/{community_id}/allocation?from=RFC3339&to=RFC3339`
@@ -537,8 +576,6 @@ pub(crate) async fn get_sharing_allocation(
     Path(community_id): Path<String>,
     Query(params): Query<SharingTimeParams>,
 ) -> impl IntoResponse {
-    use rust_decimal::Decimal;
-
     let resource_tenant = state.tenant.as_str();
     if let Err(e) = enforcer.check(&claims.principal(), "read-timeseries", resource_tenant) {
         return ApiError::forbidden(e.to_string()).into_response();
@@ -561,26 +598,33 @@ pub(crate) async fn get_sharing_allocation(
         Err(response) => return response,
     };
 
-    let mut production_kwh = Decimal::ZERO;
-    let mut residual_kwh = Decimal::ZERO;
-    for row in &community.rows {
-        production_kwh += row.generation;
-        residual_kwh += row.residual;
-    }
+    community_document(&community, &plant, from, to)
+        .map(Json)
+        .into_response()
+}
 
-    let mut allocations: Vec<serde_json::Value> = Vec::new();
-    let mut allocated_total = Decimal::ZERO;
+fn community_document(
+    community: &CommunityAllocation,
+    plant: &metering::MeloId,
+    from: OffsetDateTime,
+    to: OffsetDateTime,
+) -> ApiResult<serde_json::Value> {
+    let totals = community.allocation.totals();
+    let mut allocations = Vec::with_capacity(community.participants.len());
     for (virtual_malo_id, display_name, tenant) in &community.participants {
-        let mut intervals: Vec<serde_json::Value> = Vec::with_capacity(community.rows.len());
-        let mut participant_total = Decimal::ZERO;
-        for row in &community.rows {
+        let participant = community.allocation.participant(tenant).ok_or_else(|| {
+            ApiError::internal(anyhow::anyhow!("allocation lacks its resolved participant"))
+        })?;
+        let mut intervals: Vec<serde_json::Value> = Vec::with_capacity(community.allocation.len());
+        for row in &community.allocation {
             let Some(share) = row.share(tenant) else {
-                continue;
+                return Err(ApiError::internal(anyhow::anyhow!(
+                    "allocation row lacks its resolved participant"
+                )));
             };
-            participant_total += share.allocated;
             intervals.push(serde_json::json!({
-                "from": row.from,
-                "to": row.to,
+                "from": crate::calendar::as_time(row.from),
+                "to": crate::calendar::as_time(row.to),
                 "consumption_kwh": share.consumption.to_string(),
                 "generation_kwh": row.generation.to_string(),
                 // The nominal share before the cap, and whether the tenant's own
@@ -592,24 +636,23 @@ pub(crate) async fn get_sharing_allocation(
                 "quality": crate::store::quality_to_str(row.quality),
             }));
         }
-        allocated_total += participant_total;
         allocations.push(serde_json::json!({
             "virtual_malo_id": virtual_malo_id,
             "display_name": display_name,
             "tenant_melo_id": tenant.as_str(),
-            "allocated_kwh": participant_total.to_string(),
+            "allocated_kwh": participant.allocated.to_string(),
             "interval_count": intervals.len(),
             "intervals": intervals,
         }));
     }
 
     let production_intervals: Vec<serde_json::Value> = community
-        .rows
+        .allocation
         .iter()
         .map(|row| {
             serde_json::json!({
-                "from": row.from,
-                "to": row.to,
+                "from": crate::calendar::as_time(row.from),
+                "to": crate::calendar::as_time(row.to),
                 "total_kwh": row.generation.to_string(),
                 "residual_kwh": row.residual.to_string(),
                 // The real flag, not a hardcoded MEASURED: a § 42c settlement has
@@ -619,29 +662,25 @@ pub(crate) async fn get_sharing_allocation(
         })
         .collect();
 
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({
-            "community_id":         community_id,
+    Ok(serde_json::json!({
+            "community_id":         plant.as_str(),
             "plant_melo_id":        plant.as_str(),
             "legal_basis":          community.legal_basis.as_deref().unwrap_or(
                 "§42c EnWG · §42b Abs. 5 EnWG (Pos()-Deckel) · BNetzA Mitteilung Nr. 73"),
             "key":                  serde_json::to_value(&community.key).unwrap_or_default(),
-            "from":                 from,
-            "to":                   to,
+            "from":                 from.format(&Rfc3339).map_err(ApiError::internal)?,
+            "to":                   to.format(&Rfc3339).map_err(ApiError::internal)?,
             "resolution":           community.plant.resolution().to_string(),
             "participant_count":    community.participants.len(),
-            "total_production_kwh": production_kwh.to_string(),
+            "total_production_kwh": totals.generation.to_string(),
             // What the plant produced but nobody was allocated: it fed the grid.
             // § 42b Abs. 5 caps each tenant at their own consumption, so this is
             // a real remainder and not a rounding error.
-            "unallocated_kwh":      residual_kwh.to_string(),
-            "total_allocated_kwh":  allocated_total.to_string(),
+            "unallocated_kwh":      totals.residual.to_string(),
+            "total_allocated_kwh":  totals.allocated.to_string(),
             "production":           production_intervals,
             "participants":         allocations,
-        })),
-    )
-        .into_response()
+    }))
 }
 
 // ── §42c EnWG Energy-Sharing readiness report ─────────────────────────────────
@@ -750,7 +789,10 @@ pub(crate) async fn get_sharing_readiness(
             (last_month.year(), last_month.month())
         }
     };
-    let Some(period) = metering::DayBoundary::Strom.month(year, month) else {
+    let Some(period) = i16::try_from(year)
+        .ok()
+        .and_then(|year| metering::DayBoundary::Strom.month(year, month as i8))
+    else {
         return unprocessable(format!(
             "{year}-{month} lies outside the supported calendar"
         ));
@@ -791,8 +833,8 @@ pub(crate) async fn get_sharing_readiness(
                     &sql,
                     vec![
                         datafusion::scalar::ScalarValue::Utf8(Some(resource_tenant.to_owned())),
-                        ts_param(from),
-                        ts_param(to),
+                        ts_param(as_time(from)),
+                        ts_param(as_time(to)),
                     ],
                 )
                 .await
@@ -814,7 +856,7 @@ pub(crate) async fn get_sharing_readiness(
         }
     };
 
-    let window_secs = Decimal::from((to - from).whole_seconds().max(1));
+    let window_secs = Decimal::from((to - from).as_secs().max(1));
     let mut items = Vec::with_capacity(malo_ids.len());
 
     for malo_id in &malo_ids {
@@ -826,8 +868,8 @@ pub(crate) async fn get_sharing_readiness(
             .repo
             .query(&TimeSeriesQuery {
                 malo_id: malo_id.clone(),
-                from,
-                to,
+                from: as_time(from),
+                to: as_time(to),
                 sparte: None,
                 tenant: resource_tenant.to_owned(),
             })
@@ -892,7 +934,7 @@ pub(crate) async fn get_sharing_readiness(
                 let covered: i64 = series
                     .iter()
                     .filter(|iv| iv.quality().is_billable() && period.contains(iv.from()))
-                    .map(|iv| (iv.to().min(to) - iv.from()).whole_seconds().max(0))
+                    .map(|iv| (iv.to().min(to) - iv.from()).as_secs().max(0))
                     .sum();
                 let coverage = (Decimal::from(covered) * Decimal::ONE_HUNDRED / window_secs)
                     .round_dp_with_strategy(
@@ -937,8 +979,8 @@ pub(crate) async fn get_sharing_readiness(
     Json(serde_json::json!({
         "assessed_at":          now.format(&Rfc3339).unwrap_or_default(),
         "month":                format!("{year:04}-{:02}", u8::from(month)),
-        "window_from":          from.format(&Rfc3339).unwrap_or_default(),
-        "window_to":            to.format(&Rfc3339).unwrap_or_default(),
+        "window_from":          from.to_string(),
+        "window_to":            to.to_string(),
         "min_coverage_pct":     threshold,
         "points_assessed":      assessed,
         "points_delivering":    delivering,
@@ -964,9 +1006,7 @@ mod tests {
     #[test]
     fn default_allocation_ends_at_a_complete_quarter_and_explicit_bounds_are_exact() {
         let before = time::OffsetDateTime::now_utc();
-        let (from, to) = super::sharing_window(None, None)
-            .ok()
-            .expect("default window");
+        let (from, to) = super::sharing_window(None, None).expect("default window");
         let latest = time::OffsetDateTime::now_utc();
         assert!(to <= latest && before - to < time::Duration::minutes(15));
         assert_eq!(to - from, super::DEFAULT_READ_WINDOW);
@@ -975,7 +1015,6 @@ mod tests {
             Some("2026-10-25T00:00:00+02:00"),
             Some("2026-10-26T00:00:00+01:00"),
         )
-        .ok()
         .expect("Berlin autumn day");
         assert_eq!((to - from).whole_minutes() / 15, 100);
         assert!(
@@ -987,9 +1026,30 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_window_total_overflow_identifies_the_affected_meter() {
+        let plant = melo(1);
+        let malo = "51238696012".parse().unwrap();
+        let id = melo(2);
+        let error = super::allocation_refusal(
+            super::AllocationError::TotalOverflow {
+                meter: super::AllocationSource::Participant(id),
+            },
+            &plant,
+            &"51238696781".parse().unwrap(),
+            std::iter::once((&id, &malo)),
+        );
+        assert_eq!(error.status(), axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+        let body = axum::body::to_bytes(error.into_body(), 4096).await.unwrap();
+        let refusal: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(refusal["code"], "sharing_total_unrepresentable");
+        assert_eq!(refusal["community_id"], plant.as_str());
+        assert_eq!(refusal["malo_id"], malo.as_str());
+    }
+
     fn one(kwh: Decimal) -> Series {
         let iv = MeterInterval::quarter_hour(
-            datetime!(2026-06-01 12:00 UTC),
+            crate::calendar::as_timestamp(datetime!(2026-06-01 12:00 UTC)).unwrap(),
             kwh,
             QualityFlag::Measured,
         )
@@ -1010,12 +1070,12 @@ mod tests {
         let inputs: Vec<(MeloId, &Series)> = (1..=3).map(melo).zip(tenants.iter()).collect();
         for key in [AllocationKey::EqualShares, AllocationKey::Proportional] {
             let window = (
-                datetime!(2026-06-01 12:00 UTC),
-                datetime!(2026-06-01 12:15 UTC),
+                crate::calendar::as_timestamp(datetime!(2026-06-01 12:00 UTC)).unwrap(),
+                crate::calendar::as_timestamp(datetime!(2026-06-01 12:15 UTC)).unwrap(),
             );
             let rows = allocate(window, &plant, &inputs, &key, ShareRounding::Quantity)
                 .expect("allocates");
-            let row = &rows[0];
+            let row = &rows.rows()[0];
             for s in &row.shares {
                 assert_eq!(s.allocated, dec!(3.333333), "{key:?}: {s:?}");
             }
@@ -1031,12 +1091,12 @@ mod tests {
         let inputs: Vec<(MeloId, &Series)> = (1..=3).map(melo).zip(tenants.iter()).collect();
         let key = AllocationKey::EqualShares;
         let window = (
-            datetime!(2026-06-01 12:00 UTC),
-            datetime!(2026-06-01 12:15 UTC),
+            crate::calendar::as_timestamp(datetime!(2026-06-01 12:00 UTC)).unwrap(),
+            crate::calendar::as_timestamp(datetime!(2026-06-01 12:15 UTC)).unwrap(),
         );
         let rows =
             allocate(window, &plant, &inputs, &key, ShareRounding::Quantity).expect("allocates");
-        let row = &rows[0];
+        let row = &rows.rows()[0];
         assert_eq!(row.shares[0].allocated, dec!(1));
         assert_eq!(row.shares[1].allocated, dec!(3.333333));
         assert_eq!(row.allocated() + row.residual, row.pool());

@@ -93,7 +93,7 @@ pub async fn end_consent(
 ) -> Result<(), sqlx::Error> {
     // One CloudEvent for every way the basis ends: a consumer's obligation does
     // not change with *why*, and the `grund` is what tells them apart.
-    let evt = mako_markt::cloudevents::MarktEvent::new(
+    let evt = crate::events::markt_event(
         tenant,
         mako_events::markt::EINWILLIGUNG_WIDERRUFEN,
         rec.id.to_string(),
@@ -105,6 +105,7 @@ pub async fn end_consent(
             "grund": grund,
             "valid_to": rec.valid_to.map(|d| d.to_string()),
         }),
+        Default::default(),
     );
     crate::outbox::enqueue(&mut *conn, &evt).await?;
     for location_id in abbestellen {

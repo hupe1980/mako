@@ -23,6 +23,59 @@ use crate::tariff::{
     SolarProduct, WaterProduct,
 };
 
+/// Allocate an annual tariff over its active calendar days before deriving a display rate.
+fn annual_grid_fee(
+    ctx: &BillingContext,
+    description: &str,
+    annual_eur: Decimal,
+) -> Result<BillingPosition, EngineError> {
+    let (common, leap) = ctx.billed_days_by_year_length();
+    let days = Decimal::from(common + leap);
+    // A common denominator preserves the annual tariff across leap-year boundaries.
+    let net = prorated_fee(annual_eur, common * 366 + leap * 365, 365 * 366)?;
+    Ok(BillingPosition {
+        description: description.into(),
+        legal_basis: None,
+        quantity: days,
+        unit: "Tage".into(),
+        unit_price_eur: if days.is_zero() {
+            Decimal::ZERO
+        } else {
+            net / days
+        },
+        net_eur: net,
+        category: PositionCategory::GridCharge,
+        tags: Vec::new(),
+        applicable_tax_rate: None,
+        trace: crate::position::PositionTrace {
+            formula: format!("{annual_eur} EUR × ({common}/365 + {leap}/366)"),
+            input_quantity: days,
+            input_unit_price_eur: annual_eur,
+            gross_eur: net,
+            ..Default::default()
+        },
+    })
+}
+
+fn prorated_fee(rate: Decimal, numerator: i64, denominator: i64) -> Result<Decimal, EngineError> {
+    use bigdecimal::BigDecimal;
+    let wide = |d: Decimal| BigDecimal::new(d.mantissa().into(), i64::from(d.scale()));
+    let dividend = wide(rate) * BigDecimal::from(numerator);
+    let divisor = BigDecimal::from(denominator);
+    let share = &dividend / &divisor;
+    let amount: Decimal = share
+        .to_plain_string()
+        .parse()
+        .map_err(|_| EngineError::UnrepresentableCharge)?;
+    // Only recurring calendar quotients use working precision. Finite prices remain exact.
+    if (!rate.is_zero() && numerator != 0 && share.abs() < wide(Decimal::new(1, 28)))
+        || (&share * divisor == dividend && wide(amount) != share)
+    {
+        return Err(EngineError::UnrepresentableCharge);
+    }
+    Ok(amount)
+}
+
 // ── ElectricityProvider ───────────────────────────────────────────────────────
 
 /// STROM / WAERMEPUMPE / WALLBOX billing provider.
@@ -323,7 +376,7 @@ impl BillingProvider for ElectricityProvider {
                     ctx.prorate_days().0 as i64,
                     "§41 EnWG",
                     &["strom"],
-                )
+                )?
                 .with_tag("strom"),
             );
         }
@@ -386,7 +439,7 @@ impl BillingProvider for ElectricityProvider {
                             "kWh",
                             price,
                             PositionCategory::Commodity,
-                        )
+                        )?
                         .with_legal_basis("§41 EnWG")
                         .with_tag("strom")
                         .with_tag("arbeitspreis")
@@ -414,7 +467,7 @@ impl BillingProvider for ElectricityProvider {
                         "kWh",
                         "§41 EnWG",
                         &["strom", "indexed"],
-                    )
+                    )?
                     .with_tag("strom")
                     .with_tag("indexed_price"),
                 );
@@ -432,7 +485,7 @@ impl BillingProvider for ElectricityProvider {
                     "Arbeitspreis Strom".to_owned()
                 };
                 positions.push(
-                    arbeitspreis_position(label, kwh, ap_ct, "kWh", "§41 EnWG", &["strom"])
+                    arbeitspreis_position(label, kwh, ap_ct, "kWh", "§41 EnWG", &["strom"])?
                         .with_tag("strom"),
                 );
             }
@@ -452,7 +505,7 @@ impl BillingProvider for ElectricityProvider {
                 "EUR",
                 eeg_ct.abs(),
                 PositionCategory::Credit,
-            )
+            )?
             // §19 Abs. 1 EEG 2023 is the Zahlungsanspruch itself. Which
             // Veräußerungsform it takes — §20 Marktprämie or §21 Abs. 1
             // Einspeisevergütung — is the plant's, and `einsd` decides it; this
@@ -465,7 +518,9 @@ impl BillingProvider for ElectricityProvider {
             .with_tag("eeg_gutschrift")
             .with_tag("solar");
             if product.eeg_gutschrift_kleinunternehmer_19_ustg {
-                p = p.with_tax_rate(Decimal::ZERO);
+                p = p
+                    .with_tax_rate(Decimal::ZERO)
+                    .with_tag(crate::position::SMALL_ENTERPRISE_TAG);
             }
             positions.push(p);
         }
@@ -473,24 +528,11 @@ impl BillingProvider for ElectricityProvider {
         // ── Grid charges (NNE / KA) ────────────────────────────────────────────
         let kwh_for_grid = kwh;
         if let Some(nne_gp) = grid.nne_grundpreis_eur_per_year {
-            // Leap-aware: an EUR/year rate divides by that year's actual days
-            // (366 in 2024/2028), or the daily rate overstates the Grundpreis.
-            let daily = nne_gp / Decimal::from(time::util::days_in_year(ctx.period_from().year()));
-            // Active contract days, not the full billing period: the NNE
-            // Grundpreis accrues only while the contract supplies the MaLo, the
-            // same clipping the commodity Grundpreis applies. Billing the full
-            // period over-charged every mid-period move-in and move-out.
             positions.push(
-                BillingPosition::debit(
-                    "Netznutzungsentgelt Grundpreis",
-                    Decimal::from(ctx.prorate_days().0),
-                    "Tage",
-                    daily,
-                    PositionCategory::GridCharge,
-                )
-                .with_legal_basis("StromNEV")
-                .with_tag("nne_grundpreis")
-                .with_tag("nne"),
+                annual_grid_fee(ctx, "Netznutzungsentgelt Grundpreis", nne_gp)?
+                    .with_legal_basis("StromNEV")
+                    .with_tag("nne_grundpreis")
+                    .with_tag("nne"),
             );
         }
         if let Some(nne_ap_ct) = grid.nne_arbeitspreis_ct_per_kwh {
@@ -501,7 +543,7 @@ impl BillingProvider for ElectricityProvider {
                     "kWh",
                     nne_ap_ct / dec!(100),
                     PositionCategory::GridCharge,
-                )
+                )?
                 .with_legal_basis("StromNEV")
                 .with_tag("nne_arbeitspreis")
                 .with_tag("nne"),
@@ -518,7 +560,7 @@ impl BillingProvider for ElectricityProvider {
                     "kW",
                     nne_lp * ctx.billed_years(),
                     PositionCategory::GridCharge,
-                )
+                )?
                 .with_legal_basis("StromNEV")
                 .with_tag("nne_leistungspreis")
                 .with_tag("nne"),
@@ -532,7 +574,7 @@ impl BillingProvider for ElectricityProvider {
                     "kWh",
                     ka_ct / dec!(100),
                     PositionCategory::GridCharge,
-                )
+                )?
                 .with_legal_basis("KAV §2")
                 .with_tag("konzessionsabgabe")
                 .with_tag("nne"),
@@ -560,7 +602,7 @@ impl BillingProvider for ElectricityProvider {
                     "kW",
                     lp_ct_per_kw_month / dec!(100) * ctx.billed_months(),
                     PositionCategory::Commodity,
-                )
+                )?
                 .with_legal_basis("§41 EnWG")
                 .with_tag("leistungspreis")
                 .with_tag("rlm"),
@@ -573,7 +615,7 @@ impl BillingProvider for ElectricityProvider {
             kwh,
             rates.effective_stromsteuer(product.stromsteuer_ct_per_kwh_override)?,
             &["strom"],
-        ));
+        )?);
         // A Steuerentlastung leaves the levy where it is and tells the customer
         // what to file — see `crate::steuer`.
         positions.extend(entlastungs_hinweise(
@@ -601,7 +643,7 @@ impl BillingProvider for ElectricityProvider {
                     "kWh",
                     aa_ct / dec!(100), // ct/kWh → EUR/kWh
                     cat,
-                )
+                )?
                 .with_tag("auf_abschlag"),
             );
         }
@@ -610,7 +652,8 @@ impl BillingProvider for ElectricityProvider {
             .filter(|v| *v != Decimal::ZERO)
         {
             let months_frac = ctx.billed_months();
-            let eur = aa_month * months_frac;
+            let (numerator, denominator) = ctx.billed_month_ratio();
+            let eur = prorated_fee(aa_month, numerator, denominator)?;
             let (label, cat) = if aa_month < Decimal::ZERO {
                 (
                     "Rabatt (monatlicher Festbetrag)",
@@ -619,11 +662,7 @@ impl BillingProvider for ElectricityProvider {
             } else {
                 ("Aufschlag (monatlicher Festbetrag)", PositionCategory::Levy)
             };
-            // `eur` already carries the sign of `aa_month`: a negative monthly
-            // amount is a Rabatt and must stay negative. Re-negating it billed
-            // every monthly discount as a surcharge of the same size — the
-            // label said "Rabatt" while the line added money. The gas provider
-            // never had the extra factor, which is why only electricity was hit.
+            // The monthly rate carries the sign of the discount.
             positions.push(BillingPosition {
                 description: label.to_owned(),
                 legal_basis: None,
@@ -638,7 +677,7 @@ impl BillingProvider for ElectricityProvider {
             });
         }
 
-        positions.extend(electricity_common_positions(ctx, product, &meter));
+        positions.extend(electricity_common_positions(ctx, product, &meter)?);
 
         // ── Wire per-position applicable_tax_rate from product.mwst_rate_override ──
         // Enables multi-rate MwSt: e.g. 7% Trinkwasser (§12 Abs. 2 Nr. 1 UStG, Anlage 2);
@@ -688,7 +727,7 @@ impl ElectricityProvider {
                     ctx.prorate_days().0 as i64,
                     "§41 EnWG",
                     &["strom"],
-                )
+                )?
                 .with_tag("strom"),
             );
         }
@@ -702,7 +741,7 @@ impl ElectricityProvider {
                     "Arbeitspreis Strom (Netzbezug)".to_owned()
                 };
                 positions.push(
-                    arbeitspreis_position(label, grid_kwh, ap_ct, "kWh", "§41 EnWG", &["strom"])
+                    arbeitspreis_position(label, grid_kwh, ap_ct, "kWh", "§41 EnWG", &["strom"])?
                         .with_tag("strom"),
                 );
             }
@@ -715,7 +754,7 @@ impl ElectricityProvider {
                         "kWh",
                         nne_ap_ct / dec!(100),
                         PositionCategory::GridCharge,
-                    )
+                    )?
                     .with_legal_basis("StromNEV")
                     .with_tag("nne_arbeitspreis")
                     .with_tag("nne"),
@@ -733,7 +772,7 @@ impl ElectricityProvider {
                         st_rate,
                         "§3 StromStG",
                         "stromsteuer",
-                    )
+                    )?
                     .with_tag("strom"),
                 );
             }
@@ -1065,7 +1104,7 @@ impl BillingProvider for ControllableLoadProvider {
                     "kWh",
                     rate_ct / dec!(100),
                     PositionCategory::GridCharge,
-                );
+                )?;
                 pos.trace = crate::position::PositionTrace::commodity(
                     band_kwh,
                     "kWh",
@@ -1093,7 +1132,7 @@ impl BillingProvider for ControllableLoadProvider {
                     "kWh",
                     sect14a_m1_ct / dec!(100),
                     PositionCategory::Credit,
-                )
+                )?
                 .with_legal_basis("§14a EnWG")
                 .with_tag("§14a")
                 .with_tag("sect14a_modul2"),
@@ -1114,7 +1153,7 @@ impl BillingProvider for ControllableLoadProvider {
                     "Jahr",
                     m1_year * ctx.billed_years(),
                     PositionCategory::Credit,
-                )
+                )?
                 .with_legal_basis("§14a EnWG")
                 .with_tag("§14a")
                 .with_tag("sect14a_modul1"),
@@ -1137,7 +1176,7 @@ impl BillingProvider for ControllableLoadProvider {
                     "kW",
                     m3_year * (steuerung_h / dec!(8760)),
                     PositionCategory::Credit,
-                )
+                )?
                 .with_legal_basis("§14a EnWG")
                 .with_tag("§14a")
                 .with_tag("sect14a_steuerungsentschaedigung"),
@@ -1162,7 +1201,7 @@ impl BillingProvider for ControllableLoadProvider {
                         "kWh",
                         modul3_ct / dec!(100),
                         PositionCategory::Credit,
-                    )
+                    )?
                     .with_legal_basis("§14a EnWG")
                     .with_tag("§14a")
                     .with_tag("sect14a_steuerungsentschaedigung"),
@@ -1432,7 +1471,7 @@ impl BillingProvider for GasProvider {
                     ctx.prorate_days().0 as i64,
                     "§41 EnWG",
                     &["gas"],
-                )
+                )?
                 .with_tag("gas"),
             );
         }
@@ -1444,21 +1483,11 @@ impl BillingProvider for GasProvider {
         // Both therefore sit outside the consumption guard, as the electricity
         // path's NNE Grundpreis does.
         if let Some(nne_gp) = grid.gas_nne_grundpreis_eur_per_year {
-            // Leap-aware: an EUR/year rate divides by that year's actual days
-            // (366 in 2024/2028), or the daily rate overstates the Grundpreis.
-            let daily = nne_gp / Decimal::from(time::util::days_in_year(ctx.period_from().year()));
-            // Active contract days — see the Strom NNE Grundpreis.
             positions.push(
-                BillingPosition::debit(
-                    "Gasnetznutzungsentgelt Grundpreis",
-                    Decimal::from(ctx.prorate_days().0),
-                    "Tage",
-                    daily,
-                    PositionCategory::GridCharge,
-                )
-                .with_legal_basis("GasNEV")
-                .with_tag("gas_nne_grundpreis")
-                .with_tag("nne"),
+                annual_grid_fee(ctx, "Gasnetznutzungsentgelt Grundpreis", nne_gp)?
+                    .with_legal_basis("GasNEV")
+                    .with_tag("gas_nne_grundpreis")
+                    .with_tag("nne"),
             );
         }
 
@@ -1501,7 +1530,7 @@ impl BillingProvider for GasProvider {
                     ("Arbeitspreis Gas".to_owned(), "§41 EnWG")
                 };
                 positions.push(
-                    arbeitspreis_position(label, kwh_hs, ap_ct, "kWh_Hs", legal_basis, &["gas"])
+                    arbeitspreis_position(label, kwh_hs, ap_ct, "kWh_Hs", legal_basis, &["gas"])?
                         .with_tag("gas")
                         .with_tag(if active_indexed.is_some() {
                             "indexed_price"
@@ -1531,7 +1560,7 @@ impl BillingProvider for GasProvider {
                         "kW",
                         lp_ct_per_kw_month / dec!(100) * months_frac,
                         PositionCategory::Commodity,
-                    )
+                    )?
                     .with_legal_basis("§41 EnWG")
                     .with_tag("gas_leistungspreis")
                     .with_tag("gas")
@@ -1550,7 +1579,7 @@ impl BillingProvider for GasProvider {
                         "kWh_Hs",
                         nne_ap_ct / dec!(100),
                         PositionCategory::GridCharge,
-                    )
+                    )?
                     .with_legal_basis("GasNEV")
                     .with_tag("gas_nne_arbeitspreis")
                     .with_tag("nne"),
@@ -1564,7 +1593,7 @@ impl BillingProvider for GasProvider {
                         "kWh_Hs",
                         ka_ct / dec!(100),
                         PositionCategory::GridCharge,
-                    )
+                    )?
                     .with_legal_basis("KAV §2")
                     .with_tag("gas_konzessionsabgabe")
                     .with_tag("nne"),
@@ -1578,7 +1607,7 @@ impl BillingProvider for GasProvider {
                         "kWh_Hs",
                         bilu_ct / dec!(100),
                         PositionCategory::GridCharge,
-                    )
+                    )?
                     .with_legal_basis("GaBi Gas 2.1 (BK7-24-01-008)")
                     .with_tag("gas_bilanzierungsumlage")
                     .with_tag("nne"),
@@ -1590,7 +1619,7 @@ impl BillingProvider for GasProvider {
                 product.energiesteuer_tarif,
                 kwh_hs,
                 rates.effective_energiesteuer_gas(product.energiesteuer_gas_ct_per_kwh_override)?,
-            ));
+            )?);
 
             // ── BEHG CO₂ ───────────────────────────────────────────────────────
             let behg_rate = rates.effective_behg_gas(product.behg_gas_ct_per_kwh_override)?;
@@ -1603,7 +1632,7 @@ impl BillingProvider for GasProvider {
                         behg_rate,
                         "BEHG",
                         "behg",
-                    )
+                    )?
                     // The provision the price was set under — for 2027 the
                     // configured regime, so the trace says which law priced it.
                     .with_legal_basis(rates.behg_rechtsgrundlage.clone())
@@ -1647,7 +1676,7 @@ impl BillingProvider for GasProvider {
                     ("Aufschlag Gas (Arbeitspreis)", PositionCategory::Levy)
                 };
                 positions.push(
-                    BillingPosition::debit(label, kwh_total, "kWh", aa_ct / dec!(100), cat)
+                    BillingPosition::debit(label, kwh_total, "kWh", aa_ct / dec!(100), cat)?
                         .with_tag("auf_abschlag")
                         .with_tag("gas"),
                 );
@@ -1658,6 +1687,7 @@ impl BillingProvider for GasProvider {
             .filter(|v| *v != Decimal::ZERO)
         {
             let months_frac = ctx.billed_months();
+            let (numerator, denominator) = ctx.billed_month_ratio();
             let (label, cat) = if aa_month < Decimal::ZERO {
                 ("Rabatt Gas (Festbetrag)", PositionCategory::Discount)
             } else {
@@ -1669,7 +1699,7 @@ impl BillingProvider for GasProvider {
                 quantity: months_frac,
                 unit: "Monat".to_owned(),
                 unit_price_eur: aa_month,
-                net_eur: aa_month * months_frac,
+                net_eur: prorated_fee(aa_month, numerator, denominator)?,
                 category: cat,
                 tags: vec!["auf_abschlag".to_owned(), "gas".to_owned()],
                 applicable_tax_rate: None,
@@ -1867,7 +1897,7 @@ impl BillingProvider for HeatProvider {
                     "Monate",
                     gp,
                     PositionCategory::Commodity,
-                )
+                )?
                 .with_tag("commodity")
                 .with_tag("waerme"),
             );
@@ -1887,7 +1917,7 @@ impl BillingProvider for HeatProvider {
                     "kW",
                     lp / dec!(12) * months,
                     PositionCategory::Commodity,
-                )
+                )?
                 .with_tag("commodity")
                 .with_tag("waerme"),
             );
@@ -1913,7 +1943,7 @@ impl BillingProvider for HeatProvider {
                     "kWh_th",
                     ap_basis,
                     &["waerme"],
-                )
+                )?
                 .with_tag("waerme"),
             );
         }
@@ -1936,7 +1966,7 @@ impl BillingProvider for HeatProvider {
                     co2_ct,
                     "CO2KostAufG § 3",
                     "behg",
-                )
+                )?
                 .with_tag("waerme"),
             );
         }
@@ -2168,7 +2198,7 @@ impl BillingProvider for WaterProvider {
                 "Monate",
                 gp,
                 PositionCategory::Commodity,
-            )
+            )?
             .with_legal_basis("AVBWasserV")
             .with_tag("wasser");
             pos.applicable_tax_rate = Some(trinkwasser_rate);
@@ -2184,7 +2214,7 @@ impl BillingProvider for WaterProvider {
                 "m³",
                 mp,
                 PositionCategory::Commodity,
-            )
+            )?
             .with_legal_basis("§12 Abs. 2 Nr. 1 UStG i. V. m. Anlage 2 Nr. 34 (7 % USt)")
             .with_tag("wasser");
             pos.applicable_tax_rate = Some(trinkwasser_rate);
@@ -2200,7 +2230,7 @@ impl BillingProvider for WaterProvider {
                     "m³",
                     sw,
                     PositionCategory::Fee,
-                )
+                )?
                 .with_legal_basis("Gesplittete Abwassergebühr (KAG-Satzung, Frischwassermaßstab)")
                 .with_tag("wasser")
                 .with_tag("abwasser");
@@ -2223,7 +2253,7 @@ impl BillingProvider for WaterProvider {
                     "m³",
                     Decimal::ZERO,
                     PositionCategory::Info,
-                )
+                )?
                 .with_legal_basis("Absetzung nicht eingeleiteter Wassermengen (KAG-Satzung)")
                 .with_tag("wasser")
                 .with_tag("abwasser");
@@ -2243,7 +2273,7 @@ impl BillingProvider for WaterProvider {
                 "m²",
                 nsw / dec!(12) * months,
                 PositionCategory::Fee,
-            )
+            )?
             .with_legal_basis("Gesplittete Abwassergebühr (KAG-Satzung, Flächenmaßstab)")
             .with_tag("wasser")
             .with_tag("abwasser");
@@ -2350,7 +2380,7 @@ impl BillingProvider for SolarProvider {
                             "kWh",
                             "\u{a7}42b EnWG",
                             &["solar", "ggv_pv"],
-                        )
+                        )?
                         .with_tag("solar")
                         .with_tag("ggv_pv"),
                     );
@@ -2364,7 +2394,7 @@ impl BillingProvider for SolarProvider {
                             "kWh",
                             rabatt_ct / dec!(100),
                             PositionCategory::Discount,
-                        )
+                        )?
                         .with_legal_basis("\u{a7}42b EnWG Abs.\u{202f}3")
                         .with_tag("gemeinschaft_rabatt")
                         .with_tag("solar")
@@ -2381,7 +2411,7 @@ impl BillingProvider for SolarProvider {
                     pv_kwh,
                     ctx.regulatory_rates.effective_stromsteuer(None)?,
                     &["solar", "ggv_pv"],
-                ));
+                )?);
             }
 
             // ── Grid portion ────────────────────────────────────────────────────
@@ -2401,7 +2431,7 @@ impl BillingProvider for SolarProvider {
                             "kWh",
                             "\u{a7}41 EnWG",
                             &["strom", "ggv_grid"],
-                        )
+                        )?
                         .with_tag("strom")
                         .with_tag("ggv_grid"),
                     );
@@ -2417,7 +2447,7 @@ impl BillingProvider for SolarProvider {
                             st_rate,
                             "\u{a7}3 StromStG",
                             "stromsteuer",
-                        )
+                        )?
                         .with_tag("strom")
                         .with_tag("ggv_grid"),
                     );
@@ -2473,7 +2503,7 @@ impl BillingProvider for SolarProvider {
                     "kWh",
                     "\u{a7}42b EnWG",
                     &["solar"],
-                )
+                )?
                 .with_tag("solar"),
             );
         }
@@ -2507,7 +2537,7 @@ impl BillingProvider for SolarProvider {
                     "kWh",
                     rabatt_ct / dec!(100),
                     PositionCategory::Discount,
-                )
+                )?
                 .with_legal_basis("\u{a7}42b EnWG")
                 .with_tag("gemeinschaft_rabatt")
                 .with_tag("solar"),
@@ -2521,7 +2551,7 @@ impl BillingProvider for SolarProvider {
             kwh,
             ctx.regulatory_rates.effective_stromsteuer(None)?,
             &["solar"],
-        ));
+        )?);
         // ── Wire per-position applicable_tax_rate from product.mwst_rate_override ──
         // Enables multi-rate MwSt: e.g. 7% Trinkwasser (§12 Abs. 2 Nr. 1 UStG, Anlage 2);
         // the cases the override covers are listed on `MwStProvider`.
@@ -2672,7 +2702,7 @@ impl BillingProvider for EegProvider {
                     "kWh",
                     vg_ct / dec!(100),
                     PositionCategory::Credit,
-                )
+                )?
                 .with_legal_basis("§21 EEG 2023")
                 .with_tag("eeg_verguetung")
                 .with_tag("eeg"),
@@ -2692,7 +2722,7 @@ impl BillingProvider for EegProvider {
                     "kWh",
                     mp_ct / dec!(100),
                     PositionCategory::Credit,
-                )
+                )?
                 .with_legal_basis("§20 EEG 2023")
                 .with_tag("eeg_marktpraemie")
                 .with_tag("eeg"),
@@ -2711,7 +2741,7 @@ impl BillingProvider for EegProvider {
                     "kWh",
                     mgp_ct / dec!(100),
                     PositionCategory::Credit,
-                )
+                )?
                 .with_legal_basis("Direktvermarktungsvertrag")
                 .with_tag("eeg_managementpraemie")
                 .with_tag("eeg"),
@@ -2835,7 +2865,7 @@ impl BillingProvider for EinspeisungProvider {
                     "kWh",
                     mv_ct / dec!(100),
                     PositionCategory::Credit,
-                )
+                )?
                 .with_legal_basis("§20 EEG 2023")
                 .with_tag("marktwert")
                 .with_tag("einspeisung"),
@@ -2850,7 +2880,7 @@ impl BillingProvider for EinspeisungProvider {
                     "kWh",
                     -(vm_ct / dec!(100)), // negative: cost deducted from settlement
                     PositionCategory::Fee,
-                )
+                )?
                 .with_tag("vermarktungsgebuehr")
                 .with_tag("einspeisung"),
             );
@@ -2968,7 +2998,7 @@ impl BillingProvider for HemsProvider {
                     "Monate",
                     sub_eur,
                     PositionCategory::Fee,
-                )
+                )?
                 .with_tag("hems_subscription")
                 .with_tag("hems"),
             );
@@ -2985,7 +3015,7 @@ impl BillingProvider for HemsProvider {
                     "Ereignisse",
                     event_eur,
                     PositionCategory::Fee,
-                )
+                )?
                 .with_tag("hems_events")
                 .with_tag("hems"),
             );
@@ -3001,7 +3031,7 @@ impl BillingProvider for HemsProvider {
                     "Ablesungen",
                     read_eur,
                     PositionCategory::Fee,
-                )
+                )?
                 .with_tag("hems_readouts")
                 .with_tag("hems"),
             );
@@ -3096,7 +3126,7 @@ impl BillingProvider for EmobilityProvider {
                     "Monate",
                     svc_eur,
                     PositionCategory::Fee,
-                )
+                )?
                 .with_tag("emobility_service")
                 .with_tag("emobility"),
             );
@@ -3112,7 +3142,7 @@ impl BillingProvider for EmobilityProvider {
                     "kWh",
                     "§41a EnWG",
                     &["emobility"],
-                )
+                )?
                 .with_tag("emobility"),
             );
         }
@@ -3127,7 +3157,7 @@ impl BillingProvider for EmobilityProvider {
                     "Sessionen",
                     session_eur,
                     PositionCategory::Fee,
-                )
+                )?
                 .with_tag("emobility_sessions")
                 .with_tag("emobility"),
             );
@@ -3143,7 +3173,7 @@ impl BillingProvider for EmobilityProvider {
                     "Sessionen",
                     roaming_eur,
                     PositionCategory::Fee,
-                )
+                )?
                 .with_tag("emobility_roaming")
                 .with_tag("emobility"),
             );
@@ -3240,7 +3270,7 @@ impl BillingProvider for ServiceProvider {
                     "Monate",
                     fee_eur,
                     PositionCategory::Fee,
-                )
+                )?
                 .with_tag("service"),
             );
         }
@@ -3255,7 +3285,7 @@ impl BillingProvider for ServiceProvider {
                     "Ereignisse",
                     event_eur,
                     PositionCategory::Fee,
-                )
+                )?
                 .with_tag("service_events")
                 .with_tag("service"),
             );
@@ -3421,7 +3451,7 @@ impl BillingProvider for DynamicElectricityProvider {
                     ctx.prorate_days().0 as i64,
                     "§41a EnWG",
                     &["strom"],
-                )
+                )?
                 .with_tag("strom"),
             );
         }
@@ -3569,7 +3599,7 @@ impl BillingProvider for DynamicElectricityProvider {
                         "kWh",
                         nne_ap_ct / dec!(100),
                         PositionCategory::GridCharge,
-                    )
+                    )?
                     .with_legal_basis("StromNEV")
                     .with_tag("nne_arbeitspreis")
                     .with_tag("nne"),
@@ -3583,7 +3613,7 @@ impl BillingProvider for DynamicElectricityProvider {
                         "kWh",
                         ka_ct / dec!(100),
                         PositionCategory::GridCharge,
-                    )
+                    )?
                     .with_legal_basis("KAV §2")
                     .with_tag("konzessionsabgabe")
                     .with_tag("nne"),
@@ -3598,36 +3628,23 @@ impl BillingProvider for DynamicElectricityProvider {
                 total_kwh,
                 rates.effective_stromsteuer(product.stromsteuer_ct_per_kwh_override)?,
                 &["strom"],
-            ));
+            )?);
         }
 
         // NNE Grundpreis
         if let Some(nne_gp) = grid.nne_grundpreis_eur_per_year {
-            // Leap-aware: an EUR/year rate divides by that year's actual days
-            // (366 in 2024/2028), or the daily rate overstates the Grundpreis.
-            let daily = nne_gp / Decimal::from(time::util::days_in_year(ctx.period_from().year()));
-            // Active contract days, not the full billing period: the NNE
-            // Grundpreis accrues only while the contract supplies the MaLo, the
-            // same clipping the commodity Grundpreis applies. Billing the full
-            // period over-charged every mid-period move-in and move-out.
             positions.push(
-                BillingPosition::debit(
-                    "Netznutzungsentgelt Grundpreis",
-                    Decimal::from(ctx.prorate_days().0),
-                    "Tage",
-                    daily,
-                    PositionCategory::GridCharge,
-                )
-                .with_legal_basis("StromNEV")
-                .with_tag("nne_grundpreis")
-                .with_tag("nne"),
+                annual_grid_fee(ctx, "Netznutzungsentgelt Grundpreis", nne_gp)?
+                    .with_legal_basis("StromNEV")
+                    .with_tag("nne_grundpreis")
+                    .with_tag("nne"),
             );
         }
 
         // The MSB fee, the bonuses and the § 40 Abs. 2 EnWG display duties are
         // the same on a dynamic invoice as on a static one.
         let meter = quantities.electricity.as_ref().cloned().unwrap_or_default();
-        positions.extend(electricity_common_positions(ctx, product, &meter));
+        positions.extend(electricity_common_positions(ctx, product, &meter)?);
 
         // A Steuerentlastung leaves the levy where it is — see `crate::steuer`.
         let hinweise = entlastungs_hinweise(&product.steuerentlastungen, &positions);
@@ -3832,7 +3849,7 @@ fn electricity_common_positions(
     ctx: &BillingContext,
     product: &ElectricityProduct,
     meter: &crate::quantities::MeterInput,
-) -> Vec<BillingPosition> {
+) -> Result<Vec<BillingPosition>, crate::EngineError> {
     let mut positions: Vec<BillingPosition> = Vec::new();
     let days = ctx.prorate_days().0 as i64;
     // ── Boni (Neukunden-/Sofort-/Treuebonus) ───────────────────────────────
@@ -3847,7 +3864,7 @@ fn electricity_common_positions(
                 "Bonus",
                 -bonus,
                 PositionCategory::Bonus,
-            )
+            )?
             .with_legal_basis("Vertraglich (§17 UStG Entgeltminderung)")
             .with_tag("bonus")
             .with_tag("sofortbonus"),
@@ -3866,7 +3883,7 @@ fn electricity_common_positions(
                 "Jahr",
                 -treue,
                 PositionCategory::Bonus,
-            )
+            )?
             .with_legal_basis("Vertraglich (§17 UStG Entgeltminderung)")
             .with_tag("bonus")
             .with_tag("treuebonus"),
@@ -3886,7 +3903,7 @@ fn electricity_common_positions(
                 "Tage",
                 msb_ct_day / dec!(100),
                 PositionCategory::Fee,
-            )
+            )?
             .with_legal_basis("MsbG")
             .with_tag("msb_gebuehr"),
         );
@@ -4014,7 +4031,7 @@ fn electricity_common_positions(
     // ── Preisgarantie notice (§41 Abs. 1 Nr. 4 EnWG) ─────────────────────
     positions.extend(preisgarantie_position(ctx, product.preisgarantie_bis));
 
-    positions
+    Ok(positions)
 }
 
 /// The „Preisgarantie gültig bis" notice on an invoice whose guarantee still
@@ -4143,12 +4160,12 @@ fn stromsteuer_positions(
     kwh: Decimal,
     regelsatz_ct: Decimal,
     extra_tags: &[&'static str],
-) -> Vec<BillingPosition> {
+) -> Result<Vec<BillingPosition>, crate::EngineError> {
     use crate::steuer::StromsteuerTarif;
     if kwh <= Decimal::ZERO {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    match tarif {
+    Ok(match tarif {
         StromsteuerTarif::Kleinanlage(k) => vec![BillingPosition {
             description: k.description(),
             legal_basis: Some(k.citation().to_owned()),
@@ -4193,7 +4210,7 @@ fn stromsteuer_positions(
                 grund.rate_ct_per_kwh(),
                 grund.citation(),
                 "stromsteuer",
-            );
+            )?;
             for t in extra_tags {
                 p = p.with_tag(*t);
             }
@@ -4201,7 +4218,7 @@ fn stromsteuer_positions(
         }
         StromsteuerTarif::Regel {} => {
             if regelsatz_ct <= Decimal::ZERO {
-                return Vec::new();
+                return Ok(Vec::new());
             }
             let mut p = levy_position(
                 "Stromsteuer",
@@ -4210,13 +4227,13 @@ fn stromsteuer_positions(
                 regelsatz_ct,
                 "§ 3 StromStG",
                 "stromsteuer",
-            );
+            )?;
             for t in extra_tags {
                 p = p.with_tag(*t);
             }
             vec![p]
         }
-    }
+    })
 }
 
 /// The Energiesteuer line for a gas supply — or the exemption notice.
@@ -4224,12 +4241,12 @@ fn energiesteuer_positions(
     tarif: crate::steuer::EnergiesteuerTarif,
     kwh_hs: Decimal,
     regelsatz_ct: Decimal,
-) -> Vec<BillingPosition> {
+) -> Result<Vec<BillingPosition>, crate::EngineError> {
     use crate::steuer::EnergiesteuerTarif;
     if kwh_hs <= Decimal::ZERO {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    match tarif {
+    Ok(match tarif {
         EnergiesteuerTarif::Befreiung { grund } => vec![BillingPosition {
             description: grund.description().to_owned(),
             legal_basis: Some(grund.citation().to_owned()),
@@ -4249,7 +4266,7 @@ fn energiesteuer_positions(
         }],
         EnergiesteuerTarif::Regel {} => {
             if regelsatz_ct <= Decimal::ZERO {
-                return Vec::new();
+                return Ok(Vec::new());
             }
             vec![
                 levy_position(
@@ -4261,11 +4278,11 @@ fn energiesteuer_positions(
                     // The old citation "§2 Nr. 3" names no provision at all.
                     "§ 2 Abs. 3 Satz 1 Nr. 4 EnergieStG",
                     "energiesteuer_gas",
-                )
+                )?
                 .with_tag("gas"),
             ]
         }
-    }
+    })
 }
 
 /// One informational note per [`Steuerentlastung`](crate::steuer::Steuerentlastung),
@@ -4366,7 +4383,7 @@ fn build_block_tariff_positions(
             "kWh",
             piece.unit_price.value(),
             PositionCategory::Commodity,
-        )
+        )?
         .with_legal_basis("§41 EnWG")
         .with_tag("strom")
         .with_tag("arbeitspreis")
@@ -4461,6 +4478,16 @@ impl BillingProvider for EnergyShareProvider {
         quantities: &crate::quantities::Quantities,
         _prior: &[BillingPosition],
     ) -> Result<Vec<BillingPosition>, EngineError> {
+        let allocated_kwh = quantities
+            .energy_share
+            .as_ref()
+            .ok_or_else(|| EngineError::RatingInput("sharing allocation is missing".into()))?
+            .allocated_kwh;
+        if allocated_kwh < Decimal::ZERO {
+            return Err(EngineError::RatingInput(
+                "allocated sharing energy must be nonnegative".into(),
+            ));
+        }
         let product = &self.product;
         let mut positions: Vec<BillingPosition> = Vec::new();
 
@@ -4470,25 +4497,24 @@ impl BillingProvider for EnergyShareProvider {
         let Some(credit_rate_ct) = product.sharing_credit_ct_per_kwh else {
             return Ok(positions);
         };
+        if credit_rate_ct < Decimal::ZERO {
+            return Err(EngineError::RatingInput(
+                "sharing credit rate must be nonnegative".into(),
+            ));
+        }
         if credit_rate_ct.is_zero() {
             return Ok(positions);
         }
         let credit_rate_eur = credit_rate_ct / dec!(100);
 
-        // Allocated kWh from quantities.
-        let allocated_kwh = quantities
-            .energy_share
-            .as_ref()
-            .map(|s| s.allocated_kwh)
-            .unwrap_or(Decimal::ZERO);
-        if allocated_kwh <= Decimal::ZERO {
+        if allocated_kwh.is_zero() {
             return Ok(positions);
         }
 
         let description = product
             .sharing_description
             .clone()
-            .unwrap_or_else(|| "Energiegemeinschaft Gutschrift (§42c EnWG)".to_owned());
+            .unwrap_or_else(|| "Energiegemeinschaft: Guthaben (§42c EnWG)".to_owned());
 
         let mut pos = BillingPosition::credit(
             description,
@@ -4496,7 +4522,7 @@ impl BillingProvider for EnergyShareProvider {
             "kWh",
             credit_rate_eur,
             PositionCategory::EnergyShare,
-        )
+        )?
         .with_legal_basis("§42c EnWG")
         .with_tag("sharing")
         .with_tag("strom");
@@ -4536,5 +4562,44 @@ impl BillingProvider for EnergyShareProvider {
         }
 
         Ok(positions)
+    }
+}
+
+#[cfg(test)]
+mod calendar_fee_tests {
+    use super::*;
+    use crate::BillingPeriod;
+    use time::macros::date;
+
+    #[test]
+    fn an_annual_grid_fee_uses_each_calendar_years_denominator() {
+        let ctx = BillingContext {
+            period: BillingPeriod::new(date!(2024 - 12 - 30), date!(2025 - 01 - 02)).unwrap(),
+            vertragsbeginn: Some(date!(2024 - 12 - 31)),
+            ..Default::default()
+        };
+        let line = annual_grid_fee(&ctx, "Grundpreis", dec!(1335.90)).unwrap();
+        assert_eq!(line.quantity, dec!(3));
+        assert_eq!(line.net_eur, dec!(10.97)); // 3.65 + 2 × 3.66
+        assert_eq!(line.trace.input_unit_price_eur, dec!(1335.90));
+    }
+
+    #[test]
+    fn a_monthly_fee_uses_the_contract_rate_before_dividing() {
+        let ctx = BillingContext {
+            period: BillingPeriod::new(date!(2026 - 01 - 16), date!(2026 - 01 - 31)).unwrap(),
+            ..Default::default()
+        };
+        let (days, denominator) = ctx.billed_month_ratio();
+        assert_eq!(
+            prorated_fee(dec!(-31), days, denominator).unwrap(),
+            dec!(-16)
+        );
+        assert!(prorated_fee(Decimal::new(1, 28), days, denominator).is_err());
+        assert!(prorated_fee(dec!(1.0000000000000000000000000001), 1, 2).is_err());
+        assert_eq!(
+            prorated_fee(dec!(1), 1, 31).unwrap(),
+            dec!(0.0322580645161290322580645161)
+        );
     }
 }

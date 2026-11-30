@@ -1858,7 +1858,7 @@ fn rechnung_json_has_rechnungsempfaenger_and_faelligkeitsdatum() {
         "rechnung_json must have rechnungsempfaenger"
     );
     let emp = &obj["rechnungsempfaenger"];
-    assert_eq!(zusatz_wert(emp, "mako:externe_kunden_id"), "51238696781");
+    assert_eq!(zusatz_wert(emp, "mako:malo_id"), "51238696781");
     // faelligkeitsdatum (BO4E due date, was zahlungsziel): period_to + 14 days
     // per §40c EnWG.
     //
@@ -5980,13 +5980,13 @@ fn eeg_gutschrift_kleinunternehmer_does_not_reduce_the_standard_rate_base() {
     assert_eq!(regel.netto_eur, klein.netto_eur);
     // The Regelbesteuerung credit nets against the 19 % base; the §19 one does not.
     assert_eq!(klein.mwst_eur - regel.mwst_eur, dec!(19.00));
-    let zero_rated: Vec<_> = klein
+    let exempt: Vec<_> = klein
         .tax_subtotals(dec!(0.19))
         .into_iter()
-        .filter(|s| s.category == energy_billing::VatCategory::ZeroRated)
+        .filter(|s| s.category == energy_billing::VatCategory::Exempt)
         .collect();
-    assert_eq!(zero_rated.len(), 1, "the credit forms its own 0 % subtotal");
-    assert_eq!(zero_rated[0].taxable_base_eur, dec!(-100));
+    assert_eq!(exempt.len(), 1, "the credit forms its own 0 % subtotal");
+    assert_eq!(exempt[0].taxable_base_eur, dec!(-100));
 }
 
 /// BO4E: "die Summe dieser Beträge ergibt den Wert für gesamtsteuer". Each
@@ -6006,7 +6006,8 @@ fn multi_rate_gesamtsteuer_equals_the_sum_of_the_stated_steuerbetraege() {
             "kWh",
             dec!(10.50),
             PositionCategory::Commodity,
-        ),
+        )
+        .unwrap(),
         BillingPosition::debit(
             "Fernwärme",
             dec!(1),
@@ -6014,6 +6015,7 @@ fn multi_rate_gesamtsteuer_equals_the_sum_of_the_stated_steuerbetraege() {
             dec!(7.50),
             PositionCategory::Commodity,
         )
+        .unwrap()
         .with_tax_rate(dec!(0.07)),
     ];
     let ctx = ctx_for(date!(2026 - 01 - 01), date!(2026 - 01 - 31));
@@ -7726,6 +7728,7 @@ fn a_kleinunternehmer_document_states_no_vat_rate() {
 
     assert_eq!(invoice.mwst_eur, Decimal::ZERO);
     for subtotal in invoice.tax_subtotals(rates_2026().mwst_rate) {
+        assert_eq!(subtotal.category, energy_billing::VatCategory::Exempt);
         assert_eq!(
             subtotal.rate_percent,
             Decimal::ZERO,

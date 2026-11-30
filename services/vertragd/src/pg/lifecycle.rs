@@ -51,7 +51,7 @@ pub const LOCK_ABLAUF: i64 = 0x_7e64_0003;
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct AutoRenewalRow {
     pub id: Uuid,
-    pub kunden_id: Uuid,
+    pub customer_id: Uuid,
     pub vertrags_nr: String,
     pub vertragsende: Date,
     pub renewal_monate: i32,
@@ -79,10 +79,10 @@ pub async fn find_auto_renewal_due(
     let today = mako_fristen::heute();
     let cutoff = today + time::Duration::days(look_ahead_days);
     Ok(sqlx::query_as::<_, AutoRenewalRow>(
-        r"SELECT v.id, v.kunden_id, v.vertrags_nr, v.vertragsende, v.renewal_monate,
+        r"SELECT v.id, v.customer_id, v.vertrags_nr, v.vertragsende, v.renewal_monate,
                  v.kuendigungsfrist_monate, k.haushaltskunde, v.bundle_code
           FROM versorgungsvertraege v
-          JOIN kunden k ON k.id = v.kunden_id
+          JOIN kunden k ON k.id = v.customer_id
           WHERE v.tenant = $1
             AND v.status = 'AKTIV'
             AND v.auto_renewal = TRUE
@@ -134,10 +134,10 @@ pub async fn find_auto_renewal_overdue(
     today: Date,
 ) -> Result<Vec<AutoRenewalRow>> {
     Ok(sqlx::query_as::<_, AutoRenewalRow>(
-        r"SELECT v.id, v.kunden_id, v.vertrags_nr, v.vertragsende, v.renewal_monate,
+        r"SELECT v.id, v.customer_id, v.vertrags_nr, v.vertragsende, v.renewal_monate,
                  v.kuendigungsfrist_monate, k.haushaltskunde, v.bundle_code
           FROM versorgungsvertraege v
-          JOIN kunden k ON k.id = v.kunden_id
+          JOIN kunden k ON k.id = v.customer_id
           WHERE v.tenant = $1
             AND v.status = 'AKTIV'
             AND v.auto_renewal = TRUE
@@ -198,7 +198,7 @@ pub async fn apply_auto_renewal(pool: &PgPool, id: Uuid, neu: Verlaengerung) -> 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct ExpiringVertragRow {
     pub id: Uuid,
-    pub kunden_id: Uuid,
+    pub customer_id: Uuid,
     pub vertrags_nr: String,
     pub status: String,
     pub kundentyp: String,
@@ -233,7 +233,7 @@ pub async fn find_expiring_vertraege(
     let today = mako_fristen::heute();
     let cutoff = today + time::Duration::days(within_days);
     Ok(sqlx::query_as::<_, ExpiringVertragRow>(
-        r"SELECT id, kunden_id, vertrags_nr, status, kundentyp, vertragsart,
+        r"SELECT id, customer_id, vertrags_nr, status, kundentyp, vertragsart,
                  vertragsbeginn, vertragsende, preisgarantie_bis,
                  bundle_code, standort_bezeichnung, auto_renewal,
                  LEAST(
@@ -294,7 +294,7 @@ pub async fn mark_ablauf_notified(
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema, sqlx::FromRow)]
 pub struct Anmeldung {
     /// The customer's id.
-    pub kunden_id: String,
+    pub customer_id: String,
     /// The customer's name, as `search_kunden` shows it.
     pub name: Option<String>,
     /// The Kundennummer, if one was assigned.
@@ -315,7 +315,7 @@ pub struct MaloKunde {
     /// The Marktlokation asked about.
     pub malo_id: String,
     /// The customer's id.
-    pub kunden_id: String,
+    pub customer_id: String,
     /// The customer's name, as `search_kunden` shows it.
     pub name: Option<String>,
     /// The Kundennummer, if one was assigned.
@@ -340,7 +340,7 @@ pub async fn kunden_zu_malos(
 ) -> Result<Vec<MaloKunde>> {
     Ok(sqlx::query_as::<_, MaloKunde>(
         r"SELECT DISTINCT ON (k.malo_id)
-                 k.malo_id, kd.id::TEXT AS kunden_id,
+                 k.malo_id, kd.id::TEXT AS customer_id,
                  COALESCE(
                    NULLIF(TRIM(CONCAT_WS(' ',
                      COALESCE(kd.person->>'vorname', kd.geschaeftspartner->>'vorname'),
@@ -349,7 +349,7 @@ pub async fn kunden_zu_malos(
                  kd.kunden_nr, k.sparte, k.status
           FROM vertragskomponenten k
           JOIN versorgungsvertraege v ON v.id = k.vertrag_id
-          JOIN kunden kd ON kd.id = v.kunden_id
+          JOIN kunden kd ON kd.id = v.customer_id
           WHERE k.tenant = $1 AND k.malo_id = ANY($2)
           ORDER BY k.malo_id, k.lieferbeginn DESC, k.id",
     )
@@ -390,7 +390,7 @@ pub async fn list_anmeldungen(
     limit: i64,
 ) -> Result<AnmeldungenSeite> {
     let rows = sqlx::query_as::<_, AnmeldungRow>(
-        r"SELECT kd.id::TEXT AS kunden_id,
+        r"SELECT kd.id::TEXT AS customer_id,
                  COALESCE(
                    NULLIF(TRIM(CONCAT_WS(' ',
                      COALESCE(kd.person->>'vorname', kd.geschaeftspartner->>'vorname'),
@@ -400,7 +400,7 @@ pub async fn list_anmeldungen(
                  COUNT(*) OVER () AS gesamt
           FROM vertragskomponenten k
           JOIN versorgungsvertraege v ON v.id = k.vertrag_id
-          JOIN kunden kd ON kd.id = v.kunden_id
+          JOIN kunden kd ON kd.id = v.customer_id
           WHERE k.tenant = $1 AND k.status = 'ANGEMELDET' AND k.malo_id IS NOT NULL
             AND (NOT $3 OR k.mako_process_id IS NULL)
           ORDER BY name NULLS LAST, k.malo_id

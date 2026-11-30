@@ -21,6 +21,7 @@
 //! every value written here keeps the `SUBSTITUTED` quality flag.
 
 use super::*;
+use crate::calendar::{as_time, as_timestamp};
 
 // ── § 60 Abs. 1 MsbG Auto-Substitute (post_substitute_values) ───────────────────────
 
@@ -360,8 +361,15 @@ pub async fn run_substitute_values(
             Err(e) => return unprocessable(e.to_string()),
         };
     }
+    let (Ok(start), Ok(end), Ok(meter_now)) = (
+        as_timestamp(gap_from),
+        as_timestamp(gap_to),
+        as_timestamp(now),
+    ) else {
+        return unprocessable("substitution outside the metering calendar".to_owned());
+    };
     if req.confirmed_outage {
-        policy = policy.outage(gap_from, gap_to);
+        policy = policy.outage(start, end);
     }
 
     // Validate over the calendar periods the gap window falls in, keep only
@@ -380,15 +388,9 @@ pub async fn run_substitute_values(
     for period in periods {
         let mut report = metering::vee::validation::validate(
             &series,
-            &metering::vee::validation::Rules::new(sparte, period, now, None),
+            &metering::vee::validation::Rules::new(sparte, period, meter_now, None),
         );
-        crate::domain::vee::clip_report(
-            &mut report,
-            boundary,
-            series.resolution(),
-            gap_from,
-            gap_to,
-        );
+        crate::domain::vee::clip_report(&mut report, boundary, series.resolution(), start, end);
         match metering::vee::substitute::substitute(&series, &report, &policy) {
             Ok(filled) => {
                 substitutes.extend(filled.substitutes);
@@ -401,8 +403,8 @@ pub async fn run_substitute_values(
         .iter()
         .map(|r| {
             serde_json::json!({
-                "from": r.from,
-                "to": r.to,
+                "from": crate::calendar::as_time(r.from),
+                "to": crate::calendar::as_time(r.to),
                 "reason": format!("{:?}", r.reason),
             })
         })
@@ -439,8 +441,8 @@ pub async fn run_substitute_values(
         // A § 60 Abs. 1 MsbG Ersatzwert fills a gap or replaces a rejected
         // value; it never overwrites a billable measurement. A slot already
         // carrying one is left untouched and reported as skipped.
-        if billable_slots.contains(&entry.from) {
-            skipped.push(entry.from.format(&Rfc3339).unwrap_or_default());
+        if billable_slots.contains(&as_time(entry.from)) {
+            skipped.push(entry.from.to_string());
             continue;
         }
         // The method that *actually ran*, chosen by the gap's length and the
@@ -449,8 +451,8 @@ pub async fn run_substitute_values(
         substitute_reads.push(MeterRead {
             malo_id: malo_id.to_string(),
             melo_id: None,
-            dtm_from: entry.from,
-            dtm_to: entry.to,
+            dtm_from: as_time(entry.from),
+            dtm_to: as_time(entry.to),
             quantity_kwh: entry.value,
             quality: QualityFlag::Substituted,
             pid: 0,
@@ -474,16 +476,16 @@ pub async fn run_substitute_values(
             ablesung_herkunft: None,
         });
         audit.push((
-            entry.from,
-            entry.to,
+            as_time(entry.from),
+            as_time(entry.to),
             method_str,
             entry.value,
             entry.original,
         ));
         stored += 1;
         log_entries.push(serde_json::json!({
-            "from": entry.from,
-            "to": entry.to,
+            "from": crate::calendar::as_time(entry.from),
+            "to": crate::calendar::as_time(entry.to),
             "value": entry.value.to_string(),
             "method": method_str,
             "code": entry.code,

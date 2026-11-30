@@ -13,6 +13,7 @@ pub mod dvgw_ingest;
 pub mod edifact_renderer;
 pub mod ingest_dispatcher;
 pub mod invoic_ausgang;
+pub mod market_reference;
 pub mod netzzugang;
 pub mod process_family;
 pub mod projection_worker;

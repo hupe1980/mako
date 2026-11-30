@@ -1,11 +1,4 @@
-//! The inbound idempotency marker commits with the work it marks.
-//!
-//! `received_events` answers a redelivery with 200 and does nothing. A marker
-//! committed before its work therefore turns any failure after it into a
-//! permanent one: `makod` retries, the retry is deduplicated, and the
-//! Vertragskomponente never reaches `BESTAETIGT` while the market considers
-//! supply started. Each test fails the work once, then redelivers the same
-//! CloudEvent and expects the work done.
+//! Receiving a CloudEvent commits its source-scoped marker with all of its contract writes.
 #![expect(
     clippy::disallowed_methods,
     reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
@@ -22,9 +15,9 @@ use super::dispatch_integration::{PgContainer, make_kunde, pg_container, vertrag
 const SCHEMA: &str = include_str!("../../migrations/0001_schema.sql");
 const TENANT: &str = "9800000000023";
 
-async fn test_pool() -> Option<(PgPool, PgContainer)> {
-    let (url, container) = pg_container().await?;
-    let pool = PgPool::connect(&url).await.ok()?;
+async fn test_pool() -> (PgPool, PgContainer) {
+    let (url, container) = pg_container().await.expect("PostgreSQL container");
+    let pool = PgPool::connect(&url).await.expect("PostgreSQL connection");
     sqlx::raw_sql(SCHEMA)
         .execute(&pool)
         .await
@@ -32,7 +25,7 @@ async fn test_pool() -> Option<(PgPool, PgContainer)> {
     mako_service::outbox::ensure_schema(&pool)
         .await
         .expect("outbox schema");
-    Some((pool, container))
+    (pool, container)
 }
 
 fn app(pool: &PgPool) -> axum::Router {
@@ -83,9 +76,7 @@ async fn sql(pool: &PgPool, stmt: &'static str) {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_confirmation_that_fails_once_is_applied_on_redelivery() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let kunde = make_kunde(&pool, TENANT).await;
     let created =
         pg::insert_versorgungsvertrag(&pool, kunde, TENANT, TENANT, &vertrag_input("C-IN"))
@@ -135,9 +126,7 @@ async fn a_confirmation_that_fails_once_is_applied_on_redelivery() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_accepted_angebot_that_fails_once_is_contracted_on_redelivery() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let angebot_id = uuid::Uuid::new_v4();
     let ce = serde_json::json!({
         "specversion": "1.0",
@@ -150,13 +139,21 @@ async fn an_accepted_angebot_that_fails_once_is_contracted_on_redelivery() {
             "angebotsnummer": "A-1",
             "interessent_name": "Muster GmbH",
             "lieferbeginn": "2027-01-01",
+            "positionen": [
+                {"standort_bezeichnung":"A","sparte":"STROM","product_code":"ONE"},
+                {"standort_bezeichnung":"B","sparte":"STROM","product_code":"TWO"}
+            ],
             "laufzeit_monate": 12,
         },
     });
 
+    assert_eq!(
+        post(&pool, "/api/v1/events", &ce).await,
+        StatusCode::BAD_REQUEST
+    );
     sql(
         &pool,
-        "ALTER TABLE rahmenvertraege RENAME TO rahmenvertraege_away",
+        "ALTER TABLE versorgungsvertraege ADD CONSTRAINT reject_second_site CHECK (standort_bezeichnung <> 'B')",
     )
     .await;
     assert!(
@@ -164,9 +161,18 @@ async fn an_accepted_angebot_that_fails_once_is_contracted_on_redelivery() {
             .await
             .is_server_error()
     );
+    let counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM received_events), (SELECT count(*) FROM kunden),
+                (SELECT count(*) FROM rahmenvertraege), (SELECT count(*) FROM versorgungsvertraege),
+                (SELECT count(*) FROM event_outbox)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(counts, (0, 0, 0, 0, 0));
     sql(
         &pool,
-        "ALTER TABLE rahmenvertraege_away RENAME TO rahmenvertraege",
+        "ALTER TABLE versorgungsvertraege DROP CONSTRAINT reject_second_site",
     )
     .await;
 
@@ -175,6 +181,28 @@ async fn an_accepted_angebot_that_fails_once_is_contracted_on_redelivery() {
         StatusCode::CREATED,
         "the redelivery must contract the Angebot, not be deduplicated away"
     );
+    let mut another = ce.clone();
+    let another_offer = uuid::Uuid::new_v4().to_string();
+    another["source"] = serde_json::json!("urn:productd:second");
+    another["subject"] = serde_json::json!(another_offer);
+    another["data"]["angebot_id"] = serde_json::json!(another_offer);
+    another["data"]["angebotsnummer"] = serde_json::json!("A-2");
+    let route = "/api/v1/webhooks/angebot";
+    let (first, replay) = tokio::join!(post(&pool, route, &another), post(&pool, route, &another));
+    let mut statuses = [first.as_u16(), replay.as_u16()];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 201]);
+    let counts: (i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM received_events), (SELECT count(*) FROM versorgungsvertraege)").fetch_one(&pool).await.unwrap();
+    assert_eq!(counts, (2, 4));
+    for invalid in [
+        serde_json::json!({"id":"1"}),
+        serde_json::json!({"source":"/mako","id":"a".repeat(257)}),
+    ] {
+        assert_eq!(
+            post(&pool, "/api/v1/events", &invalid).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
     let n: i64 =
         sqlx::query_scalar("SELECT count(*) FROM rahmenvertraege WHERE erp_rahmenvertrag_id = $1")
             .bind(angebot_id.to_string())
@@ -197,9 +225,7 @@ async fn an_accepted_angebot_that_fails_once_is_contracted_on_redelivery() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_confirmation_sends_the_contracts_verbraucher_status() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let kunde = make_kunde(&pool, TENANT).await;
     for (n, status) in [Some(false), Some(true), None].into_iter().enumerate() {
         let mut input = vertrag_input(&format!("C-VB-{n}"));
@@ -246,9 +272,7 @@ async fn a_confirmation_sends_the_contracts_verbraucher_status() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_grid_operators_answer_is_announced_with_the_callers_reference() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let kunde = make_kunde(&pool, TENANT).await;
     for (reference, process, data) in [
         (
@@ -296,19 +320,17 @@ async fn the_grid_operators_answer_is_announced_with_the_callers_reference() {
     };
     let confirmed = event(mako_events::vertrag::LIEFERBEGINN_BESTAETIGT).await;
     assert_eq!(confirmed.len(), 1, "{confirmed:?}");
-    let data = &confirmed[0]["data"];
+    let data = &confirmed[0]["data"]["extensions"]["de.mako"];
     assert_eq!(data["erp_contract_id"], "C-OK");
-    assert_eq!(data["kunden_id"], kunde.to_string());
+    assert_eq!(data["customer_id"], kunde.to_string());
     assert_eq!(data["malo_id"], "51238696012");
     assert!(data["lieferbeginn"].is_string() && data["komp_id"].is_string());
     assert_eq!(confirmed[0]["subject"], data["vertrag_id"]);
-    assert!(
-        confirmed[0]["dataschema"]
-            .as_str()
-            .is_some_and(|s| s.ends_with("de.mako.vertrag.lieferbeginn.bestaetigt.json")),
-        "{}",
-        confirmed[0]
+    assert_eq!(
+        confirmed[0]["dataschema"],
+        "urn:open-utility-stack:product-lifecycle:1"
     );
+    assert_eq!(confirmed[0]["data"]["state"], "pendingActive");
 
     let refused = event(mako_events::vertrag::LIEFERBEGINN_ABGELEHNT).await;
     assert_eq!(refused.len(), 1, "{refused:?}");

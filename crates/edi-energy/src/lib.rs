@@ -24,7 +24,7 @@
 //! validated ([`Error::ProfileNotFound`]); [`Profile::from_json`] loads a
 //! profile from any source into a [`ReleaseRegistry`] of your own.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![warn(clippy::pedantic)]
 #![expect(

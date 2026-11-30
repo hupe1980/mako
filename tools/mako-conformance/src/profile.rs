@@ -192,9 +192,9 @@ impl Profile {
             .map(|(name, content)| {
                 (
                     name.clone(),
-                    content
-                        .as_ref()
-                        .map(|text| format!("sha256:{:x}", Sha256::digest(text.as_bytes()))),
+                    content.as_ref().map(|text| {
+                        format!("sha256:{}", hex::encode(Sha256::digest(text.as_bytes())))
+                    }),
                 )
             })
             .collect();
@@ -219,7 +219,7 @@ fn fingerprint(inputs: &BTreeMap<String, Option<String>>) -> String {
             hash.update(text.as_bytes());
         }
     }
-    format!("sha256:{:x}", hash.finalize())
+    format!("sha256:{}", hex::encode(hash.finalize()))
 }
 
 #[cfg(test)]

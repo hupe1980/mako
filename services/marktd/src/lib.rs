@@ -1,6 +1,6 @@
 //! `marktd` library root — exposes all modules for both `main.rs` and tests.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 #![expect(
     missing_docs,
     reason = "publish = false: a daemon's library exists for its binary and its tests, not as an API"
@@ -10,6 +10,7 @@ pub mod bundesland;
 pub mod config;
 pub mod consent_lifecycle;
 pub mod daemon;
+pub mod events;
 pub mod handlers;
 pub mod mcp_server;
 pub mod metrics;

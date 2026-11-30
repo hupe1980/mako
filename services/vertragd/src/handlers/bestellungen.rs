@@ -21,7 +21,8 @@ use super::{CedarEnforcer, Ctx, authorize, ok, require_vertrag};
 use crate::events;
 use crate::{
     bestellung::{
-        self, BestellungInput, DokumentArt, Wiederholung, fehlende_angaben, idempotency_codes,
+        self, BestellungInput, DokumentArt, SupplyItem, Wiederholung, fehlende_angaben,
+        idempotency_codes,
     },
     config::{LieferbeginnInWiderrufsfrist, Vertragsschluss},
     dokumente::{self, PartyView},
@@ -162,7 +163,7 @@ pub async fn get_rechtsdokument(
     post,
     path = "/api/v1/bestellungen",
     tag = "bestellungen",
-    request_body(content = serde_json::Value, description = "`BestellungInput`"),
+    request_body(content = BestellungInput, description = "One frozen offer and its original supply points"),
     responses(
         (status = 201, body = serde_json::Value),
         (status = 202, body = serde_json::Value),
@@ -242,12 +243,12 @@ pub async fn bestellen(
         Err(e) => return Err(internal(e)),
     };
 
-    enqueue_bestell_event(
-        &mut tx,
-        &ctx,
-        &input.bestellreferenz,
-        bestellung_id,
-        &events::BestellungEingegangen {
+    let event = events::checkout_event(
+        ctx.tenant(),
+        &input.items,
+        jetzt,
+        input.single_location(),
+        events::BestellungEingegangen {
             bestellung_id,
             bestellreferenz: input.bestellreferenz.clone(),
             bestellnachweis: events::Bestellnachweis {
@@ -257,7 +258,10 @@ pub async fn bestellen(
             eingegangen_am: dokumente::berlin_iso(jetzt),
         },
     )
-    .await?;
+    .map_err(internal)?;
+    mako_service::outbox::enqueue(&mut tx, &event)
+        .await
+        .map_err(internal)?;
 
     let (status, antwort) = match regel {
         Vertragsschluss::MitBestellung => {
@@ -402,11 +406,14 @@ async fn pruefe_bestellung(
             "zugelassen": ctx.cfg.policy.bestellbutton_beschriftungen,
         })));
     }
-    if let Some(malo) = input.kunde.malo_id.as_deref()
-        && malo.parse::<rubo4e::identifiers::MaloId>().is_err()
+    if let Some(malo) = input
+        .items
+        .iter()
+        .filter_map(|i| i.malo_id.as_deref())
+        .find(|m| m.parse::<rubo4e::identifiers::MaloId>().is_err())
     {
         return Err(
-            ApiError::unprocessable("kunde.malo_id fails its check digit")
+            ApiError::unprocessable("item malo_id fails its check digit")
                 .with_code("malo_id_ungueltig")
                 .with_fields(serde_json::json!({ "malo_id": malo })),
         );
@@ -427,6 +434,12 @@ async fn pruefe_bestellung(
             ApiError::unprocessable("productd holds no Endkunden-Angebot with this id")
                 .with_code("angebot_unbekannt")
         })?;
+    if angebot.id != input.angebot_ref.id || angebot.lf_mp_id != ctx.cfg.lf_mp_id {
+        return Err(ApiError::unprocessable(
+            "the offer must belong to the supplier accepting this order",
+        )
+        .with_code("offer_identity_mismatch"));
+    }
     // The Preisblatt shown is the product version the offer priced.
     let preisblatt_falsch: Vec<String> = input
         .dokumente
@@ -444,7 +457,11 @@ async fn pruefe_bestellung(
     if let Some(a) = endkunden_angebot::pruefe(
         &angebot,
         &input.angebot_ref.sha256,
-        input.kunde.malo_id.as_deref(),
+        &input
+            .items
+            .iter()
+            .map(|i| (i.id.as_str(), i.malo_id.as_deref()))
+            .collect::<Vec<_>>(),
         input.gewuenschter_lieferbeginn,
         jetzt,
     ) {
@@ -461,23 +478,29 @@ async fn pruefe_bestellung(
                 })),
             Abweichung::MaloId => ApiError::unprocessable("the order's MaLo-ID is not the offer's")
                 .with_code("malo_id_abweichend")
-                .with_fields(serde_json::json!({ "angebot_malo_id": angebot.malo_id })),
+                .with_fields(serde_json::json!({ "offer_items": angebot.items.iter().map(|i|(&i.id,&i.malo_id)).collect::<Vec<_>>() })),
             Abweichung::LieferbeginnZuFrueh(_) => lieferbeginn_zu_frueh(fruehestens),
         });
     }
     if input.gewuenschter_lieferbeginn < fruehestens {
         return Err(lieferbeginn_zu_frueh(fruehestens));
     }
-    komponente(input, &angebot)
-        .pruefe_vertriebsangaben("SONDERVERTRAG", vertragsschluss)
-        .map_err(|a| ApiError::unprocessable(a.message).with_code(a.code))?;
-    let fehlend = anmeldung_fehlend(input, &angebot);
-    if !fehlend.is_empty() {
-        return Err(
-            ApiError::unprocessable("the Anmeldung needs facts the order does not state")
-                .with_code("anmeldedaten_unvollstaendig")
-                .with_fields(serde_json::json!({ "fehlend": fehlend })),
-        );
+    for (item, component) in input.items.iter().zip(components(input, &angebot)?) {
+        component
+            .pruefe_vertriebsangaben("SONDERVERTRAG", vertragsschluss)
+            .map_err(|a| {
+                ApiError::unprocessable(a.message)
+                    .with_code(a.code)
+                    .with_fields(serde_json::json!({"item_id":item.id}))
+            })?;
+        let fehlend = anmeldung_fehlend(input, &component);
+        if !fehlend.is_empty() {
+            return Err(
+                ApiError::unprocessable("the supply point lacks registration details")
+                    .with_code("anmeldedaten_unvollstaendig")
+                    .with_fields(serde_json::json!({"item_id":item.id,"fehlend":fehlend})),
+            );
+        }
     }
     Ok((angebot, raw))
 }
@@ -589,10 +612,11 @@ fn fruehestens_fuer(
     fruehester_lieferbeginn(
         ctx.cfg.policy.lieferbeginn_in_widerrufsfrist.get(),
         sparte,
-        input
-            .anmeldung
-            .lieferbeginn_anlass
-            .is_none_or(|a| a == crate::domain::Lieferbeginnanlass::Wechsel),
+        input.items.iter().any(|item| {
+            item.anmeldung
+                .lieferbeginn_anlass
+                .is_none_or(|a| a == crate::domain::Lieferbeginnanlass::Wechsel)
+        }),
         input.verbraucher,
         input.lieferung_in_widerrufsfrist_verlangt.verlangt,
         input.belehrung_angezeigt,
@@ -601,35 +625,59 @@ fn fruehestens_fuer(
 }
 
 /// The supply component an order concludes into.
-fn komponente(input: &BestellungInput, angebot: &EndkundenAngebot) -> pg::CreateKomponenteInput {
-    let a = &input.anmeldung;
+fn components(
+    input: &BestellungInput,
+    offer: &EndkundenAngebot,
+) -> ApiResult<Vec<pg::CreateKomponenteInput>> {
+    let points: std::collections::HashMap<_, _> =
+        offer.items.iter().map(|p| (p.id.as_str(), p)).collect();
+    input
+        .items
+        .iter()
+        .map(|item| {
+            let point = points.get(item.id.as_str()).ok_or_else(|| {
+                ApiError::unprocessable("the frozen offer lacks the ordered point")
+                    .with_code("malo_id_abweichend")
+            })?;
+            Ok(component(input, item, offer, point))
+        })
+        .collect()
+}
+
+fn component(
+    input: &BestellungInput,
+    item: &SupplyItem,
+    angebot: &EndkundenAngebot,
+    point: &endkunden_angebot::PricedPoint,
+) -> pg::CreateKomponenteInput {
+    let a = &item.anmeldung;
     pg::CreateKomponenteInput {
         sparte: angebot.sparte.clone(),
-        malo_id: input.kunde.malo_id.clone(),
+        malo_id: point.malo_id.clone(),
         melo_id: None,
-        nb_mp_id: Some(angebot.nb_mp_id.clone()),
+        nb_mp_id: Some(point.nb_mp_id.clone()),
         bilanzkreis: a.bilanzkreis.clone(),
         product_code: angebot.product_code.clone(),
         lieferbeginn: input.gewuenschter_lieferbeginn,
         lieferende: None,
-        jahresverbrauch_kwh: angebot.verbrauch_kwh.parse().ok(),
+        jahresverbrauch_kwh: Some(point.verbrauch_kwh),
         lieferbeginn_anlass: a.lieferbeginn_anlass,
         netznutzungsvertrag: a.netznutzungsvertrag,
         netznutzung_zahler: a.netznutzung_zahler,
         gemeinderabatt_prozent: a.gemeinderabatt_prozent,
         enfg_grundlage: a.enfg_grundlage.clone(),
         enfg_grund: a.enfg_grund.clone(),
+        sharing_community_id: a.sharing_community_id.clone(),
         fulfillment_data: None,
-        sect14a: input.sect14a.clone(),
-        vorversorger: input.vorversorger.clone(),
-        kuendigung_beim_vorversorger: input.kuendigung_beim_vorversorger.clone(),
+        sect14a: item.sect14a.clone(),
+        vorversorger: item.vorversorger.clone(),
+        kuendigung_beim_vorversorger: item.kuendigung_beim_vorversorger.clone(),
     }
 }
 
 /// Every Anmeldung fact the order does not state — the contract would be
 /// refused on insert otherwise.
-fn anmeldung_fehlend(input: &BestellungInput, angebot: &EndkundenAngebot) -> Vec<String> {
-    let k = komponente(input, angebot);
+fn anmeldung_fehlend(input: &BestellungInput, k: &pg::CreateKomponenteInput) -> Vec<String> {
     let gp = input.kunde.geschaeftspartner.canonical_json().ok();
     let kunde = pg::KundeAnmeldedaten {
         haushaltskunde: input
@@ -671,7 +719,7 @@ fn productd(ctx: &Ctx) -> ApiResult<ProductdClient> {
 /// What concluding an order produced.
 struct Abschluss {
     vertrag_id: Uuid,
-    kunden_id: Uuid,
+    customer_id: Uuid,
     vertrags_nr: String,
     am: OffsetDateTime,
     widerrufsfrist: Option<mako_fristen::vorlauf::Widerrufsfrist>,
@@ -683,7 +731,7 @@ impl Abschluss {
             "bestellung_id": bestellung_id,
             "status": "ANGENOMMEN",
             "vertrag_id": self.vertrag_id,
-            "kunden_id": self.kunden_id,
+            "customer_id": self.customer_id,
             "vertrags_nr": self.vertrags_nr,
             "vertragsschluss_am": dokumente::berlin_iso(self.am),
             "bestellnachweis": { "id": nachweis.id(), "sha256": nachweis.sha256() },
@@ -720,11 +768,11 @@ async fn schliesse_vertrag(
     bonitaet_ref: Option<&str>,
 ) -> ApiResult<Abschluss> {
     let tenant = ctx.tenant();
-    let kunden_id = store::insert_bestellkunde(&mut *tx, tenant, &input.kunde)
+    let customer_id = store::insert_bestellkunde(&mut *tx, tenant, &input.kunde)
         .await
         .map_err(internal)?
         .ok_or_else(|| {
-            ApiError::unprocessable("kunde.kunden_id names no Kunde of this deployment")
+            ApiError::unprocessable("kunde.customer_id names no Kunde of this deployment")
                 .with_code("kunde_unbekannt")
         })?;
     let vertrag_input = pg::CreateVersorgungsvertragInput {
@@ -745,13 +793,13 @@ async fn schliesse_vertrag(
         zahlungsziel_tage: None,
         erp_contract_id: None,
         notizen: None,
-        komponenten: vec![komponente(input, angebot)],
+        komponenten: components(input, angebot)?,
         eog_quelle: None,
     };
     let online = OnlineVertragsschluss::new(nachweis, am);
     let inserted = pg::insert_versorgungsvertrag_tx(
         &mut *tx,
-        kunden_id,
+        customer_id,
         tenant,
         &ctx.cfg.lf_mp_id,
         &vertrag_input,
@@ -759,6 +807,15 @@ async fn schliesse_vertrag(
     )
     .await
     .map_err(internal)?;
+    for (item, component) in input.items.iter().zip(&inserted.komponenten) {
+        sqlx::query("UPDATE vertragskomponenten SET order_item_id=$3 WHERE id=$1 AND tenant=$2")
+            .bind(component.id)
+            .bind(tenant)
+            .bind(&item.id)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+    }
     store::annehmen(&mut *tx, tenant, bestellung_id, inserted.id, bonitaet_ref)
         .await
         .map_err(internal)?;
@@ -769,28 +826,33 @@ async fn schliesse_vertrag(
         .then(|| mako_fristen::vorlauf::widerrufsfrist(schluss, nachweis.belehrung_am(), CAL));
     let abschluss = Abschluss {
         vertrag_id: inserted.id,
-        kunden_id,
+        customer_id,
         vertrags_nr: inserted.vertrags_nr.clone(),
         am,
         widerrufsfrist,
     };
 
-    enqueue_bestell_event(
-        &mut *tx,
-        ctx,
-        &input.bestellreferenz,
-        bestellung_id,
-        &events::BestellungAngenommen {
+    let accepted = events::accepted_events(
+        tenant,
+        &input.items,
+        am,
+        &inserted.komponenten,
+        events::BestellungAngenommen {
             bestellung_id,
             bestellreferenz: input.bestellreferenz.clone(),
             vertrag_id: inserted.id,
-            kunden_id,
+            customer_id,
             vertrags_nr: inserted.vertrags_nr,
             vertragsschluss_am: dokumente::berlin_iso(am),
             widerrufsfrist: widerrufsfrist.map(fristdaten),
         },
     )
-    .await?;
+    .map_err(internal)?;
+    for event in &accepted {
+        mako_service::outbox::enqueue(&mut *tx, event)
+            .await
+            .map_err(internal)?;
+    }
 
     owe_documents(&mut *tx, ctx, input, angebot, &abschluss).await?;
     Ok(abschluss)
@@ -812,29 +874,48 @@ async fn owe_documents(
         .map_err(internal)?;
     let empfaenger = dokumente::empfaenger(&gp, input.kunde.email.as_deref());
     let datum = mako_fristen::heute().to_string();
-    let verbrauchsstelle = input.kunde.malo_id.as_deref().map_or_else(
-        || {
-            empfaenger
-                .postal_address()
-                .map_or_else(String::new, |a| a.to_string())
-        },
-        |m| format!("Marktlokation {m}"),
-    );
-    let preise: Vec<dokumente::PreisZeile> = angebot
-        .preise
+    let address = empfaenger
+        .postal_address()
+        .map(|a| a.to_string())
+        .unwrap_or_default();
+    let label = |point: &endkunden_angebot::PricedPoint| {
+        point
+            .malo_id
+            .as_ref()
+            .map(|m| format!("Marktlokation {m}"))
+            .unwrap_or_else(|| format!("{} ({address})", point.id))
+    };
+    let verbrauchsstelle = angebot
+        .items
         .iter()
-        .map(|p| dokumente::PreisZeile {
-            bezeichnung: p.bezeichnung.clone(),
-            einheit: p.einheit.clone(),
-            wert: p.wert.clone(),
+        .map(label)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let preise = angebot
+        .items
+        .iter()
+        .flat_map(|point| {
+            point
+                .preise
+                .iter()
+                .map(|p| dokumente::PreisZeile {
+                    bezeichnung: if angebot.items.len() > 1 {
+                        format!("{} · {}", label(point), p.bezeichnung)
+                    } else {
+                        p.bezeichnung.clone()
+                    },
+                    einheit: p.einheit.clone(),
+                    wert: p.wert.clone(),
+                })
+                .collect::<Vec<_>>()
         })
-        .collect();
+        .collect::<Vec<_>>();
     let kuendigungsfrist = match input.kuendigungsfrist_monate {
         1 => "1 Monat".to_owned(),
         n => format!("{n} Monate"),
     };
     let subject = abschluss.vertrag_id.to_string();
-    let malo = input.kunde.malo_id.as_deref();
+    let malo = input.single_location();
     let info = &input.angezeigte_informationen;
 
     let vz = dokumente::VertragszusammenfassungView {
@@ -940,22 +1021,6 @@ async fn rechtsdokument_text(
         .map_err(internal)?
         .ok_or_else(|| internal(anyhow::anyhow!("{} {sha} not held", art.as_db())))?;
     String::from_utf8(row.inhalt).map_err(internal)
-}
-
-/// Enqueue a `de.mako.vertrag.bestellung.*` / `de.mako.vertrag.widerruf.*` CloudEvent
-/// whose `subject` is the partner's `bestellreferenz`.
-async fn enqueue_bestell_event<P: mako_service::EventPayload>(
-    tx: &mut sqlx::PgConnection,
-    ctx: &Ctx,
-    bestellreferenz: &str,
-    bestellung_id: Uuid,
-    payload: &P,
-) -> ApiResult<()> {
-    let ce = events::typed_bestell_event(bestellreferenz, bestellung_id, ctx.tenant(), payload)
-        .map_err(internal)?;
-    mako_service::outbox::enqueue(&mut *tx, &ce)
-        .await
-        .map_err(|e| ApiError::Internal(e.into()))
 }
 
 // ── Acceptance (`mit_annahme`) ────────────────────────────────────────────────
@@ -1066,18 +1131,22 @@ pub async fn ablehnen(
     store::schliessen(&mut tx, ctx.tenant(), id, "ABGELEHNT", Some(&body.grund))
         .await
         .map_err(internal)?;
-    enqueue_bestell_event(
-        &mut tx,
-        &ctx,
-        &b.bestellreferenz,
-        id,
-        &events::BestellungAbgelehnt {
+    let input: BestellungInput = serde_json::from_value(b.auftrag).map_err(internal)?;
+    let event = events::checkout_event(
+        ctx.tenant(),
+        &input.items,
+        OffsetDateTime::now_utc(),
+        input.single_location(),
+        events::BestellungAbgelehnt {
             bestellung_id: id,
             bestellreferenz: b.bestellreferenz.clone(),
             grund: body.grund.clone(),
         },
     )
-    .await?;
+    .map_err(internal)?;
+    mako_service::outbox::enqueue(&mut tx, &event)
+        .await
+        .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     ok(serde_json::json!({ "bestellung_id": id, "status": "ABGELEHNT" }))
 }
@@ -1308,7 +1377,7 @@ pub async fn widerruf_bestellung(
     )
     .await
     .map_err(internal)?;
-    widerruf_folgen(&mut tx, &ctx, &b, &w, &input, &b.bestellreferenz).await?;
+    widerruf_folgen(&mut tx, &ctx, &b, &w, &input, &b.bestellreferenz, None).await?;
     tx.commit().await.map_err(internal)?;
     Ok((
         StatusCode::CREATED,
@@ -1359,19 +1428,6 @@ async fn widerruf_des_vertrags(
         )
         .with_code("kein_widerrufsrecht"));
     }
-    if let Some(w) = store::fetch_rechtzeitiger_widerruf(
-        &ctx.pool,
-        ctx.tenant(),
-        store::WiderrufGegenstand::Vertrag(vertrag_id),
-    )
-    .await
-    .map_err(internal)?
-    {
-        return Ok((
-            StatusCode::OK,
-            Json(serde_json::json!(widerruf_antwort(&w))),
-        ));
-    }
     let schluss_am = vertrag.vertragsschluss_am.ok_or_else(|| {
         internal(anyhow::anyhow!(
             "online contract {vertrag_id} has no Vertragsschluss"
@@ -1395,12 +1451,33 @@ async fn widerruf_des_vertrags(
     let jetzt = OffsetDateTime::now_utc();
 
     let mut tx = ctx.pool.begin().await.map_err(internal)?;
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM versorgungsvertraege WHERE id = $1 AND tenant = $2 FOR UPDATE",
+    )
+    .bind(vertrag_id)
+    .bind(ctx.tenant())
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+    if let Some(w) = store::fetch_rechtzeitiger_widerruf(
+        &mut *tx,
+        ctx.tenant(),
+        store::WiderrufGegenstand::Vertrag(vertrag_id),
+    )
+    .await
+    .map_err(internal)?
+    {
+        return Ok((
+            StatusCode::OK,
+            Json(serde_json::json!(widerruf_antwort(&w))),
+        ));
+    }
     let (wirkung, lieferende, wertersatz) = if rechtzeitig {
-        let komponenten = pg::list_komponenten(&ctx.pool, vertrag_id)
+        let komponenten = pg::list_komponenten(&mut *tx, vertrag_id)
             .await
             .map_err(internal)?;
         let lieferbeginn = komponenten.iter().map(|k| k.lieferbeginn).min();
-        match vertrag.status.as_str() {
+        match status.as_str() {
             "ANGELEGT" | "IN_BEARBEITUNG" => {
                 pg::storniere_vertrag_tx(&mut tx, vertrag_id, ctx.tenant())
                     .await
@@ -1457,7 +1534,14 @@ async fn widerruf_des_vertrags(
     )
     .await
     .map_err(internal)?;
-    widerruf_folgen(&mut tx, ctx, b, &w, input, &vertrag.vertrags_nr).await?;
+    let previous = match status.as_str() {
+        "ANGELEGT" | "IN_BEARBEITUNG" => Some(events::PreviousState::Created),
+        "AKTIV" => Some(events::PreviousState::Active),
+        "TEILERFUELLUNG" => Some(events::PreviousState::PendingActive),
+        "GEKÜNDIGT" => Some(events::PreviousState::PendingTerminate),
+        _ => None,
+    };
+    widerruf_folgen(&mut tx, ctx, b, &w, input, &vertrag.vertrags_nr, previous).await?;
     tx.commit().await.map_err(internal)?;
     if rechtzeitig {
         Ok((
@@ -1505,20 +1589,22 @@ async fn widerruf_folgen(
     w: &store::WiderrufRow,
     input: &WiderrufInput,
     vertragsnummer: &str,
+    previous: Option<events::PreviousState>,
 ) -> ApiResult<()> {
-    enqueue_bestell_event(
-        &mut *tx,
-        ctx,
-        &b.bestellreferenz,
-        b.id,
-        &events::WiderrufEingegangen {
-            bestellung_id: b.id,
-            bestellreferenz: b.bestellreferenz.clone(),
-            vertrag_id: w.vertrag_id,
-            widerruf: widerruf_antwort(w),
-        },
-    )
-    .await?;
+    let fact = events::WiderrufEingegangen {
+        bestellung_id: b.id,
+        bestellreferenz: b.bestellreferenz.clone(),
+        vertrag_id: w.vertrag_id,
+        widerruf: widerruf_antwort(w),
+    };
+    for event in events::withdrawal_events(tx, ctx.tenant(), b, w, previous, fact)
+        .await
+        .map_err(internal)?
+    {
+        mako_service::outbox::enqueue(tx, &event)
+            .await
+            .map_err(internal)?;
+    }
     let empfaenger = PartyView {
         name: Some(input.name.clone()),
         email: Some(input.bestaetigung_an.clone()),

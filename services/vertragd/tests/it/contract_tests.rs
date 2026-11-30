@@ -166,11 +166,14 @@ fn an_emitted_event_correlates_on_the_contract_it_belongs_to() {
     let event = typed_event(
         vertrag_id,
         "9900357000004",
-        &vertragd::events::Aktiv { vertrag_id },
+        &vertragd::events::PreisgarantieHinterlegt {
+            vertrag_id,
+            preisgarantie_bis: None,
+        },
     )
     .expect("typed event");
     let json = serde_json::to_value(&event).expect("serialise");
-    assert_eq!(json["type"], mako_events::vertrag::AKTIV);
+    assert_eq!(json["type"], mako_events::vertrag::PREISGARANTIE_HINTERLEGT);
     assert_eq!(json["subject"], vertrag_id.to_string());
     assert_eq!(json["tenantid"], "9900357000004");
     assert_eq!(
@@ -183,11 +186,12 @@ fn an_emitted_event_correlates_on_the_contract_it_belongs_to() {
 fn an_order_event_keeps_the_partners_reference_and_schema() {
     let id = uuid::Uuid::new_v4();
     let reference = "reference-order";
-    let event = vertragd::events::typed_bestell_event(
-        reference,
-        id,
+    let event = vertragd::events::checkout_event(
         "conformance-stadtwerk",
-        &vertragd::events::BestellungAbgelehnt {
+        &[serde_json::from_value(serde_json::json!({"id":"supply-1","anmeldung":{}})).unwrap()],
+        time::OffsetDateTime::UNIX_EPOCH,
+        None,
+        vertragd::events::BestellungAbgelehnt {
             bestellung_id: id,
             bestellreferenz: reference.to_owned(),
             grund: "refused".to_owned(),
@@ -199,7 +203,7 @@ fn an_order_event_keeps_the_partners_reference_and_schema() {
     assert_eq!(event.ce_type, mako_events::vertrag::BESTELLUNG_ABGELEHNT);
     assert_eq!(
         event.dataschema,
-        Some(mako_service::cloudevent::schema_url(&event.ce_type))
+        Some("urn:open-utility-stack:order:1".into())
     );
 }
 

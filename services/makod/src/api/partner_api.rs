@@ -181,6 +181,7 @@ pub(crate) async fn handle_list(
 #[utoipa::path(
     get,
     path = "/admin/partners/{mp_id}",
+    operation_id = "get_partner",
     tag = "admin",
     params(("mp_id" = String, Path, description = "Marktpartner-ID")),
     responses(
@@ -249,6 +250,7 @@ fn insecure_delivery_channel(record: &PartnerRecord) -> Option<(&str, &str)> {
 #[utoipa::path(
     put,
     path = "/admin/partners/{mp_id}",
+    operation_id = "put_partner",
     tag = "admin",
     params(("mp_id" = String, Path, description = "Marktpartner-ID")),
     request_body(content = Object, description = "A full `PartnerRecord`", content_type = "application/json"),
@@ -312,6 +314,7 @@ pub(crate) async fn handle_put(
 #[utoipa::path(
     delete,
     path = "/admin/partners/{mp_id}",
+    operation_id = "delete_partner",
     tag = "admin",
     params(("mp_id" = String, Path, description = "Marktpartner-ID")),
     responses(

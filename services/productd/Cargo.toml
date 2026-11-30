@@ -20,6 +20,7 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
+hex.workspace = true
 mako-fristen = { workspace = true }
 mako-events = { workspace = true }
 # `oidc` implies `cedar`, which is what `policies/productd.cedar` and the
@@ -54,7 +55,7 @@ tracing      = "0.1"
 anyhow       = "1"
 tokio-util   = { workspace = true }
 # The Endkunden-Angebot's content hash: SHA-256 over RFC 8785 canonical JSON.
-sha2         = "0.10"
+sha2         = "0.11"
 serde_jcs    = "0.1"
 
 [dev-dependencies]

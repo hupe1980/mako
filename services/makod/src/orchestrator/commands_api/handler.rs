@@ -354,6 +354,21 @@ pub(crate) async fn handle_command(
                 .with_code("invalid_payload")
                 .into_response();
         }
+        Err(DispatchError::MarketReferenceMismatch {
+            ambiguous,
+            candidates,
+        }) => {
+            let error = if ambiguous {
+                ApiError::conflict("Select one open market transaction")
+                    .with_code("market_reference_ambiguous")
+            } else {
+                ApiError::not_found("No open market transaction matches the supplied reference")
+                    .with_code("market_reference_not_found")
+            };
+            return error
+                .with_fields(serde_json::json!({"open_references":candidates}))
+                .into_response();
+        }
         Err(DispatchError::ProcessNotFound {
             business_key,
             workflow_name,

@@ -27,6 +27,7 @@ fn projection() -> ProcessProjection {
         partner_mp_id: None,
         mdm_role: None,
         answer_context: None,
+        market_reference: None,
         eingriff: None,
         deadline_at: Some(OffsetDateTime::UNIX_EPOCH),
         deadline_source: None,

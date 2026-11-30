@@ -1,6 +1,7 @@
 //! Deliveries, imbalance and billing-period read endpoints.
 
 use super::*;
+use crate::calendar::as_time;
 
 /// Mehr-/Mindermengen are a GPKE / GaBi Gas process, not a StromNZV one.
 ///
@@ -419,8 +420,8 @@ pub(crate) async fn list_billing_periods(
 
     let limit = params.limit.unwrap_or(1000).clamp(1, 5000);
     let (Some(first), Some(last)) = (
-        metering::DayBoundary::Strom.day(from_date),
-        metering::DayBoundary::Strom.day(to_date),
+        crate::calendar::meter_date(from_date).and_then(|d| metering::DayBoundary::Strom.day(d)),
+        crate::calendar::meter_date(to_date).and_then(|d| metering::DayBoundary::Strom.day(d)),
     ) else {
         return ApiError::bad_request("the window lies outside the supported calendar")
             .into_response();
@@ -454,8 +455,8 @@ pub(crate) async fn list_billing_periods(
             &sql,
             vec![
                 datafusion::scalar::ScalarValue::Utf8(Some(resource_tenant.to_owned())),
-                ts_param(from_ts),
-                ts_param(to_ts),
+                ts_param(as_time(from_ts)),
+                ts_param(as_time(to_ts)),
             ],
         )
         .await

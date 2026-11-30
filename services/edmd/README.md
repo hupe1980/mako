@@ -8,7 +8,7 @@ serves register-projected series to billing, balancing and the API-Webdienste.
 Readings live in [`meterstore`](https://github.com/hupe1980/meterstore): a
 recent window in PostgreSQL, settled history in Apache Iceberg V2.
 
-Submit quantities with up to five decimal places. For a batch crossing the storage watermark, split at the instant in the 422 response. [Ingest and retry rules](https://hupe1980.github.io/mako/docs/services/edmd/#push-session-idempotency)
+Use RFC 3339 instants with offsets for interval boundaries. Submit quantities with up to five decimal places. For a batch crossing the storage watermark, split at the instant in the 422 response. [Ingest and retry rules](https://hupe1980.github.io/mako/docs/services/edmd/#push-session-idempotency)
 
 | | |
 |---|---|
@@ -36,7 +36,7 @@ EDMD_CONFIG=deploy/demo/edmd.toml cargo run -p edmd -- --check-config
 | `GET /api/v1/energy/{malo_id}` | the canonical register-projected series |
 | `GET /api/v1/lastgang/{malo_id}`, `/zeitreihe/{malo_id}`, `/billing-period/{malo_id}` | raw and billing reads |
 | `/api/v1/zaehlerstandsgang/{malo_id}` | Zählerstandsgang |
-| `GET /api/v1/sharing/{community_id}/allocation`, `/api/v1/sharing/participants/{malo_id}/allocation` | community and participant shares for a complete quarter-hour window |
+| `GET /api/v1/sharing/{community_id}/allocation`, `/api/v1/sharing/participants/{malo_id}/allocation` | community and participant shares for a complete quarter-hour window, optionally scoped to the contracted plant |
 | `/api/v1/reading-orders` | Ablesesteuerung |
 | `/api/v1/archive/*`, `POST /api/v1/query/sql`, `/api/v1/iceberg` | cold tier |
 | `/api/v1/smgw`, `/api/v1/surveillance/delivery` | SMGW registry, delivery surveillance |

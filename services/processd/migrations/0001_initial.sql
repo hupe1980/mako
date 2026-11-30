@@ -362,6 +362,7 @@ CREATE TABLE process_projections (
     -- (`marktrole_from_workflow`: `gpke-lf-anmeldung` → LF, `wim-*` → MSB),
     -- not the counterparty's.
     mdm_role            TEXT,
+    market_reference    JSONB CHECK (jsonb_typeof(market_reference) = 'object'),
     answer_context      TEXT CHECK (answer_context IN ('owed','expected','informational','unresolved')),
     -- The most human actor any event of the process named (CloudEvent
     -- `makoakteur`), ordered system < freigabe < freigabe-geaendert < person;

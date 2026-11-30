@@ -12,6 +12,10 @@ use super::*;
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CalculateRequest {
+    /// Set from the immutable invoice when revising its reading.
+    #[serde(skip)]
+    pub(crate) booked_tax_rates:
+        std::sync::Arc<std::collections::BTreeMap<String, rust_decimal::Decimal>>,
     pub lf_mp_id: String,
     /// §41 Abs. 1 Nr. 5 EnWG — Netzbetreiber identification on the invoice.
     ///
@@ -54,17 +58,9 @@ pub struct CalculateRequest {
     /// the paid `abschlaege` against the consumption bill.
     #[serde(default)]
     pub schlussrechnung: bool,
-    /// §13b UStG reverse charge — the supply is invoiced net (no VAT); the
-    /// recipient owes the Umsatzsteuer and the EN 16931 tax breakdown carries
-    /// an `AE` subtotal.
-    ///
-    /// **Derived automatically** from the customer master
-    /// (`vertragd kunden.stromwiederverkaeufer`, §13b Abs. 2 Nr. 5 lit. b
-    /// UStG) — this flag ORs with it: a caller can assert reverse charge for
-    /// a customer not yet flagged, but cannot switch it off for one that is,
-    /// because §13b is mandatory when its conditions are met.
+    /// Request electricity reverse charge using the issuer’s and recipient’s verified evidence.
     #[serde(default)]
-    pub reverse_charge: bool,
+    pub recipient_electricity_reseller: bool,
     /// §40b Abs. 1 EnWG — this contract is billed **monthly**.
     ///
     /// Drives the **§ 40c Abs. 2** deadline: monthly billing must reach the
@@ -120,13 +116,13 @@ pub struct CalculateRequest {
     params(
         ("malo_id" = String, Path, description = "11-digit Marktlokations-ID"),
     ),
-    request_body(content = serde_json::Value, description = "`CalculateRequest`: the period, the Lieferant and optional inputs that override what billingd reads"),
+    request_body(content = serde_json::Value, description = "Supply period, Lieferant and optional pricing inputs. Set `recipient_electricity_reseller` to request electricity reverse charge."),
     responses(
         (status = 201, description = "Calculated, persisted and announced", body = serde_json::Value),
         (status = 400, description = "Malformed period or input", body = crate::openapi::Problem),
         (status = 403, description = "Cedar `run-billing` refused", body = crate::openapi::Problem),
         (status = 409, description = "The period already carries an issued document, or the number is in use", body = crate::openapi::Problem),
-        (status = 422, description = "Well-formed, but it cannot be billed as asked — the code names the rule", body = crate::openapi::Problem),
+        (status = 422, description = "Billing refused. For RESELLER_EVIDENCE_REQUIRED, error.evidence lists each affected party and reason.", body = crate::openapi::Problem),
         (status = 502, description = "An upstream service the calculation reads did not answer", body = crate::openapi::Problem),
     )
 )]
@@ -138,8 +134,21 @@ pub async fn post_calculate(
     Path(malo_id): Path<String>,
     Json(req): Json<CalculateRequest>,
 ) -> BillingResult<impl IntoResponse> {
+    authorize(&cedar, &claims, "run-billing", &deps.cfg.tenant)?;
+    calculate(pool, deps, malo_id, req, None).await
+}
+
+pub(super) async fn calculate(
+    pool: PgPool,
+    deps: Arc<BillingDeps>,
+    malo_id: String,
+    mut req: CalculateRequest,
+    cancellation: Option<super::correction::Cancellation>,
+) -> BillingResult<(StatusCode, Json<serde_json::Value>)> {
+    if let Some(cancellation) = &cancellation {
+        req.booked_tax_rates = Arc::new(crate::rating::booked_tax_rates(&cancellation.original)?);
+    }
     let cfg = Arc::clone(&deps.cfg);
-    authorize(&cedar, &claims, "run-billing", &cfg.tenant)?;
     let (period_from, period_to) = parse_period(&req.period_from, &req.period_to)?;
     // The product assignments covering the period, each split further at every
     // statutory rate boundary inside it. A price change mid-period is billed as
@@ -164,7 +173,10 @@ pub async fn post_calculate(
     // vertragd answer the billing pipeline already needs for the §40 Abs. 1
     // contract facts. billingd holds no customer master, and a model built
     // without it carries a synthesised buyer that fails XRechnung on BR-DE-8/9.
-    let Billed { invoice: result } = dispatch_invoice_multi(
+    let Billed {
+        invoice: result,
+        rated_charges,
+    } = dispatch_invoice_multi(
         &deps,
         &legs,
         &req,
@@ -177,6 +189,9 @@ pub async fn post_calculate(
 
     // A public-law Gebühr is issued as a Bescheid beside the supply invoice,
     // under one `billingRunId` — BR-O-11 ff. forbid the two on one e-invoice.
+    let (fee_charges, rated_charges): (Vec<_>, Vec<_>) = rated_charges
+        .into_iter()
+        .partition(|line| line["tax_category"] == "O");
     let mut belege = crate::gebuehrenbescheid::trennen(result);
     crate::gebuehrenbescheid::eine_lauf_id(&mut belege);
     let bescheid = match belege.gebuehr.take() {
@@ -190,6 +205,12 @@ pub async fn post_calculate(
         None => None,
     };
     let Some(result) = belege.lieferung else {
+        if cancellation.is_some() {
+            return Err(BillingError::unprocessable(
+                "REPLACEMENT_REQUIRES_INVOICE",
+                "the replacement calculation produces only a Gebührenbescheid",
+            ));
+        }
         // The period carries nothing but Gebühren: the Bescheid is its only
         // document.
         let (g, view) = bescheid.ok_or_else(|| {
@@ -201,8 +222,8 @@ pub async fn post_calculate(
             &cfg,
             &g,
             &view,
-            &summary.product_code,
-            &summary.category,
+            (&summary.product_code, &summary.category),
+            &fee_charges,
             false,
         )
         .await
@@ -210,6 +231,13 @@ pub async fn post_calculate(
             Ok(id) => id,
             Err(e) => return Err(period_conflict(&mut tx, &cfg.tenant, e).await),
         };
+        let fee_charges: sqlx::types::Json<Vec<serde_json::Value>> = sqlx::query_scalar(
+            "SELECT rated_charges FROM billing_records WHERE id = $1 AND tenant = $2",
+        )
+        .bind(id)
+        .bind(&cfg.tenant)
+        .fetch_one(&mut *tx)
+        .await?;
         tx.commit().await?;
         return Ok((
             StatusCode::CREATED,
@@ -224,6 +252,7 @@ pub async fn post_calculate(
                 "brutto_eur": g.brutto_eur,
                 "billing_run_id": g.billing_run_id,
                 "bescheid": view,
+                "rated_charges": fee_charges,
             })),
         ));
     };
@@ -270,9 +299,27 @@ pub async fn post_calculate(
     // commits without the event (issuance waits for POST …/release).
     let rechnung_json = result.to_rechnung_json();
     let mut tx = pool.begin().await?;
+    let (correction, rated_charges, basis) = if let Some(cancellation) = &cancellation {
+        if held {
+            return Err(BillingError::conflict(
+                "REPLACEMENT_HELD",
+                "the risk gate withholds the replacement invoice",
+            ));
+        }
+        let (movements, basis) =
+            crate::rating::rerate(&cancellation.original, rated_charges, &cancellation.reason)?;
+        (
+            Some(cancellation.issue(&mut tx, &cfg, &[]).await?),
+            movements,
+            Some(basis),
+        )
+    } else {
+        (None, rated_charges, None)
+    };
     let record_id = insert_billing_record(
         &mut *tx,
         &crate::pg::NewBillingRecord {
+            rated_charges: &rated_charges,
             tenant: &cfg.tenant,
             malo_id: &malo_id,
             lf_mp_id: &req.lf_mp_id,
@@ -293,12 +340,24 @@ pub async fn post_calculate(
         Ok(id) => id,
         Err(e) => return Err(period_conflict(&mut tx, &cfg.tenant, e).await),
     };
-    if held {
+    if let Some(cancellation) = &cancellation {
+        sqlx::query(
+            "UPDATE billing_records SET replaces_record_id = $1, rating_basis = $4 WHERE id = $2 AND tenant = $3",
+        )
+        .bind(cancellation.original.id)
+        .bind(record_id)
+        .bind(&cfg.tenant)
+        .bind(basis.map(sqlx::types::Json))
+        .execute(&mut *tx)
+        .await?;
+    }
+    let rated_charges = if held {
         tracing::warn!(
             %record_id, %malo_id,
             score = assessment.as_ref().map(|a| a.score),
             "billingd: invoice HELD by risk gate — issuance requires POST …/release"
         );
+        rated_charges
     } else {
         let ce = rechnung_erstellt_ce(
             &cfg.tenant,
@@ -308,8 +367,8 @@ pub async fn post_calculate(
             &rechnung_json,
             false,
         );
-        issue_record(&mut tx, &cfg, record_id, &ce).await?;
-    }
+        issue_record(&mut tx, &cfg, record_id, &ce).await?
+    };
     persist_risk(&mut *tx, record_id, assessment.as_ref()).await?;
     // Attach the EN 16931 semantic model (the XRechnung/CII/UBL render source),
     // mapped from the invoice with full per-line VAT — not from BO4E.
@@ -320,8 +379,8 @@ pub async fn post_calculate(
             &cfg,
             g,
             view,
-            &summary.product_code,
-            &summary.category,
+            (&summary.product_code, &summary.category),
+            &fee_charges,
             held,
         )
         .await
@@ -338,24 +397,26 @@ pub async fn post_calculate(
     };
     tx.commit().await?;
 
-    Ok((
-        StatusCode::CREATED,
-        Json(serde_json::json!({
-            "id": record_id,
-            "malo_id": malo_id,
-            "rechnungsnummer": rechnungsnummer,
-            "period_from": period_from.to_string(),
-            "period_to": period_to.to_string(),
-            "netto_eur": result.netto_eur,
-            "brutto_eur": result.brutto_eur,
-            "positions_count": result.positions.len(),
-            "risk": assessment,
-            "held": held,
-            "billing_run_id": result.billing_run_id,
-            "gebuehrenbescheid": bescheid_record,
-            "rechnung": rechnung_json,
-        })),
-    ))
+    let mut document = serde_json::json!({
+        "id": record_id,
+        "malo_id": malo_id,
+        "rechnungsnummer": rechnungsnummer,
+        "period_from": period_from.to_string(),
+        "period_to": period_to.to_string(),
+        "netto_eur": result.netto_eur,
+        "brutto_eur": result.brutto_eur,
+        "positions_count": result.positions.len(),
+        "risk": assessment,
+        "held": held,
+        "billing_run_id": result.billing_run_id,
+        "gebuehrenbescheid": bescheid_record,
+        "rechnung": rechnung_json,
+        "rated_charges": rated_charges,
+    });
+    if let Some(correction) = correction {
+        document["correction"] = correction;
+    }
+    Ok((StatusCode::CREATED, Json(document)))
 }
 
 /// Turn a refused write into the answer the caller can act on.
@@ -866,6 +927,7 @@ pub async fn post_reviewed(
 
 /// Everything a dry-run produces: the engine's invoice and the period it billed.
 pub struct Preview {
+    pub rated_charges: Vec<serde_json::Value>,
     pub invoice: Invoice,
     pub period_from: time::Date,
     pub period_to: time::Date,
@@ -905,6 +967,7 @@ pub async fn compute_preview(
     crate::einvoice::pruefe_empfaengerland(&billed.invoice)?;
     Ok(Preview {
         invoice: billed.invoice,
+        rated_charges: billed.rated_charges,
         period_from,
         period_to,
     })
@@ -923,7 +986,7 @@ pub async fn compute_preview(
         (status = 200, description = "The positions, totals and warnings a run would produce; nothing persisted", body = serde_json::Value),
         (status = 400, description = "Malformed period or input", body = crate::openapi::Problem),
         (status = 403, description = "Cedar `preview-billing` refused", body = crate::openapi::Problem),
-        (status = 422, description = "Well-formed, but it cannot be billed as asked — the code names the rule", body = crate::openapi::Problem),
+        (status = 422, description = "Billing refused. For RESELLER_EVIDENCE_REQUIRED, error.evidence lists each affected party and reason.", body = crate::openapi::Problem),
         (status = 502, description = "An upstream service the calculation reads did not answer", body = crate::openapi::Problem),
     )
 )]
@@ -943,6 +1006,7 @@ pub async fn post_preview(
 pub fn preview_json(malo_id: &str, p: &Preview) -> serde_json::Value {
     serde_json::json!({
         "preview": true,
+        "rated_charges": p.rated_charges,
         "malo_id": malo_id,
         "period_from": p.period_from.to_string(),
         "period_to": p.period_to.to_string(),

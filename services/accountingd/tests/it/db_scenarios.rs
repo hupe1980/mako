@@ -2,7 +2,7 @@
 //!
 //! Every money movement now flows through the `doubleentry` ledger; these tests
 //! run against a live PostgreSQL (accountingd satellites in `public`, the ledger
-//! in the `doubleentry` schema of the same database). They are `#[ignore]` by
+//! in the `ledger` schema of the same database). They are `#[ignore]` by
 //! default and self-manage PostgreSQL via testcontainers (only a Docker daemon is
 //! required); they skip gracefully when Docker is unavailable:
 //!
@@ -54,6 +54,48 @@ pub(crate) fn uniq_malo() -> String {
     let hex = Uuid::new_v4().simple().to_string();
     let digits: String = hex.chars().filter(char::is_ascii_digit).take(10).collect();
     format!("5{digits:0<10}")
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn reopening_a_previous_ledger_schema_preserves_its_header_and_journal() {
+    let (url, _database) = pg_container().await.expect("start PostgreSQL");
+    let pool = PgPool::connect(&url).await.expect("connect to PostgreSQL");
+    let today = date!(2026 - 11 - 30);
+    let ledger = PgLedger::connect(&url, TENANT, today).await.unwrap();
+    drop(ledger);
+    let schema = || sqlx::query_scalar::<_, String>("SELECT schema_id FROM ledger.meta");
+    assert_eq!(schema().fetch_one(&pool).await.unwrap(), "doubleentry/3");
+    let journal =
+        || sqlx::query_scalar::<_, Vec<u8>>("SELECT bytes FROM ledger.leaves ORDER BY position");
+    let before = journal().fetch_all(&pool).await.unwrap();
+    assert!(!before.is_empty());
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("ALTER TABLE ledger.entries DROP COLUMN period")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE ledger.meta DISABLE TRIGGER USER")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE ledger.meta SET schema_id = 'doubleentry/2'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE ledger.meta ENABLE TRIGGER USER")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let error = PgLedger::connect(&url, TENANT, today)
+        .await
+        .err()
+        .expect("previous schema refused");
+    let source = std::error::Error::source(&error).expect("ledger store error");
+    assert!(source.to_string().contains("doubleentry/2"), "{source}");
+    assert_eq!(schema().fetch_one(&pool).await.unwrap(), "doubleentry/2");
+    assert_eq!(journal().fetch_all(&pool).await.unwrap(), before);
 }
 
 /// Duplicate CloudEvent delivery must book the receivable exactly once — the

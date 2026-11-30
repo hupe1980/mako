@@ -21,10 +21,7 @@ use axum::{
     http::StatusCode,
     response::IntoResponse,
 };
-use mako_markt::{
-    cloudevents::MarktEvent,
-    repository::{NetzzugangAntrag, NetzzugangStatus},
-};
+use mako_markt::repository::{NetzzugangAntrag, NetzzugangStatus};
 use mako_service::Json;
 use mako_service::cedar::CedarEnforcer;
 use serde::Deserialize;
@@ -43,11 +40,12 @@ async fn emit_and_commit(
     subject: String,
     data: serde_json::Value,
 ) -> Result<(), sqlx::Error> {
-    let evt = MarktEvent::new(
+    let evt = crate::events::markt_event(
         tenant,
         mako_events::markt::NETZZUGANG_ANTRAG_UPDATED,
         subject,
         data,
+        Default::default(),
     );
     crate::outbox::enqueue(&mut tx, &evt).await?;
     tx.commit().await

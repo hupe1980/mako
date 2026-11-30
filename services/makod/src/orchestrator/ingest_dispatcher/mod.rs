@@ -924,14 +924,14 @@ impl EdifactIngestDispatcher {
         if key.is_empty() {
             return None;
         }
-        let identity = self
+        let candidates = self
             .store
             .as_process_registry()
             .lookup_correlated(self.tenant_id, key)
             .await
-            .ok()?
-            .into_iter()
-            .find(|id| id.workflow_id.name.as_ref() == mako_wim::wertebestellung::WORKFLOW_NAME)?;
+            .ok()?;
+        let identity =
+            response_identity(candidates, mako_wim::wertebestellung::WORKFLOW_NAME).ok()?;
         let process = Process::<
             mako_wim::wertebestellung::WimWertebestellungWorkflow,
             Arc<SlateDbStore>,
@@ -968,9 +968,9 @@ impl EdifactIngestDispatcher {
         else {
             return;
         };
-        let Some(identity) = identities.into_iter().find(|id| {
-            id.workflow_id.name.as_ref() == mako_wim::esa_wertebestellung::WORKFLOW_NAME
-        }) else {
+        let Ok(identity) =
+            response_identity(identities, mako_wim::esa_wertebestellung::WORKFLOW_NAME)
+        else {
             return;
         };
         let process = Process::<
@@ -1106,8 +1106,17 @@ impl EdifactIngestDispatcher {
         };
         // GPKE and WiM share billing reply PIDs. The invoice number in DOC
         // selects the workflow that owns the referenced invoice.
-        let corrected = self.correlation_route(msg, workflow_name).await;
-        let effective_name = corrected.as_deref().unwrap_or(workflow_name);
+        let invoice_owners = self.invoice_owners(msg).await?;
+        let effective_name = match invoice_owners.as_slice() {
+            [] => workflow_name,
+            [owner] => owner.workflow_id.name.as_ref(),
+            _ => {
+                return Ok(IngestOutcome::Skipped {
+                    workflow_name: "invoice",
+                    reason: "ambiguous_market_reference",
+                });
+            }
+        };
         let aperak = aperak_window(
             msg.try_message_type(),
             self.aperak_sparte(msg, effective_name),
@@ -1374,26 +1383,19 @@ impl EdifactIngestDispatcher {
             .all(|mp| mp.is_some_and(|mp| registry.is_own_mp_id(mp)))
     }
 
-    async fn correlation_route(&self, msg: &AnyMessage, static_name: &str) -> Option<String> {
+    async fn invoice_owners(&self, msg: &AnyMessage) -> Result<Vec<ProcessIdentity>, EngineError> {
         let key = match msg {
             AnyMessage::Remadv(_) => rechnungssteller_key(&extract_invoice_ref_from_remadv(msg)),
             AnyMessage::Comdis(_) => rechnungsempfaenger_key(&extract_invoice_ref_from_comdis(msg)),
-            // Not a shared reply PID — the static route is authoritative.
-            _ => return None,
+            _ => return Ok(Vec::new()),
         };
         if key.is_empty() {
-            return None;
+            return Ok(Vec::new());
         }
-        let registry = self.store.as_process_registry();
-        let identities = registry
+        self.store
+            .as_process_registry()
             .lookup_correlated(self.tenant_id, &key)
             .await
-            .ok()?;
-        // The side-qualified key names exactly one billing process; route the
-        // reply to that family.
-        let owner = identities.first()?;
-        let name = owner.workflow_id.name.as_ref();
-        (name != static_name).then(|| name.to_owned())
     }
 
     /// Family router — pure routing by workflow-family name prefix.
@@ -1611,16 +1613,20 @@ impl EdifactIngestDispatcher {
             .filter(|id| id.workflow_id.name.as_ref() == workflow_name_static)
             .collect();
 
-        let resume = match occupies {
+        let eligible = match occupies {
             Some(occupies) => {
-                self.find_occupying_process::<W>(&registry, key, matching, occupies)
+                self.occupying_processes::<W>(&registry, key, matching, occupies)
                     .await?
             }
-            // No published verdict for this family — presence still means resume.
-            None => matching.into_iter().next(),
+            None => matching,
         };
-
-        if let Some(identity) = resume {
+        if eligible.len() > 1 {
+            return Ok(IngestOutcome::Skipped {
+                workflow_name: workflow_name_static,
+                reason: "ambiguous_market_reference",
+            });
+        }
+        if let Some(identity) = eligible.into_iter().next() {
             // Existing process — idempotent continuation. Any further key (the
             // Belegnummer of this inbound ORDERS) lands in the same write as the
             // events, so a later LOC-less message can resume this process by
@@ -1724,7 +1730,7 @@ impl EdifactIngestDispatcher {
         })
     }
 
-    /// Return the matched process that still occupies `key`, pruning the
+    /// Return the processes that still occupy `key`, pruning the
     /// correlation entries of those that have finished.
     ///
     /// The correlation index is **append-only** — `register_correlated` writes
@@ -1741,16 +1747,17 @@ impl EdifactIngestDispatcher {
     /// finished one must be gone before the replacement is registered.
     /// A failed prune is logged, not propagated — the verdict is already known,
     /// and the next message retries it.
-    async fn find_occupying_process<W>(
+    async fn occupying_processes<W>(
         &self,
         registry: &impl mako_engine::registry::ProcessRegistry,
         key: &str,
         candidates: Vec<ProcessIdentity>,
         occupies: Occupancy<W>,
-    ) -> Result<Option<ProcessIdentity>, EngineError>
+    ) -> Result<Vec<ProcessIdentity>, EngineError>
     where
         W: Workflow + 'static,
     {
+        let mut eligible = Vec::new();
         for identity in candidates {
             let process = Process::<W, Arc<SlateDbStore>>::from_identity(
                 Arc::clone(&self.store),
@@ -1758,7 +1765,8 @@ impl EdifactIngestDispatcher {
             );
             let process_id = process.process_id();
             if occupies(&process.state().await?) {
-                return Ok(Some(identity));
+                eligible.push(identity);
+                continue;
             }
             if let Err(e) = registry
                 .remove_correlated(self.tenant_id, key, process_id)
@@ -1773,7 +1781,7 @@ impl EdifactIngestDispatcher {
                 );
             }
         }
-        Ok(None)
+        Ok(eligible)
     }
 
     /// Look up an existing process by business key and execute the continuation
@@ -1815,25 +1823,9 @@ impl EdifactIngestDispatcher {
             .lookup_correlated(self.tenant_id, key)
             .await?;
 
-        let matching: Vec<&ProcessIdentity> = identities
-            .iter()
-            .filter(|id| id.workflow_id.name.as_ref() == workflow_name_static)
-            .collect();
-
-        let identity = match matching.first() {
-            Some(id) => (*id).clone(),
-            None => {
-                tracing::warn!(
-                    workflow_name = %workflow_name_static,
-                    key           = %key,
-                    "ingest dispatcher: no active process for this correlation key — response \
-                     dropped; ensure the initiating command was executed first",
-                );
-                return Ok(IngestOutcome::Skipped {
-                    workflow_name: workflow_name_static,
-                    reason: "process_not_found",
-                });
-            }
+        let identity = match response_identity(identities, workflow_name_static) {
+            Ok(identity) => identity,
+            Err(outcome) => return Ok(outcome),
         };
 
         self.resume_identity::<W>(inbound, workflow_name_static, identity, cmd)
@@ -1917,21 +1909,9 @@ impl EdifactIngestDispatcher {
             .as_process_registry()
             .lookup_correlated(self.tenant_id, key)
             .await?;
-        let Some(identity) = identities
-            .iter()
-            .find(|id| id.workflow_id.name.as_ref() == workflow_name_static)
-            .cloned()
-        else {
-            tracing::warn!(
-                workflow_name = %workflow_name_static,
-                key           = %key,
-                "ingest dispatcher: no active process for this correlation key — message \
-                 dropped; ensure the initiating message was processed first",
-            );
-            return Ok(IngestOutcome::Skipped {
-                workflow_name: workflow_name_static,
-                reason: "process_not_found",
-            });
+        let identity = match response_identity(identities, workflow_name_static) {
+            Ok(identity) => identity,
+            Err(outcome) => return Ok(outcome),
         };
 
         let process =
@@ -1978,6 +1958,26 @@ impl EdifactIngestDispatcher {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+fn response_identity(
+    candidates: Vec<ProcessIdentity>,
+    workflow_name: &'static str,
+) -> Result<ProcessIdentity, IngestOutcome> {
+    let mut matching = candidates
+        .into_iter()
+        .filter(|id| id.workflow_id.name.as_ref() == workflow_name);
+    match (matching.next(), matching.next()) {
+        (Some(identity), None) => Ok(identity),
+        (None, _) => Err(IngestOutcome::Skipped {
+            workflow_name,
+            reason: "process_not_found",
+        }),
+        _ => Err(IngestOutcome::Skipped {
+            workflow_name,
+            reason: "ambiguous_market_reference",
+        }),
+    }
+}
 
 /// The correlation key of an ESA-Wertebestellung message, taken from the
 /// Zuordnungsschlüssel the BDEW *Anwendungsübersicht der Prüfidentifikatoren*
@@ -2679,6 +2679,44 @@ mod business_key_lock_tests {
     use super::BusinessKeyLocks;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    #[test]
+    fn an_inbound_response_requires_one_process_in_its_family() {
+        use super::{
+            IngestOutcome, ProcessId, ProcessIdentity, TenantId, WorkflowId, response_identity,
+        };
+        let tenant = TenantId::new();
+        let id = |family| {
+            ProcessIdentity::new(
+                ProcessId::new(),
+                tenant,
+                WorkflowId::new(family, "FV20261001"),
+            )
+        };
+        let first = id("wim-device-change");
+        let second = id("wim-device-change");
+        let other = id("gpke-sperrung");
+        assert!(matches!(
+            response_identity(vec![other.clone()], "wim-device-change"),
+            Err(IngestOutcome::Skipped {
+                reason: "process_not_found",
+                ..
+            })
+        ));
+        assert_eq!(
+            response_identity(vec![other, first.clone()], "wim-device-change")
+                .unwrap()
+                .process_id,
+            first.process_id
+        );
+        assert!(matches!(
+            response_identity(vec![first, second], "wim-device-change"),
+            Err(IngestOutcome::Skipped {
+                reason: "ambiguous_market_reference",
+                ..
+            })
+        ));
+    }
 
     /// Two holders of the same key must never be inside the guarded section at
     /// once.

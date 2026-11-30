@@ -58,6 +58,8 @@ BGB rate (Basiszinssatz + 9 Prozentpunkte) and the Abs. 5 Pauschale only on
 
 ### What the `rechnungsempfaenger` block tells billing about e-invoicing
 
+For an electricity reseller, set `stromwiederverkaeufer` on the customer and record verified documents in `electricity_reseller_evidence`. Each document has a `reference`, `valid_from` and `valid_until`. Keep earlier coverage when adding a renewal. An update replaces the list when supplied. [Billing and reverse charge](@/docs/services/billingd.md)
+
 `GET /vertraege/by-malo/{id}`, `GET /rahmenvertraege/{id}/malos` and
 `GET /ggv/{ggv_id}/betreiber` name the party the invoice is addressed to, and
 carry beside the address the facts § 27 Abs. 38 UStG turns on — read off that
@@ -122,7 +124,7 @@ Every REST route extracts `Claims`, which also rejects a token whose
 `WARN`). The two webhook routes (`POST /api/v1/events`,
 `POST /api/v1/webhooks/angebot`) are authenticated by the Standard Webhooks
 signature over the raw body. `vertragd` refuses to start without **both**
-`[oidc]` and `inbound_secret` unless `allow_insecure_no_auth = true`.
+`[oidc]` and `inbound_secret` unless `allow_insecure_no_auth = true`. Both endpoints deduplicate on the event’s `source` and `id` within the receiving tenant. Accepting a quotation commits the customer, framework contract and all site contracts together. A failed site leaves the quotation available for redelivery.
 
 `billingd` and `portald` read contract data with an `[[oidc.service_keys]]`
 credential.
@@ -291,7 +293,7 @@ facts and the BG-7 recipient lookup; a source-scanning test pins them to it.
 Customer calls portald /api/v1/portal/{malo_id}/…
   → portald forwards the customer's Bearer token to
     GET vertragd /api/v1/kunden/authenticate?malo_id={malo_id}
-     → 200 { kunden_id, kundentyp, malo_id }  or  403
+     → 200 { customer_id, kundentyp, malo_id }  or  403
 ```
 
 **`standort_filter` is the one restriction an identity carries.** It narrows
@@ -369,8 +371,11 @@ Transaktionsgrund, which both columns make Muss: `UMZUG` is `E01` „Ein-/Auszug
 (UTILMD AHB Strom 2.2 Kap. 5.4, S. 166; UTILMD AHB Gas 1.2 Kap. 5.5, S. 41).
 makod adds the Strom Lokationsart from the MaLo.
 
-Supply continues until the Lieferende: the daily worker ends the components then
-and closes the contract with `de.mako.vertrag.abgeschlossen`.
+On acceptance, `de.mako.vertrag.bestellung.angenommen` emits two events. Subscribers use `dataschema` to select the order outcome or the new product. Both carry the original order reference.
+
+An operator-created contract emits `de.mako.vertrag.erstellt` with `product-lifecycle@1`, the contract ID as its subject and its creation date in Europe/Berlin.
+
+Supply continues through the inclusive Lieferende. After the last supplied component ends and no component is pending, the daily worker emits `de.mako.vertrag.belieferung.beendet`. Its `dataschema` is `urn:open-utility-stack:product-lifecycle:1`. A contract spanning different supply sectors carries `sector: "other"`.
 
 ### Kündigung beim Vorversorger
 
@@ -535,10 +540,10 @@ so the contract is billed at what the customer signed. Each refusal is a stable
 | `bestellbutton_nicht_zulaessig` | 422 | a label `bestellbutton_beschriftungen` does not admit |
 | `dokument_unbekannt` | 422 | `unbekannt: [...]` — a hash no registered document has |
 | `angebot_unbekannt` · `angebot_abgelaufen` · `angebot_hash_abweichend` | 422 | the offer |
-| `malo_id_abweichend` | 422 | the order's MaLo-ID is not the offer's |
+| `malo_id_abweichend` | 422 | the item IDs or supply points differ from the frozen offer |
 | `lieferbeginn_zu_frueh` | 422 | `fruehestens` — the maximum of the offer, market and applicable withdrawal bounds |
 | `anmeldedaten_unvollstaendig` | 422 | `fehlend: [...]` — a fact the Anmeldung needs |
-| `kunde_unbekannt` | 422 | `kunde.kunden_id` names no Kunde of this deployment |
+| `kunde_unbekannt` | 422 | `kunde.customer_id` names no Kunde of this deployment |
 | `sect14a_kombination_unzulaessig` · `sect14a_nur_strom` | 422 | the § 14a module set ([below](#the-ss-14a-enwg-module-state-lives-here-too)) |
 | `vorversorger_fehlt` · `vorversorger_mp_id_ungueltig` · `vollmacht_in_zukunft` · `kuendigung_zum_vergangen` · `freitext_ungueltig` | 422 | the Kündigung beim Vorversorger ([above](#kundigung-beim-vorversorger)) |
 
@@ -546,13 +551,13 @@ A `422` is final for that body: sending it again tomorrow is refused again,
 so a front end shows it to a person. The two `409`s pass — set the policy, or
 wait for the first request — and are the ones to retry.
 
-The answer names the `kunden_id`. A later order for the same person carries it
-as `kunde.kunden_id` and concludes under that Kunde, whose stored data it
+One order accepts one frozen offer. Send an `items` array with the original `id`, `malo_id` and `anmeldung` for each point. The receipt and acceptance echo all items. A market answer updates its component’s item. The order stays `inProgress` while another is open, then becomes `completed`, `partial` or `failed`. The answer names the `customer_id`. A later order for the same person carries it
+as `kunde.customer_id` and concludes under that Kunde, whose stored data it
 leaves as it is; without it every order creates a Kunde.
 
 The same key with the same body answers the first response unchanged; a
 hundred concurrent replays conclude one contract. Under `mit_bestellung` the
-Bestellnachweis, the Bestellung, the contract, the Anmeldung's outbox command,
+Bestellnachweis, the Bestellung, the contract, each component’s Anmeldung command,
 the documents' commands and the events commit in **one** transaction and the
 answer is `201`; under `mit_annahme` it is `202` with the Bestellung
 `EINGEGANGEN`, and the same conclusion runs at `/annehmen`.
@@ -847,29 +852,25 @@ A **consumer** contract becomes **unbefristet** with at most a month's notice
 
 ## CloudEvents emitted
 
-Twenty-one `de.mako.vertrag.*` types, all through `event_outbox` and all signed per
+vertragd delivers `de.mako.vertrag.*` events through `event_outbox` and signs them with
 [Standard Webhooks](https://www.standardwebhooks.com/).
-Each carries the `tenantid` and `correlationid` extensions. The seventeen contract
-events carry `subject` = the Vertrags-UUID and `correlationid` repeats it, so a
-consumer can join every event of one contract without parsing `data`. The four
-order events below carry `subject` = the front end's `bestellreferenz` and
-`correlationid` = the `bestellung_id`, so a sales partner finds its own order
-by its own reference.
+Each carries the `tenantid` and `correlationid` extensions. Contract
+events identify the product by contract ID in `subject`. Order outcomes identify the order by the partner’s original `bestellreferenz`. When one fact changes both, its two events share the Bestellung UUID as `correlationid`.
 
-| `type` | When | Beyond `vertrag_id` |
+| `type` | When | Payload |
 |---|---|---|
-| `de.mako.vertrag.aktiv` | Every component NB-confirmed | — |
-| `de.mako.vertrag.lieferbeginn.bestaetigt` | The grid operator confirmed one component's Anmeldung | `vertrags_nr`, `kunden_id`, the caller's `erp_contract_id` / `bestellreferenz`, `komp_id`, `sparte`, `malo_id`, `lieferbeginn` |
-| `de.mako.vertrag.lieferbeginn.abgelehnt` | The grid operator refused it | the same, plus `antwortcode`, the `codeliste` that defines it, and `reason` |
-| `de.mako.vertrag.ersatzversorgung.begonnen` | An Ersatzversorgung contract was written | the component, `ende`, `kunde_name`, `quelle` (`55013` or `api`) |
+| `de.mako.vertrag.aktiv` | The contract enters active supply | `product-lifecycle@1` active from the confirmed supply start |
+| `de.mako.vertrag.lieferbeginn.bestaetigt` | The grid operator confirmed one component's Anmeldung | `product-lifecycle@1` in state `pendingActive`. For an ordered component, a separate `order@1` reports all item states. |
+| `de.mako.vertrag.lieferbeginn.abgelehnt` | The grid operator refused one component | `order@1` with reason `market.rejected` for an ordered component. An operator-created component uses the native event. |
+| `de.mako.vertrag.ersatzversorgung.begonnen` | An Ersatzversorgung contract was written | `product-lifecycle@1` active from Lieferbeginn, reason `ersatzversorgung`; the component and source are under `extensions["de.mako"]` |
 | `de.mako.vertrag.zuordnung.beendet` | The Netzbetreiber ended this supplier's Zuordnung (55037/44037) | the component, `zuordnungsende`, `grund`, `wechsel`, `netzbetreiber` |
 | `de.mako.vertrag.kuendigung-vorversorger.bestaetigt` | The previous supplier confirmed the Kündigung | the component, `vorversorger_mp_id`, `kuendigung_zum`, `antwortcode`, `codeliste`, `reaktion` |
 | `de.mako.vertrag.kuendigung-vorversorger.abgelehnt` | It refused | the component, `vorversorger_mp_id`, `antwortcode`, `codeliste`, `reason`, `klasse`, `reaktion` |
 | `de.mako.vertrag.kuendigung-neulieferant.eingegangen` | A new supplier's Kündigung (55016/44016) arrived for a running component; nothing changes | the component, `neulieferant`, `kuendigung_zum`, `naechstmoeglicher_termin` |
 | `de.mako.vertrag.kuendigung` | A Kündigung is accepted and the Lieferende dispatched | `lieferende`, `grund`, `frist`, `rechtsgrundlage`, and the § 41 Abs. 8 Nr. 2 EnWG `kuendigungsbestaetigung` block |
-| `de.mako.vertrag.gekuendigt` | One child of a Rahmenvertrag-Kündigung cascade | as above, plus `rahmenvertrag_id` / `rahmenvertrag_nr` |
-| `de.mako.vertrag.kuendigung-widerrufen` | `POST /widerruf-kuendigung` reverted a Kündigung still ahead of its Lieferende | — |
-| `de.mako.vertrag.abgeschlossen` | The daily Ablauf worker ended the last component | `status: "ABGELAUFEN"` |
+| `de.mako.vertrag.gekuendigt` | One child of a Rahmenvertrag-Kündigung cascade | `product-lifecycle@1` pending termination on the Lieferende |
+| `de.mako.vertrag.kuendigung-widerrufen` | `POST /widerruf-kuendigung` reverted a Kündigung still ahead of its Lieferende | `product-lifecycle@1` active from the withdrawal date |
+| `de.mako.vertrag.belieferung.beendet` | The last supplied component has ended | `product-lifecycle@1`, state `terminated`, with the last inclusive Lieferende in Europe/Berlin |
 | `de.mako.vertrag.tarifwechsel` | A product change effective **today or earlier** | `komp_id`, `malo_id`, `old`/`new_product_code`, `wirksamkeit`, `initiator`, `sonderkuendigungsrecht` |
 | `de.mako.vertrag.tarifwechsel-geplant` | The same change dated in the **future** — a slice that starts later, not a pending state | same payload, `geplant: true` |
 | `de.mako.vertrag.preisaenderung.ankuendigung` | The § 41 Abs. 5 notice, sent as soon as the change is scheduled | the regime, `frist_gewahrt`, `umfang[]` + `umfang_vollstaendig`, `sonderkuendigungsrecht`, `dokument_id` |
@@ -879,18 +880,15 @@ by its own reference.
 
 | `type` | When | `data` |
 |---|---|---|
-| `de.mako.vertrag.bestellung.eingegangen` | An order was recorded | `bestellung_id`, `bestellreferenz`, `bestellnachweis` (`id`, `sha256`), `eingegangen_am` |
-| `de.mako.vertrag.bestellung.angenommen` | The contract came about — at the order under `mit_bestellung`, at `/annehmen` under `mit_annahme` | `bestellung_id`, `bestellreferenz`, `vertrag_id`, `vertrags_nr`, `vertragsschluss_am`, `widerrufsfrist` |
-| `de.mako.vertrag.bestellung.abgelehnt` | `/ablehnen` refused an order | `bestellung_id`, `bestellreferenz`, `grund` |
-| `de.mako.vertrag.widerruf.eingegangen` | A Widerruf was recorded, timely or late | `bestellung_id`, `bestellreferenz`, `vertrag_id`, `widerruf` (`rechtzeitig`, `frist`, `wirkung`, `lieferende`, `wertersatz_geschuldet`) |
+| `de.mako.vertrag.bestellung.eingegangen` | An order was recorded | `order@1`, state `acknowledged`; evidence under `extensions["de.mako"]` |
+| `de.mako.vertrag.bestellung.angenommen` | The contract came about — at the order under `mit_bestellung`, at `/annehmen` under `mit_annahme` | `order@1` in progress and `product-lifecycle@1` created |
+| `de.mako.vertrag.bestellung.abgelehnt` | `/ablehnen` refused an order | `order@1`, state `rejected`, reason `order.refused` |
+| `de.mako.vertrag.widerruf.eingegangen` | A Widerruf was recorded | `STORNIERT` cancels order and product, `BESTELLUNG_GESCHLOSSEN` cancels the order, `LIEFERENDE` sets pending termination. A late withdrawal carries the local schema. |
 
 Subscribe to `de.mako.vertrag.kuendigung` and `de.mako.vertrag.kuendigung-widerrufen`
 together, or a revoked termination stays acted on.
 
-The two `lieferbeginn` types are what a system that handed a contract over
-waits for: one per component, with its own reference on it and a published
-schema ([event catalog](@/docs/reference/events.md)). `de.mako.vertrag.aktiv` says
-only that every component of a contract is confirmed.
+Route order and product updates by `dataschema`. Read the market answer and component reference in `data.extensions["de.mako"]` on a profiled event. The contract becomes active when at least one component is confirmed or active and none is pending. An order can therefore be `partial` while its product is `active`. [Event catalog](@/docs/reference/events.md)
 `GET /api/v1/vertraege?erp_contract_id=` or `?bestellreferenz=` finds a
 contract by that reference in any status, a refused one included; each
 component then shows `abgelehnt_erc` and `abgelehnt_reason`. An
@@ -957,7 +955,7 @@ received on `?on=` could take effect. It is **derived** from
 cap that governs a Versorgungsvertrag. `?haushaltskunde=false` opts out of the § 309 Nr. 9 lit. c BGB
 one-month cap for a business customer.
 
-`kunden_id` is optional: a gMSB under its Grundzuständigkeit (§ 3 MsbG) has no
+`customer_id` is optional: a gMSB under its Grundzuständigkeit (§ 3 MsbG) has no
 named customer.
 
 ## § 42b EnWG GGV-Betreiber

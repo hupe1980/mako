@@ -23,6 +23,28 @@ use axum::{
 };
 use mako_service::Json;
 
+/// A party whose reseller evidence does not cover the requested supply period.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct ResellerEvidenceGap {
+    pub party: ResellerParty,
+    pub reason: ResellerEvidenceReason,
+}
+
+#[derive(Debug, Clone, Copy, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ResellerParty {
+    Issuer,
+    Recipient,
+}
+
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ResellerEvidenceReason {
+    Missing,
+    Expired,
+    OutsideValidity,
+}
+
 /// A handler failure, as the client sees it.
 #[derive(Debug, thiserror::Error)]
 pub enum BillingError {
@@ -204,6 +226,25 @@ impl From<sqlx::Error> for BillingError {
     fn from(e: sqlx::Error) -> Self {
         match e {
             sqlx::Error::RowNotFound => Self::not_found("NOT_FOUND", "record not found"),
+            sqlx::Error::Database(ref db)
+                if db.constraint() == Some("billing_charge_references_pkey") =>
+            {
+                Self::conflict(
+                    "RATED_REFERENCE_ALREADY_ISSUED",
+                    "A charge with this reference has already been issued.",
+                )
+            }
+            sqlx::Error::Database(ref db)
+                if matches!(
+                    db.constraint(),
+                    Some("charge_original" | "charge_distinct_original")
+                ) =>
+            {
+                Self::unprocessable(
+                    "RATED_ORIGINAL_INVALID",
+                    "A correction must reference a distinct issued charge in this tenant.",
+                )
+            }
             other => Self::Internal(anyhow::Error::new(other)),
         }
     }
@@ -232,6 +273,7 @@ impl From<crate::pg::InsertError> for BillingError {
         use crate::pg::InsertError as E;
         let message = e.to_string();
         match e {
+            E::AlreadyCorrected => Self::conflict("ALREADY_CANCELLED", message),
             E::PeriodAlreadyIssued {
                 lf_mp_id,
                 malo_id,

@@ -133,6 +133,7 @@ pub(crate) async fn get_virtual_lastgang(
         }
         VirtualMeterRule::Formula { .. } => {
             read_window(params.from.as_deref(), params.to.as_deref())
+                .map_err(|err| ApiError::bad_request(err.0))
         }
     };
     let (from, to) = match window {
@@ -196,8 +197,8 @@ pub(crate) async fn get_virtual_lastgang(
         VirtualMeterRule::CommunityShare { plant, tenant, .. } => {
             match community_allocation(&state, plant, Some(&virtual_malo_id), from, to).await {
                 Ok(community) => {
-                    let mut draw = Vec::with_capacity(community.rows.len());
-                    for row in &community.rows {
+                    let mut draw = Vec::with_capacity(community.allocation.len());
+                    for row in &community.allocation {
                         let Some(share) = row.share(tenant) else {
                             return unprocessable(format!(
                                 "no share for the addressed participant {tenant}"
@@ -231,7 +232,7 @@ pub(crate) async fn get_virtual_lastgang(
         .iter()
         .map(|iv| {
             serde_json::json!({
-                "from": iv.from(), "to": iv.to(),
+                "from": crate::calendar::as_time(iv.from()), "to": crate::calendar::as_time(iv.to()),
                 "value": iv.value(),
                 "quality": crate::store::quality_to_str(iv.quality()),
             })

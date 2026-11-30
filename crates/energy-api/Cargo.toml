@@ -11,15 +11,6 @@ description  = "BDEW API-Webdienste Strom: typed REST and WebSocket clients and 
 keywords     = ["bdew", "energy", "api", "ims", "mako"]
 categories   = ["web-programming", "api-bindings"]
 
-# ── Feature flags ────────────────────────────────────────────────────────────
-#
-#  client    — MaLo-Ident and directory HTTP clients (reqwest + rustls)
-#  server    — Axum-based server router factories
-#  websocket — WebSocket subscription client (tokio-tungstenite)
-#
-#  The ECDSA P-256 content signing (`transport::content_security`) and the
-#  directory JWS (`transport::jws`) are always compiled: they are not optional.
-#
 [features]
 default   = []
 client    = ["dep:reqwest"]
@@ -28,10 +19,7 @@ websocket = ["dep:tokio-tungstenite", "dep:futures-util", "dep:tokio"]
 
 [dependencies]
 serde      = { version = "1", features = ["derive"] }
-# Validated BDEW identifiers (MaLo/MeLo/NeLo/SR/TR/Marktpartner). The
-# `identifiers` feature pulls only the identifier types and their serde impls,
-# not the BO4E schema. Deserialization enforces the check digit, so an
-# invalid ID is rejected at the API boundary rather than propagating.
+# BDEW identifiers validate their check digits during deserialization.
 rubo4e     = { workspace = true }
 serde_json = { workspace = true }
 thiserror  = { workspace = true }
@@ -52,7 +40,7 @@ tokio             = { version = "1", features = ["rt", "sync"], optional = true 
 
 # ── Content signing and directory JWS (always compiled) ──────────────────────
 p256      = { version = "0.14", features = ["ecdsa", "pem"] }
-sha2      = { version = "0.10" }
+sha2      = "0.11"
 base64ct  = { version = "1", features = ["alloc"] }
 serde_jcs = { version = "0.1" }
 

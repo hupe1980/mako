@@ -87,7 +87,7 @@ pub fn mtu_start(timestamp_utc: time::OffsetDateTime) -> time::OffsetDateTime {
 ///         _prior: &[BillingPosition],
 ///     ) -> Result<Vec<BillingPosition>, EngineError> {
 ///         Ok(vec![
-///             BillingPosition::debit("Service Fee", Decimal::ONE, "Pauschal", self.eur, PositionCategory::Fee)
+///             BillingPosition::debit("Service Fee", Decimal::ONE, "Pauschal", self.eur, PositionCategory::Fee)?
 ///                 .with_tag("service_fee"),
 ///         ])
 ///     }

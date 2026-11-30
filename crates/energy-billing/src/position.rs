@@ -314,7 +314,7 @@ pub struct BillingPosition {
     /// For tax: the tax rate (fraction, e.g. 0.19).
     pub unit_price_eur: Decimal,
 
-    /// Net amount in EUR = quantity × unit_price_eur (rounded to 5 dp).
+    /// Net charge before settlement. A prorated annual fee uses the calendar-day share of its annual tariff.
     ///
     /// Negative for credits, positive for charges.
     pub net_eur: Decimal,
@@ -353,6 +353,7 @@ pub struct BillingPosition {
 /// `ReverseCharge` (EN 16931 `AE` / BO4E `Rcv`) rather than zero-rated — the
 /// supplier's invoice shows no VAT, and the recipient owes it.
 pub const REVERSE_CHARGE_TAG: &str = "reverse-charge";
+pub(crate) const SMALL_ENTERPRISE_TAG: &str = "kleinunternehmer-19-ustg";
 
 /// Tag marking a position as **not subject to VAT** — a hoheitliche Leistung
 /// outside the scope of the UStG, EN 16931 category `O`.
@@ -367,6 +368,19 @@ pub const REVERSE_CHARGE_TAG: &str = "reverse-charge";
 /// a formatting detail — see the guard in
 /// [`WaterProvider`](crate::WaterProvider).
 pub const OUT_OF_SCOPE_TAG: &str = "nicht-steuerbar";
+
+pub(crate) fn exact_line_amount(
+    quantity: Decimal,
+    unit_price: Decimal,
+) -> Result<Decimal, crate::EngineError> {
+    let wide = |value: Decimal| {
+        bigdecimal::BigDecimal::new(value.mantissa().into(), i64::from(value.scale()))
+    };
+    quantity
+        .checked_mul(unit_price)
+        .filter(|amount| wide(*amount) == wide(quantity) * wide(unit_price))
+        .ok_or(crate::EngineError::UnrepresentableCharge)
+}
 
 impl BillingPosition {
     /// Does this position belong in a BO4E document's `rechnungspositionen`?
@@ -412,18 +426,17 @@ impl BillingPosition {
     /// Construct a debit position (customer owes the amount).
     ///
     /// `net_eur` is automatically computed as `quantity × unit_price_eur`.
-    #[must_use]
+    #[must_use = "a priced line can exceed decimal precision"]
     pub fn debit(
         description: impl Into<String>,
         quantity: Decimal,
         unit: impl Into<String>,
         unit_price_eur: Decimal,
         category: PositionCategory,
-    ) -> Self {
-        // Exact: a position is rounded once, to the cent, by `Invoice::from_positions`.
-        let net_eur = quantity * unit_price_eur;
+    ) -> Result<Self, crate::EngineError> {
+        let net_eur = exact_line_amount(quantity, unit_price_eur)?;
         let unit_str = unit.into();
-        Self {
+        Ok(Self {
             description: description.into(),
             legal_basis: None,
             quantity,
@@ -434,22 +447,22 @@ impl BillingPosition {
             tags: Vec::new(),
             applicable_tax_rate: None,
             trace: PositionTrace::default(),
-        }
+        })
     }
 
     /// Construct a credit position (Lieferant owes the customer).
     ///
     /// `net_eur` is automatically negated from the absolute rate.
-    #[must_use]
+    #[must_use = "a priced line can exceed decimal precision"]
     pub fn credit(
         description: impl Into<String>,
         quantity: Decimal,
         unit: impl Into<String>,
         abs_rate_eur: Decimal,
         category: PositionCategory,
-    ) -> Self {
-        let net_eur = -(quantity * abs_rate_eur);
-        Self {
+    ) -> Result<Self, crate::EngineError> {
+        let net_eur = -exact_line_amount(quantity, abs_rate_eur)?;
+        Ok(Self {
             description: description.into(),
             legal_basis: None,
             quantity,
@@ -460,7 +473,7 @@ impl BillingPosition {
             tags: Vec::new(),
             applicable_tax_rate: None,
             trace: PositionTrace::default(),
-        }
+        })
     }
 
     /// Attach a legal basis reference (e.g. `"§3 StromStG"`).
@@ -492,14 +505,14 @@ impl BillingPosition {
         self
     }
 
-    /// Mark this position as a §13b UStG reverse-charge supply.
-    ///
-    /// Forces the applicable rate to 0 % (no VAT on the supplier's invoice) and
-    /// categorises the position as `ReverseCharge` (EN 16931 `AE`, BO4E `Rcv`)
-    /// rather than zero-rated, so [`tax_subtotals_of`](crate::invoice::tax_subtotals_of)
-    /// emits a distinct AE subtotal. Applies to electricity/gas supplied to a
-    /// Stromwiederverkäufer (§13b Abs. 2 Nr. 5 lit. b UStG) — the recipient,
-    /// not the supplier, owes the Umsatzsteuer.
+    /// The reason for a small enterprise’s VAT exemption under UStG § 19 Abs. 1.
+    #[must_use]
+    pub fn vat_exemption(&self) -> Option<&'static str> {
+        self.has_tag(SMALL_ENTERPRISE_TAG)
+            .then_some("Steuerbefreiung für Kleinunternehmer (§ 19 Abs. 1 UStG)")
+    }
+
+    /// Apply the recipient's VAT liability to an eligible supply (EN 16931 category AE).
     #[must_use]
     pub fn with_reverse_charge(mut self) -> Self {
         if !self.has_tag(REVERSE_CHARGE_TAG) {
@@ -569,14 +582,14 @@ pub(crate) fn grundpreis_position(
     days: i64,
     legal_basis: &'static str,
     tags: &[&'static str],
-) -> BillingPosition {
+) -> Result<BillingPosition, crate::EngineError> {
     let mut p = BillingPosition::debit(
         label,
         Decimal::from(days),
         "Tage",
         daily_rate_eur,
         PositionCategory::Commodity,
-    )
+    )?
     .with_legal_basis(legal_basis)
     .with_tag("commodity")
     .with_tag("grundpreis");
@@ -586,7 +599,7 @@ pub(crate) fn grundpreis_position(
     for tag in tags {
         p = p.with_tag(*tag);
     }
-    p
+    Ok(p)
 }
 
 /// Build a commodity Arbeitspreis position (kWh × rate in ct/kWh).
@@ -597,14 +610,14 @@ pub(crate) fn arbeitspreis_position(
     unit: &'static str,
     legal_basis: &'static str,
     tags: &[&'static str],
-) -> BillingPosition {
+) -> Result<BillingPosition, crate::EngineError> {
     let mut p = BillingPosition::debit(
         label,
         kwh,
         unit,
         rate_ct_kwh / dec!(100),
         PositionCategory::Commodity,
-    )
+    )?
     .with_legal_basis(legal_basis)
     .with_tag("commodity")
     .with_tag("arbeitspreis");
@@ -612,7 +625,7 @@ pub(crate) fn arbeitspreis_position(
     for tag in tags {
         p = p.with_tag(*tag);
     }
-    p
+    Ok(p)
 }
 
 /// The tag of the § 3 Abs. 3 CO2KostAufG Preisbestandteil disclosure, whose
@@ -821,17 +834,17 @@ pub(crate) fn levy_position(
     rate_ct: Decimal,
     legal_basis: &'static str,
     tag: &'static str,
-) -> BillingPosition {
+) -> Result<BillingPosition, crate::EngineError> {
     let mut p = BillingPosition::debit(
         label,
         quantity,
         unit,
         rate_ct / dec!(100),
         PositionCategory::Levy,
-    )
+    )?
     .with_legal_basis(legal_basis)
     .with_tag("levy")
     .with_tag(tag);
     p.trace = PositionTrace::commodity(quantity, unit, rate_ct / dec!(100), legal_basis);
-    p
+    Ok(p)
 }

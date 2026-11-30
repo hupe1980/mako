@@ -1,51 +1,4 @@
-//! ERP outbox adapter for `makod`.
-//!
-//! ## Provided implementations
-//!
-//! | Type | Use case |
-//! |------|---------|
-//! | `LogErpAdapter` | Re-export from `mako-engine`; log-only, no delivery |
-//! | [`WebhookErpAdapter`] | HTTP POST CloudEvents 1.0 JSON to a configurable ERP endpoint |
-//!
-//! ## Wire format
-//!
-//! `WebhookErpAdapter` delivers every [`ErpEvent`] as a
-//! **[CloudEvents 1.0](https://cloudevents.io) structured-mode JSON** message:
-//!
-//! ```text
-//! POST <erp_url>
-//! Content-Type: application/cloudevents+json
-//! X-Idempotency-Key: <event.idempotency_key>
-//! webhook-id / webhook-timestamp / webhook-signature   ← Standard Webhooks,
-//!                                                       only when a secret is set
-//!
-//! {
-//!   "specversion": "1.0",
-//!   "id": "<idempotency_key>",
-//!   "source": "urn:mako:makod:tenant:<tenant_id>",
-//!   "type": "de.mako.engine.aperak.accepted",
-//!   "time": "2026-10-01T10:15:00+02:00",
-//!   "subject": "<process_id>",
-//!   "dataschema": "https://.../Marktlokation.json",
-//!   "datacontenttype": "application/json",
-//!   "makoconvid": "<conversation_id>",
-//!   "makocausationid": "<causation_id>",
-//!   "makopid": 55001,
-//!   "data": { "_typ": "MARKTLOKATION", ... }
-//! }
-//! ```
-//!
-//! ## Wiring
-//!
-//! Register an adapter in the `OutboxErpWorker` (see `main.rs`):
-//!
-//! ```rust,ignore
-//! let erp = WebhookErpAdapter::new(
-//!     "https://erp.example.com/mako/events",
-//!     Some("my-shared-secret".into()),
-//! );
-//! tokio::spawn(async move { outbox_erp_worker(store, erp).await });
-//! ```
+//! Delivers engine outcomes to ERP subscribers from the durable engine outbox.
 
 use mako_engine::erp::{ErpAdapter, ErpAdapterError, ErpEvent, ErpEventType};
 use mako_engine::metrics::{EngineMetrics, ProcessOutcome};
@@ -53,137 +6,61 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
 use tracing::{info, warn};
 
-// ── CloudEventEnvelope ────────────────────────────────────────────────────────
-
-/// CloudEvents 1.0 structured-mode JSON envelope.
-///
-/// Produced by `WebhookErpAdapter` from an [`ErpEvent`].  All mako-specific
-/// metadata is carried as extension attributes (`makoconvid`, `makocausationid`,
-/// `makopid`, `makofailreason`, `makoerc`, `makoakteur`).  Extension attribute names must be
-/// lowercase alphanumeric only (CloudEvents spec §3.3).
-#[derive(Serialize)]
-struct CloudEventEnvelope<'a> {
-    specversion: &'static str,
-    id: &'a str,
-    source: String,
-    #[serde(rename = "type")]
-    ce_type: &'static str,
-    #[serde(with = "time::serde::rfc3339")]
-    time: time::OffsetDateTime,
-    subject: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    dataschema: Option<&'a str>,
-    datacontenttype: &'static str,
-    // mako extension attributes
-    makoconvid: String,
-    makocausationid: String,
-    makopid: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    makofailreason: Option<&'a str>,
-    /// Workflow family that produced this event — used by `marktd` to derive
-    /// `marktrole` for role-scoped ERP subscriber fan-out.
-    /// Empty string is serialized as an absent field.
-    #[serde(skip_serializing_if = "str::is_empty")]
-    makoworkflow: &'a str,
-    /// BDEW ERC error code when `type == "de.mako.engine.aperak.rejected"`.
-    ///
-    /// Carries the structured BDEW ERC code (e.g. `"Z29"`, `"E02"`) so ERP
-    /// subscribers can automate the response without parsing `data.error_code`.
-    /// Absent when no ERC code is available (e.g. timeout-initiated rejections).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    makoerc: Option<&'a str>,
-    /// The class of the actor whose event caused this notification
-    /// (`system`, `person`, `freigabe`, `freigabe-geaendert`) — never the
-    /// principal.
-    makoakteur: &'static str,
-    /// CloudEvents distributed-tracing extension: W3C `traceparent`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    traceparent: Option<&'a str>,
-    data: &'a serde_json::Value,
+fn cloud_event_type(kind: &ErpEventType) -> &'static str {
+    match kind {
+        ErpEventType::ProcessInitiated => mako_events::mako::PROCESS_INITIATED,
+        ErpEventType::AperakAccepted => mako_events::mako::APERAK_ACCEPTED,
+        ErpEventType::AperakRejected { .. } => mako_events::mako::APERAK_REJECTED,
+        ErpEventType::AntwortfristAbgelaufen => mako_events::mako::ANTWORTFRIST_ABGELAUFEN,
+        ErpEventType::ContrlReceived => mako_events::mako::CONTRL_RECEIVED,
+        ErpEventType::ProcessAnswered => mako_events::mako::PROCESS_ANSWERED,
+        ErpEventType::ProcessCompleted => mako_events::mako::PROCESS_COMPLETED,
+        ErpEventType::MaloIdentified => mako_events::mako::MALO_IDENTIFIED,
+        ErpEventType::ProcessFailed { .. } => mako_events::mako::PROCESS_FAILED,
+        ErpEventType::VppDispatchConfirmed => mako_events::vpp::DISPATCH_CONFIRMED,
+        ErpEventType::GabiFinalAllocationOverdue => mako_events::gabi::ALOCAT_MISSING,
+        ErpEventType::GabiNominationCurtailed => mako_events::gabi::NOMINATION_CURTAILED,
+        ErpEventType::GabiNominationRejected => mako_events::gabi::NOMINATION_REJECTED,
+        ErpEventType::GabiNomresMissing => mako_events::gabi::NOMRES_MISSING,
+        ErpEventType::AbmeldeanfrageBeantwortet => mako_events::mako::ABMELDEANFRAGE_BEANTWORTET,
+        ErpEventType::DeadLetterRecorded => mako_events::mako::DEAD_LETTER_RECORDED,
+    }
 }
 
-impl<'a> CloudEventEnvelope<'a> {
-    fn from_erp_event(event: &'a ErpEvent) -> Self {
-        let fail_reason = match &event.event_type {
-            ErpEventType::ProcessFailed { reason } => Some(reason.as_ref()),
-            _ => None,
-        };
-        let erc_code = match &event.event_type {
-            ErpEventType::AperakRejected { erc_code } => erc_code.as_ref().map(|c| c.as_str()),
-            _ => None,
-        };
-        Self {
-            specversion: "1.0",
-            id: &event.idempotency_key,
-            source: format!("urn:mako:makod:tenant:{}", event.tenant_id),
-            ce_type: event.event_type.cloud_event_type(),
-            time: event.occurred_at,
-            subject: event.process_id.to_string(),
-            dataschema: event.payload_schema.as_deref(),
-            datacontenttype: "application/json",
-            makoconvid: event.conversation_id.to_string(),
-            makocausationid: event.causation_id.to_string(),
-            makopid: event.pid,
-            makofailreason: fail_reason,
-            makoworkflow: event.workflow_name.as_ref(),
-            makoerc: erc_code,
-            makoakteur: event.akteur.as_str(),
-            traceparent: event.trace_context.as_deref(),
-            data: &event.payload,
+fn cloud_event(event: ErpEvent) -> mako_service::CloudEvent {
+    let mut envelope = mako_service::CloudEvent::new(
+        mako_service::source("makod", &event.tenant_id.to_string()),
+        cloud_event_type(&event.event_type),
+        event.process_id.to_string(),
+        event.payload,
+    )
+    .with_id(event.idempotency_key)
+    .extension("makoconvid", event.conversation_id.to_string())
+    .extension("makocausationid", event.causation_id.to_string())
+    .extension("makopid", event.pid)
+    .extension("makoakteur", event.akteur.as_str())
+    .extension_opt(
+        "makoworkflow",
+        (!event.workflow_name.is_empty()).then_some(event.workflow_name.as_ref()),
+    )
+    .extension_opt("traceparent", event.trace_context.as_deref());
+    envelope.time = event.occurred_at;
+    envelope.dataschema = event.payload_schema;
+    match &event.event_type {
+        ErpEventType::ProcessFailed { reason } => {
+            envelope.extension("makofailreason", reason.as_ref())
         }
+        ErpEventType::AperakRejected { erc_code } => {
+            envelope.extension_opt("makoerc", erc_code.as_ref().map(|c| c.as_str()))
+        }
+        _ => envelope,
     }
 }
 
 // ── WebhookErpAdapter ─────────────────────────────────────────────────────────
 
-/// An [`ErpAdapter`] that delivers every [`ErpEvent`] as an HTTP POST to a
-/// configurable ERP endpoint using the
-/// **[CloudEvents 1.0](https://cloudevents.io) structured-mode JSON** format.
-///
-/// ## Request format
-///
-/// ```text
-/// POST <erp_url>
-/// Content-Type: application/cloudevents+json
-/// X-Idempotency-Key: <event.idempotency_key>
-/// webhook-signature: v1,<base64 over {id}.{timestamp}.{body}>   ← if a secret is set
-///
-/// {
-///   "specversion": "1.0",
-///   "id": "<idempotency_key>",
-///   "source": "urn:mako:makod:tenant:<tenant_id>",
-///   "type": "de.mako.engine.aperak.accepted",
-///   "time": "2026-10-01T10:15:00+02:00",
-///   "subject": "<process_id>",
-///   "dataschema": "https://.../Marktlokation.json",
-///   "datacontenttype": "application/json",
-///   "makoconvid": "<conversation_id>",
-///   "makocausationid": "<causation_id>",
-///   "makopid": 55001,
-///   "makoakteur": "system",
-///   "data": { "_typ": "MARKTLOKATION", ... }
-/// }
-/// ```
-///
-/// ## Idempotency
-///
-/// `id` (CloudEvents) and `X-Idempotency-Key` (header) carry the same stable
-/// dedup key.  The ERP endpoint **must** persist it and return `HTTP 200` for
-/// duplicate deliveries without re-processing.
-///
-/// ## Authentication
-///
-/// If `shared_secret` is set, the adapter signs the raw request body with
-/// Standard Webhooks and sends `webhook-id`, `webhook-timestamp` and
-/// `webhook-signature`.  The ERP
-/// verifies the signature before processing.
-///
-/// ## Error handling
-///
-/// - HTTP 2xx → ack (success)
-/// - HTTP 4xx (except 429) → permanent error; message is dead-lettered
-/// - HTTP 429, 5xx, timeout → transient error; message is rescheduled with
-///   exponential backoff
+/// Posts CloudEvents with the outbox ID as the delivery key. Signed deliveries
+/// authenticate the serialized body. HTTP 429 and server errors are retryable.
 #[derive(Clone)]
 pub struct WebhookErpAdapter {
     client: reqwest::Client,
@@ -237,7 +114,8 @@ impl WebhookErpAdapter {
 
 impl ErpAdapter for WebhookErpAdapter {
     async fn notify(&self, event: ErpEvent) -> Result<(), ErpAdapterError> {
-        let envelope = CloudEventEnvelope::from_erp_event(&event);
+        let label = event.event_type.label();
+        let envelope = cloud_event(event);
         let body = serde_json::to_vec(&envelope)
             .map_err(|e| ErpAdapterError::payload(format!("serialise CloudEvent: {e}")))?;
 
@@ -247,12 +125,16 @@ impl ErpAdapter for WebhookErpAdapter {
             // durable: the ERP worker drains the engine outbox and retries the message
             // until this returns Ok.
             .header("Content-Type", "application/cloudevents+json")
-            .header("X-Idempotency-Key", &event.idempotency_key);
+            .header("X-Idempotency-Key", &envelope.id);
 
         // W3C trace-context propagation: the ERP continues the trace the
         // inbound transport started.
-        if let Some(tp) = &event.trace_context {
-            builder = builder.header("traceparent", tp.as_ref());
+        if let Some(tp) = envelope
+            .extensions
+            .get("traceparent")
+            .and_then(serde_json::Value::as_str)
+        {
+            builder = builder.header("traceparent", tp);
         }
 
         if let Some(secret) = &self.shared_secret {
@@ -262,7 +144,7 @@ impl ErpAdapter for WebhookErpAdapter {
             // already deduplicating on.
             for (name, value) in mako_service::webhook::configured_headers(
                 secret.expose_secret(),
-                &event.idempotency_key,
+                &envelope.id,
                 time::OffsetDateTime::now_utc().unix_timestamp(),
                 &body,
             )
@@ -281,8 +163,8 @@ impl ErpAdapter for WebhookErpAdapter {
         let status = resp.status();
         if status.is_success() {
             info!(
-                idempotency_key = %event.idempotency_key,
-                event_type      = event.event_type.label(),
+                idempotency_key = %envelope.id,
+                event_type      = label,
                 status          = status.as_u16(),
                 url             = %self.erp_url,
                 "WebhookErpAdapter: delivered",
@@ -293,8 +175,8 @@ impl ErpAdapter for WebhookErpAdapter {
         // 429 and 5xx are transient; everything else is permanent.
         if status.as_u16() == 429 || status.is_server_error() {
             warn!(
-                idempotency_key = %event.idempotency_key,
-                event_type      = event.event_type.label(),
+                idempotency_key = %envelope.id,
+                event_type      = label,
                 status          = status.as_u16(),
                 url             = %self.erp_url,
                 "WebhookErpAdapter: transient HTTP error; will retry",
@@ -306,8 +188,8 @@ impl ErpAdapter for WebhookErpAdapter {
         }
 
         warn!(
-            idempotency_key = %event.idempotency_key,
-            event_type      = event.event_type.label(),
+            idempotency_key = %envelope.id,
+            event_type      = label,
             status          = status.as_u16(),
             url             = %self.erp_url,
             "WebhookErpAdapter: permanent HTTP error; dead-lettering",
@@ -742,7 +624,7 @@ pub(crate) fn erp_event(
     let occurred_at = match msg.occurred_at {
         Some(received) => received,
         None if event_type == ErpEventType::ProcessInitiated
-            && mako_markt::cloudevents::invoice_receipt_pid(pid) =>
+            && mako_markt::domain::invoice_receipt_pid(pid) =>
         {
             return Some(Err(ErpAdapterError::payload(
                 "invoice has no original transport receipt time",
@@ -759,6 +641,21 @@ pub(crate) fn erp_event(
         None => msg.created_at,
     };
     let mut payload = payload_with_antwort(msg, &event_type);
+    if pid == mako_wim::ersteinbau::VORABINFORMATION_PID
+        && payload.get("vorabinformation_ref").is_some()
+    {
+        let Some(reference) = announcement_reference(&payload) else {
+            return Some(Err(ErpAdapterError::payload(
+                "incomplete announcement reference",
+            )));
+        };
+        let data = payload
+            .as_object_mut()
+            .expect("the announcement carries named fields");
+        data.remove("vorabinformation_ref");
+        data.remove("vorgangsnummer");
+        data.insert("market_reference".into(), serde_json::json!(reference));
+    }
     let mut payload_schema = msg.payload_schema.as_deref().map(str::to_owned);
     if event_type == ErpEventType::ProcessAnswered {
         let data = match serde_json::from_value::<ProcessAnsweredData>(payload) {
@@ -785,6 +682,30 @@ pub(crate) fn erp_event(
         trace_context: msg.trace_context.clone(),
         akteur: msg.akteur,
     }))
+}
+
+fn announcement_reference(
+    data: &serde_json::Value,
+) -> Option<mako_service::market_reference::MarketReference> {
+    use mako_service::market_reference::Direction;
+    let own = data["own_mp_id"].as_str()?;
+    let partner = data["partner_mp_id"].as_str()?;
+    let (direction, gmsb, receiver, role) = match data["answer_context"].as_str()? {
+        "expected" => (Direction::Outbound, own, partner, "MSB"),
+        "owed" | "informational" => (Direction::Inbound, partner, own, data["own_role"].as_str()?),
+        _ => return None,
+    };
+    let reference = crate::orchestrator::market_reference::announcement(
+        direction,
+        gmsb,
+        receiver,
+        role,
+        &mako_wim::geraetewechsel::IftstaReferenz {
+            dokumentennummer: data["vorabinformation_ref"].as_str()?.into(),
+            vorgangsnummer: data["vorgangsnummer"].as_str()?.into(),
+        },
+    );
+    reference.is_valid().then_some(reference)
 }
 
 /// The notification's `data`: the outbox payload, and on a completion the
@@ -817,8 +738,9 @@ fn payload_with_antwort(
 }
 
 /// The CloudEvent JSON `WebhookErpAdapter` posts for `event`.
-pub fn cloud_event_json(event: &ErpEvent) -> serde_json::Value {
-    serde_json::to_value(CloudEventEnvelope::from_erp_event(event)).expect("serialisable")
+pub fn cloud_event_json(event: ErpEvent) -> Result<serde_json::Value, ErpAdapterError> {
+    serde_json::to_value(cloud_event(event))
+        .map_err(|err| ErpAdapterError::payload(err.to_string()))
 }
 
 /// Map an ERP event to the terminal [`ProcessOutcome`] it represents.
@@ -946,14 +868,17 @@ mod tests {
         );
         msg.payload["answer_context"] = "owed".into();
         assert!(super::erp_event(&msg).unwrap().is_err());
-        let received = time::macros::datetime!(2026-07-07 10:00 UTC);
+        let received = time::macros::datetime!(2026-07-07 12:00 +02:00);
         msg.occurred_at = Some(received);
         let event = super::erp_event(&msg).unwrap().unwrap();
         assert_eq!(event.occurred_at, received);
         assert_eq!(
-            super::cloud_event_json(&event)["time"],
-            "2026-07-07T10:00:00Z"
+            super::cloud_event_json(event.clone()).unwrap()["time"],
+            "2026-07-07T12:00:00+02:00"
         );
+        let mut unsupported = event;
+        unsupported.occurred_at = time::Date::MIN.midnight().assume_utc();
+        assert!(super::cloud_event_json(unsupported).is_err());
     }
 
     /// The outbox `message_type` is a bare string shared across crate
@@ -965,33 +890,33 @@ mod tests {
     fn every_enqueued_message_type_maps_to_a_cloud_event() {
         use super::map_message_type_to_erp_event;
 
-        // Written by domain workflows via `PendingOutbox::new`.
-        for msg_type in [
-            "AperakAccepted",
-            "AperakRejected",
-            "AntwortfristAbgelaufen",
-            "ContrlReceived",
-            "ProcessCompleted",
-            "ProcessInitiated",
-            "ProcessAnswered",
-            "MaloIdentified",
-            "DispatchConfirmed",
-            "GabiFinalAllocationOverdue",
-            "LfaAntwortAufAbmeldeanfrage",
-            "ProcessFailed",
-            // Written by the dead-letter sink beside each record.
-            mako_engine::dead_letter::DEAD_LETTER_RECORDED,
+        use mako_events::{gabi, mako, vpp};
+        for (notice, expected) in [
+            ("AperakAccepted", mako::APERAK_ACCEPTED),
+            ("AperakRejected", mako::APERAK_REJECTED),
+            ("AntwortfristAbgelaufen", mako::ANTWORTFRIST_ABGELAUFEN),
+            ("ContrlReceived", mako::CONTRL_RECEIVED),
+            ("ProcessCompleted", mako::PROCESS_COMPLETED),
+            ("ProcessInitiated", mako::PROCESS_INITIATED),
+            ("ProcessAnswered", mako::PROCESS_ANSWERED),
+            ("MaloIdentified", mako::MALO_IDENTIFIED),
+            ("DispatchConfirmed", vpp::DISPATCH_CONFIRMED),
+            ("GabiFinalAllocationOverdue", gabi::ALOCAT_MISSING),
+            ("GabiNominationCurtailed", gabi::NOMINATION_CURTAILED),
+            ("GabiNominationRejected", gabi::NOMINATION_REJECTED),
+            ("GabiNomresMissing", gabi::NOMRES_MISSING),
+            (
+                "LfaAntwortAufAbmeldeanfrage",
+                mako::ABMELDEANFRAGE_BEANTWORTET,
+            ),
+            ("ProcessFailed", mako::PROCESS_FAILED),
+            (
+                mako_engine::dead_letter::DEAD_LETTER_RECORDED,
+                mako::DEAD_LETTER_RECORDED,
+            ),
         ] {
-            let event = map_message_type_to_erp_event(msg_type).unwrap_or_else(|| {
-                panic!(
-                    "`{msg_type}` maps to no ErpEventType — it would be \
-                                           skipped by OutboxErpWorker and never delivered"
-                )
-            });
-            assert!(
-                event.cloud_event_type().starts_with("de."),
-                "`{msg_type}` must map to a reverse-DNS CloudEvent type",
-            );
+            let event = map_message_type_to_erp_event(notice).expect(notice);
+            assert_eq!(super::cloud_event_type(&event), expected, "{notice}");
         }
     }
 
@@ -1091,6 +1016,13 @@ mod tests {
         let event = super::erp_event(&msg)
             .expect("an ERP event")
             .expect("valid occurrence");
+        let mut event = event;
+        event.workflow_name = "gpke-lf-anmeldung".into();
+        event.payload_schema = Some("urn:example:process".into());
+        let occurred = event.occurred_at;
+        let subject = event.process_id.to_string();
+        let source = mako_service::source("makod", &event.tenant_id.to_string());
+        let conversation = event.conversation_id.to_string();
         let key = event.idempotency_key.clone();
         let secret = "whsec_bWFya3RkLWluYm91bmQtc2VjcmV0";
         super::WebhookErpAdapter::new(
@@ -1109,21 +1041,24 @@ mod tests {
             id.as_ref().map(mako_service::webhook::WebhookId::as_str),
             Some(key.as_str())
         );
-        let inbound: mako_markt::cloudevents::InboundMakoEvent =
+        let inbound: marktd::events::InboundMakoEvent =
             serde_json::from_slice(&body).expect("marktd's ingest reads the body");
         assert_eq!(inbound.id, key);
-        assert_eq!(inbound.specversion, "1.0");
-        assert_eq!(inbound.makopid, Some(55_002));
-    }
-
-    /// The GaBi Gas notification must land on the type `gabi-gas-agent`
-    /// subscribes to, not merely on *some* type.
-    #[test]
-    fn the_gabi_overdue_notification_carries_the_alocat_missing_type() {
-        use super::map_message_type_to_erp_event;
-
-        let event = map_message_type_to_erp_event("GabiFinalAllocationOverdue").expect("mapped");
-        assert_eq!(event.cloud_event_type(), mako_events::gabi::ALOCAT_MISSING);
+        assert_eq!(headers["X-Idempotency-Key"], key);
+        assert_eq!(inbound.source, source);
+        assert_eq!(inbound.extensions.makopid, Some(55_002));
+        let forwarded = marktd::events::forward(inbound, "local-tenant");
+        assert_ne!(forwarded.id, key);
+        assert_eq!(forwarded.source, "urn:mako:marktd:tenant:local-tenant");
+        assert_eq!(forwarded.ce_type, mako_events::mako::PROCESS_COMPLETED);
+        assert_eq!(forwarded.subject.as_deref(), Some(subject.as_str()));
+        assert_eq!(forwarded.time, occurred);
+        assert_eq!(forwarded.dataschema.as_deref(), Some("urn:example:process"));
+        assert_eq!(
+            forwarded.extensions.makoconvid.as_deref(),
+            Some(conversation.as_str())
+        );
+        assert_eq!(forwarded.extensions.marktrole.as_deref(), Some("LF"));
     }
 
     #[test]

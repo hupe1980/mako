@@ -86,11 +86,11 @@ pub async fn create(
     claims: Claims,
     Extension(enforcer): Extension<Arc<CedarEnforcer>>,
     Extension(ctx): Extension<Arc<Ctx>>,
-    Path(kunden_id): Path<Uuid>,
+    Path(customer_id): Path<Uuid>,
     Json(input): Json<pg::CreateVersorgungsvertragInput>,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
     authorize(&enforcer, &claims, "create-vertrag", ctx.tenant())?;
-    let kunde = require_kunde(&ctx, kunden_id).await?;
+    let kunde = require_kunde(&ctx, customer_id).await?;
 
     let vertragsart = Vertragsart::from_db(input.vertragsart.as_deref().unwrap_or("SONDERVERTRAG"));
     let verstoesse = domain::pruefe_laufzeit(
@@ -126,7 +126,7 @@ pub async fn create(
             .map_err(|e| ApiError::Internal(e.into()))?;
         let anmeldedaten = pg::kunde_anmeldedaten(
             &mut conn,
-            kunden_id,
+            customer_id,
             ctx.tenant(),
             input.standort_adresse.as_ref(),
         )
@@ -168,7 +168,7 @@ pub async fn create(
 
     let inserted = pg::insert_versorgungsvertrag(
         &ctx.pool,
-        kunden_id,
+        customer_id,
         ctx.tenant(),
         &ctx.cfg.lf_mp_id,
         &input,
@@ -304,11 +304,11 @@ pub async fn list_by_kunde(
     claims: Claims,
     Extension(enforcer): Extension<Arc<CedarEnforcer>>,
     Extension(ctx): Extension<Arc<Ctx>>,
-    Path(kunden_id): Path<Uuid>,
+    Path(customer_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
     authorize(&enforcer, &claims, "read-vertrag", ctx.tenant())?;
-    require_kunde(&ctx, kunden_id).await?;
-    let rows = pg::list_vertraege_by_kunde(&ctx.pool, kunden_id, ctx.tenant())
+    require_kunde(&ctx, customer_id).await?;
+    let rows = pg::list_vertraege_by_kunde(&ctx.pool, customer_id, ctx.tenant())
         .await
         .map_err(ApiError::Internal)?;
     ok(rows)
@@ -405,7 +405,7 @@ pub async fn by_malo(
             ));
         }
     };
-    let kunde = pg::fetch_kunde(&ctx.pool, vertrag.kunden_id, ctx.tenant())
+    let kunde = pg::fetch_kunde(&ctx.pool, vertrag.customer_id, ctx.tenant())
         .await
         .map_err(ApiError::Internal)?;
     let haushaltskunde = kunde.as_ref().is_none_or(|k| k.haushaltskunde);
@@ -723,7 +723,7 @@ pub async fn kuendigungsfrist(
 ) -> ApiResult<Json<serde_json::Value>> {
     authorize(&enforcer, &claims, "read-vertrag", ctx.tenant())?;
     let vertrag = require_vertrag(&ctx, id).await?;
-    let kunde = require_kunde(&ctx, vertrag.kunden_id).await?;
+    let kunde = require_kunde(&ctx, vertrag.customer_id).await?;
     let eingang = q.eingang.unwrap_or_else(heute);
     let art = Vertragsart::from_db(&vertrag.vertragsart);
     let per_grund: serde_json::Map<String, serde_json::Value> = [
@@ -904,7 +904,7 @@ pub async fn kuendigen(
             vertrag.status
         )));
     }
-    let kunde = require_kunde(&ctx, vertrag.kunden_id).await?;
+    let kunde = require_kunde(&ctx, vertrag.customer_id).await?;
     let today = heute();
     let eingang = input.eingang.unwrap_or(today);
     if eingang > today {
@@ -947,7 +947,7 @@ pub async fn kuendigen(
         &events::Kuendigung {
             vertrag_id: id,
             vertrags_nr: vertrag.vertrags_nr.clone(),
-            kunden_id: vertrag.kunden_id,
+            customer_id: vertrag.customer_id,
             lieferende: input.lieferende.to_string(),
             eingang: eingang.to_string(),
             grund: input.grund,
@@ -1019,12 +1019,19 @@ pub async fn widerruf_kuendigung(
             });
         }
     };
-    let ce = events::typed_event(
-        id,
+    let ce = events::transition_event(
+        &mut tx,
         ctx.tenant(),
-        &events::KuendigungWiderrufen { vertrag_id: id },
+        id,
+        outcome.withdrawn_on,
+        events::PreviousState::PendingTerminate,
+        events::KuendigungWiderrufen {
+            vertrag_id: id,
+            withdrawn_on: outcome.withdrawn_on.to_string(),
+        },
     )
-    .map_err(|e| ApiError::Internal(e.into()))?;
+    .await
+    .map_err(ApiError::Internal)?;
     mako_service::outbox::enqueue(&mut tx, &ce)
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
@@ -1154,7 +1161,7 @@ pub async fn tarifwechsel(
 ) -> ApiResult<Json<serde_json::Value>> {
     authorize(&enforcer, &claims, "tarifwechsel-vertrag", ctx.tenant())?;
     let vertrag = require_vertrag(&ctx, vertrag_id).await?;
-    let kunde = require_kunde(&ctx, vertrag.kunden_id).await?;
+    let kunde = require_kunde(&ctx, vertrag.customer_id).await?;
     let komp = pg::fetch_komponente(&ctx.pool, input.komp_id)
         .await
         .map_err(ApiError::Internal)?

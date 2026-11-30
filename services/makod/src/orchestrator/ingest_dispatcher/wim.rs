@@ -4,6 +4,7 @@
 //! machinery, extraction helpers, and the consent gate live in `super`.
 
 use super::*;
+use mako_service::market_reference::Direction;
 
 impl EdifactIngestDispatcher {
     /// Phase-2 dispatch arms for the WiM Strom workflow family:
@@ -793,14 +794,14 @@ impl EdifactIngestDispatcher {
                                 "expected 21029 announcement".into(),
                             ));
                         };
-                        let key = adapters::ersteinbau_receipt_key(
-                            role,
+                        let key = crate::orchestrator::market_reference::announcement(
+                            Direction::Inbound,
                             sender,
                             receiver,
-                            melo.as_str(),
-                            &referenz.dokumentennummer,
-                            &referenz.vorgangsnummer,
-                        );
+                            role,
+                            referenz,
+                        )
+                        .key(melo.as_str());
                         let window = if information_an.is_none() && *validation_passed {
                             let due =
                                 ersteinbau::antwort_deadline(received_at).ok_or_else(|| {
@@ -812,14 +813,17 @@ impl EdifactIngestDispatcher {
                         } else {
                             None
                         };
-                        self.spawn_or_resume_guarded::<WimErsteinbauWorkflow>(
+                        let location = adapters::announcement_location(receiver, melo.as_str());
+                        let _guard = self.key_locks.acquire(&location).await;
+                        self.spawn_or_resume_keyed::<WimErsteinbauWorkflow>(
                             inbound,
                             &key,
                             ersteinbau::WORKFLOW_NAME,
                             cmd,
                             &fv,
                             window.as_slice(),
-                            ersteinbau::ErsteinbauState::occupies_announcement_key,
+                            &[&location],
+                            Some(ersteinbau::ErsteinbauState::occupies_announcement_key),
                         )
                         .await
                     }
@@ -840,11 +844,14 @@ impl EdifactIngestDispatcher {
                             });
                         };
                         let melo_id = extract_malo_from_msg(msg);
-                        let key = ersteinbau::vorabinformation_key(
-                            melo_id.as_str(),
+                        let key = crate::orchestrator::market_reference::announcement(
+                            Direction::Outbound,
                             receiver,
-                            &reference.dokumentennummer,
-                        );
+                            sender,
+                            "MSB",
+                            &reference,
+                        )
+                        .key(melo_id.as_str());
                         let ids = self
                             .store
                             .as_process_registry()

@@ -94,11 +94,11 @@
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "required": [
-        "kunden_id"
+        "customer_id"
       ],
       "type": "object",
       "properties": {
-        "kunden_id": {
+        "customer_id": {
           "type": "string"
         }
       }
@@ -325,11 +325,11 @@
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "required": [
-        "kunden_id"
+        "customer_id"
       ],
       "type": "object",
       "properties": {
-        "kunden_id": {
+        "customer_id": {
           "type": "string"
         }
       }
@@ -369,7 +369,7 @@
               "description": "The Marktlokation asked about.",
               "type": "string"
             },
-            "kunden_id": {
+            "customer_id": {
               "description": "The customer's id.",
               "type": "string"
             },
@@ -398,7 +398,7 @@
           },
           "required": [
             "malo_id",
-            "kunden_id",
+            "customer_id",
             "name",
             "kunden_nr",
             "sparte",
@@ -482,7 +482,7 @@
           "description": "A Lieferstelle the Lieferant has registered at the Netzbetreiber and that\nis not answered yet. Whether it is late is makod's to say — the deadline its\nworkflow registered for the MaLo — so this carries no age and no threshold.",
           "type": "object",
           "properties": {
-            "kunden_id": {
+            "customer_id": {
               "description": "The customer's id.",
               "type": "string"
             },
@@ -521,7 +521,7 @@
             }
           },
           "required": [
-            "kunden_id",
+            "customer_id",
             "name",
             "kunden_nr",
             "malo_id",

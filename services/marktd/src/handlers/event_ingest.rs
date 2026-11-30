@@ -1,33 +1,12 @@
-//! Inbound makod CloudEvents handler.
-//!
-//! Route: `POST /api/v1/mako/events`
-//!
-//! Receives CloudEvents 1.0 payloads from `makod`'s outbound webhook channel,
-//! verifies the Standard Webhooks signature and timestamp, deduplicates via the
-//! `processed_events` table, and emits the event onto the internal MPSC channel
-//! for the fan-out worker.
-//!
-//! # Architecture
-//!
-//! `marktd` is a **pure data hub** — it does not make Anmeldung decisions.
-//! Automated STP decisions (NB role) are handled by `processd` via the fan-out
-//! subscription.  `marktd` simply:
-//!
-//! 1. Verifies the HMAC signature
-//! 2. Deduplicates via `processed_events`
-//! 3. Enriches the event with `marktrole` and emits to all subscribers
-//! 4. Derives `VersorgungsStatus` for the Anmeldung PIDs 55001/55077/44001
-//!    (announce), their confirmations 55002/55078/44002, their rejections
-//!    55003/55080/44003 (clear the announcement), 55005/44005 and the NB's
-//!    Lieferende 55008 / 55007 ohne Antwort (end + gap detection) and
-//!    55013/44013 (begin Ersatz-/Grundversorgung)
-//!
-//! Idempotency: duplicate event IDs return `202 Accepted` without re-processing.
+//! Receives makod CloudEvents, verifies the configured signature and records
+//! the event ID, market updates and subscriber publication in one transaction.
+//! Duplicate deliveries return 202.
 
 use crate::state::AppState;
 use rust_decimal::Decimal;
 use std::sync::Arc;
 
+use crate::events::{InboundMakoEvent, MarketExtensions, MarktEvent};
 use crate::pg::{PgNeLoRepository, PgTechnischeRessourceRepository, PgTrancheRepository};
 use axum::{
     Extension,
@@ -36,7 +15,6 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };
-use mako_markt::cloudevents::{EventExtensions, InboundMakoEvent, MarktEvent};
 use mako_service::ApiError;
 use sqlx::PgPool;
 use tracing::{debug, warn};
@@ -51,9 +29,9 @@ fn invoice_identity(event: &InboundMakoEvent, signature_verified: bool) -> Resul
     let pid = event.data["pid"]
         .as_u64()
         .and_then(|p| u32::try_from(p).ok());
-    let actionable = |p| mako_markt::cloudevents::invoice_receipt_pid(p) || p == 29_001;
+    let actionable = |p| mako_markt::domain::invoice_receipt_pid(p) || p == 29_001;
     if event.ce_type != mako_events::mako::PROCESS_INITIATED
-        || !pid.is_some_and(actionable) && !event.makopid.is_some_and(actionable)
+        || !pid.is_some_and(actionable) && !event.extensions.makopid.is_some_and(actionable)
     {
         return Ok(());
     }
@@ -63,7 +41,9 @@ fn invoice_identity(event: &InboundMakoEvent, signature_verified: bool) -> Resul
         )
         .with_code("invoice_receipt_unverified"));
     }
-    if event.process_id().is_none() || event.makopid.is_some() && event.makopid != pid {
+    if crate::events::process_id(event).is_none()
+        || event.extensions.makopid.is_some() && event.extensions.makopid != pid
+    {
         return Err(ApiError::unprocessable(
             "invoice event requires its process UUID and matching PID",
         )
@@ -72,7 +52,7 @@ fn invoice_identity(event: &InboundMakoEvent, signature_verified: bool) -> Resul
     Ok(())
 }
 
-/// `POST /api/v1/mako/events`
+/// Accept a makod notification on the configured inbound webhook.
 ///
 /// Request body: CloudEvents 1.0 JSON (`application/cloudevents+json`).
 /// Signature headers: `webhook-id`, `webhook-timestamp`, `webhook-signature`.
@@ -83,20 +63,21 @@ pub async fn ingest_event(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    // 1. Verify the inbound signature through the shared verifier, which also
-    //    refuses a stale `webhook-timestamp` — this is the ingest every other
-    //    service's events arrive on, so a replay here re-enters the fan-out.
-    if let Err(err) =
-        mako_service::webhook::verify_configured_request(secret.0.as_deref(), &headers, &body)
-    {
-        warn!(%err, "event_ingest: refused");
-        return StatusCode::from(err).into_response();
-    }
+    let signed_id = match mako_service::webhook::verify_configured_request(
+        secret.0.as_deref(),
+        &headers,
+        &body,
+    ) {
+        Ok(id) => id,
+        Err(err) => {
+            warn!(%err, "event_ingest: refused");
+            return StatusCode::from(err).into_response();
+        }
+    };
     if secret.0.is_none() {
         warn!("event_ingest: no inbound secret configured — accepting unverified (dev mode)");
     }
 
-    // 2. Deserialize.
     let event: InboundMakoEvent = match serde_json::from_slice(&body) {
         Ok(e) => e,
         Err(err) => {
@@ -106,19 +87,27 @@ pub async fn ingest_event(
         }
     };
 
-    if let Err(error) = invoice_identity(&event, secret.0.is_some()) {
+    if signed_id.as_ref().is_some_and(|id| id.as_str() != event.id) {
+        return ApiError::bad_request("webhook-id must match the CloudEvent id")
+            .with_code("webhook_id_mismatch")
+            .into_response();
+    }
+    if let Err(error) = invoice_identity(&event, signed_id.is_some()) {
         return error.into_response();
     }
-    let process_id_for_vs = event.process_id();
-    let assignment_event = event
-        .makopid
-        .is_some_and(|pid| match event.ce_type.as_str() {
-            mako_events::mako::PROCESS_INITIATED => ANMELDUNG_PIDS.contains(&pid),
-            mako_events::mako::PROCESS_COMPLETED => {
-                ANMELDUNG_BESTAETIGT_PIDS.contains(&pid) || ANMELDUNG_ABGELEHNT_PIDS.contains(&pid)
-            }
-            _ => false,
-        });
+    let process_id_for_vs = crate::events::process_id(&event);
+    let assignment_event =
+        event
+            .extensions
+            .makopid
+            .is_some_and(|pid| match event.ce_type.as_str() {
+                mako_events::mako::PROCESS_INITIATED => ANMELDUNG_PIDS.contains(&pid),
+                mako_events::mako::PROCESS_COMPLETED => {
+                    ANMELDUNG_BESTAETIGT_PIDS.contains(&pid)
+                        || ANMELDUNG_ABGELEHNT_PIDS.contains(&pid)
+                }
+                _ => false,
+            });
     if assignment_event && process_id_for_vs.is_none() {
         return ApiError::unprocessable("an Anmeldung event requires its process UUID in subject")
             .with_code("invalid_process_subject")
@@ -164,26 +153,15 @@ pub async fn ingest_event(
         }
     }
 
-    // 4. Re-emit as MarktEvent enriched with the deployment tenant in the source.
-    //
-    // Phase 1 — capture values needed for VersorgungsStatus derivation before
-    // event fields are moved into MarktEvent.
-    let ce_type_for_vs = event.ce_type.clone();
     let event_id_for_vs = event.id.clone();
-    let pid_for_vs = event.makopid;
-    let data_for_vs = event.data.clone();
-    // The makod process UUID is the CloudEvent *subject*, not its `id`: the id
-    // names a delivery envelope, `last_process_id` names the market process.
-
-    let markt_event = event.into_markt_event(&state.tenant);
-
+    let pid_for_vs = event.extensions.makopid;
     // The deduplication marker, projections and fan-out commit together so makod can retry a failed apply.
     if let Err(e) = derive_msb_zuordnung(
         &mut tx,
         &state.tenant,
-        &ce_type_for_vs,
+        &event.ce_type,
         pid_for_vs,
-        &data_for_vs,
+        &event.data,
     )
     .await
     {
@@ -197,9 +175,9 @@ pub async fn ingest_event(
     if let Err(e) = derive_zuordnungsermaechtigung(
         &mut tx,
         &state.tenant,
-        &ce_type_for_vs,
+        &event.ce_type,
         pid_for_vs,
-        &data_for_vs,
+        &event.data,
     )
     .await
     {
@@ -212,9 +190,9 @@ pub async fn ingest_event(
     let derived = match derive_supply_state(
         &mut tx,
         &state.tenant,
-        &ce_type_for_vs,
+        &event.ce_type,
         pid_for_vs,
-        &data_for_vs,
+        &event.data,
         process_id_for_vs,
     )
     .await
@@ -237,16 +215,17 @@ pub async fn ingest_event(
     // the marker back: committed alone, it would answer makod's redelivery as a
     // duplicate and the change would never be applied.
     let mut stammdaten_events = Vec::new();
-    if ce_type_for_vs == mako_events::mako::PROCESS_COMPLETED
+    if event.ce_type == mako_events::mako::PROCESS_COMPLETED
         && let Some(pid) = pid_for_vs
-        && let Some(object_id) = data_for_vs.get("malo_id").and_then(|v| v.as_str())
-        && let Some(patch_val) = data_for_vs.get("stammdaten_patch")
+        && let Some(object_id) = event.data.get("malo_id").and_then(|v| v.as_str())
+        && let Some(patch_val) = event.data.get("stammdaten_patch")
     {
-        let objekt = data_for_vs
+        let objekt = event
+            .data
             .get("objekt")
             .and_then(|v| v.as_str())
             .unwrap_or("MARKTLOKATION");
-        let aenderungsdatum = data_for_vs.get("aenderungsdatum").and_then(|v| v.as_str());
+        let aenderungsdatum = event.data.get("aenderungsdatum").and_then(|v| v.as_str());
         match apply_object_stammdaten(
             &mut tx,
             &state.tenant,
@@ -268,9 +247,7 @@ pub async fn ingest_event(
         }
     }
 
-    // 6. Durable, persist-before-fan-out: the relayed event and every derived
-    //    event are enqueued on the same transaction as the idempotency marker,
-    //    so a crash can never leave the marker committed without the events.
+    let markt_event = crate::events::forward(event, &state.tenant);
     for evt in std::iter::once(&markt_event)
         .chain(derived.iter())
         .chain(stammdaten_events.iter())
@@ -515,7 +492,7 @@ fn gap_detected(
     gap_from: time::Date,
     gap_until: Option<time::Date>,
 ) -> MarktEvent {
-    MarktEvent::new(
+    crate::events::markt_event(
         tenant,
         mako_events::markt::VERSORGUNG_GAP_DETECTED,
         malo_str.to_owned(),
@@ -527,13 +504,13 @@ fn gap_detected(
             "gap_from":  gap_from.to_string(),
             "gap_until": gap_until.map(|d| d.to_string()),
         }),
+        MarketExtensions {
+            marktmaloid: Some(malo_str.to_owned()),
+            makopid: Some(pid),
+            marktsparte: Some(sparte.to_owned()),
+            ..Default::default()
+        },
     )
-    .with_extensions(EventExtensions {
-        marktmaloid: Some(malo_str.to_owned()),
-        makopid: Some(pid),
-        marktsparte: Some(sparte.to_owned()),
-        ..Default::default()
-    })
 }
 
 /// Whether a completion with `pid` ends a Lieferant's Zuordnung.
@@ -912,30 +889,28 @@ pub async fn derive_supply_state(
         .await?;
 
         transitioned = true;
-        events.push(
-            MarktEvent::new(
-                tenant,
-                mako_events::markt::VERSORGUNG_EOG_BEGONNEN,
-                malo_str.to_owned(),
-                serde_json::json!({
-                    "malo_id":     malo_str,
-                    "gv_mp_id":    gv,
-                    "nb_mp_id":    nb_mp_id,
-                    // processd keys its EoG case log on this.
-                    "sparte":      sparte,
-                    "eog_art":     status.to_string(),
-                    "eog_seit":    eog_seit.map(|d| d.to_string()),
-                    "bilanzkreis": bilanzkreis,
-                    "haushaltskunde": data.get("haushaltskunde").cloned(),
-                }),
-            )
-            .with_extensions(EventExtensions {
+        events.push(crate::events::markt_event(
+            tenant,
+            mako_events::markt::VERSORGUNG_EOG_BEGONNEN,
+            malo_str.to_owned(),
+            serde_json::json!({
+                "malo_id":     malo_str,
+                "gv_mp_id":    gv,
+                "nb_mp_id":    nb_mp_id,
+                // processd keys its EoG case log on this.
+                "sparte":      sparte,
+                "eog_art":     status.to_string(),
+                "eog_seit":    eog_seit.map(|d| d.to_string()),
+                "bilanzkreis": bilanzkreis,
+                "haushaltskunde": data.get("haushaltskunde").cloned(),
+            }),
+            MarketExtensions {
                 marktmaloid: Some(malo_str.to_owned()),
                 makopid: Some(pid),
                 marktsparte: Some(sparte.to_owned()),
                 ..Default::default()
-            }),
-        );
+            },
+        ));
     } else if is_completed && ANMELDUNG_ABGELEHNT_PIDS.contains(&pid) {
         let refused = data.get("new_supplier").and_then(|v| v.as_str());
         transitioned = Vs::clear_lf_next_tx(conn, &malo_id, tenant, refused, process_id).await?;
@@ -1051,18 +1026,18 @@ async fn versorgung_changed(
         },
     );
 
-    Ok(MarktEvent::new(
+    Ok(crate::events::markt_event(
         tenant,
         mako_events::markt::VERSORGUNG_CHANGED,
         malo_str.to_owned(),
         data,
-    )
-    .with_extensions(EventExtensions {
-        marktmaloid: Some(malo_str.to_owned()),
-        makopid: Some(pid),
-        marktsparte: Some(sparte.to_owned()),
-        ..Default::default()
-    }))
+        MarketExtensions {
+            marktmaloid: Some(malo_str.to_owned()),
+            makopid: Some(pid),
+            marktsparte: Some(sparte.to_owned()),
+            ..Default::default()
+        },
+    ))
 }
 
 /// Parse a civil date from either ISO extended (`YYYY-MM-DD`) or the EDIFACT
@@ -1109,7 +1084,7 @@ async fn apply_object_stammdaten(
     };
 
     let event = |ce_type: &'static str, is_malo: bool| {
-        MarktEvent::new(
+        crate::events::markt_event(
             tenant,
             ce_type,
             object_id.to_owned(),
@@ -1119,12 +1094,12 @@ async fn apply_object_stammdaten(
                 "pid":       pid,
                 "patch":     patch_val,
             }),
+            MarketExtensions {
+                marktmaloid: is_malo.then(|| object_id.to_owned()),
+                makopid: Some(pid),
+                ..Default::default()
+            },
         )
-        .with_extensions(EventExtensions {
-            marktmaloid: is_malo.then(|| object_id.to_owned()),
-            makopid: Some(pid),
-            ..Default::default()
-        })
     };
     let changed = |applied: bool, what: &str| {
         if !applied {
@@ -1276,12 +1251,12 @@ mod tests {
         .unwrap();
         assert!(super::invoice_identity(&event, false).is_err());
         assert!(super::invoice_identity(&event, true).is_ok());
-        event.makopid = Some(31003);
+        event.extensions.makopid = Some(31003);
         assert!(super::invoice_identity(&event, true).is_err());
-        event.makopid = Some(31002);
+        event.extensions.makopid = Some(31002);
         event.subject = None;
         assert!(super::invoice_identity(&event, true).is_err());
-        event.makopid = None;
+        event.extensions.makopid = None;
         event.data = serde_json::json!({"pid": 29001});
         assert!(super::invoice_identity(&event, false).is_err());
         event.data = serde_json::json!({"pid": 55001});

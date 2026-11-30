@@ -177,6 +177,7 @@ pub struct ProcessRow {
     pub deadline_source: Option<String>,
     /// Recipient-specific responsibility for the business answer.
     pub answer_context: Option<crate::obs::domain::AnswerContext>,
+    pub market_reference: Option<mako_service::market_reference::MarketReference>,
     /// When the recorded business answer occurred, RFC 3339.
     #[schemars(extend("format" = "date-time"))]
     pub answered_at: Option<String>,
@@ -206,6 +207,7 @@ impl From<&crate::obs::domain::ProcessProjection> for ProcessRow {
             deadline_at: rfc3339_opt(p.deadline_at),
             deadline_source: p.deadline_source.clone(),
             answer_context: p.answer_context,
+            market_reference: p.market_reference.clone(),
             answered_at: rfc3339_opt(p.answered_at),
         }
     }
@@ -856,6 +858,7 @@ pub struct ProcessProjectionView {
     pub deadline_source: Option<String>,
     /// Recipient-specific responsibility for the business answer.
     pub answer_context: Option<crate::obs::domain::AnswerContext>,
+    pub market_reference: Option<mako_service::market_reference::MarketReference>,
     /// When the recorded business answer occurred, RFC 3339.
     #[schemars(extend("format" = "date-time"))]
     pub answered_at: Option<String>,
@@ -894,6 +897,7 @@ impl From<&crate::obs::domain::ProcessProjection> for ProcessProjectionView {
             deadline_at: rfc3339_opt(p.deadline_at),
             deadline_source: p.deadline_source.clone(),
             answer_context: p.answer_context,
+            market_reference: p.market_reference.clone(),
             answered_at: rfc3339_opt(p.answered_at),
             deadline_risk: p.deadline_risk.as_str().to_owned(),
             started_at: rfc3339(p.started_at),
@@ -1224,6 +1228,7 @@ mod schema_tests {
             partner_mp_id: None,
             mdm_role: None,
             answer_context: None,
+            market_reference: None,
             eingriff: None,
             deadline_at: None,
             deadline_source: None,

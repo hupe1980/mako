@@ -19,6 +19,7 @@ pub struct SammelrechnungRequest {
 
 /// One site of a Rahmenvertrag, priced and ready to be written.
 struct SitePriced {
+    rated_charges: Vec<serde_json::Value>,
     malo_id: String,
     rechnungsnummer: String,
     product_code: String,
@@ -156,6 +157,7 @@ pub async fn post_sammelrechnung(
         };
 
         priced.push(SitePriced {
+            rated_charges: billed.rated_charges,
             // Each per-MaLo line of a Sammelrechnung bills that site's own
             // supply customer, and that party is already on the priced
             // invoice's context — `dispatch_invoice_multi` put it there.
@@ -244,6 +246,7 @@ pub async fn post_sammelrechnung(
         let record_id = insert_billing_record(
             &mut *tx,
             &crate::pg::NewBillingRecord {
+                rated_charges: &site.rated_charges,
                 tenant: &cfg.tenant,
                 malo_id: &site.malo_id,
                 lf_mp_id: &req.lf_mp_id,
@@ -268,6 +271,10 @@ pub async fn post_sammelrechnung(
         per_malo_ids.push(record_id);
     }
 
+    let rated_charges: Vec<_> = priced
+        .into_iter()
+        .flat_map(|entry| entry.rated_charges)
+        .collect();
     let sammel_id = insert_sammelrechnung_record(
         &mut *tx,
         &cfg.tenant,
@@ -277,6 +284,7 @@ pub async fn post_sammelrechnung(
         period_from,
         period_to,
         &sammel_json,
+        &rated_charges,
         total_netto,
         total_brutto,
     )

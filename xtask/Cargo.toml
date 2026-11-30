@@ -6,6 +6,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
+hex.workspace = true
 mako-fristen = { workspace = true }
 # `check-referenzreihen` reads the Referenzreihen catalogue itself, so the guard
 # and the readers cannot disagree about what a series is.
@@ -37,7 +38,7 @@ serde_yaml_ng = "0.10"
 # Negotiate gzip so the client can read the complete PDF.
 reqwest       = { version = "0.13", default-features = false, features = ["json", "rustls", "blocking", "gzip"] }
 # A corrected BDEW PDF can retain its version number.
-sha2          = "0.10"
+sha2          = "0.11"
 
 [dev-dependencies]
 tempfile = "3"

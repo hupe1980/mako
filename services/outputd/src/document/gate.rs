@@ -599,20 +599,7 @@ fn prove_invoice(source: &str, pdf_standard: Option<&str>) -> Result<Proven> {
     let model = specimen_invoice();
     let profile = facturx::profile_of(&model);
 
-    // The payload must be a *valid* invoice before it is embedded in anything.
-    // Not belt-and-braces: the specimen is what every operator template is
-    // proven against, so an invalid one means the gate has been certifying
-    // templates against a document a receiver would reject. It caught a real
-    // defect the first time it ran — an exempt line with BT-152 absent, which
-    // BR-E-05 requires to be zero — that nothing else here could see, because
-    // the carrier round-trips an invalid payload exactly as faithfully as a
-    // valid one.
-    // Against plain EN 16931, which is what the specimen declares —
-    // `specimen_invoice` stamps `EN16931_SPEC_ID` unconditionally, so there is
-    // no BT-24 to dispatch on. Dispatching anyway would be a third copy of a
-    // decision that already lives in billingd's `einvoice::validate`, guarding
-    // a branch the specimen can never take. A document billingd renders is
-    // validated by billingd, where the profile is not a constant.
+    // An invalid specimen would certify templates against an invoice a recipient rejects.
     let fatal: Vec<String> = en16931::validation::validate(&model)
         .fatal()
         .map(|f| format!("[{}] {} — {}", f.rule, f.path, f.message))
@@ -873,10 +860,6 @@ pub const SPECIMEN_NACHRECHNEN_URL: &str =
 pub fn specimen_invoice() -> en16931::Invoice {
     use en16931::invoice::{Code, Contact, InvoiceLine, Item, Party, PostalAddress, PriceDetails};
     use en16931::{Date, Invoice, InvoiceAmount, Percentage, Quantity, UnitPriceAmount};
-    /// BT-24 of the core specimen — the EN 16931 spec id, not any CIUS.
-    /// (Matches `energy_billing::en16931_map::EN16931_SPEC_ID`; inlined so the
-    /// renderer does not depend on a billing-domain crate.)
-    const EN16931_SPEC_ID: &str = "urn:cen.eu:en16931:2017";
 
     let party = |name: &str, vat: Option<&str>, line1: &str, plz: &str, city: &str| Party {
         name: Some(name.to_owned()),
@@ -955,7 +938,7 @@ pub fn specimen_invoice() -> en16931::Invoice {
         Some(en16931::Identifier::eas("9900000000004", "0088").expect("a valid GLN"));
 
     let mut inv = Invoice::builder(
-        EN16931_SPEC_ID,
+        &en16931::profiles::EN16931,
         "R-2026-000042",
         Date::new(2026, 3, 1).expect("specimen issue date"),
         "380",

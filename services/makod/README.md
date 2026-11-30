@@ -8,14 +8,14 @@ API-Webdienste Strom.
 Eight modules register **83 workflows** over 499 Prüfidentifikatoren; which
 ones run is decided by `[deployment] rollen`.
 
-makod answers detected format violations with APERAK Z35. Coded AHB findings use Z29 for a missing mandatory field and Z39 for an inadmissible code. Check an outbound file with `makotest validate outbound.edi --on YYYY-MM-DD --for-sending`. For routing, receipts and command fields, see the [operator guide](../../site/content/docs/services/makod.md).
+makod answers detected format violations with APERAK Z35. Coded AHB findings use Z29 for a missing mandatory field and Z39 for an inadmissible code. Check an outbound file with `makotest validate outbound.edi --on YYYY-MM-DD --for-sending`. For a 21029 decision, pass the original `market_reference` from process history when several notices are open on one MeLo. For routing, receipts and command fields, see the [operator guide](../../site/content/docs/services/makod.md).
 
 | | |
 |---|---|
 | **Port** | 8080 REST (`deploy/ports.toml`); 4080 AS4 inbound and 8090 API-Webdienste when enabled |
 | **Database** | none — SlateDB on local disk or S3/GCS/Azure (`[storage]`) |
 | **MCP** | 18 tools, 6 prompts at `/mcp` |
-| **Emits** | `de.mako.engine.*` to `[erp] webhook_url` — `process.*`, `aperak.*`, `antwortfrist.abgelaufen`, `edifact.outbound` |
+| **Emits** | Engine, GaBi and VPP notifications to `[erp] webhook_url`, with a stable outbox ID across retries |
 | **Consumes** | EDIFACT and Redispatch XML over AS4; `de.mako.markt.malo.updated` at `POST /webhooks/marktd` |
 | **Depends on** | marktd (optional: MaLo cache, ESA consent gate, iMS notice recipients) |
 

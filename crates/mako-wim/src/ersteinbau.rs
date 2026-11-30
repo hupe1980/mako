@@ -151,12 +151,6 @@ fn edifact_date(date: time::Date) -> String {
     )
 }
 
-/// Correlation key of the gMSB's single-Vorgang 21029 (IFTSTA AHB 2.1 Kap. 6.7, S. 32–34).
-#[must_use]
-pub fn vorabinformation_key(melo: &str, gmsb: &str, reference: &str) -> String {
-    format!("ersteinbau:{melo}:{gmsb}:{reference}")
-}
-
 /// Information for the addressed party (WiM Teil 1 Kap. 3.5.2 Nr. 3–4, S. 62–64).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Informationsempfaenger {
@@ -486,7 +480,7 @@ impl ErsteinbauState {
     /// Returns an error when no notice is pending or the cutoff is outside the calendar.
     #[must_use = "check the cutoff before resolving recipients or queuing notices"]
     pub fn information_deadline(&self) -> Result<time::Date, WorkflowError> {
-        let data = self.offen().offene_information().ok_or_else(|| {
+        let data = self.offen().pending_information().ok_or_else(|| {
             WorkflowError::invalid_state("pending market partner notices", self.label())
         })?;
         latest_information_day(data.umstellungszeitpunkt)
@@ -518,7 +512,9 @@ impl ErsteinbauState {
     }
 
     // WiM Teil 1 Kap. 3.5.2 Nr. 2–4, pp. 62–64: only retained Bestandsschutz ends the process here.
-    fn offene_information(&self) -> Option<&ErsteinbauData> {
+    /// Original announcement for which the gMSB still owes LF/NB notices.
+    #[must_use]
+    pub fn pending_information(&self) -> Option<&ErsteinbauData> {
         let data = match self {
             Self::Zugestimmt(data) | Self::Eigenausbau(data) => data,
             Self::Abgelehnt {
@@ -544,7 +540,7 @@ impl ErsteinbauState {
 impl mako_engine::workflow::OccupiesBusinessKey for ErsteinbauState {
     fn occupies_business_key(&self) -> bool {
         let open = self.offen();
-        matches!(open, Self::Angekuendigt(_)) || open.offene_information().is_some()
+        matches!(open, Self::Angekuendigt(_)) || open.pending_information().is_some()
     }
 }
 
@@ -687,7 +683,7 @@ fn antwort_pid(
 fn window_open(label: &str, state: &ErsteinbauState) -> bool {
     match label {
         ANTWORT_WINDOW_LABEL => matches!(state, ErsteinbauState::Angekuendigt(_)),
-        INFORMATION_WINDOW_LABEL => state.offene_information().is_some(),
+        INFORMATION_WINDOW_LABEL => state.pending_information().is_some(),
         _ => false,
     }
 }
@@ -968,7 +964,7 @@ impl Workflow for WimErsteinbauWorkflow {
                 };
                 let opened = PendingOutbox::new("ProcessInitiated", "", serde_json::json!({
                     "pid": VORABINFORMATION_PID, "melo_id": melo_id, "empfaengerrolle": "MSB", "sparte": "STROM",
-                    "own_role": "MSB", "partner_mp_id": wmsb, "answer_context": "expected",
+                    "own_role": "MSB", "own_mp_id": gmsb, "partner_mp_id": wmsb, "answer_context": "expected",
                     "vorabinformation_ref": message_ref, "vorgangsnummer": "1",
                 })).caused_by(0);
                 Ok(WorkflowOutput::with_outbox(
@@ -1117,7 +1113,7 @@ impl Workflow for WimErsteinbauWorkflow {
                 information,
                 versandtag,
             } => {
-                let Some(data) = state.offene_information() else {
+                let Some(data) = state.pending_information() else {
                     return Err(WorkflowError::invalid_state(
                         "pending market partner notices",
                         state.label(),

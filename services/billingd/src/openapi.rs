@@ -49,6 +49,8 @@ pub struct ProblemDetail {
     pub message: String,
     /// On a 502: the upstream service that did not answer.
     pub service: Option<String>,
+    /// On RESELLER_EVIDENCE_REQUIRED, one finding for each affected party.
+    pub evidence: Option<Vec<crate::error::ResellerEvidenceGap>>,
 }
 
 /// Every `/api/v1` route billingd serves, each with its document entry, and

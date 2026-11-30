@@ -18,7 +18,7 @@ pub const TERMINAL_STATE_SQL: &str = "'completed','rejected','failed'";
 /// expects them. One constant so a column added to the table cannot reach one
 /// query and miss three.
 const PROJECTION_COLUMNS: &str = "process_id, pid, family, workflow_name, state, malo_id, \
-     partner_mp_id, mdm_role, answer_context, eingriff, deadline_at, deadline_source, deadline_risk, started_at, \
+     partner_mp_id, mdm_role, answer_context, market_reference, eingriff, deadline_at, deadline_source, deadline_risk, started_at, \
      last_event_at, erc_code, answered_at, antwort_code, antwort_codeliste, initiator_is_affiliate, tenant";
 
 /// The single-row read, scoped to the tenant that owns the row.
@@ -53,9 +53,9 @@ const UPSERT_SQL: &str = r"INSERT INTO process_projections
       (process_id, pid, family, workflow_name, state, malo_id, partner_mp_id,
        mdm_role, deadline_at, deadline_source, deadline_risk, started_at, last_event_at,
        erc_code, antwort_code, antwort_codeliste, initiator_is_affiliate, tenant,
-       eingriff, answer_context, answered_at, completed_at, updated_at)
+       eingriff, answer_context, answered_at, market_reference, completed_at, updated_at)
   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,
-          $21,
+          $21, $22,
           CASE WHEN $5 IN ('completed','rejected','failed') THEN $13 ELSE NULL END,
           now())
   ON CONFLICT (process_id) DO UPDATE SET
@@ -68,6 +68,7 @@ const UPSERT_SQL: &str = r"INSERT INTO process_projections
                                END,
       deadline_risk          = CASE WHEN EXCLUDED.deadline_at IS NULL AND process_projections.deadline_at IS NOT NULL
                                     THEN process_projections.deadline_risk ELSE EXCLUDED.deadline_risk END,
+      market_reference       = COALESCE(process_projections.market_reference, EXCLUDED.market_reference),
       answer_context         = COALESCE(NULLIF(process_projections.answer_context, 'unresolved'),
                                         EXCLUDED.answer_context, process_projections.answer_context),
       last_event_at          = GREATEST(EXCLUDED.last_event_at, process_projections.last_event_at),
@@ -123,6 +124,8 @@ const UPSERT_SQL: &str = r"INSERT INTO process_projections
                        END,
       updated_at     = now()
   WHERE process_projections.tenant = EXCLUDED.tenant
+    AND (process_projections.market_reference IS NULL OR EXCLUDED.market_reference IS NULL
+         OR process_projections.market_reference = EXCLUDED.market_reference)
     AND (NULLIF(process_projections.answer_context, 'unresolved') IS NULL
          OR NULLIF(EXCLUDED.answer_context, 'unresolved') IS NULL
          OR process_projections.answer_context = EXCLUDED.answer_context)";
@@ -289,6 +292,7 @@ impl ProcessProjectionRepository for PgProcessProjectionRepository {
             )
             .bind(p.answer_context)
             .bind(p.answered_at)
+            .bind(p.market_reference.as_ref().map(sqlx::types::Json))
             .execute(&self.pool)
             .await
             .map_err(|e| ObsError::Database(e.to_string()))?;
@@ -568,6 +572,7 @@ fn row_to_projection(row: &sqlx::postgres::PgRow) -> Result<ProcessProjection, O
         partner_mp_id: row.try_get("partner_mp_id").map_err(db)?,
         mdm_role: row.try_get("mdm_role").map_err(db)?,
         answer_context: row.try_get("answer_context").map_err(db)?,
+        market_reference: row.try_get::<Option<sqlx::types::Json<mako_service::market_reference::MarketReference>>,_>("market_reference").map_err(db)?.map(|j|j.0),
         // A literal no class spells is a read failure, never `system`.
         eingriff: match row.try_get::<Option<&str>, _>("eingriff").map_err(db)? {
             None => None,
@@ -712,6 +717,7 @@ mod tests {
             "partner_mp_id",
             "mdm_role",
             "answer_context",
+            "market_reference",
             "deadline_at",
             "deadline_source",
             "deadline_risk",

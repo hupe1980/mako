@@ -12,7 +12,7 @@ use en16931::identifier::Identifier;
 use en16931::invoice::{Code, Party, PostalAddress};
 use energy_billing::{
     BillingContext, BillingPeriod, BillingPosition, BillingProvider as _, Invoice, InvoiceType,
-    MwStProvider, PositionCategory, Quantities, RegulatoryRates, en16931_map::XRECHNUNG_SPEC_ID,
+    MwStProvider, PositionCategory, Quantities, RegulatoryRates,
 };
 use proptest::prelude::*;
 use rust_decimal::{Decimal, dec};
@@ -61,6 +61,7 @@ fn invoice_of(lines: &[(Decimal, Decimal)]) -> Invoice {
                 *price,
                 PositionCategory::Commodity,
             )
+            .unwrap()
         })
         .collect();
     let tax = MwStProvider::new(dec!(0.19))
@@ -76,7 +77,11 @@ fn totals(invoice: &Invoice) -> [Decimal; 6] {
     let r = invoice.to_rechnung();
     let wert = |b: Option<rubo4e::current::Betrag>| b.and_then(|b| b.wert).expect("stated");
     let en = invoice
-        .to_en16931(XRECHNUNG_SPEC_ID, party("Lieferant GmbH"), party("Kunde"))
+        .to_en16931(
+            &en16931::profiles::XRECHNUNG,
+            party("Lieferant GmbH"),
+            party("Kunde"),
+        )
         .expect("maps");
     [
         wert(r.gesamtnetto),

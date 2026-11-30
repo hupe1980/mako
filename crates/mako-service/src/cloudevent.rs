@@ -1,33 +1,20 @@
-//! Canonical `CloudEvents` 1.0 envelope + signed outbound publishing.
-//!
-//! Every mako service that emits a domain event builds a [`CloudEvent`] and
-//! delivers it with [`post_ce_with_retry`]. Centralising construction here means
-//! the envelope shape, the `time` format (always RFC3339), the `source` URI
-//! convention, the `id` scheme (UUID v4 unless an idempotency key is supplied),
-//! and the HMAC signature format (`sha256=<hex>`) are identical on the wire no
-//! matter which daemon emits — the `mako-events` catalogue owns the `type`
-//! names, this module owns everything else about the envelope.
-//!
-//! The `type` string itself is NOT hard-coded here: callers pass a catalogue
-//! constant (e.g. `mako_events::billing::RECHNUNG_ERSTELLT`), so producer and
-//! consumer stay in lockstep. Plain code spans rather than intra-doc links:
-//! `mako-events` is a dev-dependency here, so consumers of this crate do not
-//! inherit the catalogue just to build an envelope.
+//! Structured CloudEvents 1.0 and signed delivery using Standard Webhooks.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-/// Build the canonical `CloudEvents` `source` URI for a mako service.
-///
-/// Shape: `urn:mako:{service}:tenant:{tenant}`. `CloudEvents` §3.1 requires
-/// `source` to be a URI-reference; a bare service name (`"processd"`) is not one.
-/// This is the single convention every emitter uses, so a subscriber can parse
-/// the emitting service and tenant out of `source` uniformly.
+/// The source URN for a service and tenant.
 #[must_use]
 pub fn source(service: &str, tenant: &str) -> String {
     format!("urn:mako:{service}:tenant:{tenant}")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+enum SpecVersion {
+    #[serde(rename = "1.0")]
+    V1,
 }
 
 /// A `CloudEvents` 1.0 structured-mode JSON envelope.
@@ -36,9 +23,9 @@ pub fn source(service: &str, tenant: &str) -> String {
 /// methods. Serialises to the structured-mode JSON body every mako webhook
 /// speaks (`Content-Type: application/cloudevents+json`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CloudEvent {
+pub struct CloudEvent<E = serde_json::Map<String, Value>> {
     /// `CloudEvents` spec version — always `"1.0"`.
-    pub specversion: String,
+    specversion: SpecVersion,
     /// Event id. Defaults to a fresh UUID v4; override with [`CloudEvent::with_id`]
     /// to carry an upstream idempotency key (dedup at the receiver keys on this).
     pub id: String,
@@ -47,9 +34,9 @@ pub struct CloudEvent {
     /// `CloudEvents` `type` — pass a `mako_events` catalogue constant.
     #[serde(rename = "type")]
     pub ce_type: String,
-    /// RFC3339 UTC timestamp. Set at construction, so it is always RFC3339 on the
-    /// wire (unlike an accidental `OffsetDateTime::to_string()`, which is not).
-    pub time: String,
+    /// Occurrence time, encoded as RFC 3339.
+    #[serde(with = "time::serde::rfc3339")]
+    pub time: OffsetDateTime,
     /// Business subject (MaLo-ID, process id, …). Present on nearly every event;
     /// drop it with [`CloudEvent::without_subject`] for the rare subjectless one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -64,7 +51,7 @@ pub struct CloudEvent {
     /// serialised flat alongside the core attributes — e.g. `makopid`,
     /// `makoconvid`, `traceparent`. Empty for most domain events.
     #[serde(flatten)]
-    pub extensions: serde_json::Map<String, Value>,
+    pub extensions: E,
     /// Event payload (typically a BO4E object).
     pub data: Value,
 }
@@ -84,6 +71,31 @@ const RESERVED_ATTRS: [&str; 9] = [
     "data",
 ];
 
+impl<E> CloudEvent<E> {
+    /// Build an envelope whose extension fields are declared by the producer.
+    #[must_use]
+    pub fn new_with_extensions(
+        source: impl Into<String>,
+        ce_type: impl Into<String>,
+        subject: impl Into<String>,
+        data: Value,
+        extensions: E,
+    ) -> Self {
+        Self {
+            specversion: SpecVersion::V1,
+            id: Uuid::new_v4().to_string(),
+            source: source.into(),
+            ce_type: ce_type.into(),
+            time: OffsetDateTime::now_utc(),
+            subject: Some(subject.into()),
+            datacontenttype: Some("application/json".into()),
+            dataschema: None,
+            extensions,
+            data,
+        }
+    }
+}
+
 impl CloudEvent {
     /// Construct a structured-mode `CloudEvent` with the canonical defaults:
     /// `specversion = "1.0"`, `id` = fresh UUID v4, `time` = now (RFC3339 UTC),
@@ -95,18 +107,7 @@ impl CloudEvent {
         subject: impl Into<String>,
         data: Value,
     ) -> Self {
-        Self {
-            specversion: "1.0".into(),
-            id: Uuid::new_v4().to_string(),
-            source: source.into(),
-            ce_type: ce_type.into(),
-            time: now_rfc3339(),
-            subject: Some(subject.into()),
-            datacontenttype: Some("application/json".into()),
-            dataschema: None,
-            extensions: serde_json::Map::new(),
-            data,
-        }
+        Self::new_with_extensions(source, ce_type, subject, data, serde_json::Map::new())
     }
 
     /// Construct an event with no `subject` — for the rare event that has no
@@ -136,10 +137,7 @@ impl CloudEvent {
     /// so it can never be set to a malformed string.
     #[must_use]
     pub fn with_time(mut self, occurred_at: OffsetDateTime) -> Self {
-        self.time = occurred_at
-            .to_offset(time::UtcOffset::UTC)
-            .format(&time::format_description::well_known::Rfc3339)
-            .unwrap_or_else(|_| now_rfc3339());
+        self.time = occurred_at.to_offset(time::UtcOffset::UTC);
         self
     }
 
@@ -203,13 +201,6 @@ impl CloudEvent {
     }
 }
 
-/// Now, formatted RFC3339 in UTC.
-fn now_rfc3339() -> String {
-    OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .expect("RFC3339 formatting of a UTC timestamp is infallible")
-}
-
 // ── Typed payloads ──────────────────────────────────────────────────────────
 
 /// Where the JSON Schema of each event type's `data` is published:
@@ -222,14 +213,12 @@ pub fn schema_url(ce_type: &str) -> String {
     format!("{SCHEMA_BASE}{ce_type}.json")
 }
 
-/// A payload bound to the one CloudEvent type it is the `data` of.
-///
-/// Emitting through [`CloudEvent::typed`] sets the `type` from the binding and
-/// the `dataschema` to the schema generated from this very type, so the schema
-/// an integrator reads cannot describe a different shape than the one sent.
+/// Binds a payload to its event type, producer schema and optional shared profile.
 pub trait EventPayload: Serialize + schemars::JsonSchema {
     /// The `mako_events` constant this payload is the `data` of.
     const TYPE: &'static str;
+    /// Shared profile URI when the payload implements an external schema.
+    const DATASCHEMA: Option<&'static str> = None;
 }
 
 /// The JSON Schema of `P`, with `$id` its published URL — the content of
@@ -239,6 +228,9 @@ pub fn event_schema<P: EventPayload>() -> (&'static str, Value) {
     let mut schema = serde_json::to_value(schemars::schema_for!(P)).unwrap_or_default();
     if let Some(obj) = schema.as_object_mut() {
         obj.insert("$id".to_owned(), Value::String(schema_url(P::TYPE)));
+        if let Some(uri) = P::DATASCHEMA {
+            obj.insert("x-dataschema".to_owned(), Value::from(uri));
+        }
     }
     (P::TYPE, schema)
 }
@@ -310,7 +302,7 @@ impl CloudEvent {
     ) -> Result<Self, serde_json::Error> {
         Ok(
             Self::new(source, P::TYPE, subject, serde_json::to_value(payload)?)
-                .with_dataschema(schema_url(P::TYPE)),
+                .with_dataschema(P::DATASCHEMA.map_or_else(|| schema_url(P::TYPE), str::to_owned)),
         )
     }
 }
@@ -564,14 +556,18 @@ mod tests {
             "51238696012",
             serde_json::json!({"lf_mp_id":"9900357000028", "malo_id":"51238696012"}),
         );
-        assert_eq!(ce.specversion, "1.0");
         assert_eq!(ce.datacontenttype.as_deref(), Some("application/json"));
         assert_eq!(ce.subject.as_deref(), Some("51238696012"));
         // id is a parseable UUID v4 by default.
         assert!(Uuid::parse_str(&ce.id).is_ok());
-        // time round-trips as RFC3339.
+        let wire = serde_json::to_value(&ce).unwrap();
+        assert_eq!(wire["specversion"], "1.0");
         assert!(
-            OffsetDateTime::parse(&ce.time, &time::format_description::well_known::Rfc3339).is_ok()
+            OffsetDateTime::parse(
+                wire["time"].as_str().unwrap(),
+                &time::format_description::well_known::Rfc3339
+            )
+            .is_ok()
         );
     }
 
@@ -690,7 +686,10 @@ mod tests {
         )
         .with_time(t)
         .with_datacontenttype("application/xml");
-        assert_eq!(ce.time, "2023-11-14T22:13:20Z");
+        assert_eq!(
+            serde_json::to_value(&ce).unwrap()["time"],
+            "2023-11-14T22:13:20Z"
+        );
         assert_eq!(ce.datacontenttype.as_deref(), Some("application/xml"));
     }
 }

@@ -216,8 +216,8 @@ pub async fn speichern(
     cfg: &crate::config::BillingdConfig,
     gebuehr: &Invoice,
     view: &serde_json::Value,
-    product_code: &str,
-    category: &str,
+    (product_code, category): (&str, &str),
+    rated_charges: &[serde_json::Value],
     held: bool,
 ) -> Result<uuid::Uuid, crate::pg::InsertError> {
     let ctx = &gebuehr.context;
@@ -226,6 +226,7 @@ pub async fn speichern(
     let id = crate::pg::insert_billing_record(
         &mut *tx,
         &crate::pg::NewBillingRecord {
+            rated_charges,
             tenant: &cfg.tenant,
             malo_id: &ctx.malo_id,
             lf_mp_id: &ctx.lf_mp_id,

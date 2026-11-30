@@ -9,6 +9,10 @@ dynamic tariffs, Abschläge and Storno. Pure and synchronous, with no rate
 hard-coded and money in fixed-point `Amount`, never `f64`; a missing input is a
 refusal, never a zero. Payments, ledger and dunning are the caller's.
 
+`Product::rate` returns a `RatedPeriod`. Inspect the unrounded positions and their evidence digests with `charges()`, then call `into_invoice()` to settle VAT, advances and the gross minimum. The net amount retains its full decimal precision until settlement.
+
+`BillingPosition::debit` and `credit` return an error if the exact product of quantity and unit price exceeds decimal precision.
+
 ## Example
 
 ```rust
@@ -38,9 +42,8 @@ let quantities = Quantities {
     ..Default::default()
 };
 
-let invoice = product
-    .build_engine(&GridInput::default(), &ctx.regulatory_rates)
-    .bill(ctx, &quantities)?;
+let rated = product.rate("stadtwerk", ctx, &GridInput::default(), &quantities)?;
+let invoice = rated.into_invoice()?;
 invoice.assert_valid();
 println!("Brutto: {} EUR", invoice.brutto_eur);
 ```
@@ -75,7 +78,7 @@ states no Umsatzsteuer.
 |---|---|
 | `eeg` | `EegProvider` delegates to `eeg_billing::calculate_settlement` |
 | `bo4e` | `Invoice::to_rechnung()` / `to_rechnung_json()` |
-| `en16931` | `Invoice::to_en16931(…)`, the semantic model `en16931-formats` renders |
+| `en16931` | `Invoice::to_en16931(&profile, seller, buyer)`, the semantic model `en16931-formats` renders |
 
 All three are off by default.
 

@@ -392,8 +392,6 @@ pub async fn put_konfigurationsprodukte(
     Path(sr_id): Path<String>,
     Json(body): Json<PutKonfigurationsprodukteRequest>,
 ) -> impl IntoResponse {
-    use mako_markt::cloudevents::MarktEvent;
-
     if enforcer
         .check(&claims.principal(), "write-sr", &tenant)
         .is_err()
@@ -457,7 +455,7 @@ pub async fn put_konfigurationsprodukte(
     {
         Ok(true) => {
             // Emit CloudEvent so ERP subscribers and processd see the update.
-            let evt = MarktEvent::new(
+            let evt = crate::events::markt_event(
                 &tenant,
                 mako_events::markt::SR_KONFIGURATIONSPRODUKT_UPDATED,
                 sr_id.clone(),
@@ -465,6 +463,7 @@ pub async fn put_konfigurationsprodukte(
                     "sr_id": sr_id,
                     "count": canonical.as_array().map(|a| a.len()).unwrap_or(0),
                 }),
+                Default::default(),
             );
             if let Err(e) = enqueue_and_commit(tx, &evt).await {
                 return ApiError::internal(
@@ -508,8 +507,6 @@ pub async fn delete_konfigurationsprodukt(
     claims: Claims,
     Path((sr_id, produktcode)): Path<(String, String)>,
 ) -> impl IntoResponse {
-    use mako_markt::cloudevents::MarktEvent;
-
     if enforcer
         .check(&claims.principal(), "write-sr", &tenant)
         .is_err()
@@ -554,7 +551,7 @@ pub async fn delete_konfigurationsprodukt(
     .await
     {
         Ok(_) => {
-            let evt = MarktEvent::new(
+            let evt = crate::events::markt_event(
                 &tenant,
                 mako_events::markt::SR_KONFIGURATIONSPRODUKT_UPDATED,
                 sr_id.clone(),
@@ -563,6 +560,7 @@ pub async fn delete_konfigurationsprodukt(
                     "deleted_produktcode": produktcode,
                     "count": new_list.as_array().map(|a| a.len()).unwrap_or(0),
                 }),
+                Default::default(),
             );
             if let Err(e) = enqueue_and_commit(tx, &evt).await {
                 return ApiError::internal(
@@ -1054,8 +1052,6 @@ pub async fn put_geraet_konfigurationen(
     Path((zaehler_id, geraet_id)): Path<(String, String)>,
     Json(req): Json<PutKonfigurationenRequest>,
 ) -> impl IntoResponse {
-    use mako_markt::cloudevents::MarktEvent;
-
     if enforcer
         .check(&claims.principal(), "write-device", &tenant)
         .is_err()
@@ -1104,7 +1100,7 @@ pub async fn put_geraet_konfigurationen(
         Ok(true) => {
             // Emit CloudEvent so edmd cert-expiry worker + processd §14a handler
             // receive configuration updates without polling.
-            let evt = MarktEvent::new(
+            let evt = crate::events::markt_event(
                 &tenant,
                 mako_events::markt::GERAET_KONFIGURATION_UPDATED,
                 geraet_id.clone(),
@@ -1113,6 +1109,7 @@ pub async fn put_geraet_konfigurationen(
                     "zaehler_id": zaehler_id,
                     "count":      count,
                 }),
+                Default::default(),
             );
             if let Err(e) = enqueue_and_commit(tx, &evt).await {
                 return ApiError::internal(
@@ -1992,7 +1989,7 @@ fn hhmm(t: time::Time) -> String {
 /// Enqueue `evt` on the write's transaction and commit both.
 async fn enqueue_and_commit(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
-    evt: &mako_markt::cloudevents::MarktEvent,
+    evt: &crate::events::MarktEvent,
 ) -> anyhow::Result<()> {
     crate::outbox::enqueue(&mut tx, evt).await?;
     tx.commit().await?;

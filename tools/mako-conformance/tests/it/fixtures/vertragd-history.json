@@ -1,12 +1,8 @@
 {
-  "de.mako.vertrag.abgeschlossen": {
-    "vertrag_id": "00000000-0000-4000-8000-000000000001",
-    "status": "ABGELAUFEN"
-  },
   "de.mako.vertrag.ablauf.ankuendigung": {
     "vertrag_id": "00000000-0000-4000-8000-000000000001",
     "vertrags_nr": "REF-V1",
-    "kunden_id": "00000000-0000-4000-8000-000000000002",
+    "customer_id": "00000000-0000-4000-8000-000000000002",
     "vertragsart": "SONDERVERTRAG",
     "vertragsende": "2026-06-30",
     "preisgarantie_bis": null,
@@ -16,12 +12,30 @@
     "standort_bezeichnung": null
   },
   "de.mako.vertrag.aktiv": {
-    "vertrag_id": "00000000-0000-4000-8000-000000000001"
+    "profile": "product-lifecycle@1",
+    "state": "active",
+    "previous_state": "pendingActive",
+    "product": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "number": "REF-V1"
+    },
+    "effective": {
+      "date": "2026-05-01",
+      "zone": "Europe/Berlin"
+    },
+    "sector": "electricity",
+    "extensions": {
+      "de.mako": {
+        "type": "de.mako.vertrag.aktiv",
+        "vertrag_id": "00000000-0000-4000-8000-000000000001",
+        "lieferbeginn": "2026-05-01"
+      }
+    }
   },
   "de.mako.vertrag.autoerneuerung.ankuendigung": {
     "vertrag_id": "00000000-0000-4000-8000-000000000001",
     "vertrags_nr": "REF-V1",
-    "kunden_id": "00000000-0000-4000-8000-000000000002",
+    "customer_id": "00000000-0000-4000-8000-000000000002",
     "vertragsende": "2026-06-30",
     "verlaengerung": {
       "art": "BEFRISTET",
@@ -30,52 +44,153 @@
     },
     "kuendigungsfrist_monate": 1
   },
+  "de.mako.vertrag.belieferung.beendet": {
+    "profile": "product-lifecycle@1",
+    "state": "terminated",
+    "product": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "number": "REF-V1"
+    },
+    "effective": {
+      "date": "2026-06-30",
+      "zone": "Europe/Berlin"
+    },
+    "sector": "electricity",
+    "extensions": {
+      "de.mako": {
+        "type": "de.mako.vertrag.belieferung.beendet",
+        "vertrag_id": "00000000-0000-4000-8000-000000000001",
+        "status": "ABGELAUFEN"
+      }
+    },
+    "previous_state": "pendingTerminate"
+  },
   "de.mako.vertrag.bestellung.abgelehnt": {
-    "bestellung_id": "00000000-0000-4000-8000-000000000004",
-    "bestellreferenz": "REF-B1",
-    "grund": "Referenz"
+    "profile": "order@1",
+    "client_reference": "REF-B1",
+    "order": {
+      "id": "00000000-0000-4000-8000-000000000004"
+    },
+    "state": "rejected",
+    "items": [
+      {
+        "id": "supply-1",
+        "action": "add",
+        "state": "rejected"
+      }
+    ],
+    "at": "2026-04-01T08:00:00Z",
+    "extensions": {
+      "de.mako": {
+        "type": "de.mako.vertrag.bestellung.abgelehnt",
+        "bestellung_id": "00000000-0000-4000-8000-000000000004",
+        "bestellreferenz": "REF-B1",
+        "grund": "Referenz"
+      }
+    },
+    "reason": {
+      "code": "order.refused"
+    }
   },
   "de.mako.vertrag.bestellung.angenommen": {
-    "bestellung_id": "00000000-0000-4000-8000-000000000004",
-    "bestellreferenz": "REF-B1",
-    "vertrag_id": "00000000-0000-4000-8000-000000000001",
-    "kunden_id": "00000000-0000-4000-8000-000000000002",
-    "vertrags_nr": "REF-V1",
-    "vertragsschluss_am": "2026-04-01T10:00:00+02:00",
-    "widerrufsfrist": {
-      "beginn": "2026-04-01",
-      "ende": "2026-04-15",
-      "erloeschen": "2027-04-15"
+    "profile": "order@1",
+    "client_reference": "REF-B1",
+    "order": {
+      "id": "00000000-0000-4000-8000-000000000004"
+    },
+    "state": "inProgress",
+    "items": [
+      {
+        "id": "supply-1",
+        "action": "add",
+        "state": "inProgress",
+        "product": {
+          "id": "00000000-0000-4000-8000-000000000001"
+        }
+      }
+    ],
+    "at": "2026-04-01T08:00:00Z",
+    "extensions": {
+      "de.mako": {
+        "type": "de.mako.vertrag.bestellung.angenommen",
+        "bestellung_id": "00000000-0000-4000-8000-000000000004",
+        "bestellreferenz": "REF-B1",
+        "vertrag_id": "00000000-0000-4000-8000-000000000001",
+        "customer_id": "00000000-0000-4000-8000-000000000002",
+        "vertrags_nr": "REF-V1",
+        "vertragsschluss_am": "2026-04-01T10:00:00+02:00",
+        "widerrufsfrist": {
+          "beginn": "2026-04-01",
+          "ende": "2026-04-15",
+          "erloeschen": "2027-04-15"
+        }
+      }
     }
   },
   "de.mako.vertrag.bestellung.eingegangen": {
-    "bestellung_id": "00000000-0000-4000-8000-000000000004",
-    "bestellreferenz": "REF-B1",
-    "bestellnachweis": {
-      "id": "00000000-0000-4000-8000-000000000005",
-      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    "profile": "order@1",
+    "client_reference": "REF-B1",
+    "order": {
+      "id": "00000000-0000-4000-8000-000000000004"
     },
-    "eingegangen_am": "2026-04-01T10:00:00+02:00"
+    "state": "acknowledged",
+    "items": [
+      {
+        "id": "supply-1",
+        "action": "add",
+        "state": "acknowledged"
+      }
+    ],
+    "at": "2026-04-01T08:00:00Z",
+    "extensions": {
+      "de.mako": {
+        "type": "de.mako.vertrag.bestellung.eingegangen",
+        "bestellung_id": "00000000-0000-4000-8000-000000000004",
+        "bestellreferenz": "REF-B1",
+        "bestellnachweis": {
+          "id": "00000000-0000-4000-8000-000000000005",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "eingegangen_am": "2026-04-01T10:00:00+02:00"
+      }
+    }
   },
   "de.mako.vertrag.gekuendigt": {
-    "vertrag_id": "00000000-0000-4000-8000-000000000001",
-    "vertrags_nr": "REF-V1",
-    "rahmenvertrag_id": "00000000-0000-4000-8000-000000000004",
-    "rahmenvertrag_nr": "REF-R1",
-    "lieferende": "2026-06-30",
-    "grund": "ORDENTLICH",
-    "rechtsgrundlage": "Vertrag",
-    "kuendigungsbestaetigung": {
-      "erforderlich": true,
-      "form": "Textform",
-      "rechtsgrundlage": "§ 41 Abs. 8 Nr. 2 EnWG",
-      "vertragsende": "2026-06-30"
+    "profile": "product-lifecycle@1",
+    "product": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "number": "REF-V1"
+    },
+    "state": "pendingTerminate",
+    "previous_state": "active",
+    "effective": {
+      "date": "2026-06-30",
+      "zone": "Europe/Berlin"
+    },
+    "sector": "electricity",
+    "extensions": {
+      "de.mako": {
+        "type": "de.mako.vertrag.gekuendigt",
+        "vertrag_id": "00000000-0000-4000-8000-000000000001",
+        "vertrags_nr": "REF-V1",
+        "rahmenvertrag_id": "00000000-0000-4000-8000-000000000004",
+        "rahmenvertrag_nr": "REF-R1",
+        "lieferende": "2026-06-30",
+        "grund": "ORDENTLICH",
+        "rechtsgrundlage": "Vertrag",
+        "kuendigungsbestaetigung": {
+          "erforderlich": true,
+          "form": "Textform",
+          "rechtsgrundlage": "§ 41 Abs. 8 Nr. 2 EnWG",
+          "vertragsende": "2026-06-30"
+        }
+      }
     }
   },
   "de.mako.vertrag.kuendigung": {
     "vertrag_id": "00000000-0000-4000-8000-000000000001",
     "vertrags_nr": "REF-V1",
-    "kunden_id": "00000000-0000-4000-8000-000000000002",
+    "customer_id": "00000000-0000-4000-8000-000000000002",
     "lieferende": "2026-06-30",
     "eingang": "2026-04-01",
     "grund": "ORDENTLICH",
@@ -92,7 +207,7 @@
   "de.mako.vertrag.kuendigung-neulieferant.eingegangen": {
     "vertrag_id": "00000000-0000-4000-8000-000000000001",
     "vertrags_nr": "REF-V1",
-    "kunden_id": "00000000-0000-4000-8000-000000000002",
+    "customer_id": "00000000-0000-4000-8000-000000000002",
     "erp_contract_id": null,
     "bestellreferenz": null,
     "komp_id": "00000000-0000-4000-8000-000000000003",
@@ -106,7 +221,7 @@
   "de.mako.vertrag.kuendigung-vorversorger.abgelehnt": {
     "vertrag_id": "00000000-0000-4000-8000-000000000001",
     "vertrags_nr": "REF-V1",
-    "kunden_id": "00000000-0000-4000-8000-000000000002",
+    "customer_id": "00000000-0000-4000-8000-000000000002",
     "erp_contract_id": null,
     "bestellreferenz": null,
     "komp_id": "00000000-0000-4000-8000-000000000003",
@@ -123,7 +238,7 @@
   "de.mako.vertrag.kuendigung-vorversorger.bestaetigt": {
     "vertrag_id": "00000000-0000-4000-8000-000000000001",
     "vertrags_nr": "REF-V1",
-    "kunden_id": "00000000-0000-4000-8000-000000000002",
+    "customer_id": "00000000-0000-4000-8000-000000000002",
     "erp_contract_id": null,
     "bestellreferenz": null,
     "komp_id": "00000000-0000-4000-8000-000000000003",
@@ -137,12 +252,30 @@
     "reaktion": "angemeldet"
   },
   "de.mako.vertrag.kuendigung-widerrufen": {
-    "vertrag_id": "00000000-0000-4000-8000-000000000001"
+    "profile": "product-lifecycle@1",
+    "product": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "number": "REF-V1"
+    },
+    "state": "active",
+    "previous_state": "pendingTerminate",
+    "effective": {
+      "date": "2026-05-22",
+      "zone": "Europe/Berlin"
+    },
+    "sector": "electricity",
+    "extensions": {
+      "de.mako": {
+        "type": "de.mako.vertrag.kuendigung-widerrufen",
+        "vertrag_id": "00000000-0000-4000-8000-000000000001",
+        "withdrawn_on": "2026-05-22"
+      }
+    }
   },
   "de.mako.vertrag.lieferbeginn.abgelehnt": {
     "vertrag_id": "00000000-0000-4000-8000-000000000001",
     "vertrags_nr": "REF-V1",
-    "kunden_id": "00000000-0000-4000-8000-000000000002",
+    "customer_id": "00000000-0000-4000-8000-000000000002",
     "erp_contract_id": null,
     "bestellreferenz": null,
     "komp_id": "00000000-0000-4000-8000-000000000003",
@@ -154,19 +287,39 @@
     "reason": null
   },
   "de.mako.vertrag.lieferbeginn.bestaetigt": {
-    "vertrag_id": "00000000-0000-4000-8000-000000000001",
-    "vertrags_nr": "REF-V1",
-    "kunden_id": "00000000-0000-4000-8000-000000000002",
-    "erp_contract_id": null,
-    "bestellreferenz": null,
-    "komp_id": "00000000-0000-4000-8000-000000000003",
-    "sparte": "STROM",
-    "malo_id": "51238696012",
-    "lieferbeginn": "2026-04-01"
+    "profile": "product-lifecycle@1",
+    "product": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "number": "REF-V1"
+    },
+    "previous_state": "created",
+    "state": "pendingActive",
+    "sector": "electricity",
+    "effective": {
+      "date": "2026-04-01",
+      "zone": "Europe/Berlin"
+    },
+    "extensions": {
+      "de.mako": {
+        "type": "de.mako.vertrag.lieferbeginn.bestaetigt",
+        "vertrag_id": "00000000-0000-4000-8000-000000000001",
+        "vertrags_nr": "REF-V1",
+        "customer_id": "00000000-0000-4000-8000-000000000002",
+        "erp_contract_id": null,
+        "bestellreferenz": null,
+        "komp_id": "00000000-0000-4000-8000-000000000003",
+        "sparte": "STROM",
+        "malo_id": "51238696012",
+        "lieferbeginn": "2026-04-01"
+      },
+      "energy": {
+        "marktlokation": "51238696012"
+      }
+    }
   },
   "de.mako.vertrag.preisaenderung.ankuendigung": {
     "vertrag_id": "00000000-0000-4000-8000-000000000001",
-    "kunden_id": "00000000-0000-4000-8000-000000000002",
+    "customer_id": "00000000-0000-4000-8000-000000000002",
     "komp_id": "00000000-0000-4000-8000-000000000003",
     "malo_id": "51238696012",
     "sparte": "STROM",
@@ -234,7 +387,7 @@
     "vertrag_id": "00000000-0000-4000-8000-000000000001",
     "widerruf": {
       "widerruf_id": "00000000-0000-4000-8000-000000000005",
-      "rechtzeitig": true,
+      "rechtzeitig": false,
       "frist": {
         "beginn": "2026-04-01",
         "ende": "2026-04-15",
@@ -242,7 +395,7 @@
       },
       "wirkung": null,
       "lieferende": null,
-      "wertersatz_geschuldet": false,
+      "wertersatz_geschuldet": null,
       "eingegangen_am": "2026-04-01T10:00:00+02:00",
       "eingangsbestaetigung": "00000000-0000-4000-8000-000000000005"
     }
@@ -250,7 +403,7 @@
   "de.mako.vertrag.zuordnung.beendet": {
     "vertrag_id": "00000000-0000-4000-8000-000000000001",
     "vertrags_nr": "REF-V1",
-    "kunden_id": "00000000-0000-4000-8000-000000000002",
+    "customer_id": "00000000-0000-4000-8000-000000000002",
     "erp_contract_id": null,
     "bestellreferenz": null,
     "komp_id": "00000000-0000-4000-8000-000000000003",

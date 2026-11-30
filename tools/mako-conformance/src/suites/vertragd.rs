@@ -62,7 +62,7 @@ impl Suite for Vertragd {
                     Some(&json!({ "kundentyp": "B2C" })),
                 )
                 .await?;
-            let id = kunde.body["kunden_id"].as_str().ok_or_else(|| {
+            let id = kunde.body["customer_id"].as_str().ok_or_else(|| {
                 anyhow::anyhow!(
                     "POST /api/v1/kunden answered {}: {}",
                     kunde.status,

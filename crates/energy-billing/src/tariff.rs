@@ -756,7 +756,7 @@ pub struct SharingProduct {
     /// Community sharing credit rate (ct/kWh) applied to allocated community kWh.
     #[serde(default)]
     pub sharing_credit_ct_per_kwh: Option<Decimal>,
-    /// Text of the sharing credit line; defaults to „Energiegemeinschaft Gutschrift (§42c EnWG)".
+    /// Text of the sharing credit line; defaults to „Energiegemeinschaft: Guthaben (§42c EnWG)".
     #[serde(default)]
     pub sharing_description: Option<String>,
 }
@@ -953,12 +953,14 @@ impl Product {
             Self::Solar(p) => {
                 let mwst = rates.effective_mwst_solar(p);
                 BillingEngine::new()
+                    .small_enterprise(p.kleinunternehmer_19_ustg && mwst.is_zero())
                     .add(SolarProvider::new(p.clone()))
                     .add(MwStProvider::new(mwst))
             }
             Self::Eeg(p) => {
                 let mwst = rates.effective_mwst_eeg(p);
                 BillingEngine::new()
+                    .small_enterprise(p.kleinunternehmer_19_ustg && mwst.is_zero())
                     .add(EegProvider::new(p.clone()))
                     .add(MwStProvider::new(mwst))
             }
@@ -972,6 +974,7 @@ impl Product {
                     rates.mwst_rate
                 };
                 BillingEngine::new()
+                    .small_enterprise(p.kleinunternehmer_19_ustg && mwst.is_zero())
                     .add(EinspeisungProvider::new(p.clone()))
                     .add(MwStProvider::new(mwst))
             }

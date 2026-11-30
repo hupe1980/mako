@@ -61,10 +61,10 @@ header.
 
 | `vertragd` answers | `portald` answers |
 |---|---|
-| `2xx` with a `kunden_id` | the request proceeds |
+| `2xx` with a `customer_id` | the request proceeds |
 | `401` or `404`, or no bearer token on the request | `401` |
 | `403` | `403` |
-| unreachable, `5xx`, or `2xx` without a `kunden_id` | `503` |
+| unreachable, `5xx`, or `2xx` without a `customer_id` | `503` |
 
 Every customer-scoped handler takes the `PortalAuthCtx` only `auth::authorize`
 returns; `tests/it/authorization_guard.rs` fails if any handler answers a

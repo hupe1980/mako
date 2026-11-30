@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! One use of every item the workspace `clippy.toml` disallows. Each use ends in
 //! a marker comment naming the configured path it must be reported under;
 //! `cargo xtask check-clippy-bans` holds the two in step.

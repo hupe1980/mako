@@ -27,20 +27,6 @@ use crate::invoice::{Invoice, VatCategory};
 use crate::position::PositionCategory;
 use crate::rates::RoundMoney;
 
-/// The XRechnung 3.0 specification identifier (BT-24).
-///
-/// The namespace changed **at 3.0**, when XRechnung governance moved from XÖV to
-/// XStandards Einkauf: 2.x used `urn:xoev-de:kosit:standard:xrechnung_2.3`, and
-/// 3.0 uses `urn:xeinkauf.de:kosit:xrechnung_3.0`. Pairing the 2.x namespace
-/// with a `_3.0` version produces an identifier that matches *no* published
-/// XRechnung version, so BR-DE-21 fails and a receiving validator picks the
-/// wrong profile or rejects outright.
-pub const XRECHNUNG_SPEC_ID: &str =
-    "urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0";
-
-/// The plain EN 16931 core specification identifier (BT-24).
-pub const EN16931_SPEC_ID: &str = "urn:cen.eu:en16931:2017";
-
 /// BT-120 exemption reason for the §13b UStG reverse-charge (`AE`) breakdown —
 /// the statement § 14a Abs. 5 UStG requires on a reverse-charge invoice.
 pub const SECT13B_EXEMPTION_REASON: &str =
@@ -54,7 +40,8 @@ pub const VATEX_REVERSE_CHARGE: &str = "VATEX-EU-AE";
 pub const ABSCHLAG_ALLOWANCE_REASON: &str = "Abzug erhaltener Abschlagszahlung";
 
 /// UN/ECE Rec 20 unit code (BT-130) for a mako unit-of-measure label.
-fn unece_unit(unit: &str) -> &'static str {
+#[must_use]
+pub fn unece_unit(unit: &str) -> &'static str {
     match unit {
         "kWh" | "kWh_th" | "kWh_Hs" => "KWH",
         "kW" => "KWT",
@@ -70,11 +57,7 @@ fn unece_unit(unit: &str) -> &'static str {
 impl Invoice {
     /// Map this invoice to the [`en16931::Invoice`] semantic model.
     ///
-    /// `spec_id` selects the profile identifier (BT-24) — use
-    /// [`XRECHNUNG_SPEC_ID`] for a German B2G/XRechnung document or
-    /// [`EN16931_SPEC_ID`] for the plain core. `seller`/`buyer` carry the terms
-    /// the standard requires and the engine cannot know (name, postal address,
-    /// VAT id, electronic address).
+    /// The profile supplies the specification identifier (BT-24). The caller supplies the seller and buyer.
     ///
     /// Every billable net position becomes a BG-25 invoice line carrying its own
     /// BT-151/BT-152 VAT; `Tax`, `Abschlag` and `Info` positions do not (the VAT
@@ -98,7 +81,7 @@ impl Invoice {
     /// substitutions: this document is what the recipient's accounting reads.
     pub fn to_en16931(
         &self,
-        spec_id: &str,
+        profile: &en16931::Profile,
         seller: Party,
         buyer: Party,
     ) -> Result<EnInvoice, crate::EngineError> {
@@ -185,7 +168,7 @@ impl Invoice {
         })?;
 
         let mut builder = EnInvoice::builder(
-            spec_id,
+            profile,
             self.context.rechnungsnummer.clone(),
             issue_date,
             type_code,
@@ -364,6 +347,13 @@ impl Invoice {
                 Some(SECT13B_EXEMPTION_REASON),
                 Some(VATEX_REVERSE_CHARGE),
             );
+        }
+        if let Some(reason) = self
+            .positions
+            .iter()
+            .find_map(crate::BillingPosition::vat_exemption)
+        {
+            rec = rec.exemption("E", Some(reason), None);
         }
         if !restrechnung && !paid.is_zero() {
             rec = rec.paid(amount("BT-113 (Vorauszahlung)", paid)?);

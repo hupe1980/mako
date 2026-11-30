@@ -4,6 +4,7 @@
 //! meterstore's own catalog facade, not an edmd-hosted REST catalog.
 
 use super::*;
+use crate::calendar::as_timestamp;
 use crate::store::TENANT_COL;
 
 /// Parse a path MaLo-ID, answering `400` rather than failing inside the store.
@@ -138,7 +139,10 @@ pub(crate) async fn get_archive_olap(
             .into_response();
         }
     };
-    match query.range(from, to).collect().await {
+    let (Ok(start), Ok(end)) = (as_timestamp(from), as_timestamp(to)) else {
+        return ApiError::bad_request("range outside the metering calendar").into_response();
+    };
+    match query.range(start, end).collect().await {
         Ok(Some(series)) => {
             // The same canonical Bezug projection the REST and MCP aggregates
             // use: a resolved read spans every register, so summing it raw mixed
@@ -340,6 +344,12 @@ pub(crate) async fn get_archive_portfolio(
         // The scan already excluded the non-billable qualities, so every
         // register that reaches here is billable. The synthetic interval
         // carries the flag that says so rather than one it did not measure.
+        let (Ok(span_from), Ok(span_to)) = (as_timestamp(span_from), as_timestamp(span_to)) else {
+            return ApiError::internal(anyhow::anyhow!(
+                "stored register span outside the metering calendar"
+            ))
+            .into_response();
+        };
         let Ok(mut synthetic) =
             MeterInterval::new(span_from, span_to, value, QualityFlag::Measured)
         else {
@@ -519,7 +529,10 @@ pub(crate) async fn get_archive_timeseries(
             .into_response();
         }
     };
-    match query.range(from, to).collect().await {
+    let (Ok(start), Ok(end)) = (as_timestamp(from), as_timestamp(to)) else {
+        return ApiError::bad_request("range outside the metering calendar").into_response();
+    };
+    match query.range(start, end).collect().await {
         Ok(Some(series)) if !series.intervals.is_empty() => {
             let rows: Vec<serde_json::Value> = series
                 .intervals

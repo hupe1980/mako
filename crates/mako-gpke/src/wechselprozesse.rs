@@ -285,7 +285,7 @@ pub fn confirmation_digest(
     use sha2::{Digest, Sha256};
     let facts = serde_json::to_vec(&(answer, lfa_lieferende))
         .map_err(|e| WorkflowError::other(format!("cannot encode confirmation: {e}")))?;
-    Ok(format!("{:x}", Sha256::digest(facts)))
+    Ok(hex::encode(Sha256::digest(facts)))
 }
 
 impl EventPayload for SupplierChangeEvent {

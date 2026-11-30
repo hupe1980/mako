@@ -372,8 +372,8 @@ async fn notice_projection(
         "one lifecycle event across redelivery"
     );
     let event = crate::erp_adapter::erp_event(entry).unwrap().unwrap();
-    let event: mako_markt::cloudevents::InboundMakoEvent =
-        serde_json::from_value(crate::erp_adapter::cloud_event_json(&event)).unwrap();
+    let event: marktd::events::InboundMakoEvent =
+        serde_json::from_value(crate::erp_adapter::cloud_event_json(event).unwrap()).unwrap();
     use processd::obs::domain::ProcessState;
     let expected_state = match kind {
         "ProcessInitiated" => ProcessState::Initiated,
@@ -384,7 +384,7 @@ async fn notice_projection(
     NoticeProjection {
         expected_state,
         context,
-        event: serde_json::to_value(event.into_markt_event(&state.tenant)).unwrap(),
+        event: serde_json::to_value(marktd::events::forward(event, &state.tenant)).unwrap(),
         deadline: due,
     }
 }
@@ -522,8 +522,7 @@ async fn check_approved_notice(
     projections
         .push(notice_projection(&state, "ProcessInitiated", AnswerContext::Expected, None).await);
     let answer = serde_json::json!({
-        "melo_id": MELO_ID, "gmsb_mp_id": OWN_MP_ID, "vorabinformation_ref": doc,
-        "vorgangsnummer": "1", "antwortcode": if fire_deadline { "A04" } else { "A03" }
+        "melo_id": MELO_ID, "market_reference":received_reference(OWN_MP_ID,PARTNER_MP_ID,doc), "antwortcode": if fire_deadline { "A04" } else { "A03" }
     });
     dispatch_command(&wmsb, Akteur::System, "wim.ersteinbau.beantworten", &answer)
         .await
@@ -585,7 +584,9 @@ async fn check_approved_notice(
     let supply = ersteinbau_supply_record();
     let (client, supply_records, server) = serve_ersteinbau_supply(supply.clone()).await;
     state.marktd_client = Some(client);
-    let info = serde_json::json!({"melo_id": MELO_ID, "vorabinformation_ref": doc, "preisreferenz":{"preisschluesselstamm":"P1"}});
+    let mut sent_reference = received_reference(OWN_MP_ID, PARTNER_MP_ID, doc);
+    sent_reference["direction"] = "outbound".into();
+    let info = serde_json::json!({"melo_id": MELO_ID, "market_reference": sent_reference, "preisreferenz":{"preisschluesselstamm":"P1"}});
     let send = super::ersteinbau::dispatch_wim_ersteinbau_information;
     if fire_deadline {
         use mako_engine::deadline::DeadlineStore as _;
@@ -865,6 +866,14 @@ async fn assert_notice_projections(
             );
         }
         assert_eq!(row.answer_context, Some(context));
+        let reference = row
+            .market_reference
+            .as_ref()
+            .expect("the original tuple remains available after the answer");
+        assert_eq!(reference.pruefidentifikator.as_deref(), Some("21029"));
+        assert_eq!(reference.sender.role, "MSB");
+        assert_eq!(reference.transaction, "1");
+        assert!(reference.is_valid());
         assert_eq!(
             row.eingriff,
             Some(mako_engine::envelope::Eingriffsklasse::System)
@@ -975,6 +984,11 @@ async fn receive_wmsb_vorgang(state: &CommandsApiState, doc: &str, cni: &str) ->
         .expect("valid addressed 21029")
 }
 
+fn received_reference(sender: &str, receiver: &str, document: &str) -> serde_json::Value {
+    serde_json::json!({"document": document, "transaction": "1", "direction":"inbound",
+        "pruefidentifikator":"21029","sender":{"id":sender,"role":"MSB"},"receiver":{"id":receiver,"role":"MSB"}})
+}
+
 /// The wMSB's `E_0233` answer: `A03` rides 21030, `A04` rides 21031 — the
 /// code's cluster chooses, and the answer goes to the gMSB.
 #[tokio::test]
@@ -985,18 +999,40 @@ async fn the_wmsb_answers_the_vorabinformation_with_21030_or_21031() {
             receive_wmsb_vorgang(&state, "VORAB-BGM-1", "1").await,
             IngestOutcome::Spawned { .. }
         ));
-        let body = serde_json::json!({ "melo_id": MELO_ID, "gmsb_mp_id": PARTNER_MP_ID, "vorabinformation_ref": "VORAB-BGM-1", "vorgangsnummer": "1", "antwortcode": code });
+        let body = serde_json::json!({ "melo_id": MELO_ID, "market_reference":received_reference(PARTNER_MP_ID,OWN_MP_ID,"VORAB-BGM-1"), "antwortcode": code });
         assert!(matches!(
             receive_wmsb_vorgang(&state, "VORAB-BGM-2", "1").await,
             IngestOutcome::Spawned { .. }
         ));
+        let location_only = serde_json::json!({"melo_id":MELO_ID,"antwortcode":code});
+        let ambiguous = dispatch_command(
+            &state,
+            Akteur::System,
+            "wim.ersteinbau.beantworten",
+            &location_only,
+        )
+        .await
+        .unwrap_err();
+        let DispatchError::MarketReferenceMismatch {
+            ambiguous: true,
+            candidates,
+        } = ambiguous
+        else {
+            panic!("{ambiguous:?}")
+        };
+        assert_eq!(candidates.len(), 2);
         for (field, value) in [
-            ("vorabinformation_ref", "OTHER"),
-            ("vorgangsnummer", "3"),
-            ("gmsb_mp_id", "9900077000006"),
+            ("/document", "OTHER"),
+            ("/transaction", "3"),
+            ("/sender/id", "9900077000006"),
+            ("/sender/role", "LF"),
+            ("/receiver/id", PARTNER_MP_ID),
+            ("/receiver/role", "NB"),
+            ("/pruefidentifikator", "21030"),
+            ("/direction", "outbound"),
         ] {
             let mut wrong = body.clone();
-            wrong[field] = value.into();
+            *wrong["market_reference"].pointer_mut(field).unwrap() = value.into();
             assert!(
                 dispatch_command(&state, Akteur::System, "wim.ersteinbau.beantworten", &wrong)
                     .await
@@ -1036,6 +1072,21 @@ async fn the_wmsb_answers_the_vorabinformation_with_21030_or_21031() {
             .await
             .is_err()
         );
+        dispatch_command(
+            &state,
+            Akteur::System,
+            "wim.ersteinbau.beantworten",
+            &location_only,
+        )
+        .await
+        .unwrap();
+        let answers = outbox(&state, "IFTSTA").await;
+        assert_eq!(answers.len(), 2);
+        assert!(
+            answers
+                .iter()
+                .any(|(_, e)| e["referenz_nachricht"] == "VORAB-BGM-2")
+        );
     }
 }
 
@@ -1061,7 +1112,7 @@ async fn the_answering_role_selects_the_received_copy_in_a_combined_deployment()
         receive_wmsb_vorgang(&state, "DOC", "1").await,
         IngestOutcome::Spawned { .. }
     ));
-    let body = serde_json::json!({ "melo_id": MELO_ID, "gmsb_mp_id": PARTNER_MP_ID, "vorabinformation_ref": "DOC", "vorgangsnummer": "1", "antwortcode": "A03" });
+    let body = serde_json::json!({ "melo_id": MELO_ID, "market_reference":received_reference(PARTNER_MP_ID,OWN_MP_ID,"DOC"), "antwortcode": "A03" });
     let answer = || dispatch_command(&state, Akteur::System, "wim.ersteinbau.beantworten", &body);
     assert!(in_rolle("MSB", answer()).await.is_err());
     in_rolle("NMSB", answer()).await.unwrap();
@@ -1083,7 +1134,7 @@ async fn the_wmsb_reports_its_scheitern_to_every_role_or_escalates_it() {
         &state,
         mako_engine::envelope::Akteur::System,
         "wim.ersteinbau.beantworten",
-        &serde_json::json!({ "melo_id": MELO_ID, "gmsb_mp_id": PARTNER_MP_ID, "vorabinformation_ref": "VORAB-BGM-1", "vorgangsnummer": "1", "antwortcode": "A02" }),
+        &serde_json::json!({ "melo_id": MELO_ID, "market_reference":received_reference(PARTNER_MP_ID,OWN_MP_ID,"VORAB-BGM-1"), "antwortcode": "A02" }),
     )
     .await
     .expect("A02 announces the Eigenausbau");
@@ -1091,7 +1142,7 @@ async fn the_wmsb_reports_its_scheitern_to_every_role_or_escalates_it() {
         &state,
         mako_engine::envelope::Akteur::System,
         "wim.ersteinbau.scheitern-melden",
-        &serde_json::json!({ "melo_id": MELO_ID, "gmsb_mp_id": PARTNER_MP_ID, "vorabinformation_ref": "VORAB-BGM-1", "vorgangsnummer": "1", "grund": "A99" }),
+        &serde_json::json!({ "melo_id": MELO_ID, "market_reference":received_reference(PARTNER_MP_ID,OWN_MP_ID,"VORAB-BGM-1"), "grund": "A99" }),
     )
     .await;
     assert!(
@@ -1102,7 +1153,7 @@ async fn the_wmsb_reports_its_scheitern_to_every_role_or_escalates_it() {
         &state,
         mako_engine::envelope::Akteur::System,
         "wim.ersteinbau.scheitern-melden",
-        &serde_json::json!({ "melo_id": MELO_ID, "gmsb_mp_id": PARTNER_MP_ID, "vorabinformation_ref": "VORAB-BGM-1", "vorgangsnummer": "1", "grund": "Z74", "reason": "kein Zugang" }),
+        &serde_json::json!({ "melo_id": MELO_ID, "market_reference":received_reference(PARTNER_MP_ID,OWN_MP_ID,"VORAB-BGM-1"), "grund": "Z74", "reason": "kein Zugang" }),
     )
     .await
     .expect("reported");

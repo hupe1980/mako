@@ -393,7 +393,7 @@ async fn o2c(estate: &Estate) -> anyhow::Result<()> {
         .await?
         .ok("PUT product")?;
 
-    let kunde_id = match kunde_by_erp(estate, "MUSTERSTADT-K-0001").await? {
+    let customer_id = match kunde_by_erp(estate, "MUSTERSTADT-K-0001").await? {
         Some(id) => id,
         None => {
             let created = estate
@@ -410,20 +410,23 @@ async fn o2c(estate: &Estate) -> anyhow::Result<()> {
     estate
         .put(
             "vertragd",
-            &format!("/api/v1/kunden/{kunde_id}/zahlungsinformation"),
+            &format!("/api/v1/kunden/{customer_id}/zahlungsinformation"),
             &world::body("vertragd-zahlungsinformation.json"),
         )
         .await?
         .ok("PUT zahlungsinformation")?;
     let vertraege = estate
-        .get("vertragd", &format!("/api/v1/kunden/{kunde_id}/vertraege"))
+        .get(
+            "vertragd",
+            &format!("/api/v1/kunden/{customer_id}/vertraege"),
+        )
         .await?
         .ok("GET vertraege")?;
     if list(&vertraege).is_empty() {
         estate
             .post(
                 "vertragd",
-                &format!("/api/v1/kunden/{kunde_id}/vertraege"),
+                &format!("/api/v1/kunden/{customer_id}/vertraege"),
                 &world::body("vertragd-vertrag.json"),
             )
             .await?
@@ -567,8 +570,7 @@ async fn bestellung(estate: &Estate) -> anyhow::Result<()> {
             &json!({
                 "product_code": world::PRODUCT_STROM,
                 "sparte": "STROM",
-                "verbrauch_kwh": "2800",
-                "malo_id": malo,
+                "items":[{"id":"supply-1","verbrauch_kwh":"2800","malo_id":malo}],
                 "gewuenschter_lieferbeginn": beginn.to_string(),
             }),
         )
@@ -596,7 +598,7 @@ async fn bestellung(estate: &Estate) -> anyhow::Result<()> {
     }
     let mut order = world::body("vertragd-bestellung.json");
     order["angebot_ref"] = json!({ "id": angebot["id"], "sha256": angebot["content_sha256"] });
-    order["kunde"]["malo_id"] = json!(malo);
+    order["items"][0]["malo_id"] = json!(malo);
     order["gewuenschter_lieferbeginn"] = json!(beginn.to_string());
     order["dokumente"] = json!(dokumente);
     order["angezeigte_informationen"]["gesamtpreis"] = json!(format!(
@@ -633,7 +635,7 @@ async fn haushalte(estate: &Estate) -> anyhow::Result<()> {
     for (i, (vorname, nachname)) in world::HAUSHALTE.iter().enumerate() {
         let malo = world::haushalt_malo(i);
         let erp = format!("MUSTERSTADT-K-{:04}", i + 2);
-        let kunde_id = match kunde_by_erp(estate, &erp).await? {
+        let customer_id = match kunde_by_erp(estate, &erp).await? {
             Some(id) => id,
             None => {
                 let mut kunde = world::body("vertragd-kunde.json");
@@ -642,7 +644,7 @@ async fn haushalte(estate: &Estate) -> anyhow::Result<()> {
                     vorname.to_lowercase(),
                     nachname.to_lowercase()
                 );
-                kunde["erp_kunde_id"] = json!(erp);
+                kunde["erp_customer_id"] = json!(erp);
                 kunde["email"] = json!(email);
                 kunde["geschaeftspartner"]["anrede"] =
                     json!(if i % 2 == 0 { "HERR" } else { "FRAU" });
@@ -660,7 +662,10 @@ async fn haushalte(estate: &Estate) -> anyhow::Result<()> {
             }
         };
         let vertraege = estate
-            .get("vertragd", &format!("/api/v1/kunden/{kunde_id}/vertraege"))
+            .get(
+                "vertragd",
+                &format!("/api/v1/kunden/{customer_id}/vertraege"),
+            )
             .await?
             .ok("GET vertraege")?;
         if list(&vertraege).is_empty() {
@@ -671,7 +676,7 @@ async fn haushalte(estate: &Estate) -> anyhow::Result<()> {
             estate
                 .post(
                     "vertragd",
-                    &format!("/api/v1/kunden/{kunde_id}/vertraege"),
+                    &format!("/api/v1/kunden/{customer_id}/vertraege"),
                     &vertrag,
                 )
                 .await?
@@ -807,7 +812,7 @@ async fn gas(estate: &Estate) -> anyhow::Result<()> {
 
     let (vorname, nachname) = world::GAS_KUNDE;
     let erp = "MUSTERSTADT-KG-0001";
-    let kunde_id = match kunde_by_erp(estate, erp).await? {
+    let customer_id = match kunde_by_erp(estate, erp).await? {
         Some(id) => id,
         None => {
             let mut kunde = world::body("vertragd-kunde.json");
@@ -816,7 +821,7 @@ async fn gas(estate: &Estate) -> anyhow::Result<()> {
                 vorname.to_lowercase(),
                 nachname.to_lowercase()
             );
-            kunde["erp_kunde_id"] = json!(erp);
+            kunde["erp_customer_id"] = json!(erp);
             kunde["email"] = json!(email);
             kunde["geschaeftspartner"]["vorname"] = json!(vorname);
             kunde["geschaeftspartner"]["nachname"] = json!(nachname);
@@ -830,7 +835,10 @@ async fn gas(estate: &Estate) -> anyhow::Result<()> {
         }
     };
     let vertraege = estate
-        .get("vertragd", &format!("/api/v1/kunden/{kunde_id}/vertraege"))
+        .get(
+            "vertragd",
+            &format!("/api/v1/kunden/{customer_id}/vertraege"),
+        )
         .await?
         .ok("GET vertraege")?;
     if list(&vertraege).is_empty() {
@@ -841,7 +849,7 @@ async fn gas(estate: &Estate) -> anyhow::Result<()> {
         estate
             .post(
                 "vertragd",
-                &format!("/api/v1/kunden/{kunde_id}/vertraege"),
+                &format!("/api/v1/kunden/{customer_id}/vertraege"),
                 &vertrag,
             )
             .await?
@@ -1029,7 +1037,7 @@ async fn dead_letter(estate: &Estate) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The id of the customer whose `erp_kunde_id` is `erp`, if there is one.
+/// The id of the customer whose `erp_customer_id` is `erp`, if there is one.
 async fn kunde_by_erp(estate: &Estate, erp: &str) -> anyhow::Result<Option<String>> {
     let all = estate
         .get("vertragd", "/api/v1/kunden?limit=500")
@@ -1037,7 +1045,7 @@ async fn kunde_by_erp(estate: &Estate, erp: &str) -> anyhow::Result<Option<Strin
         .ok("GET kunden")?;
     Ok(list(&all)
         .iter()
-        .find(|k| k["erp_kunde_id"] == erp || k["kunde"]["erp_kunde_id"] == erp)
+        .find(|k| k["erp_customer_id"] == erp || k["kunde"]["erp_customer_id"] == erp)
         .and_then(id_of))
 }
 
@@ -1076,7 +1084,7 @@ pub fn list(v: &Value) -> Vec<Value> {
 }
 
 fn id_of(v: &Value) -> Option<String> {
-    for key in ["id", "kunden_id", "kunde_id"] {
+    for key in ["id", "customer_id"] {
         if let Some(s) = v[key].as_str() {
             return Some(s.to_owned());
         }

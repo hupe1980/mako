@@ -300,7 +300,7 @@ async fn kuendige_preisaenderung_an(
         &cfg.tenant,
         &events::PreisaenderungAnkuendigung {
             vertrag_id: row.vertrag_id,
-            kunden_id: row.kunden_id,
+            customer_id: row.customer_id,
             komp_id: row.komp_id,
             malo_id: row.malo_id.clone(),
             sparte: row.sparte.clone(),
@@ -371,7 +371,7 @@ async fn issue_preisanpassung_document(
     };
     // The notice belongs to this contract's customer even if another supply
     // currently serves the same MaLo.
-    let Some(buyer) = pg::fetch_kunde(pool, row.kunden_id, &cfg.tenant)
+    let Some(buyer) = pg::fetch_kunde(pool, row.customer_id, &cfg.tenant)
         .await?
         .map(pg::rechnungsempfaenger_of)
     else {
@@ -472,7 +472,7 @@ pub async fn auto_renewal(pool: &PgPool, cfg: &VertragdConfig) -> anyhow::Result
             &events::AutoerneuerungAnkuendigung {
                 vertrag_id: row.id,
                 vertrags_nr: row.vertrags_nr,
-                kunden_id: row.kunden_id,
+                customer_id: row.customer_id,
                 vertragsende: row.vertragsende.to_string(),
                 verlaengerung: match neu {
                     Verlaengerung::Unbefristet => events::Verlaengerungsart::Unbefristet {
@@ -520,32 +520,22 @@ pub async fn auto_renewal(pool: &PgPool, cfg: &VertragdConfig) -> anyhow::Result
 ///
 /// Propagates storage errors.
 pub async fn ablauf(pool: &PgPool, cfg: &VertragdConfig) -> anyhow::Result<()> {
-    // Phase 0: supply whose Lieferende has passed leaves supply, and a contract
-    // with nothing left under it is over. A Kündigung only *schedules* the end
-    // date — the component stays billable until it arrives, because the
-    // customer is still being supplied and still owed a Schlussrechnung — so
-    // this is the only place the transition happens.
-    //
-    // The closures and their `de.mako.vertrag.abgeschlossen` rows commit together:
-    // a closed contract is no longer due, so one committed without its event
-    // would never be announced. A failed enqueue rolls every closure back and
-    // the next run retries them all.
+    // The status and its event must commit together so a failed enqueue remains retryable.
     let mut tx = pool.begin().await?;
-    let geschlossen = pg::close_due_supply(&mut tx, &cfg.tenant).await?;
-    for vertrag_id in &geschlossen {
-        let ce = events::typed_event(
-            *vertrag_id,
-            &cfg.tenant,
-            &events::Abgeschlossen {
-                vertrag_id: *vertrag_id,
-                status: "ABGELAUFEN",
-            },
-        )?;
+    let closed = pg::close_due_supply(&mut tx, &cfg.tenant).await?;
+    let count = closed.len();
+    for supply in closed {
+        let id = supply.id.to_string();
+        let ce = events::typed_event(supply.id, &cfg.tenant, &events::SupplyEnded::new(supply)?)?
+            .extension("partitionkey", id)
+            .extension("dataclassification", "confidential")
+            .extension("dataregulation", "GDPR")
+            .extension("datacategory", "standard");
         mako_service::outbox::enqueue(&mut tx, &ce).await?;
     }
     tx.commit().await?;
-    for vertrag_id in &geschlossen {
-        tracing::info!(%vertrag_id, "vertragd: Belieferung beendet — Vertrag abgelaufen");
+    if count > 0 {
+        tracing::info!(count, "Supply contracts closed");
     }
 
     // `only_unnotified`: an expiry is announced once, not re-derived every
@@ -563,7 +553,7 @@ pub async fn ablauf(pool: &PgPool, cfg: &VertragdConfig) -> anyhow::Result<()> {
             &events::AblaufAnkuendigung {
                 vertrag_id: row.id,
                 vertrags_nr: row.vertrags_nr.clone(),
-                kunden_id: row.kunden_id,
+                customer_id: row.customer_id,
                 vertragsart: row.vertragsart.clone(),
                 vertragsende: row.vertragsende.map(|d| d.to_string()),
                 preisgarantie_bis: row.preisgarantie_bis.map(|d| d.to_string()),

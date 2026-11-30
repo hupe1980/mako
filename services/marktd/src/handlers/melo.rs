@@ -8,6 +8,7 @@ use crate::state::AppState;
 use mako_service::ApiError;
 use std::sync::Arc;
 
+use crate::events::MarketExtensions;
 use axum::{
     Extension,
     extract::{Path, State},
@@ -15,7 +16,6 @@ use axum::{
     response::IntoResponse,
 };
 use mako_markt::{
-    cloudevents::{EventExtensions, MarktEvent},
     domain::{MaloId, MeloId},
     error::MdmError,
 };
@@ -213,17 +213,17 @@ pub async fn put_melo(
             // Standorteigenschaften / zaehlwerke changes (required for Redispatch 2.0
             // NetworkConstraintDocument cross-references).
             let melo_id_str = melo_id.to_string();
-            let evt = MarktEvent::new(
+            let evt = crate::events::markt_event(
                 &state.tenant,
                 mako_events::markt::MELO_UPDATED,
                 melo_id_str,
                 serde_json::json!({ "version": version }),
-            )
-            .with_extensions(EventExtensions {
-                marktmeloid: Some(melo_id.to_string()),
-                marktmaloid: req.malo_id.clone(),
-                ..Default::default()
-            });
+                MarketExtensions {
+                    marktmeloid: Some(melo_id.to_string()),
+                    marktmaloid: req.malo_id.clone(),
+                    ..Default::default()
+                },
+            );
             if let Err(e) = crate::outbox::enqueue(&mut tx, &evt).await {
                 return ApiError::internal(
                     anyhow::Error::from(e)

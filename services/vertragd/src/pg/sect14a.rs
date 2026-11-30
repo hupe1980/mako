@@ -23,7 +23,9 @@ use time::Date;
 use uuid::Uuid;
 
 /// One of the three § 14a Netzentgelt modules of BK8-22/010-A.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, utoipa::ToSchema,
+)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Sect14aModul {
     /// Pauschale Reduzierung des Netzentgelts.
@@ -78,7 +80,7 @@ pub struct Sect14aInput {
 /// The customer chooses „gegenüber dem Lieferanten" at conclusion
 /// (BK8-22/010-A, Begründung Rn. 148, S. 54), so the choice arrives with the
 /// contract and is recorded from its Lieferbeginn.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Sect14aIntake {
     pub module: Vec<Sect14aModul>,

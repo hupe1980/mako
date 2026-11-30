@@ -22,6 +22,7 @@ transport, and the `makotest` Python toolkit.
 | [Process catalogue](@/docs/reference/processes.md) | Every MaKo process: who starts it, which messages flow, which Frist applies, what mako implements |
 | [Redispatch 2.0](@/docs/reference/redispatch.md) | The XML document family, the workflows, and the BilAReM regime |
 | [DVGW EDI](@/docs/reference/dvgw.md) | Gas transport messages (ALOCAT, NOMINT, NOMRES, SSQNOT) |
+| [Electricity schedules](@/docs/reference/schedules.md) | ESS 2.3 XML for trades within one control area |
 | [BDEW AS4](@/docs/reference/as4-bdew.md) | The transport that carries every EDIFACT interchange between market partners |
 | [makotest](@/docs/reference/makotest.md) | Writing tests in Python against the real Fristen and the real validator |
 | [Operator policy](@/docs/reference/operator-policy.md) | Every operator setting: its key, its options with their primary sources, its default or that it is required |

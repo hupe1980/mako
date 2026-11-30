@@ -97,7 +97,7 @@ async fn evidence(store: &SlateDbStore) -> Result<Value> {
     Ok(json!({
         "process_id": event.process_id, "event_id": event.event_id,
         "sequence": event.sequence_number, "outbox_id": pending.message_id,
-        "state": "pending", "sha256": format!("{fingerprint:x}")
+        "state": "pending", "sha256": hex::encode(fingerprint)
     }))
 }
 

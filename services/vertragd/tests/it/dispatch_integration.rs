@@ -109,6 +109,7 @@ pub(crate) fn vertrag_input(erp_id: &str) -> pg::CreateVersorgungsvertragInput {
             gemeinderabatt_prozent: None,
             enfg_grundlage: Some("ZG1".to_owned()),
             enfg_grund: None,
+            sharing_community_id: None,
             fulfillment_data: None,
             sect14a: None,
             vorversorger: None,
@@ -155,6 +156,23 @@ async fn reposting_same_erp_contract_id_dispatches_no_second_lieferbeginn() {
         "an idempotent replay dispatches nothing — this is what stops the duplicate Lieferbeginn"
     );
 
+    let events: Vec<serde_json::Value> =
+        sqlx::query_scalar("SELECT envelope FROM event_outbox WHERE ce_type = $1")
+            .bind(mako_events::vertrag::ERSTELLT)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert_eq!(event["subject"], first.id.to_string());
+    assert_eq!(
+        event["dataschema"],
+        "urn:open-utility-stack:product-lifecycle:1"
+    );
+    assert_eq!(event["data"]["product"]["id"], event["subject"]);
+    assert_eq!(event["data"]["state"], "created");
+    assert!(event["data"].get("client_reference").is_none());
+    assert!(event["data"].get("previous_state").is_none());
     let komp_count: i64 =
         sqlx::query_scalar("SELECT count(*) FROM vertragskomponenten WHERE vertrag_id = $1")
             .bind(first.id)
@@ -169,7 +187,7 @@ async fn reposting_same_erp_contract_id_dispatches_no_second_lieferbeginn() {
 /// `insert_versorgungsvertrag` leaves both rows `ANGELEGT`; the buyer projection
 /// (like `fetch_vertrag_by_malo`) deliberately only resolves *active* supply,
 /// because a contract that has not started has no invoice to carry a buyer.
-async fn activate(pool: &PgPool, vertrag_id: Uuid) {
+pub(crate) async fn activate(pool: &PgPool, vertrag_id: Uuid) {
     sqlx::query("UPDATE versorgungsvertraege SET status='AKTIV' WHERE id=$1")
         .bind(vertrag_id)
         .execute(pool)
@@ -195,9 +213,7 @@ async fn activate(pool: &PgPool, vertrag_id: Uuid) {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_bg7_buyer_resolves_from_the_kunde_behind_the_malo() {
-    let Some((pool, _pg)) = test_pool("bg7_buyer").await else {
-        return;
-    };
+    let (pool, _pg) = test_pool("bg7_buyer").await.expect("PostgreSQL");
     let tenant = "9800000000009";
     let kunde = make_kunde(&pool, tenant).await;
 
@@ -225,11 +241,16 @@ async fn the_bg7_buyer_resolves_from_the_kunde_behind_the_malo() {
     .expect("populate kunde master data");
     // § 13b flag: master data, projected with the buyer so billingd can derive
     // reverse charge without a second lookup.
-    sqlx::query("UPDATE kunden SET stromwiederverkaeufer = true WHERE id = $1")
-        .bind(kunde)
-        .execute(&pool)
-        .await
-        .expect("flag the kunde as Stromwiederverkäufer");
+    let evidence = serde_json::json!([{"reference":"buyer-file-17","valid_from":"2026-01-01","valid_until":"2026-12-31"}]);
+    let update = serde_json::from_value(
+        serde_json::json!({"stromwiederverkaeufer":true,"electricity_reseller_evidence":evidence}),
+    )
+    .unwrap();
+    assert!(
+        pg::update_kunde(&pool, kunde, tenant, &update)
+            .await
+            .unwrap()
+    );
 
     let v =
         pg::insert_versorgungsvertrag(&pool, kunde, tenant, tenant, &vertrag_input("ERP-BG7-1"))
@@ -252,6 +273,10 @@ async fn the_bg7_buyer_resolves_from_the_kunde_behind_the_malo() {
     assert!(
         buyer.stromwiederverkaeufer,
         "the § 13b flag must travel with the BG-7 projection",
+    );
+    assert_eq!(
+        serde_json::to_value(&buyer.electricity_reseller_evidence).unwrap(),
+        evidence
     );
     // Where the document is *sent*. No EN 16931 BT carries it, and resolving it
     // separately from the party the document is addressed to is how a notice
@@ -385,7 +410,7 @@ async fn the_rahmenvertrag_holder_resolves_as_the_bundled_invoice_buyer() {
 
     let rv_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO rahmenvertraege (id, kunden_id, tenant, gueltig_von)
+        "INSERT INTO rahmenvertraege (id, customer_id, tenant, gueltig_von)
          VALUES ($1, $2, $3, DATE '2026-01-01')",
     )
     .bind(rv_id)
@@ -516,7 +541,7 @@ fn agg_input(
         capacity_price_eur_per_kwh: rust_decimal::Decimal::from_str(price).unwrap(),
         vertragsbeginn: von,
         vertragsende: bis,
-        kunden_id: None,
+        customer_id: None,
     }
 }
 
@@ -648,7 +673,7 @@ async fn the_ggv_bundle_buyer_resolves_from_the_betreiber_kunde() {
         !pg::upsert_ggv_betreiber(&pool, tenant, "GGV-SONNENHOF", Uuid::new_v4())
             .await
             .expect("upsert against missing kunde"),
-        "an unknown kunden_id must be refused",
+        "an unknown customer_id must be refused",
     );
     assert!(
         !pg::upsert_ggv_betreiber(&pool, "9800000000001", "GGV-SONNENHOF", kunde)
@@ -1207,19 +1232,39 @@ async fn supply_that_has_run_out_closes_its_contract() {
         .expect("create");
     activate(&pool, created.id).await;
 
-    // A Lieferende still ahead changes nothing.
-    sqlx::query("UPDATE vertragskomponenten SET lieferende = heute() + 30 WHERE vertrag_id=$1")
+    let missing = sqlx::query(
+        "UPDATE vertragskomponenten SET status='BEENDET', lieferende=NULL WHERE vertrag_id=$1",
+    )
+    .bind(created.id)
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        missing
+            .as_database_error()
+            .and_then(|error| error.code())
+            .as_deref(),
+        Some("23514")
+    );
+
+    for state in ["ABGELEHNT", "STORNIERT", "AKTIV"] {
+        sqlx::query(
+            "UPDATE vertragskomponenten SET status=$1, lieferende=heute() WHERE vertrag_id=$2",
+        )
+        .bind(state)
         .bind(created.id)
         .execute(&pool)
         .await
         .unwrap();
-    assert!(
-        pg::close_due_supply(&mut pool.acquire().await.unwrap(), tenant)
+        vertragd::workers::ablauf(&pool, &worker_config(tenant))
+            .await
+            .unwrap();
+        let row = pg::fetch_vertrag(&pool, created.id, tenant)
             .await
             .unwrap()
-            .is_empty(),
-        "supply that is still running is not closed"
-    );
+            .unwrap();
+        assert_eq!(row.status, "AKTIV", "no ended supply for {state}");
+    }
 
     // A Lieferende in the past ends it.
     sqlx::query("UPDATE vertragskomponenten SET lieferende = heute() - 1 WHERE vertrag_id=$1")
@@ -1227,10 +1272,9 @@ async fn supply_that_has_run_out_closes_its_contract() {
         .execute(&pool)
         .await
         .unwrap();
-    let closed = pg::close_due_supply(&mut pool.acquire().await.unwrap(), tenant)
+    vertragd::workers::ablauf(&pool, &worker_config(tenant))
         .await
         .unwrap();
-    assert_eq!(closed, vec![created.id]);
 
     let after = pg::fetch_vertrag(&pool, created.id, tenant)
         .await
@@ -1249,7 +1293,7 @@ async fn supply_that_has_run_out_closes_its_contract() {
     );
 }
 
-/// A contract closes together with its `de.mako.vertrag.abgeschlossen` row, or not
+/// A contract closes together with its `de.mako.vertrag.belieferung.beendet` row, or not
 /// at all: closed alone, it is no longer due on the next run, so nothing would
 /// ever announce it.
 #[tokio::test]
@@ -1270,9 +1314,46 @@ async fn a_contract_closes_only_with_its_event() {
         .await
         .expect("create");
     activate(&pool, created.id).await;
-    sqlx::query("UPDATE vertragskomponenten SET lieferende = heute() - 1 WHERE vertrag_id=$1")
+    sqlx::query("UPDATE vertragskomponenten SET lieferende = '2020-06-30' WHERE vertrag_id=$1")
         .bind(created.id)
         .execute(&pool)
+        .await
+        .unwrap();
+    // A pending component blocks completion even after the electricity supply ends.
+    let gas: Uuid = sqlx::query_scalar(
+        "INSERT INTO vertragskomponenten
+        (vertrag_id, tenant, sparte, lf_mp_id, lieferbeginn) VALUES ($1,$2,'GAS',$2,'2020-01-01')
+        RETURNING id",
+    )
+    .bind(created.id)
+    .bind(tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    vertragd::workers::ablauf(&pool, &worker_config(tenant))
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE vertragskomponenten SET status='AKTIV', lieferende='2020-03-31' WHERE id=$1",
+    )
+    .bind(gas)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO vertragskomponenten
+        (vertrag_id, tenant, sparte, lf_mp_id, lieferbeginn, lieferende, status)
+        VALUES ($1,$2,'WAERME',$2,'2020-01-01','2022-12-31','ABGELEHNT')",
+    )
+    .bind(created.id)
+    .bind(tenant)
+    .execute(&pool)
+    .await
+    .unwrap();
+    vertragd::workers::ablauf(&pool, &worker_config("other"))
+        .await
+        .unwrap();
+    pg::update_vertrag_status(&pool, created.id, tenant, "ABGELAUFEN")
         .await
         .unwrap();
 
@@ -1300,22 +1381,53 @@ async fn a_contract_closes_only_with_its_event() {
         "a contract closed without its event is never announced"
     );
 
-    // The next run closes it and announces it once.
-    vertragd::workers::ablauf(&pool, &worker_config(tenant))
-        .await
-        .expect("ablauf");
+    let cfg = worker_config(tenant);
+    tokio::try_join!(
+        vertragd::workers::ablauf(&pool, &cfg),
+        vertragd::workers::ablauf(&pool, &cfg)
+    )
+    .expect("overlapping expiry sweeps");
     let status = pg::fetch_vertrag(&pool, created.id, tenant)
         .await
         .unwrap()
         .unwrap()
         .status;
     assert_eq!(status, "ABGELAUFEN");
-    let events: i64 = sqlx::query_scalar("SELECT count(*) FROM event_outbox WHERE ce_type = $1")
-        .bind(mako_events::vertrag::ABGESCHLOSSEN)
-        .fetch_one(&pool)
+    vertragd::workers::ablauf(&pool, &worker_config(tenant))
         .await
         .unwrap();
-    assert_eq!(events, 1);
+    let events: Vec<serde_json::Value> =
+        sqlx::query_scalar("SELECT envelope FROM event_outbox WHERE ce_type = $1")
+            .bind(mako_events::vertrag::BELIEFERUNG_BEENDET)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    let id = created.id.to_string();
+    assert_eq!(event["subject"], id);
+    assert_eq!(event["partitionkey"], id);
+    assert_eq!(event["correlationid"], id);
+    assert_eq!(event["source"], mako_service::source("vertragd", tenant));
+    assert_eq!(event["tenantid"], tenant);
+    assert_eq!(event["dataclassification"], "confidential");
+    assert_eq!(event["dataregulation"], "GDPR");
+    assert_eq!(event["datacategory"], "standard");
+    assert_eq!(
+        event["dataschema"],
+        "urn:open-utility-stack:product-lifecycle:1"
+    );
+    assert_eq!(
+        event["data"],
+        serde_json::json!({
+            "profile": "product-lifecycle@1", "state": "terminated","previous_state":"active",
+            "effective": {"date": "2020-06-30", "zone": "Europe/Berlin"},
+            "product": {"id": id, "number": created.vertrags_nr},
+            "sector": "other",
+            "extensions": {"de.mako": {"type": mako_events::vertrag::BELIEFERUNG_BEENDET,
+                                       "vertrag_id": id, "status":"ABGELAUFEN"}}
+        })
+    );
 }
 
 // ── Outbound queue bookkeeping ───────────────────────────────────────────────
@@ -2118,7 +2230,7 @@ async fn erasure_waits_for_the_contract_to_end_and_survives_several_logins() {
     ));
 
     let subs: Vec<String> =
-        sqlx::query_scalar("SELECT oidc_sub FROM kunden_identitaeten WHERE kunden_id=$1")
+        sqlx::query_scalar("SELECT oidc_sub FROM kunden_identitaeten WHERE customer_id=$1")
             .bind(kunde)
             .fetch_all(&pool)
             .await
@@ -2128,7 +2240,7 @@ async fn erasure_waits_for_the_contract_to_end_and_survives_several_logins() {
     assert_ne!(subs[0], subs[1], "each login gets its own pseudonym");
 
     let emails: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM kunden_identitaeten WHERE kunden_id=$1 AND email IS NOT NULL",
+        "SELECT count(*) FROM kunden_identitaeten WHERE customer_id=$1 AND email IS NOT NULL",
     )
     .bind(kunde)
     .fetch_one(&pool)
@@ -2138,7 +2250,7 @@ async fn erasure_waits_for_the_contract_to_end_and_survives_several_logins() {
 
     // The contract row survives for § 147 Abs. 3 AO, without its personal data.
     let (adresse, count): (Option<serde_json::Value>, i64) = sqlx::query_as(
-        "SELECT standort_adresse, count(*) OVER () FROM versorgungsvertraege WHERE kunden_id=$1",
+        "SELECT standort_adresse, count(*) OVER () FROM versorgungsvertraege WHERE customer_id=$1",
     )
     .bind(kunde)
     .fetch_one(&pool)
@@ -2610,7 +2722,7 @@ async fn a_second_overlapping_messstellenvertrag_is_refused() {
         &UpsertMessstellenvertragInput {
             vertragsbeginn: time::macros::date!(2024 - 01 - 01),
             kuendigungsfrist_monate: 1,
-            kunden_id: None,
+            customer_id: None,
             kuendigung_zum: None,
             kuendigung_eingang: None,
             frueher_moeglich: None,
@@ -2630,7 +2742,7 @@ async fn a_second_overlapping_messstellenvertrag_is_refused() {
         &UpsertMessstellenvertragInput {
             vertragsbeginn: time::macros::date!(2024 - 01 - 01),
             kuendigungsfrist_monate: 1,
-            kunden_id: None,
+            customer_id: None,
             kuendigung_zum: None,
             kuendigung_eingang: None,
             frueher_moeglich: None,
@@ -2651,7 +2763,7 @@ async fn a_second_overlapping_messstellenvertrag_is_refused() {
         &UpsertMessstellenvertragInput {
             vertragsbeginn: time::macros::date!(2025 - 06 - 01),
             kuendigungsfrist_monate: 1,
-            kunden_id: None,
+            customer_id: None,
             kuendigung_zum: None,
             kuendigung_eingang: None,
             frueher_moeglich: None,
@@ -2675,7 +2787,7 @@ async fn a_second_overlapping_messstellenvertrag_is_refused() {
         &UpsertMessstellenvertragInput {
             vertragsbeginn: time::macros::date!(2024 - 01 - 01),
             kuendigungsfrist_monate: 1,
-            kunden_id: None,
+            customer_id: None,
             kuendigung_zum: None,
             kuendigung_eingang: None,
             frueher_moeglich: None,
@@ -2692,7 +2804,7 @@ async fn a_second_overlapping_messstellenvertrag_is_refused() {
         &UpsertMessstellenvertragInput {
             vertragsbeginn: time::macros::date!(2026 - 01 - 01),
             kuendigungsfrist_monate: 1,
-            kunden_id: None,
+            customer_id: None,
             kuendigung_zum: None,
             kuendigung_eingang: None,
             frueher_moeglich: None,
@@ -2788,7 +2900,7 @@ async fn the_contract_round_trips_the_three_e0200_readings() {
         &UpsertMessstellenvertragInput {
             vertragsbeginn: time::macros::date!(2024 - 01 - 01),
             kuendigungsfrist_monate: 3,
-            kunden_id: None,
+            customer_id: None,
             kuendigung_zum: None,
             kuendigung_eingang: None,
             frueher_moeglich: None,

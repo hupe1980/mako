@@ -49,6 +49,7 @@
 //! cumulative and has nothing to roll over.
 
 use super::*;
+use crate::calendar::{as_time, as_timestamp};
 
 use metering::series::reading::{LastgangConfig, MeterReading as Zaehlerstand, to_lastgang};
 
@@ -174,7 +175,6 @@ pub async fn post_zaehlerstandsgang(
     Json(req): Json<ZsgPushRequest>,
 ) -> impl IntoResponse {
     use crate::domain::{MeterReading, ZSG_OUTCOME_ROLLOVER, ZsgConversionEntry, anomaly_outcome};
-    use time::format_description::well_known::Rfc3339;
 
     let tenant = state.tenant.clone();
     if let Err(e) = enforcer.check(&claims.principal(), "write-meter-reads", tenant.as_str()) {
@@ -285,8 +285,12 @@ pub async fn post_zaehlerstandsgang(
                 }
             },
         };
+        let Ok(at) = as_timestamp(r.at) else {
+            rejected.push(format!("outside the metering calendar at {}", r.at));
+            continue;
+        };
         zsg.push(Zaehlerstand {
-            at: r.at,
+            at,
             value: r.value,
             quality,
             obis_code: register,
@@ -356,7 +360,7 @@ pub async fn post_zaehlerstandsgang(
         .iter()
         .map(|r| MeterReading {
             malo_id: malo_id.clone(),
-            read_at: r.at,
+            read_at: as_time(r.at),
             zaehlerstand: r.value,
             quality: r.quality,
             sparte,
@@ -389,8 +393,8 @@ pub async fn post_zaehlerstandsgang(
             obis_code_norm: obis_norm.clone(),
             // The wrap explains the span between the two readings it sits
             // between, and `Rollover` carries both instants.
-            span_from: r.from,
-            span_to: r.to,
+            span_from: as_time(r.from),
+            span_to: as_time(r.to),
             outcome: ZSG_OUTCOME_ROLLOVER,
             previous_value: r.previous,
             current_value: r.current,
@@ -404,8 +408,8 @@ pub async fn post_zaehlerstandsgang(
             tenant: tenant.clone(),
             malo_id: malo_id.clone(),
             obis_code_norm: obis_norm.clone(),
-            span_from: a.from,
-            span_to: a.to,
+            span_from: as_time(a.from),
+            span_to: as_time(a.to),
             outcome: anomaly_outcome(a.kind),
             previous_value: a.previous,
             current_value: a.current,
@@ -434,8 +438,8 @@ pub async fn post_zaehlerstandsgang(
         batch.push(MeterRead {
             malo_id: malo_id.clone(),
             melo_id: req.melo_id.clone(),
-            dtm_from: iv.from(),
-            dtm_to: iv.to(),
+            dtm_from: as_time(iv.from()),
+            dtm_to: as_time(iv.to()),
             quantity_kwh,
             quality: iv.quality(),
             pid: 0,
@@ -516,8 +520,8 @@ pub async fn post_zaehlerstandsgang(
         .iter()
         .map(|a| {
             serde_json::json!({
-                "from": a.from.format(&Rfc3339).unwrap_or_default(),
-                "to": a.to.format(&Rfc3339).unwrap_or_default(),
+                "from": a.from.to_string(),
+                "to": a.to.to_string(),
                 "kind": anomaly_outcome(a.kind),
                 "reason": a.kind.description(),
                 "previous": a.previous.to_string(),
@@ -530,8 +534,8 @@ pub async fn post_zaehlerstandsgang(
         .iter()
         .map(|r| {
             serde_json::json!({
-                "from": r.from.format(&Rfc3339).unwrap_or_default(),
-                "to": r.to.format(&Rfc3339).unwrap_or_default(),
+                "from": r.from.to_string(),
+                "to": r.to.to_string(),
                 "previous": r.previous.to_string(),
                 "current": r.current.to_string(),
                 "register_capacity": r.register_capacity.to_string(),
@@ -690,7 +694,7 @@ fn observed_cadence_secs(readings: &[Zaehlerstand], sparte: crate::domain::Spart
         crate::domain::Sparte::Gas => 3600,
         _ => 900,
     };
-    let mut ats: Vec<OffsetDateTime> = readings.iter().map(|r| r.at).collect();
+    let mut ats: Vec<OffsetDateTime> = readings.iter().map(|r| as_time(r.at)).collect();
     ats.sort_unstable();
     let mut gaps: Vec<i64> = ats
         .windows(2)
@@ -768,7 +772,7 @@ mod tests {
         let base = OffsetDateTime::UNIX_EPOCH;
         let hourly: Vec<Zaehlerstand> = (0..5)
             .map(|i| Zaehlerstand {
-                at: base + time::Duration::hours(i),
+                at: as_timestamp(base + time::Duration::hours(i)).unwrap(),
                 value: Decimal::from(i),
                 quality: QualityFlag::Measured,
                 obis_code: None,

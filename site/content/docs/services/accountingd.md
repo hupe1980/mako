@@ -51,9 +51,7 @@ graph TB
 
 ## Ledger
 
-The ledger is the [`doubleentry`](https://github.com/hupe1980/doubleentry) 0.9
-crate in the `ledger` schema of accountingd's database: balanced by
-construction, an append-only RFC 6962 SHA-256 Merkle log with `O(log n)`
+accountingd opens a `doubleentry/3` ledger in its database's `ledger` schema. An incompatible header stops startup and preserves the journal. The [`doubleentry` crate](https://github.com/hupe1980/doubleentry) provides balanced entries, an append-only RFC 6962 SHA-256 Merkle log with `O(log n)`
 proofs, monthly periods from 2015-01 sealed in order, open-item clearing, and
 triggers that refuse every change to the log. accountingd owns the chart of
 accounts
@@ -762,7 +760,7 @@ Amounts parse with `sepa::ct_from_eur_str`, integer only.
 
 ## SEPA
 
-accountingd uses the [`sepa`](https://crates.io/crates/sepa) crate (0.9).
+accountingd uses the [`sepa`](https://crates.io/crates/sepa) crate.
 Defaults are `pain.008.001.08` and `pain.001.001.09`; `pain008_schema` /
 `pain001_schema` pin another (an unknown value is a startup error). Every
 message is validated before serialisation, and the crate's CI checks output

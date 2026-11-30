@@ -135,7 +135,7 @@ export function KundeView() {
   const { rolle } = useRolle();
   const kunde = useQuery({
     queryKey: [rolle, "vertragd", "get_kunde", id],
-    queryFn: () => call("vertragd", "get_kunde", { kunden_id: id }),
+    queryFn: () => call("vertragd", "get_kunde", { customer_id: id }),
   });
 
   return (

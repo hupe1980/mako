@@ -8,6 +8,7 @@
 use crate::state::AppState;
 use std::sync::Arc;
 
+use crate::events::MarketExtensions;
 use axum::{
     Extension,
     extract::{Path, Query, State},
@@ -15,7 +16,6 @@ use axum::{
     response::IntoResponse,
 };
 use mako_markt::{
-    cloudevents::{EventExtensions, MarktEvent},
     domain::MaloId,
     error::MdmError,
     repository::{LfZuordnung, LieferStatus, VersorgungsStatusRecord, ZuordnungsStatus},
@@ -322,7 +322,7 @@ pub async fn put_versorgungsstatus(
             }
         };
 
-    let evt = MarktEvent::new(
+    let evt = crate::events::markt_event(
         &state.tenant,
         mako_events::markt::VERSORGUNG_CHANGED,
         malo_id_str.clone(),
@@ -332,12 +332,12 @@ pub async fn put_versorgungsstatus(
             "sparte": sparte,
             "version": new_version,
         }),
-    )
-    .with_extensions(EventExtensions {
-        marktmaloid: Some(malo_id_str.clone()),
-        marktsparte: sparte,
-        ..Default::default()
-    });
+        MarketExtensions {
+            marktmaloid: Some(malo_id_str.clone()),
+            marktsparte: sparte,
+            ..Default::default()
+        },
+    );
     if let Err(e) = crate::outbox::enqueue(&mut tx, &evt).await {
         return ApiError::internal(anyhow::Error::from(e).context(format!(
             "versorgung: durable enqueue for MaLo {malo_id_str}"

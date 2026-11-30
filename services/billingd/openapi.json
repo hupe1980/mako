@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.48.0"
+    "version": "0.49.0"
   },
   "paths": {
     "/api/v1/billing": {
@@ -558,10 +558,11 @@
           }
         ],
         "requestBody": {
-          "description": "`VppBillingRequest`: the dispatches to settle",
           "content": {
             "application/json": {
-              "schema": {}
+              "schema": {
+                "$ref": "#/components/schemas/VppBillingRequest"
+              }
             }
           },
           "required": true
@@ -596,7 +597,7 @@
             }
           },
           "409": {
-            "description": "The period already carries an issued document, or the number is in use",
+            "description": "A concurrent settlement claimed a dispatch, or the number is in use",
             "content": {
               "application/json": {
                 "schema": {
@@ -683,8 +684,7 @@
         "tags": [
           "billing"
         ],
-        "summary": "`POST /api/v1/billing/{id}/correction`",
-        "description": "Issue a Stornorechnung for an existing record.\n\n1. Fetch the original by `id` (tenant-scoped).\n2. Produce a correction `Rechnung`: `istOriginal: false`,\n   `originalRechnungsnummer: <original>`, every monetary position negated,\n   and its own number from the tenant's `ST` series.\n3. Insert it with `is_correction = TRUE` and `original_record_id`, and\n   advance the original's `outcome` to `cancelled` — in one transaction.\n4. Enqueue `de.mako.billing.rechnung.erstellt` (`is_correction: true`) so\n   `accountingd` books the CREDIT.\n\n## Storno und Neuberechnung\n\nCancelling the original **releases its period**: `br_unique_original`\nexcludes cancelled rows, so the corrected amounts are re-billed by calling\n`POST /api/v1/billing/{malo_id}/calculate` again for the same window. That\nis the flow German accounting practice expects.\n\n## § 147 AO / GoBD\n\nThe original's content is **never** modified — only its outcome — and both\ndocuments stay in `billing_records` for the statutory **8 years**\n(§ 147 Abs. 3 AO for a Buchungsbeleg, reduced from ten by the BEG IV with\neffect from 01.01.2025).",
+        "summary": "Reverse an issued invoice, optionally issuing its replacement in the same transaction.",
         "operationId": "post_correction",
         "parameters": [
           {
@@ -699,7 +699,7 @@
           }
         ],
         "requestBody": {
-          "description": "Why the invoice is reversed",
+          "description": "Reason for the cancellation and optional replacement calculation inputs",
           "content": {
             "application/json": {
               "schema": {
@@ -711,15 +711,25 @@
         },
         "responses": {
           "201": {
-            "description": "The Stornorechnung; the period is free to bill again",
+            "description": "The Stornorechnung and, when requested, its replacement invoice",
             "content": {
               "application/json": {
                 "schema": {}
               }
             }
           },
+          "400": {
+            "description": "Invalid request or billing dates",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "403": {
-            "description": "Cedar `correct-billing` refused",
+            "description": "Correction or replacement calculation is unauthorized",
             "content": {
               "application/json": {
                 "schema": {
@@ -739,7 +749,27 @@
             }
           },
           "409": {
-            "description": "A correction, an already cancelled record, or one never issued",
+            "description": "Invoice already cancelled, unissued, or replacement withheld",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Missing reason, invalid replacement scope or unbillable inputs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Billing input service unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -1381,7 +1411,7 @@
           }
         ],
         "requestBody": {
-          "description": "`CalculateRequest`: the period, the Lieferant and optional inputs that override what billingd reads",
+          "description": "Supply period, Lieferant and optional pricing inputs. Set `recipient_electricity_reseller` to request electricity reverse charge.",
           "content": {
             "application/json": {
               "schema": {}
@@ -1429,7 +1459,7 @@
             }
           },
           "422": {
-            "description": "Well-formed, but it cannot be billed as asked — the code names the rule",
+            "description": "Billing refused. For RESELLER_EVIDENCE_REQUIRED, error.evidence lists each affected party and reason.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1508,7 +1538,7 @@
             }
           },
           "422": {
-            "description": "Well-formed, but it cannot be billed as asked — the code names the rule",
+            "description": "Billing refused. For RESELLER_EVIDENCE_REQUIRED, error.evidence lists each affected party and reason.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2259,6 +2289,16 @@
               }
             }
           },
+          "422": {
+            "description": "Dispatch power or the execution window is missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "500": {
             "description": "The dispatch ledger could not be read; retry",
             "content": {
@@ -2324,6 +2364,13 @@
               "null"
             ],
             "description": "Override the Stornorechnung's number. Absent — the normal case — takes\nthe next number of the tenant's `ST` series."
+          },
+          "replacement": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Re-rate the same issuer and period and issue both documents atomically."
           }
         },
         "additionalProperties": false
@@ -3064,6 +3111,16 @@
             "type": "string",
             "description": "A stable machine code (`PERIOD_ALREADY_BILLED`); branch on it."
           },
+          "evidence": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ResellerEvidenceGap"
+            },
+            "description": "On RESELLER_EVIDENCE_REQUIRED, one finding for each affected party."
+          },
           "message": {
             "type": "string",
             "description": "What went wrong, for the developer."
@@ -3111,6 +3168,37 @@
             "description": "Deliveries queued again or for the first time."
           }
         }
+      },
+      "ResellerEvidenceGap": {
+        "type": "object",
+        "description": "A party whose reseller evidence does not cover the requested supply period.",
+        "required": [
+          "party",
+          "reason"
+        ],
+        "properties": {
+          "party": {
+            "$ref": "#/components/schemas/ResellerParty"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ResellerEvidenceReason"
+          }
+        }
+      },
+      "ResellerEvidenceReason": {
+        "type": "string",
+        "enum": [
+          "missing",
+          "expired",
+          "outside_validity"
+        ]
+      },
+      "ResellerParty": {
+        "type": "string",
+        "enum": [
+          "issuer",
+          "recipient"
+        ]
       },
       "RotateSecret": {
         "type": "object",
@@ -3329,6 +3417,94 @@
           "token": {
             "type": "string",
             "description": "The verify token printed on the invoice."
+          }
+        },
+        "additionalProperties": false
+      },
+      "VppBillingRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/billing/vpp/{vpp_id}`.\n\n`vpp_id` is the operator-assigned virtual power plant identifier\n(typically the SR-ID of the `SteuerbareRessource` portfolio in `marktd`).",
+        "required": [
+          "lf_mp_id",
+          "malo_id",
+          "period_from",
+          "period_to",
+          "capacity_price_eur_per_kwh",
+          "dispatch_events"
+        ],
+        "properties": {
+          "capacity_price_eur_per_kwh": {
+            "type": "string",
+            "format": "decimal",
+            "description": "Capacity price EUR/kWh (agreed in VPP contract or dynamic market price)."
+          },
+          "dispatch_events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VppDispatchEvent"
+            },
+            "description": "All confirmed dispatch events in the billing period."
+          },
+          "lf_mp_id": {
+            "type": "string",
+            "description": "Aggregator MP-ID — the party issuing the Gutschrift."
+          },
+          "malo_id": {
+            "type": "string",
+            "description": "MaLo-ID of the VPP aggregation point (or primary resource)."
+          },
+          "period_from": {
+            "type": "string",
+            "description": "Billing period start (`YYYY-MM-DD`)."
+          },
+          "period_to": {
+            "type": "string",
+            "description": "Billing period end (`YYYY-MM-DD`)."
+          },
+          "rechnungsnummer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Override the settlement's number. Absent — the normal case — takes the\nnext number of the tenant's `VG` (Gutschrift) series."
+          }
+        },
+        "additionalProperties": false
+      },
+      "VppDispatchEvent": {
+        "type": "object",
+        "description": "One confirmed dispatch event for VPP settlement billing.\n\nSource: WiM Steuerungsauftrag IFTSTA confirmation (PID 21039) or equivalent\nVPP aggregator dispatch confirmation.",
+        "required": [
+          "start_utc",
+          "end_utc",
+          "flexibility_kwh",
+          "tx_id"
+        ],
+        "properties": {
+          "end_utc": {
+            "type": "string",
+            "description": "UTC dispatch end — ISO-8601 e.g. `\"2026-01-15T10:15:00Z\"`."
+          },
+          "flexibility_kwh": {
+            "type": "string",
+            "format": "decimal",
+            "description": "Actual flexibility delivered in kWh (positive = load reduction; negative = load increase)."
+          },
+          "process_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "IFTSTA process UUID from makod (for §20 audit trail)."
+          },
+          "start_utc": {
+            "type": "string",
+            "description": "UTC dispatch start — ISO-8601 e.g. `\"2026-01-15T10:00:00Z\"`."
+          },
+          "tx_id": {
+            "type": "string",
+            "description": "Stable dispatch transaction ID shared with the auto-settlement webhook.",
+            "pattern": "\\S"
           }
         },
         "additionalProperties": false

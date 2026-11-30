@@ -102,7 +102,7 @@ impl Packet {
         );
         let bytes = STANDARD.decode(&self.wire)?;
         ensure!(
-            format!("{:x}", Sha256::digest(&bytes)) == self.request_sha256,
+            hex::encode(Sha256::digest(&bytes)) == self.request_sha256,
             "request digest mismatch"
         );
         let received = OffsetDateTime::parse(

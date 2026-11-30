@@ -37,6 +37,7 @@ fn require_meter<T>(supplied: Option<T>, category: &str, malo_id: &str) -> Billi
 /// Build the `Quantities` for a billing request by resolving meter data.
 pub(crate) async fn build_quantities(
     deps: &BillingDeps,
+    sharing_community_id: Option<&str>,
     tariff: &Product,
     req: &CalculateRequest,
     malo_id: &str,
@@ -154,10 +155,16 @@ pub(crate) async fn build_quantities(
         // refused: billed without it, the invoice charges the full supply and
         // drops the § 42c credit, and reads like an ordinary bill.
         "SHARING" => {
+            let plant = sharing_community_id.ok_or_else(|| {
+                BillingError::unprocessable(
+                    "SHARING_COMMUNITY_MISSING",
+                    "The supply contract must name the sharing plant's MeLo.",
+                )
+            })?;
             q.electricity =
                 Some(resolve_strom_meter(req, malo_id, period_from, period_to, edmd).await?);
             let allocation = edmd
-                .get_sharing_allocation(malo_id, period_from, period_to)
+                .get_sharing_allocation(malo_id, plant, period_from, period_to)
                 .await?
                 .ok_or_else(|| {
                     BillingError::unprocessable(
@@ -379,19 +386,43 @@ async fn dispatch_invoice(
         }
         other => other,
     };
-    let quantities = build_quantities(deps, tariff, req, malo_id, period_from, period_to).await?;
 
-    // §40 Abs. 1 EnWG — the contract facts the invoice must state live in
-    // vertragd, not in the tariff. Soft dependency: an unreachable vertragd
-    // or an uncontracted MaLo degrades to an invoice without them, logged.
-    //
-    // **One lookup, one snapshot.** Every caller also needs the BG-7 buyer from
-    // this same answer. Fetching it separately would be two round trips per
-    // invoice, and two answers that a concurrent master-data change could make
-    // disagree about which customer the document is for.
+    let electricity = matches!(
+        tariff.category_str(),
+        "STROM" | "WAERMEPUMPE" | "WALLBOX" | "SOLAR" | "SHARING"
+    );
+    // The same contract identifies the buyer and supplies the reseller evidence.
+    // An unreadable contract cannot establish the VAT treatment of an electricity supply.
     let vertrag = vertragd
-        .get_supply_contract(malo_id, &req.lf_mp_id, period_from, period_to)
+        .get_supply_contract(malo_id, &req.lf_mp_id, period_from, period_to, electricity)
         .await?;
+
+    let buyer = vertrag
+        .as_ref()
+        .and_then(|contract| contract.rechnungsempfaenger.as_ref());
+    let requested = req.recipient_electricity_reseller
+        || electricity && buyer.is_some_and(|buyer| buyer.stromwiederverkaeufer);
+    let issuer_evidence = cfg
+        .electricity_reseller_issuers
+        .iter()
+        .find(|(id, _)| ***id == req.lf_mp_id)
+        .map_or(&[][..], |(_, evidence)| evidence.as_slice());
+    let reverse_charge = electricity_reverse_charge(
+        requested,
+        electricity,
+        issuer_evidence,
+        buyer.map_or(&[][..], |buyer| {
+            buyer.electricity_reseller_evidence.as_slice()
+        }),
+        period_from,
+        period_to,
+    )?;
+    let plant = vertrag
+        .as_ref()
+        .and_then(|v| v.komponente.as_ref())
+        .and_then(|c| c.sharing_community_id.as_deref());
+    let quantities =
+        build_quantities(deps, plant, tariff, req, malo_id, period_from, period_to).await?;
 
     // §40 Abs. 2 Nr. 6 EnWG — meter identity. The device registry (marktd)
     // is the authority: MaLo → Lokationszuordnung → MeLo → Zähler. Soft
@@ -465,17 +496,7 @@ async fn dispatch_invoice(
         // carry per-advance tax. Per request, falling back to the operator's
         // configured default.
         settlement_form: req.settlement_form.unwrap_or(cfg.settlement_form()),
-        // §13b Abs. 2 Nr. 5 lit. b UStG — supply to a Stromwiederverkäufer:
-        // invoice net, recipient owes the VAT (EN 16931 `AE` tax breakdown).
-        // Derived from the customer master (`kunden.stromwiederverkaeufer`) —
-        // §13b is mandatory when its conditions are met, so master data ORs
-        // with the request flag: the caller can assert it for a customer not
-        // yet flagged, but cannot switch it off for one that is.
-        reverse_charge: req.reverse_charge
-            || vertrag
-                .as_ref()
-                .and_then(|v| v.rechnungsempfaenger.as_ref())
-                .is_some_and(|r| r.stromwiederverkaeufer),
+        reverse_charge,
         regulatory_rates: rates.clone(),
         // § 14 Abs. 4 Nr. 1 UStG's Leistungsempfänger, on the context so that
         // the BO4E `Rechnung` and the EN 16931 model name the same party from
@@ -548,9 +569,14 @@ async fn dispatch_invoice(
         ..Default::default()
     };
 
-    let engine = tariff.build_engine(&grid, rates);
-
-    let mut invoice = engine.bill(ctx, &quantities)?;
+    let rated = tariff
+        .rate(&deps.cfg.tenant, ctx, &grid, &quantities)?
+        .with_booked_tax_rates(&req.booked_tax_rates)?;
+    let rated_charges = rated
+        .charges()
+        .map(crate::rating::document)
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let mut invoice = rated.into_invoice()?;
 
     // § 40c Abs. 2 EnWG — an Abrechnung must reach the customer within six weeks
     // of the end of the billed period, a Schlussrechnung within six weeks of the
@@ -582,7 +608,82 @@ async fn dispatch_invoice(
             ),
         });
     }
-    Ok(Billed { invoice })
+    Ok(Billed {
+        invoice,
+        rated_charges,
+    })
+}
+
+// BMF, USt 1 TH (09.04.2026), section I, para. 1, pp. 1–2. Billing checks evidence for each supply leg.
+fn electricity_reverse_charge(
+    requested: bool,
+    electricity: bool,
+    issuer: &[mako_markt::domain::ElectricityResellerEvidence],
+    recipient: &[mako_markt::domain::ElectricityResellerEvidence],
+    from: time::Date,
+    until: time::Date,
+) -> BillingResult<bool> {
+    if !requested {
+        return Ok(false);
+    }
+    if !electricity {
+        return Err(BillingError::unprocessable(
+            "RESELLER_SUPPLY_INAPPLICABLE",
+            "Electricity reverse charge requires an electricity supply.",
+        ));
+    }
+    use crate::error::{ResellerEvidenceGap, ResellerEvidenceReason, ResellerParty};
+    let mut findings = Vec::new();
+    for (party, documents) in [
+        (ResellerParty::Issuer, issuer),
+        (ResellerParty::Recipient, recipient),
+    ] {
+        let mut ordered: Vec<_> = documents.iter().filter(|doc| doc.is_valid()).collect();
+        ordered.sort_unstable_by_key(|doc| doc.valid_from);
+        let mut cursor = from;
+        let covered = ordered.into_iter().any(|doc| {
+            if doc.valid_from > cursor || doc.valid_until < cursor {
+                return false;
+            }
+            if doc.valid_until >= until {
+                return true;
+            }
+            cursor = doc
+                .valid_until
+                .next_day()
+                .expect("the supply leg ends later");
+            false
+        });
+        if !covered {
+            let reason = if documents.is_empty() {
+                ResellerEvidenceReason::Missing
+            } else if documents.iter().all(|doc| doc.valid_until < from) {
+                ResellerEvidenceReason::Expired
+            } else {
+                ResellerEvidenceReason::OutsideValidity
+            };
+            findings.push(ResellerEvidenceGap { party, reason });
+        }
+    }
+    if findings.is_empty() {
+        Ok(true)
+    } else {
+        let parties = findings
+            .iter()
+            .map(|item| match item.party {
+                ResellerParty::Issuer => "issuer",
+                ResellerParty::Recipient => "recipient",
+            })
+            .collect::<Vec<_>>()
+            .join(" and ");
+        Err(BillingError::unprocessable_with(
+            "RESELLER_EVIDENCE_REQUIRED",
+            format!(
+                "Electricity reseller evidence does not cover the supply period for the {parties}."
+            ),
+            serde_json::json!({"evidence":findings,"from":from.to_string(),"until":until.to_string()}),
+        ))
+    }
 }
 
 /// One leg of a billing period: the product in force, and the days it covers.
@@ -845,9 +946,11 @@ pub(crate) async fn dispatch_invoice_multi(
             // The recipient travels **on** the invoice's context, and `merge`
             // keeps the first leg's — the same customer throughout a split
             // period.
-            Some(acc) => Billed {
-                invoice: acc.invoice.merge(next.invoice),
-            },
+            Some(mut acc) => {
+                acc.rated_charges.extend(next.rated_charges);
+                acc.invoice = acc.invoice.merge(next.invoice);
+                acc
+            }
         });
     }
     let billed = billed.expect("legs is non-empty");
@@ -1011,6 +1114,7 @@ async fn bill_leg(
 /// BR-DE-8/9 findings, which is the documented degradation rather than a failed
 /// billing run.
 pub(crate) struct Billed {
+    pub(crate) rated_charges: Vec<serde_json::Value>,
     pub(crate) invoice: Invoice,
 }
 
@@ -1164,6 +1268,71 @@ const fn sect40c_art(
         Abrechnungsart::Monatlich
     } else {
         Abrechnungsart::Turnus
+    }
+}
+
+#[cfg(test)]
+mod reseller_tests {
+    #[test]
+    fn reverse_charge_requires_both_parties_to_cover_the_supply() {
+        use mako_markt::domain::ElectricityResellerEvidence;
+        use time::macros::date;
+        let from = date!(2026 - 07 - 01);
+        let until = date!(2026 - 07 - 31);
+        let evidence = |valid_from, valid_until| ElectricityResellerEvidence {
+            reference: "verified-document".into(),
+            valid_from,
+            valid_until,
+        };
+        let valid = [evidence(from, until)];
+        let expired = [evidence(date!(2025 - 01 - 01), date!(2026 - 06 - 30))];
+        let check = |issuer: &[ElectricityResellerEvidence],
+                     recipient: &[ElectricityResellerEvidence]| {
+            super::electricity_reverse_charge(true, true, issuer, recipient, from, until)
+        };
+        assert!(check(&valid, &valid).unwrap());
+        let renewed = [
+            evidence(date!(2026 - 07 - 16), until),
+            evidence(from, date!(2026 - 07 - 15)),
+        ];
+        assert!(check(&renewed, &valid).unwrap());
+        for (issuer, recipient, expected) in [
+            (
+                &[][..],
+                &[][..],
+                serde_json::json!([{"party":"issuer","reason":"missing"},{"party":"recipient","reason":"missing"}]),
+            ),
+            (
+                &expired[..],
+                &valid[..],
+                serde_json::json!([{"party":"issuer","reason":"expired"}]),
+            ),
+            (
+                &valid[..],
+                &expired[..],
+                serde_json::json!([{"party":"recipient","reason":"expired"}]),
+            ),
+            (
+                &valid[..],
+                &renewed[..1],
+                serde_json::json!([{"party":"recipient","reason":"outside_validity"}]),
+            ),
+        ] {
+            let refusal = check(issuer, recipient).unwrap_err();
+            assert_eq!(
+                refusal.status(),
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY
+            );
+            assert_eq!(refusal.code(), "RESELLER_EVIDENCE_REQUIRED");
+            assert_eq!(refusal.body()["error"]["evidence"], expected);
+        }
+        assert!(!super::electricity_reverse_charge(false, true, &[], &[], from, until).unwrap());
+        assert_eq!(
+            super::electricity_reverse_charge(true, false, &valid, &valid, from, until)
+                .unwrap_err()
+                .code(),
+            "RESELLER_SUPPLY_INAPPLICABLE"
+        );
     }
 }
 
@@ -1785,6 +1954,8 @@ mod sharing_allocation_tests {
     use time::macros::date;
 
     /// An edmd that knows the participant `51238696012` and no other MaLo.
+    const PLANT: &str = "DE0001234567890000000000000000001";
+
     async fn edmd() -> String {
         allocation_server(
             axum::http::StatusCode::OK,
@@ -1807,8 +1978,23 @@ mod sharing_allocation_tests {
         let app = axum::Router::new().route(
             "/api/v1/sharing/participants/{malo_id}/allocation",
             get(
-                move |axum::extract::Path(malo): axum::extract::Path<String>| {
-                    let body = response.clone();
+                move |axum::extract::Path(malo): axum::extract::Path<String>,
+                      axum::extract::Query(query): axum::extract::Query<
+                    std::collections::HashMap<String, String>,
+                >| {
+                    let mut body = response.clone();
+                    if status.is_success() {
+                        body.as_object_mut()
+                            .unwrap()
+                            .entry("malo_id")
+                            .or_insert(serde_json::json!(malo));
+                        for key in ["from", "to", "community_id"] {
+                            body.as_object_mut()
+                                .unwrap()
+                                .entry(key)
+                                .or_insert(serde_json::json!(query[key]));
+                        }
+                    }
                     async move {
                         if malo == "51238696012" {
                             (status, axum::Json(body)).into_response()
@@ -1819,6 +2005,10 @@ mod sharing_allocation_tests {
                 },
             ),
         );
+        let app = app.route("/api/v1/vertraege/by-malo/{id}", get(|| async { axum::Json(serde_json::json!({
+            "vertrag":{"id":"3f2504e0-4f89-41d3-9a0c-0305e82c3301","vertrags_nr":"VV-1","vertragsart":"SONDERVERTRAG","vertragsbeginn":"2026-01-01","kuendigungsfrist_monate":1},
+            "komponente":{"sharing_community_id":PLANT}
+        })) }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -1847,7 +2037,7 @@ mod sharing_allocation_tests {
                 secrecy::SecretString::from(String::new()),
                 reqwest::Client::new(),
             )),
-            vertragd: Arc::new(VertragdClient::new("http://127.0.0.1:9", None)),
+            vertragd: Arc::new(VertragdClient::new(edmd_url, None)),
             outputd: Arc::new(OutputdClient::new("http://127.0.0.1:9", None)),
             accountingd: None,
         }
@@ -1864,6 +2054,7 @@ mod sharing_allocation_tests {
 
     fn req() -> CalculateRequest {
         CalculateRequest {
+            lf_mp_id: "9900357000004".into(),
             meter: Some(MeterInput {
                 arbeitsmenge_kwh: dec!(300),
                 ..Default::default()
@@ -1881,6 +2072,7 @@ mod sharing_allocation_tests {
         let url = edmd().await;
         let q = build_quantities(
             &deps(&url),
+            Some(PLANT),
             &sharing(),
             &req(),
             "51238696012",
@@ -1905,6 +2097,7 @@ mod sharing_allocation_tests {
         let url = edmd().await;
         let err = build_quantities(
             &deps(&url),
+            Some(PLANT),
             &sharing(),
             &req(),
             "51238696020",
@@ -1924,11 +2117,19 @@ mod sharing_allocation_tests {
         let unavailable = json!({"code":"sharing_quarter_unavailable","melo_id":"DE0001234567890000000000000000001",
             "interval_from":"2026-10-25T01:00:00Z","direction":"EXPORT"});
         let url = allocation_server(StatusCode::UNPROCESSABLE_ENTITY, unavailable).await;
-        let err = build_quantities(&deps(&url), &sharing(), &req(), "51238696012", day, day)
-            .await
-            .expect_err("a refused quarter prevents the credit");
+        let err = build_quantities(
+            &deps(&url),
+            Some(PLANT),
+            &sharing(),
+            &req(),
+            "51238696012",
+            day,
+            day,
+        )
+        .await
+        .expect_err("a refused quarter prevents the credit");
         assert_eq!(err.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(err.code(), "SHARING_ALLOCATION_INCOMPLETE");
+        assert_eq!(err.code(), "sharing_quarter_unavailable");
         assert_eq!(err.body()["error"]["interval_from"], "2026-10-25T01:00:00Z");
         let url = allocation_server(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1936,10 +2137,18 @@ mod sharing_allocation_tests {
                     "community_id":"DE0001234567890000000000000000001","valid_from":"2026-10-25"}),
         )
         .await;
-        let err = build_quantities(&deps(&url), &sharing(), &req(), "51238696012", day, day)
-            .await
-            .expect_err("a changing roster prevents the credit");
-        assert_eq!(err.code(), "SHARING_ALLOCATION_REFUSED");
+        let err = build_quantities(
+            &deps(&url),
+            Some(PLANT),
+            &sharing(),
+            &req(),
+            "51238696012",
+            day,
+            day,
+        )
+        .await
+        .expect_err("a changing roster prevents the credit");
+        assert_eq!(err.code(), "sharing_roster_changes");
         assert_eq!(err.body()["error"]["valid_from"], "2026-10-25");
         assert_eq!(err.body()["error"]["virtual_malo_id"], "10001234558");
         let url = allocation_server(
@@ -1947,9 +2156,17 @@ mod sharing_allocation_tests {
             json!({"interval_count":96,"allocated_kwh":"0"}),
         )
         .await;
-        let err = build_quantities(&deps(&url), &sharing(), &req(), "51238696012", day, day)
-            .await
-            .expect_err("the autumn clock change requires 100 quarters");
+        let err = build_quantities(
+            &deps(&url),
+            Some(PLANT),
+            &sharing(),
+            &req(),
+            "51238696012",
+            day,
+            day,
+        )
+        .await
+        .expect_err("the autumn clock change requires 100 quarters");
         assert_eq!(err.code(), "SHARING_ALLOCATION_INCOMPLETE");
         assert_eq!(err.body()["error"]["expected_intervals"], 100);
         let url = allocation_server(
@@ -1957,15 +2174,116 @@ mod sharing_allocation_tests {
             json!({"interval_count":100,"allocated_kwh":"0"}),
         )
         .await;
-        let q = build_quantities(&deps(&url), &sharing(), &req(), "51238696012", day, day)
-            .await
-            .expect("complete zero generation is billable");
+        let q = build_quantities(
+            &deps(&url),
+            Some(PLANT),
+            &sharing(),
+            &req(),
+            "51238696012",
+            day,
+            day,
+        )
+        .await
+        .expect("complete zero generation is billable");
         assert_eq!(q.energy_share.unwrap().allocated_kwh, dec!(0));
         let url = allocation_server(StatusCode::SERVICE_UNAVAILABLE, json!({})).await;
-        let err = build_quantities(&deps(&url), &sharing(), &req(), "51238696012", day, day)
-            .await
-            .expect_err("an unavailable source stops the invoice");
+        let err = build_quantities(
+            &deps(&url),
+            Some(PLANT),
+            &sharing(),
+            &req(),
+            "51238696012",
+            day,
+            day,
+        )
+        .await
+        .expect_err("an unavailable source stops the invoice");
         assert_eq!(err.code(), "UPSTREAM_UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn sharing_evidence_must_match_the_agreement_and_both_window_bounds() {
+        use axum::http::StatusCode;
+        use serde_json::json;
+        let day = date!(2026 - 10 - 25);
+        let err = build_quantities(
+            &deps("http://127.0.0.1:9"),
+            None,
+            &sharing(),
+            &req(),
+            "51238696012",
+            day,
+            day,
+        )
+        .await
+        .expect_err("unbound contract");
+        assert_eq!(err.code(), "SHARING_COMMUNITY_MISSING");
+        for (key, value, code) in [
+            (
+                "malo_id",
+                json!("51238696020"),
+                "SHARING_ALLOCATION_MISMATCH",
+            ),
+            (
+                "community_id",
+                json!("DE0001234567890000000000000000002"),
+                "SHARING_ALLOCATION_MISMATCH",
+            ),
+            (
+                "from",
+                json!("2026-10-24T21:45:00Z"),
+                "SHARING_ALLOCATION_MISMATCH",
+            ),
+            ("to", json!(null), "SHARING_ALLOCATION_MISMATCH"),
+            (
+                "allocated_kwh",
+                json!("-0.1"),
+                "SHARING_ALLOCATION_NEGATIVE",
+            ),
+        ] {
+            let mut reply = json!({"allocated_kwh":"0","interval_count":100});
+            reply[key] = value;
+            let url = allocation_server(StatusCode::OK, reply).await;
+            let err = build_quantities(
+                &deps(&url),
+                Some(PLANT),
+                &sharing(),
+                &req(),
+                "51238696012",
+                day,
+                day,
+            )
+            .await
+            .expect_err("different or invalid evidence");
+            assert_eq!(err.code(), code, "{key}");
+        }
+        for (code, key, value) in [
+            ("sharing_window_unaligned", "until", "2026-10-25T01:03:00Z"),
+            ("sharing_total_unrepresentable", "malo_id", "51238696020"),
+            ("sharing_roster_unavailable", "community_id", PLANT),
+        ] {
+            let mut reply = json!({"code":code});
+            reply[key] = json!(value);
+            let status = if code == "sharing_window_unaligned" {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::UNPROCESSABLE_ENTITY
+            };
+            let url = allocation_server(status, reply).await;
+            let err = build_quantities(
+                &deps(&url),
+                Some(PLANT),
+                &sharing(),
+                &req(),
+                "51238696012",
+                day,
+                day,
+            )
+            .await
+            .expect_err("refusal");
+            assert_eq!(err.code(), code);
+            assert_eq!(err.body()["error"][key], value);
+        }
     }
 
     /// **Invariant: the share edmd allocates is the credit on the invoice, and

@@ -48,6 +48,7 @@ Commands:
   check-sql           Every service's SQL literals prepare against its own schema
                               (needs a Docker daemon)
   check-routes        Refuse axum 0.7 `/:param` route literals, which panic at startup
+  check-stack-boundaries  Keep shared event profiles in services
   check-publish-order Refuse a crates.io publish order that precedes its own dependencies
   check-bo4e-attributes Refuse a ZusatzAttribut that is not `mako:`-namespaced and registered
   check-ledger-drafts   Refuse an accountingd ledger write outside a booking draft, and a
@@ -241,6 +242,7 @@ mod check_runner_disk;
 mod check_runner_routes;
 mod check_specs;
 mod check_sql;
+mod check_stack_boundaries;
 mod check_sts_codes;
 mod check_tenant_not_mp_id;
 mod check_tenant_predicate;
@@ -290,6 +292,14 @@ fn main() {
         Some("check-runner-disk") => check_runner_disk(),
         Some("check-runner-routes") => check_runner_routes(),
         Some("check-sql") => check_sql(),
+        Some("check-stack-boundaries") => {
+            if let Err(error) =
+                check_stack_boundaries::run(std::path::Path::new(&workspace_info().0))
+            {
+                eprintln!("check-stack-boundaries: {error}");
+                std::process::exit(1);
+            }
+        }
         Some("check-publish-order") => check_publish_order::check_publish_order(),
         Some("check-bo4e-attributes") => check_bo4e_attributes(),
         Some("check-ledger-drafts") => check_ledger_drafts(),

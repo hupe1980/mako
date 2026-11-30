@@ -236,6 +236,7 @@ pub fn nachweis_json(n: &NeuerNachweis<'_>) -> Result<serde_json::Value> {
     Ok(serde_json::json!({
         "partner": n.partner,
         "angebot_ref": i.angebot_ref,
+        "items": i.items,
         "angezeigte_informationen": i.angezeigte_informationen,
         "button_beschriftung": i.button_beschriftung,
         "dokumente": i.dokumente,
@@ -389,10 +390,10 @@ pub async fn insert_bestellkunde(
     tenant: &str,
     kunde: &BestellKunde,
 ) -> Result<Option<Uuid>> {
-    if let Some(kunden_id) = kunde.kunden_id {
+    if let Some(customer_id) = kunde.customer_id {
         return Ok(
             sqlx::query_scalar("SELECT id FROM kunden WHERE id = $1 AND tenant = $2")
-                .bind(kunden_id)
+                .bind(customer_id)
                 .bind(tenant)
                 .fetch_optional(&mut *conn)
                 .await?,

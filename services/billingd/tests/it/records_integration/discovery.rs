@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::{MALO, TENANT, test_pool};
 
-fn deps(source: &str) -> Arc<BillingDeps> {
+pub(super) fn deps(source: &str) -> Arc<BillingDeps> {
     let mut cfg: billingd::config::BillingdConfig =
         toml::from_str(include_str!("../../../../../deploy/demo/billingd.toml")).unwrap();
     cfg.tenant = TENANT.into();
@@ -246,7 +246,7 @@ async fn the_contract_price_modules_and_recipient_require_the_same_issuer_and_pe
             .await
             .unwrap_err(),
         client
-            .get_supply_contract(MALO, issuer, from, to)
+            .get_supply_contract(MALO, issuer, from, to, true)
             .await
             .unwrap_err(),
     ] {

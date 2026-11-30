@@ -73,7 +73,7 @@ fn suffix(tenant: &str, key: &str) -> String {
     h.update(tenant.as_bytes());
     h.update([0u8]);
     h.update(key.as_bytes());
-    format!("{:x}", h.finalize())
+    hex::encode(h.finalize())
 }
 
 /// Fingerprint of the request a key is bound to: the command, who it is
@@ -101,7 +101,7 @@ pub(crate) fn fingerprint(
     // (the default feature set keeps a `BTreeMap`), so a re-serialised
     // equivalent payload fingerprints identically.
     h.update(payload.to_string().as_bytes());
-    format!("{:x}", h.finalize())
+    hex::encode(h.finalize())
 }
 
 /// Consult the store for `key`.

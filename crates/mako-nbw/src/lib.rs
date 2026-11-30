@@ -109,7 +109,7 @@
 //! - § 46 EnWG — the Konzessionsverfahren whose Abs. 3 Bekanntgabe starts the
 //!   clock on a Konzessionsübergang.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 #![warn(clippy::pedantic, clippy::must_use_candidate)]
 #![expect(
     clippy::doc_markdown,

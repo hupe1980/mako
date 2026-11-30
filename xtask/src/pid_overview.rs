@@ -493,7 +493,7 @@ pub fn import(workspace_root: &Path, pdf: &Path, oracle: Option<&Path>) -> Resul
     let bytes = std::fs::read(pdf).map_err(|e| format!("read {}: {e}", pdf.display()))?;
     let sha = {
         use sha2::Digest as _;
-        format!("{:x}", sha2::Sha256::digest(&bytes))
+        hex::encode(sha2::Sha256::digest(&bytes))
     };
     let rows = pdf_rows(pdf)?;
     if rows.is_empty() {

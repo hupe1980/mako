@@ -14,6 +14,7 @@ use crate::state::AppState;
 use mako_service::ApiError;
 use std::sync::Arc;
 
+use crate::events::MarketExtensions;
 use axum::{
     Extension,
     extract::{Path, Query, State},
@@ -21,7 +22,6 @@ use axum::{
 };
 use mako_markt::{
     bo4e::Bo4e,
-    cloudevents::{EventExtensions, MarktEvent},
     domain::{MarktpartnerId, Sparte},
     error::MdmError,
     repository::PartnerRecord,
@@ -260,15 +260,15 @@ pub async fn put_partner(
     };
     match crate::pg::PgPartnerRepository::upsert_tx(&mut tx, record).await {
         Ok(version) => {
-            let evt = MarktEvent::new(
+            let evt = crate::events::markt_event(
                 &state.tenant,
                 mako_events::markt::PARTNER_UPDATED,
                 gln_str,
                 serde_json::json!({ "version": version }),
-            )
-            .with_extensions(EventExtensions {
-                ..Default::default()
-            });
+                MarketExtensions {
+                    ..Default::default()
+                },
+            );
             if let Err(e) = crate::outbox::enqueue(&mut tx, &evt).await {
                 return ApiError::internal(
                     anyhow::Error::from(e)

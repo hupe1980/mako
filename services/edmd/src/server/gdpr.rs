@@ -22,6 +22,7 @@
 //! legitimately held nothing.
 
 use super::*;
+use crate::calendar::as_timestamp;
 
 /// `DELETE /api/v1/gdpr/erasure/{malo_id}`
 ///
@@ -319,9 +320,13 @@ pub(crate) async fn post_gdpr_erasure(
     //    configured, records the tombstone even for an identifier this
     //    deployment holds no mapping for — a request that arrived before the
     //    delivery did is honoured rather than lost.
+    let Ok(meter_now) = as_timestamp(now) else {
+        return ApiError::internal(anyhow::anyhow!("clock outside metering calendar"))
+            .into_response();
+    };
     let subject_unlinked = match store.subject_registry() {
         Some(reg) => match reg
-            .erase_all(&natural_id, &req.reason, &req.authorized_by, now)
+            .erase_all(&natural_id, &req.reason, &req.authorized_by, meter_now)
             .await
         {
             Ok(erased) => erased.iter().any(|r| r.subject.is_some()),
@@ -476,10 +481,10 @@ pub(crate) async fn get_gdpr_erasures(
     let mut query = meterstore::ErasureQuery::new();
     let parsed = (|| -> Result<(), String> {
         if let Some(raw) = q.since.as_deref() {
-            query = query.since(instant("since", raw)?);
+            query = query.since(as_timestamp(instant("since", raw)?).map_err(|e| e.to_string())?);
         }
         if let Some(raw) = q.until.as_deref() {
-            query = query.until(instant("until", raw)?);
+            query = query.until(as_timestamp(instant("until", raw)?).map_err(|e| e.to_string())?);
         }
         if let Some(raw) = q.trigger.as_deref() {
             query = query.trigger(raw.parse().map_err(|e: meterstore::Error| e.to_string())?);
@@ -507,12 +512,12 @@ pub(crate) async fn get_gdpr_erasures(
                     serde_json::json!({
                         "subject_ref": r.subject.as_ref().map(|s| s.as_str()),
                         "epoch":       r.epoch(),
-                        "erased_at":   r.erased_at.format(&time::format_description::well_known::Rfc3339).unwrap_or_default(),
+                        "erased_at":   r.erased_at.to_string(),
                         "reason":      r.reason,
                         "actor":       r.actor,
                         "trigger":     r.trigger.as_str(),
                         "lifted":      r.lifted.as_ref().map(|l| serde_json::json!({
-                            "at":     l.at.format(&time::format_description::well_known::Rfc3339).unwrap_or_default(),
+                            "at":     l.at.to_string(),
                             "actor":  l.actor,
                             "reason": l.reason,
                         })),

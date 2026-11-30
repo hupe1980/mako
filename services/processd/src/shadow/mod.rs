@@ -442,7 +442,7 @@ pub(crate) async fn install(
         "stale or conflicting review generation"
     );
     // The comparison is retained with its resolution even after the local file is replaced.
-    let content_digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&cohort)?));
+    let content_digest = hex::encode(Sha256::digest(serde_json::to_vec(&cohort)?));
     let previous: Option<(sqlx::types::Json<Cohort>, Vec<String>)> = sqlx::query_as(
         "SELECT packet, corrections FROM shadow_review_generation
          WHERE tenant = $1 AND nb = $2 AND scope = $3 AND generation < $4

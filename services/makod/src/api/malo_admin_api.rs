@@ -155,6 +155,7 @@ fn iso_now() -> String {
 #[utoipa::path(
     get,
     path = "/admin/malo/{malo_id}",
+    operation_id = "get_malo",
     tag = "admin",
     params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID")),
     responses(
@@ -200,6 +201,7 @@ pub(crate) async fn handle_get(
 #[utoipa::path(
     put,
     path = "/admin/malo/{malo_id}",
+    operation_id = "put_malo",
     tag = "admin",
     params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID")),
     request_body(content = UpsertRequest, description = "MaLo record to upsert", content_type = "application/json"),
@@ -265,6 +267,7 @@ pub(crate) async fn handle_put(
 #[utoipa::path(
     delete,
     path = "/admin/malo/{malo_id}",
+    operation_id = "delete_malo",
     tag = "admin",
     params(("malo_id" = String, Path, description = "11-digit Marktlokations-ID")),
     responses(

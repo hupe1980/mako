@@ -42,9 +42,20 @@
 //! whose total is right but whose shape is wrong — a settlement error the BIKO
 //! cannot detect from the message alone.
 
+use metering::prelude::Timestamp;
 use rust_decimal::Decimal;
 use std::collections::HashMap;
 use time::{Duration, OffsetDateTime};
+
+fn as_time(ts: Timestamp) -> OffsetDateTime {
+    OffsetDateTime::from_unix_timestamp_nanos(ts.as_nanosecond())
+        .expect("metering timestamp fits OffsetDateTime")
+}
+
+fn as_metering(dt: OffsetDateTime) -> Result<Timestamp, MonthlyTotalsError> {
+    Timestamp::from_nanosecond(dt.unix_timestamp_nanos())
+        .map_err(|_| MonthlyTotalsError::Timestamp(dt))
+}
 
 /// The quarter-hourly slot length MaBiS settles electricity on.
 pub const MABIS_SLOT: Duration = Duration::minutes(15);
@@ -191,9 +202,14 @@ impl Summenzeitreihe {
                 } else {
                     QualityFlag::Measured
                 };
-                MeterInterval::new(iv.from, iv.to, iv.quantity_kwh, quality)
+                Ok(MeterInterval::new(
+                    as_metering(iv.from)?,
+                    as_metering(iv.to)?,
+                    iv.quantity_kwh,
+                    quality,
+                )?)
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, MonthlyTotalsError>>()?;
         let series = Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, intervals)?;
         Ok(metering::series::resample::resample(
             &series,
@@ -205,6 +221,9 @@ impl Summenzeitreihe {
 /// Why [`Summenzeitreihe::monthly_totals`] could not sum the series.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum MonthlyTotalsError {
+    /// The boundary falls outside the metering calendar.
+    #[error("instant {0} is outside the metering calendar")]
+    Timestamp(OffsetDateTime),
     /// An interval is empty or reversed.
     #[error(transparent)]
     Interval(#[from] metering::series::interval::IntervalError),
@@ -331,21 +350,18 @@ impl SummenzeitreiheBuilder {
         intervals: &[metering::MeterInterval],
     ) -> Result<(), SlotResolutionError> {
         for iv in intervals {
-            let actual = iv.to() - iv.from();
+            let actual = as_time(iv.to()) - as_time(iv.from());
             if actual != self.slot_length {
                 return Err(SlotResolutionError {
-                    from: iv.from(),
-                    to: iv.to(),
+                    from: as_time(iv.from()),
+                    to: as_time(iv.to()),
                     actual_minutes: actual.whole_minutes(),
                     expected_minutes: self.slot_length.whole_minutes(),
                 });
             }
         }
         for iv in intervals {
-            let key = (
-                iv.from().unix_timestamp_nanos(),
-                iv.to().unix_timestamp_nanos(),
-            );
+            let key = (iv.from().as_nanosecond(), iv.to().as_nanosecond());
             let is_substituted = !matches!(
                 iv.quality(),
                 metering::QualityFlag::Measured | metering::QualityFlag::Calculated
@@ -426,7 +442,8 @@ mod tests {
         kwh: rust_decimal::Decimal,
         quality: QualityFlag,
     ) -> MeterInterval {
-        MeterInterval::quarter_hour(from, kwh, quality).expect("a quarter-hour")
+        MeterInterval::quarter_hour(as_metering(from).unwrap(), kwh, quality)
+            .expect("a quarter-hour")
     }
 
     #[test]
@@ -500,8 +517,13 @@ mod tests {
         builder
             .add_malo(&[
                 // to == period_from → excluded (not strictly inside)
-                MeterInterval::new(before_period, from, dec!(10.0), QualityFlag::Measured)
-                    .expect("a quarter-hour"),
+                MeterInterval::new(
+                    as_metering(before_period).unwrap(),
+                    as_metering(from).unwrap(),
+                    dec!(10.0),
+                    QualityFlag::Measured,
+                )
+                .expect("a quarter-hour"),
                 make_iv(in_period, dec!(5.0), QualityFlag::Measured),
             ])
             .unwrap();
@@ -544,13 +566,13 @@ mod tests {
     #[test]
     fn monthly_totals_sum_a_complete_berlin_month() {
         let june = metering::DayBoundary::Strom
-            .month(2026, time::Month::June)
+            .month(2026, 6)
             .expect("June 2026 is in the calendar");
         let mut builder = SummenzeitreiheBuilder::new(
             bg("11YMAKO-MONTHL-Q"),
             MabisZaehlpunktId::new("DE0004030099000000000000000012345").unwrap(),
-            june.start(),
-            june.end(),
+            as_time(june.start()),
+            as_time(june.end()),
             datetime!(2026-07-08 05:00 UTC),
             "SENDER",
             "BIKO",
@@ -559,7 +581,7 @@ mod tests {
         let slots: Vec<MeterInterval> = (0..30 * 96)
             .map(|i| {
                 make_iv(
-                    june.start() + Duration::minutes(15 * i),
+                    as_time(june.start()) + Duration::minutes(15 * i),
                     dec!(0.5),
                     QualityFlag::Measured,
                 )
@@ -618,10 +640,13 @@ mod tests {
         // One bucket spanning the whole settlement month, as a resampled
         // endpoint would return it.
         let err = builder
-            .add_malo(&[
-                MeterInterval::new(from, to, dec!(1234.5), QualityFlag::Measured)
-                    .expect("a non-empty span"),
-            ])
+            .add_malo(&[MeterInterval::new(
+                as_metering(from).unwrap(),
+                as_metering(to).unwrap(),
+                dec!(1234.5),
+                QualityFlag::Measured,
+            )
+            .expect("a non-empty span")])
             .expect_err("a month-long bucket is not a quarter-hourly slot");
 
         assert_eq!(err.expected_minutes, 15);

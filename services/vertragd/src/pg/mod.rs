@@ -56,13 +56,14 @@ pub use sect14a::{
     Sect14aError, Sect14aInput, Sect14aModul, Sect14aSlice, malo_sect14a,
     malo_sect14a_for_component, record_sect14a, record_sect14a_for_issuer,
 };
+pub(crate) use vertraege::close_due_supply;
 pub use vertraege::{
     BillingCandidateRow, CreateKomponenteInput, CreateRahmenvertragInput,
     CreateVersorgungsvertragInput, InsertedKomponente, InsertedVertrag, KuendigungInput,
     KuendigungResult, KundeAnmeldedaten, PortfolioItemRow, RahmenvertragMaloRow, TarifwechselInput,
-    WiderrufResult, beende_komponenten, billing_candidates_in_window, close_due_supply,
-    derive_vertrag_status, fetch_komponente, fetch_preisgarantie, fetch_rahmenvertrag,
-    fetch_vertrag, fetch_vertrag_by_malo, insert_rahmenvertrag, insert_versorgungsvertrag,
+    WiderrufResult, beende_komponenten, billing_candidates_in_window, derive_vertrag_status,
+    fetch_komponente, fetch_preisgarantie, fetch_rahmenvertrag, fetch_vertrag,
+    fetch_vertrag_by_malo, insert_rahmenvertrag, insert_versorgungsvertrag,
     insert_versorgungsvertrag_tx, kuendige_vertrag, kunde_anmeldedaten, list_aktive_malo_ids,
     list_all_rahmenvertraege, list_billing_candidates, list_komponenten, list_offene_vertraege,
     list_pending_kuendigungen, list_portfolio_by_kunde, list_rahmenvertraege_by_kunde,
@@ -89,6 +90,8 @@ pub struct KundeRow {
     pub zahlungsziel_tage: i32,
     /// § 13b Abs. 2 Nr. 5 lit. b UStG reverse-charge master data.
     pub stromwiederverkaeufer: bool,
+    pub electricity_reseller_evidence:
+        sqlx::types::Json<Vec<mako_markt::domain::ElectricityResellerEvidence>>,
     /// § 27 Abs. 38 Nr. 1/2 UStG Zustimmung to another electronic format;
     /// `None` = not recorded.
     pub zustimmung_sonstige_erechnung: Option<bool>,
@@ -97,7 +100,7 @@ pub struct KundeRow {
     /// Whether the agreed EDI extracts into EN 16931; `None` = not recorded.
     pub edi_extrahierbar: Option<bool>,
     pub sepa_erlaubt: bool,
-    pub erp_kunde_id: Option<String>,
+    pub erp_customer_id: Option<String>,
     pub notizen: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: time::OffsetDateTime,
@@ -108,7 +111,7 @@ pub struct KundeRow {
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct KundenIdentitaetRow {
     pub id: Uuid,
-    pub kunden_id: Uuid,
+    pub customer_id: Uuid,
     pub tenant: String,
     pub oidc_sub: String,
     pub email: Option<String>,
@@ -125,7 +128,7 @@ pub struct KundenIdentitaetRow {
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct RahmenvertragRow {
     pub id: Uuid,
-    pub kunden_id: Uuid,
+    pub customer_id: Uuid,
     pub tenant: String,
     pub rahmenvertrag_nr: String,
     pub status: String,
@@ -149,7 +152,7 @@ pub struct RahmenvertragRow {
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct VersorgungsvertragRow {
     pub id: Uuid,
-    pub kunden_id: Uuid,
+    pub customer_id: Uuid,
     pub rahmenvertrag_id: Option<Uuid>,
     pub tenant: String,
     pub vertrags_nr: String,
@@ -219,6 +222,9 @@ pub struct VertragskomponenteRow {
     pub abgelehnt_erc: Option<String>,
     pub abgelehnt_reason: Option<String>,
     pub ablese_auftrag_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order_item_id: Option<String>,
+    pub sharing_community_id: Option<String>,
     pub fulfillment_data: Option<serde_json::Value>,
 }
 
@@ -250,45 +256,24 @@ impl VertragskomponenteRow {
 
 // ── Shared idempotency helper ────────────────────────────────────────────────
 
-/// Whether an inbound event was already processed.
-///
-/// # Errors
-///
-/// Propagates storage errors.
-pub async fn event_received(
-    executor: impl sqlx::PgExecutor<'_>,
-    event_id: &str,
-) -> anyhow::Result<bool> {
-    Ok(
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM received_events WHERE event_id = $1)")
-            .bind(event_id)
-            .fetch_one(executor)
-            .await?,
-    )
-}
-
-/// Record an inbound CloudEvent; `false` when it was already seen.
-///
-/// # Errors
-///
-/// Propagates storage errors.
+/// Claim one source-scoped event in the transaction that applies its effects.
+#[must_use = "a replay must skip the business write"]
 pub async fn idempotent_event(
-    executor: impl sqlx::PgExecutor<'_>,
+    conn: &mut sqlx::PgConnection,
+    tenant: &str,
+    source: &str,
     event_id: &str,
-    event_type: &str,
-    payload: &serde_json::Value,
 ) -> anyhow::Result<bool> {
-    let rows = sqlx::query(
-        "INSERT INTO received_events (event_id,event_type,payload)
-         VALUES ($1,$2,$3) ON CONFLICT (event_id) DO NOTHING",
+    let result = sqlx::query(
+        "INSERT INTO received_events (tenant, source, event_id) VALUES ($1, $2, $3)
+         ON CONFLICT (tenant, source, event_id) DO NOTHING",
     )
+    .bind(tenant)
+    .bind(source)
     .bind(event_id)
-    .bind(event_type)
-    .bind(payload)
-    .execute(executor)
-    .await?
-    .rows_affected();
-    Ok(rows > 0)
+    .execute(conn)
+    .await?;
+    Ok(result.rows_affected() == 1)
 }
 
 /// A `Deserialize` helper for the many optional date fields on request bodies.

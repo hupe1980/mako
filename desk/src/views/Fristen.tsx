@@ -15,6 +15,7 @@ import { SourceChip } from "../design/SourceChip";
 import { formatCount } from "../format/count";
 import { formatInstant } from "../format/date";
 import { useT } from "../i18n";
+import { MarketReferenceFields } from "./MarketReferenceFields";
 import { Verlauf } from "./Verlauf";
 
 /** What a row is called: its MaLo, or the process where it has none. */
@@ -70,8 +71,9 @@ function Angaben({ p }: { p: ProcessRow }) {
   return (
     <AngabenListe>
       <Angabe name={f.malo}>{p.malo_id}</Angabe>
-      <Angabe name={f.pid}>{p.pid}</Angabe>
+      {!p.market_reference?.pruefidentifikator && <Angabe name={f.pid}>{p.pid}</Angabe>}
       <Angabe name={f.zustand}>{zustand(p.state)}</Angabe>
+      {p.market_reference && <MarketReferenceFields reference={p.market_reference} />}
       {p.answer_context && (
         <Angabe name={t.prozessAnsicht.antwortpflicht}>
           {t.prozessAnsicht.antwortkontext[p.answer_context]}

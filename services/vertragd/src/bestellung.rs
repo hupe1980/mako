@@ -20,14 +20,14 @@ use crate::domain::Lieferbeginnanlass;
 // ── The request body ──────────────────────────────────────────────────────────
 
 /// `POST /api/v1/bestellungen`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BestellungInput {
-    /// The front end's or partner's own reference for this order — the
-    /// `subject` of every `de.mako.vertrag.bestellung.*` and
-    /// `de.mako.vertrag.widerruf.*` CloudEvent, so the caller correlates without
-    /// polling.
+    /// The partner’s original order reference and the subject of its order events.
     pub bestellreferenz: String,
+    /// The original checkout items, all covered by the frozen offer.
+    #[schema(min_items = 1)]
+    pub items: Vec<SupplyItem>,
     /// The frozen Endkunden-Angebot accepted, by id and content hash.
     pub angebot_ref: AngebotRef,
     /// The ordering customer.
@@ -36,8 +36,6 @@ pub struct BestellungInput {
     /// Widerrufsrecht and the Vertragsbestätigung; mako does not second-guess it.
     pub verbraucher: bool,
     pub gewuenschter_lieferbeginn: Date,
-    /// The facts the Anmeldung (55001 / 44001) carries beside the MaLo.
-    pub anmeldung: AnmeldeAngaben,
     /// The agreed notice period in months, as the offer page stated it.
     pub kuendigungsfrist_monate: i32,
     /// § 40b EnWG billing cadence; `JAEHRLICH` when absent.
@@ -63,6 +61,20 @@ pub struct BestellungInput {
     #[serde(with = "time::serde::rfc3339")]
     pub bestellt_am: OffsetDateTime,
     pub kanal: Kanal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SupplyItem {
+    #[schema(min_length = 1, max_length = 64)]
+    pub id: String,
+    /// The Marktlokation; must be the offer's.
+    #[serde(default)]
+    pub malo_id: Option<String>,
+    #[serde(default)]
+    pub zaehlernummer: Option<String>,
+    /// The facts the Anmeldung (55001 / 44001) carries beside the MaLo.
+    pub anmeldung: AnmeldeAngaben,
     /// The § 14a EnWG modules the customer chose (Strom only), recorded from
     /// the Lieferbeginn.
     #[serde(default)]
@@ -77,8 +89,17 @@ pub struct BestellungInput {
         Option<crate::kuendigung_vorversorger::KuendigungBeimVorversorger>,
 }
 
+impl BestellungInput {
+    pub(crate) fn single_location(&self) -> Option<&str> {
+        match self.items.as_slice() {
+            [point] => point.malo_id.as_deref(),
+            _ => None,
+        }
+    }
+}
+
 /// The offer an order accepts.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AngebotRef {
     pub id: Uuid,
@@ -86,13 +107,13 @@ pub struct AngebotRef {
 }
 
 /// The ordering customer.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BestellKunde {
-    /// An existing Kunde of this deployment the order is for — the `kunden_id`
+    /// An existing Kunde of this deployment the order is for — the `customer_id`
     /// an earlier order's answer returned. Absent, the order creates a Kunde.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kunden_id: Option<uuid::Uuid>,
+    pub customer_id: Option<uuid::Uuid>,
     /// `B2C` | `B2B_SLP` | `B2B_RLM` | `B2B_HV`.
     pub kundentyp: String,
     /// § 3 Nr. 57 EnWG; defaults to `kundentyp == "B2C"`.
@@ -100,6 +121,7 @@ pub struct BestellKunde {
     pub haushaltskunde: Option<bool>,
     /// Name and address as a BO4E `Geschaeftspartner` — what the Anmeldung's
     /// `SG12 NAD+Z09` names and every document is addressed to.
+    #[schema(value_type = Object)]
     pub geschaeftspartner: Bo4e<Geschaeftspartner>,
     /// The electronic address for the documents and the § 356a Abs. 4 BGB
     /// Eingangsbestätigung.
@@ -107,17 +129,15 @@ pub struct BestellKunde {
     pub email: Option<String>,
     #[serde(default)]
     pub telefon: Option<String>,
-    /// The Marktlokation; must be the offer's.
-    #[serde(default)]
-    pub malo_id: Option<String>,
-    #[serde(default)]
-    pub zaehlernummer: Option<String>,
 }
 
 /// The facts of the Anmeldung the contract will carry.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AnmeldeAngaben {
+    /// Plant MeLo named by the sharing agreement.
+    #[schema(value_type = Option<String>)]
+    pub sharing_community_id: Option<rubo4e::identifiers::MeloId>,
     #[serde(default)]
     pub lieferbeginn_anlass: Option<Lieferbeginnanlass>,
     #[serde(default)]
@@ -127,10 +147,13 @@ pub struct AnmeldeAngaben {
     #[serde(default)]
     pub enfg_grund: Option<String>,
     #[serde(default)]
+    #[schema(value_type = Option<String>)]
     pub netznutzungsvertrag: Option<mako_markt::utilmd_stammdaten::Netznutzungsvertrag>,
     #[serde(default)]
+    #[schema(value_type = Option<String>)]
     pub netznutzung_zahler: Option<mako_markt::utilmd_stammdaten::NetznutzungZahler>,
     #[serde(default)]
+    #[schema(value_type = Option<String>)]
     pub gemeinderabatt_prozent: Option<rust_decimal::Decimal>,
 }
 
@@ -140,7 +163,7 @@ pub struct AnmeldeAngaben {
 /// is named rather than refused as a parse error. Nr. 11a concerns a
 /// manufacturer's durability guarantee for a *Ware* and has no
 /// energy-supply content.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AngezeigteInformationen {
     /// Nr. 1 — die wesentlichen Eigenschaften.
@@ -170,7 +193,7 @@ pub struct AngezeigteInformationen {
 }
 
 /// One document shown before the order.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DokumentRef {
     pub art: DokumentArt,
@@ -179,7 +202,7 @@ pub struct DokumentRef {
 
 /// The documents an order cites. `PREISBLATT` resolves to the offer's product
 /// version in `productd`, every other one to a `rechtsdokumente` row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum DokumentArt {
     Agb,
@@ -217,7 +240,7 @@ impl DokumentArt {
 }
 
 /// § 357a Abs. 2 Satz 1 Nr. 1 BGB, as the consumer confirmed it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Verlangen {
     pub verlangt: bool,
@@ -227,7 +250,7 @@ pub struct Verlangen {
 }
 
 /// Where the order was placed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Kanal {
     Website,
@@ -262,7 +285,25 @@ pub fn fehlende_angaben(input: &BestellungInput) -> Vec<String> {
     let mut fehlend = Vec::new();
     let leer = |s: &str| s.trim().is_empty();
     let text = |v: &Option<String>| v.as_deref().is_none_or(leer);
-    if leer(&input.bestellreferenz) {
+    let mut ids = std::collections::HashSet::new();
+    let mut locations = std::collections::HashSet::new();
+    if input.items.is_empty()
+        || input.items.iter().any(|item| {
+            leer(&item.id)
+                || item.id.chars().count() > 64
+                || !ids.insert(&item.id)
+                || item.malo_id.as_ref().is_some_and(|m| !locations.insert(m))
+        })
+    {
+        fehlend.push("items".to_owned());
+    }
+    let reference = input.bestellreferenz.as_bytes();
+    if reference.is_empty()
+        || reference.len() > 128
+        || !reference.iter().all(|c| (0x20..=0x7e).contains(c))
+        || reference.first() == Some(&b' ')
+        || reference.last() == Some(&b' ')
+    {
         fehlend.push("bestellreferenz".to_owned());
     }
     if leer(&input.angebot_ref.sha256) {
@@ -423,6 +464,7 @@ pub(crate) mod tests {
     /// A complete consumer order, as the contract in `contracts/rest.md`.
     pub(crate) fn input() -> BestellungInput {
         serde_json::from_value(serde_json::json!({
+            "items": [{ "id": "supply-1", "malo_id": "51238696012", "anmeldung": { "lieferbeginn_anlass": "WECHSEL", "enfg_grundlage": "ZG1" } }],
             "bestellreferenz": "WEB-2026-000123",
             "angebot_ref": { "id": Uuid::nil(), "sha256": "ab".repeat(32) },
             "kunde": {
@@ -436,12 +478,10 @@ pub(crate) mod tests {
                         "postleitzahl": "50667", "ort": "Köln", "landescode": "DE"
                     }
                 },
-                "email": "erika@example.org",
-                "malo_id": "51238696012"
+                "email": "erika@example.org"
             },
             "verbraucher": true,
             "gewuenschter_lieferbeginn": "2027-02-01",
-            "anmeldung": { "lieferbeginn_anlass": "WECHSEL", "enfg_grundlage": "ZG1" },
             "kuendigungsfrist_monate": 1,
             "angezeigte_informationen": {
                 "wesentliche_eigenschaften": "Ökostrom",

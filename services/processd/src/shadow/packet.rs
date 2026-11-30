@@ -97,8 +97,7 @@ impl Cohort {
         let mut bytes = Vec::new();
         file.take(LIMIT + 1).read_to_end(&mut bytes)?;
         ensure!(
-            bytes.len() as u64 <= LIMIT
-                && format!("{:x}", Sha256::digest(&bytes)) == settings.sha256,
+            bytes.len() as u64 <= LIMIT && hex::encode(Sha256::digest(&bytes)) == settings.sha256,
             "review file exceeds limit or differs from configured digest"
         );
         let cohort: Self = serde_json::from_slice(&bytes).context("invalid review file")?;

@@ -561,7 +561,14 @@ pub fn tageszustand(
 /// for the Gastag, Berlin midnight otherwise.
 #[must_use]
 pub fn tagesbeginn(sparte: Sparte, d: Date) -> OffsetDateTime {
-    mako_fristen::berlin_at(d, crate::domain::vee::day_boundary(sparte).local_start())
+    let start = crate::domain::vee::day_boundary(sparte).local_start();
+    let local = time::Time::from_hms(
+        start.hour() as u8,
+        start.minute() as u8,
+        start.second() as u8,
+    )
+    .expect("a metering day starts at a valid time");
+    mako_fristen::berlin_at(d, local)
 }
 
 /// One state per day `from..=to` (ISO dates) for `malo_id`, at most

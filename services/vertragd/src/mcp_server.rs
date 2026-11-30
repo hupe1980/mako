@@ -137,7 +137,7 @@ pub struct MaloProduktParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct KundeIdParams {
-    pub kunden_id: String,
+    pub customer_id: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -573,12 +573,12 @@ impl VertragdMcpHandler {
     ) -> Result<CallToolResult, McpError> {
         use crate::pg::list_portfolio_by_kunde;
         let id = uuid::Uuid::parse_str(&p.id)
-            .map_err(|_| McpError::invalid_params("invalid kunden_id UUID", None))?;
+            .map_err(|_| McpError::invalid_params("invalid customer_id UUID", None))?;
         match list_portfolio_by_kunde(&self.state.pool, id, &self.state.tenant).await {
             Ok(rows) => {
                 let total_malos = rows.iter().filter(|r| r.malo_id.is_some()).count();
                 ContentBlock::json(serde_json::json!({
-                    "kunden_id": id,
+                    "customer_id": id,
                     "total_active": rows.len(),
                     "total_malos": total_malos,
                     "komponenten": rows,
@@ -674,9 +674,10 @@ impl VertragdMcpHandler {
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?
             .ok_or_else(|| McpError::resource_not_found(format!("Vertrag {id} not found"), None))?;
-        let kunde = crate::pg::fetch_kunde(&self.state.pool, vertrag.kunden_id, &self.state.tenant)
-            .await
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let kunde =
+            crate::pg::fetch_kunde(&self.state.pool, vertrag.customer_id, &self.state.tenant)
+                .await
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         let haushaltskunde = kunde.is_none_or(|k| k.haushaltskunde);
         let today = mako_fristen::heute();
         let art = Vertragsart::from_db(&vertrag.vertragsart);
@@ -721,7 +722,7 @@ impl VertragdMcpHandler {
     /// Haushaltskunde, name, and every Lieferstelle with the state of its
     /// supply. Payment data and portal identities are not part of it.
     #[tool(
-        description = "Get a customer (Kunde) by UUID: Kundennummer, kundentyp, Haushaltskunde, name, and every Lieferstelle (MaLo, Sparte, Vertrags-Nr., Standort, Lieferbeginn/-ende, status). No payment data. Use after search_kunden or with a kunden_id from a contract.",
+        description = "Get a customer (Kunde) by UUID: Kundennummer, kundentyp, Haushaltskunde, name, and every Lieferstelle (MaLo, Sparte, Vertrags-Nr., Standort, Lieferbeginn/-ende, status). No payment data. Use after search_kunden or with a customer_id from a contract.",
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<crate::pg::kunden::KundeView>()
     )]
@@ -729,8 +730,8 @@ impl VertragdMcpHandler {
         &self,
         Parameters(p): Parameters<KundeIdParams>,
     ) -> Result<CallToolResult, McpError> {
-        let id = uuid::Uuid::parse_str(&p.kunden_id)
-            .map_err(|_| McpError::invalid_params("invalid kunden_id UUID", None))?;
+        let id = uuid::Uuid::parse_str(&p.customer_id)
+            .map_err(|_| McpError::invalid_params("invalid customer_id UUID", None))?;
         let view = crate::pg::kunden::fetch_kunde_view(&self.state.pool, id, &self.state.tenant)
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
@@ -862,18 +863,18 @@ impl VertragdMcpHandler {
         Parameters(p): Parameters<KundeIdParams>,
     ) -> Result<CallToolResult, McpError> {
         use crate::pg::fetch_zahlungsinformation;
-        let id = uuid::Uuid::parse_str(&p.kunden_id)
-            .map_err(|_| McpError::invalid_params("invalid kunden_id UUID", None))?;
+        let id = uuid::Uuid::parse_str(&p.customer_id)
+            .map_err(|_| McpError::invalid_params("invalid customer_id UUID", None))?;
         match fetch_zahlungsinformation(&self.state.pool, id, &self.state.tenant).await {
             Ok(Some(z)) => ContentBlock::json(serde_json::json!({
-                "kunden_id": id,
+                "customer_id": id,
                 "zahlungsinformation": z,
                 "hint": "IBAN stored in plaintext JSONB. iban field validated via ISO 13616 mod-97 on PUT.",
             }))
             .map(|b| CallToolResult::success(vec![b]))
             .map_err(|e| McpError::internal_error(e.message, None)),
             Ok(None) => ContentBlock::json(serde_json::json!({
-                "kunden_id": id,
+                "customer_id": id,
                 "zahlungsinformation": null,
                 "hint": "No Zahlungsinformation stored. Use PUT /api/v1/kunden/{id}/zahlungsinformation to store IBAN/BIC.",
             }))
@@ -1060,7 +1061,7 @@ impl VertragdMcpHandler {
                  Confirm the request comes from the data subject or their authorized representative.\n\
                  Check retention obligations: § 147 Abs. 3 AO — contracts are Handelsbriefe (6 years) resp. Buchungsbelege (8 years); invoices 8 years (§ 14b UStG).\n\n\
                  **Step 2 — Look up the customer**\n\
-                 Use `list_alle_kunden` or `get_kunde_by_sub` to find the kunden_id.\n\
+                 Use `list_alle_kunden` or `get_kunde_by_sub` to find the customer_id.\n\
                  Use `get_kunde_gdpr_export` (via REST) to retrieve all PII fields for the record.\n\n\
                  **Step 3 — Check active contracts**\n\
                  Use `get_customer_portfolio` — active contracts must end before erasure.\n\

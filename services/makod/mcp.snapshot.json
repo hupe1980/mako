@@ -1784,29 +1784,89 @@
               "description": "Messlokation from LOC.",
               "type": "string"
             },
-            "gmsb_mp_id": {
-              "description": "Originating gMSB from NAD+MS.",
-              "type": "string"
-            },
-            "empfaenger_mp_id": {
-              "description": "The addressed local MP-ID from NAD+MR.",
-              "type": "string"
-            },
-            "vorabinformation_ref": {
-              "description": "Document number from BGM, used as ACW on the answer.",
-              "type": "string"
-            },
-            "vorgangsnummer": {
-              "description": "Vorgangsnummer from CNI, used as ADY on the answer.",
-              "type": "string"
+            "market_reference": {
+              "description": "Original market transaction addressed to this party.",
+              "$ref": "#/$defs/MarketReference"
             }
           },
           "required": [
             "melo_id",
-            "gmsb_mp_id",
-            "empfaenger_mp_id",
-            "vorabinformation_ref",
-            "vorgangsnummer"
+            "market_reference"
+          ]
+        },
+        "MarketReference": {
+          "description": "The document, transaction and addressed parties of the original message.",
+          "type": "object",
+          "properties": {
+            "document": {
+              "description": "BGM document number.",
+              "type": "string"
+            },
+            "transaction": {
+              "description": "Transaction number from CNI or IDE.",
+              "type": "string"
+            },
+            "sender": {
+              "description": "Party sending the original.",
+              "$ref": "#/$defs/MarketParty"
+            },
+            "receiver": {
+              "description": "Party the original addresses.",
+              "$ref": "#/$defs/MarketParty"
+            },
+            "direction": {
+              "description": "Direction of the original from this deployment.",
+              "$ref": "#/$defs/Direction"
+            },
+            "pruefidentifikator": {
+              "description": "Prüfidentifikator when the message carries one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "document",
+            "transaction",
+            "sender",
+            "receiver",
+            "direction"
+          ]
+        },
+        "MarketParty": {
+          "description": "A participant addressed in one market role.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "MP-ID on the original message.",
+              "type": "string"
+            },
+            "role": {
+              "description": "Market role on the original message.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "role"
+          ]
+        },
+        "Direction": {
+          "description": "Direction from the perspective of the local party.",
+          "oneOf": [
+            {
+              "description": "Received by this deployment.",
+              "type": "string",
+              "const": "inbound"
+            },
+            {
+              "description": "Sent by this deployment.",
+              "type": "string",
+              "const": "outbound"
+            }
           ]
         }
       },

@@ -64,7 +64,7 @@ Rule ids name the place: `MIG-<Nr>-<TAG>-REQUIRED|MAX|-<DE>-REQUIRED|NOTUSED|FOR
 
 ## Crate Lint Configuration
 
-The crate enforces `#![deny(unsafe_code)]`, `#![deny(missing_docs)]`, and `#![warn(clippy::pedantic)]`. All `#[allow]` items in `lib.rs` are explicitly justified by comments; follow the same pattern if a new allow is genuinely required.
+The crate forbids unsafe code and inherits the workspace documentation and Clippy lints. All `#[allow]` items in `lib.rs` are explicitly justified by comments; follow the same pattern if a new allow is genuinely required.
 
 ## Testing
 

@@ -65,7 +65,7 @@
 //! cargo run --example mabis_bilanzkreisabrechnung -p mako-mabis
 //! ```
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 #![warn(clippy::pedantic, clippy::must_use_candidate)]
 #![expect(
     clippy::module_name_repetitions,

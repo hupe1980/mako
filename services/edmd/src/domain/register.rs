@@ -36,6 +36,7 @@
 //! [`ObisCode::unit`] types it `kW`, so it is refused on the unit axis
 //! below rather than on the Messart axis.
 
+use crate::calendar::as_time;
 use std::collections::BTreeMap;
 
 use metering::{MeterInterval, ObisCode, Unit};
@@ -242,7 +243,7 @@ pub fn energy_intervals_from(
         match stage {
             // Two total registers on one slot cannot both be right; the labelled
             // one is the more specific claim, so it wins over an unlabelled read.
-            Stage::Total => match total.entry(iv.from()) {
+            Stage::Total => match total.entry(as_time(iv.from())) {
                 std::collections::btree_map::Entry::Vacant(e) => {
                     e.insert(iv);
                 }
@@ -253,7 +254,7 @@ pub fn energy_intervals_from(
                 }
             },
             // Tariff stages are disjoint slices of one consumption and add up.
-            Stage::Tariff => match tariff.entry(iv.from()) {
+            Stage::Tariff => match tariff.entry(as_time(iv.from())) {
                 std::collections::btree_map::Entry::Vacant(e) => {
                     e.insert(iv);
                 }
@@ -284,7 +285,7 @@ pub fn energy_intervals_from(
     out.extend(
         tariff
             .into_values()
-            .filter(|iv| !covered.overlaps(iv.from(), iv.to())),
+            .filter(|iv| !covered.overlaps(as_time(iv.from()), as_time(iv.to()))),
     );
     out.extend(total.into_values());
     out.sort_by_key(MeterInterval::from);
@@ -316,8 +317,8 @@ impl TotalCoverage {
         let starts = total
             .values()
             .map(|iv| {
-                max_end = max_end.max(iv.to());
-                (iv.from(), max_end)
+                max_end = max_end.max(as_time(iv.to()));
+                (as_time(iv.from()), max_end)
             })
             .collect();
         Self { starts }

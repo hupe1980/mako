@@ -862,8 +862,8 @@ async fn a_superseding_grant_ends_the_old_consent() {
 }
 
 /// The event the expiry sweep writes beside the revocation.
-fn widerrufen_event(rec: &EinwilligungRecord) -> mako_markt::cloudevents::MarktEvent {
-    mako_markt::cloudevents::MarktEvent::new(
+fn widerrufen_event(rec: &EinwilligungRecord) -> marktd::events::MarktEvent {
+    marktd::events::markt_event(
         TENANT,
         mako_events::markt::EINWILLIGUNG_WIDERRUFEN,
         rec.id.to_string(),
@@ -875,6 +875,7 @@ fn widerrufen_event(rec: &EinwilligungRecord) -> mako_markt::cloudevents::MarktE
             "grund": marktd::consent_lifecycle::GRUND_ABGELAUFEN,
             "valid_to": rec.valid_to.map(|d| d.to_string()),
         }),
+        Default::default(),
     )
 }
 

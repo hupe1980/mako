@@ -57,21 +57,19 @@ use energy_billing::{
     reason = "each argument is a separate input of this operation; a parameter struct would exist for this one call"
 )]
 fn build_vpp_settlement(
+    tenant: &str,
+    product: &str,
     malo_id: &str,
     aggregator_mp_id: &str,
     rechnungsnummer: String,
     period_from: time::Date,
     period_to: time::Date,
     mwst_rate: rust_decimal::Decimal,
-    positions: Vec<BillingPosition>,
+    positions: Vec<(String, BillingPosition)>,
     extra_attrs: Vec<rubo4e::current::ZusatzAttribut>,
-    // The prosumer the § 41e settlement is issued against. Taken **before** the
-    // document is built, not attached after: this function returns the BO4E
-    // `Rechnung` as JSON, and a recipient resolved afterwards would reach the
-    // EN 16931 model and not that JSON — which is the exact split this field
-    // replaced.
+    // The BO4E and EN 16931 documents must name the same recipient.
     rechnungsempfaenger: Option<energy_billing::Rechnungsempfaenger>,
-) -> anyhow::Result<(Invoice, serde_json::Value)> {
+) -> BillingResult<(Invoice, serde_json::Value, Vec<serde_json::Value>)> {
     let ctx = BillingContext {
         malo_id: malo_id.to_owned(),
         lf_mp_id: aggregator_mp_id.to_owned(),
@@ -85,12 +83,13 @@ fn build_vpp_settlement(
         },
         ..Default::default()
     };
-    let mut all = positions;
-    let tax = MwStProvider::new(mwst_rate)
-        .bill(&ctx, &Quantities::default(), &all)
-        .map_err(|e| anyhow::anyhow!("VPP tax pass failed: {e}"))?;
-    all.extend(tax);
-    let invoice = Invoice::from_positions(ctx, all, vec![]);
+    let rated =
+        energy_billing::RatedPeriod::from_priced_positions(tenant, product, ctx, positions)?;
+    let charges = rated
+        .charges()
+        .map(crate::rating::document)
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let invoice = rated.into_invoice()?;
     let mut rechnung = invoice.to_rechnung();
     if !extra_attrs.is_empty() {
         rechnung
@@ -98,17 +97,11 @@ fn build_vpp_settlement(
             .get_or_insert_with(Vec::new)
             .extend(extra_attrs);
     }
-    // The outbound gate. `energy-billing`'s own emissions are test-guarded over
-    // the shapes the engine produces, but a VPP settlement is assembled here
-    // from runtime values — the dispatch credits, the VAT rate the aggregator
-    // contract carries, the tax pass over both — and no fixture can cover the
-    // arithmetic this checks for arbitrary amounts. The document is persisted
-    // and published as `de.mako.billing.rechnung.erstellt`, off which `accountingd`
-    // books the CREDIT, so a Gutschrift whose totals disagree would be booked.
+    // The ledger books the gross amount of this exact document.
     mako_markt::bo4e::ensure_conformant(&rechnung)
         .map_err(|e| anyhow::anyhow!("the VPP settlement is not a valid BO4E document: {e}"))?;
-    let json = serde_json::to_value(&rechnung)?;
-    Ok((invoice, json))
+    let json = serde_json::to_value(&rechnung).map_err(anyhow::Error::from)?;
+    Ok((invoice, json, charges))
 }
 
 /// One dispatch, as the credit position that settles it.
@@ -119,7 +112,7 @@ fn vpp_dispatch_position(
     description: String,
     flexibility_kwh: rust_decimal::Decimal,
     capacity_price_eur_per_kwh: rust_decimal::Decimal,
-) -> BillingPosition {
+) -> Result<BillingPosition, energy_billing::EngineError> {
     const BASIS: &str = "§ 41e EnWG, Art. 17 RL (EU) 2019/944, VPP-Vertrag";
     let mut pos = BillingPosition::credit(
         description,
@@ -127,7 +120,7 @@ fn vpp_dispatch_position(
         "kWh",
         capacity_price_eur_per_kwh,
         PositionCategory::Credit,
-    )
+    )?
     .with_legal_basis(BASIS)
     .with_tag("vpp_dispatch");
     pos.trace = energy_billing::PositionTrace::commodity(
@@ -136,7 +129,7 @@ fn vpp_dispatch_position(
         capacity_price_eur_per_kwh,
         BASIS,
     );
-    pos
+    Ok(pos)
 }
 
 /// Authorize `action` for the caller against the service tenant.
@@ -400,17 +393,41 @@ pub(crate) async fn issue_record(
     cfg: &BillingdConfig,
     record_id: Uuid,
     ce: &mako_service::CloudEvent,
-) -> BillingResult<()> {
+) -> BillingResult<Vec<serde_json::Value>> {
+    let Some(charges) = mark_dispatched_tx(&mut *tx, record_id).await? else {
+        return Ok(Vec::new());
+    };
+    for charge in &charges {
+        let reference = charge["client_reference"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("rated charge lacks a line reference"))?;
+        let source = charge["source_reference"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("rated charge lacks a settlement source"))?
+            .to_owned();
+        let event = mako_service::CloudEvent::new(
+            mako_service::source("billingd", &cfg.tenant),
+            mako_events::billing::CHARGE_RATED,
+            reference.to_owned(),
+            charge.clone(),
+        )
+        .with_dataschema("urn:open-utility-stack:rated-charge:1")
+        .extension("tenantid", cfg.tenant.clone())
+        .extension("dataclassification", "confidential")
+        .extension("dataregulation", "GDPR")
+        .extension("datacategory", "standard")
+        .extension("partitionkey", source)
+        .extension("correlationid", record_id.to_string())
+        .extension("causationid", ce.id.clone());
+        mako_service::outbox::enqueue(&mut *tx, &event).await?;
+    }
     mako_service::outbox::enqueue(&mut *tx, ce).await?;
-    mark_dispatched_tx(&mut *tx, record_id)
-        .await
-        .map_err(BillingError::Internal)?;
     // Rechnung nachrechnen: the seal over the document as issued, and the
     // verify token's hash, in the transaction that issues it.
     crate::nachrechnen::seal_record(&mut *tx, cfg, record_id)
         .await
         .map_err(BillingError::Internal)?;
-    Ok(())
+    Ok(charges)
 }
 
 /// The document classes the § 14 Abs. 4 Nr. 4 UStG number series is split into.

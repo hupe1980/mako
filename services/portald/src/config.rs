@@ -51,7 +51,7 @@ pub struct PortaldConfig {
 
     /// `vertragd` base URL — **the authorization authority**.
     ///
-    /// Every portal route resolves `(customer token, malo_id) → kunden_id`
+    /// Every portal route resolves `(customer token, malo_id) → customer_id`
     /// through `GET /api/v1/kunden/authenticate` here, and the self-service
     /// write routes proxy to it. Absent, the service refuses to start unless
     /// [`Self::allow_insecure_no_auth`] is set.

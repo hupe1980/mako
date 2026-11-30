@@ -249,6 +249,8 @@ pub struct ProcessProjection {
     pub mdm_role: Option<String>,
     /// Recipient-specific answer responsibility. Other processes carry `None`.
     pub answer_context: Option<AnswerContext>,
+    /// Original addressed market transaction, when supplied by the initiating event.
+    pub market_reference: Option<mako_service::market_reference::MarketReference>,
     /// The most human actor any of the process's events named
     /// (`makoakteur`); `None` until an event names one.
     pub eingriff: Option<mako_engine::envelope::Eingriffsklasse>,
@@ -648,6 +650,7 @@ mod tests {
             partner_mp_id: None,
             mdm_role: None,
             answer_context: None,
+            market_reference: None,
             eingriff: None,
             deadline_at: None,
             deadline_source: None,

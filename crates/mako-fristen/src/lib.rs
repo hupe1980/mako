@@ -76,7 +76,7 @@
 //! assert_eq!(due - received, time::Duration::hours(6));
 //! ```
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 #![warn(clippy::pedantic, clippy::must_use_candidate)]
 #![expect(
     clippy::doc_markdown,

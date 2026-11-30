@@ -1,0 +1,31 @@
+{
+  "profile": "rated-charge@1",
+  "client_reference": "sha256:7b0fdfa9dcb3268a21b4942ac92598acd546839a49ef51c1144cd5958b819ed4",
+  "source_reference": "vertrag-7",
+  "product": "COMMUNITY",
+  "section": "energy",
+  "service_period": {
+    "from": "2026-07-01",
+    "to": "2026-07-31",
+    "zone": "Europe/Berlin"
+  },
+  "net_amount": {
+    "currency": "EUR",
+    "value": "-0.78518532",
+    "scale": 8
+  },
+  "tax_rate": "0.19",
+  "tax_category": "S",
+  "description": "Korrektur Juli",
+  "corrects": "sha256:93afa10fc7f2ebb060bd168635bc4d49061a872e3f778894c45c6e634b242742",
+  "quantity": {
+    "value": "-6.543211",
+    "unit": "KWH"
+  },
+  "unit_price": {
+    "currency": "EUR",
+    "value": "0.12",
+    "scale": 2
+  },
+  "rating_evidence_digest": "sha256:76f2cae231adcedebea74277e773b9660350f3df925671b370752084257f7ae9"
+}

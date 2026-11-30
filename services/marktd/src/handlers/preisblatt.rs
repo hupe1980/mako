@@ -12,7 +12,7 @@ use axum::{
 };
 use mako_markt::bo4e::Bo4e;
 use mako_markt::error::MdmError;
-use mako_markt::{cloudevents::MarktEvent, repository::PreisblattSource};
+use mako_markt::repository::PreisblattSource;
 use mako_service::Json;
 use mako_service::cedar::CedarEnforcer;
 use rubo4e::current::{
@@ -269,7 +269,7 @@ pub async fn put_preisblatt(
 
     // Emit de.mako.markt.pricat.published so ERP webhook subscribers and the PRICAT
     // dispatch worker are notified.
-    let evt = MarktEvent::new(
+    let evt = crate::events::markt_event(
         &tenant,
         mako_events::markt::PRICAT_PUBLISHED,
         nb_mp_id.clone(),
@@ -278,6 +278,7 @@ pub async fn put_preisblatt(
             "version_id": version_id,
             "valid_from": valid_from.to_string(),
         }),
+        Default::default(),
     );
     if let Err(e) = crate::outbox::enqueue(&mut tx, &evt).await {
         tracing::error!(error = %e, "put_preisblatt: pricat.published enqueue failed");

@@ -1,0 +1,29 @@
+{
+  "tenant": "stadtwerk",
+  "malo_id": "51238696012",
+  "lf_mp_id": "9900357000004",
+  "period_from": "2026-07-01",
+  "period_to": "2026-07-31",
+  "standard_vat": "0.19",
+  "sharing": {
+    "source": "vertrag-7",
+    "product": {
+      "category": "SHARING",
+      "strom": {"product_code": "COMMUNITY", "arbeitspreis_ct_per_kwh": "30"},
+      "sharing_description": "Energiegemeinschaft: Guthaben",
+      "sharing_credit_ct_per_kwh": "12"
+    },
+    "metered_kwh": "500",
+    "allocated_kwh": "123.456789",
+    "community": "EG-1"
+  },
+  "reverse_charge": {
+    "product": "STROM", "source": "vertrag-7", "description": "Stromlieferung",
+    "quantity": "1200.000", "unit": "kWh", "unit_price": "0.2100"
+  },
+  "not_subject": {
+    "product": "MAHNGEBUEHR", "source": "konto-4711", "description": "Mahngebühr",
+    "quantity": "1", "unit": "Stück", "unit_price": "2.50"
+  },
+  "correction": {"allocated_kwh": "130", "reason": "Korrektur Juli"}
+}

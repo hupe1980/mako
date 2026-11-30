@@ -9,25 +9,25 @@ weight = 20
 
 Every type an integrator can subscribe to, with a webhook endpoint or the
 `GET /api/v1/events` feed of the service that emits it. A type with a schema
-is emitted through a payload bound to it, and its events carry the schema's
-URL in `dataschema`. A **phantom** is declared and emitted by nothing.
+links the producer’s payload schema. The event’s `dataschema` identifies its
+shared profile or the linked schema. A **phantom** is declared and emitted by nothing.
 
-142 types: 36 with a schema, 13 phantoms.
+144 types: 38 with a schema, 13 phantoms.
 
 | Type | Emitted by | Named in | Schema | What it says |
 |---|---|---|---|---|
-| `de.mako.engine.process.initiated` | — | agentd, invoicd, marktd, processd, vertragd | — | A MaKo market process was started (first outbound message built). |
+| `de.mako.engine.process.initiated` | — | agentd, invoicd, makod, marktd, processd, vertragd | — | A MaKo market process was started (first outbound message built). |
 | `de.mako.engine.process.answered` | makod | makod, processd | [schema](https://hupe1980.github.io/mako/schemas/events/de.mako.engine.process.answered.json) | The counterparty answered and the process still has work to complete. |
-| `de.mako.engine.process.completed` | — | agentd, edmd, marktd, processd, vertragd | — | Happy path finished — the process reached its terminal success state. |
-| `de.mako.engine.process.failed` | — | agentd, processd | — | Unrecoverable failure — the process was cancelled/failed. |
-| `de.mako.engine.aperak.accepted` | — | processd | — | APERAK acknowledged the outbound message. |
-| `de.mako.engine.aperak.rejected` | — | agentd, processd | — | APERAK rejected the outbound message (carries BDEW ERC code). |
-| `de.mako.engine.antwortfrist.abgelaufen` | — | agentd, processd, vertragd | — | The business Antwortfrist of a Wechselprozess lapsed unanswered — not an APERAK delivery window, which makod alerts on itself. |
-| `de.mako.engine.contrl.received` | — | — | — | CONTRL received for an outbound interchange. |
-| `de.mako.engine.malo.identified` | — | — | — | MaLo identified during Lieferantenwechsel (GPKE identification step). |
-| `de.mako.engine.abmeldeanfrage.beantwortet` | — | processd | — | The LFA answered the NB's Anfrage zur Beendigung der Zuordnung — or its 09:00 window lapsed, which the Festlegung reads as a Zustimmung. |
+| `de.mako.engine.process.completed` | — | agentd, edmd, makod, marktd, processd, vertragd | — | Happy path finished — the process reached its terminal success state. |
+| `de.mako.engine.process.failed` | — | agentd, makod, processd | — | Unrecoverable failure — the process was cancelled/failed. |
+| `de.mako.engine.aperak.accepted` | — | makod, processd | — | APERAK acknowledged the outbound message. |
+| `de.mako.engine.aperak.rejected` | — | agentd, makod, processd | — | APERAK rejected the outbound message (carries BDEW ERC code). |
+| `de.mako.engine.antwortfrist.abgelaufen` | — | agentd, makod, processd, vertragd | — | The business Antwortfrist of a Wechselprozess lapsed unanswered — not an APERAK delivery window, which makod alerts on itself. |
+| `de.mako.engine.contrl.received` | — | makod | — | CONTRL received for an outbound interchange. |
+| `de.mako.engine.malo.identified` | — | makod | — | MaLo identified during Lieferantenwechsel (GPKE identification step). |
+| `de.mako.engine.abmeldeanfrage.beantwortet` | — | makod, processd | — | The LFA answered the NB's Anfrage zur Beendigung der Zuordnung — or its 09:00 window lapsed, which the Festlegung reads as a Zustimmung. |
 | `de.mako.engine.edifact.outbound` | — | makod | — | Outbound EDIFACT interchange handed to the webhook EDIFACT sender. |
-| `de.mako.engine.dead-letter.recorded` | — | processd | — | An inbound message was refused into the dead-letter queue, or an outbound one was given up after its delivery budget. makod writes it in the same transaction as the dead-letter record, so every record has one. `data` carries `dead_letter_id`, `reason` (the category label), `detail`, `rejected_at` and — where the message named them — `pid`, `message_ref`, `message_type`, `sender` and `receiver`. |
+| `de.mako.engine.dead-letter.recorded` | — | makod, processd | — | An inbound message was refused into the dead-letter queue, or an outbound one was given up after its delivery budget. makod writes it in the same transaction as the dead-letter record, so every record has one. `data` carries `dead_letter_id`, `reason` (the category label), `detail`, `rejected_at` and — where the message named them — `pid`, `message_ref`, `message_type`, `sender` and `receiver`. |
 | `de.mako.engine.netzzugang.uebermittlungsbedarf` | — | makod | — | §20 NZV Netzzugang: aggregated Übermittlungsbedarf toward the NB. |
 | `de.mako.webhook.test` | mako-service | — | [schema](https://hupe1980.github.io/mako/schemas/events/de.mako.webhook.test.json) | A test delivery to one webhook endpoint, sent on request by any service that hosts `mako_service::subscriptions` and signed like a real one, so a receiver that verifies it verifies every delivery. `data` carries `endpoint_id` and `message`. |
 | `de.mako.markt.malo.updated` | — | agentd, edmd, makod, marktd | — | Marktlokation stammdaten changed. |
@@ -50,6 +50,7 @@ URL in `dataschema`. A **phantom** is declared and emitted by nothing.
 | `de.mako.markt.pricat.published` | — | marktd | — | PRICAT price catalog published. |
 | `de.mako.markt.mmma.import.success` | — | marktd | — | MMMA import batch succeeded. |
 | `de.mako.markt.mmma.import.failed` | — | marktd | — | MMMA import batch failed. |
+| `de.mako.billing.charge.rated` | billingd | billingd | [schema](https://hupe1980.github.io/mako/schemas/events/de.mako.billing.charge.rated.json) | One issued energy charge or its correction. |
 | `de.mako.billing.rechnung.erstellt` | — | accountingd, agentd, billingd | — | Invoice (Rechnung) created. A credit note / Stornorechnung is the same event with `data.is_correction = true` and a negated amount — there is deliberately no separate `gutschrift` type (one signed document stream is cleaner for the double-entry ledger, and avoids a double-booking hazard). |
 | `de.mako.billing.abrechnungsinformation.monatlich` | — | billingd | — | Monthly Abrechnungsinformation (§40 EnWG) generated. |
 | `de.mako.billing.xrechnung.b2g.ready` | — | billingd | — | XRechnung for a B2G recipient is ready for dispatch. |
@@ -106,6 +107,7 @@ URL in `dataschema`. A **phantom** is declared and emitted by nothing.
 | `de.mako.tarif.angebot.angenommen` | — | productd, vertragd | — | B2B Angebot accepted — vertragd auto-creates the Rahmenvertrag. |
 | `de.mako.tarif.angebot.abgelaufen` | — | agentd | — | **phantom** — ⚠ phantom: B2B quote expired. Subscribed by agentd (`productd-agent`), emitted by nothing — `productd` expires an Angebot in place without announcing it. |
 | `de.mako.tarif.epex.missing` | — | agentd | — | **phantom** — ⚠ phantom: EPEX D-1 prices not imported by 18:00 CET. Subscribed by agentd (`productd-agent`), emitted by nothing — no worker watches the import window. |
+| `de.mako.vertrag.erstellt` | vertragd | vertragd | [schema](https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.erstellt.json) | A supply contract is created outside an order. |
 | `de.mako.vertrag.aktiv` | vertragd | vertragd | [schema](https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.aktiv.json) | All components NB-confirmed — billing may start. |
 | `de.mako.vertrag.lieferbeginn.bestaetigt` | vertragd | vertragd | [schema](https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.lieferbeginn.bestaetigt.json) | The grid operator confirmed one component's Anmeldung: supply begins on its Lieferbeginn. Per component, with the caller's references. |
 | `de.mako.vertrag.lieferbeginn.abgelehnt` | vertragd | vertragd | [schema](https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.lieferbeginn.abgelehnt.json) | The grid operator refused one component's Anmeldung, with the Antwortcode and the Codeliste it is defined in. |
@@ -123,26 +125,26 @@ URL in `dataschema`. A **phantom** is declared and emitted by nothing.
 | `de.mako.vertrag.preisaenderung.ankuendigung` | vertragd | agentd, vertragd | [schema](https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.preisaenderung.ankuendigung.json) | § 41 Abs. 5 EnWG price-change notice. Sent as soon as the change is scheduled — Satz 2 is a floor, not a ceiling — and carrying the regime that applied plus the Satz 4 Sonderkündigungsrecht. |
 | `de.mako.vertrag.autoerneuerung.ankuendigung` | vertragd | vertragd | [schema](https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.autoerneuerung.ankuendigung.json) | 30 days before auto-renewal. |
 | `de.mako.vertrag.ablauf.ankuendigung` | vertragd | agentd, vertragd | [schema](https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.ablauf.ankuendigung.json) | 30 days before vertragsende / preisgarantie_bis. |
-| `de.mako.vertrag.abgeschlossen` | vertragd | vertragd | [schema](https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.abgeschlossen.json) | Supply has actually ended: every commodity has passed its Lieferende and the contract is `ABGELAUFEN`. Distinct from `GEKUENDIGT`, which is the day the termination was *accepted* — months earlier for a notice period that long, and with supply and invoicing running throughout. This is the event a Schlussrechnung and the § 147 AO retention clock hang off. |
+| `de.mako.vertrag.belieferung.beendet` | vertragd | vertragd | [schema](https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.belieferung.beendet.json) | The last supply component reached its Lieferende. |
 | `de.mako.vertrag.bestellung.eingegangen` | vertragd | vertragd | [schema](https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.bestellung.eingegangen.json) | An online order was received and its Bestellnachweis stored (`POST /api/v1/bestellungen`). `subject` is the partner's own `bestellreferenz`, so a front end correlates without polling. |
 | `de.mako.vertrag.bestellung.angenommen` | vertragd | vertragd | [schema](https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.bestellung.angenommen.json) | An online order became a contract — at the click under `[policy] vertragsschluss = "mit_bestellung"`, at the operator's acceptance under `"mit_annahme"`. Carries the `vertrag_id` and the Vertragsschluss instant; `subject` is the `bestellreferenz`. |
 | `de.mako.vertrag.bestellung.abgelehnt` | vertragd | vertragd | [schema](https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.bestellung.abgelehnt.json) | The operator refused an order under `mit_annahme`. Carries the operator's `grund`; `subject` is the `bestellreferenz`. |
 | `de.mako.vertrag.widerruf.eingegangen` | vertragd | vertragd | [schema](https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.widerruf.eingegangen.json) | A consumer's Widerruf (§ 355 BGB) was recorded — timely or not. Carries `rechtzeitig`, the Frist it was decided against, its `wirkung` (`STORNIERT`, `LIEFERENDE`, `BESTELLUNG_GESCHLOSSEN`) and `wertersatz_geschuldet` (§ 357a Abs. 2 Satz 1 BGB), which `billingd` reads; `subject` is the `bestellreferenz`. |
-| `de.mako.vpp.dispatch.confirmed` | — | agentd | — | VPP dispatch confirmed (ERP event type, emitted via mako-engine). |
+| `de.mako.vpp.dispatch.confirmed` | — | agentd, makod | — | VPP dispatch confirmed (ERP event type, emitted via mako-engine). |
 | `de.mako.vpp.settlement.berechnet` | — | agentd, billingd | — | VPP settlement computed (emitted by `billingd`). |
 | `de.mako.agent.decision.made` | — | agentd | — | An agent run reached a terminal state and produced a decision. |
 | `de.mako.gabi.measurement.received` | — | — | — | **phantom** — ⚠ phantom: no emitter. |
 | `de.mako.gabi.allocation.completed` | — | — | — | **phantom** — ⚠ phantom: no emitter. |
 | `de.mako.gabi.nomination.created` | — | — | — | **phantom** — ⚠ phantom: no emitter. |
 | `de.mako.gabi.nomination.confirmed` | — | — | — | **phantom** — ⚠ phantom: no emitter. |
-| `de.mako.gabi.nomination.curtailed` | — | — | — | The FNB/MGV confirmed **less** than was nominated. |
-| `de.mako.gabi.nomination.rejected` | — | — | — | The FNB/MGV refused the nomination. |
-| `de.mako.gabi.nomres.missing` | — | — | — | The `KoV` NOMRES window closed with no answer on file. |
+| `de.mako.gabi.nomination.curtailed` | — | makod | — | The FNB/MGV confirmed **less** than was nominated. |
+| `de.mako.gabi.nomination.rejected` | — | makod | — | The FNB/MGV refused the nomination. |
+| `de.mako.gabi.nomres.missing` | — | makod | — | The `KoV` NOMRES window closed with no answer on file. |
 | `de.mako.gabi.imbalance.calculated` | — | — | — | **phantom** — ⚠ phantom: no emitter. |
 | `de.mako.gabi.correction.created` | — | — | — | **phantom** — ⚠ phantom: no emitter. |
 | `de.mako.gabi.invoic.mmm.received` | — | — | — | **phantom** — ⚠ phantom: no emitter. |
 | `de.mako.gabi.invoic.kapazitaet.received` | — | — | — | **phantom** — ⚠ phantom: no emitter. |
-| `de.mako.gabi.alocat.missing` | — | agentd | — | The § 47 Ziffer 1 KoV XV final-allocation window closed with no binding final ALOCAT on file, so the gas day's imbalance cannot be settled. |
+| `de.mako.gabi.alocat.missing` | — | agentd, makod | — | The § 47 Ziffer 1 KoV XV final-allocation window closed with no binding final ALOCAT on file, so the gas day's imbalance cannot be settled. |
 | `de.mako.gabi.quality.violation` | — | — | — | **phantom** — ⚠ phantom: no emitter. |
 | `de.mako.gabi.alocat.final.deadline` | — | — | — | **phantom** — ⚠ phantom: no emitter. |
 | `de.mako.obs.stp.parity.alert` | — | agentd, processd | — | §20 EnWG STP parity-gap alert: the completion-rate gap between affiliate- and non-affiliate-initiated Anmeldungen exceeds the configured threshold. Emitted by processd's parity sweep; consumed by agentd (`compliance-agent`). |

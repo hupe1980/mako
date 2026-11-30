@@ -1,10 +1,4 @@
-//! Text-level guards tying billingd's SQL to its schema.
-//!
-//! `insert_billing_record` once shipped with two independent faults — a missing
-//! NOT-NULL `tenant` and an `ON CONFLICT` that could not match the partial
-//! unique index — so it failed on every call, and nothing noticed because
-//! nothing tested `pg.rs`. These run on every `cargo test`, no database needed;
-//! `records_integration.rs` proves the same rules against real PostgreSQL.
+//! SQL invariants shared by the billing record writers and their schema.
 
 const PG: &str = include_str!("../../src/pg.rs");
 const SCHEMA: &str = include_str!("../../migrations/0001_schema.sql");
@@ -58,7 +52,9 @@ fn the_record_upsert_matches_its_partial_index() {
     let i = code
         .find(CONFLICT_TARGET)
         .expect("upsert names all six index columns, tenant included");
-    let window = &code[i..(i + 700).min(code.len())];
+    let (window, _) = code[i..]
+        .split_once("RETURNING id)")
+        .expect("record upsert returns its id");
     for clause in INDEX_PREDICATE {
         assert!(
             window.contains(clause),

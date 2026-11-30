@@ -272,7 +272,7 @@ async fn ersatzversorgung(ctx: &Ctx, tx: &mut sqlx::PgConnection, data: &Value) 
         .and_then(Value::as_bool)
         .unwrap_or(true);
     let gp = data.get("kunde_name").and_then(geschaeftspartner);
-    let kunden_id: Uuid = sqlx::query_scalar(
+    let customer_id: Uuid = sqlx::query_scalar(
         "INSERT INTO kunden (tenant, kundentyp, haushaltskunde, geschaeftspartner)
          VALUES ($1, $2, $3, $4) RETURNING id",
     )
@@ -319,6 +319,7 @@ async fn ersatzversorgung(ctx: &Ctx, tx: &mut sqlx::PgConnection, data: &Value) 
             gemeinderabatt_prozent: None,
             enfg_grundlage: None,
             enfg_grund: None,
+            sharing_community_id: None,
             fulfillment_data: None,
             sect14a: None,
             vorversorger: None,
@@ -328,7 +329,7 @@ async fn ersatzversorgung(ctx: &Ctx, tx: &mut sqlx::PgConnection, data: &Value) 
     };
     let inserted = pg::insert_versorgungsvertrag_tx(
         &mut *tx,
-        kunden_id,
+        customer_id,
         ctx.tenant(),
         &ctx.cfg.lf_mp_id,
         &input,
@@ -368,7 +369,7 @@ async fn ersatzversorgung(ctx: &Ctx, tx: &mut sqlx::PgConnection, data: &Value) 
             antwort_codeliste: None,
             process_date: None,
         };
-        super::inbound::apply_outcome(ctx, &mut *tx, &row, &outcome).await?;
+        super::inbound::apply_outcome(ctx, &mut *tx, &row, &outcome, None).await?;
     }
     Ok(())
 }

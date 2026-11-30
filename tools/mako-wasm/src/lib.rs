@@ -1,3 +1,5 @@
+#![deny(unsafe_code)]
+
 //! The validator's module: `edi-energy` and `mako-fristen` behind one JSON
 //! call, compiled to WebAssembly for the docs site's `/validator/` and `/rechner/` pages.
 //!
@@ -159,10 +161,7 @@ pub fn call(request: &str) -> String {
 #[unsafe(no_mangle)]
 #[expect(unsafe_code, reason = "the C ABI the browser calls")]
 pub extern "C" fn mw_alloc(len: usize) -> *mut u8 {
-    let mut buf = Vec::<u8>::with_capacity(len);
-    let ptr = buf.as_mut_ptr();
-    std::mem::forget(buf);
-    ptr
+    Box::into_raw(Box::<[u8]>::new_uninit_slice(len)) as *mut u8
 }
 
 /// Free a buffer from [`mw_alloc`] or [`mw_call`].
@@ -174,9 +173,9 @@ pub extern "C" fn mw_alloc(len: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 #[expect(unsafe_code, reason = "the C ABI the browser calls")]
 pub unsafe extern "C" fn mw_free(ptr: *mut u8, len: usize) {
-    // SAFETY: the caller passes back a buffer `mw_alloc` or `mw_call` created
-    // with exactly this capacity.
-    drop(unsafe { Vec::from_raw_parts(ptr, 0, len) });
+    let slice = std::ptr::slice_from_raw_parts_mut(ptr.cast::<std::mem::MaybeUninit<u8>>(), len);
+    // SAFETY: both exports transfer a boxed slice with this length and byte alignment.
+    drop(unsafe { Box::from_raw(slice) });
 }
 
 /// Answer the request in `ptr..ptr + len`; the answer packed as
@@ -195,10 +194,9 @@ pub unsafe extern "C" fn mw_call(ptr: *const u8, len: usize) -> u64 {
         Ok(request) => call(request),
         Err(_) => refused("anfrage_ungueltig", "Die Anfrage ist kein UTF-8.").to_string(),
     };
-    let mut out = answer.into_bytes();
-    out.shrink_to_fit();
-    let (out_ptr, out_len) = (out.as_mut_ptr(), out.len());
-    std::mem::forget(out);
+    let out = answer.into_bytes().into_boxed_slice();
+    let out_len = out.len();
+    let out_ptr = Box::into_raw(out) as *mut u8;
     // A wasm32 pointer and length each fit 32 bits.
     ((out_ptr as usize as u64) << 32) | out_len as u64
 }

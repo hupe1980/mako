@@ -296,7 +296,7 @@ pub fn vorschlag_sha256(command: &str, body: &serde_json::Value) -> String {
     use sha2::Digest as _;
     let canonical = serde_jcs::to_string(&serde_json::json!({ "command": command, "body": body }))
         .expect("a JSON value always canonicalises");
-    format!("{:x}", sha2::Sha256::digest(canonical.as_bytes()))
+    hex::encode(sha2::Sha256::digest(canonical.as_bytes()))
 }
 
 /// Every column `map_entry` reads.

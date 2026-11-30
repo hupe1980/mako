@@ -319,8 +319,21 @@ async fn an_ersatzversorgung_opens_one_contract() {
     );
     let ev = events_of(&pool, mako_events::vertrag::ERSATZVERSORGUNG_BEGONNEN).await;
     assert_eq!(ev.len(), 1);
-    assert_eq!(ev[0]["data"]["kunde_name"], "Erika Mustermann");
-    assert_eq!(ev[0]["data"]["quelle"], "55013");
+    let data = &ev[0]["data"];
+    assert_eq!(
+        ev[0]["dataschema"],
+        "urn:open-utility-stack:product-lifecycle:1"
+    );
+    assert_eq!(ev[0]["subject"], data["product"]["id"]);
+    assert_eq!(data["state"], "active");
+    assert_eq!(data["effective"]["date"], "2026-12-01");
+    assert_eq!(data["reason"]["code"], "ersatzversorgung");
+    assert!(data.get("client_reference").is_none());
+    assert_eq!(
+        data["extensions"]["de.mako"]["kunde_name"],
+        "Erika Mustermann"
+    );
+    assert_eq!(data["extensions"]["de.mako"]["quelle"], "55013");
     assert_eq!(
         owed(&pool, TENANT, "LIEFERBEGINN").await,
         0,

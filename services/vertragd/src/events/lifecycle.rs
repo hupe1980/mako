@@ -6,12 +6,16 @@ use crate::{dokumente::PreisPosition, domain::Kuendigungsgrund, pg::produkte::In
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 pub struct Aktiv {
+    #[schemars(extend("format" = "date"))]
+    pub lieferbeginn: String,
     #[schemars(with = "String", extend("format" = "uuid"))]
     pub vertrag_id: Uuid,
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 pub struct KuendigungWiderrufen {
+    #[schemars(extend("format" = "date"))]
+    pub withdrawn_on: String,
     #[schemars(with = "String", extend("format" = "uuid"))]
     pub vertrag_id: Uuid,
 }
@@ -46,7 +50,7 @@ pub struct Kuendigung {
     pub vertrag_id: Uuid,
     pub vertrags_nr: String,
     #[schemars(with = "String", extend("format" = "uuid"))]
-    pub kunden_id: Uuid,
+    pub customer_id: Uuid,
     #[schemars(extend("format" = "date"))]
     pub lieferende: String,
     #[schemars(extend("format" = "date"))]
@@ -88,7 +92,7 @@ pub struct PreisaenderungAnkuendigung {
     #[schemars(with = "String", extend("format" = "uuid"))]
     pub vertrag_id: Uuid,
     #[schemars(with = "String", extend("format" = "uuid"))]
-    pub kunden_id: Uuid,
+    pub customer_id: Uuid,
     #[schemars(with = "String", extend("format" = "uuid"))]
     pub komp_id: Uuid,
     pub malo_id: Option<String>,
@@ -117,7 +121,7 @@ pub struct AutoerneuerungAnkuendigung {
     pub vertrag_id: Uuid,
     pub vertrags_nr: String,
     #[schemars(with = "String", extend("format" = "uuid"))]
-    pub kunden_id: Uuid,
+    pub customer_id: Uuid,
     #[schemars(extend("format" = "date"))]
     pub vertragsende: String,
     pub verlaengerung: Verlaengerungsart,
@@ -125,11 +129,415 @@ pub struct AutoerneuerungAnkuendigung {
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
-pub struct Abgeschlossen {
+#[serde(deny_unknown_fields)]
+pub struct SupplyEnded {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_reference: Option<String>,
+    previous_state: PreviousState,
+    #[schemars(extend("const" = "product-lifecycle@1"))]
+    profile: &'static str,
+    #[schemars(extend("const" = "terminated"))]
+    state: &'static str,
+    product: SupplyProduct,
+    effective: EffectiveDate,
+    sector: SupplySector,
+    extensions: ProductExtensions<SupplyEndDetail>,
+}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SupplyProduct {
     #[schemars(with = "String", extend("format" = "uuid"))]
-    pub vertrag_id: Uuid,
+    id: Uuid,
+    #[schemars(extend("maxLength" = 64, "pattern" = r"\S"))]
+    number: String,
+}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct EffectiveDate {
+    #[schemars(extend("format" = "date"))]
+    date: String,
+    #[schemars(extend("const" = "Europe/Berlin"))]
+    zone: &'static str,
+}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SupplyEndDetail {
+    #[serde(rename = "type")]
+    #[schemars(extend("const" = mako_events::vertrag::BELIEFERUNG_BEENDET))]
+    event_type: &'static str,
+    #[schemars(with = "String", extend("format" = "uuid"))]
+    vertrag_id: Uuid,
     #[schemars(extend("const" = "ABGELAUFEN"))]
-    pub status: &'static str,
+    status: &'static str,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum SupplySector {
+    Electricity,
+    Gas,
+    Heat,
+    Water,
+    Charging,
+    Other,
+}
+
+impl SupplySector {
+    fn from_sparten(sparten: &[String]) -> Self {
+        let mut sectors = sparten.iter().map(|s| match s.as_str() {
+            "STROM" | "SOLAR" | "EEG" | "EINSPEISUNG" | "WAERMEPUMPE" | "WALLBOX" => {
+                Self::Electricity
+            }
+            "GAS" => Self::Gas,
+            "WAERME" => Self::Heat,
+            "WASSER" => Self::Water,
+            "SHARING" => Self::Electricity,
+            "EMOBILITY" => Self::Charging,
+            _ => Self::Other,
+        });
+        let first = sectors.next().unwrap_or(Self::Other);
+        if sectors.all(|sector| sector == first) {
+            first
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// A supply contract on its creation date.
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SupplyCreated<P = CreationDetail> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_reference: Option<String>,
+    #[schemars(extend("const" = "product-lifecycle@1"))]
+    profile: &'static str,
+    #[schemars(extend("const" = "created"))]
+    state: &'static str,
+    product: SupplyProduct,
+    effective: EffectiveDate,
+    sector: SupplySector,
+    extensions: ProductExtensions<P>,
+}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+struct ProductExtensions<P> {
+    #[serde(rename = "de.mako")]
+    detail: P,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    energy: Option<EnergyLocation>,
+}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+pub struct CreationDetail {
+    #[serde(rename = "type")]
+    #[schemars(extend("const" = mako_events::vertrag::ERSTELLT))]
+    event_type: &'static str,
+    #[schemars(with = "String", extend("format" = "uuid"))]
+    vertrag_id: Uuid,
+    #[schemars(extend("format" = "date-time"))]
+    created_at: String,
+}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+pub(super) struct EnergyLocation {
+    pub(super) marktlokation: String,
+}
+
+impl SupplyCreated {
+    pub(crate) fn new(
+        id: Uuid,
+        number: &str,
+        created: time::OffsetDateTime,
+        components: &[crate::pg::vertraege::InsertedKomponente],
+    ) -> anyhow::Result<Self> {
+        Ok(Self::from_contract(
+            id,
+            number,
+            created,
+            components,
+            None,
+            CreationDetail {
+                event_type: mako_events::vertrag::ERSTELLT,
+                vertrag_id: id,
+                created_at: created.format(&time::format_description::well_known::Rfc3339)?,
+            },
+        ))
+    }
+}
+
+impl<P> SupplyCreated<P> {
+    pub(super) fn from_contract(
+        id: Uuid,
+        number: &str,
+        created: time::OffsetDateTime,
+        components: &[crate::pg::vertraege::InsertedKomponente],
+        client_reference: Option<String>,
+        detail: P,
+    ) -> Self {
+        let sparten = components
+            .iter()
+            .map(|k| k.sparte.clone())
+            .collect::<Vec<_>>();
+        let location = components
+            .first()
+            .and_then(|k| k.malo_id.as_ref())
+            .filter(|malo| components.iter().all(|k| k.malo_id.as_ref() == Some(*malo)));
+        Self {
+            client_reference,
+            profile: "product-lifecycle@1",
+            state: "created",
+            product: SupplyProduct {
+                id,
+                number: number.to_owned(),
+            },
+            effective: EffectiveDate {
+                date: mako_fristen::berlin_date(created).to_string(),
+                zone: "Europe/Berlin",
+            },
+            sector: SupplySector::from_sparten(&sparten),
+            extensions: ProductExtensions {
+                detail,
+                energy: location.map(|malo| EnergyLocation {
+                    marktlokation: malo.clone(),
+                }),
+            },
+        }
+    }
+}
+
+impl mako_service::EventPayload for SupplyCreated {
+    const TYPE: &'static str = mako_events::vertrag::ERSTELLT;
+    const DATASCHEMA: Option<&'static str> = Some("urn:open-utility-stack:product-lifecycle:1");
+}
+
+pub(crate) trait LifecycleFact: mako_service::EventPayload {
+    const STATE: &'static str;
+    const WITHDRAWN: bool = false;
+}
+
+impl LifecycleFact for super::LieferbeginnBestaetigt {
+    const STATE: &'static str = "pendingActive";
+}
+
+impl LifecycleFact for Aktiv {
+    const STATE: &'static str = "active";
+}
+
+impl LifecycleFact for KuendigungWiderrufen {
+    const STATE: &'static str = "active";
+}
+
+impl LifecycleFact for Gekuendigt {
+    const STATE: &'static str = "pendingTerminate";
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProductTransition<P: LifecycleFact> {
+    #[schemars(extend("const" = "product-lifecycle@1"))]
+    profile: &'static str,
+    #[schemars(extend("const" = P::STATE))]
+    state: &'static str,
+    previous_state: PreviousState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<WithdrawalReason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_reference: Option<String>,
+    product: SupplyProduct,
+    effective: EffectiveDate,
+    sector: SupplySector,
+    extensions: ProductExtensions<super::order::NativeFact<P>>,
+}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum PreviousState {
+    Created,
+    Active,
+    PendingActive,
+    PendingTerminate,
+}
+
+impl<P: LifecycleFact> ProductTransition<P> {
+    pub(crate) fn for_location(mut self, location: Option<&str>) -> Self {
+        self.extensions.energy = location.map(|m| EnergyLocation {
+            marktlokation: m.into(),
+        });
+        self
+    }
+}
+
+impl<P: LifecycleFact> mako_service::EventPayload for ProductTransition<P> {
+    const TYPE: &'static str = P::TYPE;
+    const DATASCHEMA: Option<&'static str> = Some("urn:open-utility-stack:product-lifecycle:1");
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct WithdrawalReason {
+    #[schemars(extend("const" = "withdrawn"))]
+    code: &'static str,
+}
+
+/// Project the changed contract and its supply points in the business transaction.
+pub(crate) async fn product_transition<P: LifecycleFact>(
+    tx: &mut sqlx::PgConnection,
+    tenant: &str,
+    id: Uuid,
+    effective: time::Date,
+    previous_state: PreviousState,
+    fact: P,
+) -> anyhow::Result<ProductTransition<P>> {
+    let contract = crate::pg::vertraege::vertragsbezug(tx, id, tenant).await?;
+    let components = crate::pg::list_komponenten(&mut *tx, id).await?;
+    let sectors: Vec<_> = components.iter().map(|k| k.sparte.clone()).collect();
+    let location = components
+        .first()
+        .and_then(|k| k.malo_id.as_ref())
+        .filter(|m| components.iter().all(|k| k.malo_id.as_ref() == Some(*m)));
+    let change = ProductTransition {
+        profile: "product-lifecycle@1",
+        state: P::STATE,
+        reason: P::WITHDRAWN.then_some(WithdrawalReason { code: "withdrawn" }),
+        previous_state,
+        client_reference: contract.bestellreferenz,
+        product: SupplyProduct {
+            id,
+            number: contract.vertrags_nr,
+        },
+        effective: EffectiveDate {
+            date: effective.to_string(),
+            zone: "Europe/Berlin",
+        },
+        sector: SupplySector::from_sparten(&sectors),
+        extensions: ProductExtensions {
+            detail: super::order::NativeFact {
+                event_type: P::TYPE,
+                fact,
+            },
+            energy: location.map(|m| EnergyLocation {
+                marktlokation: m.clone(),
+            }),
+        },
+    };
+    Ok(change)
+}
+
+pub(crate) async fn transition_event<P: LifecycleFact>(
+    tx: &mut sqlx::PgConnection,
+    tenant: &str,
+    id: Uuid,
+    effective: time::Date,
+    previous_state: PreviousState,
+    fact: P,
+) -> anyhow::Result<mako_service::CloudEvent> {
+    let change = product_transition(tx, tenant, id, effective, previous_state, fact).await?;
+    Ok(super::typed_event(id, tenant, &change)?
+        .extension("partitionkey", id.to_string())
+        .extension("dataclassification", "confidential")
+        .extension("dataregulation", "GDPR")
+        .extension("datacategory", "standard"))
+}
+
+/// Ersatzversorgung starts on the component's Lieferbeginn without a checkout order.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EmergencySupplyStarted {
+    #[schemars(extend("const" = "product-lifecycle@1"))]
+    profile: &'static str,
+    #[schemars(extend("const" = "active"))]
+    state: &'static str,
+    #[schemars(extend("const" = "created"))]
+    previous_state: &'static str,
+    product: SupplyProduct,
+    effective: EffectiveDate,
+    sector: SupplySector,
+    reason: EmergencyReason,
+    extensions: ProductExtensions<super::order::NativeFact<super::ErsatzversorgungBegonnen>>,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct EmergencyReason {
+    #[schemars(extend("const" = "ersatzversorgung"))]
+    code: &'static str,
+}
+
+impl From<super::ErsatzversorgungBegonnen> for EmergencySupplyStarted {
+    fn from(fact: super::ErsatzversorgungBegonnen) -> Self {
+        Self {
+            profile: "product-lifecycle@1",
+            state: "active",
+            previous_state: "created",
+            product: SupplyProduct {
+                id: fact.vertrag.vertrag_id,
+                number: fact.vertrag.vertrags_nr.clone(),
+            },
+            effective: EffectiveDate {
+                date: fact.komponente.lieferbeginn.clone(),
+                zone: "Europe/Berlin",
+            },
+            sector: SupplySector::from_sparten(std::slice::from_ref(&fact.komponente.sparte)),
+            reason: EmergencyReason {
+                code: "ersatzversorgung",
+            },
+            extensions: ProductExtensions {
+                energy: fact
+                    .komponente
+                    .malo_id
+                    .clone()
+                    .map(|marktlokation| EnergyLocation { marktlokation }),
+                detail: super::order::NativeFact {
+                    event_type: mako_events::vertrag::ERSATZVERSORGUNG_BEGONNEN,
+                    fact,
+                },
+            },
+        }
+    }
+}
+
+impl mako_service::EventPayload for EmergencySupplyStarted {
+    const TYPE: &'static str = mako_events::vertrag::ERSATZVERSORGUNG_BEGONNEN;
+    const DATASCHEMA: Option<&'static str> = Some("urn:open-utility-stack:product-lifecycle:1");
+}
+
+impl SupplyEnded {
+    pub(crate) fn new(supply: crate::pg::vertraege::ClosedSupply) -> anyhow::Result<Self> {
+        let previous_state = match supply.previous_status.as_str() {
+            "GEKÜNDIGT" => PreviousState::PendingTerminate,
+            "AKTIV" => PreviousState::Active,
+            "TEILERFUELLUNG" => PreviousState::PendingActive,
+            "ANGELEGT" | "IN_BEARBEITUNG" => PreviousState::Created,
+            status => anyhow::bail!("cannot close a contract from {status}"),
+        };
+        Ok(Self {
+            previous_state,
+            client_reference: supply.client_reference,
+            profile: "product-lifecycle@1",
+            state: "terminated",
+            product: SupplyProduct {
+                id: supply.id,
+                number: supply.vertrags_nr,
+            },
+            effective: EffectiveDate {
+                date: supply.lieferende.to_string(),
+                zone: "Europe/Berlin",
+            },
+            sector: SupplySector::from_sparten(&supply.sparten),
+            extensions: ProductExtensions {
+                energy: supply
+                    .malo_id
+                    .map(|marktlokation| EnergyLocation { marktlokation }),
+                detail: SupplyEndDetail {
+                    event_type: mako_events::vertrag::BELIEFERUNG_BEENDET,
+                    vertrag_id: supply.id,
+                    status: "ABGELAUFEN",
+                },
+            },
+        })
+    }
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
@@ -138,7 +546,7 @@ pub struct AblaufAnkuendigung {
     pub vertrag_id: Uuid,
     pub vertrags_nr: String,
     #[schemars(with = "String", extend("format" = "uuid"))]
-    pub kunden_id: Uuid,
+    pub customer_id: Uuid,
     pub vertragsart: String,
     #[schemars(extend("format" = "date"))]
     pub vertragsende: Option<String>,
@@ -169,7 +577,7 @@ pub struct BestellungEingegangen {
     pub eingegangen_am: String,
 }
 
-#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub struct BestellungAngenommen {
     #[schemars(with = "String", extend("format" = "uuid"))]
     pub bestellung_id: Uuid,
@@ -177,7 +585,7 @@ pub struct BestellungAngenommen {
     #[schemars(with = "String", extend("format" = "uuid"))]
     pub vertrag_id: Uuid,
     #[schemars(with = "String", extend("format" = "uuid"))]
-    pub kunden_id: Uuid,
+    pub customer_id: Uuid,
     pub vertrags_nr: String,
     #[schemars(extend("format" = "date-time"))]
     pub vertragsschluss_am: String,
@@ -192,7 +600,7 @@ pub struct BestellungAbgelehnt {
     pub grund: String,
 }
 
-#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub struct Widerrufsfrist {
     #[schemars(extend("format" = "date"))]
     pub beginn: Option<String>,
@@ -202,7 +610,7 @@ pub struct Widerrufsfrist {
     pub erloeschen: String,
 }
 
-#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub struct WiderrufEingegangen {
     #[schemars(with = "String", extend("format" = "uuid"))]
     pub bestellung_id: Uuid,
@@ -212,7 +620,7 @@ pub struct WiderrufEingegangen {
     pub widerruf: Widerruf,
 }
 
-#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub struct Widerruf {
     #[schemars(with = "String", extend("format" = "uuid"))]
     pub widerruf_id: Uuid,
@@ -228,7 +636,7 @@ pub struct Widerruf {
     pub eingangsbestaetigung: Uuid,
 }
 
-#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub struct WiderrufTermine {
     #[schemars(extend("format" = "date"))]
     pub beginn: Option<String>,
@@ -329,8 +737,9 @@ impl mako_service::EventPayload for AutoerneuerungAnkuendigung {
     const TYPE: &'static str = mako_events::vertrag::AUTOERNEUERUNG_ANKUENDIGUNG;
 }
 
-impl mako_service::EventPayload for Abgeschlossen {
-    const TYPE: &'static str = mako_events::vertrag::ABGESCHLOSSEN;
+impl mako_service::EventPayload for SupplyEnded {
+    const TYPE: &'static str = mako_events::vertrag::BELIEFERUNG_BEENDET;
+    const DATASCHEMA: Option<&'static str> = Some("urn:open-utility-stack:product-lifecycle:1");
 }
 
 impl mako_service::EventPayload for AblaufAnkuendigung {
@@ -355,4 +764,34 @@ impl mako_service::EventPayload for WiderrufEingegangen {
 
 impl mako_service::EventPayload for TarifwechselGeplant {
     const TYPE: &'static str = mako_events::vertrag::TARIFWECHSEL_GEPLANT;
+}
+
+#[cfg(test)]
+mod supply_sector_tests {
+    use super::SupplySector;
+
+    #[test]
+    fn supplier_tariffs_and_charging_services_use_their_own_sector() {
+        for (sparten, expected) in [
+            (
+                vec![
+                    "SOLAR",
+                    "WAERMEPUMPE",
+                    "WALLBOX",
+                    "EEG",
+                    "EINSPEISUNG",
+                    "STROM",
+                ],
+                SupplySector::Electricity,
+            ),
+            (vec!["GAS"], SupplySector::Gas),
+            (vec!["WAERME"], SupplySector::Heat),
+            (vec!["EMOBILITY"], SupplySector::Charging),
+            (vec!["GAS", "STROM"], SupplySector::Other),
+            (vec!["HEMS", "ENERGIEDIENSTLEISTUNG"], SupplySector::Other),
+        ] {
+            let sparten = sparten.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            assert_eq!(SupplySector::from_sparten(&sparten), expected);
+        }
+    }
 }

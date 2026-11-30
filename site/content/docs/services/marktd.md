@@ -1383,7 +1383,7 @@ transaction of the write that caused it, and delivered by the shared webhook
 module — see [Webhooks](#webhooks). The ordering key is the Marktlokation,
 else the Messlokation: a delivery waits while an earlier event about the same
 MaLo is outstanding to the same endpoint, and events about other MaLos never
-wait. Every envelope carries the `marktsparte` and `marktrole` extensions; an
+wait. Events can carry `marktsparte` and `marktrole` for routing. An
 event without `marktsparte` whose `data` names a `sparte` carries that one.
 
 The other mako services receive marktd's events as **config-owned endpoints**,
@@ -1458,9 +1458,11 @@ Source: `urn:mako:marktd:tenant:{tenant}`.
 | `de.mako.markt.versorgung.eog-begonnen` | `malo_id` | 55013/44013 completed | `processd`, ERP |
 | `de.mako.markt.mmma.import.success` · `.failed` | year-month | Monthly MMM import | `netzbilanzd`, `invoicd`; operator |
 
-Relayed from makod unchanged: `de.mako.engine.process.initiated`,
-`de.mako.engine.process.answered`, `de.mako.engine.process.completed`, `de.mako.engine.process.failed`,
-`de.mako.engine.aperak.accepted`, `de.mako.engine.aperak.rejected`, `de.mako.engine.antwortfrist.abgelaufen`.
+For a makod notification, marktd publishes a fresh event ID under its configured
+tenant. It keeps the event type, occurrence time, payload, schema and subject.
+A signed request whose `webhook-id` differs from the event ID receives HTTP 400.
+When makod omits the subject, marktd uses the incoming ID. Subscriber routing
+uses market fields derived by marktd.
 
 | Extension | Meaning |
 |---|---|

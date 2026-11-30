@@ -218,7 +218,10 @@ pub fn scan_source_with(
     let mut out = Vec::new();
     if !mako_service {
         for (i, l) in lines.iter().enumerate() {
-            if l.contains("\"specversion\":") || l.contains("\"specversion\" :") {
+            if l.contains("\"specversion\":")
+                || l.contains("\"specversion\" :")
+                || l.trim_start().starts_with("specversion: \"")
+            {
                 out.push(Finding {
                     line: i + 1,
                     what: "a hand-built CloudEvent envelope (`\"specversion\"`) — build it with \
@@ -649,6 +652,12 @@ fn send() {
 "#;
         assert_eq!(lines(src, false, true), vec![4]);
         assert!(lines(src, true, false).is_empty());
+        let typed = "fn build() -> Envelope {
+    Envelope {
+        specversion: \"1.0\",
+    }
+}";
+        assert_eq!(lines(typed, false, true), vec![3]);
         // A doc example and a test fixture are not production code.
         let doc = "/// \"specversion\": \"1.0\",\nfn f() {}\n";
         assert!(lines(doc, false, true).is_empty());

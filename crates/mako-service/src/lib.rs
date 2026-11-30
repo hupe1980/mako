@@ -27,7 +27,7 @@
 //! - [`metrics`] — Prometheus `/metrics` handler + middleware (feature-gated: `metrics`)
 //! - [`rate_limit`] — Tower rate-limiter config (feature-gated: `rate-limit`)
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 #![warn(clippy::pedantic)]
 #![allow(
     clippy::missing_errors_doc,
@@ -53,6 +53,7 @@ pub mod headers;
 pub mod health;
 pub mod http;
 pub mod json;
+pub mod market_reference;
 pub mod mcp_snapshot;
 pub mod openapi;
 pub mod page;

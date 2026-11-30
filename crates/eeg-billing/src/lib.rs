@@ -85,7 +85,7 @@
 //! assert_eq!(out.status, SettlementStatus::Calculated);
 //! assert_eq!(out.settlement_eur, Some(d("8.51")));
 //! ```
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 pub mod aw_reductions;
 pub mod biomasse;

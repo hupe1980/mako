@@ -1,5 +1,6 @@
 //! Axum router and startup logic for `edmd`.
 
+use crate::calendar::meter_duration;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -518,13 +519,25 @@ pub async fn build(cfg: RunConfig) -> anyhow::Result<Router> {
                 .map_or(3_600, |a| a.maintenance_interval_secs),
         ));
         vec![
-            reads_store.admin().maintenance().interval(period).spawn(),
-            typ2_store.admin().maintenance().interval(period).spawn(),
+            reads_store
+                .admin()
+                .maintenance()
+                .interval(meter_duration(period))
+                .spawn(),
+            typ2_store
+                .admin()
+                .maintenance()
+                .interval(meter_duration(period))
+                .spawn(),
             // The Zählerstandsgang tiers too: a quarter-hourly ZSG is the same
             // volume as the Lastgang it produces, and settling one while the
             // other grows unbounded in the hot tier is not a decision anyone
             // made.
-            zsg_store.admin().maintenance().interval(period).spawn(),
+            zsg_store
+                .admin()
+                .maintenance()
+                .interval(meter_duration(period))
+                .spawn(),
         ]
     } else {
         Vec::new()

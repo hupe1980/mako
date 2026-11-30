@@ -707,7 +707,13 @@ async fn zustellung(
 ) -> BillingResult<(serde_json::Value, Vec<String>)> {
     let contact = deps
         .vertragd
-        .get_supply_contract(&row.malo_id, &row.lf_mp_id, row.period_from, row.period_to)
+        .get_supply_contract(
+            &row.malo_id,
+            &row.lf_mp_id,
+            row.period_from,
+            row.period_to,
+            false,
+        )
         .await?
         .and_then(|v| v.rechnungsempfaenger);
     let mut channels = vec!["PORTAL".to_owned()];
@@ -821,6 +827,18 @@ pub async fn deliver_record(
         return issue_and_deliver_bescheid(pool, deps, id, &row).await;
     }
     let (row, model) = record_with_model(pool, cfg, id).await?;
+    if let Some(previous) = row.replaces_record_id {
+        let cancellation: Uuid = sqlx::query_scalar(
+            "SELECT id FROM billing_records WHERE tenant=$1 AND original_record_id=$2 AND is_correction",
+        )
+        .bind(&cfg.tenant)
+        .bind(previous)
+        .fetch_one(pool)
+        .await?;
+        let (storno, credit) = record_with_model(pool, cfg, cancellation).await?;
+        // Both issue requests use immutable document numbers, including after a partial delivery.
+        issue_and_deliver(pool, deps, cancellation, &storno, &credit).await?;
+    }
     issue_and_deliver(pool, deps, id, &row, &model).await
 }
 

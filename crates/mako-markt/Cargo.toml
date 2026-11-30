@@ -23,7 +23,6 @@ marktd-client = ["dep:reqwest"]
 
 [dependencies]
 mako-fristen = { workspace = true }
-mako-events  = { workspace = true }
 
 rubo4e      = { workspace = true }
 serde       = { workspace = true }
@@ -32,9 +31,7 @@ serde_json  = { workspace = true }
 thiserror   = { workspace = true }
 time        = { workspace = true }
 uuid        = { workspace = true }
-# reqwest: HTTP *client* only — no server framework dependency.
-# Gated behind the `makod-client` feature so library users that don't call
-# makod don't pay the binary-size and compile-time cost of reqwest.
+# Only the optional makod-client and marktd-client features enable HTTP.
 reqwest     = { version = "0.13", default-features = false, features = ["json", "rustls", "query"], optional = true }
 tokio       = { version = "1", features = ["sync", "rt", "time", "macros"] }
 tracing     = { version = "0.1", default-features = false, features = ["log", "attributes"] }

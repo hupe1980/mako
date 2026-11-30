@@ -12,18 +12,21 @@ caller.
 
 ## Example
 
+With the `client` feature, pass the configured directory client and the provider’s trusted EMT.API keys.
+
 ```rust,no_run
-use energy_api::directory::DirectoryServiceClient;
+use energy_api::{directory::DirectoryServiceClient, transport::jws::RecordVerifyingKey};
 use url::Url;
 
-let base = Url::parse("https://verzeichnisdienst.example.de/")?;
-let client = DirectoryServiceClient::new_insecure(base)?;
-// The provider's EMT.API signature key, obtained from the issuing Sub-CA: the
-// record is returned only when its JWS verifies against it.
-let record = client
-    .get_record("1234567890723", "controlMeasuresV1", 1, &[provider_key])
-    .await?;
-println!("{}", record.url);
+async fn control_endpoint(
+    directory: &DirectoryServiceClient,
+    provider_keys: &[RecordVerifyingKey],
+) -> Result<Url, energy_api::Error> {
+    let record = directory
+        .get_record("1234567890723", "controlMeasuresV1", 1, provider_keys)
+        .await?;
+    Ok(record.url)
+}
 ```
 
 ## What it covers
@@ -35,10 +38,6 @@ println!("{}", record.url);
 | `wimOrder` | NB ↔ MSB | iMS Universalbestellprozess, PIDs 11021–11023 |
 | `directory` | all | Verzeichnisdienst — endpoint discovery by the provider's MP-ID |
 
-- `server` — one `router(state)` per API (`control_measures`, `malo_ident`,
-  `wim_order`, `directory::server`).
-- `client` — the MaLo-Ident callbacks; `directory` — the Verzeichnisdienst
-  client, every record verified (`directory::verify_record`).
 - Content signing (TR-03116-3, RFC 8785 canonical JSON; RzÜ API-Webdienste 1.2
   Kap. 3.3) and JWS verification are always compiled: a request is signed
   exactly when the client has a signing key.
@@ -58,7 +57,7 @@ UTILTS bleibt damit erhalten". The `2.0.0` tag of `EDI-Energy/api-electricity`
 | `server` | Axum router factories |
 | `websocket` | Verzeichnisdienst subscriptions (tokio-tungstenite); a pushed record that does not verify arrives as an `Err` |
 
-None is on by default: `cargo add energy-api --features client,server`.
+For Control Measures v1 models alone, use `cargo add energy-api`. Enable `client`, `server` or `websocket` for the transports you use.
 
 ## Sources
 

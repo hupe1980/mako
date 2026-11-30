@@ -776,7 +776,7 @@ async fn a_rolled_back_ingest_leaves_neither_marker_nor_projection_nor_outbox() 
     assert_eq!(evts.len(), 1, "an announce emits versorgung.changed");
     assert_eq!(evts[0].ce_type, mako_events::markt::VERSORGUNG_CHANGED);
     assert_eq!(
-        evts[0].marktsparte.as_deref(),
+        evts[0].extensions.marktsparte.as_deref(),
         Some("STROM"),
         "55001 is a Strom PID, so the sparten subscription filter can match it"
     );
@@ -787,11 +787,12 @@ async fn a_rolled_back_ingest_leaves_neither_marker_nor_projection_nor_outbox() 
     );
     marktd::outbox::enqueue(
         &mut tx,
-        &mako_markt::cloudevents::MarktEvent::new(
+        &marktd::events::markt_event(
             TENANT,
             mako_events::mako::PROCESS_INITIATED,
             MALO.to_owned(),
             serde_json::json!({}),
+            Default::default(),
         ),
     )
     .await
@@ -2078,7 +2079,7 @@ const GAS_LFN: &str = "9870012345678";
 async fn project_all(
     pool: &PgPool,
     events: Vec<(&'static str, u32, serde_json::Value)>,
-) -> Vec<mako_markt::cloudevents::MarktEvent> {
+) -> Vec<marktd::events::MarktEvent> {
     project_from(pool, events, uuid::Uuid::new_v4()).await
 }
 
@@ -2086,7 +2087,7 @@ async fn project_from(
     pool: &PgPool,
     events: Vec<(&'static str, u32, serde_json::Value)>,
     origin: uuid::Uuid,
-) -> Vec<mako_markt::cloudevents::MarktEvent> {
+) -> Vec<marktd::events::MarktEvent> {
     let mut tx = pool.begin().await.expect("begin");
     let mut derived = Vec::new();
     for (ce_type, pid, data) in events {

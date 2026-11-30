@@ -21,6 +21,53 @@ use crate::profile::Probe;
 use crate::report::{Reason, Report};
 use crate::suite::{Ctx, Suite};
 
+pub(crate) struct EventSchema {
+    uri: String,
+    profile_uris: BTreeMap<String, String>,
+    validator: jsonschema::Validator,
+}
+
+impl EventSchema {
+    pub(crate) fn compile(schema: &Value) -> anyhow::Result<Self> {
+        let uri = schema
+            .get("x-dataschema")
+            .unwrap_or(&schema["$id"])
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("event schema needs a URI"))?
+            .to_owned();
+        let validator = jsonschema::draft202012::options()
+            .should_validate_formats(true)
+            .build(schema)
+            .map_err(|error| anyhow::anyhow!("invalid event schema {uri}: {error}"))?;
+        let profile_uris = schema
+            .get("x-dataschemas")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Self {
+            uri,
+            profile_uris,
+            validator,
+        })
+    }
+
+    fn matches(&self, event: &Value) -> bool {
+        let expected = if self.profile_uris.is_empty() || event["data"].get("profile").is_none() {
+            &self.uri
+        } else if let Some(uri) = event["data"]["profile"]
+            .as_str()
+            .and_then(|p| self.profile_uris.get(p))
+        {
+            uri
+        } else {
+            return false;
+        };
+        event["dataschema"].as_str() == Some(expected.as_str())
+            && self.validator.is_valid(&event["data"])
+    }
+}
+
 /// One delivery as it arrived.
 struct Delivery {
     headers: HeaderMap,
@@ -283,7 +330,7 @@ fn judge_envelope(secret: &str, d: &Delivery) -> Result<Value, String> {
 fn judge_replay(
     report: &Report,
     declared: &[&str],
-    schemas: &BTreeMap<&str, jsonschema::Validator>,
+    schemas: &BTreeMap<&str, EventSchema>,
     secret: &str,
     deliveries: &[Delivery],
     overflow: bool,
@@ -303,9 +350,7 @@ fn judge_replay(
             invalid = true;
             continue;
         }
-        let valid = schemas
-            .get(ty)
-            .is_none_or(|schema| schema.is_valid(&event["data"]));
+        let valid = schemas.get(ty).is_none_or(|schema| schema.matches(&event));
         *seen.entry(ty.into()).or_insert(true) &= valid;
     }
     if invalid {
@@ -324,9 +369,10 @@ fn judge_replay(
             (None, _) => report.skipped(probe, Reason::DeliveryUnobserved),
             (Some(_), false) => report.skipped(probe, Reason::SchemaUnavailable),
             (Some(true), true) => report.held(probe),
-            (Some(false), true) => {
-                report.broken(probe, "event data does not satisfy the published schema")
-            }
+            (Some(false), true) => report.broken(
+                probe,
+                "event dataschema or data does not match the published contract",
+            ),
         }
     }
 }
@@ -396,7 +442,7 @@ mod tests {
         let body = Bytes::from(
             json!({
                 "specversion": "1.0", "type": ty, "source": "urn:mako:test",
-                "id": id, "data": data
+                "id": id, "data": data, "dataschema": "urn:test:integer"
             })
             .to_string(),
         );
@@ -434,6 +480,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_shared_event_type_requires_the_uri_of_its_actual_payload() {
+        let schema = EventSchema::compile(&json!({"$id":"urn:test:producer", "x-dataschemas":{
+            "order@1":"urn:test:order", "product@1":"urn:test:product"
+        },"type":"object"}))
+        .unwrap();
+        let mut event = json!({"dataschema":"urn:test:order","data":{"profile":"order@1"}});
+        assert!(schema.matches(&event));
+        event["data"]["profile"] = json!("product@1");
+        assert!(!schema.matches(&event));
+        event["dataschema"] = json!("urn:test:product");
+        assert!(schema.matches(&event));
+        event["data"]["profile"] = json!("unknown");
+        assert!(!schema.matches(&event));
+    }
+
+    #[test]
+    fn a_shared_profile_requires_its_exact_uri_and_a_valid_calendar_date() {
+        let schema = EventSchema::compile(&json!({"$id":"urn:test:producer", "x-dataschema":"urn:test:profile:1", "type":"string", "format":"date"})).unwrap();
+        assert!(schema.matches(&json!({"dataschema":"urn:test:profile:1","data":"2024-02-29"})));
+        assert!(!schema.matches(&json!({"dataschema":"urn:test:producer","data":"2024-02-29"})));
+        assert!(!schema.matches(&json!({"dataschema":"urn:test:profile:1","data":"2025-02-29"})));
+    }
+
     #[tokio::test]
     async fn a_late_invalid_occurrence_fails_its_previously_held_schema() {
         let (tx, mut rx) = mpsc::channel(2);
@@ -460,7 +530,7 @@ mod tests {
         });
         let schemas = [(
             "de.mako.test",
-            jsonschema::draft202012::new(&json!({"type":"integer"})).unwrap(),
+            EventSchema::compile(&json!({"$id":"urn:test:integer","type":"integer"})).unwrap(),
         )]
         .into();
         judge_replay(

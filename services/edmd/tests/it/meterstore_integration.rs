@@ -722,7 +722,7 @@ async fn gdpr_erasure_unlinks_the_ingest_registered_subject() {
 
     // Ingest registered the MaLo as an erasure subject.
     let subject = registry
-        .lookup(&natural, OffsetDateTime::now_utc(), Sparte::Strom)
+        .lookup(&natural, metering::prelude::Timestamp::now(), Sparte::Strom)
         .await
         .expect("lookup")
         .expect("ingest registers the MaLo as a subject");
@@ -735,14 +735,14 @@ async fn gdpr_erasure_unlinks_the_ingest_registered_subject() {
             &subject,
             "Art. 17 request",
             "dpo",
-            OffsetDateTime::now_utc(),
+            metering::prelude::Timestamp::now(),
         )
         .await
         .expect("erase subject");
 
     assert!(
         registry
-            .lookup(&natural, OffsetDateTime::now_utc(), Sparte::Strom)
+            .lookup(&natural, metering::prelude::Timestamp::now(), Sparte::Strom)
             .await
             .expect("lookup after erasure")
             .is_none(),
@@ -785,7 +785,7 @@ async fn erasure_unlinks_every_retention_epoch_of_one_identifier() {
             &natural,
             "Art. 17 request",
             "dpo",
-            OffsetDateTime::now_utc(),
+            metering::prelude::Timestamp::now(),
         )
         .await
         .expect("erase every epoch");
@@ -816,7 +816,7 @@ async fn an_erased_identifier_cannot_be_registered_again() {
     store
         .subject_registry()
         .expect("registry")
-        .register(&natural, t, Sparte::Strom)
+        .register(&natural, meter_instant(t), Sparte::Strom)
         .await
         .expect("register the subject");
     store
@@ -826,7 +826,7 @@ async fn an_erased_identifier_cannot_be_registered_again() {
             &natural,
             "Art. 17 request",
             "dpo",
-            OffsetDateTime::now_utc(),
+            metering::prelude::Timestamp::now(),
         )
         .await
         .expect("erase the subject");
@@ -843,7 +843,7 @@ async fn an_erased_identifier_cannot_be_registered_again() {
     store
         .subject_registry()
         .expect("registry")
-        .register(&natural, t, Sparte::Strom)
+        .register(&natural, meter_instant(t), Sparte::Strom)
         .await
         .expect_err("a replaying pipeline must not resurrect an erased linkage");
     let mut replay = read("51238696012", t, "1.25", Sparte::Strom, "1-1:1.29.0");
@@ -2818,7 +2818,7 @@ async fn erasure_unlinks_the_esa_typ2_store_as_well() {
             &meterstore::SubjectRef::new(subject).expect("subject ref"),
             "DSGVO Art. 17",
             "test",
-            OffsetDateTime::now_utc(),
+            metering::prelude::Timestamp::now(),
         )
         .await
         .expect("erase the subject");
@@ -3021,7 +3021,7 @@ async fn erasure_unlinks_the_zaehlerstandsgang() {
         .expect("the Zählerstandsgang store has a subject registry");
     let natural = edmd::store::subject_natural_id(tenant, malo);
     let subject = registry
-        .lookup(&natural, OffsetDateTime::now_utc(), Sparte::Strom)
+        .lookup(&natural, metering::prelude::Timestamp::now(), Sparte::Strom)
         .await
         .expect("lookup")
         .expect("storing a Zählerstand registers the MaLo as a subject");
@@ -3033,14 +3033,14 @@ async fn erasure_unlinks_the_zaehlerstandsgang() {
             &subject,
             "Art. 17 request",
             "dpo",
-            OffsetDateTime::now_utc(),
+            metering::prelude::Timestamp::now(),
         )
         .await
         .expect("erase subject");
 
     assert!(
         registry
-            .lookup(&natural, OffsetDateTime::now_utc(), Sparte::Strom)
+            .lookup(&natural, metering::prelude::Timestamp::now(), Sparte::Strom)
             .await
             .expect("lookup")
             .is_none(),
@@ -3127,11 +3127,11 @@ async fn a_completed_ablesung_reaches_the_reading_store() {
 
     // The SLP billing path: the difference between two annual readings.
     let start = metering::series::reading::MeterReading::measured(
-        stored[0].read_at,
+        meter_instant(stored[0].read_at),
         stored[0].zaehlerstand,
     );
     let end = metering::series::reading::MeterReading::measured(
-        stored[1].read_at,
+        meter_instant(stored[1].read_at),
         stored[1].zaehlerstand,
     );
     let consumption = metering::series::reading::consumption_between(
@@ -3298,8 +3298,8 @@ async fn the_portfolio_aggregate_does_not_double_count_a_dual_tariff_prosumer() 
         .iter()
         .map(|r| {
             let iv = metering::MeterInterval::new(
-                base,
-                base + Duration::hours(1),
+                meter_instant(base),
+                meter_instant(base + Duration::hours(1)),
                 value_of(r),
                 QualityFlag::Measured,
             )
@@ -3777,10 +3777,13 @@ async fn settlement_replay_holds_the_original_assertion_and_each_intervals_prove
     let boundary = time::macros::datetime!(2026-07-21 00:00 UTC);
     repo.store()
         .admin()
-        .archive(boundary + Duration::weeks(1), 4)
+        .archive(meter_instant(boundary + Duration::weeks(1)), 4)
         .await
         .unwrap();
-    assert_eq!(repo.store().watermark().await.unwrap().get(), boundary);
+    assert_eq!(
+        repo.store().watermark().await.unwrap().get(),
+        meter_instant(boundary)
+    );
     let mut archived_conflict = replay.clone();
     archived_conflict.quality = QualityFlag::Estimated;
     let err = repo
@@ -3817,10 +3820,13 @@ async fn settlement_refuses_partial_tier_and_precision_corrections() {
     repo.store_reads(validated(samples.to_vec())).await.unwrap();
     repo.store()
         .admin()
-        .archive(hot + Duration::weeks(1), 4)
+        .archive(meter_instant(hot + Duration::weeks(1)), 4)
         .await
         .unwrap();
-    assert_eq!(repo.store().watermark().await.unwrap().get(), hot);
+    assert_eq!(
+        repo.store().watermark().await.unwrap().get(),
+        meter_instant(hot)
+    );
     let change = |r: &MeterRead| CorrectionRecord {
         malo_id: r.malo_id.clone(),
         obis_code: r.obis_code.clone(),
@@ -4053,4 +4059,8 @@ async fn settlement_typ2_keeps_the_subscription_and_transport_for_each_interval(
         .unwrap()
         .is_empty()
     );
+}
+
+fn meter_instant(at: OffsetDateTime) -> metering::prelude::Timestamp {
+    metering::prelude::Timestamp::from_nanosecond(at.unix_timestamp_nanos()).unwrap()
 }

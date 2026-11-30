@@ -307,13 +307,15 @@ async fn mount_inbox_with(clients: As4Clients, loopback: &Loopback, dispatch: bo
     let dispatcher = if dispatch {
         // 55001 — Anmeldung Lieferbeginn (LF → NB), spawn-capable on the NB side.
         pid_router.register(55001, "gpke-supplier-change");
+        pid_router.register(21029, "wim-ersteinbau");
         Some(Arc::new(
             makod::ingest_dispatcher::EdifactIngestDispatcher::new(
                 Arc::new(store.clone()),
                 store.as_snapshot_store(),
                 100,
                 tenant,
-            ),
+            )
+            .with_mp_id_registry(Arc::clone(&registry)),
         ))
     } else {
         None
@@ -330,12 +332,20 @@ async fn mount_inbox_with(clients: As4Clients, loopback: &Loopback, dispatch: bo
         dispatcher,
         contrl_ack: None,
     });
-    let handler = Arc::new(BdewAs4IngestHandler::new(
+    let mut handler = BdewAs4IngestHandler::new(
         state,
         OWN,
         clients.clone(),
-        As4Evidence::new(store.clone(), mako_engine::ids::TenantId::from_tenant(OWN)),
-    ));
+        As4Evidence::new(store.clone(), tenant),
+    );
+    if dispatch {
+        handler = handler.with_contrl_ack(Arc::new(makod::contrl_ack::ContrlAckService::new(
+            Arc::new(store.clone()),
+            tenant,
+            registry,
+        )));
+    }
+    let handler = Arc::new(handler);
     let lose_settlement = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let dedup = RecordingDedup {
         lose_settlement: Arc::clone(&lose_settlement),
@@ -762,6 +772,121 @@ async fn each_local_recipient_claims_its_own_delivery() {
         second.claim("transmission").await.unwrap(),
         Claim::Claimed(_)
     ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_notices_in_one_delivery_keep_their_deadlines_on_redelivery() {
+    use mako_engine::{deadline::DeadlineStore as _, outbox::OutboxStore as _};
+
+    let pki = Pki::new();
+    let network = Loopback::new();
+    let inbox = mount_inbox(&pki, &network, UnbekannteAbsender::NurKonfigurierte, true).await;
+    let partner = pki.counterparty(&pki.partner, &network);
+    let destination = pki.own.partner(OWN_URL);
+    let mut first_deadlines = std::collections::BTreeMap::new();
+
+    for (delivery, members) in [
+        ("A1", &[("1", "DOC1"), ("2", "DOC2")][..]),
+        ("A2", &[("3", "DOC1")][..]),
+        ("A2", &[("3", "DOC1")][..]),
+    ] {
+        let mut wire =
+            format!("UNB+UNOC:3+{PARTNER}:500+{OWN_MSB}:500+261101:1200+{delivery}'").into_bytes();
+        for &(unh, document) in members {
+            wire.extend(
+                edi_energy::builders::IftstaBuilder::new(edi_energy::Release::new("2.1"))
+                    .sender(PARTNER)
+                    .receiver(OWN_MSB)
+                    .message_ref(unh)
+                    .document_id(document)
+                    .document_code("Z09")
+                    .document_date("202611011200")
+                    .pruefidentifikator(21029)
+                    .vorgangsnummer("1")
+                    .meldepunkt("DE0004096999000000000000000000009")
+                    .status("Z19", "Z17")
+                    .leistungsbeginn("20270101")
+                    .serialize()
+                    .unwrap(),
+            );
+        }
+        wire.extend(format!("UNZ+{}+{delivery}'", members.len()).bytes());
+        let receipt = partner
+            .send(push(&destination, wire, delivery))
+            .await
+            .unwrap();
+        assert_eq!(
+            receipt.evidence().message_id(),
+            format!("{delivery}@partner.test")
+        );
+        {
+            let reasons = inbox.sink.reasons.lock().unwrap();
+            assert!(reasons.is_empty(), "{reasons:?}");
+        }
+        let queued = inbox.store.pending_now(50).await.unwrap();
+        assert!(
+            queued
+                .iter()
+                .all(|entry| entry.message_type.as_ref() != "CONTRL")
+        );
+        let mut notices = std::collections::BTreeMap::new();
+        for notice in queued
+            .iter()
+            .filter(|entry| entry.message_type.as_ref() == "ProcessInitiated")
+        {
+            let document = notice.payload["vorabinformation_ref"].as_str().unwrap();
+            let deadlines = inbox
+                .store
+                .as_deadline_store()
+                .for_stream(&notice.stream_id)
+                .await
+                .unwrap();
+            let answer: Vec<_> = deadlines
+                .iter()
+                .filter(|d| d.label() == mako_wim::ersteinbau::ANTWORT_WINDOW_LABEL)
+                .collect();
+            assert_eq!(answer.len(), 1);
+            assert!(
+                notices
+                    .insert(
+                        document.to_owned(),
+                        (
+                            notice.stream_id.clone(),
+                            answer[0].deadline_id(),
+                            answer[0].due_at()
+                        )
+                    )
+                    .is_none()
+            );
+        }
+        assert_eq!(
+            notices.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["DOC1", "DOC2"]
+        );
+        assert_ne!(notices["DOC1"].0, notices["DOC2"].0);
+        if delivery == "A1" {
+            let first_receipt = time::OffsetDateTime::from(receipt.timestamp().unwrap());
+            let due = mako_fristen::antwort::antwort_deadline(21029, first_receipt).unwrap();
+            assert!(notices.values().all(|(_, _, at)| *at == due));
+            first_deadlines = notices;
+        } else {
+            assert_eq!(notices, first_deadlines);
+        }
+        let mut acknowledgements: Vec<_> = queued
+            .iter()
+            .filter(|entry| entry.message_type.as_ref() == "APERAK")
+            .map(|entry| entry.payload["orig_message_ref"].as_str().unwrap())
+            .collect();
+        acknowledgements.sort_unstable();
+        assert_eq!(
+            acknowledgements,
+            if delivery == "A1" {
+                &["1", "2"][..]
+            } else {
+                &["1", "2", "3"][..]
+            }
+        );
+    }
 }
 
 /// A correctly signed interchange from a pinned partner, addressed to us,

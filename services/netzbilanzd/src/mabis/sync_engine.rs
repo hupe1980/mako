@@ -960,19 +960,19 @@ impl SyncEngine {
 
         let mut intervals: Vec<metering::MeterInterval> = Vec::with_capacity(entries.len());
         for iv in entries {
-            let (Some(from), Some(to)) = (
-                iv["start"]
+            let instant = |field: &str| -> Result<metering::prelude::Timestamp> {
+                let raw = iv[field]
                     .as_str()
-                    .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok()),
-                iv["end"]
-                    .as_str()
-                    .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok()),
-            ) else {
-                continue;
+                    .with_context(|| format!("edmd /energy/{malo_id} missing interval {field}"))?;
+                let at = OffsetDateTime::parse(raw, &Rfc3339)
+                    .with_context(|| format!("edmd /energy/{malo_id} invalid interval {field}"))?;
+                metering::prelude::Timestamp::from_nanosecond(at.unix_timestamp_nanos())
+                    .context("interval outside metering calendar")
             };
-            let Some(value) = Self::parse_decimal(&iv["kwh"]) else {
-                continue;
-            };
+            let from = instant("start")?;
+            let to = instant("end")?;
+            let value = Self::parse_decimal(&iv["kwh"])
+                .with_context(|| format!("edmd /energy/{malo_id} invalid interval kWh"))?;
             let quality = iv["quality"]
                 .as_str()
                 .and_then(|q| q.parse().ok())
@@ -1647,10 +1647,24 @@ mod lastgang_tests {
         assert_eq!(intervals[0].value(), Decimal::new(125, 1));
         assert_eq!(intervals[0].quality(), metering::QualityFlag::Measured);
         assert_eq!(
-            intervals[0].to(),
-            time::macros::datetime!(2026-06-01 00:15:00 UTC),
+            intervals[0].to().as_nanosecond(),
+            time::macros::datetime!(2026-06-01 00:15:00 UTC).unix_timestamp_nanos(),
             "the interval's own end, not an assumed grid"
         );
+    }
+
+    #[test]
+    fn a_defective_slot_refuses_the_entire_series() {
+        let valid = slot("2026-06-01T00:00:00Z", "2026-06-01T00:15:00Z", "1");
+        for field in ["start", "end", "kwh"] {
+            let mut defective = valid.clone();
+            defective[field] = serde_json::json!("invalid");
+            let data = series(serde_json::json!([valid, defective]));
+            assert!(
+                SyncEngine::parse_energy_series("51238696012", &data).is_err(),
+                "{field}"
+            );
+        }
     }
 
     /// A MaLo with no Bezugs-series would otherwise look like a MaLo without

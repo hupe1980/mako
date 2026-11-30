@@ -11,7 +11,6 @@
 use en16931::identifier::Identifier;
 use en16931::invoice::{Code, Contact, Party, PostalAddress};
 use energy_billing::Invoice;
-use energy_billing::en16931_map::{EN16931_SPEC_ID, XRECHNUNG_SPEC_ID};
 
 use crate::config::BillingdConfig;
 
@@ -206,7 +205,7 @@ pub fn pruefe_empfaengerland(invoice: &Invoice) -> crate::error::BillingResult<(
 /// writing — [`render_xrechnung_cii`] refuses to emit a rejectable file.
 #[must_use]
 pub fn validate(model: &en16931::Invoice) -> en16931::validation::ValidationReport {
-    if model.specification_id.as_deref() == Some(XRECHNUNG_SPEC_ID) {
+    if model.specification_id.as_deref() == Some(en16931::profiles::XRECHNUNG.specification_id) {
         en16931::profiles::XRECHNUNG.validate(model)
     } else {
         en16931::validation::validate(model)
@@ -266,7 +265,11 @@ pub fn build(
     invoice: &Invoice,
     cfg: &BillingdConfig,
 ) -> Result<en16931::Invoice, energy_billing::EngineError> {
-    let mut model = invoice.to_en16931(EN16931_SPEC_ID, seller_party(cfg), buyer_party(invoice))?;
+    let mut model = invoice.to_en16931(
+        &en16931::profiles::EN16931,
+        seller_party(cfg),
+        buyer_party(invoice),
+    )?;
     model.business_process = Some(BUSINESS_PROCESS.to_owned());
     if let Some(iban) = cfg.seller_iban.clone() {
         model.payment = Some(en16931::invoice::PaymentInstructions {
@@ -462,7 +465,7 @@ pub fn with_buyer_reference(mut model: en16931::Invoice, leitweg_id: &str) -> en
     // BT-10 is the last term XRechnung needs that a retail document cannot have,
     // so this is the point the document may honestly claim the CIUS. Everything
     // before it declares plain EN 16931 — see `build`.
-    model.specification_id = Some(XRECHNUNG_SPEC_ID.to_owned());
+    model.specification_id = Some(en16931::profiles::XRECHNUNG.specification_id.to_owned());
     model
 }
 

@@ -272,7 +272,7 @@ fn sha256_of(path: &Path) -> std::io::Result<String> {
     let bytes = std::fs::read(path)?;
     let mut h = Sha256::new();
     h.update(&bytes);
-    Ok(format!("{:x}", h.finalize()))
+    Ok(hex::encode(h.finalize()))
 }
 
 // ── Reconciliation ───────────────────────────────────────────────────────────
@@ -596,7 +596,7 @@ pub fn run(workspace_root: &Path, args: &[String]) -> bool {
                             title: doc.title.trim().to_owned(),
                             valid_from: doc.valid_from.clone(),
                             valid_to: doc.valid_to.clone(),
-                            sha256: format!("{:x}", h.finalize()),
+                            sha256: hex::encode(h.finalize()),
                             correction_date: doc.correction_date.clone(),
                         },
                     );

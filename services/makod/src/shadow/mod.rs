@@ -147,10 +147,8 @@ impl As4Sender for Capture {
             return Ok(());
         }
         let effect = if let Some(event) = crate::erp_adapter::erp_event(msg) {
-            match event {
-                Ok(event) => {
-                    json!({"kind": "erp", "event": crate::erp_adapter::cloud_event_json(&event)})
-                }
+            match event.and_then(crate::erp_adapter::cloud_event_json) {
+                Ok(event) => json!({"kind": "erp", "event": event}),
                 Err(err) => json!({"kind": "refused", "reason": err.to_string()}),
             }
         } else if matches!(

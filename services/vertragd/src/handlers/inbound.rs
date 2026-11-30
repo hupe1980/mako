@@ -65,20 +65,19 @@ pub async fn cloud_event(
     let ce: serde_json::Value = serde_json::from_slice(&body)
         .map_err(|e| ApiError::bad_request(format!("malformed CloudEvent: {e}")))?;
 
-    // `id` is the inbox primary key. A default of "" lets the first id-less
-    // event occupy that key and every later one look like its duplicate, so
-    // all of them would be dropped in silence.
-    let ce_id = ce
-        .get("id")
-        .and_then(serde_json::Value::as_str)
-        .filter(|s| !s.is_empty())
+    let (source, ce_id) = event_identity(&ce)?;
+    let ce_type = ce["type"]
+        .as_str()
+        .filter(|kind| !kind.trim().is_empty())
         .ok_or_else(|| {
-            ApiError::bad_request("CloudEvent `id` is required — it is the deduplication key")
+            ApiError::bad_request("CloudEvent type is required").with_code("missing_event_type")
         })?;
-    let ce_type = ce
-        .get("type")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default();
+    if ce_type == mako_events::tarif::ANGEBOT_ANGENOMMEN {
+        return Err(
+            ApiError::bad_request("Send accepted quotations to /api/v1/webhooks/angebot")
+                .with_code("wrong_event_endpoint"),
+        );
+    }
 
     // The marker commits with the work it marks: committed alone, a failure
     // after it turns makod's redelivery into a deduplicated 200 and the
@@ -88,7 +87,7 @@ pub async fn cloud_event(
         .begin()
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
-    if !pg::idempotent_event(&mut *tx, ce_id, ce_type, &ce)
+    if !pg::idempotent_event(&mut tx, ctx.tenant(), source, ce_id)
         .await
         .map_err(ApiError::Internal)?
     {
@@ -100,7 +99,8 @@ pub async fn cloud_event(
             let komponenten: Vec<pg::VertragskomponenteRow> = sqlx::query_as(
                 "SELECT k.* FROM vertragskomponenten k
                  JOIN versorgungsvertraege v ON v.id = k.vertrag_id
-                 WHERE k.mako_process_id=$1 AND v.tenant=$2",
+                 WHERE k.mako_process_id=$1 AND v.tenant=$2
+                 ORDER BY v.id, k.id FOR UPDATE OF v, k",
             )
             .bind(process_id)
             .bind(ctx.tenant())
@@ -108,7 +108,7 @@ pub async fn cloud_event(
             .await
             .map_err(|e| ApiError::Internal(e.into()))?;
             for k in &komponenten {
-                apply_outcome(&ctx, &mut tx, k, &outcome).await?;
+                apply_outcome(&ctx, &mut tx, k, &outcome, Some(ce_id)).await?;
             }
         } else {
             tracing::warn!(
@@ -124,6 +124,23 @@ pub async fn cloud_event(
     Ok(StatusCode::OK)
 }
 
+fn event_identity(ce: &serde_json::Value) -> ApiResult<(&str, &str)> {
+    let id = ce["id"]
+        .as_str()
+        .filter(|id| !id.trim().is_empty() && id.chars().count() <= 256)
+        .ok_or_else(|| {
+            ApiError::bad_request("CloudEvent id must contain 1 to 256 characters")
+                .with_code("invalid_event_id")
+        })?;
+    let source = ce["source"]
+        .as_str()
+        .filter(|source| !source.trim().is_empty())
+        .ok_or_else(|| {
+            ApiError::bad_request("CloudEvent source is required").with_code("missing_event_source")
+        })?;
+    Ok((source, id))
+}
+
 /// Apply one process outcome to one component and everything downstream of it,
 /// on the inbound event's transaction.
 pub(super) async fn apply_outcome(
@@ -131,13 +148,14 @@ pub(super) async fn apply_outcome(
     tx: &mut sqlx::PgConnection,
     k: &pg::VertragskomponenteRow,
     outcome: &crate::events::MakoOutcome,
+    registration_cause: Option<&str>,
 ) -> ApiResult<()> {
     let new_status = if outcome.confirmed {
         "BESTAETIGT"
     } else {
         "ABGELEHNT"
     };
-    pg::update_komponente_status(
+    let applied = pg::update_komponente_status(
         &mut *tx,
         k.id,
         new_status,
@@ -148,6 +166,9 @@ pub(super) async fn apply_outcome(
     )
     .await
     .map_err(ApiError::Internal)?;
+    if !applied {
+        return Ok(());
+    }
 
     if outcome.confirmed {
         // The MaLo the NB confirmed wins over the one requested — a
@@ -192,61 +213,140 @@ pub(super) async fn apply_outcome(
         }
     }
 
-    // The component's own fact, for whoever handed the contract over: supply
-    // begins, or the grid operator refused and why.
-    let vertrag = pg::vertraege::vertragsbezug(&mut *tx, k.vertrag_id, ctx.tenant())
+    let alle = pg::list_komponenten(&mut *tx, k.vertrag_id)
         .await
         .map_err(ApiError::Internal)?;
-    let komponente = crate::events::Komponentenbezug {
-        komp_id: k.id,
-        sparte: k.sparte.clone(),
-        malo_id: outcome.malo_id.clone().or_else(|| k.malo_id.clone()),
-        lieferbeginn: k.lieferbeginn.to_string(),
-    };
-    let ce = if outcome.confirmed {
-        crate::events::typed_event(
-            k.vertrag_id,
-            ctx.tenant(),
-            &crate::events::LieferbeginnBestaetigt {
-                vertrag,
-                komponente,
-            },
+    let order = if registration_cause.is_some() && k.order_item_id.is_some() {
+        Some(
+            pg::bestellungen::fetch_bestellung_by_vertrag(&mut *tx, ctx.tenant(), k.vertrag_id)
+                .await
+                .map_err(ApiError::Internal)?
+                .ok_or_else(|| {
+                    ApiError::internal(anyhow::anyhow!("ordered component has no order"))
+                })?,
         )
     } else {
-        crate::events::typed_event(
-            k.vertrag_id,
-            ctx.tenant(),
-            &crate::events::LieferbeginnAbgelehnt {
+        None
+    };
+    if let Some(cause) = registration_cause.filter(|_| k.status != new_status) {
+        let vertrag = pg::vertraege::vertragsbezug(tx, k.vertrag_id, ctx.tenant())
+            .await
+            .map_err(ApiError::Internal)?;
+        let location = outcome.malo_id.as_deref().or(k.malo_id.as_deref());
+        let komponente = events::Komponentenbezug {
+            komp_id: k.id,
+            sparte: k.sparte.clone(),
+            malo_id: location.map(str::to_owned),
+            lieferbeginn: k.lieferbeginn.to_string(),
+        };
+        let mut envelopes = Vec::new();
+        if outcome.confirmed {
+            let fact = events::LieferbeginnBestaetigt {
+                vertrag,
+                komponente,
+            };
+            let prior = if alle.iter().any(|c| {
+                c.id != k.id && matches!(c.status.as_str(), "BESTAETIGT" | "AKTIV" | "BEENDET")
+            }) {
+                events::PreviousState::PendingActive
+            } else {
+                events::PreviousState::Created
+            };
+            let product = events::product_transition(
+                tx,
+                ctx.tenant(),
+                k.vertrag_id,
+                k.lieferbeginn,
+                prior,
+                fact.clone(),
+            )
+            .await
+            .map_err(ApiError::Internal)?
+            .for_location(location);
+            let mut event = events::typed_event(
+                k.vertrag_id,
+                ctx.tenant(),
+                &events::MarketConfirmation::Product(product),
+            )
+            .map_err(ApiError::internal)?
+            .with_dataschema("urn:open-utility-stack:product-lifecycle:1")
+            .extension("partitionkey", k.vertrag_id.to_string())
+            .extension("causationid", cause)
+            .extension("dataclassification", "confidential")
+            .extension("dataregulation", "GDPR")
+            .extension("datacategory", "standard");
+            if let Some(order) = &order {
+                event = event.extension("correlationid", order.id.to_string());
+                envelopes.push(
+                    events::market_order_event(ctx.tenant(), order, &alle, location, cause, fact)
+                        .map_err(ApiError::Internal)?,
+                );
+            }
+            envelopes.push(event);
+        } else {
+            let fact = events::LieferbeginnAbgelehnt {
                 vertrag,
                 komponente,
                 antwortcode: outcome.erc_code.clone(),
                 codeliste: outcome.codeliste.clone(),
                 reason: outcome.reason.clone(),
-            },
-        )
+            };
+            envelopes.push(match &order {
+                Some(order) => {
+                    events::market_order_event(ctx.tenant(), order, &alle, location, cause, fact)
+                        .map_err(ApiError::Internal)?
+                }
+                None => events::typed_event(
+                    k.vertrag_id,
+                    ctx.tenant(),
+                    &events::MarketRefusal::Operator(fact),
+                )
+                .map_err(ApiError::internal)?
+                .extension("causationid", cause),
+            });
+        }
+        for ce in envelopes {
+            mako_service::outbox::enqueue(&mut *tx, &ce)
+                .await
+                .map_err(ApiError::internal)?;
+        }
     }
-    .map_err(|e| ApiError::Internal(e.into()))?;
-    mako_service::outbox::enqueue(&mut *tx, &ce)
-        .await
-        .map_err(|e| ApiError::Internal(e.into()))?;
 
-    // Recompute the contract status from the components as they now stand.
-    let alle = pg::list_komponenten(&mut *tx, k.vertrag_id)
-        .await
-        .map_err(ApiError::Internal)?;
     let status = pg::derive_vertrag_status(&alle);
-    pg::update_vertrag_status(&mut *tx, k.vertrag_id, ctx.tenant(), status)
+    let changed = pg::update_vertrag_status(&mut *tx, k.vertrag_id, ctx.tenant(), status)
         .await
         .map_err(ApiError::Internal)?;
-    if status == "AKTIV" {
-        let ce = events::typed_event(
-            k.vertrag_id,
+    if let Some(cause) = registration_cause
+        && changed
+        && status == "AKTIV"
+    {
+        let start = alle
+            .iter()
+            .filter(|component| matches!(component.status.as_str(), "BESTAETIGT" | "AKTIV"))
+            .map(|component| component.lieferbeginn)
+            .max()
+            .ok_or_else(|| {
+                ApiError::internal(anyhow::anyhow!(
+                    "active contract lacks a confirmed component"
+                ))
+            })?;
+        let ce = events::transition_event(
+            tx,
             ctx.tenant(),
-            &events::Aktiv {
+            k.vertrag_id,
+            start,
+            events::PreviousState::PendingActive,
+            events::Aktiv {
                 vertrag_id: k.vertrag_id,
+                lieferbeginn: start.to_string(),
             },
         )
-        .map_err(|e| ApiError::Internal(e.into()))?;
+        .await
+        .map_err(ApiError::Internal)?;
+        let mut ce = ce.extension("causationid", cause);
+        if let Some(order) = order {
+            ce = ce.extension("correlationid", order.id.to_string());
+        }
         mako_service::outbox::enqueue(&mut *tx, &ce)
             .await
             .map_err(|e| ApiError::Internal(e.into()))?;
@@ -256,18 +356,8 @@ pub(super) async fn apply_outcome(
 
 // ── CPQ: accepted quotation → contract ───────────────────────────────────────
 
-/// `POST /api/v1/webhooks/angebot` — `de.mako.tarif.angebot.angenommen` from
-/// `productd`.
-///
-/// Creates the Rahmenvertrag and one Versorgungsvertrag per site, from the
-/// **accepted variant of the BO4E `Angebot`**: what the customer was quoted and
-/// what is contracted come from one document, so they cannot drift. The scalar
-/// fields on the event are the fallback for a quotation accepted before it was
-/// ever priced.
-///
-/// Idempotent twice over — on the CloudEvent id, recorded once the work is
-/// done, and on `erp_rahmenvertrag_id = angebot_id` — so a redelivery creates
-/// nothing, and a redelivery after a failure finishes the work.
+/// Accept a signed productd quotation and create its framework and site contracts atomically.
+/// Redelivery of the same source and event ID returns 200.
 #[utoipa::path(
     post,
     path = "/api/v1/webhooks/angebot",
@@ -297,11 +387,7 @@ pub async fn angebot(
             mako_events::tarif::ANGEBOT_ANGENOMMEN
         )));
     }
-    let ce_id = ce
-        .get("id")
-        .and_then(serde_json::Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| ApiError::bad_request("CloudEvent `id` is required"))?;
+    let (source, ce_id) = event_identity(&ce)?;
     let data = ce
         .get("data")
         .ok_or_else(|| ApiError::bad_request("missing data field"))?;
@@ -313,14 +399,12 @@ pub async fn angebot(
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| ApiError::bad_request("invalid or missing angebot_id"))?;
 
-    // Deduplicate on the event as well as on the contract: the second delivery
-    // must not even attempt the work. The marker itself is written only once
-    // the work is done (below) — the work spans several transactions, and a
-    // marker committed ahead of it would answer the redelivery after a failure
-    // with a replay and no contract. Every step is idempotent on the Angebot
-    // (`erp_rahmenvertrag_id`, the per-site `erp_contract_id`, the prospect's
-    // `erp_kunde_id`), so redoing the work after a failure creates nothing twice.
-    if pg::event_received(&ctx.pool, ce_id)
+    let mut tx = ctx
+        .pool
+        .begin()
+        .await
+        .map_err(|e| ApiError::Internal(e.into()))?;
+    if !pg::idempotent_event(&mut tx, ctx.tenant(), source, ce_id)
         .await
         .map_err(ApiError::Internal)?
     {
@@ -363,10 +447,7 @@ pub async fn angebot(
         })
         .unwrap_or_else(|| domain::naechster_monatserster(mako_fristen::heute()));
 
-    // The last day of the term, not the same day one year on: a twelve-month
-    // contract starting 1 January ends on 31 December. `year + monate / 12`
-    // truncated every term that was not a whole number of years — an eighteen-
-    // month contract became twelve.
+    // Contract end dates are inclusive, including for terms shorter than a year.
     let vertragsende = accepted.as_ref().and_then(|a| a.lieferende).or_else(|| {
         (laufzeit_monate > 0)
             .then(|| domain::add_months(lieferbeginn, laufzeit_monate) - time::Duration::days(1))
@@ -382,7 +463,8 @@ pub async fn angebot(
         })
         .unwrap_or_else(|| angebot_id.to_string());
 
-    let kunden_id = resolve_kunde(&ctx, data, angebot_id, &angebotsnummer).await?;
+    let customer_id =
+        resolve_kunde(&mut tx, ctx.tenant(), data, angebot_id, &angebotsnummer).await?;
 
     let rahmen_input = pg::CreateRahmenvertragInput {
         gueltig_von: lieferbeginn,
@@ -400,7 +482,7 @@ pub async fn angebot(
         notizen: Some(format!("CPQ-Angebot {angebotsnummer} angenommen")),
     };
     let rahmenvertrag_id =
-        pg::insert_rahmenvertrag(&ctx.pool, kunden_id, ctx.tenant(), &rahmen_input)
+        pg::insert_rahmenvertrag(&mut *tx, customer_id, ctx.tenant(), &rahmen_input)
             .await
             .map_err(ApiError::Internal)?;
 
@@ -409,7 +491,6 @@ pub async fn angebot(
     // that never had one falls back to the flat `positionen` array.
     let sites = collect_sites(data, accepted.as_ref());
     let mut vertrag_ids = Vec::new();
-    let mut fehler = Vec::new();
     for (standort, komponenten) in sites {
         if komponenten.is_empty() {
             continue;
@@ -445,43 +526,32 @@ pub async fn angebot(
                 .collect(),
             eog_quelle: None,
         };
-        match pg::insert_versorgungsvertrag(
-            &ctx.pool,
-            kunden_id,
+        let inserted = pg::insert_versorgungsvertrag_tx(
+            &mut tx,
+            customer_id,
             ctx.tenant(),
             &ctx.cfg.lf_mp_id,
             &vv_input,
+            None,
         )
         .await
-        {
-            Ok(inserted) => vertrag_ids.push(inserted.id),
-            Err(e) => {
-                tracing::error!(error = %e, standort, "vertragd: CPQ site could not be contracted");
-                fehler.push(serde_json::json!({ "standort": standort, "fehler": e.to_string() }));
-            }
-        }
+        .map_err(ApiError::Internal)?;
+        vertrag_ids.push(inserted.id);
     }
-
-    pg::idempotent_event(
-        &ctx.pool,
-        ce_id,
-        mako_events::tarif::ANGEBOT_ANGENOMMEN,
-        &ce,
-    )
-    .await
-    .map_err(ApiError::Internal)?;
+    tx.commit()
+        .await
+        .map_err(|e| ApiError::Internal(e.into()))?;
 
     tracing::info!(
-        %angebot_id, %rahmenvertrag_id, sites = vertrag_ids.len(), fehler = fehler.len(),
+        %angebot_id, %rahmenvertrag_id, sites = vertrag_ids.len(),
         "vertragd: CPQ-Angebot angenommen → Rahmenvertrag und Versorgungsverträge erstellt"
     );
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({
             "rahmenvertrag_id": rahmenvertrag_id,
-            "kunden_id": kunden_id,
+            "customer_id": customer_id,
             "versorgungsvertrag_ids": vertrag_ids,
-            "fehler": fehler,
         })),
     ))
 }
@@ -489,21 +559,22 @@ pub async fn angebot(
 /// The customer the quotation belongs to, creating a prospect when the
 /// quotation named none.
 async fn resolve_kunde(
-    ctx: &Ctx,
+    conn: &mut sqlx::PgConnection,
+    tenant: &str,
     data: &serde_json::Value,
     angebot_id: Uuid,
     angebotsnummer: &str,
 ) -> ApiResult<Uuid> {
     if let Some(kid) = data
-        .get("kunden_id")
+        .get("customer_id")
         .and_then(serde_json::Value::as_str)
         .and_then(|s| s.parse::<Uuid>().ok())
     {
-        return pg::fetch_kunde(&ctx.pool, kid, ctx.tenant())
+        return pg::fetch_kunde(&mut *conn, kid, tenant)
             .await
             .map_err(ApiError::Internal)?
             .map(|k| k.id)
-            .ok_or_else(|| ApiError::bad_request("kunden_id not found in this tenant"));
+            .ok_or_else(|| ApiError::bad_request("customer_id not found in this tenant"));
     }
     let name = data
         .get("interessent_name")
@@ -558,15 +629,16 @@ async fn resolve_kunde(
         umsatzsteuer_id: None,
         zahlungsziel_tage: Some(30),
         sepa_erlaubt: Some(false),
-        erp_kunde_id: Some(angebot_id.to_string()),
+        erp_customer_id: Some(angebot_id.to_string()),
         stromwiederverkaeufer: None,
+        electricity_reseller_evidence: None,
         // A prospect has agreed to nothing yet; each stays unrecorded.
         zustimmung_sonstige_erechnung: None,
         edi_zustimmung: None,
         edi_extrahierbar: None,
         notizen: Some(format!("Interessent aus CPQ-Angebot {angebotsnummer}")),
     };
-    pg::upsert_kunde(&ctx.pool, ctx.tenant(), &input)
+    pg::upsert_kunde(conn, tenant, &input)
         .await
         .map_err(ApiError::Internal)
 }
@@ -612,6 +684,7 @@ fn collect_sites(
                     gemeinderabatt_prozent: None,
                     enfg_grundlage: None,
                     enfg_grund: None,
+                    sharing_community_id: None,
                     fulfillment_data: None,
                     sect14a: None,
                     vorversorger: None,
@@ -660,6 +733,7 @@ fn collect_sites(
                 gemeinderabatt_prozent: None,
                 enfg_grundlage: None,
                 enfg_grund: None,
+                sharing_community_id: None,
                 fulfillment_data: None,
                 sect14a: None,
                 vorversorger: None,

@@ -172,9 +172,9 @@ pub async fn enqueue(conn: &mut sqlx::PgConnection, event: &CloudEvent) -> Resul
 /// # Errors
 ///
 /// Returns `sqlx::Error` if the envelope cannot be encoded or the insert fails.
-pub async fn enqueue_ordered(
+pub async fn enqueue_ordered<E: serde::Serialize + Sync>(
     conn: &mut sqlx::PgConnection,
-    event: &CloudEvent,
+    event: &CloudEvent<E>,
     ordering_key: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     let envelope = serde_json::to_value(event).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;

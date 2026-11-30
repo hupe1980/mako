@@ -114,7 +114,7 @@ mod tests {
         assert!(reduce_product(basis, rust_decimal::Decimal::MAX).is_none());
     }
 
-    /// `billing` 0.16 reads `[+-]digits[.digits]` only: a decimal comma — the
+    /// `billing` reads `[+-]digits[.digits]` only: a decimal comma — the
     /// German spelling of an INVOIC amount a caller may hand through — is
     /// refused as malformed, never read as a decimal point. „1,000" read the
     /// other way is one euro where a thousand were stated.

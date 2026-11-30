@@ -1,4 +1,4 @@
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 //! # energy-api
 //!
 //! Rust client and server bindings for the German energy market API-Webdienste
@@ -36,19 +36,19 @@
 //!
 //! ```no_run
 //! # #[cfg(feature = "client")]
-//! # async fn example() -> Result<(), energy_api::Error> {
-//! use energy_api::directory::DirectoryServiceClient;
+//! # mod example {
+//! use energy_api::{directory::DirectoryServiceClient, transport::jws::RecordVerifyingKey};
 //! use url::Url;
 //!
-//! let base = Url::parse("https://verzeichnisdienst.example.de/")?;
-//! let client = DirectoryServiceClient::new_insecure(base)?;
-//! // The provider's EMT.API signature key, from the issuing Sub-CA.
-//! # let provider_key: energy_api::transport::jws::RecordVerifyingKey = todo!();
-//! let record = client
-//!     .get_record("1234567890723", "controlMeasuresV1", 1, &[provider_key])
-//!     .await?;
-//! println!("{}", record.url);
-//! # Ok(())
+//! async fn control_endpoint(
+//!     directory: &DirectoryServiceClient,
+//!     provider_keys: &[RecordVerifyingKey],
+//! ) -> Result<Url, energy_api::Error> {
+//!     let record = directory
+//!         .get_record("1234567890723", "controlMeasuresV1", 1, provider_keys)
+//!         .await?;
+//!     Ok(record.url)
+//! }
 //! # }
 //! ```
 

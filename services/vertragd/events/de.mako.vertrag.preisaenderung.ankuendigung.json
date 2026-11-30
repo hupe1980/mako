@@ -7,7 +7,7 @@
       "type": "string",
       "format": "uuid"
     },
-    "kunden_id": {
+    "customer_id": {
       "type": "string",
       "format": "uuid"
     },
@@ -82,7 +82,7 @@
   },
   "required": [
     "vertrag_id",
-    "kunden_id",
+    "customer_id",
     "komp_id",
     "sparte",
     "new_product_code",

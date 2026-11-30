@@ -364,7 +364,7 @@ pub struct AnzupassenderPreis {
     pub slice_id: Uuid,
     pub komp_id: Uuid,
     pub vertrag_id: Uuid,
-    pub kunden_id: Uuid,
+    pub customer_id: Uuid,
     pub malo_id: Option<String>,
     pub sparte: String,
     pub neues_produkt: String,
@@ -392,7 +392,7 @@ pub struct AnzupassenderPreis {
 /// `>` is the sweep that announces; `<=` is the breach report — a price change
 /// in force that the customer was never told about.
 const OFFENE_SQL: &str = r"
-    SELECT p.id AS slice_id, p.komp_id, k.vertrag_id, v.kunden_id,
+    SELECT p.id AS slice_id, p.komp_id, k.vertrag_id, v.customer_id,
            k.malo_id, k.sparte, v.vertrags_nr,
            p.angekuendigte_preise, p.notif_versuche, p.notif_letzter_fehler, p.grund,
            p.product_code AS neues_produkt,
@@ -404,7 +404,7 @@ const OFFENE_SQL: &str = r"
     FROM komponenten_produkte p
     JOIN vertragskomponenten k   ON k.id  = p.komp_id
     JOIN versorgungsvertraege v  ON v.id  = k.vertrag_id
-    JOIN kunden ku               ON ku.id = v.kunden_id
+    JOIN kunden ku               ON ku.id = v.customer_id
     WHERE p.tenant = $1
       AND p.initiator = 'LIEFERANT'
       AND p.preisanpassung_notif_sent = false

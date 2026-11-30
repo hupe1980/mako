@@ -106,15 +106,15 @@ const erika = {
 // Who supplies which MaLo, as vertragd's `kunden_zu_malos` names them.
 const MAX = "62358177402";
 const BAECKEREI = "51238696020";
-const kunden: Record<string, { kunden_id: string; name: string; kunden_nr: string }> = {
-  [KEY]: { kunden_id: erika.id, name: "Erika Mustermann", kunden_nr: "K-10042" },
+const kunden: Record<string, { customer_id: string; name: string; kunden_nr: string }> = {
+  [KEY]: { customer_id: erika.id, name: "Erika Mustermann", kunden_nr: "K-10042" },
   [MAX]: {
-    kunden_id: "1b9f6c3e-8a2d-4f71-b5e0-6c4a9d2e7f18",
+    customer_id: "1b9f6c3e-8a2d-4f71-b5e0-6c4a9d2e7f18",
     name: "Max Mustermann",
     kunden_nr: "K-10187",
   },
   [BAECKEREI]: {
-    kunden_id: "e4a7d2c9-5f3b-4a81-9c6e-0b2f7d1a8e53",
+    customer_id: "e4a7d2c9-5f3b-4a81-9c6e-0b2f7d1a8e53",
     name: "Musterbäckerei Ostsee GmbH",
     kunden_nr: "K-20311",
   },
@@ -170,7 +170,7 @@ function vertragdAnswer(message: {
       malo_id: string,
       mako_process_id: string | null,
     ) => ({
-      kunden_id: erika.id,
+      customer_id: erika.id,
       name,
       kunden_nr,
       malo_id,

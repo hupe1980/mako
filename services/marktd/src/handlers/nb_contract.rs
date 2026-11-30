@@ -22,7 +22,6 @@ use axum::{
     response::IntoResponse,
 };
 use mako_markt::{
-    cloudevents::MarktEvent,
     domain::{MaloId, Sparte},
     error::MdmError,
     repository::{BillingSchedule, NbContractRecord, NetznutzerTyp},
@@ -262,22 +261,22 @@ pub async fn put_nb_contract(
         Ok(version) => {
             // Emit de.mako.markt.nb-contract.updated so ERP subscribers can rebuild
             // Vertrag caches without polling.
-            let evt = MarktEvent::new(
+            let evt = crate::events::markt_event(
                 &tenant.0,
                 mako_events::markt::NB_CONTRACT_UPDATED,
-                id,
+                &id,
                 serde_json::json!({
                     "version": version,
                     "vertragsart": vertragsart,
                     "sparte": sparte,
                 }),
-            )
-            .with_extensions(mako_markt::cloudevents::EventExtensions {
-                marktmaloid: Some(evt_malo_id),
-                marktsparte: Some(sparte),
-                ..Default::default()
-            });
-            let ctx = format!("nb_contract: durable enqueue for contract {}", evt.subject);
+                crate::events::MarketExtensions {
+                    marktmaloid: Some(evt_malo_id),
+                    marktsparte: Some(sparte),
+                    ..Default::default()
+                },
+            );
+            let ctx = format!("nb_contract: durable enqueue for contract {id}");
             if let Err(e) = crate::outbox::enqueue(&mut tx, &evt).await {
                 return ApiError::internal(anyhow::Error::from(e).context(ctx)).into_response();
             }

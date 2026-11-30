@@ -906,6 +906,7 @@ Antwortfrist sweep.
 | `partner_mp_id` | MP-ID of the counterparty |
 | `mdm_role` | The operator's own Marktrolle in the process (`LF`, `NB`, `MSB`, `BIKO`), the `marktrole` marktd derives from the workflow name — not the counterparty's |
 | `answered_at` | Occurrence of the coded business reply, including where the process still owes its LF/NB notifications. |
+| `market_reference` | Original 21029 document, transaction, sender and receiver with roles, direction and Prüfidentifikator. The process and open-process MCP results retain this reference for the answer command. |
 | `answer_context` | On IFTSTA 21029, `owed` for the receiving wMSB, `expected` for the sending gMSB, `informational` for the addressed LF or NB, and `unresolved` for incomplete or inconsistent context. Other PIDs carry `null`. |
 | `eingriff` | The most human actor any event named (`makoakteur`): `system` < `freigabe` < `freigabe-geaendert` < `person`; never lowered |
 | `started_at` / `last_event_at` | First and most recent event seen for this process |

@@ -10,7 +10,7 @@
     "vertrags_nr": {
       "type": "string"
     },
-    "kunden_id": {
+    "customer_id": {
       "type": "string",
       "format": "uuid"
     },
@@ -43,7 +43,7 @@
   "required": [
     "vertrag_id",
     "vertrags_nr",
-    "kunden_id",
+    "customer_id",
     "lieferende",
     "eingang",
     "grund",

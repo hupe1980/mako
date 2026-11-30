@@ -1336,7 +1336,7 @@ and UTILMD AHB Gas 1.2 (6 August 2026), chapter 5.8, p. 72.
 | `wim.preisanfrage.angebot-senden` | `MSB` | WiM | 15001/15002/15004/15005 | MSB answers a Preisanfrage with the QUOTES Angebot the REQOTE's PID pairs with, back to its sender |
 | `wim.preisanfrage.anfragen` | `NMSB`, `MSB`, `LF` or `NB` | WiM | 35001/35002/35004/35005 | Requester sends the REQOTE; the MSB's QUOTES resumes the process by the location. Answer window per PID: 35001 4 WT, 35002 5 WT, 35005 5 WT, 35004 none |
 | `wim.ersteinbau.vorabinformation-senden` | `MSB` | WiM | 21029 | gMSB announces the Ersteinbau eines iMS to the wMSB; refused later than 3 Monate und 3 WT before the Umstellungszeitpunkt (WiM Teil 1 Kap. 3.5.2 Nr. 1). The sender sees the expected reply. Receipt at the addressed wMSB starts its three-Werktag clock. |
-| `wim.ersteinbau.marktpartner-informieren` | `MSB` | WiM | 21029 | After A02, A03 or A04, queue the regular new-start notices to the NB and confirmed LF recipients for one linked MaLo. Supply `melo_id`, the original `vorabinformation_ref` (BGM DE 1004) and `preisreferenz` with either `artikel_id` or `preisschluesselstamm`. |
+| `wim.ersteinbau.marktpartner-informieren` | `MSB` | WiM | 21029 | After A02, A03 or A04, queue the regular new-start notices to the NB and confirmed LF recipients for one linked MaLo. Supply `melo_id`, the original outgoing `market_reference` when several notices are eligible and `preisreferenz` with either `artikel_id` or `preisschluesselstamm`. |
 | `wim.ersteinbau.scheitern-melden` | `MSB`, `NMSB`, `AMSB` | WiM | 21027/21025 | wMSB reports the Scheitern of its `A02` Eigenausbau (`Z74`/`Z75`) to every role of the Use-Case: 21027 to the gMSB and the NB, 21025 to the LF; marktd names NB and LF, an unresolved one is escalated by name |
 | `wim.ersteinbau.beantworten` | `MSB`, `NMSB`, `AMSB` | WiM | 21030/21031 | wMSB answers the Vorabinformation; the `E_0233` code picks the PID — `A03` 21030, `A01`/`A02`/`A04` 21031 |
 | `wim.weiterverpflichtung.beantworten` | `MSB` | WiM | 19003/19004 | MSBA answers the Weiterverpflichtungsauftrag; `Z13`/`Z14`/`Z22` against the 3-Monats- resp. 1-Monats-Kappung |
@@ -1382,7 +1382,9 @@ For an incoming 21029 with `STS+Z19+Z17`, read the addressed MP-ID from `NAD+MR`
 
 For `wim.ersteinbau.beantworten`, copy the gMSB from `NAD+MS`, the document number from `BGM` DE 1004 and the transaction number from `CNI` DE 1490. Keep these references with the Messlokation when several notices concern the same meter. An exact redelivery keeps the same Vorgang and deadline. The reply carries the original references in `RFF+ACW` and `RFF+ADY`. The command envelope’s `marktrolle` selects the configured MSB, NMSB or AMSB party addressed by `NAD+MR`. Use the same identifiers when reporting the failure of a wMSB Eigenausbau. [WiM Strom Teil 1, Kap. 3.5.2, steps 1–4, pp. 61–64](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_WiM_Teil1_Lesefassung_korr.pdf?__blob=publicationFile&v=4#page=61) · [IFTSTA AHB 2.1, Kap. 6.7, pp. 32–35](https://www.bdew-mako.de/api/downloadFile/12163#page=32)
 
-A wMSB that waives its own installation sends the following command to `POST /api/v1/commands`. Use the references and party from your incoming message.
+An inbound reply matching multiple indexed processes is recorded as `ambiguous_market_reference`. Resolve it from the original transaction in the dead-letter queue.
+
+A MeLo alone selects the sole eligible notice for the addressed party. When several are open, HTTP 409 `market_reference_ambiguous` lists their `open_references`. Copy one into `market_reference`. A wMSB that waives its own installation sends the following command to `POST /api/v1/commands`. Use the references and party from your incoming message.
 
 ```json
 {
@@ -1390,9 +1392,12 @@ A wMSB that waives its own installation sends the following command to `POST /ap
   "marktrolle": "MSB",
   "payload": {
     "melo_id": "DE0001000001234567890000000000001",
-    "gmsb_mp_id": "9900357000004",
-    "vorabinformation_ref": "ROLL-1",
-    "vorgangsnummer": "1",
+    "market_reference": {
+      "document": "ROLL-1", "transaction": "1", "direction": "inbound",
+      "sender": { "id": "9900357000004", "role": "MSB" },
+      "receiver": { "id": "9900000000001", "role": "MSB" },
+      "pruefidentifikator": "21029"
+    },
     "antwortcode": "A03"
   }
 }
@@ -1511,8 +1516,8 @@ Only fields the ERP owns; MP-IDs are resolved by the engine.
 | `gpke.berechnungsformel.senden` | `empfaenger_mp_id`, `formel` — edmd's `GET /api/v1/virtual/{id}/berechnungsformel` answer as served |
 | `gpke.geschaeftsdatenanfrage.ablehnen` | `anfragender_mp_id`, `anfrage_nummer`, `anfragender` (`LF`/`MSB`), `antwortcode` |
 | `wim.ersteinbau.vorabinformation-senden` | `melo_id`, `wmsb_mp_id`, `umstellungszeitpunkt` (YYYY-MM-DD) |
-| `wim.ersteinbau.beantworten` | `melo_id`, `gmsb_mp_id`, `vorabinformation_ref`, `vorgangsnummer`, `antwortcode` (`E_0233`) |
-| `wim.ersteinbau.scheitern-melden` | `melo_id`, `gmsb_mp_id`, `vorabinformation_ref`, `vorgangsnummer`, `grund` (`Z74`/`Z75`), `reason` (optional, audit trail) |
+| `wim.ersteinbau.beantworten` | `melo_id`, optional `market_reference`, `antwortcode` (`E_0233`) |
+| `wim.ersteinbau.scheitern-melden` | `melo_id`, optional `market_reference`, `grund` (`Z74`/`Z75`), `reason` (optional, audit trail) |
 | `wim.technik-aenderung.beantworten` | `absender_mp_id`, `dokumentennummer` (the 17011's `BGM` DE 1004), `besteller` (`NB`/`LF`), `antwortcode`, `ansprechpartner` (`name`, `kommunikation`), `freitext` (with `A99`) — no other key; `A04`/`A05` on a `Z93` Bestellung are refused |
 | `wim.geraetewechselabsicht.anzeigen` | `msba_mp_id`, `melo_id`, `geraetewechseltermin`, `umfang` (`Z58`/`Z59`), `geraete` (`geraeteart`, `geraetenummern`), `sparte`, `dokumentennummer` (optional) |
 | `wim.geraeteuebernahme.bestellen` | `msba_mp_id`, `angebotsnummer` (the QUOTES' `BGM` DE 1004), `ausfuehrungsdatum`, `ansprechpartner`, `positionen` (the QUOTES' `LIN` numbers), `sparte`, `dokumentennummer` (optional) |

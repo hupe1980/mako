@@ -97,3 +97,24 @@ async fn a_uniform_vpp_period_is_priced() {
     let (status, body) = post(addr, &body("2020-07-01", "2020-07-31")).await;
     assert_eq!(status, 500, "{body}");
 }
+
+#[tokio::test]
+async fn a_manual_settlement_requires_distinct_dispatch_ids() {
+    let addr = serve().await;
+    let mut b = body("2026-06-01", "2026-06-30");
+    let event = b["dispatch_events"][0].clone();
+    b["dispatch_events"].as_array_mut().unwrap().push(event);
+    let (status, error) = post(addr, &b).await;
+    assert_eq!(status, 422);
+    assert_eq!(error["error"]["code"], "INVALID_DISPATCH_ID");
+    b["dispatch_events"].as_array_mut().unwrap().pop();
+    b["dispatch_events"][0]["tx_id"] = serde_json::json!(" ");
+    let (status, error) = post(addr, &b).await;
+    assert_eq!(status, 422);
+    assert_eq!(error["error"]["code"], "INVALID_DISPATCH_ID");
+    b["dispatch_events"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("tx_id");
+    assert_eq!(post(addr, &b).await.0, 422);
+}

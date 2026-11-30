@@ -40,10 +40,10 @@ pub struct CreateKundeInput {
     pub umsatzsteuer_id: Option<String>,
     pub zahlungsziel_tage: Option<i32>,
     pub sepa_erlaubt: Option<bool>,
-    pub erp_kunde_id: Option<String>,
-    /// § 13b Abs. 2 Nr. 5 lit. b UStG Stromwiederverkäufer flag (USt 1 TH on
-    /// file). Defaults to `false`; billingd derives reverse charge from it.
+    pub erp_customer_id: Option<String>,
+    /// The customer claims electricity reseller treatment for electricity supplies.
     pub stromwiederverkaeufer: Option<bool>,
+    pub electricity_reseller_evidence: Option<Vec<mako_markt::domain::ElectricityResellerEvidence>>,
     /// The Zustimmung to an electronic format that is not § 14 Abs. 1 Satz 6
     /// UStG: § 27 Abs. 38 Nr. 1 and 2 UStG admit one only „vorbehaltlich der
     /// Zustimmung des Empfängers". Absent = not recorded, which refuses that
@@ -78,10 +78,9 @@ pub struct UpdateKundeInput {
     /// § 3 Nr. 57 EnWG — a customer's consumption changes, and with it the
     /// notice periods that apply, so this must be correctable after creation.
     pub haushaltskunde: Option<bool>,
-    /// § 13b Abs. 2 Nr. 5 lit. b UStG — a USt 1 TH certificate arrives (or
-    /// lapses) during the relationship, so this must be correctable too;
-    /// leaving it create-only silently froze the reverse-charge decision.
+    /// Whether electricity supplies to this customer request reverse charge.
     pub stromwiederverkaeufer: Option<bool>,
+    pub electricity_reseller_evidence: Option<Vec<mako_markt::domain::ElectricityResellerEvidence>>,
     /// See [`CreateKundeInput::zustimmung_sonstige_erechnung`]; absent keeps
     /// the stored value.
     pub zustimmung_sonstige_erechnung: Option<bool>,
@@ -112,7 +111,7 @@ pub struct KundeListRow {
     pub kundentyp: String,
     pub haushaltskunde: bool,
     pub organisations_id: Option<String>,
-    pub erp_kunde_id: Option<String>,
+    pub erp_customer_id: Option<String>,
     pub zahlungsziel_tage: i32,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: time::OffsetDateTime,
@@ -136,12 +135,16 @@ where
 
 // ── Kunde CRUD ────────────────────────────────────────────────────────────────
 
-/// Create a Kunde, or update the one already carrying `erp_kunde_id`.
+/// Create a Kunde, or update the one already carrying `erp_customer_id`.
 ///
 /// # Errors
 ///
 /// Propagates storage errors.
-pub async fn upsert_kunde(pool: &PgPool, tenant: &str, input: &CreateKundeInput) -> Result<Uuid> {
+pub async fn upsert_kunde<'c>(
+    pool: impl sqlx::Acquire<'c, Database = sqlx::Postgres>,
+    tenant: &str,
+    input: &CreateKundeInput,
+) -> Result<Uuid> {
     let mut tx = pool.begin().await?;
     let id = Uuid::new_v4();
     let haushaltskunde = input.haushaltskunde.unwrap_or(input.kundentyp == "B2C");
@@ -151,11 +154,11 @@ pub async fn upsert_kunde(pool: &PgPool, tenant: &str, input: &CreateKundeInput)
     let row = sqlx::query(
         "INSERT INTO kunden
          (id,tenant,kunden_nr,kundentyp,haushaltskunde,geschaeftspartner,
-          organisations_id,umsatzsteuer_id,zahlungsziel_tage,sepa_erlaubt,erp_kunde_id,
+          organisations_id,umsatzsteuer_id,zahlungsziel_tage,sepa_erlaubt,erp_customer_id,
           stromwiederverkaeufer,notizen,
-          zustimmung_sonstige_erechnung,edi_zustimmung,edi_extrahierbar)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
-         ON CONFLICT (tenant, erp_kunde_id) WHERE erp_kunde_id IS NOT NULL DO UPDATE
+          zustimmung_sonstige_erechnung,edi_zustimmung,edi_extrahierbar,electricity_reseller_evidence)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,COALESCE($12,false),$13,$14,$15,$16,COALESCE($17,'[]'::jsonb))
+         ON CONFLICT (tenant, erp_customer_id) WHERE erp_customer_id IS NOT NULL DO UPDATE
            SET kunden_nr             = COALESCE(EXCLUDED.kunden_nr, kunden.kunden_nr),
                kundentyp             = EXCLUDED.kundentyp,
                haushaltskunde        = EXCLUDED.haushaltskunde,
@@ -164,7 +167,8 @@ pub async fn upsert_kunde(pool: &PgPool, tenant: &str, input: &CreateKundeInput)
                umsatzsteuer_id       = COALESCE(EXCLUDED.umsatzsteuer_id, kunden.umsatzsteuer_id),
                zahlungsziel_tage     = EXCLUDED.zahlungsziel_tage,
                sepa_erlaubt          = EXCLUDED.sepa_erlaubt,
-               stromwiederverkaeufer = EXCLUDED.stromwiederverkaeufer,
+               stromwiederverkaeufer = COALESCE($12, kunden.stromwiederverkaeufer),
+               electricity_reseller_evidence = COALESCE($17, kunden.electricity_reseller_evidence),
                notizen               = COALESCE(EXCLUDED.notizen, kunden.notizen),
                zustimmung_sonstige_erechnung =
                    COALESCE(EXCLUDED.zustimmung_sonstige_erechnung, kunden.zustimmung_sonstige_erechnung),
@@ -183,12 +187,13 @@ pub async fn upsert_kunde(pool: &PgPool, tenant: &str, input: &CreateKundeInput)
     .bind(&input.umsatzsteuer_id)
     .bind(input.zahlungsziel_tage.unwrap_or(14))
     .bind(input.sepa_erlaubt.unwrap_or(true))
-    .bind(&input.erp_kunde_id)
-    .bind(input.stromwiederverkaeufer.unwrap_or(false))
+    .bind(&input.erp_customer_id)
+    .bind(input.stromwiederverkaeufer)
     .bind(&input.notizen)
     .bind(input.zustimmung_sonstige_erechnung)
     .bind(input.edi_zustimmung)
     .bind(input.edi_extrahierbar)
+    .bind(input.electricity_reseller_evidence.as_ref().map(sqlx::types::Json))
     .fetch_one(&mut *tx)
     .await?;
     let actual_id: Uuid = row.try_get("id")?;
@@ -230,6 +235,7 @@ pub async fn update_kunde(
          sepa_erlaubt          = COALESCE($8, sepa_erlaubt),
          haushaltskunde        = COALESCE($9, haushaltskunde),
          stromwiederverkaeufer = COALESCE($10, stromwiederverkaeufer),
+         electricity_reseller_evidence = COALESCE($15, electricity_reseller_evidence),
          notizen               = COALESCE($11, notizen),
          zustimmung_sonstige_erechnung = COALESCE($12, zustimmung_sonstige_erechnung),
          edi_zustimmung        = COALESCE($13, edi_zustimmung),
@@ -251,6 +257,12 @@ pub async fn update_kunde(
     .bind(input.zustimmung_sonstige_erechnung)
     .bind(input.edi_zustimmung)
     .bind(input.edi_extrahierbar)
+    .bind(
+        input
+            .electricity_reseller_evidence
+            .as_ref()
+            .map(sqlx::types::Json),
+    )
     .execute(pool)
     .await?
     .rows_affected();
@@ -260,7 +272,11 @@ pub async fn update_kunde(
 /// # Errors
 ///
 /// Propagates storage errors.
-pub async fn fetch_kunde(pool: &PgPool, id: Uuid, tenant: &str) -> Result<Option<KundeRow>> {
+pub async fn fetch_kunde(
+    pool: impl sqlx::PgExecutor<'_>,
+    id: Uuid,
+    tenant: &str,
+) -> Result<Option<KundeRow>> {
     Ok(
         sqlx::query_as("SELECT * FROM kunden WHERE id=$1 AND tenant=$2")
             .bind(id)
@@ -285,7 +301,7 @@ pub async fn fetch_kunde_by_sub(
 ) -> Result<Option<KundeRow>> {
     Ok(sqlx::query_as(
         "SELECT k.* FROM kunden k
-         JOIN kunden_identitaeten i ON i.kunden_id = k.id
+         JOIN kunden_identitaeten i ON i.customer_id = k.id
          WHERE i.oidc_sub = $1 AND i.tenant = $2 AND i.aktiv = true",
     )
     .bind(oidc_sub)
@@ -307,7 +323,7 @@ pub async fn list_kunden(
 ) -> Result<Vec<KundeListRow>> {
     Ok(sqlx::query_as::<_, KundeListRow>(
         r"SELECT id, tenant, kunden_nr, kundentyp, haushaltskunde, organisations_id,
-                 erp_kunde_id, zahlungsziel_tage, created_at
+                 erp_customer_id, zahlungsziel_tage, created_at
           FROM kunden
           WHERE tenant = $1
             AND ($2::TEXT IS NULL OR kundentyp = $2)
@@ -374,7 +390,7 @@ pub async fn search_kunden(
             SELECT k.id FROM kunden k
              WHERE k.tenant = $1 AND k.suchtext LIKE $2 ESCAPE '\'
             UNION
-            SELECT v.kunden_id FROM vertragskomponenten c
+            SELECT v.customer_id FROM vertragskomponenten c
               JOIN versorgungsvertraege v ON v.id = c.vertrag_id
              WHERE c.tenant = $1 AND v.tenant = $1 AND c.malo_id = $3
           ),
@@ -393,7 +409,7 @@ pub async fn search_kunden(
           SELECT s.id::TEXT AS id, s.kunden_nr, s.kundentyp, s.name,
                  (SELECT COUNT(*) FROM versorgungsvertraege v
                     JOIN vertragskomponenten c ON c.vertrag_id = v.id
-                   WHERE v.kunden_id = s.id AND v.tenant = $1 AND c.malo_id IS NOT NULL)
+                   WHERE v.customer_id = s.id AND v.tenant = $1 AND c.malo_id IS NOT NULL)
                    AS lieferstellen
             FROM seite s
            ORDER BY s.name NULLS LAST, s.kunden_nr, s.id",
@@ -490,7 +506,7 @@ pub async fn fetch_kunde_view(pool: &PgPool, id: Uuid, tenant: &str) -> Result<O
                  c.status, COUNT(*) OVER () AS gesamt
           FROM vertragskomponenten c
           JOIN versorgungsvertraege v ON v.id = c.vertrag_id
-          WHERE v.kunden_id = $1 AND v.tenant = $2 AND c.malo_id IS NOT NULL
+          WHERE v.customer_id = $1 AND v.tenant = $2 AND c.malo_id IS NOT NULL
           ORDER BY c.lieferbeginn DESC, c.malo_id
           LIMIT $3",
     )
@@ -521,12 +537,12 @@ pub async fn fetch_kunde_view(pool: &PgPool, id: Uuid, tenant: &str) -> Result<O
 /// Propagates storage errors.
 pub async fn upsert_person(
     pool: &PgPool,
-    kunden_id: Uuid,
+    customer_id: Uuid,
     tenant: &str,
     person: serde_json::Value,
 ) -> Result<bool> {
     let n = sqlx::query("UPDATE kunden SET person=$3, updated_at=now() WHERE id=$1 AND tenant=$2")
-        .bind(kunden_id)
+        .bind(customer_id)
         .bind(tenant)
         .bind(&person)
         .execute(pool)
@@ -540,13 +556,13 @@ pub async fn upsert_person(
 /// Propagates storage errors.
 pub async fn fetch_person(
     pool: &PgPool,
-    kunden_id: Uuid,
+    customer_id: Uuid,
     tenant: &str,
 ) -> Result<Option<serde_json::Value>> {
     Ok(sqlx::query_scalar::<_, Option<serde_json::Value>>(
         "SELECT person FROM kunden WHERE id=$1 AND tenant=$2",
     )
-    .bind(kunden_id)
+    .bind(customer_id)
     .bind(tenant)
     .fetch_optional(pool)
     .await?
@@ -560,14 +576,14 @@ pub async fn fetch_person(
 /// Propagates storage errors.
 pub async fn upsert_zahlungsinformation(
     pool: &PgPool,
-    kunden_id: Uuid,
+    customer_id: Uuid,
     tenant: &str,
     zahlungsinformation: &serde_json::Value,
 ) -> Result<bool> {
     let n = sqlx::query(
         "UPDATE kunden SET zahlungsinformation=$3, updated_at=now() WHERE id=$1 AND tenant=$2",
     )
-    .bind(kunden_id)
+    .bind(customer_id)
     .bind(tenant)
     .bind(zahlungsinformation)
     .execute(pool)
@@ -581,13 +597,13 @@ pub async fn upsert_zahlungsinformation(
 /// Propagates storage errors.
 pub async fn fetch_zahlungsinformation(
     pool: &PgPool,
-    kunden_id: Uuid,
+    customer_id: Uuid,
     tenant: &str,
 ) -> Result<Option<serde_json::Value>> {
     Ok(sqlx::query_scalar::<_, Option<serde_json::Value>>(
         "SELECT zahlungsinformation FROM kunden WHERE id=$1 AND tenant=$2",
     )
-    .bind(kunden_id)
+    .bind(customer_id)
     .bind(tenant)
     .fetch_optional(pool)
     .await?
@@ -603,24 +619,24 @@ pub async fn fetch_zahlungsinformation(
 /// Propagates storage errors.
 pub async fn upsert_identitaet(
     pool: &PgPool,
-    kunden_id: Uuid,
+    customer_id: Uuid,
     tenant: &str,
     input: &UpsertIdentitaetInput,
 ) -> Result<Uuid> {
     let mut conn = pool.acquire().await?;
-    upsert_identitaet_tx(&mut conn, kunden_id, tenant, input).await
+    upsert_identitaet_tx(&mut conn, customer_id, tenant, input).await
 }
 
 pub(crate) async fn upsert_identitaet_tx(
     conn: &mut sqlx::PgConnection,
-    kunden_id: Uuid,
+    customer_id: Uuid,
     tenant: &str,
     input: &UpsertIdentitaetInput,
 ) -> Result<Uuid> {
     let id = Uuid::new_v4();
     let row = sqlx::query(
         "INSERT INTO kunden_identitaeten
-         (id, kunden_id, tenant, oidc_sub, email, display_name, standort_filter)
+         (id, customer_id, tenant, oidc_sub, email, display_name, standort_filter)
          VALUES ($1,$2,$3,$4,$5,$6,$7)
          ON CONFLICT (tenant, oidc_sub) DO UPDATE
            SET email           = COALESCE(EXCLUDED.email, kunden_identitaeten.email),
@@ -631,7 +647,7 @@ pub(crate) async fn upsert_identitaet_tx(
          RETURNING id",
     )
     .bind(id)
-    .bind(kunden_id)
+    .bind(customer_id)
     .bind(tenant)
     .bind(&input.oidc_sub)
     .bind(&input.email)
@@ -647,14 +663,14 @@ pub(crate) async fn upsert_identitaet_tx(
 /// Propagates storage errors.
 pub async fn list_identitaeten(
     pool: &PgPool,
-    kunden_id: Uuid,
+    customer_id: Uuid,
     tenant: &str,
 ) -> Result<Vec<KundenIdentitaetRow>> {
     Ok(sqlx::query_as(
         "SELECT * FROM kunden_identitaeten
-         WHERE kunden_id=$1 AND tenant=$2 AND aktiv=true ORDER BY created_at",
+         WHERE customer_id=$1 AND tenant=$2 AND aktiv=true ORDER BY created_at",
     )
-    .bind(kunden_id)
+    .bind(customer_id)
     .bind(tenant)
     .fetch_all(pool)
     .await?)
@@ -686,16 +702,16 @@ pub async fn fetch_identitaet_by_sub(
 /// Propagates storage errors.
 pub async fn deactivate_identitaet_by_sub(
     pool: &PgPool,
-    kunden_id: Uuid,
+    customer_id: Uuid,
     tenant: &str,
     oidc_sub: &str,
 ) -> Result<bool> {
     let n = sqlx::query(
         "UPDATE kunden_identitaeten
          SET aktiv = false, updated_at = now()
-         WHERE kunden_id = $1 AND tenant = $2 AND oidc_sub = $3 AND aktiv = true",
+         WHERE customer_id = $1 AND tenant = $2 AND oidc_sub = $3 AND aktiv = true",
     )
-    .bind(kunden_id)
+    .bind(customer_id)
     .bind(tenant)
     .bind(oidc_sub)
     .execute(pool)
@@ -728,14 +744,14 @@ pub async fn update_letzter_login(pool: &PgPool, oidc_sub: &str, tenant: &str) -
 /// Propagates storage errors.
 pub async fn count_active_identitaeten(
     pool: &PgPool,
-    kunden_id: Uuid,
+    customer_id: Uuid,
     tenant: &str,
 ) -> Result<i64> {
     Ok(sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM kunden_identitaeten
-         WHERE kunden_id = $1 AND tenant = $2 AND aktiv = true",
+         WHERE customer_id = $1 AND tenant = $2 AND aktiv = true",
     )
-    .bind(kunden_id)
+    .bind(customer_id)
     .bind(tenant)
     .fetch_one(pool)
     .await?)
@@ -756,11 +772,11 @@ pub async fn upsert_ggv_betreiber(
     pool: &PgPool,
     tenant: &str,
     ggv_id: &str,
-    kunden_id: Uuid,
+    customer_id: Uuid,
 ) -> Result<bool> {
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM kunden WHERE id=$1 AND tenant=$2)")
-            .bind(kunden_id)
+            .bind(customer_id)
             .bind(tenant)
             .fetch_one(pool)
             .await?;
@@ -768,14 +784,14 @@ pub async fn upsert_ggv_betreiber(
         return Ok(false);
     }
     sqlx::query(
-        "INSERT INTO ggv_betreiber (tenant, ggv_id, kunden_id)
+        "INSERT INTO ggv_betreiber (tenant, ggv_id, customer_id)
          VALUES ($1, $2, $3)
          ON CONFLICT (tenant, ggv_id) DO UPDATE
-           SET kunden_id = EXCLUDED.kunden_id, updated_at = now()",
+           SET customer_id = EXCLUDED.customer_id, updated_at = now()",
     )
     .bind(tenant)
     .bind(ggv_id)
-    .bind(kunden_id)
+    .bind(customer_id)
     .execute(pool)
     .await?;
     Ok(true)
@@ -809,8 +825,10 @@ pub struct RechnungsempfaengerRow {
     /// BT-48 buyer VAT identifier — B2B only, `NULL` for a household.
     pub vat_id: Option<String>,
     /// § 13b Abs. 2 Nr. 5 lit. b UStG — the buyer is a Stromwiederverkäufer;
-    /// billingd derives reverse charge (net invoice, `AE` breakdown) from it.
+    /// Billing checks both parties’ dated evidence before applying reverse charge.
     pub stromwiederverkaeufer: bool,
+    pub electricity_reseller_evidence:
+        sqlx::types::Json<Vec<mako_markt::domain::ElectricityResellerEvidence>>,
     /// The customer's e-mail — the bevorzugter `E_MAIL` Kontaktweg, else the
     /// first. No EN 16931 BT carries it; it is here because the party an
     /// invoice is addressed to is the party it is sent to, and resolving those
@@ -837,6 +855,8 @@ struct BuyerCols {
     geschaeftspartner: Option<serde_json::Value>,
     umsatzsteuer_id: Option<String>,
     stromwiederverkaeufer: bool,
+    electricity_reseller_evidence:
+        sqlx::types::Json<Vec<mako_markt::domain::ElectricityResellerEvidence>>,
     kundentyp: String,
     zustimmung_sonstige_erechnung: Option<bool>,
     edi_zustimmung: Option<bool>,
@@ -844,7 +864,7 @@ struct BuyerCols {
 }
 
 /// The `SELECT` list every projection reads `kunden ku` through.
-const BUYER_COLS: &str = "ku.geschaeftspartner, ku.umsatzsteuer_id, ku.stromwiederverkaeufer, \
+const BUYER_COLS: &str = "ku.geschaeftspartner, ku.umsatzsteuer_id, ku.stromwiederverkaeufer, ku.electricity_reseller_evidence, \
      ku.kundentyp, ku.zustimmung_sonstige_erechnung, ku.edi_zustimmung, ku.edi_extrahierbar";
 
 /// Whether a `kundentyp` is a Unternehmer segment. The `kunden` CHECK admits
@@ -871,6 +891,7 @@ fn buyer_from_geschaeftspartner(cols: BuyerCols) -> RechnungsempfaengerRow {
         geschaeftspartner: gp,
         umsatzsteuer_id: vat_id,
         stromwiederverkaeufer,
+        electricity_reseller_evidence,
         kundentyp,
         zustimmung_sonstige_erechnung,
         edi_zustimmung,
@@ -892,6 +913,7 @@ fn buyer_from_geschaeftspartner(cols: BuyerCols) -> RechnungsempfaengerRow {
             country: None,
             vat_id,
             stromwiederverkaeufer,
+            electricity_reseller_evidence,
             email: None,
             unternehmer,
             zustimmung_sonstige_erechnung,
@@ -932,6 +954,7 @@ fn buyer_from_geschaeftspartner(cols: BuyerCols) -> RechnungsempfaengerRow {
         country: adresse.and_then(|a| a.landescode.map(|c| c.to_string())),
         vat_id: vat_id.or_else(|| gp.umsatzsteuer_id.clone()),
         stromwiederverkaeufer,
+        electricity_reseller_evidence,
         email,
         unternehmer,
         zustimmung_sonstige_erechnung,
@@ -970,6 +993,7 @@ pub fn rechnungsempfaenger_of(k: super::KundeRow) -> RechnungsempfaengerRow {
         geschaeftspartner: k.geschaeftspartner,
         umsatzsteuer_id: k.umsatzsteuer_id,
         stromwiederverkaeufer: k.stromwiederverkaeufer,
+        electricity_reseller_evidence: k.electricity_reseller_evidence.clone(),
         kundentyp: k.kundentyp,
         zustimmung_sonstige_erechnung: k.zustimmung_sonstige_erechnung,
         edi_zustimmung: k.edi_zustimmung,
@@ -996,7 +1020,7 @@ pub async fn fetch_rechnungsempfaenger_by_malo(
         "SELECT {BUYER_COLS}
            FROM versorgungsvertraege v
            JOIN vertragskomponenten k ON k.vertrag_id = v.id
-           JOIN kunden ku            ON ku.id = v.kunden_id
+           JOIN kunden ku            ON ku.id = v.customer_id
           WHERE k.malo_id=$1 AND v.tenant=$2
             AND v.status IN {vertrag}
             AND k.status IN {komponente}
@@ -1028,7 +1052,7 @@ pub async fn fetch_rechnungsempfaenger_by_rahmenvertrag(
     let row: Option<BuyerCols> = sqlx::query_as(mako_service::sql::dynamic(format!(
         "SELECT {BUYER_COLS}
            FROM rahmenvertraege r
-           JOIN kunden ku ON ku.id = r.kunden_id
+           JOIN kunden ku ON ku.id = r.customer_id
           WHERE r.id=$1 AND r.tenant=$2",
     )))
     .bind(rahmenvertrag_id)
@@ -1056,7 +1080,7 @@ pub async fn fetch_rechnungsempfaenger_by_ggv(
     let row: Option<BuyerCols> = sqlx::query_as(mako_service::sql::dynamic(format!(
         "SELECT {BUYER_COLS}
            FROM ggv_betreiber g
-           JOIN kunden ku ON ku.id = g.kunden_id
+           JOIN kunden ku ON ku.id = g.customer_id
           WHERE g.ggv_id=$1 AND g.tenant=$2",
     )))
     .bind(ggv_id)
@@ -1083,6 +1107,7 @@ mod buyer_tests {
             geschaeftspartner: Some(gp),
             umsatzsteuer_id: None,
             stromwiederverkaeufer,
+            electricity_reseller_evidence: sqlx::types::Json(Vec::new()),
             kundentyp: "B2C".to_owned(),
             zustimmung_sonstige_erechnung: None,
             edi_zustimmung: None,

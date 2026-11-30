@@ -12,7 +12,6 @@ keywords     = ["gabi-gas", "gas", "balancing", "mako", "dvgw"]
 categories   = ["data-structures"]
 
 [dependencies]
-mako-events  = { workspace = true }
 dvgw-edi     = { workspace = true }
 mako-engine  = { workspace = true }
 mako-fristen = { workspace = true }

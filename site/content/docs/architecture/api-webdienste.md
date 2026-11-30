@@ -69,12 +69,13 @@ See the [Process Engine Guide](@/docs/architecture/engine.md) for `mako-engine` 
 ### `energy-api` — for iMS REST processes
 
 ```bash
+cargo add energy-api                     # Control Measures v1 models
 cargo add energy-api --features client   # HTTP client
 cargo add energy-api --features server   # Axum server handler
 ```
 
 Use this crate for:
-- Sending and receiving iMS grid control commands (`controlMeasuresV1`).
+- Building typed Control Measures v1 commands and receiving them with the `server` feature.
 - MaLo-ID queries (`maloIdentV1`).
 - Looking up endpoint URLs via the Verzeichnisdienst (directory service).
 - Reading directory records, returned only once the `X-BDEW-SIGNATURE` JWS over
@@ -180,7 +181,7 @@ identifiers appear in both channels.
 
 | Feature | What it enables |
 |---------|-----------------|
-| `client` | HTTP clients — `MaloIdentClient`, `DirectoryServiceClient` (reqwest + rustls) and TR-03116-3 content signing |
+| `client` | HTTP clients — `MaloIdentClient`, `DirectoryServiceClient` (reqwest + rustls) |
 | `server` | Axum router factories for `ControlMeasuresHandler`, `MaloIdentHandler`, and `WimOrderHandler` receive handlers |
 | `websocket` | The Verzeichnisdienst subscription client (tokio-tungstenite) |
 

@@ -113,7 +113,7 @@
 //! }
 //! # Ok::<(), grid_billing::BillingError>(())
 //! ```
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 pub mod billing;
 /// BO4E bridge (feature `bo4e`): [`crate::InvoiceDocument`] → `rubo4e` Rechnung.

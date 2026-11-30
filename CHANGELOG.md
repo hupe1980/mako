@@ -2,6 +2,29 @@
 
 Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.49.0] — 2026-11-30
+
+- **Breaking.** `entsoe-edi` writes complete ESS 2.3 A02 schedules for a Berlin delivery day. `ScheduleQuantity::from_kw` returns a `Result` when converting to MW, enforcing the ESS 17-character limit.
+- billingd can issue a full Storno and replacement invoice together for a revised reading. Supply `replacement` to queue both documents. Rated charges carry the exact difference. Concurrent corrections return the same replacement ID. An unrepresentable difference returns HTTP 422.
+- **Breaking.** For a 21029 decision, failure report or LF/NB notice, copy `market_reference` from the process history. A MeLo alone selects the sole eligible notice addressed to the acting party. Ambiguous answers return the open references. The single-location helper `mako_wim::ersteinbau::vorabinformation_key` is removed. Inbound replies that match multiple processes are held for review.
+- **Breaking.** Sharing bills require `sharing_community_id` on the contract component. Billing verifies the participant, plant and exact quarter-hour window and forwards edmd’s structured refusals. Both allocation endpoints report signed plant generation.
+- **Breaking.** Customer references use `customer_id` across REST, MCP, events and SQL. Customer creation accepts `erp_customer_id`. The invoice recipient’s delivery-point attribute is `mako:malo_id`. Retail quotes and orders take `items[]` under one frozen offer.
+- **Breaking.** Route contract events by `dataschema`. `order@1` carries the state of each original item. `product-lifecycle@1` carries the contract state and preserves the originating order correlation, including partial activation. A late Widerruf keeps its native schema.
+- **Breaking.** Subscribe to `de.mako.vertrag.belieferung.beendet` for the last actual Lieferende. It replaces `de.mako.vertrag.abgeschlossen` and carries `product-lifecycle@1` in state `terminated`.
+- **Breaking.** Service integrations use `mako_service::CloudEvent`, with typed RFC 3339 time and optional typed extensions. makod maps engine outcomes to wire types. The `mako-markt` envelope, `ErpEventType::cloud_event_type` and GaBi catalogue re-exports are removed. Use `mako_markt::domain::invoice_receipt_pid` and `mako_events::gabi`. marktd requires CloudEvents 1.0 and matching event and signed delivery IDs.
+- **Breaking.** Each manual VPP dispatch requires a distinct, nonempty `tx_id`. Concurrent requests can settle it once. Automatic settlement requires the actual power and bounded execution window. Eligible dispatches received with automatic billing disabled remain available for manual settlement.
+- **Breaking.** `BillingPosition::debit` and `credit` return a `Result`. Rating refuses a quantity–price product that cannot be represented exactly. Exhaustive matches on `energy_billing::EngineError` must handle `RatingInput` and `UnrepresentableCharge`.
+- **Breaking.** `mako-service` exposes `jsonwebtoken` 12 types in its OIDC API. The workspace locks `curve25519-dalek` 5.1.0 to address RUSTSEC-2026-0620.
+- **Breaking.** accountingd uses doubleentry 0.10 and requires ledger schema `doubleentry/3`. An incompatible header stops startup and leaves the journal intact.
+- **Breaking.** `Invoice::to_en16931` takes an `&en16931::Profile`. Use `en16931::profiles::{EN16931, XRECHNUNG}` for the profile and its BT-24 identifier. The workspace uses billing 0.17 and en16931 0.11.
+- **Breaking.** Metering APIs use `metering` 0.29 and `meterstore` 0.21. MaBiS interval boundaries use `metering::jiff::Timestamp`. edmd uses the allocator’s checked window totals for both sharing endpoints. netzbilanzd refuses malformed source slots before aggregating a series.
+- The browser validator frees WebAssembly buffers by their exact byte length. Ordinary Rust libraries now forbid unsafe code.
+- Direct SHA-2 and XML dependencies use `sha2` 0.11 and `quick-xml` 0.42.
+- **Breaking.** vertragd requires a CloudEvent source and an ID of up to 256 characters on both inbound webhooks. It accepts a quotation and all its site contracts atomically. A failed site returns an error and the sender can retry the whole quotation.
+- vertragd publishes operator-created contracts as `de.mako.vertrag.erstellt` with the shared product lifecycle schema. Replaying the ERP contract reference emits it once.
+- **Breaking.** Energy rating returns unrounded domain positions. billingd publishes `rated-charge@1` with signed quantities, exemption evidence and correction references. Preview and stored records expose the same charges.
+- **Breaking.** Electricity reverse charge requires dated issuer and recipient evidence. Missing or expired coverage returns HTTP 422 and names each affected party. An unreadable electricity contract stops calculation with HTTP 502.
+
 ## [0.48.0] — 2026-11-29
 
 ### Breaking changes

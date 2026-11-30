@@ -1,5 +1,4 @@
-//! Guard: every crate root denies `unsafe_code`, and `missing_docs` has one
-//! policy.
+//! Enforce crate-root unsafe-code and documentation policies.
 //!
 //! `missing_docs` is set once, `warn` in `[workspace.lints.rust]` — a deny
 //! under the gate's `-D warnings`. A crate root that states its own
@@ -8,19 +7,9 @@
 //! exists for its binary and its tests, not as an API — and a published crate
 //! may not, because its documentation is what crates.io readers get.
 //!
-//! The workspace holds exactly one `unsafe` block — `makod`'s `main` clearing an
-//! empty `MAKOD_DATA_DIR` before clap reads it — and it carries its own
-//! `#[allow(unsafe_code)]` and a SAFETY note. Everywhere else the lint is what
-//! turns a new one into a build failure instead of something a reviewer has to
-//! notice.
-//!
-//! It has to be checked because it cannot be inherited. `#![deny(...)]` is a
-//! crate attribute, and a service with both a `lib.rs` and a `main.rs` is two
-//! crates, each of which states the lint for itself or is outside it.
-//!
-//! `[workspace.lints]` would carry it in one place, but the crates also state
-//! their own `pedantic` and per-crate `allow`s, so the roots are the place the
-//! rule already lives.
+//! A Rust library forbids unsafe code throughout its modules. Python and
+//! WebAssembly exports deny it with scoped exceptions at the ABI boundary.
+//! Binaries and fuzz targets accept either lint level.
 //!
 //! The scan covers the trees in [`CRATE_TREES`] (one crate per subdirectory),
 //! the roots in [`DIRECT_ROOTS`] and every target in [`TARGET_DIRS`], and the
@@ -48,19 +37,9 @@ const DIRECT_ROOTS: &[&str] = &["xtask/src", "makotest/src"];
 /// check` — which is exactly why it needs the guard.
 const TARGET_DIRS: &[&str] = &["fuzz/fuzz_targets"];
 
-/// The lint every crate root must state.
-const REQUIRED: &[&str] = &["deny(unsafe_code)", "forbid(unsafe_code)"];
-
-/// Whether `src` states the lint as a live crate attribute.
-///
-/// Matching the bare text would count a commented-out attribute, an
-/// `#[allow(unsafe_code)]` on a single item, and this guard's own help line —
-/// none of which deny anything. Only an inner attribute (`#![…]`) applies to
-/// the whole crate, so only an inner attribute counts.
-fn denies_unsafe(src: &str) -> bool {
-    src.lines().any(|line| {
-        let t = line.trim_start();
-        t.starts_with("#![") && REQUIRED.iter().any(|lint| t.contains(lint))
+fn unsafe_lint_present(src: &str, require_forbid: bool) -> bool {
+    src.lines().map(str::trim).any(|line| {
+        line == "#![forbid(unsafe_code)]" || (!require_forbid && line == "#![deny(unsafe_code)]")
     })
 }
 
@@ -228,6 +207,17 @@ fn check_unsafe(workspace_root: &Path) -> bool {
             }
         }
     }
+    let mut tool_roots = Vec::new();
+    collect(&workspace_root.join("tools"), &mut tool_roots);
+    roots.extend(
+        tool_roots
+            .into_iter()
+            .filter(|path| path.ends_with("lib.rs")),
+    );
+    let clippy_fixture = workspace_root.join("xtask/clippy-fixtures/src/lib.rs");
+    if clippy_fixture.is_file() {
+        roots.push(clippy_fixture);
+    }
     roots.sort();
 
     // A guard that scanned nothing reports nothing, and "all 0 crate root(s)"
@@ -243,7 +233,14 @@ fn check_unsafe(workspace_root: &Path) -> bool {
 
     let missing: Vec<&PathBuf> = roots
         .iter()
-        .filter(|root| !denies_unsafe(&std::fs::read_to_string(root).unwrap_or_default()))
+        .filter(|root| {
+            let is_ffi = root.ends_with("makotest/src/lib.rs")
+                || root.ends_with("tools/mako-wasm/src/lib.rs");
+            !unsafe_lint_present(
+                &std::fs::read_to_string(root).unwrap_or_default(),
+                root.ends_with("lib.rs") && !is_ffi,
+            )
+        })
         .collect();
 
     if missing.is_empty() {
@@ -265,7 +262,9 @@ fn check_unsafe(workspace_root: &Path) -> bool {
             root.strip_prefix(workspace_root).unwrap_or(root).display()
         );
     }
-    eprintln!("\nAdd `#![deny(unsafe_code)]` below the crate's module docs.");
+    eprintln!(
+        "Use #![forbid(unsafe_code)] in libraries. Binaries and ABI exports may also use #![deny(unsafe_code)]."
+    );
     false
 }
 
@@ -276,6 +275,7 @@ fn scope() -> String {
         .map(|d| format!("{d}/"))
         .chain(DIRECT_ROOTS.iter().map(|d| (*d).to_owned()))
         .chain(TARGET_DIRS.iter().map(|d| format!("{d}/*.rs")))
+        .chain(["tools/*/src/lib.rs", "xtask/clippy-fixtures/src/lib.rs"].map(str::to_owned))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -302,13 +302,25 @@ mod tests {
     /// outside the lint.
     #[test]
     fn only_a_live_inner_attribute_counts() {
-        assert!(super::denies_unsafe("//! docs\n#![deny(unsafe_code)]\n"));
-        assert!(super::denies_unsafe("#![forbid(unsafe_code)]"));
-        assert!(!super::denies_unsafe("// #![deny(unsafe_code)]"));
-        assert!(!super::denies_unsafe(
-            "//! Every crate root denies `unsafe_code`"
+        assert!(!super::unsafe_lint_present("#![deny(unsafe_code)]", true));
+        assert!(super::unsafe_lint_present("#![forbid(unsafe_code)]", true));
+        assert!(super::unsafe_lint_present(
+            "//! docs\n#![deny(unsafe_code)]\n",
+            false
         ));
-        assert!(!super::denies_unsafe("#[allow(unsafe_code)]\nunsafe { }"));
+        assert!(super::unsafe_lint_present("#![forbid(unsafe_code)]", false));
+        assert!(!super::unsafe_lint_present(
+            "// #![deny(unsafe_code)]",
+            false
+        ));
+        assert!(!super::unsafe_lint_present(
+            "//! Every crate root denies `unsafe_code`",
+            false
+        ));
+        assert!(!super::unsafe_lint_present(
+            "#[allow(unsafe_code)]\nunsafe { }",
+            false
+        ));
     }
 
     /// A crate root restating the level is refused in any crate; an opt-out is

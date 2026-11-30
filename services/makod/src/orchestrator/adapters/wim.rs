@@ -152,22 +152,9 @@ pub fn wim_invoic_comdis_registry() -> AdapterRegistry<WimInvoicWorkflow> {
 
 // ── WiM Ersteinbau eines iMS (PIDs 21029, 21030, 21031) ──────────────────────
 
-/// The receiving stream belongs to one addressed copy of a document/Vorgang.
-pub(crate) fn ersteinbau_receipt_key(
-    role: &str,
-    gmsb: &str,
-    receiver: &str,
-    melo: &str,
-    doc: &str,
-    cni: &str,
-) -> String {
-    use sha2::{Digest as _, Sha256};
-    let mut digest = Sha256::new();
-    for part in [role, gmsb, receiver, melo, doc, cni] {
-        digest.update((part.len() as u64).to_be_bytes());
-        digest.update(part.as_bytes());
-    }
-    format!("ersteinbau-receipt:{:x}", digest.finalize())
+/// Index of received announcements addressed to this local party at the Messlokation.
+pub(crate) fn announcement_location(receiver: &str, melo: &str) -> String {
+    format!("ersteinbau-location:{receiver}:{melo}")
 }
 
 fn single_iftsta_segment<'a>(

@@ -457,7 +457,11 @@ impl As4Evidence {
     ) -> Result<asx::AuditRecord, EngineError> {
         use sha2::{Digest as _, Sha256};
         let message = Sha256::digest(record.message_id().as_bytes());
-        let key = format!("first-in/{local}/{}/{message:x}", record.partner());
+        let key = format!(
+            "first-in/{local}/{}/{}",
+            record.partner(),
+            hex::encode(message)
+        );
         let digest = Sha256::digest(payload);
         let mut entry = digest.to_vec();
         entry.extend_from_slice(record.record_id().as_bytes());

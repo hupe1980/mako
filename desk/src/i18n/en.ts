@@ -976,6 +976,8 @@ export const en: Katalog = {
     messlokation: "Messlokation",
     gmsb: "Announcing gMSB",
     adressierteMpId: "Addressed MP-ID",
+    sendingParty: "Sender MP-ID",
+    messageDirection: "Message direction",
     vorabinfoRef: "Document number (BGM)",
     vorgangsnummer: "Vorgangsnummer (CNI)",
     antwortpflicht: "Business answer",
@@ -1650,6 +1652,17 @@ export const en: Katalog = {
     invalid_reading_source:
       "Use a delivery source such as API_IMPORT. Submit corrections through the correction action.",
     gas_conversion_factors_required: "Supply a positive Brennwert and Zustandszahl for gas volume.",
+    sharing_window_unaligned: "Align the allocation window to quarter hours.",
+    sharing_total_unrepresentable: "The total is outside the supported range. Check the readings.",
+    SHARING_COMMUNITY_MISSING: "Record the sharing plant’s MeLo on the supply contract.",
+    SHARING_ALLOCATION_MISMATCH: "The allocation does not match the plant, MaLo or billing period.",
+    SHARING_ALLOCATION_NEGATIVE: "Allocated energy must be zero or positive.",
+    market_reference_ambiguous:
+      "Several transactions are open. Select the original market reference.",
+    market_reference_not_found: "No answer is due for this market reference.",
+    angezeigt_abweichend: "Check the displayed prices for the supply point and the annual total.",
+    offer_items_invalid: "Give each supply point a distinct item ID.",
+    offer_identity_mismatch: "Check that the offer belongs to your supplier.",
     sharing_quarter_unavailable:
       "A billable quarter is missing. See Details for the Messlokation and time.",
     sharing_roster_unavailable:
@@ -1662,6 +1675,22 @@ export const en: Katalog = {
       "The credit is missing billable quarters. Check the period in Details.",
     SHARING_ALLOCATION_REFUSED:
       "The allocation was refused. Check the agreement for the billing period.",
+    INVALID_RATING_INPUT: "Check the pricing and tax inputs in Details.",
+    DISPATCH_EVIDENCE_INVALID: "Check the dispatch power, start and end time.",
+    INVALID_DISPATCH_ID: "Give each dispatch its own transaction ID.",
+    ALREADY_CANCELLED:
+      "This invoice has been cancelled. If a replacement exists, its ID is under Details.",
+    RATED_REFERENCE_ALREADY_ISSUED: "An issued invoice already uses this charge reference.",
+    RESELLER_EVIDENCE_REQUIRED:
+      "Check the reseller documents. Details names each party whose evidence does not cover the supply period.",
+    RESELLER_SUPPLY_INAPPLICABLE: "This reverse charge requires an electricity supply.",
+    reseller_evidence_invalid: "Enter the document reference and a valid date range.",
+    RATED_PRODUCT_UNREPRESENTABLE:
+      "The quantity and unit price produce an amount that cannot be billed exactly.",
+    RATED_ORIGINAL_INVALID: "The correction needs a valid original charge for this tenant.",
+    RATED_DIFFERENCE_UNREPRESENTABLE:
+      "The difference cannot be billed exactly. Check the quantity and amount.",
+    DISPATCH_ALREADY_SETTLED: "Another settlement claimed a dispatch. Retry the batch.",
     mixed_tier_batch:
       "The readings span the archive boundary. Split the delivery at the instant shown under Details.",
     reading_refused:

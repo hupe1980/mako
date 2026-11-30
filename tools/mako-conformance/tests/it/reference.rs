@@ -57,7 +57,10 @@ fn historical_examples() -> std::collections::BTreeMap<String, serde_json::Value
 fn the_historical_examples_need_an_identity_and_a_published_shape() {
     let mut examples = historical_examples();
     for (ty, text) in mako_conformance::documents::event_schemas("vertragd") {
-        if ty == mako_events::vertrag::ERSATZVERSORGUNG_BEGONNEN {
+        if matches!(
+            ty,
+            mako_events::vertrag::ERSATZVERSORGUNG_BEGONNEN | mako_events::vertrag::ERSTELLT
+        ) {
             continue;
         }
         let mut example = examples
@@ -70,7 +73,11 @@ fn the_historical_examples_need_an_identity_and_a_published_shape() {
             "invalid reference fixture for {ty}"
         );
         let fields = example.as_object_mut().unwrap();
-        let identity = if fields.contains_key("bestellung_id") {
+        let identity = if fields.contains_key("order") {
+            "order"
+        } else if fields.contains_key("product") {
+            "product"
+        } else if fields.contains_key("bestellung_id") {
             "bestellung_id"
         } else {
             "vertrag_id"
@@ -84,14 +91,28 @@ fn the_historical_examples_need_an_identity_and_a_published_shape() {
     assert!(examples.is_empty(), "fixture with no published schema");
 }
 
-/// Historical deliveries on an isolated reference target. The public seed
-/// produces Ersatzversorgung itself. Every other event must survive replay
-/// of its independently authored example through the production subscriber.
-async fn seed_history(pool: &sqlx::PgPool) {
+/// Replay historical examples alongside a real worker-generated termination.
+async fn seed_history(pool: &sqlx::PgPool, cfg: &vertragd::config::VertragdConfig) {
+    sqlx::query("WITH customer AS (
+            INSERT INTO kunden (tenant, kundentyp) VALUES ($1, 'B2C') RETURNING id
+        ), contract AS (
+            INSERT INTO versorgungsvertraege (customer_id, tenant, vertragsbeginn, kundentyp, status)
+            SELECT id, $1, DATE '2020-01-01','B2C','AKTIV' FROM customer RETURNING id
+        ) INSERT INTO vertragskomponenten (vertrag_id, tenant, sparte, lf_mp_id, lieferbeginn, lieferende, status)
+          SELECT id, $1, 'STROM', $2, DATE '2020-01-01', DATE '2020-06-30','AKTIV' FROM contract")
+        .bind(TENANT).bind(LF_MP_ID).execute(pool).await.unwrap();
+    vertragd::workers::ablauf(pool, cfg).await.unwrap();
     let mut tx = pool.begin().await.unwrap();
     for (event_type, data) in historical_examples() {
+        if event_type == mako_events::vertrag::BELIEFERUNG_BEENDET {
+            continue;
+        }
         assert_ne!(event_type, mako_events::vertrag::ERSATZVERSORGUNG_BEGONNEN);
-        let (subject, correlation) = if data.get("bestellung_id").is_some() {
+        let (subject, correlation) = if data.get("order").is_some() {
+            (&data["client_reference"], &data["order"]["id"])
+        } else if data.get("product").is_some() {
+            (&data["product"]["id"], &data["product"]["id"])
+        } else if data.get("bestellung_id").is_some() {
             (&data["bestellreferenz"], &data["bestellung_id"])
         } else {
             (&data["vertrag_id"], &data["vertrag_id"])
@@ -102,7 +123,13 @@ async fn seed_history(pool: &sqlx::PgPool) {
             subject.as_str().unwrap().to_owned(),
             data.clone(),
         )
-        .with_dataschema(mako_service::cloudevent::schema_url(&event_type))
+        .with_dataschema(if data["profile"] == "order@1" {
+            "urn:open-utility-stack:order:1".to_owned()
+        } else if data["profile"] == "product-lifecycle@1" {
+            "urn:open-utility-stack:product-lifecycle:1".to_owned()
+        } else {
+            mako_service::cloudevent::schema_url(&event_type)
+        })
         .extension("tenantid", TENANT)
         .extension("correlationid", correlation.as_str().unwrap());
         mako_service::outbox::enqueue(&mut tx, &event)
@@ -156,7 +183,7 @@ async fn vertragd_keeps_its_own_contract() {
     vertragd::daemon::Vertragd::migrate(&cfg, &pool)
         .await
         .expect("migrate");
-    seed_history(&pool).await;
+    seed_history(&pool, &cfg).await;
     let ctx = mako_service::ServiceContext {
         pool: Some(pool),
         http: reqwest::Client::new(),

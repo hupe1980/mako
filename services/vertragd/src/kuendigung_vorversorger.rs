@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use time::Date;
 
 /// The customer's previous supplier, as the order or the contract states it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Vorversorger {
     /// The previous supplier's MP-ID — the receiver of the Kündigung.
@@ -34,7 +34,7 @@ pub struct Vorversorger {
 }
 
 /// The customer's authorisation to terminate on their behalf.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Vollmacht {
     pub erteilt_am: Date,
@@ -43,7 +43,7 @@ pub struct Vollmacht {
 }
 
 /// The request to terminate the old contract.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct KuendigungBeimVorversorger {
     /// The requested end of the old contract — `SG4 DTM+93` „Ende zum".

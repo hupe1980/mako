@@ -1967,15 +1967,15 @@ pub async fn post_angebot(
     }
     let lf_mp_id = req.lf_mp_id.as_deref().unwrap_or(cfg.lf_mp_id());
 
-    // Validate that at least one of kunden_id or interessent_name is set.
-    if req.kunden_id.is_none()
+    // Validate that at least one of customer_id or interessent_name is set.
+    if req.customer_id.is_none()
         && req
             .interessent_name
             .as_ref()
             .map(|s| s.is_empty())
             .unwrap_or(true)
     {
-        return ApiError::bad_request("either kunden_id or interessent_name must be supplied")
+        return ApiError::bad_request("either customer_id or interessent_name must be supplied")
             .into_response();
     }
     if req.positionen.is_empty() {
@@ -2256,7 +2256,7 @@ pub async fn get_angebot_handler(
     params(
         ("lf_mp_id" = String, Path, description = "MP-ID of the Lieferant whose catalogue this is"),
     ),
-    request_body(content = serde_json::Value, description = "`EndkundenAngebotAnfrage`: the product, the MaLo and the consumption to price"),
+    request_body(content = crate::endkunden_angebot::RetailOfferRequest, description = "One product and the supply points to price"),
     responses(
         (status = 201, description = "The frozen offer and its hash", body = serde_json::Value),
         (status = 403, description = "Cedar refused the action", body = ApiError),
@@ -2272,7 +2272,7 @@ pub async fn post_endkunden_angebot(
     Extension(regime_quelle): Extension<std::sync::Arc<crate::billingd::BehgRegimeQuelle>>,
     Extension(marktd): crate::endkunden_angebot::MarktdExt,
     Path(lf_mp_id): Path<String>,
-    Json(req): Json<crate::endkunden_angebot::EndkundenAngebotAnfrage>,
+    Json(req): Json<crate::endkunden_angebot::RetailOfferRequest>,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
     authorize(&cedar, &claims, "quote-endkunde", &cfg.tenant)?;
     let angebot = crate::endkunden_angebot::erstelle(
@@ -2524,7 +2524,7 @@ pub async fn get_angebot_comparison(
     Json(serde_json::json!({
         "angebot_id":          angebot.id,
         "angebotsnummer":      angebot.angebotsnummer,
-        "kunden_id":           angebot.kunden_id,
+        "customer_id":           angebot.customer_id,
         "interessent_name":    angebot.interessent_name,
         "status":              angebot.status,
         "gueltig_bis":         angebot.gueltig_bis.to_string(),
@@ -2635,7 +2635,7 @@ pub async fn post_angebot_annehmen(
             serde_json::json!({
                 "angebot_id": angebot.id,
                 "angebotsnummer": angebot.angebotsnummer,
-                "kunden_id": angebot.kunden_id,
+                "customer_id": angebot.customer_id,
                 "interessent_name": angebot.interessent_name,
                 "lf_mp_id": angebot.lf_mp_id,
                 "lieferbeginn": angebot.lieferbeginn.map(|d| d.to_string()),

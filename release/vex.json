@@ -3,8 +3,8 @@
   "@id": "https://github.com/hupe1980/mako/blob/main/release/vex.json",
   "author": "mako maintainers",
   "role": "Document Creator",
-  "timestamp": "2026-10-05T00:00:00Z",
-  "version": 1,
+  "timestamp": "2026-11-29T00:00:00Z",
+  "version": 2,
   "tooling": "hand-written from the [advisories] ignore list in deny.toml; `cargo xtask check-vex` holds the two equal",
   "statements": [
     {
@@ -171,7 +171,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
-      "impact_statement": "The Marvin timing side channel leaks a private key through many private-key operations an attacker can trigger and time. rsa is reached twice: jsonwebtoken in mako-service verifies RS256/RS384/RS512 OIDC tokens against the identity provider's public JWKS (no private key); edmd's gs:// cold tier signs a Google service-account JWT through opendal and reqsign-google, locally, about once per access-token lifetime, over a request no attacker shapes or observes — and not at all when the deployment uses workload identity instead of a key file. AS4 cryptography runs on OpenSSL through asx."
+      "impact_statement": "edmd's cold tier uses rsa 0.9 to sign provider-generated credential assertions for GCS service accounts or Azure client certificates. Remote requests cannot supply ciphertext for decryption or choose the bytes signed. Workload identity requires no local RSA key."
     },
     {
       "vulnerability": {
@@ -190,24 +190,6 @@
       "status": "not_affected",
       "justification": "vulnerable_code_not_in_execute_path",
       "impact_statement": "Informational advisory (unmaintained), no vulnerability. slatedb 0.14 enables figment's yaml feature, which pulls serde_yaml 0.9 and unsafe-libyaml; the YAML parser runs only when slatedb::config::Settings loads a settings file, and no crate in this workspace calls those loaders."
-    },
-    {
-      "vulnerability": {
-        "name": "RUSTSEC-2026-0387"
-      },
-      "products": [
-        {
-          "@id": "pkg:github/hupe1980/mako",
-          "subcomponents": [
-            {
-              "@id": "pkg:cargo/crypto-bigint@0.5.5"
-            }
-          ]
-        }
-      ],
-      "status": "not_affected",
-      "justification": "vulnerable_code_not_in_execute_path",
-      "impact_statement": "Secret-dependent timing in crypto-bigint arithmetic leaks a secret only through operations on one. mako's one signing path with an elliptic-curve secret, energy-api's JWS for the API-Webdienste, runs on p256 0.14 and crypto-bigint 0.7.10, which is patched. crypto-bigint 0.5.5 remains under jsonwebtoken, which verifies OIDC tokens against public keys, and under aws-config's login DPoP signer, reached only through agentd's bedrock feature, which no released image enables."
     },
     {
       "vulnerability": {

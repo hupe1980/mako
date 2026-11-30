@@ -12,8 +12,8 @@
 //!   the type's constant.
 //!
 //! It writes `site/content/docs/reference/events.md` and copies each schema to
-//! `site/static/schemas/events/<type>.json`, the URL a typed event carries in
-//! `dataschema`. `--check` refuses a page or a schema that differs.
+//! `site/static/schemas/events/<type>.json`, its published producer schema URL.
+//! `--check` refuses a page or a schema that differs.
 //!
 //! [`UNTYPED`] is a shrink-only ratchet: every non-phantom type not yet emitted
 //! through a bound payload. A non-phantom type without a schema that is not
@@ -378,8 +378,8 @@ fn render(
         out,
         "Every type an integrator can subscribe to, with a webhook endpoint or the\n\
          `GET /api/v1/events` feed of the service that emits it. A type with a schema\n\
-         is emitted through a payload bound to it, and its events carry the schema's\n\
-         URL in `dataschema`. A **phantom** is declared and emitted by nothing.\n\n\
+         links the producer’s payload schema. The event’s `dataschema` identifies its\n\
+         shared profile or the linked schema. A **phantom** is declared and emitted by nothing.\n\n\
          {} types: {typed} with a schema, {phantoms} phantoms.\n\n\
          | Type | Emitted by | Named in | Schema | What it says |\n\
          |---|---|---|---|---|\n",

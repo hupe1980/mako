@@ -12,6 +12,8 @@ homepage.workspace     = true
 rust-version.workspace = true
 
 [dependencies]
+hex.workspace = true
+bigdecimal = { workspace = true }
 # BO4E bridge (feature `bo4e`): typed Rechnung/Steuerbetrag construction.
 rubo4e = { workspace = true, optional = true }
 billing             = { workspace = true }
@@ -23,6 +25,7 @@ rust_decimal        = { workspace = true }
 serde               = { workspace = true, features = ["derive"] }
 thiserror           = { workspace = true }
 serde_json          = { workspace = true }
+sha2                = "0.11"
 time                = { workspace = true }
 tracing             = { version = "0.1", default-features = false }
 
@@ -34,7 +37,7 @@ eeg = ["dep:eeg-billing"]
 ## `TaxSubtotal::to_bo4e()`, `InvoiceType::rechnungstyp()`. Off by default so
 ## the core billing engine stays rubo4e-free (billing-crate policy).
 bo4e = ["dep:rubo4e"]
-## EN 16931 bridge: `Invoice::to_en16931(seller, buyer)` → `en16931::Invoice`,
+## EN 16931 bridge: `Invoice::to_en16931(profile, seller, buyer)` → `en16931::Invoice`,
 ## the semantic model that `en16931-formats` renders to XRechnung/CII/UBL/ZUGFeRD.
 ## The mapping is at this layer (full per-position fidelity) rather than via BO4E.
 en16931 = ["dep:en16931"]

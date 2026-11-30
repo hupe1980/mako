@@ -586,6 +586,10 @@ async fn bill_one(
     let summary = handlers::LegSummary::of(&legs);
     // A public-law Gebühr is issued as a Bescheid beside the supply invoice, in
     // the same run.
+    let (fee_charges, rated_charges): (Vec<_>, Vec<_>) = billed
+        .rated_charges
+        .into_iter()
+        .partition(|line| line["tax_category"] == "O");
     let mut belege = crate::gebuehrenbescheid::trennen(billed.invoice);
     crate::gebuehrenbescheid::eine_lauf_id(&mut belege);
     let bescheid = match belege.gebuehr.take() {
@@ -608,8 +612,8 @@ async fn bill_one(
             cfg,
             &g,
             &view,
-            &summary.product_code,
-            &summary.category,
+            (&summary.product_code, &summary.category),
+            &fee_charges,
             false,
         )
         .await?;
@@ -650,6 +654,7 @@ async fn bill_one(
     let record_id = pg::insert_billing_record(
         &mut *tx,
         &pg::NewBillingRecord {
+            rated_charges: &rated_charges,
             tenant: &cfg.tenant,
             malo_id: &cand.malo_id,
             lf_mp_id: &cand.lf_mp_id,
@@ -694,8 +699,8 @@ async fn bill_one(
                 cfg,
                 g,
                 view,
-                &summary.product_code,
-                &summary.category,
+                (&summary.product_code, &summary.category),
+                &fee_charges,
                 held,
             )
             .await?,

@@ -18,7 +18,7 @@ pub(crate) fn fingerprint(
     use sha2::{Digest as _, Sha256};
     let bytes =
         serde_json::to_vec(&(tenant, malo_id, door, request)).map_err(ApiError::internal)?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    Ok(hex::encode(Sha256::digest(bytes)))
 }
 
 /// Identity of one push session.

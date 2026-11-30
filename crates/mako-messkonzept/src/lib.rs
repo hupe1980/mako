@@ -17,7 +17,7 @@
 //!
 //! Pure: no I/O and no clock — the day a decision is taken is an input.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 mod catalogue;
 mod decision;

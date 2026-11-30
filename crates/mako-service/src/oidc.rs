@@ -1178,7 +1178,7 @@ pub(crate) mod tests {
                 aud: vec!["makod".to_owned()],
                 exp: 9_999_999_999,
             },
-            &EncodingKey::from_secret(b"test-secret"),
+            &EncodingKey::from_secret(b"test-secret").expect("nonempty test secret"),
         )
         .unwrap();
 

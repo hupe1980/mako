@@ -87,7 +87,7 @@
 //!   `E_0624`, and the Gas `G_0007` / `G_0011` / `G_0012`
 //! - § 7 EnWG: the role features are separate binaries; § 20 EnWG:
 //!   `initiator_is_affiliate` recorded for every decision
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 #![expect(
     missing_docs,
     reason = "publish = false: a daemon's library exists for its binary and its tests, not as an API"

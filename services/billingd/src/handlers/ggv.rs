@@ -265,6 +265,7 @@ pub async fn post_tarifwechsel(
     let record_id = insert_billing_record(
         &mut *tx,
         &crate::pg::NewBillingRecord {
+            rated_charges: &billed.rated_charges,
             tenant: &cfg.tenant,
             malo_id: &malo_id,
             lf_mp_id: &req.lf_mp_id,
@@ -438,6 +439,7 @@ pub async fn post_ggv_billing(
     // pool connection open across the whole fan-out. Everything below is pure
     // reads plus the engine, so a failure here has written nothing.
     struct Priced {
+        rated_charges: Vec<serde_json::Value>,
         malo_id: String,
         rechnungsnummer: String,
         product_code: String,
@@ -623,10 +625,15 @@ pub async fn post_ggv_billing(
             rechnungsempfaenger,
             ..Default::default()
         };
-        let engine = tariff.build_engine(&GridInput::default(), &rates);
-        let result = engine.bill(ctx, &quantities)?;
+        let rated = tariff.rate(&cfg.tenant, ctx, &GridInput::default(), &quantities)?;
+        let rated_charges = rated
+            .charges()
+            .map(crate::rating::document)
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let result = rated.into_invoice()?;
 
         priced.push(Priced {
+            rated_charges,
             malo_id: tenant.malo_id.clone(),
             rechnungsnummer,
             product_code: tariff.product_code().unwrap_or("SOLAR_GGV").to_owned(),
@@ -709,6 +716,7 @@ pub async fn post_ggv_billing(
         let record_id = insert_billing_record(
             &mut *tx,
             &crate::pg::NewBillingRecord {
+                rated_charges: &t.rated_charges,
                 tenant: &cfg.tenant,
                 malo_id: &t.malo_id,
                 lf_mp_id: &req.lf_mp_id,
@@ -740,6 +748,10 @@ pub async fn post_ggv_billing(
         tenant_record_ids.push(record_id);
     }
 
+    let rated_charges: Vec<_> = priced
+        .into_iter()
+        .flat_map(|entry| entry.rated_charges)
+        .collect();
     let sammel_id = insert_sammelrechnung_record(
         &mut *tx,
         &cfg.tenant,
@@ -749,6 +761,7 @@ pub async fn post_ggv_billing(
         period_from,
         period_to,
         &sammel_rechnung,
+        &rated_charges,
         sammel_netto,
         sammel_brutto,
     )

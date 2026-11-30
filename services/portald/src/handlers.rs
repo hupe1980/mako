@@ -561,7 +561,7 @@ async fn resolve_vertrag_for_malo(
     ctx: &PortalAuthCtx,
 ) -> Option<(uuid::Uuid, uuid::Uuid)> {
     let list = vertragd
-        .get_json(&format!("/api/v1/kunden/{}/vertraege", ctx.kunden_id))
+        .get_json(&format!("/api/v1/kunden/{}/vertraege", ctx.customer_id))
         .await
         .ok()
         .flatten()?;
@@ -882,7 +882,7 @@ pub async fn get_portal_kontakt(
     let ctx = authorize(&cfg, &clients, &headers, &malo_id).await?;
     let vertragd = require(clients.vertragd.as_ref(), "vertragd")?;
     match vertragd
-        .get_json(&format!("/api/v1/kunden/{}", ctx.kunden_id))
+        .get_json(&format!("/api/v1/kunden/{}", ctx.customer_id))
         .await
     {
         Ok(Some(body)) => {
@@ -923,7 +923,7 @@ pub struct PortalKontaktRequest {
 /// `PUT /api/v1/portal/{malo_id}/kontakt`
 ///
 /// Update contact details (GDPR Art. 16 right to rectification). Proxies to
-/// `PUT /api/v1/kunden/{kunden_id}` on `vertragd` — the customer id comes from
+/// `PUT /api/v1/kunden/{customer_id}` on `vertragd` — the customer id comes from
 /// the authorization result, never from the request body.
 #[utoipa::path(
     put,
@@ -970,7 +970,7 @@ pub async fn put_portal_kontakt(
         "sepa_erlaubt":      req.sepa_erlaubt,
     });
     match vertragd
-        .put_json(&format!("/api/v1/kunden/{}", ctx.kunden_id), &body)
+        .put_json(&format!("/api/v1/kunden/{}", ctx.customer_id), &body)
         .await
     {
         Ok((200..=299, _)) => Ok(StatusCode::NO_CONTENT.into_response()),

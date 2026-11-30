@@ -9,6 +9,7 @@ use crate::state::AppState;
 use mako_service::ApiError;
 use std::sync::Arc;
 
+use crate::events::MarketExtensions;
 use axum::{
     Extension,
     extract::{Path, Query, State},
@@ -16,7 +17,6 @@ use axum::{
     response::IntoResponse,
 };
 use mako_markt::{
-    cloudevents::{EventExtensions, MarktEvent},
     domain::{MaloId, Sparte},
     error::MdmError,
     repository::{MaloFilter, PageResult, Rollenzuordnung},
@@ -267,17 +267,17 @@ pub async fn put_malo(
     // the record back, so a consumer that is down when the record changes
     // still receives it: the fan-out retries and dead-letters (replayable
     // from the endpoint's delivery log), and this handler calls nobody.
-    let evt = MarktEvent::new(
+    let evt = crate::events::markt_event(
         &state.tenant,
         mako_events::markt::MALO_UPDATED,
         malo_id_str.clone(),
         serde_json::json!({ "version": version }),
-    )
-    .with_extensions(EventExtensions {
-        marktmaloid: Some(malo_id_str.clone()),
-        marktsparte: Some(sparte_str.clone()),
-        ..Default::default()
-    });
+        MarketExtensions {
+            marktmaloid: Some(malo_id_str.clone()),
+            marktsparte: Some(sparte_str.clone()),
+            ..Default::default()
+        },
+    );
     if let Err(e) = crate::outbox::enqueue(&mut tx, &evt).await {
         tracing::error!(error = %e, "malo: durable enqueue failed");
         return ApiError::internal(e).into_response();

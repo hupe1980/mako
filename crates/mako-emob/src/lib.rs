@@ -99,7 +99,7 @@
 //! - **UTILMD AHB Strom 2.2** Kap. 11; **EBD 4.3** Kap. 17
 //! - **MaBiS** BK6-24-174 Anlage 3, Kap. 3.8 / 3.10 / 5
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 #![warn(clippy::pedantic, clippy::must_use_candidate)]
 // German regulatory terms (MaLo, MaBiS, NGZ, Bilanzierungsgebiet…) are not Rust items.
 #![expect(

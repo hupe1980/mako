@@ -46,10 +46,6 @@ const REGISTRY: &[(&str, &str)] = &[
         "the original unit where BO4E `Mengeneinheit` cannot express it",
     ),
     (
-        "mako:externe_kunden_id",
-        "the customer's ID in the operator's ERP",
-    ),
-    (
         "mako:gasqualitaet",
         "H_GAS/L_GAS, for the §147 AO / GoBD audit trail",
     ),

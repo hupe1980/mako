@@ -219,6 +219,32 @@ impl std::str::FromStr for ProcessStatus {
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
+/// A ProcessInitiated from an INVOIC carries the original transport receipt instant.
+#[must_use]
+pub const fn invoice_receipt_pid(pid: u32) -> bool {
+    matches!(pid, 31_001..=31_011)
+}
+
+/// An operator-verified electricity reseller document, valid on both boundary dates.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ElectricityResellerEvidence {
+    /// Operator’s reference to the verified document.
+    pub reference: String,
+    /// First covered supply date.
+    pub valid_from: time::Date,
+    /// Last covered supply date, inclusive.
+    pub valid_until: time::Date,
+}
+
+impl ElectricityResellerEvidence {
+    /// Whether the document is identifiable and its validity period is ordered.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        !self.reference.trim().is_empty() && self.valid_from <= self.valid_until
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

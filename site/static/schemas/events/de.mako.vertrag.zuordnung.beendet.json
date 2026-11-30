@@ -11,7 +11,7 @@
     "vertrags_nr": {
       "type": "string"
     },
-    "kunden_id": {
+    "customer_id": {
       "description": "The Kunde the contract is with — the customer number of the portfolio\nroute.",
       "type": "string",
       "format": "uuid"
@@ -69,7 +69,7 @@
   "required": [
     "vertrag_id",
     "vertrags_nr",
-    "kunden_id",
+    "customer_id",
     "komp_id",
     "sparte",
     "lieferbeginn",

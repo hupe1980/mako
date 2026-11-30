@@ -70,7 +70,7 @@ mod db_scenarios {
             let bytes = serde_json::to_vec(packet).unwrap();
             std::fs::write(&path, &bytes).unwrap();
             let cfg = json!({"http":{}, "database":{"url":url}, "identity":{"tenant":tenant,"nb_mp_ids":[packet["nb"]],"verbundene_lieferanten":[]},
-                "oidc":{"mode":"demo"}, "shadow_review":{"file":path,"sha256":format!("{:x}",Sha256::digest(&bytes)), "scope":packet["scope"],"generation":generation,"required_werktage":1,"readers":[reader.sub,resolver.sub,lf.sub],"resolvers":[resolver.sub]}});
+                "oidc":{"mode":"demo"}, "shadow_review":{"file":path,"sha256":hex::encode(Sha256::digest(&bytes)), "scope":packet["scope"],"generation":generation,"required_werktage":1,"readers":[reader.sub,resolver.sub,lf.sub],"resolvers":[resolver.sub]}});
             mako_service::build_for_test_on::<processd::Processd>(
                 serde_json::from_value(cfg).unwrap(),
                 pool.clone(),

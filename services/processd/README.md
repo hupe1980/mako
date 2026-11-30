@@ -10,6 +10,8 @@ decisions it keeps the process read model (per-PID KPIs, the overdue list, the
 Sperrauftrag queue that turns ORDERS 17115 / 17117 into field work and IFTSTA
 21039. The APERAK is `makod`'s, not this service's.
 
+For IFTSTA 21029, the open-process list and process detail carry the addressed market reference and the party’s answer responsibility.
+
 | | |
 |---|---|
 | **Port** | 8580 (`deploy/ports.toml`) |

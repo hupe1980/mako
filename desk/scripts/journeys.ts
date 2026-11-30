@@ -288,7 +288,7 @@ try {
     if (name === "kunden_zu_malos") {
       assert(Array.isArray(args.malos) && !args.malos.includes(reference));
       return {
-        kunden: [{ malo_id: key, kunden_id: "customer", name: "Muster GmbH", kunden_nr: "K-10" }],
+        kunden: [{ malo_id: key, customer_id: "customer", name: "Muster GmbH", kunden_nr: "K-10" }],
       };
     }
     return undefined;
@@ -372,7 +372,7 @@ try {
         kunden: [
           {
             malo_id: tailRecord.malo_id,
-            kunden_id: tailRecord.id,
+            customer_id: tailRecord.id,
             kunden_nr: "K-51",
             name: customer,
           },

@@ -11,7 +11,6 @@ use en16931::validation::validate;
 use energy_billing::{
     BillingContext, BillingEngine, BillingPeriod, ElectricityProvider, GridInput, HeatProvider,
     InvoiceType, MeterInput, MwStProvider, Product, Quantities, RegulatoryRates, WaermeMeterInput,
-    en16931_map::XRECHNUNG_SPEC_ID,
 };
 use rust_decimal::dec;
 use time::macros::date;
@@ -79,7 +78,7 @@ fn mixed_rate_invoice_maps_to_conformant_en16931() {
 
     let en = invoice
         .to_en16931(
-            XRECHNUNG_SPEC_ID,
+            &en16931::profiles::XRECHNUNG,
             party("Stadtwerke Musterstadt GmbH", "9900000000001"),
             party("Kunde", "51238696781"),
         )
@@ -151,7 +150,7 @@ fn reverse_charge_invoice_maps_to_ae_lines_and_breakdown() {
 
     let en = invoice
         .to_en16931(
-            XRECHNUNG_SPEC_ID,
+            &en16931::profiles::XRECHNUNG,
             party("Stadtwerke Musterstadt GmbH", "9900000000001"),
             party("Reseller GmbH", "51238696781"),
         )
@@ -248,7 +247,7 @@ fn a_public_law_fee_cannot_share_a_document_with_a_taxable_supply() {
     // …and the e-invoice is refused, with the reason.
     let err = invoice
         .to_en16931(
-            XRECHNUNG_SPEC_ID,
+            &en16931::profiles::XRECHNUNG,
             party("Stadtwerke Musterstadt GmbH", "9900000000001"),
             party("Kunde", "51238696781"),
         )
@@ -294,7 +293,7 @@ fn a_private_law_wastewater_charge_renders_normally() {
         .unwrap();
     let en = invoice
         .to_en16931(
-            XRECHNUNG_SPEC_ID,
+            &en16931::profiles::XRECHNUNG,
             party("Stadtwerke Musterstadt GmbH", "9900000000001"),
             party("Kunde", "51238696781"),
         )
@@ -368,7 +367,7 @@ fn both_settlement_forms_render_and_agree_on_what_is_due() {
 
     let render = |inv: &Invoice| {
         inv.to_en16931(
-            XRECHNUNG_SPEC_ID,
+            &en16931::profiles::XRECHNUNG,
             party("Stadtwerke Musterstadt GmbH", "9900000000001"),
             party("Kunde", "51238696781"),
         )
@@ -457,7 +456,7 @@ fn the_statutory_disclosures_reach_bt22_notes() {
 
     let en = invoice
         .to_en16931(
-            XRECHNUNG_SPEC_ID,
+            &en16931::profiles::XRECHNUNG,
             party("Stadtwerke Musterstadt GmbH", "9900000000001"),
             party("Kunde", "51238696781"),
         )
@@ -516,7 +515,7 @@ fn a_credit_note_states_positive_line_amounts() {
 
     let en = invoice
         .to_en16931(
-            XRECHNUNG_SPEC_ID,
+            &en16931::profiles::XRECHNUNG,
             party("Stadtwerke Musterstadt GmbH", "9900000000001"),
             party("Anlagenbetreiber", "51238696781"),
         )
@@ -586,7 +585,7 @@ fn the_mapped_document_carries_derived_totals() {
 
     let en = invoice
         .to_en16931(
-            XRECHNUNG_SPEC_ID,
+            &en16931::profiles::XRECHNUNG,
             party("Stadtwerke Musterstadt GmbH", "9900000000001"),
             party("Kunde", "51238696781"),
         )

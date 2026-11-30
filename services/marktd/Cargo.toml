@@ -46,7 +46,7 @@ schemars           = { workspace = true }
 reqwest            = { workspace = true }
 rust_decimal       = { workspace = true }
 # The Referenzreihen import is idempotent on the file's SHA-256.
-sha2               = "0.10"
+sha2               = "0.11"
 thiserror          = { workspace = true }
 utoipa             = { workspace = true }
 utoipa-axum        = { workspace = true }

@@ -201,7 +201,7 @@ function useNichtUebermittelt(aktiv: boolean): Stand {
     refetchInterval: 60_000,
   });
   const eintraege: Eintrag[] = (q.data?.anmeldungen ?? []).map((a) => ({
-    id: `anmeldung:${a.kunden_id}:${a.malo_id}`,
+    id: `anmeldung:${a.customer_id}:${a.malo_id}`,
     quelle: "nicht_uebermittelt",
     titel: a.name ?? a.malo_id,
     namingMalo: a.name ? null : a.malo_id,
@@ -210,8 +210,8 @@ function useNichtUebermittelt(aktiv: boolean): Stand {
     grund: wort().nichtUebermitteltGrund,
     frist: null,
     bezug: [a.malo_id],
-    anker: { kunde: a.kunden_id },
-    ziel: { to: "/kunde/$id", params: { id: a.kunden_id } },
+    anker: { kunde: a.customer_id },
+    ziel: { to: "/kunde/$id", params: { id: a.customer_id } },
   }));
   const gesamt = q.data?.gesamt ?? 0;
   return stand(
@@ -739,17 +739,17 @@ export function useBenannt(eintraege: Eintrag[], aktiv: boolean): Eintrag[] {
   if (kunde.size === 0) return eintraege;
   return eintraege.map((e) => {
     const k = e.namingMalo ? kunde.get(e.namingMalo) : undefined;
-    if (!k?.name || (e.anker && "kunde" in e.anker && e.anker.kunde !== k.kunden_id)) return e;
+    if (!k?.name || (e.anker && "kunde" in e.anker && e.anker.kunde !== k.customer_id)) return e;
     return {
       ...e,
       titel: k.name,
       kennung: false,
       detail: [e.titel, e.detail, k.kunden_nr].filter(Boolean).join(" · "),
-      anker: e.anker && !("malo" in e.anker) ? e.anker : { kunde: k.kunden_id },
+      anker: e.anker && !("malo" in e.anker) ? e.anker : { kunde: k.customer_id },
       // Only a generic MaLo lookup can become a customer lookup. A task owns its destination.
       ziel:
         !e.ziel || (e.ziel.to === "/prozess" && !e.ziel.search.p)
-          ? { to: "/kunde/$id", params: { id: k.kunden_id } }
+          ? { to: "/kunde/$id", params: { id: k.customer_id } }
           : e.ziel,
     };
   });

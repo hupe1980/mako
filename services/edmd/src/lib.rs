@@ -1,4 +1,4 @@
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 #![expect(
     missing_docs,
     reason = "publish = false: a daemon's library exists for its binary and its tests, not as an API"
@@ -50,6 +50,7 @@
 
 pub mod api;
 pub mod bundesland_cache;
+mod calendar;
 pub mod config;
 pub mod confirmation;
 pub mod domain;

@@ -28,7 +28,7 @@
 
 use std::sync::Arc;
 
-use mako_markt::cloudevents::MarktEvent;
+use crate::events::MarktEvent;
 use rust_decimal::Decimal;
 use std::str::FromStr;
 use tokio_util::sync::CancellationToken;
@@ -452,8 +452,12 @@ fn import_event(tenant: &str, event_type: &str, data: serde_json::Value) -> Mark
         Some("strom") => Some("STROM".to_owned()),
         _ => None,
     };
-    MarktEvent::new(tenant, event_type, "marktd/mmma-worker".to_owned(), data).with_extensions(
-        mako_markt::cloudevents::EventExtensions {
+    crate::events::markt_event(
+        tenant,
+        event_type,
+        "marktd/mmma-worker".to_owned(),
+        data,
+        crate::events::MarketExtensions {
             marktsparte: sparte,
             ..Default::default()
         },

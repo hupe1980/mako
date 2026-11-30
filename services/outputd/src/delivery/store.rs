@@ -234,7 +234,7 @@ pub fn content_hash(bytes: &[u8]) -> String {
     use sha2::{Digest as _, Sha256};
     let mut h = Sha256::new();
     h.update(bytes);
-    format!("{:x}", h.finalize())
+    hex::encode(h.finalize())
 }
 
 /// Record a document and queue it on `channels`, in one transaction.

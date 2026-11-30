@@ -281,6 +281,7 @@ fn a_buyer_from_vertragd_closes_the_address_findings() {
         country: Some("DE".to_owned()),
         vat_id: None,
         stromwiederverkaeufer: false,
+        electricity_reseller_evidence: Vec::new(),
         // Where the document is *sent*. No EN 16931 BT carries it, so it must
         // not reach the model — pinned below.
         email: Some("erika@example.test".to_owned()),

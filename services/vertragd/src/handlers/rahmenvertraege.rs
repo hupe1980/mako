@@ -41,12 +41,12 @@ pub async fn create(
     claims: Claims,
     Extension(enforcer): Extension<Arc<CedarEnforcer>>,
     Extension(ctx): Extension<Arc<Ctx>>,
-    Path(kunden_id): Path<Uuid>,
+    Path(customer_id): Path<Uuid>,
     Json(input): Json<pg::CreateRahmenvertragInput>,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
     authorize(&enforcer, &claims, "create-rahmenvertrag", ctx.tenant())?;
-    require_kunde(&ctx, kunden_id).await?;
-    let id = pg::insert_rahmenvertrag(&ctx.pool, kunden_id, ctx.tenant(), &input)
+    require_kunde(&ctx, customer_id).await?;
+    let id = pg::insert_rahmenvertrag(&ctx.pool, customer_id, ctx.tenant(), &input)
         .await
         .map_err(ApiError::Internal)?;
     Ok((
@@ -112,11 +112,11 @@ pub async fn list_by_kunde(
     claims: Claims,
     Extension(enforcer): Extension<Arc<CedarEnforcer>>,
     Extension(ctx): Extension<Arc<Ctx>>,
-    Path(kunden_id): Path<Uuid>,
+    Path(customer_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
     authorize(&enforcer, &claims, "read-rahmenvertrag", ctx.tenant())?;
-    require_kunde(&ctx, kunden_id).await?;
-    let rows = pg::list_rahmenvertraege_by_kunde(&ctx.pool, kunden_id, ctx.tenant())
+    require_kunde(&ctx, customer_id).await?;
+    let rows = pg::list_rahmenvertraege_by_kunde(&ctx.pool, customer_id, ctx.tenant())
         .await
         .map_err(ApiError::Internal)?;
     ok(rows)
@@ -269,7 +269,7 @@ pub async fn kuendigen(
             }));
             continue;
         }
-        let Some(kunde) = pg::fetch_kunde(&ctx.pool, v.kunden_id, ctx.tenant())
+        let Some(kunde) = pg::fetch_kunde(&ctx.pool, v.customer_id, ctx.tenant())
             .await
             .map_err(ApiError::Internal)?
         else {
@@ -304,10 +304,17 @@ pub async fn kuendigen(
             .await
             .map_err(ApiError::Internal)?;
         dispatched += result.dispatched.len();
-        let ce = events::typed_event(
-            v.id,
+        let ce = events::transition_event(
+            &mut tx,
             ctx.tenant(),
-            &events::Gekuendigt {
+            v.id,
+            input.lieferende,
+            if v.status == "AKTIV" {
+                events::PreviousState::Active
+            } else {
+                events::PreviousState::PendingActive
+            },
+            events::Gekuendigt {
                 vertrag_id: v.id,
                 vertrags_nr: v.vertrags_nr.clone(),
                 rahmenvertrag_id,
@@ -318,7 +325,8 @@ pub async fn kuendigen(
                 kuendigungsbestaetigung: events::Bestaetigung::zum(input.lieferende),
             },
         )
-        .map_err(|e| ApiError::Internal(e.into()))?;
+        .await
+        .map_err(ApiError::Internal)?;
         mako_service::outbox::enqueue(&mut tx, &ce)
             .await
             .map_err(|e| ApiError::Internal(e.into()))?;

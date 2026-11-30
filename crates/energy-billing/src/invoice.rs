@@ -1171,7 +1171,7 @@ fn rechnungsempfaenger(ctx: &BillingContext) -> rubo4e::current::Geschaeftspartn
     use rubo4e::current as bo;
 
     let mut zusatz = vec![zusatz_attribut(
-        "mako:externe_kunden_id",
+        "mako:malo_id",
         serde_json::json!(ctx.malo_id),
     )];
     let Some(e) = ctx
@@ -1553,6 +1553,8 @@ pub fn vat_category_of(position: &BillingPosition, effective_rate: Decimal) -> V
         VatCategory::OutOfScope
     } else if position.is_reverse_charge() {
         VatCategory::ReverseCharge
+    } else if position.vat_exemption().is_some() {
+        VatCategory::Exempt
     } else if effective_rate.is_zero() {
         VatCategory::ZeroRated
     } else {
@@ -1567,7 +1569,7 @@ mod tax_subtotal_tests {
     use rust_decimal::dec;
 
     fn pos(net: Decimal, rate: Option<Decimal>, cat: PositionCategory) -> BillingPosition {
-        let mut p = BillingPosition::debit("x", Decimal::ONE, "kWh", net, cat);
+        let mut p = BillingPosition::debit("x", Decimal::ONE, "kWh", net, cat).unwrap();
         p.applicable_tax_rate = rate;
         p
     }
@@ -1634,6 +1636,7 @@ mod tax_subtotal_tests {
                 dec!(1),
                 PositionCategory::Commodity,
             )
+            .unwrap()
             .with_reverse_charge(),
         ];
         let subs = tax_subtotals_of(&positions, dec!(0.19));
@@ -1756,14 +1759,16 @@ mod rechnung_json_tests {
                 "kWh",
                 dec!(0.30),
                 PositionCategory::Commodity,
-            ),
+            )
+            .unwrap(),
             BillingPosition::debit(
                 "MwSt 19 %",
                 Decimal::ONE,
                 "EUR",
                 dec!(57.00),
                 PositionCategory::Tax,
-            ),
+            )
+            .unwrap(),
         ];
         Invoice::from_positions(ctx, positions, vec![])
     }
@@ -1847,7 +1852,8 @@ mod rechnung_json_tests {
                     "kWh",
                     dec!(0.30),
                     PositionCategory::Commodity,
-                );
+                )
+                .unwrap();
                 p.tags.push("strom".to_owned());
                 p.tags.push("arbeitspreis".to_owned());
                 p
@@ -1858,7 +1864,8 @@ mod rechnung_json_tests {
                 "EUR",
                 dec!(28.50),
                 PositionCategory::Tax,
-            ),
+            )
+            .unwrap(),
         ];
         let invoice = Invoice::from_positions(ctx, positions, vec![]);
         let rechnung = invoice.to_rechnung();
@@ -1976,14 +1983,16 @@ mod rechnung_json_tests {
                 "kWh",
                 dec!(0.30003),
                 PositionCategory::Commodity,
-            ),
+            )
+            .unwrap(),
             BillingPosition::debit(
                 "MwSt 19 %",
                 Decimal::ONE,
                 "EUR",
                 dec!(63.33),
                 PositionCategory::Tax,
-            ),
+            )
+            .unwrap(),
         ];
         let invoice = Invoice::from_positions(ctx, positions, vec![]);
         let json = invoice.to_rechnung_json();
@@ -2133,14 +2142,16 @@ mod settlement_tests {
                 "kWh",
                 dec!(1.00),
                 PositionCategory::Commodity,
-            ),
+            )
+            .unwrap(),
             BillingPosition::debit(
                 "MwSt 19 %",
                 Decimal::ONE,
                 "EUR",
                 dec!(190.00),
                 PositionCategory::Tax,
-            ),
+            )
+            .unwrap(),
         ];
         Invoice::from_positions(ctx, positions, vec![])
     }
@@ -2236,14 +2247,16 @@ mod correction_tests {
                 "kWh",
                 dec!(0.30),
                 PositionCategory::Commodity,
-            ),
+            )
+            .unwrap(),
             BillingPosition::debit(
                 "MwSt 19 %",
                 Decimal::ONE,
                 "EUR",
                 dec!(57.00),
                 PositionCategory::Tax,
-            ),
+            )
+            .unwrap(),
         ];
         let json = Invoice::from_positions(ctx, positions, vec![]).to_rechnung_json();
         let corrected = negate_rechnung_json_for_correction(&json, "ORIG-1", "KORR-1");
@@ -2284,7 +2297,8 @@ mod trace_emission_tests {
             "kWh",
             dec!(0.30),
             PositionCategory::Commodity,
-        );
+        )
+        .unwrap();
         pos.trace.formula = "1000 kWh x 0.30 EUR/kWh".to_owned();
         pos.trace.regulatory_basis = vec!["§40 EnWG".to_owned()];
 

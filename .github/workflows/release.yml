@@ -298,6 +298,18 @@ jobs:
           echo "$out"
           if [ "$rc" -ne 0 ] && ! echo "$out" | grep -qE "already uploaded|already exists on crates\.io"; then exit "$rc"; fi
 
+      - name: crates.io token for entsoe-edi
+        id: auth-entsoe-edi
+        uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18 # v1.0.5
+
+      - name: Publish entsoe-edi
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth-entsoe-edi.outputs.token }}
+        run: |
+          out=$(cargo publish -p entsoe-edi 2>&1) && rc=0 || rc=$?
+          echo "$out"
+          if [ "$rc" -ne 0 ] && ! echo "$out" | grep -qE "already uploaded|already exists on crates\.io"; then exit "$rc"; fi
+
       # Pure calculation libraries with no internal workspace lib deps — publish early.
       - name: crates.io token for grid-billing
         id: auth-grid-billing

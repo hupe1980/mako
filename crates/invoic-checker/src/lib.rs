@@ -79,7 +79,7 @@
 //! );
 //! assert_eq!(report.outcome, CheckOutcome::Dispute);
 //! ```
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 pub mod amount;
 pub mod check;

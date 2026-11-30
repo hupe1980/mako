@@ -1,20 +1,7 @@
 //! SQL-level tests for `billingd`'s billing-record store, against a real
 //! PostgreSQL.
 //!
-//! The defects these guard against live in the SQL, not in the arithmetic: an
-//! upsert that could silently replace an invoice the counterparty had already
-//! received, a correction chain whose original could be mutated. billingd had
-//! zero tests over `pg.rs` — the same gap that let three runtime defects ship
-//! in einsd before its suite existed.
-//!
-//! PostgreSQL is self-managed via testcontainers (a Docker daemon is the only
-//! requirement); the tests skip gracefully when Docker is unavailable:
-//!
-//! ```bash
-//! just test-billingd-db
-//! ```
-//!
-//! Every test provisions its own schema, so they leave nothing behind.
+//! Each database case starts an isolated PostgreSQL container with the service schema.
 #![expect(
     clippy::disallowed_methods,
     reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
@@ -58,6 +45,7 @@ fn draft<'a>(
     json: &'a serde_json::Value,
 ) -> pg::NewBillingRecord<'a> {
     pg::NewBillingRecord {
+        rated_charges: &[],
         tenant: TENANT,
         malo_id: MALO,
         lf_mp_id: TENANT,
@@ -84,10 +72,115 @@ async fn insert_draft(pool: &PgPool, netto: rust_decimal::Decimal) -> Uuid {
 /// right after its outbox row.
 async fn dispatch(pool: &PgPool, id: Uuid) {
     let mut tx = pool.begin().await.expect("begin");
-    pg::mark_dispatched_tx(&mut *tx, id)
-        .await
-        .expect("dispatch");
+    pg::mark_dispatched_tx(&mut tx, id).await.expect("dispatch");
     tx.commit().await.expect("commit");
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_charge_reference_is_unique_and_its_original_belongs_to_the_same_tenant() {
+    let (pool, _container) = test_pool("charge_references").await.expect("PostgreSQL");
+    let issue = |tenant: &'static str, number: &'static str, line: serde_json::Value| {
+        let pool = pool.clone();
+        async move {
+            let json = body();
+            let record = pg::NewBillingRecord {
+                tenant,
+                product_code: number,
+                rated_charges: std::slice::from_ref(&line),
+                ..draft(dec!(1), number, &json)
+            };
+            let id = pg::insert_billing_record(&pool, &record).await.unwrap();
+            let mut tx = pool.begin().await.unwrap();
+            let result = pg::mark_dispatched_tx(&mut tx, id).await;
+            if result.is_ok() {
+                tx.commit().await.unwrap();
+            } else {
+                tx.rollback().await.unwrap();
+            }
+            result
+        }
+    };
+    let original = serde_json::json!({"client_reference":"charge"});
+    let (a, b) = tokio::join!(
+        issue(TENANT, "first", original.clone()),
+        issue(TENANT, "other", original.clone())
+    );
+    let (winner, loser) = if a.is_ok() { (a, b) } else { (b, a) };
+    assert_eq!(winner.unwrap().unwrap(), std::slice::from_ref(&original));
+    assert_eq!(loser.unwrap_err().code(), "RATED_REFERENCE_ALREADY_ISSUED");
+    let delta = serde_json::json!({"client_reference":"delta","corrects":"charge"});
+    assert_eq!(
+        issue("other-tenant", "foreign", delta.clone())
+            .await
+            .unwrap_err()
+            .code(),
+        "RATED_ORIGINAL_INVALID"
+    );
+    let self_ref = serde_json::json!({"client_reference":"self","corrects":"self"});
+    assert_eq!(
+        issue(TENANT, "self", self_ref).await.unwrap_err().code(),
+        "RATED_ORIGINAL_INVALID"
+    );
+    issue(TENANT, "delta", delta.clone()).await.unwrap();
+    let indirect = serde_json::json!({"client_reference":"second-delta","corrects":"delta"});
+    assert_eq!(
+        issue(TENANT, "indirect", indirect)
+            .await
+            .unwrap_err()
+            .code(),
+        "RATED_ORIGINAL_INVALID"
+    );
+    issue("other-tenant", "local", original).await.unwrap();
+    issue("other-tenant", "local-delta", delta).await.unwrap();
+}
+
+/// A consumer deduplicating by line reference must book each rebill after a Storno.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn rebilling_a_cancelled_charge_has_a_fresh_immutable_identity() {
+    let (pool, _container) = test_pool("reissue").await.expect("PostgreSQL");
+    let line: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/rating/sharing.json")).unwrap();
+    let mut seen = std::collections::HashSet::new();
+    let json = body();
+    for number in ["first", "second", "third"] {
+        let rec = pg::NewBillingRecord {
+            rated_charges: std::slice::from_ref(&line),
+            ..draft(dec!(-14.81), number, &json)
+        };
+        let id = pg::insert_billing_record(&pool, &rec).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let issued = pg::mark_dispatched_tx(&mut tx, id).await.unwrap().unwrap();
+        assert!(pg::mark_dispatched_tx(&mut tx, id).await.unwrap().is_none());
+        tx.commit().await.unwrap();
+        let charge = &issued[0];
+        assert!(seen.insert(charge["client_reference"].as_str().unwrap().to_owned()));
+        assert_eq!(charge["net_amount"], line["net_amount"]);
+        assert_eq!(charge == &line, number == "first");
+        let stored = pg::fetch_billing_record(&pool, TENANT, id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&stored.rated_charges.0, &issued);
+        let mut content = charge.clone();
+        let digest = content
+            .as_object_mut()
+            .unwrap()
+            .remove("rating_evidence_digest")
+            .unwrap();
+        let evidence =
+            serde_json::json!({"profile": "de.mako.rating-evidence@1", "content": content});
+        assert_eq!(
+            digest,
+            format!("sha256:{}", billingd::nachrechnen::seal(&evidence).unwrap())
+        );
+        sqlx::query("UPDATE billing_records SET outcome = 'cancelled' WHERE id = $1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
 }
 
 /// A re-run may replace a draft — same period, same product, new numbers.
@@ -196,6 +289,7 @@ async fn storno(pool: &PgPool, original: Uuid, nr: &str, reason: Option<&str>) -
     let id = pg::insert_correction_record(
         &mut tx,
         &pg::NewBillingRecord {
+            rated_charges: &[],
             total_netto_eur: dec!(-100),
             total_brutto_eur: dec!(-119),
             steuerzeilen: &[],
@@ -386,6 +480,7 @@ async fn a_duplicate_rechnungsnummer_is_refused() {
     // but the same number.
     let json = body();
     let clash = pg::NewBillingRecord {
+        rated_charges: &[],
         product_code: "STROM-ANDERS",
         period_from: date!(2026 - 02 - 01),
         period_to: date!(2026 - 02 - 28),
@@ -405,6 +500,7 @@ async fn a_duplicate_rechnungsnummer_is_refused() {
     pg::insert_billing_record(
         &pool,
         &pg::NewBillingRecord {
+            rated_charges: &[],
             tenant: "9910000000003",
             lf_mp_id: "9910000000003",
             ..draft(dec!(50), "BILL-2026-01", &json)
@@ -427,6 +523,7 @@ async fn two_vpp_dispatches_on_one_day_are_two_settlements() {
     };
     let json = body();
     let vpp = |nr: &'static str| pg::NewBillingRecord {
+        rated_charges: &[],
         product_code: "VPP_SR-1",
         category: "VPP",
         period_from: date!(2026 - 03 - 04),
@@ -440,6 +537,70 @@ async fn two_vpp_dispatches_on_one_day_are_two_settlements() {
         .await
         .expect("second dispatch of the same day");
     assert_ne!(a, b, "each dispatch is its own settlement");
+}
+
+/// Concurrent manual and webhook transactions can issue only one credit per dispatch.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_dispatch_claim_has_one_winner_per_tenant() {
+    let Some((pool, _pg)) = test_pool("dispatch_claim").await else {
+        return;
+    };
+    use pg::DispatchReceipt::{AwaitingManualSettlement, Excluded, Settled};
+    let id = insert_draft(&pool, dec!(12)).await;
+    assert!(
+        pg::record_vpp_dispatch(&pool, "dispatch-42", TENANT, AwaitingManualSettlement)
+            .await
+            .unwrap()
+    );
+    assert!(
+        pg::is_vpp_dispatch_processed(&pool, "dispatch-42", TENANT)
+            .await
+            .unwrap()
+    );
+    let ids = vec!["dispatch-42".to_owned()];
+    assert!(
+        pg::settled_vpp_dispatches(&pool, TENANT, &ids)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let claim = || pg::record_vpp_dispatch(&pool, "dispatch-42", TENANT, Settled(id));
+    let (manual, webhook) = tokio::join!(claim(), claim());
+    assert_ne!(manual.unwrap(), webhook.unwrap());
+    assert!(
+        pg::settled_vpp_dispatches(&pool, TENANT, &ids)
+            .await
+            .unwrap()
+            .contains("dispatch-42")
+    );
+    assert!(
+        pg::record_vpp_dispatch(&pool, "dispatch-42", "other-tenant", Excluded)
+            .await
+            .unwrap()
+    );
+    assert!(
+        pg::record_vpp_dispatch(&pool, "grid-only", TENANT, Excluded)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !pg::record_vpp_dispatch(&pool, "grid-only", TENANT, Settled(id))
+            .await
+            .unwrap()
+    );
+    let mut tx = pool.begin().await.unwrap();
+    assert!(
+        pg::record_vpp_dispatch(&mut *tx, "retry", TENANT, Settled(id))
+            .await
+            .unwrap()
+    );
+    tx.rollback().await.unwrap();
+    assert!(
+        pg::record_vpp_dispatch(&pool, "retry", TENANT, Settled(id))
+            .await
+            .unwrap()
+    );
 }
 
 /// A record can be cancelled once. The handler reads `outcome` to refuse a
@@ -594,6 +755,7 @@ async fn insert_period(
     pg::insert_billing_record(
         pool,
         &pg::NewBillingRecord {
+            rated_charges: &[],
             period_from: from,
             period_to: to,
             total_netto_eur: brutto / dec!(1.19),
@@ -679,6 +841,7 @@ async fn a_tarifwechsel_record_is_a_valid_category() {
     let id = pg::insert_billing_record(
         &pool,
         &pg::NewBillingRecord {
+            rated_charges: &[],
             product_code: "STROM-GAS",
             category: "TARIFWECHSEL",
             ..draft(dec!(100), "TW-51238696781-2026-01-01", &json)
@@ -709,8 +872,8 @@ async fn dispatch_stamp_locks_the_record_against_a_silent_rerun() {
 
     // Stamp dispatched inside a transaction, as the handlers do after enqueue.
     let mut tx = pool.begin().await.expect("begin");
-    pg::mark_dispatched_tx(&mut *tx, id).await.expect("stamp");
-    pg::mark_dispatched_tx(&mut *tx, id)
+    pg::mark_dispatched_tx(&mut tx, id).await.expect("stamp");
+    pg::mark_dispatched_tx(&mut tx, id)
         .await
         .expect("idempotent re-stamp");
     tx.commit().await.expect("commit");
@@ -746,6 +909,7 @@ async fn reads_are_tenant_scoped() {
     let id = pg::insert_billing_record(
         &pool,
         &pg::NewBillingRecord {
+            rated_charges: &[],
             period_from: date!(2026 - 02 - 01),
             period_to: date!(2026 - 02 - 28),
             total_netto_eur: dec!(200),
@@ -888,8 +1052,7 @@ async fn a_held_record_is_queued_and_released_exactly_once() {
 /// the container (testcontainers cleans up on `Drop`; no leak, no external reaper).
 type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
 
-/// Start a fresh throwaway `postgres:17-alpine` and return its URL plus the
-/// container guard. `None` when Docker is unavailable (tests skip gracefully).
+/// Start PostgreSQL and retain the container for the lifetime of the test.
 async fn pg_container() -> Option<(String, PgContainer)> {
     use testcontainers::ImageExt;
     use testcontainers::runners::AsyncRunner;
@@ -898,8 +1061,11 @@ async fn pg_container() -> Option<(String, PgContainer)> {
         .with_tag("17-alpine")
         .start()
         .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
+        .expect("start billing test PostgreSQL");
+    let port = container
+        .get_host_port_ipv4(5432)
+        .await
+        .expect("read PostgreSQL port");
     let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
     Some((url, container))
 }
@@ -949,9 +1115,7 @@ async fn an_issued_document_keeps_the_layout_it_was_issued_with() {
     );
 
     // Once it has left the house, the first render fixes the layout.
-    pg::mark_dispatched_tx(&pool, record)
-        .await
-        .expect("dispatch");
+    dispatch(&pool, record).await;
     assert_eq!(
         pg::pin_template(&pool, record, v1)
             .await
@@ -1010,6 +1174,7 @@ async fn the_summary_counts_bundles_and_their_children_once() {
         date!(2026 - 02 - 01),
         date!(2026 - 02 - 28),
         &json,
+        &[],
         dec!(200),
         dec!(238),
     )
@@ -1022,6 +1187,7 @@ async fn the_summary_counts_bundles_and_their_children_once() {
             pg::insert_billing_record(
                 &pool,
                 &pg::NewBillingRecord {
+                    rated_charges: &[],
                     malo_id: malo,
                     period_from: date!(2026 - 02 - 01),
                     period_to: date!(2026 - 02 - 28),
@@ -1087,6 +1253,7 @@ async fn a_narrow_filter_reaches_past_the_page_it_would_have_been_cut_from() {
         original = pg::insert_billing_record(
             &pool,
             &pg::NewBillingRecord {
+                rated_charges: &[],
                 rechnungsnummer: &format!("RE-2026-00000{month}"),
                 period_from: from,
                 period_to: to,
@@ -1434,6 +1601,7 @@ async fn tax_lines_are_stored_typed_and_a_storno_nets_them_to_zero() {
     ];
     let json = body();
     let record = |zeilen| pg::NewBillingRecord {
+        rated_charges: &[],
         steuerzeilen: zeilen,
         ..draft(dec!(100), "BILL-2026-01", &json)
     };
@@ -1584,6 +1752,7 @@ async fn a_gebuehr_is_stored_as_a_bescheid_beside_its_invoice() {
     let supply = pg::insert_billing_record(
         &mut *tx,
         &pg::NewBillingRecord {
+            rated_charges: &[],
             product_code: "WASSER-BASIS",
             category: "WASSER",
             rechnungsnummer: "RE-2026-000001",
@@ -1599,8 +1768,8 @@ async fn a_gebuehr_is_stored_as_a_bescheid_beside_its_invoice() {
         &cfg,
         &gebuehr,
         &view,
-        "WASSER-BASIS",
-        "WASSER",
+        ("WASSER-BASIS", "WASSER"),
+        &[],
         false,
     )
     .await
@@ -1744,6 +1913,7 @@ async fn a_mixed_periods_run_delivers_both_documents() {
     let supply = pg::insert_billing_record(
         &mut *tx,
         &pg::NewBillingRecord {
+            rated_charges: &[],
             product_code: "WASSER-BASIS",
             category: "WASSER",
             rechnungsnummer: "RE-2026-000001",
@@ -1754,7 +1924,7 @@ async fn a_mixed_periods_run_delivers_both_documents() {
     )
     .await
     .expect("supply invoice");
-    pg::mark_dispatched_tx(&mut *tx, supply)
+    pg::mark_dispatched_tx(&mut tx, supply)
         .await
         .expect("issued");
     billingd::einvoice::store(&mut tx, supply, &lieferung, &cfg, MALO)
@@ -1765,8 +1935,8 @@ async fn a_mixed_periods_run_delivers_both_documents() {
         &cfg,
         &gebuehr,
         &view,
-        "WASSER-BASIS",
-        "WASSER",
+        ("WASSER-BASIS", "WASSER"),
+        &[],
         false,
     )
     .await
@@ -1862,6 +2032,7 @@ async fn an_unbilled_period_closes_on_its_invoice_and_reopens_on_storno() {
     let id = pg::insert_billing_record(
         &pool,
         &pg::NewBillingRecord {
+            rated_charges: &[],
             due_on: Some(date!(2026 - 03 - 14)),
             ..draft(dec!(100), "RE-2026-000001", &json)
         },
@@ -1939,6 +2110,7 @@ async fn supply_periods_are_isolated_by_issuer() {
 
     let json = body();
     let a_record = pg::NewBillingRecord {
+        rated_charges: &[],
         due_on: Some(a.due_on),
         ..draft(dec!(100), "ISSUER-A", &json)
     };
@@ -1976,6 +2148,7 @@ async fn supply_periods_are_isolated_by_issuer() {
     let id_b = pg::insert_billing_record(
         &pool,
         &pg::NewBillingRecord {
+            rated_charges: &[],
             lf_mp_id: b.lf_mp_id,
             rechnungsnummer: "ISSUER-B",
             ..a_record
@@ -2016,6 +2189,7 @@ async fn supply_periods_are_isolated_by_issuer() {
     let replacement = pg::insert_billing_record(
         &pool,
         &pg::NewBillingRecord {
+            rated_charges: &[],
             rechnungsnummer: "ISSUER-A2",
             ..a_record
         },
@@ -2049,6 +2223,7 @@ async fn a_concurrent_first_refusal_observes_the_committed_invoice() {
     let id = pg::insert_billing_record(
         &pool,
         &pg::NewBillingRecord {
+            rated_charges: &[],
             due_on: Some(p.due_on),
             ..draft(dec!(100), "CONCURRENT-1", &json)
         },
@@ -2056,7 +2231,7 @@ async fn a_concurrent_first_refusal_observes_the_committed_invoice() {
     .await
     .unwrap();
     let mut tx = pool.begin().await.unwrap();
-    pg::mark_dispatched_tx(&mut *tx, id).await.unwrap();
+    pg::mark_dispatched_tx(&mut tx, id).await.unwrap();
     pg::record_unbilled_period(&pool, &p).await.unwrap();
     assert_eq!(
         pg::list_unbilled_periods(&pool, TENANT, true, 50)
@@ -2104,6 +2279,7 @@ async fn settled_watch_cleanup_preserves_open_obligations_and_originals() {
     pg::record_unbilled_period(&pool, &other).await.unwrap();
     let json = body();
     let record = pg::NewBillingRecord {
+        rated_charges: &[],
         due_on: Some(p.due_on),
         ..draft(dec!(100), "RET-1", &json)
     };
@@ -2119,6 +2295,7 @@ async fn settled_watch_cleanup_preserves_open_obligations_and_originals() {
     let newer = pg::insert_billing_record(
         &pool,
         &pg::NewBillingRecord {
+            rated_charges: &[],
             product_code: "SECOND",
             rechnungsnummer: "RET-2",
             ..record
@@ -2191,6 +2368,7 @@ async fn only_a_supply_original_can_cover_the_period() {
         let id = pg::insert_billing_record(
             &pool,
             &pg::NewBillingRecord {
+                rated_charges: &[],
                 category,
                 product_code: kind,
                 due_on: (kind != "no-due-date").then_some(p.due_on),
@@ -2238,12 +2416,14 @@ async fn the_deadline_summary_counts_each_state() {
     let json = body();
     // Written today, due long ago → late; due far ahead → on time.
     let late = pg::NewBillingRecord {
+        rated_charges: &[],
         due_on: Some(date!(2020 - 01 - 01)),
         ..draft(dec!(100), "RE-2026-000001", &json)
     };
     let late_id = pg::insert_billing_record(&pool, &late).await.expect("late");
     dispatch(&pool, late_id).await;
     let on_time = pg::NewBillingRecord {
+        rated_charges: &[],
         period_from: date!(2026 - 02 - 01),
         period_to: date!(2026 - 02 - 28),
         due_on: Some(date!(2099 - 01 - 01)),
@@ -2311,7 +2491,7 @@ async fn an_issued_record_is_sealed_and_reachable_by_its_token() {
     .expect("config parses");
     let id = insert_draft(&pool, dec!(100)).await;
     let mut tx = pool.begin().await.expect("begin");
-    pg::mark_dispatched_tx(&mut *tx, id).await.expect("issue");
+    pg::mark_dispatched_tx(&mut tx, id).await.expect("issue");
     billingd::nachrechnen::seal_record(&mut tx, &cfg, id)
         .await
         .expect("seal");
@@ -2412,6 +2592,7 @@ async fn an_overlapping_original_is_refused() {
     let err = pg::insert_billing_record(
         &pool,
         &pg::NewBillingRecord {
+            rated_charges: &[],
             period_from: date!(2026 - 01 - 15),
             period_to: date!(2026 - 02 - 10),
             ..draft(dec!(50), "RE-2026-000002", &json)
@@ -2426,6 +2607,7 @@ async fn an_overlapping_original_is_refused() {
     pg::insert_billing_record(
         &pool,
         &pg::NewBillingRecord {
+            rated_charges: &[],
             period_from: date!(2026 - 02 - 01),
             period_to: date!(2026 - 02 - 10),
             ..draft(dec!(50), "RE-2026-000003", &json)
@@ -2522,3 +2704,5 @@ async fn the_lf_watch_checks_the_same_role_in_rest_and_mcp() {
 }
 
 mod discovery;
+mod replacement;
+mod reseller_evidence;

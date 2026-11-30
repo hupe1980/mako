@@ -102,7 +102,7 @@ unconditionally, for a deployment without a secret.
 Pass the raw HTTP body and headers to the [Standard Webhooks] SDK. It verifies
 the signature and enforces a five-minute clock tolerance. Use the verified
 `webhook-id` to deduplicate across retries. The [receiver examples](#receiving-cloudevents-erp-implementation-guide)
-use the same `whsec_` credential at both ends. [Official SDKs](https://github.com/standard-webhooks/standard-webhooks#implementations)
+use the same `whsec_` credential at both ends. [Official SDKs](https://github.com/standard-webhooks/standard-webhooks/tree/main/libraries)
 
 For an unprefixed mako credential, its UTF-8 bytes are the signing key. To give
 an SDK the equivalent portable credential, base64-encode those bytes and prepend
@@ -293,7 +293,7 @@ that list** — an unmapped type is delivered to nobody.
 | GeLi Gas 17115, 17117 | Sperr-/Entsperrauftrag Gas (LF-initiated) | `de.mako.engine.process.initiated` → `de.mako.engine.process.completed` or `de.mako.engine.process.failed` |
 | MABIS 13003 | Bilanzkreisabrechnung Strom | `de.mako.engine.process.initiated` → `de.mako.engine.process.completed` or `de.mako.engine.process.failed` |
 
-For the iMS Ersteinbau, `data.answer_context` identifies the perspective. The gMSB expects the answer. Only the addressed wMSB owes it, with a three-Werktage deadline measured from receipt. To answer through makod, take the original `vorabinformation_ref` (BGM), `vorgangsnummer` (CNI), `melo_id` and announcing gMSB (`partner_mp_id`) from the initiation event. `own_mp_id` identifies the addressed local party. WiM Strom Teil 1, Kap. 3.5.2 Nr. 1–4, pp. 61–64 and IFTSTA AHB 2.1, Kap. 6.7, pp. 32–34.
+For the iMS Ersteinbau, `data.answer_context` identifies the perspective. The gMSB expects the answer. Only the addressed wMSB owes it, with a three-Werktage deadline measured from receipt. To answer through makod, take the `melo_id` and original `market_reference` (BGM, CNI, sender and receiver with roles, direction and PID) from the initiation event. `own_mp_id` identifies the addressed local party. WiM Strom Teil 1, Kap. 3.5.2 Nr. 1–4, pp. 61–64 and IFTSTA AHB 2.1, Kap. 6.7, pp. 32–34.
 
 ### `invoicd` payment CloudEvents
 
@@ -659,7 +659,7 @@ async def receive(request: Request):
 ### TypeScript / Node.js (Express)
 
 Use `standardwebhooks`, Express 5 and a `pg` pool. Mount this route before any
-JSON body parser. [JavaScript SDK](https://www.npmjs.com/package/standardwebhooks)
+JSON body parser. [JavaScript SDK](https://github.com/standard-webhooks/standard-webhooks/tree/main/libraries/javascript)
 
 ```typescript
 import express from "express";
@@ -806,9 +806,9 @@ CloudEvents types. The BO4E schema tag is `v202607.1.0`; a payload's
 
 | Component | Where | Role |
 |---|---|---|
-| `ErpAdapter` / `ErpEvent` traits | `mako-engine/src/erp.rs` | Outbound event contract |
-| `ErpEventType` (14 variants) | `mako-engine/src/erp.rs` | `cloud_event_type()` resolves each to a `mako-events` constant; `label()` gives the snake_case log/metric key |
-| `WebhookErpAdapter` (HMAC-SHA256 signed) | `makod/src/core/erp_adapter.rs` | Delivers CloudEvents to the ERP webhook |
+| `ErpAdapter` trait / `ErpEvent` | `mako-engine/src/erp.rs` | Outbound event contract |
+| `ErpEventType` | `mako-engine/src/erp.rs` | Domain outcome with a stable log and metric label |
+| `WebhookErpAdapter` (HMAC-SHA256 signed) | `makod/src/core/erp_adapter.rs` | Maps outcomes to `mako-events` types and sends signed SDK CloudEvents to the ERP webhook |
 | `OutboxErpWorker` (exponential back-off) | `makod/src/core/erp_adapter.rs` | At-least-once delivery with retry + dead-letter |
 | `POST /api/v1/commands` | `makod/src/orchestrator/commands_api/` | ERP-initiated process commands |
 | `PUT /admin/malo/{malo_id}` · `PUT /admin/partners/{mp_id}` | `makod` | Master-data cache sync |

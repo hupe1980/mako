@@ -924,14 +924,8 @@ pub struct BillingContext {
     #[serde(default)]
     pub kundenkategorie: CustomerKategorie,
 
-    /// §13b UStG reverse charge (Steuerschuldnerschaft des Leistungsempfängers).
-    ///
-    /// Set `true` when the customer is a **Stromwiederverkäufer** (electricity/gas
-    /// reseller, §13b Abs. 2 Nr. 5 lit. b UStG): the whole supply is invoiced net
-    /// and the recipient owes the VAT. The engine then marks every supply position
-    /// reverse-charge before the MwSt pass, so the `MwStProvider` charges no VAT and
-    /// the EN 16931 tax breakdown carries an `AE` subtotal instead of `S`/`Z`.
-    /// Defaults to `false` (normal Steuerschuldnerschaft des Leistenden).
+    /// Electricity supply between resellers under UStG § 13b Abs. 2 Nr. 5 Buchst. b and Abs. 5.
+    /// The caller establishes both parties’ status. Settlement classifies the taxable supply as AE.
     #[serde(default)]
     pub reverse_charge: bool,
 }
@@ -1115,11 +1109,17 @@ impl BillingContext {
     /// Clipped to the active contract window, like every other periodic charge.
     #[must_use]
     pub fn billed_months(&self) -> rust_decimal::Decimal {
-        use rust_decimal::Decimal;
+        let (days, denominator) = self.billed_month_ratio();
+        Decimal::from(days) / Decimal::from(denominator)
+    }
+
+    pub(crate) fn billed_month_ratio(&self) -> (i64, i64) {
+        // The least common multiple of 28, 29, 30 and 31 gives every month an integer weight.
+        const DENOMINATOR: i64 = 377_580;
         let Some((from, to)) = self.active_window() else {
-            return Decimal::ZERO;
+            return (0, DENOMINATOR);
         };
-        let mut months = Decimal::ZERO;
+        let mut weighted_days = 0;
         let mut cursor = from;
         while cursor <= to {
             let len = time::util::days_in_month(cursor.month(), cursor.year());
@@ -1127,13 +1127,13 @@ impl BillingContext {
                 .expect("last day of the month is a valid date");
             let slice_end = month_end.min(to);
             let days = (slice_end - cursor).whole_days() + 1;
-            months += Decimal::from(days) / Decimal::from(len);
+            weighted_days += days * (DENOMINATOR / i64::from(len));
             let Some(next) = month_end.next_day() else {
                 break;
             };
             cursor = next;
         }
-        months
+        (weighted_days, DENOMINATOR)
     }
 
     /// The billed period expressed in **years**, for EUR/year rates.
@@ -1143,10 +1143,15 @@ impl BillingContext {
     #[must_use]
     pub fn billed_years(&self) -> rust_decimal::Decimal {
         use rust_decimal::Decimal;
+        let (common, leap) = self.billed_days_by_year_length();
+        Decimal::from(common) / Decimal::from(365) + Decimal::from(leap) / Decimal::from(366)
+    }
+
+    pub(crate) fn billed_days_by_year_length(&self) -> (i64, i64) {
         let Some((from, to)) = self.active_window() else {
-            return Decimal::ZERO;
+            return (0, 0);
         };
-        let mut years = Decimal::ZERO;
+        let (mut common, mut leap) = (0, 0);
         let mut cursor = from;
         while cursor <= to {
             let len = time::util::days_in_year(cursor.year());
@@ -1154,13 +1159,17 @@ impl BillingContext {
                 .expect("31 December is a valid date");
             let slice_end = year_end.min(to);
             let days = (slice_end - cursor).whole_days() + 1;
-            years += Decimal::from(days) / Decimal::from(len);
+            if len == 366 {
+                leap += days;
+            } else {
+                common += days;
+            }
             let Some(next) = year_end.next_day() else {
                 break;
             };
             cursor = next;
         }
-        years
+        (common, leap)
     }
 }
 

@@ -10,7 +10,7 @@
     "license": {
       "name": "MIT OR Apache-2.0"
     },
-    "version": "0.48.0"
+    "version": "0.49.0"
   },
   "paths": {
     "/admin/malo/stats": {
@@ -49,7 +49,7 @@
           "admin"
         ],
         "summary": "`GET /admin/malo/{malo_id}` — retrieve a cached MaLo record.",
-        "operationId": "handle_get",
+        "operationId": "get_malo",
         "parameters": [
           {
             "name": "malo_id",
@@ -90,7 +90,7 @@
           "admin"
         ],
         "summary": "`PUT /admin/malo/{malo_id}` — upsert a MaLo record.",
-        "operationId": "handle_put",
+        "operationId": "put_malo",
         "parameters": [
           {
             "name": "malo_id",
@@ -146,7 +146,7 @@
           "admin"
         ],
         "summary": "`DELETE /admin/malo/{malo_id}` — remove a MaLo record.",
-        "operationId": "handle_delete",
+        "operationId": "delete_malo",
         "parameters": [
           {
             "name": "malo_id",
@@ -271,7 +271,7 @@
           "admin"
         ],
         "summary": "`GET /admin/partners/{mp_id}` — retrieve a single partner record.",
-        "operationId": "handle_get",
+        "operationId": "get_partner",
         "parameters": [
           {
             "name": "mp_id",
@@ -314,7 +314,7 @@
         ],
         "summary": "`PUT /admin/partners/{mp_id}` — create or update a partner record.",
         "description": "The `gln` in the path must match `record.mp_id` in the body; a mismatch is\nrejected with `400 Bad Request`.",
-        "operationId": "handle_put",
+        "operationId": "put_partner",
         "parameters": [
           {
             "name": "mp_id",
@@ -367,7 +367,7 @@
           "admin"
         ],
         "summary": "`DELETE /admin/partners/{mp_id}` — remove a partner record.",
-        "operationId": "handle_delete",
+        "operationId": "delete_partner",
         "parameters": [
           {
             "name": "mp_id",

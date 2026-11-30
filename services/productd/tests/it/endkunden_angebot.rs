@@ -514,10 +514,31 @@ async fn test_pool() -> Option<(sqlx::PgPool, PgContainer)> {
     Some((pool, container))
 }
 
+fn retail(a: &EndkundenAngebotAnfrage) -> productd::endkunden_angebot::RetailOfferRequest {
+    use productd::endkunden_angebot::{OfferItem, RetailOfferRequest};
+    RetailOfferRequest {
+        product_code: a.product_code.clone(),
+        sparte: a.sparte,
+        gewuenschter_lieferbeginn: a.gewuenschter_lieferbeginn,
+        vertriebspreis: a.vertriebspreis.clone(),
+        displayed_annual_total_eur: None,
+        items: vec![OfferItem {
+            angezeigt: None,
+            id: "supply-1".into(),
+            malo_id: a.malo_id.clone(),
+            nb_mp_id: a.nb_mp_id.clone(),
+            plz: a.plz.clone(),
+            verbrauch_kwh: a.verbrauch_kwh,
+        }],
+    }
+}
+
 async fn gespeichert(pool: &sqlx::PgPool) -> serde_json::Value {
     let f = Fixture::strom(dec!(3500), date!(2027 - 02 - 01));
     let angebot = bepreise(&f.eingaben()).unwrap();
-    productd::endkunden_angebot::speichere(pool, TENANT, &angebot)
+    productd::endkunden_angebot::FrozenOffer::from_points(&[("supply-1", angebot)])
+        .unwrap()
+        .store(pool, TENANT)
         .await
         .expect("insert")
 }
@@ -571,7 +592,7 @@ async fn an_endkunden_angebot_is_append_only() {
     };
     gespeichert(&pool).await;
     for sql in [
-        "UPDATE endkunden_angebote SET jahreskosten_brutto_eur = 1",
+        "UPDATE endkunden_angebote SET tenant = tenant",
         "DELETE FROM endkunden_angebote",
         "TRUNCATE endkunden_angebote",
     ] {
@@ -593,15 +614,8 @@ async fn the_schema_holds_the_hash_to_the_bytes() {
     };
     let err = sqlx::query(
         "INSERT INTO endkunden_angebote
-            (id, tenant, lf_mp_id, product_code, product_version, sparte, nb_mp_id,
-             verbrauch_kwh, gewuenschter_lieferbeginn, lieferbeginn_fruehestens, preise,
-             jahreskosten_brutto_eur, abschlag_monat_brutto_eur, gueltig_bis, kanonisch,
-             content_sha256)
-         VALUES (gen_random_uuid(), $1, $1, 'P', repeat('a', 64), 'STROM', $2, 3500,
-                 '2027-02-01', '2027-02-01', '[]', 1, 1, now(), '\\x7b7d', repeat('0', 64))",
-    )
-    .bind(TENANT)
-    .bind(NB)
+            (id, tenant, kanonisch, content_sha256) VALUES (gen_random_uuid(), $1, 'test', repeat('0', 64))",
+    ).bind(TENANT)
     .execute(&pool)
     .await
     .expect_err("a hash that is not the bytes' must be refused");
@@ -629,7 +643,7 @@ async fn a_wrong_check_digit_stores_nothing() {
         LF,
         &productd::endkunden_angebot::MarktdQuelle::new(None, None, reqwest::Client::new()),
         &productd::billingd::BehgRegimeQuelle::keine(),
-        &a,
+        &retail(&a),
     )
     .await
     .expect_err("wrong check digit");
@@ -646,7 +660,6 @@ fn vertriebspreis(ap: Decimal, gp: Decimal) -> Vertriebspreis {
         arbeitspreis_nt_ct_kwh: None,
         grundpreis_eur_jahr: gp,
         referenz: Some("sha256:abc".to_owned()),
-        angezeigt: None,
     }
 }
 
@@ -981,15 +994,15 @@ async fn a_handed_over_price_is_checked_then_stored_with_its_offer() {
     );
     a.malo_id = None;
     a.nb_mp_id = Some(NB.to_owned());
-    let mut vp = vertriebspreis(dec!(27.5), dec!(146));
-    vp.angezeigt = Some(Angezeigt {
+    a.vertriebspreis = Some(vertriebspreis(dec!(27.5), dec!(146)));
+    let mut request = retail(&a);
+    request.items[0].angezeigt = Some(Angezeigt {
         arbeitspreis_brutto_ct_kwh: Some(dec!(0.01)),
         grundpreis_brutto_eur_jahr: None,
         jahreskosten_brutto_eur: None,
     });
-    a.vertriebspreis = Some(vp.clone());
 
-    let err = productd::endkunden_angebot::erstelle(&pool, TENANT, LF, &marktd, &regime, &a)
+    let err = productd::endkunden_angebot::erstelle(&pool, TENANT, LF, &marktd, &regime, &request)
         .await
         .expect_err("the displayed price is not mako's");
     let body = als_json(err).await;
@@ -1010,15 +1023,15 @@ async fn a_handed_over_price_is_checked_then_stored_with_its_offer() {
 
     // What mako computes, stated back at the same precision, passes.
     let mako: Decimal = zeile["mako"].as_str().unwrap().parse().unwrap();
-    vp.angezeigt = Some(Angezeigt {
+    request.items[0].angezeigt = Some(Angezeigt {
         arbeitspreis_brutto_ct_kwh: Some(mako),
         grundpreis_brutto_eur_jahr: None,
         jahreskosten_brutto_eur: None,
     });
-    a.vertriebspreis = Some(vp);
-    let angebot = productd::endkunden_angebot::erstelle(&pool, TENANT, LF, &marktd, &regime, &a)
-        .await
-        .expect("the reproduced price is offered");
+    let angebot =
+        productd::endkunden_angebot::erstelle(&pool, TENANT, LF, &marktd, &regime, &request)
+            .await
+            .expect("the reproduced price is offered");
     let code_vertrag = angebot["product_code"].as_str().unwrap();
     assert!(code_vertrag.starts_with("STROM-OEKO-24~"), "{angebot}");
     assert_eq!(angebot["vertriebsreferenz"], "sha256:abc");
@@ -1029,6 +1042,52 @@ async fn a_handed_over_price_is_checked_then_stored_with_its_offer() {
     assert_eq!(row.product_status, "VERTRAG");
     assert_eq!(row.vertriebsreferenz.as_deref(), Some("sha256:abc"));
     assert_eq!(anzahl(&pool).await, 1);
+    let mut multi = request;
+    let mut other = multi.items[0].clone();
+    other.id = "supply-2".into();
+    other.verbrauch_kwh = dec!(1550);
+    multi.items.push(other);
+    let group = productd::endkunden_angebot::erstelle(&pool, TENANT, LF, &marktd, &regime, &multi)
+        .await
+        .unwrap();
+    for key in ["jahreskosten_brutto_eur", "abschlag_monat_brutto_eur"] {
+        let amounts: Vec<Decimal> = group["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i[key].as_str().unwrap().parse().unwrap())
+            .collect();
+        assert_ne!(amounts[0], amounts[1]);
+        assert_eq!(
+            amounts.iter().sum::<Decimal>(),
+            group[key].as_str().unwrap().parse::<Decimal>().unwrap()
+        );
+    }
+    multi.displayed_annual_total_eur = Some(dec!(0.01));
+    let refusal =
+        productd::endkunden_angebot::erstelle(&pool, TENANT, LF, &marktd, &regime, &multi)
+            .await
+            .unwrap_err();
+    assert_eq!(als_json(refusal).await["code"], code::ANGEZEIGT_ABWEICHEND);
+    multi.displayed_annual_total_eur = None;
+    multi.items[1]
+        .angezeigt
+        .as_mut()
+        .unwrap()
+        .jahreskosten_brutto_eur = Some(dec!(0.01));
+    let refusal =
+        productd::endkunden_angebot::erstelle(&pool, TENANT, LF, &marktd, &regime, &multi)
+            .await
+            .unwrap_err();
+    assert_eq!(als_json(refusal).await["item_id"], "supply-2");
+    let id = group["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(
+        productd::endkunden_angebot::lade(&pool, TENANT, id)
+            .await
+            .unwrap(),
+        Some(group)
+    );
+    assert_eq!(anzahl(&pool).await, 2);
 }
 
 /// A front end sets only the Energie prices; a regulated line handed

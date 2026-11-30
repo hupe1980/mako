@@ -242,6 +242,11 @@ pub enum DispatchError {
     /// This should not occur under normal operation — it indicates a bug in
     /// the process-initiation path that registered the same MaLo twice.
     AmbiguousProcess { business_key: String, count: usize },
+    /// Authorized open transactions at the addressed location.
+    MarketReferenceMismatch {
+        ambiguous: bool,
+        candidates: Vec<mako_service::market_reference::MarketReference>,
+    },
     /// An active process for the given MaLo already exists.
     ///
     /// ERP must not re-initiate a process that is still in progress. Use

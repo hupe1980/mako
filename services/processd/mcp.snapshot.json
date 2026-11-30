@@ -1679,6 +1679,81 @@
               "const": "unresolved"
             }
           ]
+        },
+        "MarketReference": {
+          "description": "The document, transaction and addressed parties of the original message.",
+          "type": "object",
+          "properties": {
+            "document": {
+              "description": "BGM document number.",
+              "type": "string"
+            },
+            "transaction": {
+              "description": "Transaction number from CNI or IDE.",
+              "type": "string"
+            },
+            "sender": {
+              "description": "Party sending the original.",
+              "$ref": "#/$defs/MarketParty"
+            },
+            "receiver": {
+              "description": "Party the original addresses.",
+              "$ref": "#/$defs/MarketParty"
+            },
+            "direction": {
+              "description": "Direction of the original from this deployment.",
+              "$ref": "#/$defs/Direction"
+            },
+            "pruefidentifikator": {
+              "description": "Prüfidentifikator when the message carries one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "document",
+            "transaction",
+            "sender",
+            "receiver",
+            "direction"
+          ]
+        },
+        "MarketParty": {
+          "description": "A participant addressed in one market role.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "MP-ID on the original message.",
+              "type": "string"
+            },
+            "role": {
+              "description": "Market role on the original message.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "role"
+          ]
+        },
+        "Direction": {
+          "description": "Direction from the perspective of the local party.",
+          "oneOf": [
+            {
+              "description": "Received by this deployment.",
+              "type": "string",
+              "const": "inbound"
+            },
+            {
+              "description": "Sent by this deployment.",
+              "type": "string",
+              "const": "outbound"
+            }
+          ]
         }
       },
       "required": [
@@ -1693,6 +1768,7 @@
         "deadline_at",
         "deadline_source",
         "answer_context",
+        "market_reference",
         "answered_at",
         "deadline_risk",
         "started_at",
@@ -1762,6 +1838,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/AnswerContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "market_reference": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MarketReference"
             },
             {
               "type": "null"
@@ -2931,6 +3017,16 @@
                 }
               ]
             },
+            "market_reference": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MarketReference"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "answered_at": {
               "description": "When the recorded business answer occurred, RFC 3339.",
               "type": [
@@ -2951,6 +3047,7 @@
             "deadline_at",
             "deadline_source",
             "answer_context",
+            "market_reference",
             "answered_at"
           ]
         },
@@ -2976,6 +3073,81 @@
               "description": "The projection lacks consistent evidence of the addressed leg.",
               "type": "string",
               "const": "unresolved"
+            }
+          ]
+        },
+        "MarketReference": {
+          "description": "The document, transaction and addressed parties of the original message.",
+          "type": "object",
+          "properties": {
+            "document": {
+              "description": "BGM document number.",
+              "type": "string"
+            },
+            "transaction": {
+              "description": "Transaction number from CNI or IDE.",
+              "type": "string"
+            },
+            "sender": {
+              "description": "Party sending the original.",
+              "$ref": "#/$defs/MarketParty"
+            },
+            "receiver": {
+              "description": "Party the original addresses.",
+              "$ref": "#/$defs/MarketParty"
+            },
+            "direction": {
+              "description": "Direction of the original from this deployment.",
+              "$ref": "#/$defs/Direction"
+            },
+            "pruefidentifikator": {
+              "description": "Prüfidentifikator when the message carries one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "document",
+            "transaction",
+            "sender",
+            "receiver",
+            "direction"
+          ]
+        },
+        "MarketParty": {
+          "description": "A participant addressed in one market role.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "MP-ID on the original message.",
+              "type": "string"
+            },
+            "role": {
+              "description": "Market role on the original message.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "role"
+          ]
+        },
+        "Direction": {
+          "description": "Direction from the perspective of the local party.",
+          "oneOf": [
+            {
+              "description": "Received by this deployment.",
+              "type": "string",
+              "const": "inbound"
+            },
+            {
+              "description": "Sent by this deployment.",
+              "type": "string",
+              "const": "outbound"
             }
           ]
         }
@@ -3082,6 +3254,16 @@
                 }
               ]
             },
+            "market_reference": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MarketReference"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "answered_at": {
               "description": "When the recorded business answer occurred, RFC 3339.",
               "type": [
@@ -3102,6 +3284,7 @@
             "deadline_at",
             "deadline_source",
             "answer_context",
+            "market_reference",
             "answered_at"
           ]
         },
@@ -3127,6 +3310,81 @@
               "description": "The projection lacks consistent evidence of the addressed leg.",
               "type": "string",
               "const": "unresolved"
+            }
+          ]
+        },
+        "MarketReference": {
+          "description": "The document, transaction and addressed parties of the original message.",
+          "type": "object",
+          "properties": {
+            "document": {
+              "description": "BGM document number.",
+              "type": "string"
+            },
+            "transaction": {
+              "description": "Transaction number from CNI or IDE.",
+              "type": "string"
+            },
+            "sender": {
+              "description": "Party sending the original.",
+              "$ref": "#/$defs/MarketParty"
+            },
+            "receiver": {
+              "description": "Party the original addresses.",
+              "$ref": "#/$defs/MarketParty"
+            },
+            "direction": {
+              "description": "Direction of the original from this deployment.",
+              "$ref": "#/$defs/Direction"
+            },
+            "pruefidentifikator": {
+              "description": "Prüfidentifikator when the message carries one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "document",
+            "transaction",
+            "sender",
+            "receiver",
+            "direction"
+          ]
+        },
+        "MarketParty": {
+          "description": "A participant addressed in one market role.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "MP-ID on the original message.",
+              "type": "string"
+            },
+            "role": {
+              "description": "Market role on the original message.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "role"
+          ]
+        },
+        "Direction": {
+          "description": "Direction from the perspective of the local party.",
+          "oneOf": [
+            {
+              "description": "Received by this deployment.",
+              "type": "string",
+              "const": "inbound"
+            },
+            {
+              "description": "Sent by this deployment.",
+              "type": "string",
+              "const": "outbound"
             }
           ]
         }

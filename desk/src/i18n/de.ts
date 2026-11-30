@@ -1007,6 +1007,8 @@ export const de = {
     messlokation: "Messlokation",
     gmsb: "Ankündigender gMSB",
     adressierteMpId: "Adressierte MP-ID",
+    sendingParty: "Absender-MP-ID",
+    messageDirection: "Nachrichtenrichtung",
     vorabinfoRef: "Dokumentennummer (BGM)",
     vorgangsnummer: "Vorgangsnummer (CNI)",
     antwortpflicht: "Geschäftsantwort",
@@ -1702,6 +1704,19 @@ export const de = {
       "Gib eine Lieferquelle wie API_IMPORT an. Verwende für Korrekturen die Messwertkorrektur.",
     gas_conversion_factors_required:
       "Gib für Gasvolumen einen positiven Brennwert und eine positive Zustandszahl an.",
+    sharing_window_unaligned: "Richte die Aufteilung an vollen Viertelstunden aus.",
+    sharing_total_unrepresentable:
+      "Die Gesamtmenge kann nicht dargestellt werden. Prüfe die Messwerte.",
+    SHARING_COMMUNITY_MISSING: "Hinterlege die Messlokation der Gemeinschaftsanlage am Vertrag.",
+    SHARING_ALLOCATION_MISMATCH:
+      "Die Aufteilung passt nicht zu Anlage, MaLo oder Abrechnungszeitraum.",
+    SHARING_ALLOCATION_NEGATIVE: "Die zugeteilte Energiemenge muss mindestens null sein.",
+    market_reference_ambiguous:
+      "Mehrere Vorgänge sind offen. Wähle die ursprüngliche Marktreferenz.",
+    market_reference_not_found: "Für diese Marktreferenz ist keine Antwort offen.",
+    angezeigt_abweichend: "Prüfe die angezeigten Preise für die Lieferstelle und die Jahressumme.",
+    offer_items_invalid: "Gib für jede Lieferstelle eine eigene Positions-ID an.",
+    offer_identity_mismatch: "Prüfe, ob das Angebot zu deinem Lieferanten gehört.",
     sharing_quarter_unavailable:
       "Für die Aufteilung fehlt ein abrechenbarer Viertelstundenwert. Messlokation und Zeitpunkt findest du unter „Details“.",
     sharing_roster_unavailable:
@@ -1716,6 +1731,24 @@ export const de = {
       "Für die Gutschrift fehlen abrechenbare Viertelstunden. Prüfe den Zeitraum unter „Details“.",
     SHARING_ALLOCATION_REFUSED:
       "Die Aufteilung wurde abgelehnt. Prüfe die Vereinbarung für den Abrechnungszeitraum.",
+    INVALID_RATING_INPUT: "Prüfe die Angaben zu Preis und Steuer unter „Details“.",
+    DISPATCH_EVIDENCE_INVALID: "Prüfe die Leistung sowie Beginn und Ende des Abrufs.",
+    INVALID_DISPATCH_ID: "Gib für jeden Abruf eine eigene Transaktions-ID an.",
+    ALREADY_CANCELLED:
+      "Diese Rechnung ist bereits storniert. Falls es eine Ersatzrechnung gibt, findest du ihre ID unter „Details“.",
+    RATED_REFERENCE_ALREADY_ISSUED:
+      "Eine ausgestellte Rechnung verwendet diese Positionsreferenz bereits.",
+    RESELLER_EVIDENCE_REQUIRED:
+      "Prüfe die Wiederverkäufernachweise. Unter „Details“ siehst du, wessen Nachweis für den Lieferzeitraum fehlt.",
+    RESELLER_SUPPLY_INAPPLICABLE: "Diese Steuerschuldumkehr gilt nur für eine Stromlieferung.",
+    reseller_evidence_invalid: "Gib die Nachweisreferenz und einen gültigen Zeitraum an.",
+    RATED_PRODUCT_UNREPRESENTABLE:
+      "Menge und Einzelpreis ergeben einen Betrag, der sich nicht exakt abrechnen lässt.",
+    RATED_ORIGINAL_INVALID:
+      "Für die Korrektur fehlt eine gültige ursprüngliche Position dieses Mandanten.",
+    RATED_DIFFERENCE_UNREPRESENTABLE:
+      "Die Differenz lässt sich nicht exakt abrechnen. Prüfe Menge und Betrag.",
+    DISPATCH_ALREADY_SETTLED: "Ein Abruf wurde bereits abgerechnet. Starte die Abrechnung erneut.",
     mixed_tier_batch:
       "Die Messwerte liegen auf beiden Seiten der Archivgrenze. Teile die Lieferung zum Zeitpunkt unter „Details“ auf.",
     reading_refused:

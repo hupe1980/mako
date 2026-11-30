@@ -356,43 +356,70 @@ pub struct ProcessHistory {
 pub struct VorabinformationRef {
     /// Messlokation from LOC.
     pub melo_id: String,
-    /// Originating gMSB from NAD+MS.
-    pub gmsb_mp_id: String,
-    /// The addressed local MP-ID from NAD+MR.
-    pub empfaenger_mp_id: String,
-    /// Document number from BGM, used as ACW on the answer.
-    pub vorabinformation_ref: String,
-    /// Vorgangsnummer from CNI, used as ADY on the answer.
-    pub vorgangsnummer: String,
+    /// Original market transaction addressed to this party.
+    pub market_reference: mako_service::market_reference::MarketReference,
 }
 
 impl VorabinformationRef {
-    fn received(event: &mako_engine::envelope::EventEnvelope) -> Option<Self> {
+    fn announcement(event: &mako_engine::envelope::EventEnvelope) -> Option<Self> {
+        use mako_service::market_reference::Direction;
         use mako_wim::ersteinbau::{ErsteinbauEvent, WORKFLOW_NAME};
         if event.workflow_id.name.as_ref() != WORKFLOW_NAME
             || event.verlauf.as_ref()?.pid != Some(mako_wim::ersteinbau::VORABINFORMATION_PID)
         {
             return None;
         }
-        let (melo, gmsb, recipient, reference) = match event.decode::<ErsteinbauEvent>().ok()? {
-            ErsteinbauEvent::VorabinformationEmpfangen {
-                melo_id,
-                gmsb,
-                wmsb,
-                referenz,
-                ..
-            } => (melo_id, gmsb, wmsb, referenz),
-            ErsteinbauEvent::InformationEmpfangen(info) => {
-                (info.melo_id, info.gmsb, info.empfaenger, info.referenz)
-            }
-            _ => return None,
-        };
+        let (melo, gmsb, recipient, direction, role, reference) =
+            match event.decode::<ErsteinbauEvent>().ok()? {
+                ErsteinbauEvent::VorabinformationEmpfangen {
+                    melo_id,
+                    gmsb,
+                    wmsb,
+                    referenz,
+                    ..
+                } => (melo_id, gmsb, wmsb, Direction::Inbound, "MSB", referenz),
+                ErsteinbauEvent::VorabinformationGesendet {
+                    melo_id,
+                    gmsb,
+                    wmsb,
+                    message_ref,
+                    ..
+                } => (
+                    melo_id,
+                    gmsb,
+                    wmsb,
+                    Direction::Outbound,
+                    "MSB",
+                    mako_wim::geraetewechsel::IftstaReferenz {
+                        dokumentennummer: message_ref.as_str().to_owned(),
+                        vorgangsnummer: "1".into(),
+                    },
+                ),
+                ErsteinbauEvent::InformationEmpfangen(info) => {
+                    let role = match info.rolle {
+                        mako_wim::ersteinbau::Informationsempfaenger::Lieferant { .. } => "LF",
+                        mako_wim::ersteinbau::Informationsempfaenger::Netzbetreiber => "NB",
+                    };
+                    (
+                        info.melo_id,
+                        info.gmsb,
+                        info.empfaenger,
+                        Direction::Inbound,
+                        role,
+                        info.referenz,
+                    )
+                }
+                _ => return None,
+            };
         Some(Self {
             melo_id: melo.as_str().to_owned(),
-            gmsb_mp_id: gmsb.as_str().to_owned(),
-            empfaenger_mp_id: recipient.as_str().to_owned(),
-            vorabinformation_ref: reference.dokumentennummer,
-            vorgangsnummer: reference.vorgangsnummer,
+            market_reference: crate::orchestrator::market_reference::announcement(
+                direction,
+                gmsb.as_str(),
+                recipient.as_str(),
+                role,
+                &reference,
+            ),
         })
     }
 }
@@ -475,7 +502,7 @@ fn history(process_id: &str, events: &[mako_engine::envelope::EventEnvelope]) ->
                 }),
                 pid: e.verlauf.as_ref().and_then(|v| v.pid),
                 message_ref: e.verlauf.as_ref().and_then(|v| v.message_ref.clone()),
-                vorabinformation: VorabinformationRef::received(e),
+                vorabinformation: VorabinformationRef::announcement(e),
                 antwortcode: e.antwort.as_ref().map(|a| a.code.clone()),
                 codeliste: e.antwort.as_ref().and_then(|a| a.codeliste.clone()),
                 bedeutung: e.antwort.as_ref().and_then(|a| {
@@ -2561,6 +2588,10 @@ pub(crate) fn dispatch_error_to_string(e: crate::commands_api::DispatchError) ->
         DispatchError::InvalidPayload(msg) => {
             format!("invalid_payload: {msg}")
         }
+        DispatchError::MarketReferenceMismatch { ambiguous, candidates } => {
+            let code = if ambiguous { "market_reference_ambiguous" } else { "market_reference_not_found" };
+            format!("{code}: {}", serde_json::json!({"open_references": candidates}))
+        }
         DispatchError::ProcessNotFound {
             business_key,
             workflow_name,
@@ -3071,10 +3102,10 @@ mod tool_inventory_tests {
         let row = &view.eintraege[0];
         assert_eq!(row.message_ref.as_deref(), Some("UNH-456"));
         let identity = row.vorabinformation.as_ref().unwrap();
-        assert_eq!(identity.vorabinformation_ref, "BGM-123");
-        assert_eq!(identity.vorgangsnummer, "CNI-789");
-        assert_eq!(identity.gmsb_mp_id, "9900000000003");
-        assert_eq!(identity.empfaenger_mp_id, "9900000000001");
+        assert_eq!(identity.market_reference.document, "BGM-123");
+        assert_eq!(identity.market_reference.transaction, "CNI-789");
+        assert_eq!(identity.market_reference.sender.id, "9900000000003");
+        assert_eq!(identity.market_reference.receiver.id, "9900000000001");
         assert_eq!(identity.melo_id, "DE0000000001234567890000000000001");
     }
 

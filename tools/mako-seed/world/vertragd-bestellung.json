@@ -1,4 +1,14 @@
 {
+  "items": [
+    {
+      "id": "supply-1",
+      "malo_id": "51238696012",
+      "anmeldung": {
+        "lieferbeginn_anlass": "WECHSEL",
+        "enfg_grundlage": "ZG1"
+      }
+    }
+  ],
   "bestellreferenz": "MUSTERSTADT-WEB-0001",
   "angebot_ref": {
     "id": "00000000-0000-4000-8000-000000000001",
@@ -18,12 +28,10 @@
         "landescode": "DE"
       }
     },
-    "email": "clara.sommer@example.org",
-    "malo_id": "51238696012"
+    "email": "clara.sommer@example.org"
   },
   "verbraucher": true,
   "gewuenschter_lieferbeginn": "2027-01-01",
-  "anmeldung": { "lieferbeginn_anlass": "WECHSEL", "enfg_grundlage": "ZG1" },
   "kuendigungsfrist_monate": 1,
   "angezeigte_informationen": {
     "wesentliche_eigenschaften": "Strom für den Haushalt, aus Musterstadt",

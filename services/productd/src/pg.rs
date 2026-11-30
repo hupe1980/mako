@@ -956,7 +956,7 @@ pub struct AngebotRow {
     pub id: Uuid,
     pub tenant: String,
     pub lf_mp_id: String,
-    pub kunden_id: Option<Uuid>,
+    pub customer_id: Option<Uuid>,
     pub interessent_name: Option<String>,
     pub contact_email: Option<String>,
     pub contact_phone: Option<String>,
@@ -997,8 +997,8 @@ pub struct AngebotRow {
 pub struct CreateAngebotRequest {
     pub lf_mp_id: Option<String>,
     /// Existing Kunde UUID in `vertragd`.
-    pub kunden_id: Option<Uuid>,
-    /// Free-text name for new prospects (when `kunden_id` is absent).
+    pub customer_id: Option<Uuid>,
+    /// Free-text name for new prospects (when `customer_id` is absent).
     pub interessent_name: Option<String>,
     pub contact_email: Option<String>,
     pub contact_phone: Option<String>,
@@ -1166,7 +1166,7 @@ pub async fn insert_angebot(
     let laufzeit = req.laufzeit_monate.unwrap_or(12);
     let row = sqlx::query(
         r"INSERT INTO angebote
-              (tenant, lf_mp_id, kunden_id, interessent_name, contact_email, contact_phone,
+              (tenant, lf_mp_id, customer_id, interessent_name, contact_email, contact_phone,
                angebotsnummer, gueltig_bis, lieferbeginn, laufzeit_monate,
                positionen, varianten, bo4e,
                jahreskosten_netto_eur, jahreskosten_brutto_eur,
@@ -1176,7 +1176,7 @@ pub async fn insert_angebot(
     )
     .bind(tenant)
     .bind(lf_mp_id)
-    .bind(req.kunden_id)
+    .bind(req.customer_id)
     .bind(&req.interessent_name)
     .bind(&req.contact_email)
     .bind(&req.contact_phone)

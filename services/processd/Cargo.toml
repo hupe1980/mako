@@ -78,6 +78,7 @@ name = "processd"
 path = "src/lib.rs"
 
 [dependencies]
+hex.workspace = true
 # The GPKE / GeLi Gas answer-Frist tables. The operator queue must expire on the
 # same instant makod registers on the process, so both read one table.
 mako-fristen = { workspace = true }
@@ -118,7 +119,7 @@ sqlx               = { workspace = true }
 mako-engine        = { workspace = true }
 # The proposal fingerprint: SHA-256 over the RFC 8785 canonical body.
 serde_jcs          = "0.1"
-sha2               = "0.10"
+sha2               = "0.11"
 # The OpenAPI document of every `/api/v1` route, served at
 # `/api/v1/openapi.json` and committed as `openapi.json`; `utoipa-axum` mounts a
 # route and its entry in one call.

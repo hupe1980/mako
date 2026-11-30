@@ -21,7 +21,7 @@ pub struct AggregatorvertragRow {
     pub capacity_price_eur_per_kwh: rust_decimal::Decimal,
     pub vertragsbeginn: Date,
     pub vertragsende: Option<Date>,
-    pub kunden_id: Option<Uuid>,
+    pub customer_id: Option<Uuid>,
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: time::OffsetDateTime,
 }
@@ -38,12 +38,12 @@ pub struct UpsertAggregatorvertragInput {
     #[serde(default)]
     pub vertragsende: Option<Date>,
     #[serde(default)]
-    pub kunden_id: Option<Uuid>,
+    pub customer_id: Option<Uuid>,
 }
 
 const AGG_COLS: &str = "id, tenant, sr_id, vpp_id, malo_id, aggregator_mp_id,
      capacity_price_eur_per_kwh, vertragsbeginn, vertragsende,
-     kunden_id, updated_at";
+     customer_id, updated_at";
 
 /// Upsert an Aggregatorvertrag, keyed on `(tenant, sr_id, vertragsbeginn)`.
 ///
@@ -64,7 +64,7 @@ pub async fn upsert_aggregatorvertrag(
         r"INSERT INTO aggregatorvertraege
               (tenant, sr_id, vpp_id, malo_id, aggregator_mp_id,
                capacity_price_eur_per_kwh, vertragsbeginn, vertragsende,
-               kunden_id)
+               customer_id)
           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
           ON CONFLICT (tenant, sr_id, vertragsbeginn) DO UPDATE
           SET vpp_id                     = EXCLUDED.vpp_id,
@@ -72,7 +72,7 @@ pub async fn upsert_aggregatorvertrag(
               aggregator_mp_id           = EXCLUDED.aggregator_mp_id,
               capacity_price_eur_per_kwh = EXCLUDED.capacity_price_eur_per_kwh,
               vertragsende               = EXCLUDED.vertragsende,
-              kunden_id                  = EXCLUDED.kunden_id,
+              customer_id                  = EXCLUDED.customer_id,
               updated_at                 = now()
           RETURNING id",
     )
@@ -84,7 +84,7 @@ pub async fn upsert_aggregatorvertrag(
     .bind(input.capacity_price_eur_per_kwh)
     .bind(input.vertragsbeginn)
     .bind(input.vertragsende)
-    .bind(input.kunden_id)
+    .bind(input.customer_id)
     .fetch_one(pool)
     .await?;
     Ok(r.try_get("id")?)

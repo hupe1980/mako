@@ -1,6 +1,7 @@
 //! Direct-push ingest (iMSys/SMGW/Gas), V-rule validation, corrections and bulk ingestion.
 
 use super::*;
+use crate::calendar::{as_time, as_timestamp};
 
 // ── iMSys / SMGW 15-min direct push ─────────────────────────────────────────
 
@@ -443,8 +444,13 @@ pub(crate) async fn post_direct_reads_inner(
         .iter()
         .filter_map(|(iv, stored)| {
             // `from < to` was checked in the accept loop.
-            let interval =
-                metering::MeterInterval::new(iv.from, iv.to, *stored, quality_flag_of(iv)).ok()?;
+            let interval = metering::MeterInterval::new(
+                as_timestamp(iv.from).ok()?,
+                as_timestamp(iv.to).ok()?,
+                *stored,
+                quality_flag_of(iv),
+            )
+            .ok()?;
             Some(match obis {
                 Some(code) => interval.with_obis(code),
                 None => interval,
@@ -485,8 +491,8 @@ pub(crate) async fn post_direct_reads_inner(
         .map(|iv| MeterRead {
             malo_id: malo_id.to_owned(),
             melo_id: melo_id.map(str::to_owned),
-            dtm_from: iv.from(),
-            dtm_to: iv.to(),
+            dtm_from: as_time(iv.from()),
+            dtm_to: as_time(iv.to()),
             quantity_kwh: iv.value(),
             quality: iv.quality(),
             pid: 0, // no MSCONS process behind a direct push

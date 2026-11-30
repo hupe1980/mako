@@ -1336,9 +1336,10 @@ fn the_recipient_reaches_both_document_maps() {
     // The MaLo reference still travels: it is what ties the document back to
     // the delivery point, and it was the only thing this BO carried before.
     assert!(
-        empfaenger.zusatz_attribute.as_ref().is_some_and(|z| z
-            .iter()
-            .any(|a| a.name.as_deref() == Some("mako:externe_kunden_id"))),
+        empfaenger
+            .zusatz_attribute
+            .as_ref()
+            .is_some_and(|z| z.iter().any(|a| a.name.as_deref() == Some("mako:malo_id"))),
         "the Marktlokation reference must survive alongside the customer"
     );
 

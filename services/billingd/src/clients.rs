@@ -1084,6 +1084,7 @@ impl EdmdClient {
     pub async fn get_sharing_allocation(
         &self,
         malo_id: &str,
+        community_id: &str,
         period_from: time::Date,
         period_to: time::Date,
     ) -> Result<Option<energy_billing::EnergyShareMeterInput>, crate::error::BillingError> {
@@ -1094,31 +1095,51 @@ impl EdmdClient {
         let rfc3339 = time::format_description::well_known::Rfc3339;
         let path = format!("/api/v1/sharing/participants/{malo_id}/allocation");
         let request = self.up.get(&path).query(&[
+            ("community_id", community_id.to_owned()),
             ("from", from_dt.format(&rfc3339).context("format from")?),
             ("to", to_dt.format(&rfc3339).context("format to")?),
         ]);
         let body = match self.up.json::<serde_json::Value>(request).await {
             Ok(Some(body)) => body,
             Ok(None) => return Ok(None),
-            Err(UpstreamError::Status { status, body, .. })
-                if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY =>
-            {
+            Err(UpstreamError::Status {
+                status: reqwest::StatusCode::UNPROCESSABLE_ENTITY | reqwest::StatusCode::BAD_REQUEST,
+                body,
+                ..
+            }) => {
                 let detail: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
-                if detail["code"] == "sharing_quarter_unavailable" {
+                let refusal = match detail["code"].as_str() {
+                    Some("sharing_quarter_unavailable") => Some((
+                        "sharing_quarter_unavailable",
+                        &["malo_id", "melo_id", "direction", "interval_from"][..],
+                    )),
+                    Some("sharing_roster_changes") => Some((
+                        "sharing_roster_changes",
+                        &["community_id", "virtual_malo_id", "valid_from", "valid_to"][..],
+                    )),
+                    Some("sharing_roster_unavailable") => {
+                        Some(("sharing_roster_unavailable", &["community_id"][..]))
+                    }
+                    Some("sharing_window_unaligned") => {
+                        Some(("sharing_window_unaligned", &["from", "until"][..]))
+                    }
+                    Some("sharing_total_unrepresentable") => Some((
+                        "sharing_total_unrepresentable",
+                        &["community_id", "malo_id"][..],
+                    )),
+                    _ => None,
+                };
+                if let Some((code, keys)) = refusal {
+                    let mut fields = serde_json::Map::new();
+                    for key in keys {
+                        if let Some(value) = detail.get(key) {
+                            fields.insert((*key).to_owned(), value.clone());
+                        }
+                    }
                     return Err(BillingError::unprocessable_with(
-                        "SHARING_ALLOCATION_INCOMPLETE",
-                        "A community source is missing a billable electricity quarter.",
-                        serde_json::json!({"malo_id": malo_id, "melo_id": detail["melo_id"],
-                            "direction": detail["direction"], "interval_from": detail["interval_from"]}),
-                    ));
-                }
-                if detail["code"] == "sharing_roster_changes" {
-                    return Err(BillingError::unprocessable_with(
-                        "SHARING_ALLOCATION_REFUSED",
-                        "The sharing roster changes within the billing period.",
-                        serde_json::json!({"malo_id": malo_id, "community_id": detail["community_id"],
-                            "virtual_malo_id": detail["virtual_malo_id"], "valid_from": detail["valid_from"],
-                            "valid_to": detail["valid_to"]}),
+                        code,
+                        "edmd refused the community allocation.",
+                        fields.into(),
                     ));
                 }
                 return Err(BillingError::unprocessable(
@@ -1128,6 +1149,23 @@ impl EdmdClient {
             }
             Err(error) => return Err(BillingError::upstream("edmd", error)),
         };
+        let instant = |key: &str| {
+            body[key]
+                .as_str()
+                .and_then(|s| time::OffsetDateTime::parse(s, &rfc3339).ok())
+        };
+        if body["malo_id"] != malo_id
+            || body["community_id"] != community_id
+            || instant("from") != Some(from_dt)
+            || instant("to") != Some(to_dt)
+        {
+            return Err(BillingError::unprocessable_with(
+                "SHARING_ALLOCATION_MISMATCH",
+                "The allocation does not match the contracted plant, supply point and billing window.",
+                serde_json::json!({"malo_id":malo_id, "community_id":community_id,
+                    "from":from_dt.format(&rfc3339).context("format from")?, "to":to_dt.format(&rfc3339).context("format to")?}),
+            ));
+        }
         let expected = (to_dt - from_dt).whole_minutes() / 15;
         let received = body
             .get("interval_count")
@@ -1145,15 +1183,19 @@ impl EdmdClient {
                 format!("no readable allocated_kwh for MaLo {malo_id}"),
             )
         })?;
+        if allocated_kwh < rust_decimal::Decimal::ZERO {
+            return Err(BillingError::unprocessable_with(
+                "SHARING_ALLOCATION_NEGATIVE",
+                "allocated energy must be nonnegative",
+                serde_json::json!({"malo_id":malo_id,"allocated_kwh":allocated_kwh}),
+            ));
+        }
         Ok(Some(energy_billing::EnergyShareMeterInput {
             allocated_kwh,
             total_plant_generation_kwh: decimal_from_json(body.get("total_production_kwh")),
             // Capping each quarter at consumption gives no fixed fraction for the period.
             allocation_fraction: None,
-            gemeinschaft_id: body
-                .get("community_id")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned),
+            gemeinschaft_id: Some(community_id.to_owned()),
         }))
     }
 
@@ -1558,6 +1600,7 @@ impl VertragdClient {
         lf_mp_id: &str,
         from: time::Date,
         to: time::Date,
+        require_reseller_status: bool,
     ) -> crate::error::BillingResult<Option<VertragByMalo>> {
         let path = format!("/api/v1/vertraege/by-malo/{malo_id}");
         match self
@@ -1570,7 +1613,7 @@ impl VertragdClient {
             .await
         {
             Ok(contract) => Ok(contract),
-            Err(e) if e.is_status() => Err(supply_lookup_error(e)),
+            Err(e) if require_reseller_status || e.is_status() => Err(supply_lookup_error(e)),
             Err(e) => {
                 tracing::warn!(%malo_id, error=%e, "supply contract and channel addresses unavailable");
                 Ok(None)
@@ -1706,6 +1749,7 @@ pub struct BillingCandidate {
 /// Response of `GET /api/v1/vertraege/by-malo/{malo_id}`.
 #[derive(Debug, serde::Deserialize)]
 pub struct VertragByMalo {
+    pub komponente: Option<BilledComponent>,
     /// The contract row — only the fields billing needs are read.
     pub vertrag: VertragFacts,
     /// The BG-7 buyer behind the MaLo, when vertragd has a Kunde on file.
@@ -1717,6 +1761,12 @@ pub struct VertragByMalo {
     pub rechnungsempfaenger: Option<Rechnungsempfaenger>,
     /// Next possible Kündigungstermin, computed by vertragd as of today.
     pub naechstmoeglicher_kuendigungstermin: Option<time::Date>,
+}
+
+/// Contract component selected for the issuer and billing period.
+#[derive(Debug, serde::Deserialize)]
+pub struct BilledComponent {
+    pub sharing_community_id: Option<rubo4e::identifiers::MeloId>,
 }
 
 /// BG-7 BUYER terms owned by `vertragd`, mirrored here for e-invoicing.
@@ -1734,10 +1784,11 @@ pub struct Rechnungsempfaenger {
     pub country: Option<String>,
     /// BT-48 buyer VAT identifier (B2B only).
     pub vat_id: Option<String>,
-    /// § 13b Abs. 2 Nr. 5 lit. b UStG — the buyer is a Stromwiederverkäufer;
-    /// billingd derives reverse charge from this master-data flag.
+    /// The customer requests electricity reseller treatment.
     #[serde(default)]
     pub stromwiederverkaeufer: bool,
+    #[serde(default)]
+    pub electricity_reseller_evidence: Vec<mako_markt::domain::ElectricityResellerEvidence>,
     /// Where an electronic document reaches them. No EN 16931 BT carries it;
     /// it is here because the party an invoice is addressed to is the party it
     /// is sent to, and resolving those separately is how a document ends up

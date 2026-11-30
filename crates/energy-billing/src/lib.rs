@@ -15,7 +15,7 @@
 //! accountingd    — Payments, Ledger, Dunning
 //! ```
 //!
-//! ## Primary API — `Product::build_engine`
+//! ## Rate and settle a product
 //!
 //! ```rust
 //! use energy_billing::{BillingContext, BillingPeriod, GridInput, InvoiceType, MeterInput, Product, Quantities, RegulatoryRates};
@@ -38,8 +38,8 @@
 //!     electricity: Some(MeterInput { arbeitsmenge_kwh: dec!(500), ..Default::default() }),
 //!     ..Default::default()
 //! };
-//! let invoice = product.build_engine(&GridInput::default(), &RegulatoryRates::default())
-//!     .bill(ctx, &quantities).unwrap();
+//! let rated = product.rate("stadtwerk", ctx, &GridInput::default(), &quantities).unwrap();
+//! let invoice = rated.into_invoice().unwrap();
 //! assert!(invoice.brutto_eur > invoice.netto_eur);
 //! ```
 //!
@@ -62,7 +62,7 @@
 //! | `STROM` + `dynamic_epex=true` | `DynamicElectricityProvider` | §41a EnWG |
 //! | `SHARING` | `ElectricityProvider` + `EnergyShareProvider` | §42c EnWG |
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 // ── Modules ───────────────────────────────────────────────────────────────────
 
@@ -97,6 +97,7 @@ pub use context::{
     Rechnungsempfaenger, SettlementForm, Verbraucherinformationen, Verbrauchshistorie, Vertragsart,
     Vertragsinformationen,
 };
+mod rating;
 pub use engine::BillingEngine;
 pub use error::EngineError;
 pub use invoice::{
@@ -122,6 +123,7 @@ pub use rates::{
     mwst_rate_for_gas_waerme_period, mwst_rate_for_period, round_money,
     steuer_stichtage_im_zeitraum, stromsteuer_for_year,
 };
+pub use rating::{RatedCharge, RatedPeriod};
 pub use steuer::{
     EnergiesteuerBefreiung, EnergiesteuerTarif, Kleinanlage, KleinanlageEnergietraeger,
     KleinanlageEntnahme, Steuerentlastung, StromsteuerBefreiung, StromsteuerErmaessigung,

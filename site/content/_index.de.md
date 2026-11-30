@@ -5,7 +5,7 @@ template = "home.html"
 
 [extra]
 translated_from = "templates/index.html"
-source_sha256 = "1b14ffcb5b9b1dc2e52a5099f4ae8b51ba71162aceb9d6c2712c66ec72382ea7"
+source_sha256 = "98633f86517d5f36875c7b48230e432619e444559337c5928b9f9f1b096fdaca"
 
 eyebrow = "Rust · MIT oder Apache-2.0 · BDEW EDI@Energy"
 hero_title = "Marktkommunikation und Abrechnung<br>für Strom und Gas."
@@ -99,9 +99,7 @@ link = "makod — MaBiS-Nachrichten →"
 [[extra.roles]]
 abbr = "EIV"
 name = "Einsatzverantwortlicher"
-text = """Schickt Planungsdaten, Nichtbeanspruchbarkeiten, Stammdaten und Kostenblatt seiner \
-Anlagen an den Data Provider und verfolgt jede Quittung; ein Abruf des Netzbetreibers wartet, \
-bis eine Person die Rückmeldung freigibt."""
+text = """Erfasst Planungsdaten, Nichtbeanspruchbarkeiten, Stammdaten und Kostenblätter, die über den Kanal des Betreibers versendet werden. Verfolgt die Quittung des Data Providers. Bei einem Abruf gibt eine Person die Rückmeldung frei."""
 path = "@/docs/reference/redispatch.md"
 lang = "en"
 link = "makod — Redispatch-Nachrichten →"

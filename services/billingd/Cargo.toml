@@ -20,6 +20,7 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
+bigdecimal = { workspace = true }
 mako-fristen = { workspace = true }
 mako-events = { workspace = true }
 mako-service = { workspace = true, features = ["oidc", "cedar", "otel", "metrics", "mcp"] }
@@ -50,8 +51,8 @@ en16931         = { workspace = true }
 en16931-formats = { workspace = true }
 # Rechnung nachrechnen: the RFC 8785 seal and the HMAC-derived verify token.
 serde_jcs    = "0.1"
-sha2         = "0.10"
-hmac         = "0.12"
+sha2         = "0.11"
+hmac         = "0.13"
 base64       = "0.22"
 
 

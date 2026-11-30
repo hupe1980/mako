@@ -2,7 +2,7 @@
 //! placed against.
 //!
 //! `POST /api/v1/products/{lf_mp_id}/endkunden-angebote` prices one product for
-//! one supply point and freezes the result: the product version, the
+//! each supply point and freezes one offer with the product version, the
 //! Netzbetreiber's Netzentgelte, Messentgelt and Konzessionsabgabe valid at the
 //! Lieferbeginn (read from `marktd`), the Strom- or Energiesteuer, the BEHG
 //! CO₂ price and the netzseitigen Umlagen from their dated series, the
@@ -47,11 +47,8 @@
 //! # The hash
 //!
 //! `content_sha256` is the SHA-256 of the RFC 8785 (JSON Canonicalization
-//! Scheme) bytes of the offer body — every field of the answer except `id`,
-//! `content_sha256` and `created_at`: `lf_mp_id`, `product_code`,
-//! `product_version`, `sparte`, `malo_id`, `nb_mp_id`, `verbrauch_kwh`,
-//! `gewuenschter_lieferbeginn`, `lieferbeginn_fruehestens`, `preise`,
-//! `jahreskosten_brutto_eur`, `abschlag_monat_brutto_eur`, `gueltig_bis`.
+//! Scheme) bytes of the offer body except `id`, `content_sha256` and `created_at`.
+//! The body includes every original item ID, location, consumption and priced line.
 //! Every amount and date in it is a string, so no number formatting stands
 //! between two serialisers. The bytes are stored and the answer is read back
 //! out of them, so a third party recomputes the hash over what it was served.
@@ -118,7 +115,7 @@ pub mod code {
 }
 
 /// Strom or Gas — the two Sparten an Endkunden-Angebot is made for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Sparte {
     Strom,
@@ -136,9 +133,36 @@ impl Sparte {
     }
 }
 
-/// `POST /api/v1/products/{lf_mp_id}/endkunden-angebote` — the body.
-///
-/// Exactly one of `malo_id`, `nb_mp_id`, `plz`.
+/// One product and supply start, priced for all points in the order.
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RetailOfferRequest {
+    pub product_code: String,
+    pub sparte: Sparte,
+    pub gewuenschter_lieferbeginn: Date,
+    pub vertriebspreis: Option<Vertriebspreis>,
+    /// Gross annual total displayed for the complete order.
+    #[schema(value_type = Option<String>)]
+    pub displayed_annual_total_eur: Option<Decimal>,
+    #[schema(min_items = 1)]
+    pub items: Vec<OfferItem>,
+}
+
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OfferItem {
+    #[schema(min_length = 1, max_length = 64)]
+    pub id: String,
+    /// Gross prices shown for this supply point.
+    pub angezeigt: Option<Angezeigt>,
+    pub malo_id: Option<String>,
+    pub nb_mp_id: Option<String>,
+    pub plz: Option<String>,
+    #[schema(value_type = String)]
+    pub verbrauch_kwh: Decimal,
+}
+
+/// Inputs to pricing one supply point.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EndkundenAngebotAnfrage {
@@ -166,36 +190,40 @@ pub struct EndkundenAngebotAnfrage {
 /// The price a front end sold — the supplier's own lines, net. Every
 /// regulated line (Netzentgelte, Messstellenbetrieb, Konzessionsabgabe,
 /// Umlagen, Steuern) is read from its source, as for a catalogue product.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Vertriebspreis {
     /// Arbeitspreis Energie, ct/kWh, Eintarif basis.
     #[serde(default)]
+    #[schema(value_type = Option<String>)]
     pub arbeitspreis_ct_kwh: Option<Decimal>,
     /// Arbeitspreis HT and NT, ct/kWh, Zweitarif basis.
     #[serde(default)]
+    #[schema(value_type = Option<String>)]
     pub arbeitspreis_ht_ct_kwh: Option<Decimal>,
     #[serde(default)]
+    #[schema(value_type = Option<String>)]
     pub arbeitspreis_nt_ct_kwh: Option<Decimal>,
     /// Grundpreis Energie, EUR per year.
+    #[schema(value_type = String)]
     pub grundpreis_eur_jahr: Decimal,
     /// The front end's own reference (its digest of what it sold), echoed.
     #[serde(default)]
     pub referenz: Option<String>,
-    /// What the customer was shown, gross; checked at its own precision.
-    #[serde(default)]
-    pub angezeigt: Option<Angezeigt>,
 }
 
 /// The all-in prices and Jahreskosten a front end showed, gross.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Angezeigt {
     #[serde(default)]
+    #[schema(value_type = Option<String>)]
     pub arbeitspreis_brutto_ct_kwh: Option<Decimal>,
     #[serde(default)]
+    #[schema(value_type = Option<String>)]
     pub grundpreis_brutto_eur_jahr: Option<Decimal>,
     #[serde(default)]
+    #[schema(value_type = Option<String>)]
     pub jahreskosten_brutto_eur: Option<Decimal>,
 }
 
@@ -598,7 +626,7 @@ pub fn kanonisch<T: Serialize>(value: &T) -> Result<Vec<u8>, serde_json::Error> 
 /// Lower-case hex SHA-256 of `bytes`.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", sha2::Sha256::digest(bytes))
+    hex::encode(sha2::Sha256::digest(bytes))
 }
 
 /// The end of the [`GUELTIGKEIT_TAGE`]th Berlin calendar day after `heute`,
@@ -1196,45 +1224,51 @@ pub async fn erstelle(
     lf_mp_id: &str,
     marktd: &MarktdQuelle,
     regime: &crate::billingd::BehgRegimeQuelle,
-    anfrage: &EndkundenAngebotAnfrage,
+    request: &RetailOfferRequest,
 ) -> Result<serde_json::Value, ApiError> {
     let heute = mako_fristen::heute();
-    let quelle = pruefe_anfrage(anfrage, heute)?;
-    let tag = anfrage.gewuenschter_lieferbeginn;
-    let sparte = anfrage.sparte;
-
-    let (malo_id, nb_mp_id) = match quelle {
-        NbQuelle::Netzbetreiber(nb) => (None, nb),
-        NbQuelle::Marktlokation(malo) => {
-            let Some(z) = marktd.netzbetreiber(&malo).await? else {
-                return Err(Ablehnung::fehlt(vec![format!(
-                    "Netzbetreiber der Marktlokation {malo} (marktd kennt sie nicht)"
-                )])
-                .into());
-            };
-            if !z.sparte.eq_ignore_ascii_case(sparte.as_str()) {
-                return Err(Ablehnung::neu(
-                    code::SPARTE_ABWEICHEND,
-                    format!(
-                        "Marktlokation {malo} gehört zur Sparte {}, angefragt ist {}",
-                        z.sparte,
-                        sparte.as_str()
-                    ),
-                )
-                .into());
-            }
-            (Some(malo), z.nb_mp_id)
+    let tag = request.gewuenschter_lieferbeginn;
+    let mut ids = std::collections::HashSet::new();
+    let mut locations = std::collections::HashSet::new();
+    if request.items.is_empty() {
+        return Err(
+            ApiError::unprocessable("the offer requires at least one supply point")
+                .with_code("offer_items_invalid"),
+        );
+    }
+    let mut points = Vec::with_capacity(request.items.len());
+    for item in &request.items {
+        if item.id.trim().is_empty()
+            || item.id.chars().count() > 64
+            || !ids.insert(&item.id)
+            || item.malo_id.as_ref().is_some_and(|m| !locations.insert(m))
+        {
+            return Err(
+                ApiError::unprocessable("item IDs and supply points must be distinct")
+                    .with_code("offer_items_invalid"),
+            );
         }
-    };
-
+        let point = EndkundenAngebotAnfrage {
+            product_code: request.product_code.clone(),
+            sparte: request.sparte,
+            gewuenschter_lieferbeginn: tag,
+            vertriebspreis: request.vertriebspreis.clone(),
+            malo_id: item.malo_id.clone(),
+            nb_mp_id: item.nb_mp_id.clone(),
+            plz: item.plz.clone(),
+            verbrauch_kwh: item.verbrauch_kwh,
+        };
+        let source = pruefe_anfrage(&point, heute)?;
+        points.push((item, point, source));
+    }
     let produkt =
-        crate::pg::fetch_product(pool, lf_mp_id, tenant, &anfrage.product_code, Some(tag))
+        crate::pg::fetch_product(pool, lf_mp_id, tenant, &request.product_code, Some(tag))
             .await
             .map_err(ApiError::internal)?;
     // A front end's price: the basis is checked and the contract price derived
     // here, priced below like any product, and stored only once the offer
     // stands — a refused display check leaves nothing behind.
-    let vertragspreis = match (&anfrage.vertriebspreis, &produkt) {
+    let vertragspreis = match (&request.vertriebspreis, &produkt) {
         (None, _) => None,
         (Some(_), None) => None,
         (Some(vp), Some(basis)) => {
@@ -1273,17 +1307,106 @@ pub async fn erstelle(
             Some((code, data))
         }
     };
-    let preisanfrage;
-    let anfrage = match &vertragspreis {
-        Some((code, _)) => {
-            preisanfrage = EndkundenAngebotAnfrage {
-                product_code: code.clone(),
-                ..anfrage.clone()
-            };
-            &preisanfrage
+    let ctx = crate::handlers::pricing_context(pool, regime, tag, false).await;
+    let mut priced = Vec::with_capacity(points.len());
+    for (item, mut point, source) in points {
+        if let Some((code, _)) = &vertragspreis {
+            point.product_code.clone_from(code);
         }
-        None => anfrage,
+        let offer = price_point(
+            marktd,
+            lf_mp_id,
+            &point,
+            source,
+            produkt.as_ref(),
+            vertragspreis.as_ref().map(|(_, data)| data),
+            &ctx,
+            heute,
+        )
+        .await?;
+        if let Some(displayed) = &item.angezeigt {
+            let differences = abweichungen(&offer, displayed);
+            if !differences.is_empty() {
+                return Err(ApiError::unprocessable(
+                    "the displayed point prices differ from the offer",
+                )
+                .with_code(code::ANGEZEIGT_ABWEICHEND)
+                .with_fields(serde_json::json!({"item_id":item.id,"abweichungen":differences})));
+            }
+        }
+        priced.push((item.id.as_str(), offer));
+    }
+    let body = FrozenOffer::from_points(&priced)?;
+    if let Some(displayed) = request.displayed_annual_total_eur {
+        let actual = body.annual.round_kfm(displayed.scale());
+        if actual != displayed {
+            return Err(ApiError::unprocessable("the displayed annual total differs from the offer").with_code(code::ANGEZEIGT_ABWEICHEND)
+            .with_fields(serde_json::json!({"abweichungen":[{"zeile":"jahreskosten_brutto_eur","angezeigt":displayed.to_string(),"mako":actual.to_string()}]})));
+        }
+    }
+    // The contract price and the offer that cites it commit together: an
+    // offer without its price version would answer a code billing cannot read.
+    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    if let (Some((code, data)), Some(basis)) = (&vertragspreis, &produkt) {
+        crate::pg::insert_vertragspreis(
+            &mut *tx,
+            tenant,
+            basis,
+            code,
+            data,
+            request
+                .vertriebspreis
+                .as_ref()
+                .and_then(|v| v.referenz.as_deref()),
+        )
+        .await
+        .map_err(ApiError::internal)?;
+    }
+    let stored = body.store(&mut *tx, tenant).await?;
+    tx.commit().await.map_err(ApiError::internal)?;
+    Ok(stored)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each point uses the same frozen product and pricing context"
+)]
+async fn price_point(
+    marktd: &MarktdQuelle,
+    lf_mp_id: &str,
+    anfrage: &EndkundenAngebotAnfrage,
+    quelle: NbQuelle,
+    produkt: Option<&crate::pg::ProductRow>,
+    contract_data: Option<&serde_json::Value>,
+    ctx: &PricingContext,
+    heute: Date,
+) -> Result<Angebot, ApiError> {
+    let tag = anfrage.gewuenschter_lieferbeginn;
+    let sparte = anfrage.sparte;
+    let (malo_id, nb_mp_id) = match quelle {
+        NbQuelle::Netzbetreiber(nb) => (None, nb),
+        NbQuelle::Marktlokation(malo) => {
+            let Some(z) = marktd.netzbetreiber(&malo).await? else {
+                return Err(Ablehnung::fehlt(vec![format!(
+                    "Netzbetreiber der Marktlokation {malo} (marktd kennt sie nicht)"
+                )])
+                .into());
+            };
+            if !z.sparte.eq_ignore_ascii_case(sparte.as_str()) {
+                return Err(Ablehnung::neu(
+                    code::SPARTE_ABWEICHEND,
+                    format!(
+                        "Marktlokation {malo} gehört zur Sparte {}, angefragt ist {}",
+                        z.sparte,
+                        sparte.as_str()
+                    ),
+                )
+                .into());
+            }
+            (Some(malo), z.nb_mp_id)
+        }
     };
+
     let datum = tag.to_string();
     let netznutzung = marktd
         .blatt(
@@ -1315,15 +1438,13 @@ pub async fn erstelle(
             marktd.ka_blatt(&nb_mp_id, &q).await?
         }
     };
-    let ctx = crate::handlers::pricing_context(pool, regime, tag, false).await;
-
     let angebot = bepreise(&Eingaben {
         lf_mp_id,
         anfrage,
         malo_id: malo_id.as_deref(),
         nb_mp_id: &nb_mp_id,
-        produkt: produkt.as_ref().map(|p| match &vertragspreis {
-            Some((_, data)) => Produktstand {
+        produkt: produkt.map(|p| match contract_data {
+            Some(data) => Produktstand {
                 product_status: "VERTRAG",
                 sparte: p.sparte.as_deref(),
                 data,
@@ -1338,92 +1459,77 @@ pub async fn erstelle(
         gmsb_mp_id: gmsb_mp_id.as_deref(),
         messung: messung.as_ref(),
         konzessionsabgabe: konzessionsabgabe.as_ref(),
-        ctx: &ctx,
+        ctx,
         gueltig_bis: gueltig_bis(heute),
     })?;
-    if let Some(gezeigt) = anfrage
-        .vertriebspreis
-        .as_ref()
-        .and_then(|v| v.angezeigt.as_ref())
-    {
-        let abweichend = abweichungen(&angebot, gezeigt);
-        if !abweichend.is_empty() {
-            let mut a = Ablehnung::neu(
-                code::ANGEZEIGT_ABWEICHEND,
-                "was der Kunde gesehen hat, ist nicht, was mako bepreist",
-            );
-            a.felder = serde_json::json!({ "abweichungen": abweichend });
-            return Err(a.into());
-        }
-    }
-    // The contract price and the offer that cites it commit together: an
-    // offer without its price version would answer a code billing cannot read.
-    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
-    if let (Some((code, data)), Some(basis)) = (&vertragspreis, &produkt) {
-        crate::pg::insert_vertragspreis(
-            &mut *tx,
-            tenant,
-            basis,
-            code,
-            data,
-            anfrage
-                .vertriebspreis
-                .as_ref()
-                .and_then(|v| v.referenz.as_deref()),
-        )
-        .await
-        .map_err(ApiError::internal)?;
-    }
-    let gespeichert = speichere(&mut *tx, tenant, &angebot).await?;
-    tx.commit().await.map_err(ApiError::internal)?;
-    Ok(gespeichert)
+    Ok(angebot)
 }
 
-/// Insert `angebot` and answer with it as stored.
-///
-/// # Errors
-///
-/// Serialisation and storage errors.
-pub async fn speichere<'e>(
-    exec: impl sqlx::PgExecutor<'e>,
-    tenant: &str,
-    angebot: &Angebot,
-) -> Result<serde_json::Value, ApiError> {
-    let body = angebot.body().map_err(ApiError::internal)?;
-    let bytes = kanonisch(&body).map_err(ApiError::internal)?;
-    let sha = sha256_hex(&bytes);
-    let id = Uuid::new_v4();
-    let preise = serde_json::to_value(&angebot.preise).map_err(ApiError::internal)?;
-    let created_at: OffsetDateTime = sqlx::query_scalar(
-        "INSERT INTO endkunden_angebote
-            (id, tenant, lf_mp_id, product_code, product_version, sparte, malo_id, nb_mp_id,
-             verbrauch_kwh, gewuenschter_lieferbeginn, lieferbeginn_fruehestens, preise,
-             jahreskosten_brutto_eur, abschlag_monat_brutto_eur, gueltig_bis, kanonisch,
-             content_sha256)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
-         RETURNING created_at",
-    )
-    .bind(id)
-    .bind(tenant)
-    .bind(&angebot.lf_mp_id)
-    .bind(&angebot.product_code)
-    .bind(&angebot.product_version)
-    .bind(angebot.sparte.as_str())
-    .bind(&angebot.malo_id)
-    .bind(&angebot.nb_mp_id)
-    .bind(angebot.verbrauch_kwh)
-    .bind(angebot.gewuenschter_lieferbeginn)
-    .bind(angebot.lieferbeginn_fruehestens)
-    .bind(preise)
-    .bind(angebot.jahreskosten_brutto_eur)
-    .bind(angebot.abschlag_monat_brutto_eur)
-    .bind(angebot.gueltig_bis)
-    .bind(&bytes)
-    .bind(&sha)
-    .fetch_one(exec)
-    .await
-    .map_err(ApiError::internal)?;
-    antwort(id, &bytes, &sha, created_at)
+/// One product version and supply term with frozen prices for every point.
+pub struct FrozenOffer {
+    body: serde_json::Value,
+    annual: Decimal,
+}
+
+impl FrozenOffer {
+    pub fn from_points(priced: &[(&str, Angebot)]) -> Result<Self, ApiError> {
+        let (_, first) = priced
+            .first()
+            .ok_or_else(|| ApiError::unprocessable("offer has no items"))?;
+        let mut body = first.body().map_err(ApiError::internal)?;
+        let shared = body.as_object_mut().expect("offer body is an object");
+        for key in ["malo_id", "nb_mp_id", "verbrauch_kwh", "preise"] {
+            shared.remove(key);
+        }
+        let mut annual = Decimal::ZERO;
+        let mut monthly = Decimal::ZERO;
+        let mut items = Vec::with_capacity(priced.len());
+        for (id, point) in priced {
+            if point.product_code != first.product_code
+                || point.product_version != first.product_version
+                || point.lf_mp_id != first.lf_mp_id
+                || point.sparte != first.sparte
+                || point.gewuenschter_lieferbeginn != first.gewuenschter_lieferbeginn
+                || point.lieferbeginn_fruehestens != first.lieferbeginn_fruehestens
+                || point.gueltig_bis != first.gueltig_bis
+                || point.vertriebsreferenz != first.vertriebsreferenz
+            {
+                return Err(ApiError::unprocessable(
+                    "supply points must share the product version, supplier and offer terms",
+                )
+                .with_code("offer_items_invalid"));
+            }
+            annual = annual
+                .checked_add(point.jahreskosten_brutto_eur)
+                .ok_or_else(|| {
+                    ApiError::unprocessable("annual offer total exceeds decimal range")
+                })?;
+            monthly = monthly
+                .checked_add(point.abschlag_monat_brutto_eur)
+                .ok_or_else(|| {
+                    ApiError::unprocessable("monthly offer total exceeds decimal range")
+                })?;
+            items.push(serde_json::json!({"id":id,"malo_id":point.malo_id,"nb_mp_id":point.nb_mp_id,
+            "verbrauch_kwh":point.verbrauch_kwh,"preise":point.preise,"jahreskosten_brutto_eur":point.jahreskosten_brutto_eur,"abschlag_monat_brutto_eur":point.abschlag_monat_brutto_eur}));
+        }
+        body["items"] = items.into();
+        body["jahreskosten_brutto_eur"] = serde_json::json!(annual);
+        body["abschlag_monat_brutto_eur"] = serde_json::json!(monthly);
+        Ok(Self { body, annual })
+    }
+
+    pub async fn store<'e>(
+        &self,
+        exec: impl sqlx::PgExecutor<'e>,
+        tenant: &str,
+    ) -> Result<serde_json::Value, ApiError> {
+        let bytes = kanonisch(&self.body).map_err(ApiError::internal)?;
+        let sha = sha256_hex(&bytes);
+        let id = Uuid::new_v4();
+        let created_at: OffsetDateTime = sqlx::query_scalar("INSERT INTO endkunden_angebote (id,tenant,kanonisch,content_sha256) VALUES ($1,$2,$3,$4) RETURNING created_at")
+        .bind(id).bind(tenant).bind(&bytes).bind(&sha).fetch_one(exec).await.map_err(ApiError::internal)?;
+        antwort(id, &bytes, &sha, created_at)
+    }
 }
 
 /// The stored offer of this tenant, as the route answers it; `None` when there

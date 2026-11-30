@@ -21,7 +21,7 @@ fn fixture() -> tempfile::TempDir {
         "release": "2.2", "valid_from": "2026-10-01", "ahb_version": "1.1", "mig": "mig.pdf", "ahb": "ahb.pdf"
     }}}).to_string()).unwrap();
     let bytes = b"the document being imported";
-    let digest = format!("{:x}", Sha256::digest(bytes));
+    let digest = hex::encode(Sha256::digest(bytes));
     let entry = json!({"title": "fixture", "sha256": digest});
     fs::write(
         mirror.join("manifest.json"),

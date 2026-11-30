@@ -85,46 +85,55 @@ deny = [
 # it. `cargo deny check` warns on a skip that no longer matches, so an entry is
 # removed when its duplicate goes.
 
-# ── jsonwebtoken (mako-service OIDC) on the 2022 RustCrypto generation ──────
-# jsonwebtoken 11.1 verifies on p256 0.13 / ed25519-dalek 2 / rsa 0.9, which
-# pull the sha2 0.10 / digest 0.10 chain; energy-api signs on the patched p256
-# 0.14, asx, lopdf and agentplane are on sha2 0.11 / digest 0.11. The two
-# chains share no key material. Resolves when jsonwebtoken moves to
-# elliptic-curve 0.14.
-[[bans.skip-tree]]
-name    = "p256"
-version = "0.13"
-reason  = "jsonwebtoken 11.1 verifies on p256 0.13 while energy-api signs on the patched 0.14; the old subtree is verification-only."
+[[bans.skip]]
+name    = "rsa"
+version = "0.9"
+reason  = "OpenDAL request signing uses rsa 0.9. OIDC uses rsa 0.10."
 
 [[bans.skip]]
-name    = "ed25519-dalek"
-version = "2.2"
-reason  = "jsonwebtoken 11 (JWT verification) pins ed25519-dalek 2; agentplane's journal signing (agentd) uses 3."
+name    = "pkcs1"
+version = "0.7"
+reason  = "RSA 0.9 uses pkcs1 0.7 for key decoding. RSA 0.10 uses 0.8."
 
 [[bans.skip]]
-name    = "ed25519"
-version = "2.2"
-reason  = "Transitive of ed25519-dalek 2 — see the ed25519-dalek skip."
+name    = "pkcs8"
+version = "0.10"
+reason  = "RSA 0.9 uses pkcs8 0.10. RSA 0.10 uses 0.11."
 
 [[bans.skip]]
-name    = "curve25519-dalek"
-version = "4.1"
-reason  = "Transitive of ed25519-dalek 2 — see the ed25519-dalek skip."
+name    = "der"
+version = "0.7"
+reason  = "pkcs8 0.10 uses der 0.7. pkcs8 0.11 uses 0.8."
+
+[[bans.skip]]
+name    = "spki"
+version = "0.7"
+reason  = "pkcs8 0.10 uses spki 0.7. pkcs8 0.11 uses 0.8."
+
+[[bans.skip]]
+name    = "pem-rfc7468"
+version = "0.7"
+reason  = "der 0.7 uses pem-rfc7468 0.7. der 0.8 uses 1.0."
 
 [[bans.skip]]
 name    = "signature"
 version = "2.2"
-reason  = "ecdsa 0.16, ed25519 2 and rsa 0.9 (jsonwebtoken's verifiers) use signature 2; the p256 0.14 / ed25519-dalek 3 chain uses 3."
+reason  = "RSA 0.9 uses signature 2. OIDC and journal signing use 3."
 
 [[bans.skip]]
-name    = "pem"
-version = "=3"
-reason  = "jsonwebtoken 11 (mako-service JWT/OIDC) pins pem 3; reqsign-azure-storage (opendal → meterstore/edmd cold tier) pulls pem 4. Both only parse PEM at their own boundary. Resolves when jsonwebtoken bumps to pem 4."
+name    = "pbkdf2"
+version = "0.12"
+reason  = "pkcs5 0.7 uses pbkdf2 0.12. Krafka uses 0.13."
+
+[[bans.skip]]
+name    = "hkdf"
+version = "0.12"
+reason  = "sqlx-postgres 0.8 uses hkdf 0.12. sqlx-postgres 0.9 uses 0.13."
 
 [[bans.skip]]
 name    = "sha2"
 version = "0.10"
-reason  = "sqlx, jsonwebtoken, meterstore and mako's own crates use sha2 0.10. Krafka, asx, lopdf, agentplane and p256 0.14 use 0.11."
+reason  = "MeterStore and sqlx 0.8 use sha2 0.10. energy-api and jsonwebtoken use 0.11."
 
 [[bans.skip]]
 name    = "sha2"
@@ -134,7 +143,7 @@ reason  = "asx, lopdf, agentplane and p256 0.14 (RustCrypto 2024 generation) use
 [[bans.skip]]
 name    = "digest"
 version = "0.10"
-reason  = "Companion to sha2 0.10, hmac 0.12 and ecdsa 0.16; the sha2 0.11 chain uses digest 0.11."
+reason  = "Companion to sha2 0.10 and hmac 0.12; the sha2 0.11 chain uses digest 0.11."
 
 [[bans.skip]]
 name    = "block-buffer"
@@ -149,12 +158,12 @@ reason  = "Companion to digest 0.10 and cipher 0.4; the 2024 generation uses cry
 [[bans.skip]]
 name    = "cpufeatures"
 version = "0.2"
-reason  = "sha2 0.10, sha1 0.10, aes 0.8 and curve25519-dalek 4 use cpufeatures 0.2; their 2024-generation successors use 0.3."
+reason  = "sha2 0.10, sha1 0.10, and aes 0.8 use cpufeatures 0.2; their 2024-generation successors use 0.3."
 
 [[bans.skip]]
 name    = "hmac"
 version = "0.12"
-reason  = "jsonwebtoken, meterstore and rfc6979 0.4 (p256 0.13) use hmac 0.12. Krafka, sqlx-postgres 0.9, reqsign, agentplane and rfc6979 0.6 (p256 0.14) use 0.13."
+reason  = "MeterStore and sqlx-postgres 0.8 use hmac 0.12. Krafka, sqlx-postgres 0.9, reqsign, agentplane and rfc6979 0.6 (p256 0.14) use 0.13."
 
 [[bans.skip]]
 name    = "hmac"
@@ -201,6 +210,21 @@ name    = "weezl"
 reason  = "gif (Typst's image stack) uses weezl 0.1; lopdf uses 0.2."
 
 [[bans.skip]]
+name    = "jiff"
+version = "0.2"
+reason  = "OpenDAL 0.58 and reqsign-core 3.3 require Jiff 0.2. Metering 0.29 uses Jiff 1."
+
+[[bans.skip]]
+name    = "jiff-core"
+version = "0.1"
+reason  = "Jiff 0.2 uses jiff-core 0.1. Jiff 1 uses jiff-core 1."
+
+[[bans.skip]]
+name    = "jiff-tzdb"
+version = "0.1"
+reason  = "Jiff 0.2 uses jiff-tzdb 0.1. Jiff 1 uses jiff-tzdb 1."
+
+[[bans.skip]]
 name    = "quick-xml"
 version = "0.38"
 reason  = "typst → hayagriva → citationberg pins quick-xml 0.38."
@@ -208,12 +232,12 @@ reason  = "typst → hayagriva → citationberg pins quick-xml 0.38."
 [[bans.skip]]
 name    = "quick-xml"
 version = "=0.42"
-reason  = "plist (syntect, via typst) and reqsign-aws (opendal) use quick-xml 0.42; redispatch-xml, sepa, object_store and opendal-core use 0.41."
+reason  = "Mako, plist and reqsign-aws use quick-xml 0.42. OpenDAL 0.58 requires 0.41."
 
 [[bans.skip]]
 name    = "quick-xml"
 version = "0.41"
-reason  = "The version redispatch-xml, sepa, object_store and opendal-core share; coexists with 0.38 and 0.42 above."
+reason  = "OpenDAL 0.58 and object_store use quick-xml 0.41."
 
 [[bans.skip]]
 name    = "synstructure"
@@ -404,7 +428,7 @@ reason  = "Companion of aes-gcm 0.10 (iceberg); asx uses universal-hash 0.6."
 [[bans.skip]]
 name    = "aes"
 version = "=0.8"
-reason  = "aes-gcm 0.10 (iceberg) and pkcs5 0.7 (pkcs8, jsonwebtoken's key parsing) use aes 0.8; aes-gcm 0.11 and lopdf use 0.9."
+reason  = "aes-gcm 0.10 (iceberg) and pkcs5 0.7 (pkcs8 0.10) use aes 0.8; aes-gcm 0.11 and lopdf use 0.9."
 
 [[bans.skip]]
 name    = "cipher"
@@ -497,7 +521,7 @@ reason  = "hashbrown 0.15 uses foldhash 0.1; hashbrown 0.16/0.17 and serde_json 
 [[bans.skip]]
 name    = "getrandom"
 version = "0.2"
-reason  = "ring, jsonwebtoken, rand_core 0.6 and const-random-macro use getrandom 0.2."
+reason  = "ring, rand_core 0.6 and const-random-macro use getrandom 0.2."
 
 [[bans.skip]]
 name    = "getrandom"
@@ -507,7 +531,7 @@ reason  = "rand_core 0.9, ahash, asx, doubleentry and jsonschema use getrandom 0
 [[bans.skip]]
 name    = "rand"
 version = "0.8"
-reason  = "jsonwebtoken, governor, rust_decimal and sqlx 0.8 use rand 0.8; three-way split with 0.9 and 0.10."
+reason  = "governor, rust_decimal and sqlx 0.8 use rand 0.8; three-way split with 0.9 and 0.10."
 
 [[bans.skip]]
 name    = "rand"
@@ -517,7 +541,7 @@ reason  = "datafusion, iceberg, apache-avro, krafka and bollard use rand 0.9; ma
 [[bans.skip]]
 name    = "rand_core"
 version = "0.6"
-reason  = "Companion to rand 0.8 and the jsonwebtoken RustCrypto 2022 chain."
+reason  = "Companion to rand 0.8."
 
 [[bans.skip]]
 name    = "rand_core"
@@ -632,7 +656,7 @@ reason  = "ar_archive_writer 0.5 (build dependency of psm, via stacker → cedar
 [[bans.skip]]
 name    = "base64"
 version = "0.23"
-reason  = "reqwest 0.13, rmcp, agentplane, object_store and opendal use base64 0.23; mako's own crates, sqlx, jsonwebtoken and arrow use 0.22."
+reason  = "reqwest 0.13, rmcp, agentplane, object_store and opendal use base64 0.23; mako's own crates, sqlx and arrow use 0.22."
 
 # ── rustix 0.38 / socket2 0.5 (prometheus, krafka) ───────────────────────────
 [[bans.skip]]
@@ -706,10 +730,8 @@ ignore = [
     # tooling (0.38), which parses bundled assets while rendering our own
     # document templates.
     # Resolution: drops out when hayagriva reaches quick-xml ≥ 0.41.
-    { id = "RUSTSEC-2026-0194", reason = "quick-xml O(N²) DoS, patched in 0.41 — every counterparty-facing parser here is on 0.41; the affected version remains only under typst (bundled assets)" },
+    { id = "RUSTSEC-2026-0194", reason = "quick-xml O(N²) DoS, patched in 0.41 — counterparty-facing parsers here use 0.41 or newer; the affected version remains only under typst (bundled assets)" },
     { id = "RUSTSEC-2026-0195", reason = "quick-xml NsReader memory-exhaustion DoS; same version constraint and same usage analysis as RUSTSEC-2026-0194." },
-    # Drops out with a jsonwebtoken on elliptic-curve 0.14.
-    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 timing; the signing path (energy-api JWS) is on patched 0.7.10 — 0.5.5 remains only under jsonwebtoken's public-key verification and the unshipped bedrock feature" },
     # RUSTSEC-2024-0320: yaml-rust unmaintained — syntect loads syntax
     # definitions with it. Unreachable from an invoice render (no code blocks),
     # and non-optional in typst-library.
@@ -728,17 +750,7 @@ ignore = [
     # binary, and it never reads a user-supplied archive. Resolve when
     # testcontainers moves off it.
     { id = "RUSTSEC-2026-0440", reason = "astral-tokio-tar unmaintained; dev-only dep via testcontainers — not in production binaries, no user-supplied archive input" },
-    # RUSTSEC-2023-0071: rsa Marvin Attack timing side-channel.
-    # The Marvin Attack recovers a private key from the timing of many
-    # private-key operations an attacker can trigger and observe. Two paths
-    # reach rsa: mako-service → jsonwebtoken verifies OIDC tokens against the
-    # identity provider's public JWKS (public key only); edmd's `gs://` cold tier
-    # → opendal → reqsign-google signs a service-account JWT with the operator's
-    # key, locally, about once per access-token lifetime, over a request no
-    # attacker shapes or times — and not at all under workload identity. AS4
-    # cryptography runs on OpenSSL through asx. Resolve when rsa ships a
-    # constant-time implementation.
-    { id = "RUSTSEC-2023-0071", reason = "rsa Marvin timing attack; jsonwebtoken verifies with public keys only, and edmd's GCS cold tier signs a service-account JWT locally on a schedule no attacker can trigger or time" },
+    { id = "RUSTSEC-2023-0071", reason = "edmd's cloud credential providers use rsa 0.9 to sign local token assertions for GCS service accounts and Azure client certificates. Callers cannot supply RSA inputs." },
     # RUSTSEC-2024-0449: unsafe-libyaml unmaintained (no fixed version).
     # slatedb 0.14 turns on figment's `yaml` feature (figment → serde_yaml 0.9 →
     # unsafe-libyaml), and feature unification puts it in every graph that holds

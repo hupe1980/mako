@@ -210,7 +210,7 @@ async fn erp_angebot_id_lookup_finds_existing_quotation() {
     let tenant = "9900000000001";
     let req = pg::CreateAngebotRequest {
         lf_mp_id: Some(tenant.to_owned()),
-        kunden_id: None,
+        customer_id: None,
         interessent_name: Some("ACME GmbH".to_owned()),
         contact_email: None,
         contact_phone: None,
@@ -274,7 +274,7 @@ async fn two_tenants_may_share_an_erp_angebot_id() {
 
     let req = |name: &str| pg::CreateAngebotRequest {
         lf_mp_id: None,
-        kunden_id: None,
+        customer_id: None,
         interessent_name: Some(name.to_owned()),
         contact_email: None,
         contact_phone: None,

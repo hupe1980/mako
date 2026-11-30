@@ -7,7 +7,7 @@
 //! single place that turns an inbound `Authorization: Bearer` header plus a
 //! `malo_id` path parameter into a [`PortalAuthCtx`]. Every route takes that
 //! context as a *value*, so a route that forgets to authorise does not compile
-//! — it has no `kunden_id` to work with.
+//! — it has no `customer_id` to work with.
 //!
 //! `tests/it/authorization_guard.rs` drives every route the router exposes against
 //! a `vertragd` that refuses everything, so a route that skips the gate fails
@@ -49,7 +49,7 @@ use crate::{clients::PortalClients, config::PortaldConfig};
 #[derive(Debug, Clone)]
 pub struct PortalAuthCtx {
     /// `vertragd`'s customer identifier — the key for contract lookups.
-    pub kunden_id: uuid::Uuid,
+    pub customer_id: uuid::Uuid,
     /// `B2C` or `B2B`, as classified by `vertragd`.
     pub kundentyp: String,
     /// The Marktlokation this context authorises, echoed back from the request.
@@ -80,7 +80,7 @@ pub async fn authorize(
             "portald: allow_insecure_no_auth — serving customer data without ownership check"
         );
         return Ok(PortalAuthCtx {
-            kunden_id: uuid::Uuid::nil(),
+            customer_id: uuid::Uuid::nil(),
             kundentyp: "B2C".to_owned(),
             malo_id: malo_id.to_owned(),
         });
@@ -125,20 +125,20 @@ pub async fn authorize(
             // customer to serve: proceeding would run every contract lookup
             // against the nil UUID and return someone else's — or nothing at
             // all — under an authorised-looking response.
-            let Some(kunden_id) = body["kunden_id"]
+            let Some(customer_id) = body["customer_id"]
                 .as_str()
                 .and_then(|s| s.parse::<uuid::Uuid>().ok())
             else {
                 tracing::warn!(
                     malo_id,
-                    "portald: vertragd authorised without a kunden_id — refusing"
+                    "portald: vertragd authorised without a customer_id — refusing"
                 );
                 return Err(unavailable(anyhow::anyhow!(
-                    "vertragd authorised without a kunden_id"
+                    "vertragd authorised without a customer_id"
                 )));
             };
             Ok(PortalAuthCtx {
-                kunden_id,
+                customer_id,
                 kundentyp: body["kundentyp"].as_str().unwrap_or("B2C").to_owned(),
                 malo_id: malo_id.to_owned(),
             })

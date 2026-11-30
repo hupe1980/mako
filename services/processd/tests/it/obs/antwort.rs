@@ -806,3 +806,33 @@ async fn db_scenarios_ersteinbau_distinguishes_both_sides_notices_and_unknown_co
         row.deadline_at
     );
 }
+
+/// A conflicting reference cannot redirect an answer or move the original deadline.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_process_keeps_its_first_addressed_market_reference() {
+    let (pool, _pg) = pg_pool().await;
+    let obs = state(&pool);
+    let process = Uuid::new_v4();
+    let mut notice = announcement("MSB", false, process, datetime!(2026-11-02 09:00 UTC));
+    let reference = serde_json::json!({
+        "document": "IFT-21029", "transaction":"1",
+        "sender":{"id":"9900357000004","role":"MSB"},
+        "receiver":{"id":"9900357000028","role":"MSB"},
+        "direction":"inbound","pruefidentifikator":"21029"
+    });
+    notice["data"]["market_reference"] = reference.clone();
+    project(&obs, &notice).await.unwrap();
+    let first = obs.repo.get(process, TENANT).await.unwrap().unwrap();
+    notice["data"]["market_reference"]["transaction"] = "2".into();
+    assert!(matches!(
+        project(&obs, &notice).await,
+        Err(processd::obs::error::ObsError::ConflictingProjection(_))
+    ));
+    let stored = obs.repo.get(process, TENANT).await.unwrap().unwrap();
+    assert_eq!(
+        serde_json::to_value(stored.market_reference).unwrap(),
+        reference
+    );
+    assert_eq!(stored.deadline_at, first.deadline_at);
+}

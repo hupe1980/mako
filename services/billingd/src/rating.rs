@@ -1,0 +1,636 @@
+//! Wire representation of the unrounded lines used for invoice settlement.
+
+use crate::error::{BillingError, BillingResult};
+use energy_billing::{RatedCharge, VatCategory};
+use rust_decimal::Decimal;
+use serde_json::{Value, json};
+
+// Decimal's checked arithmetic can round a result that exceeds its mantissa.
+fn wide(value: Decimal) -> bigdecimal::BigDecimal {
+    bigdecimal::BigDecimal::new(value.mantissa().into(), i64::from(value.scale()))
+}
+
+fn difference(new: Decimal, previous: Decimal) -> BillingResult<Decimal> {
+    let delta = wide(new) - wide(previous);
+    Decimal::from_str_exact(&delta.to_plain_string())
+        .or_else(|_| Decimal::from_str_exact(&delta.normalized().to_plain_string()))
+        .map_err(|_| {
+            BillingError::unprocessable(
+                "RATED_DIFFERENCE_UNREPRESENTABLE",
+                "The rated correction difference exceeds the supported decimal precision.",
+            )
+        })
+}
+
+fn decimal(value: &Value) -> anyhow::Result<Decimal> {
+    let text = value
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("rated decimal must be a string"))?;
+    Ok(Decimal::from_str_exact(text)?)
+}
+
+fn money(value: Decimal) -> Value {
+    json!({"currency": "EUR", "value": value, "scale": value.scale()})
+}
+
+fn evidence_digest(content: &Value) -> anyhow::Result<String> {
+    fn exact(value: &Value) -> bool {
+        match value {
+            Value::Number(n) => n.as_i64().is_some_and(|i| i.unsigned_abs() <= (1 << 53)),
+            Value::Object(o) => o.values().all(exact),
+            Value::Array(a) => a.iter().all(exact),
+            _ => true,
+        }
+    }
+    anyhow::ensure!(
+        exact(content),
+        "rating evidence contains an inexact JSON number"
+    );
+    let evidence = json!({"profile":"de.mako.rating-evidence@1","content":content});
+    Ok(format!("sha256:{}", crate::nachrechnen::seal(&evidence)?))
+}
+
+pub(crate) fn document(charge: &RatedCharge) -> anyhow::Result<Value> {
+    let p = &charge.position;
+    let mut doc = json!({
+        "profile": "rated-charge@1", "client_reference": charge.reference,
+        "source_reference": charge.source, "product": charge.product,
+        "section": if p.is_out_of_scope() { "energy.public-fee" } else { "energy" },
+        "service_period": {"from": charge.period.from().to_string(), "to": charge.period.to().to_string(), "zone": "Europe/Berlin"},
+        "net_amount": money(p.net_eur), "tax_rate": charge.tax_rate, "tax_category": charge.tax_category.code(),
+        "description": p.description,
+        "extensions": {"energy":{
+            "source_digest":charge.evidence_digest, "quantity":p.quantity, "unit":p.unit, "unit_price_eur":p.unit_price_eur,
+            "category":p.category, "legal_basis":p.legal_basis, "tags":p.tags, "trace":p.trace
+        }}
+    });
+    let (qty, price) = if p.unit_price_eur.is_sign_negative() {
+        (-p.quantity, -p.unit_price_eur)
+    } else {
+        (p.quantity, p.unit_price_eur)
+    };
+    if wide(qty) * wide(price) == wide(p.net_eur) {
+        doc["quantity"] =
+            json!({"value": qty, "unit": energy_billing::en16931_map::unece_unit(&p.unit)});
+        doc["unit_price"] = money(price);
+    }
+    match charge.tax_category {
+        VatCategory::OutOfScope => doc["tax_exemption"] = json!({"code":"VATEX-EU-O"}),
+        VatCategory::ReverseCharge => {
+            doc["tax_exemption"] = json!({"code":energy_billing::en16931_map::VATEX_REVERSE_CHARGE,"text":energy_billing::en16931_map::SECT13B_EXEMPTION_REASON})
+        }
+        VatCategory::Exempt => doc["tax_exemption"] = json!({"text": p.vat_exemption()}),
+        VatCategory::Standard | VatCategory::ZeroRated => {}
+    }
+    doc["rating_evidence_digest"] = json!(evidence_digest(&doc)?);
+    Ok(doc)
+}
+
+/// A rebill is a distinct issuance of a previously cancelled source line.
+pub(crate) fn reissue(line: &mut Value, record_id: uuid::Uuid) -> anyhow::Result<()> {
+    fresh_reference(line, record_id, "reissue")
+}
+
+fn fresh_reference(line: &mut Value, record_id: uuid::Uuid, operation: &str) -> anyhow::Result<()> {
+    let identity =
+        crate::nachrechnen::seal(&json!([operation, line["client_reference"], record_id]))?;
+    let source_line = reference(line)?.to_owned();
+    let energy = line
+        .pointer_mut("/extensions/energy")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| anyhow::anyhow!("rated energy line lacks its evidence"))?;
+    energy.insert("source_line".into(), json!(source_line));
+    let doc = line
+        .as_object_mut()
+        .expect("energy evidence belongs to a rated charge");
+    doc.insert(
+        "client_reference".into(),
+        json!(format!("sha256:{identity}")),
+    );
+    doc.remove("rating_evidence_digest");
+    line["rating_evidence_digest"] = json!(evidence_digest(line)?);
+    Ok(())
+}
+
+/// Apply a replacement amount to one immutable rated line. A full reversal replaces it with zero.
+fn adjustment(
+    original: &Value,
+    new_net: Decimal,
+    new_quantity: Option<Decimal>,
+    reason: &str,
+) -> BillingResult<Value> {
+    let reference = original["client_reference"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("stored rated charge has no reference"))?;
+    let previous = decimal(&original["net_amount"]["value"])?;
+    let net_delta = difference(new_net, previous)?;
+    let mut corrected = original.clone();
+    corrected["corrects"] = json!(reference);
+    corrected["description"] = json!(reason);
+    corrected["net_amount"] = money(net_delta);
+    let delta_quantity = match (new_quantity, original.get("quantity")) {
+        (Some(quantity), Some(previous)) => {
+            Some(difference(quantity, decimal(&previous["value"])?)?)
+        }
+        _ => None,
+    };
+    let unchanged_price = original
+        .get("unit_price")
+        .map(|price| decimal(&price["value"]))
+        .transpose()?;
+    // A price change can produce a monetary difference with no matching quantity at the old price.
+    if let Some(quantity) = delta_quantity
+        && unchanged_price.is_some_and(|price| wide(quantity) * wide(price) == wide(net_delta))
+    {
+        corrected["quantity"]["value"] = json!(quantity);
+    } else {
+        let obj = corrected
+            .as_object_mut()
+            .ok_or_else(|| anyhow::anyhow!("invalid stored charge"))?;
+        obj.remove("quantity");
+        obj.remove("unit_price");
+    }
+    // The original energy trace describes the original line, not its difference.
+    corrected
+        .as_object_mut()
+        .expect("stored line is an object")
+        .remove("extensions");
+    let identity = crate::nachrechnen::seal(&json!([
+        "correction",
+        reference,
+        original["rating_evidence_digest"],
+        new_net,
+        new_quantity,
+        reason
+    ]))?;
+    corrected["client_reference"] = json!(format!("sha256:{identity}"));
+    corrected
+        .as_object_mut()
+        .expect("stored line is an object")
+        .remove("rating_evidence_digest");
+    corrected["rating_evidence_digest"] = json!(evidence_digest(&corrected)?);
+    Ok(corrected)
+}
+
+fn reverse(original: &Value, reason: &str) -> BillingResult<Value> {
+    adjustment(
+        original,
+        Decimal::ZERO,
+        original.get("quantity").map(|_| Decimal::ZERO),
+        reason,
+    )
+}
+
+/// Latest valuation and the immutable charge the account originally booked.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub(crate) struct ChargeBasis {
+    valuation: Value,
+    booked: String,
+}
+
+type Basis = std::collections::BTreeMap<String, ChargeBasis>;
+
+fn reference(line: &Value) -> anyhow::Result<&str> {
+    line["client_reference"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("rated line lacks a reference"))
+}
+
+fn basis(record: &crate::pg::BillingRecordRow) -> anyhow::Result<Basis> {
+    if let Some(saved) = &record.rating_basis {
+        return Ok(saved.0.clone());
+    }
+    let mut entries = Basis::new();
+    for line in record.rated_charges.iter() {
+        let booked = reference(line)?;
+        let key = line["extensions"]["energy"]["source_line"]
+            .as_str()
+            .unwrap_or(booked);
+        anyhow::ensure!(
+            entries
+                .insert(
+                    key.into(),
+                    ChargeBasis {
+                        valuation: line.clone(),
+                        booked: booked.into()
+                    }
+                )
+                .is_none(),
+            "duplicate rated source line"
+        );
+    }
+    Ok(entries)
+}
+
+pub(crate) fn booked_tax_rates(
+    record: &crate::pg::BillingRecordRow,
+) -> anyhow::Result<std::collections::BTreeMap<String, Decimal>> {
+    basis(record)?
+        .into_iter()
+        .filter(|(_, basis)| basis.valuation["tax_category"] == "S")
+        .map(|(source, basis)| Ok((source, decimal(&basis.valuation["tax_rate"])?)))
+        .collect()
+}
+
+impl ChargeBasis {
+    fn difference(
+        &self,
+        next: Option<&Value>,
+        record_id: uuid::Uuid,
+        reason: &str,
+    ) -> BillingResult<Option<Value>> {
+        let amount = |line: &Value| decimal(&line["net_amount"]["value"]);
+        let quantity = |line: &Value| {
+            line.get("quantity")
+                .map(|q| decimal(&q["value"]))
+                .transpose()
+        };
+        let (net, qty) = if let Some(line) = next {
+            let net = amount(line)?;
+            let qty = quantity(line)?;
+            if net == amount(&self.valuation)? && qty == quantity(&self.valuation)? {
+                return Ok(None);
+            }
+            (net, qty)
+        } else {
+            (
+                Decimal::ZERO,
+                self.valuation.get("quantity").map(|_| Decimal::ZERO),
+            )
+        };
+        let mut delta = adjustment(&self.valuation, net, qty, reason)?;
+        let identity = crate::nachrechnen::seal(&json!([
+            record_id,
+            self.booked,
+            delta["client_reference"],
+            next.map(|line| &line["rating_evidence_digest"])
+        ]))?;
+        delta["extensions"] = json!({"energy": {
+            "previous_evidence_digest": self.valuation["rating_evidence_digest"],
+            "replacement_evidence_digest": next.map(|v| &v["rating_evidence_digest"])
+        }});
+        delta["corrects"] = json!(self.booked);
+        delta["client_reference"] = json!(format!("sha256:{identity}"));
+        delta
+            .as_object_mut()
+            .expect("rated charge")
+            .remove("rating_evidence_digest");
+        delta["rating_evidence_digest"] = json!(evidence_digest(&delta)?);
+        Ok(Some(delta))
+    }
+}
+
+pub(crate) fn reverse_record(
+    record: &crate::pg::BillingRecordRow,
+    reason: &str,
+) -> BillingResult<Vec<Value>> {
+    if record.rating_basis.is_none() {
+        return record
+            .rated_charges
+            .iter()
+            .map(|line| reverse(line, reason))
+            .collect();
+    }
+    basis(record)?
+        .into_values()
+        .filter_map(|entry| entry.difference(None, record.id, reason).transpose())
+        .collect()
+}
+
+fn same_booking(old: &Value, new: &Value) -> anyhow::Result<bool> {
+    Ok(old["tax_category"] == new["tax_category"]
+        && decimal(&old["tax_rate"])? == decimal(&new["tax_rate"])?
+        && old["tax_exemption"] == new["tax_exemption"]
+        && old["extensions"]["energy"]["category"] == new["extensions"]["energy"]["category"]
+        && old["quantity"]["unit"] == new["quantity"]["unit"])
+}
+
+/// Compute account movements against the preceding valuation. Tax changes close the old line and open a new one.
+pub(crate) fn rerate(
+    record: &crate::pg::BillingRecordRow,
+    next: Vec<Value>,
+    reason: &str,
+) -> BillingResult<(Vec<Value>, Basis)> {
+    let mut previous = basis(record)?;
+    let mut current = Basis::new();
+    let mut movements = Vec::new();
+    for mut line in next {
+        let key = reference(&line)?.to_owned();
+        let prior = previous.remove(&key);
+        let booked = match prior {
+            Some(entry) if same_booking(&entry.valuation, &line)? => {
+                movements.extend(entry.difference(Some(&line), record.id, reason)?);
+                entry.booked
+            }
+            other => {
+                if let Some(entry) = other {
+                    movements.extend(entry.difference(None, record.id, reason)?);
+                }
+                fresh_reference(&mut line, record.id, "replacement")?;
+                movements.push(line.clone());
+                reference(&line)?.to_owned()
+            }
+        };
+        if current
+            .insert(
+                key,
+                ChargeBasis {
+                    valuation: line,
+                    booked,
+                },
+            )
+            .is_some()
+        {
+            return Err(anyhow::anyhow!("duplicate replacement source line").into());
+        }
+    }
+    for entry in previous.into_values() {
+        movements.extend(entry.difference(None, record.id, reason)?);
+    }
+    Ok((movements, current))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use energy_billing::{
+        BillingContext, BillingPeriod, BillingPosition, PositionCategory, RatedPeriod,
+    };
+    use energy_billing::{EnergyShareMeterInput, GridInput, MeterInput, Product, Quantities};
+
+    #[derive(serde::Deserialize)]
+    struct Inputs {
+        tenant: String,
+        malo_id: String,
+        lf_mp_id: String,
+        period_from: time::Date,
+        period_to: time::Date,
+        standard_vat: Decimal,
+        sharing: Sharing,
+        reverse_charge: Line,
+        not_subject: Line,
+        correction: Correction,
+    }
+    #[derive(serde::Deserialize)]
+    struct Sharing {
+        source: String,
+        product: Product,
+        metered_kwh: Decimal,
+        allocated_kwh: Decimal,
+        community: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Line {
+        product: String,
+        source: String,
+        description: String,
+        quantity: Decimal,
+        unit: String,
+        unit_price: Decimal,
+    }
+    #[derive(serde::Deserialize)]
+    struct Correction {
+        allocated_kwh: Decimal,
+        reason: String,
+    }
+    impl Inputs {
+        fn context(&self, source: &str) -> BillingContext {
+            let mut ctx = BillingContext {
+                malo_id: self.malo_id.clone(),
+                lf_mp_id: self.lf_mp_id.clone(),
+                contract_id: Some(source.into()),
+                period: BillingPeriod::new(self.period_from, self.period_to).unwrap(),
+                ..Default::default()
+            };
+            ctx.regulatory_rates.mwst_rate = self.standard_vat;
+            ctx
+        }
+
+        fn priced(
+            &self,
+            line: &Line,
+            category: PositionCategory,
+            classify: fn(BillingPosition) -> BillingPosition,
+        ) -> Value {
+            let pos = BillingPosition::debit(
+                &line.description,
+                line.quantity,
+                &line.unit,
+                line.unit_price,
+                category,
+            )
+            .unwrap();
+            let rated = RatedPeriod::from_priced_positions(
+                &self.tenant,
+                &line.product,
+                self.context(&line.source),
+                vec![(line.source.clone(), classify(pos))],
+            )
+            .unwrap();
+            document(rated.charges().next().unwrap()).unwrap()
+        }
+
+        fn sharing_charge(&self, allocated_kwh: Decimal) -> Value {
+            let quantities = Quantities {
+                electricity: Some(MeterInput {
+                    arbeitsmenge_kwh: self.sharing.metered_kwh,
+                    ..Default::default()
+                }),
+                energy_share: Some(EnergyShareMeterInput {
+                    allocated_kwh,
+                    gemeinschaft_id: Some(self.sharing.community.clone()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let rated = self
+                .sharing
+                .product
+                .rate(
+                    &self.tenant,
+                    self.context(&self.sharing.source),
+                    &GridInput::default(),
+                    &quantities,
+                )
+                .unwrap();
+            let line = rated
+                .charges()
+                .find(|c| c.position.category == PositionCategory::EnergyShare)
+                .unwrap();
+            document(line).unwrap()
+        }
+    }
+
+    #[test]
+    fn a_delta_must_fit_without_rounding_away_a_fraction() {
+        use rust_decimal::dec;
+        let refused = difference(Decimal::MAX, dec!(0.1)).unwrap_err();
+        assert_eq!(
+            refused.status(),
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(refused.code(), "RATED_DIFFERENCE_UNREPRESENTABLE");
+        assert!(difference(Decimal::MIN, dec!(-0.1)).is_err());
+        assert_eq!(difference(dec!(0.000), dec!(0.123)).unwrap(), dec!(-0.123));
+        assert_eq!(
+            difference(Decimal::MAX, Decimal::MAX).unwrap(),
+            Decimal::ZERO
+        );
+    }
+
+    #[test]
+    fn rounded_products_cannot_explain_a_charge_or_its_difference() {
+        let mut inputs: Inputs =
+            serde_json::from_str(include_str!("../tests/fixtures/rating-inputs.json")).unwrap();
+        let tiny = Decimal::new(1, 28);
+        inputs.reverse_charge.unit_price = Decimal::new(5, 1);
+        let refused = BillingPosition::debit(
+            "Supply",
+            tiny,
+            "kWh",
+            inputs.reverse_charge.unit_price,
+            PositionCategory::Commodity,
+        )
+        .unwrap_err();
+        assert_eq!(refused.code(), "RATED_PRODUCT_UNREPRESENTABLE");
+        let priced = |inputs: &Inputs| {
+            inputs.priced(
+                &inputs.reverse_charge,
+                PositionCategory::Commodity,
+                BillingPosition::with_reverse_charge,
+            )
+        };
+        inputs.reverse_charge.quantity = tiny + tiny;
+        let exact = priced(&inputs);
+        assert_eq!(decimal(&exact["net_amount"]["value"]).unwrap(), tiny);
+        assert!(exact.get("unit_price").is_some());
+        let changed =
+            adjustment(&exact, tiny, Some(tiny + tiny + tiny), "Revised reading").unwrap();
+        assert!(changed.get("quantity").is_none());
+        assert!(changed.get("unit_price").is_none());
+    }
+
+    #[test]
+    fn vat_precision_alone_keeps_the_original_booking() {
+        let mut line: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/rating/sharing.json")).unwrap();
+        let original = line.clone();
+        line["tax_rate"] = json!("0.190");
+        assert!(same_booking(&original, &line).unwrap());
+        line["tax_rate"] = json!("0.07");
+        assert!(!same_booking(&original, &line).unwrap());
+        line["tax_rate"] = json!(0.19);
+        assert!(same_booking(&original, &line).is_err());
+    }
+
+    #[test]
+    fn the_evidence_digest_covers_extensions_and_refuses_inexact_numbers() {
+        let left: Value =
+            serde_json::from_str(r#"{"extensions":{"z":true,"a":1}, "id":"x"}"#).unwrap();
+        let mut right = json!({"id":"x","extensions":{"a":1,"z":true}});
+        assert_eq!(
+            evidence_digest(&left).unwrap(),
+            evidence_digest(&right).unwrap()
+        );
+        right["extensions"]["a"] = json!(2);
+        assert_ne!(
+            evidence_digest(&left).unwrap(),
+            evidence_digest(&right).unwrap()
+        );
+        for limit in [-(1_i64 << 53), 1_i64 << 53] {
+            assert!(evidence_digest(&json!([limit])).is_ok());
+            assert!(evidence_digest(&json!([limit + limit.signum()])).is_err());
+        }
+        assert!(evidence_digest(&json!({"extensions":[1.0]})).is_err());
+    }
+
+    #[test]
+    fn a_price_only_correction_keeps_the_difference_unquantified() {
+        let original: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/rating/sharing.json")).unwrap();
+        let quantity = serde_json::from_value(original["quantity"]["value"].clone()).unwrap();
+        let delta = adjustment(
+            &original,
+            rust_decimal::dec!(-15),
+            Some(quantity),
+            "Preisänderung",
+        )
+        .unwrap();
+        assert_eq!(delta["net_amount"]["value"], "-0.18518532");
+        assert!(delta.get("quantity").is_none());
+        assert!(delta.get("unit_price").is_none());
+        assert_eq!(delta["tax_rate"], original["tax_rate"]);
+        assert_eq!(delta["corrects"], original["client_reference"]);
+    }
+
+    #[test]
+    fn catalogue_cases_have_exact_amounts_tax_identity_and_correction_links() {
+        let inputs: Inputs =
+            serde_json::from_str(include_str!("../tests/fixtures/rating-inputs.json")).unwrap();
+        let sharing = inputs.sharing_charge(inputs.sharing.allocated_kwh);
+        let reverse_charge = inputs.priced(
+            &inputs.reverse_charge,
+            PositionCategory::Commodity,
+            BillingPosition::with_reverse_charge,
+        );
+        let fee = inputs.priced(
+            &inputs.not_subject,
+            PositionCategory::Fee,
+            BillingPosition::with_out_of_scope,
+        );
+        let exempt = inputs.priced(&inputs.reverse_charge, PositionCategory::Commodity, |p| {
+            p.with_tax_rate(Decimal::ZERO)
+                .with_tag("kleinunternehmer-19-ustg")
+        });
+        assert_eq!(exempt["tax_category"], "E");
+        assert!(
+            exempt["tax_exemption"]["text"]
+                .as_str()
+                .is_some_and(|reason| !reason.is_empty())
+        );
+        assert!(sharing.get("tax_exemption").is_none());
+        let zero = inputs.priced(&inputs.reverse_charge, PositionCategory::Commodity, |p| {
+            p.with_tax_rate(Decimal::ZERO)
+        });
+        assert_eq!(zero["tax_category"], "Z");
+        assert!(zero.get("tax_exemption").is_none());
+        let replacement = inputs.sharing_charge(inputs.correction.allocated_kwh);
+        let correction = adjustment(
+            &sharing,
+            serde_json::from_value(replacement["net_amount"]["value"].clone()).unwrap(),
+            Some(serde_json::from_value(replacement["quantity"]["value"].clone()).unwrap()),
+            &inputs.correction.reason,
+        )
+        .unwrap();
+        assert_eq!(correction["corrects"], sharing["client_reference"]);
+        assert_ne!(correction["client_reference"], sharing["client_reference"]);
+        assert_eq!(correction["tax_category"], sharing["tax_category"]);
+        assert_eq!(correction["tax_rate"], sharing["tax_rate"]);
+        assert_eq!(correction["net_amount"]["value"], "-0.78518532");
+        assert_eq!(correction["quantity"]["value"], "-6.543211");
+        assert_eq!(sharing["quantity"]["value"], "-123.456789");
+        assert_eq!(sharing["unit_price"]["value"], "0.12");
+        assert_eq!(reverse_charge["tax_exemption"]["code"], "VATEX-EU-AE");
+        assert_eq!(fee["tax_exemption"]["code"], "VATEX-EU-O");
+        for (name, doc) in [
+            ("sharing", sharing),
+            ("reverse-charge", reverse_charge),
+            ("not-subject", fee),
+            ("correction", correction),
+        ] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/rating")
+                .join(format!("{name}.json"));
+            if std::env::var_os("BLESS_RATING_FIXTURES").is_some() {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(
+                    &path,
+                    format!("{}\n", serde_json::to_string_pretty(&doc).unwrap()),
+                )
+                .unwrap();
+            }
+            let expected: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(doc, expected);
+        }
+    }
+}

@@ -1,0 +1,58 @@
+{
+  "profile": "rated-charge@1",
+  "client_reference": "sha256:6788488b48a30c0026447d4c7daeee0337ed9e8f158321eb1b7487529a62d7a2",
+  "source_reference": "konto-4711",
+  "product": "MAHNGEBUEHR",
+  "section": "energy.public-fee",
+  "service_period": {
+    "from": "2026-07-01",
+    "to": "2026-07-31",
+    "zone": "Europe/Berlin"
+  },
+  "net_amount": {
+    "currency": "EUR",
+    "value": "2.50",
+    "scale": 2
+  },
+  "tax_rate": "0",
+  "tax_category": "O",
+  "description": "Mahngebühr",
+  "extensions": {
+    "energy": {
+      "source_digest": "sha256:0b5518f6f245c7a3a7a0c5b3354bf3727c21bb39f7ef4852201e14d1395b84d0",
+      "quantity": "1",
+      "unit": "Stück",
+      "unit_price_eur": "2.50",
+      "category": "FEE",
+      "legal_basis": null,
+      "tags": [
+        "nicht-steuerbar"
+      ],
+      "trace": {
+        "formula": "",
+        "input_quantity": "0",
+        "input_unit_price_eur": "0",
+        "gross_eur": "0",
+        "regulatory_basis": [],
+        "tariff_source": null,
+        "pro_rata_fraction": null,
+        "rounding_note": null,
+        "quantity_source": null,
+        "estimated": false
+      }
+    }
+  },
+  "quantity": {
+    "value": "1",
+    "unit": "C62"
+  },
+  "unit_price": {
+    "currency": "EUR",
+    "value": "2.50",
+    "scale": 2
+  },
+  "tax_exemption": {
+    "code": "VATEX-EU-O"
+  },
+  "rating_evidence_digest": "sha256:f0677f4573a8770e04b48eebef65725bb20b1d6797c60010cc379b3bbb6fe136"
+}

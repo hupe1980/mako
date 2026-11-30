@@ -21,9 +21,8 @@ const SECRET: &str = "dev-sperr-hmac-secret";
 type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
 type Received = Arc<Mutex<Vec<(axum::http::HeaderMap, Vec<u8>)>>>;
 
-/// A throwaway `postgres:17-alpine` and its URL; `None` when Docker is
-/// unavailable.
-async fn postgres() -> Option<(PgPool, String, PgContainer)> {
+/// The isolated database used by the process and the delivery worker.
+async fn postgres() -> (PgPool, String, PgContainer) {
     use testcontainers::ImageExt;
     use testcontainers::runners::AsyncRunner;
     use testcontainers_modules::postgres::Postgres;
@@ -31,11 +30,14 @@ async fn postgres() -> Option<(PgPool, String, PgContainer)> {
         .with_tag("17-alpine")
         .start()
         .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
+        .expect("start PostgreSQL");
+    let port = container
+        .get_host_port_ipv4(5432)
+        .await
+        .expect("PostgreSQL port");
     let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    let pool = PgPool::connect(&url).await.ok()?;
-    Some((pool, url, container))
+    let pool = PgPool::connect(&url).await.expect("connect to PostgreSQL");
+    (pool, url, container)
 }
 
 async fn stand_in(app: axum::Router) -> String {
@@ -119,9 +121,7 @@ async fn call(app: &axum::Router, method: &str, uri: &str) -> (u16, serde_json::
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_sperr_notice_reaches_the_default_endpoint() {
-    let Some((pool, url, _pg)) = postgres().await else {
-        return;
-    };
+    let (pool, url, _pg) = postgres().await;
     let (got, erp_url) = erp().await;
     let marktd =
         stand_in(axum::Router::new().fallback(|| async { axum::http::StatusCode::OK })).await;
@@ -192,7 +192,18 @@ async fn a_sperr_notice_reaches_the_default_endpoint() {
         TENANT,
         mako_service::subscriptions::SubscriptionsConfig::default(),
     );
-    subs.drain().await;
+    // Fan-out waits for older transactions to clear the commit watermark.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            subs.drain().await;
+            if got.lock().unwrap().len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("both committed notices reach the ERP");
 
     let got = got.lock().unwrap().clone();
     let types: Vec<String> = got

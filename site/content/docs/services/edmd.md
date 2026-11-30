@@ -1358,16 +1358,8 @@ curl -X POST http://edmd:8380/api/v1/virtual \
 ```
 
 **`COMMUNITY_SHARE`** names the `plant`, this `tenant` and the `key`
-(`{"kind": "PROPORTIONAL"}`, `{"kind": "CONSTANT", "fractions": {melo: "0.5", …}}`,
-`{"kind": "EQUAL_SHARES"}` — § 42b Abs. 5 Satz 3 — or
-`{"kind": "CASCADING", "weights": {…}}`). One row per participant; every
-participant of one plant must carry the same key and file the plant under the
-same MaLo, or the community is `422`. § 42b Abs. 5 caps each share at the
-tenant's own consumption: „Die einem einzelnen teilnehmenden Letztverbraucher im
-Wege der rechnerischen Aufteilung innerhalb eines 15-Minuten-Zeitintervalls
-zuteilbare Strommenge ist begrenzt auf die durch ihn in diesem Zeitintervall
-verbrauchte Strommenge." An equal or proportional share is `pool × wᵢ ÷ Σ w`
-cut to six places toward zero, so the shares never exceed the generation.
+agreed by all participants. Record one rule per participant and use the same plant MaLo throughout the community.
+The shared contract for allocation keys, rounding and refusal codes is `contracts/common/energy-sharing.md` in the `open-utility-stack` checkout.
 
 ### §42c allocation and readiness
 
@@ -1396,19 +1388,12 @@ When `valid_to` is null, POST the same `virtual_malo_id`, `display_name`,
 under a new ID on the following Berlin day so its window has one effective rule.
 
 `GET /api/v1/sharing/{community_id}/allocation` — `community_id` is the plant's
-MeLo; participants are the `COMMUNITY_SHARE` rules naming it. Per interval it
-reports the generation, each participant's consumption, nominal share,
-allocation and net grid draw (`max(0, consumption) == allocated + net_grid_draw`),
-`capped`, and the residual that fed the grid
-(`Σ allocated + residual == generation`). A failed source read is `500` with an
-`error_id`. For equal or proportional shares, edmd calculates `pool × wᵢ ÷ Σ w` and
-truncates to six decimal places. Three uncapped equal shares of 10 kWh
-receive 3.333333 kWh each. The residual is 0.000001 kWh.
+MeLo. The response includes each quarter’s measured generation, allocated shares and residual.
+Both allocation endpoints report the same signed generation total in `total_production_kwh`. If a total exceeds the decimal range, HTTP 422 `sharing_total_unrepresentable` names the community and the affected MaLo.
 
-`GET /api/v1/sharing/participants/{malo_id}/allocation` — one participant's
-period sum, found by the MaLo its consumption is filed under (the rule's tenant
-source, never the plant's). `404` when no community names the MaLo, `422` when
-two do. `billingd` credits this figure on a `SHARING` invoice.
+`GET /api/v1/sharing/participants/{malo_id}/allocation` accepts the plant MeLo as
+`community_id`. It returns `404` when the selected community has no agreement for
+that participant. An unqualified lookup with multiple communities returns `422`.
 
 `GET /api/v1/sharing/readiness` answers whether the quarter-hour series §42c
 Abs. 1 EnWG requires is **arriving** (marktd

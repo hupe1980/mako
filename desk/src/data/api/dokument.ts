@@ -12,7 +12,8 @@ export interface Dokument {
   openapi: string;
   info: { title: string; version: string };
   paths?: Record<string, Record<string, unknown>>;
-  components?: { schemas?: Record<string, unknown> };
+  components?: { schemas?: Record<string, unknown>; securitySchemes?: Record<string, unknown> };
+  security?: Record<string, string[]>[];
 }
 
 /** What the Desk was generated against, per service. */
@@ -69,12 +70,31 @@ export function zusammenfuehren(dokumente: Record<string, Dokument>): {
 } {
   const paths: Record<string, Record<string, unknown>> = {};
   const schemas: Record<string, unknown> = {};
+  const securitySchemes: Record<string, unknown> = {};
   const staende: Record<string, Stand> = {};
   for (const service of Object.keys(dokumente).sort()) {
     const d = dokumente[service] as Dokument;
     staende[service] = { version: d.info.version, abdruck: abdruck(d) };
-    for (const [pfad, ops] of Object.entries(d.paths ?? {}))
-      paths[`/svc/${service}${pfad}`] = umbenennen(ops, service) as Record<string, unknown>;
+    for (const [name, scheme] of Object.entries(d.components?.securitySchemes ?? {}))
+      securitySchemes[`${service}.${name}`] = scheme;
+    for (const [path, item] of Object.entries(d.paths ?? {})) {
+      const merged = umbenennen(item, service) as Record<string, unknown>;
+      for (const method of ["get", "put", "post", "delete", "options", "head", "patch", "trace"]) {
+        const operation = merged[method] as
+          | { operationId?: string; security?: Record<string, string[]>[] }
+          | undefined;
+        if (!operation) continue;
+        if (operation.operationId) operation.operationId = `${service}.${operation.operationId}`;
+        const requirements = operation.security ?? d.security;
+        if (requirements)
+          operation.security = requirements.map((requirement) =>
+            Object.fromEntries(
+              Object.entries(requirement).map(([name, scopes]) => [`${service}.${name}`, scopes]),
+            ),
+          );
+      }
+      paths[`/svc/${service}${path}`] = merged;
+    }
     for (const [name, schema] of Object.entries(d.components?.schemas ?? {}))
       schemas[`${service}.${name}`] = umbenennen(schema, service);
   }
@@ -83,7 +103,7 @@ export function zusammenfuehren(dokumente: Record<string, Dokument>): {
       openapi: "3.1.0",
       info: { title: ZUSAMMEN, version: "merged" },
       paths,
-      components: { schemas },
+      components: { schemas, securitySchemes },
     },
     staende,
   };

@@ -8,6 +8,7 @@
 //!
 //! | Event type | When |
 //! |---|---|
+//! | `de.mako.vertrag.erstellt` | A contract is created outside a Bestellung |
 //! | `de.mako.vertrag.aktiv` | All components NB-confirmed, billing may start |
 //! | `de.mako.vertrag.lieferbeginn.bestaetigt` | The grid operator confirmed one component's Anmeldung; with the Lieferbeginn and the caller's references |
 //! | `de.mako.vertrag.lieferbeginn.abgelehnt` | The grid operator refused one component's Anmeldung; with the Antwortcode and its Codeliste |
@@ -25,21 +26,21 @@
 //! | `de.mako.vertrag.preisaenderung.ankuendigung` | The notice worker issues a pending supplier price change before Wirksamkeit |
 //! | `de.mako.vertrag.autoerneuerung.ankuendigung` | 30 days before auto-renewal |
 //! | `de.mako.vertrag.ablauf.ankuendigung` | 30 days before vertragsende / preisgarantie_bis |
-//! | `de.mako.vertrag.abgeschlossen` | Every component's Lieferende has passed; supply is over and the contract is `ABGELAUFEN` (`workers::ablauf`) |
+//! | `de.mako.vertrag.belieferung.beendet` | The last actual Lieferende has passed and no supply is pending |
 //! | `de.mako.vertrag.bestellung.eingegangen` | An online order and its Bestellnachweis are stored (`subject` = `bestellreferenz`) |
 //! | `de.mako.vertrag.bestellung.angenommen` | The order became a contract — at the click (`mit_bestellung`) or at acceptance (`mit_annahme`) |
 //! | `de.mako.vertrag.bestellung.abgelehnt` | The operator refused the order (`mit_annahme`) |
 //! | `de.mako.vertrag.widerruf.eingegangen` | A consumer's Widerruf was recorded, with `rechtzeitig`, `wirkung` and `wertersatz_geschuldet` |
 //!
-//! `abgeschlossen` is not `gekuendigt`. A Kündigung is *accepted* on the day it
-//! is filed and `gekuendigt` fires then — months before supply stops, with
-//! billing running throughout. `abgeschlossen` fires when supply actually ends,
-//! and it is the event a Schlussrechnung and the § 147 AO retention clock hang
-//! off. A subscriber that took `gekuendigt` for the end of supply would invoice
-//! a final bill for a customer still being supplied.
+//! A Kündigung schedules the end of supply. The expiry worker confirms the last actual Lieferende.
 
 mod lifecycle;
+mod order;
+mod withdrawal;
 pub use lifecycle::*;
+pub use order::{CheckoutFact, checkout_event};
+pub(crate) use order::{MarketConfirmation, MarketRefusal, accepted_events, market_order_event};
+pub(crate) use withdrawal::withdrawal_events;
 
 use serde_json::Value;
 use uuid::Uuid;
@@ -191,7 +192,7 @@ pub struct Vertragsbezug {
     /// The Kunde the contract is with — the customer number of the portfolio
     /// route.
     #[schemars(with = "String", extend("format" = "uuid"))]
-    pub kunden_id: Uuid,
+    pub customer_id: Uuid,
     /// The caller's contract reference, where the contract was created with one.
     pub erp_contract_id: Option<String>,
     /// The front end's order reference, where the contract came from an order.
@@ -210,8 +211,8 @@ pub struct Komponentenbezug {
     pub lieferbeginn: String,
 }
 
-/// The `data` of `de.mako.vertrag.lieferbeginn.bestaetigt`.
-#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+/// Contract and component details carried by a Lieferbeginn confirmation.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 pub struct LieferbeginnBestaetigt {
     #[serde(flatten)]
     pub vertrag: Vertragsbezug,
@@ -223,7 +224,7 @@ impl mako_service::EventPayload for LieferbeginnBestaetigt {
     const TYPE: &'static str = mako_events::vertrag::LIEFERBEGINN_BESTAETIGT;
 }
 
-/// The `data` of `de.mako.vertrag.lieferbeginn.abgelehnt`.
+/// Contract, component and market response for a refused Lieferbeginn.
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 pub struct LieferbeginnAbgelehnt {
     #[serde(flatten)]
@@ -242,7 +243,7 @@ impl mako_service::EventPayload for LieferbeginnAbgelehnt {
     const TYPE: &'static str = mako_events::vertrag::LIEFERBEGINN_ABGELEHNT;
 }
 
-/// The `data` of `de.mako.vertrag.ersatzversorgung.begonnen`.
+/// Contract and market details of an Ersatzversorgung start.
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 pub struct ErsatzversorgungBegonnen {
     #[serde(flatten)]
@@ -259,10 +260,6 @@ pub struct ErsatzversorgungBegonnen {
     /// `55013` when the Netzbetreiber's Zuordnung opened it, `api` when it
     /// was created through the contract route.
     pub quelle: String,
-}
-
-impl mako_service::EventPayload for ErsatzversorgungBegonnen {
-    const TYPE: &'static str = mako_events::vertrag::ERSATZVERSORGUNG_BEGONNEN;
 }
 
 /// The `data` of `de.mako.vertrag.zuordnung.beendet`.
@@ -375,24 +372,25 @@ pub fn typed_event<P: mako_service::EventPayload>(
 #[cfg(test)]
 fn event_schemas() -> Vec<(&'static str, Value)> {
     vec![
-        mako_service::cloudevent::event_schema::<Aktiv>(),
-        mako_service::cloudevent::event_schema::<KuendigungWiderrufen>(),
-        mako_service::cloudevent::event_schema::<Gekuendigt>(),
+        mako_service::cloudevent::event_schema::<ProductTransition<Aktiv>>(),
+        mako_service::cloudevent::event_schema::<ProductTransition<KuendigungWiderrufen>>(),
+        mako_service::cloudevent::event_schema::<ProductTransition<Gekuendigt>>(),
         mako_service::cloudevent::event_schema::<Kuendigung>(),
         mako_service::cloudevent::event_schema::<Tarifwechsel>(),
         mako_service::cloudevent::event_schema::<PreisgarantieHinterlegt>(),
         mako_service::cloudevent::event_schema::<PreisaenderungAnkuendigung>(),
         mako_service::cloudevent::event_schema::<AutoerneuerungAnkuendigung>(),
-        mako_service::cloudevent::event_schema::<Abgeschlossen>(),
+        mako_service::cloudevent::event_schema::<SupplyCreated>(),
+        mako_service::cloudevent::event_schema::<SupplyEnded>(),
         mako_service::cloudevent::event_schema::<AblaufAnkuendigung>(),
-        mako_service::cloudevent::event_schema::<BestellungEingegangen>(),
-        mako_service::cloudevent::event_schema::<BestellungAngenommen>(),
-        mako_service::cloudevent::event_schema::<BestellungAbgelehnt>(),
-        mako_service::cloudevent::event_schema::<WiderrufEingegangen>(),
+        mako_service::cloudevent::event_schema::<order::OrderChange<BestellungEingegangen>>(),
+        mako_service::cloudevent::event_schema::<order::Acceptance>(),
+        mako_service::cloudevent::event_schema::<order::OrderChange<BestellungAbgelehnt>>(),
+        mako_service::cloudevent::event_schema::<withdrawal::Outcome>(),
         mako_service::cloudevent::event_schema::<TarifwechselGeplant>(),
-        mako_service::cloudevent::event_schema::<LieferbeginnBestaetigt>(),
-        mako_service::cloudevent::event_schema::<LieferbeginnAbgelehnt>(),
-        mako_service::cloudevent::event_schema::<ErsatzversorgungBegonnen>(),
+        mako_service::cloudevent::event_schema::<order::MarketConfirmation>(),
+        mako_service::cloudevent::event_schema::<order::MarketRefusal>(),
+        mako_service::cloudevent::event_schema::<EmergencySupplyStarted>(),
         mako_service::cloudevent::event_schema::<ZuordnungBeendet>(),
         mako_service::cloudevent::event_schema::<KuendigungVorversorgerBestaetigt>(),
         mako_service::cloudevent::event_schema::<KuendigungVorversorgerAbgelehnt>(),
@@ -475,7 +473,7 @@ mod tests {
     /// and the handlers. A missing row is therefore an event nobody outside the
     /// code knows exists.
     ///
-    /// `de.mako.vertrag.abgeschlossen`, emitted by `workers::ablauf` on every closed
+    /// `de.mako.vertrag.belieferung.beendet`, emitted by `workers::ablauf` on every closed
     /// supply, is the event a Schlussrechnung hangs off — a missing row would
     /// hide it from the one consumer that most needs it.
     ///
@@ -521,9 +519,10 @@ mod tests {
             .nth(1)
             .expect("the emitted section");
         let table = table
-            .split("`abgeschlossen` is not")
-            .next()
-            .unwrap_or(table);
+            .lines()
+            .filter(|line| line.starts_with("//! | "))
+            .collect::<Vec<_>>()
+            .join("\n");
 
         let missing: Vec<&str> = emitted
             .iter()

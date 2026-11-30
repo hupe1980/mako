@@ -389,6 +389,12 @@ impl Abrechnungsform {
 
 #[derive(Debug, Deserialize)]
 pub struct BillingdConfig {
+    /// Verified resale documents per issuing Marktpartner-ID.
+    #[serde(default)]
+    pub electricity_reseller_issuers: std::collections::HashMap<
+        rubo4e::identifiers::MarktpartnerId,
+        Vec<mako_markt::domain::ElectricityResellerEvidence>,
+    >,
     /// `[database]` block — connection URL plus pool tuning. The daemon runner
     /// connects a tuned pool (with `application_name = "billingd"`) from this.
     pub database: mako_service::config::DatabaseConfig,
@@ -679,6 +685,14 @@ impl BillingdConfig {
     pub fn validate(&self) -> Vec<Befund> {
         let mut out = self.reject_removed_keys();
         out.extend(self.risk.validate());
+        for (issuer, evidence) in &self.electricity_reseller_issuers {
+            if evidence.iter().any(|document| !document.is_valid()) {
+                out.push(Befund::blockiert(
+                    format!("electricity_reseller_issuers.{issuer}"),
+                    "Each document needs a reference and an ordered validity period.",
+                ));
+            }
+        }
         if let Some(n) = &self.nachrechnen {
             if n.token_key.len() < 32 {
                 out.push(Befund::blockiert(

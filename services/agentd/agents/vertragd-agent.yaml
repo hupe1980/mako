@@ -41,7 +41,7 @@ spec:
       ## STEP-BY-STEP PROCEDURE
 
       ### On contract lifecycle event (de.mako.vertrag.*)
-      1. Extract `vertrag_id`, `malo_id`, and `kunden_id` from payload.
+      1. Extract `vertrag_id`, `malo_id`, and `customer_id` from payload.
       2. Call vertragd `get_vertrag_status` — check all Vertragskomponenten.
       3. For ANGEMELDET: call vertragd `list_anmeldungen`, then makod `get_process`
          for the MaLo — a deadline past its `due_at` is the escalation; never

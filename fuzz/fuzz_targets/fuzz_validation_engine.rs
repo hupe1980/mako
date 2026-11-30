@@ -22,10 +22,10 @@
 #![deny(unsafe_code)]
 
 use libfuzzer_sys::{Corpus, fuzz_target};
+use metering::prelude::{SignedDuration, Timestamp};
 use metering::vee::validation::{Grade, Rules, Severity, validate};
 use metering::{DayBoundary, MeterInterval, QualityFlag, Resolution, Series};
 use rust_decimal::Decimal;
-use time::OffsetDateTime;
 
 fuzz_target!(|data: &[u8]| -> Corpus {
     if data.len() < 3 {
@@ -53,13 +53,15 @@ fuzz_target!(|data: &[u8]| -> Corpus {
     };
 
     // A quarter-hour-aligned base time under fuzz control.
-    let base_ts = OffsetDateTime::UNIX_EPOCH.saturating_add(time::Duration::minutes(
-        15 * ((base_seconds.abs() % (50 * 365 * 86400)) / 900),
-    ));
+    let first_second = base_seconds % (50 * 365 * 86400);
+    let base_ts = Timestamp::from_second(first_second - first_second % 900)
+        .expect("the base lies within fifty years of the Unix epoch");
 
     let intervals: Vec<MeterInterval> = (0..interval_count)
         .filter_map(|i| {
-            let from = base_ts.checked_add(time::Duration::minutes(i as i64 * 15))?;
+            let from = base_ts
+                .checked_add(SignedDuration::from_secs(i as i64 * 900))
+                .ok()?;
             // Use fuzz bytes for value; default to 0 if not enough bytes
             let val_bytes = data
                 .get(6 + i * 4..6 + i * 4 + 4)
@@ -81,8 +83,8 @@ fuzz_target!(|data: &[u8]| -> Corpus {
         return Corpus::Reject;
     };
 
-    // Run validation — must never panic regardless of input
-    let report = validate(&series, &Rules::strom(day, OffsetDateTime::now_utc(), None));
+    let end = base_ts + SignedDuration::from_secs(interval_count as i64 * 900);
+    let report = validate(&series, &Rules::strom(day, end, None));
 
     // Every finding carries exactly one of the three severities: the
     // per-severity counts must add up to the whole finding set.

@@ -184,7 +184,7 @@ pub async fn seed(estate: &Estate, household: &Household) -> anyhow::Result<()> 
         )
         .await?
         .ok("read confirmed supply")?;
-    let id = contract["vertrag"]["kunden_id"]
+    let id = contract["vertrag"]["customer_id"]
         .as_str()
         .context("supply customer")?;
     let customer_path = format!("/api/v1/kunden/{id}");

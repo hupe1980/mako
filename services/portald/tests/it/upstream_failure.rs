@@ -20,7 +20,7 @@ async fn failing_upstreams() -> String {
             return (
                 StatusCode::OK,
                 [(header::CONTENT_TYPE, "application/json")],
-                r#"{"kunden_id":"0195f6c2-0000-4000-8000-000000000001","kundentyp":"B2C"}"#,
+                r#"{"customer_id":"0195f6c2-0000-4000-8000-000000000001","kundentyp":"B2C"}"#,
             )
                 .into_response();
         }

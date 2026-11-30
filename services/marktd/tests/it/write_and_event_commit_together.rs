@@ -86,6 +86,11 @@ impl Harness {
     }
 
     async fn ingest(&self, event: &serde_json::Value) -> reqwest::Response {
+        self.ingest_signed(event, event["id"].as_str().unwrap())
+            .await
+    }
+
+    async fn ingest_signed(&self, event: &serde_json::Value, signed_id: &str) -> reqwest::Response {
         let body = event.to_string();
         let mut req = self
             .http
@@ -93,7 +98,7 @@ impl Harness {
             .header("content-type", "application/cloudevents+json");
         for (name, value) in mako_service::webhook::headers(
             b"dev-webhook-secret",
-            event["id"].as_str().unwrap(),
+            signed_id,
             time::OffsetDateTime::now_utc().unix_timestamp(),
             body.as_bytes(),
         )
@@ -362,6 +367,12 @@ async fn a_failed_stammdaten_apply_leaves_the_event_redeliverable() {
             "stammdaten_patch": { "netzebene": "MSP" }
         }
     });
+    let mismatched = h.ingest_signed(&event, "different-delivery").await;
+    assert_eq!(mismatched.status(), 400);
+    assert_eq!(
+        mismatched.json::<serde_json::Value>().await.unwrap()["code"],
+        "webhook_id_mismatch"
+    );
     h.sql("ALTER TABLE nelo RENAME TO nelo_away").await;
     let first = h.ingest(&event).await;
     let first_status = first.status();

@@ -340,7 +340,7 @@ MP-ID, which the builder refuses by name.
 
 **Databases:**
 - Strom: <https://bdew-codes.de/Codenumbers/BDEWCodes/CodeOverview>
-- Gas: <https://codevergabe.dvgw-sc.de/MarketParticipants>
+- Gas: open **Codevergabe Marktpartner** in the [DVGW service directory](https://www.dvgw-sc.de/leistungen/it-dienstleistungen/).
 
 ---
 

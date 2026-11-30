@@ -245,6 +245,7 @@ export interface ProcessdTools {
        * Recipient-specific responsibility for the business answer.
        */
       answer_context: AnswerContext | null;
+      market_reference: MarketReference | null;
       /**
        * When the recorded business answer occurred, RFC 3339.
        */
@@ -997,6 +998,55 @@ export interface EingriffAnteile {
   person: number;
 }
 /**
+ * The document, transaction and addressed parties of the original message.
+ */
+export interface MarketReference {
+  /**
+   * BGM document number.
+   */
+  document: string;
+  /**
+   * Transaction number from CNI or IDE.
+   */
+  transaction: string;
+  sender: MarketParty;
+  receiver: MarketParty1;
+  /**
+   * Direction of the original from this deployment.
+   */
+  direction: "inbound" | "outbound";
+  /**
+   * Prüfidentifikator when the message carries one.
+   */
+  pruefidentifikator?: string | null;
+}
+/**
+ * Party sending the original.
+ */
+export interface MarketParty {
+  /**
+   * MP-ID on the original message.
+   */
+  id: string;
+  /**
+   * Market role on the original message.
+   */
+  role: string;
+}
+/**
+ * Party the original addresses.
+ */
+export interface MarketParty1 {
+  /**
+   * MP-ID on the original message.
+   */
+  id: string;
+  /**
+   * Market role on the original message.
+   */
+  role: string;
+}
+/**
  * The decided answer a held entry is approved with.
  */
 export interface Antwort {
@@ -1113,6 +1163,7 @@ export interface ProcessRow {
    * Recipient-specific responsibility for the business answer.
    */
   answer_context: AnswerContext | null;
+  market_reference: MarketReference | null;
   /**
    * When the recorded business answer occurred, RFC 3339.
    */
@@ -1372,4 +1423,4 @@ export interface EntscheidungsGrund {
 export const processdUntyped = ["approve_queue_entry","assign_klaerfall","dispatch_klaerfall","get_decision","get_parity_report","get_policy","get_stp_breakdown_by_erc","list_affiliate_decisions","list_decisions","list_processes_by_family","reject_queue_entry","resolve_klaerfall"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const processdOberflaeche: Record<string, string> = {"count_open_processes":"92d1a719","get_counterparty_record":"22283eac","get_klaerfall":"baf7f624","get_kpi_report":"98fa7379","get_process":"d8cd26c4","get_process_stp_rate":"faf231af","get_queue_entry":"7846cf9d","get_stp_rate":"86563b7b","list_counterparties":"091d6f0a","list_klaerfaelle":"d8bb3295","list_open_processes":"aaa167c8","list_overdue_processes":"bd463937","list_pending_approvals":"d1ba4704","list_webhook_deliveries":"9a6b36b9","list_webhook_endpoints":"5d503a8a","rehearse_decision":"80e7df54"};
+export const processdOberflaeche: Record<string, string> = {"count_open_processes":"92d1a719","get_counterparty_record":"22283eac","get_klaerfall":"baf7f624","get_kpi_report":"98fa7379","get_process":"1f616585","get_process_stp_rate":"faf231af","get_queue_entry":"7846cf9d","get_stp_rate":"86563b7b","list_counterparties":"091d6f0a","list_klaerfaelle":"d8bb3295","list_open_processes":"211fe07d","list_overdue_processes":"96aec0cc","list_pending_approvals":"d1ba4704","list_webhook_deliveries":"9a6b36b9","list_webhook_endpoints":"5d503a8a","rehearse_decision":"80e7df54"};

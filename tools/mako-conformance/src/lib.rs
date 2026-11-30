@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! The conformance kit: a service — mako's own or a replacement — checked
 //! against the contract its reference service publishes. Three runners read
 //! the committed documents: `rest` the OpenAPI document, `events` the event
@@ -72,9 +74,7 @@ pub async fn run(
         .into_iter()
         .map(|(ty, text)| {
             let schema: serde_json::Value = serde_json::from_str(text)?;
-            let validator = jsonschema::draft202012::new(&schema)
-                .map_err(|_| anyhow::anyhow!("invalid reference event schema"))?;
-            Ok((ty, validator))
+            Ok((ty, events::EventSchema::compile(&schema)?))
         })
         .collect::<anyhow::Result<_>>()?;
     let http = transport::client(&target.base)?;

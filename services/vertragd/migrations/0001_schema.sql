@@ -66,12 +66,10 @@ CREATE TABLE kunden (
     organisations_id    TEXT,           -- company/org identifier from ERP
     umsatzsteuer_id     TEXT,           -- VAT-ID for B2B XRechnung
     zahlungsziel_tage   INTEGER     NOT NULL DEFAULT 14,
-    -- § 13b Abs. 2 Nr. 5 lit. b UStG: this customer is a Stromwiederverkäufer
-    -- (reseller — in practice evidenced by a USt 1 TH certificate). When true,
-    -- billingd invoices the supply net (reverse charge — the recipient owes the
-    -- VAT); § 13b is mandatory when its conditions are met, so this is master
-    -- data, not a per-invoice choice.
+    -- The claim requests a check of both parties’ dated evidence at billing.
     stromwiederverkaeufer BOOLEAN   NOT NULL DEFAULT false,
+    electricity_reseller_evidence JSONB NOT NULL DEFAULT '[]'
+        CHECK (jsonb_typeof(electricity_reseller_evidence) = 'array'),
     -- § 27 Abs. 38 Nr. 1/2 UStG admit an invoice to an Unternehmer in an
     -- electronic format that is not § 14 Abs. 1 Satz 6 UStG only „vorbehaltlich
     -- der Zustimmung des Empfängers"; § 14 Abs. 1 Satz 6 Nr. 2 UStG makes an
@@ -81,7 +79,7 @@ CREATE TABLE kunden (
     edi_zustimmung      BOOLEAN,
     edi_extrahierbar    BOOLEAN,
     sepa_erlaubt        BOOLEAN     NOT NULL DEFAULT true,
-    erp_kunde_id        TEXT,           -- CRM idempotency key
+    erp_customer_id        TEXT,           -- CRM idempotency key
     notizen             TEXT,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -115,15 +113,15 @@ COMMENT ON COLUMN kunden.zahlungsinformation IS
 
 CREATE INDEX kunden_typ     ON kunden (tenant, kundentyp);
 CREATE INDEX kunden_suche   ON kunden USING gin (suchtext gin_trgm_ops);
--- UNIQUE partial index for ON CONFLICT (tenant, erp_kunde_id) DO UPDATE
-CREATE UNIQUE INDEX kunden_erp_unique ON kunden (tenant, erp_kunde_id)
-    WHERE erp_kunde_id IS NOT NULL;
+-- UNIQUE partial index for ON CONFLICT (tenant, erp_customer_id) DO UPDATE
+CREATE UNIQUE INDEX kunden_erp_unique ON kunden (tenant, erp_customer_id)
+    WHERE erp_customer_id IS NOT NULL;
 
 -- ── KundenIdentitaeten (Portal Users) ────────────────────────────────────────
 
 CREATE TABLE kunden_identitaeten (
     id              UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-    kunden_id       UUID        NOT NULL REFERENCES kunden(id) ON DELETE CASCADE,
+    customer_id       UUID        NOT NULL REFERENCES kunden(id) ON DELETE CASCADE,
     tenant          TEXT        NOT NULL,
     oidc_sub        TEXT        NOT NULL,
     email           TEXT,
@@ -144,7 +142,7 @@ COMMENT ON TABLE kunden_identitaeten IS
     'B2C: 1:1. B2B: 1:N (one login per employee, optionally site-scoped). '
     'portald authorization: GET /kunden/authenticate?malo_id={malo_id}';
 
-CREATE INDEX identitaeten_kunde ON kunden_identitaeten (kunden_id, tenant) WHERE aktiv = true;
+CREATE INDEX identitaeten_kunde ON kunden_identitaeten (customer_id, tenant) WHERE aktiv = true;
 CREATE INDEX identitaeten_email ON kunden_identitaeten (tenant, email) WHERE email IS NOT NULL;
 
 -- ── Rahmenverträge (B2B Framework Contracts) ─────────────────────────────────
@@ -153,7 +151,7 @@ CREATE SEQUENCE rahmenvertrag_nr_seq;
 
 CREATE TABLE rahmenvertraege (
     id                      UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-    kunden_id               UUID        NOT NULL REFERENCES kunden(id),
+    customer_id               UUID        NOT NULL REFERENCES kunden(id),
     tenant                  TEXT        NOT NULL,
     -- § 41 Abs. 1 Nr. 1 EnWG expects the contract to identify itself, and every
     -- invoice, Mahnung and support call quotes this number. Generated, so no
@@ -183,7 +181,7 @@ CREATE TABLE rahmenvertraege (
     UNIQUE (tenant, rahmenvertrag_nr)
 );
 
-CREATE INDEX rahmen_kunden ON rahmenvertraege (kunden_id, tenant, status);
+CREATE INDEX rahmen_kunden ON rahmenvertraege (customer_id, tenant, status);
 CREATE UNIQUE INDEX rahmen_erp_unique ON rahmenvertraege (tenant, erp_rahmenvertrag_id)
     WHERE erp_rahmenvertrag_id IS NOT NULL;
 
@@ -201,7 +199,7 @@ CREATE UNIQUE INDEX rahmen_erp_unique ON rahmenvertraege (tenant, erp_rahmenvert
 CREATE TABLE ggv_betreiber (
     tenant     TEXT        NOT NULL,
     ggv_id     TEXT        NOT NULL,
-    kunden_id  UUID        NOT NULL REFERENCES kunden(id),
+    customer_id  UUID        NOT NULL REFERENCES kunden(id),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (tenant, ggv_id)
@@ -306,12 +304,13 @@ CREATE SEQUENCE vertrags_nr_seq;
 
 CREATE TABLE versorgungsvertraege (
     id                      UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-    kunden_id               UUID        NOT NULL REFERENCES kunden(id),
+    customer_id               UUID        NOT NULL REFERENCES kunden(id),
     rahmenvertrag_id        UUID        REFERENCES rahmenvertraege(id),
     tenant                  TEXT        NOT NULL,
     vertrags_nr             TEXT        NOT NULL DEFAULT
                                 'VV-' || to_char(heute(), 'YYYY') || '-' ||
-                                lpad(nextval('vertrags_nr_seq')::TEXT, 8, '0'),
+                                lpad(nextval('vertrags_nr_seq')::TEXT, 8, '0')
+                            CHECK (length(vertrags_nr) <= 64 AND vertrags_nr ~ '[^[:space:]]'),
     -- Which supply regime governs this contract. Every notice period below
     -- branches on it, so it is a stored fact rather than a derived guess.
     vertragsart             TEXT        NOT NULL DEFAULT 'SONDERVERTRAG' CHECK (vertragsart IN (
@@ -408,7 +407,7 @@ COMMENT ON COLUMN versorgungsvertraege.standort_adresse IS
     'BO4E Adresse of the supply location. Personal data — pseudonymised by the '
     'DSGVO Art. 17 erasure path together with the Kunde''s own master data.';
 
-CREATE INDEX vv_kunden ON versorgungsvertraege (kunden_id, tenant, status);
+CREATE INDEX vv_kunden ON versorgungsvertraege (customer_id, tenant, status);
 CREATE INDEX vv_rahmen ON versorgungsvertraege (rahmenvertrag_id) WHERE rahmenvertrag_id IS NOT NULL;
 CREATE INDEX vv_status ON versorgungsvertraege (tenant, status)
     WHERE status IN ('ANGELEGT','IN_BEARBEITUNG','TEILERFUELLUNG','AKTIV','GEKÜNDIGT');
@@ -438,7 +437,7 @@ CREATE UNIQUE INDEX vv_erp_unique ON versorgungsvertraege (tenant, erp_contract_
 --     already terminated.
 --   * `ZC9` keine Zuordnung möglich → no row at all.
 --
--- `kunden_id` is optional: a gMSB serving a Messlokation under its statutory
+-- `customer_id` is optional: a gMSB serving a Messlokation under its statutory
 -- Grundzuständigkeit (§ 3 MsbG) has no contract with a named customer, and a
 -- required FK would force a phantom Kunde for every such Messlokation.
 CREATE TABLE messstellenvertraege (
@@ -449,7 +448,7 @@ CREATE TABLE messstellenvertraege (
     melo_id                 TEXT        NOT NULL,
     -- The MSB holding the contract — this deployment when it acts as MSBA.
     msb_mp_id               TEXT        NOT NULL,
-    kunden_id               UUID        REFERENCES kunden(id),
+    customer_id               UUID        REFERENCES kunden(id),
     vertragsbeginn          DATE        NOT NULL,
     kuendigungsfrist_monate INTEGER     NOT NULL DEFAULT 1
                             CHECK (kuendigungsfrist_monate >= 0),
@@ -500,7 +499,7 @@ ALTER TABLE messstellenvertraege
 CREATE UNIQUE INDEX msv_instance
     ON messstellenvertraege (tenant, melo_id, msb_mp_id, vertragsbeginn);
 CREATE INDEX msv_lookup ON messstellenvertraege (tenant, melo_id, msb_mp_id);
-CREATE INDEX msv_kunde  ON messstellenvertraege (kunden_id) WHERE kunden_id IS NOT NULL;
+CREATE INDEX msv_kunde  ON messstellenvertraege (customer_id) WHERE customer_id IS NOT NULL;
 
 -- ── Vertragskomponenten (Supply positions per commodity) ──────────────────────
 
@@ -532,6 +531,8 @@ CREATE TABLE vertragskomponenten (
                                 'ANGELEGT','ANGEMELDET','BESTAETIGT',
                                 'AKTIV','BEENDET','ABGELEHNT','STORNIERT'
                             )),
+    CHECK (status <> 'BEENDET' OR (lieferende IS NOT NULL
+           AND lieferende BETWEEN DATE '0001-01-01' AND DATE '9999-12-31')),
     mako_process_id         TEXT,
     abgelehnt_erc           TEXT,
     abgelehnt_reason        TEXT,
@@ -624,6 +625,9 @@ CREATE TABLE vertragskomponenten (
     -- the Meldung (55037 / 44037) the Lieferende was taken from.
     zuordnungsende_quelle     TEXT        CHECK (zuordnungsende_quelle IS NULL
                                   OR zuordnungsende_quelle IN ('55037','44037')),
+    order_item_id           TEXT CHECK (length(trim(order_item_id)) > 0 AND length(order_item_id) <= 64),
+    UNIQUE (vertrag_id,order_item_id),
+    sharing_community_id    TEXT,
     fulfillment_data        JSONB,
     created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at              TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -870,10 +874,11 @@ CREATE TRIGGER widerrufe_nur_anfuegen
 -- ── CloudEvent inbox (idempotent) ─────────────────────────────────────────────
 
 CREATE TABLE received_events (
-    event_id    TEXT        PRIMARY KEY,
-    event_type  TEXT        NOT NULL,
-    payload     JSONB       NOT NULL,
-    received_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    tenant      TEXT        NOT NULL,
+    source      TEXT        NOT NULL CHECK (source <> ''),
+    event_id    TEXT        NOT NULL CHECK (char_length(event_id) BETWEEN 1 AND 256),
+    received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant, source, event_id)
 );
 
 CREATE INDEX received_events_age ON received_events (received_at);
@@ -883,7 +888,7 @@ CREATE INDEX received_events_age ON received_events (received_at);
 CREATE TABLE anonymization_log (
     id              UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant          TEXT        NOT NULL,
-    kunden_id       UUID        NOT NULL,    -- no FK — kunden row may be deleted
+    customer_id       UUID        NOT NULL,    -- no FK — kunden row may be deleted
     anonymized_fields TEXT[]    NOT NULL,
     requested_by    TEXT        NOT NULL,
     request_reason  TEXT,
@@ -896,7 +901,7 @@ COMMENT ON TABLE anonymization_log IS
     'GDPR Art. 17 erasure audit trail. INSERT-only. '
     'Proves compliance per GDPR Art. 5(2) accountability.';
 
-CREATE INDEX anon_log_kunde      ON anonymization_log (kunden_id);
+CREATE INDEX anon_log_kunde      ON anonymization_log (customer_id);
 CREATE INDEX anon_log_tenant_time ON anonymization_log (tenant, anonymized_at DESC);
 
 -- ── Preisgarantie override audit trail ───────────────────────────────────────
@@ -954,7 +959,7 @@ CREATE TABLE aggregatorvertraege (
     -- contract that is never in force, and that overlaps nothing.
     vertragsende                DATE
                                 CHECK (vertragsende IS NULL OR vertragsbeginn < vertragsende),
-    kunden_id                   UUID        REFERENCES kunden(id),
+    customer_id                   UUID        REFERENCES kunden(id),
     created_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (tenant, sr_id, vertragsbeginn)
@@ -966,7 +971,7 @@ COMMENT ON TABLE aggregatorvertraege IS
     'Read by billingd when settling de.mako.vpp.dispatch.confirmed.';
 
 CREATE INDEX agg_sr_tenant ON aggregatorvertraege (tenant, sr_id, vertragsbeginn DESC);
-CREATE INDEX agg_kunde     ON aggregatorvertraege (kunden_id) WHERE kunden_id IS NOT NULL;
+CREATE INDEX agg_kunde     ON aggregatorvertraege (customer_id) WHERE customer_id IS NOT NULL;
 
 -- Only one Aggregatorvertrag may be active per SR at any instant.
 CREATE EXTENSION IF NOT EXISTS btree_gist;

@@ -52,7 +52,7 @@
 //! master-data types in `mako-markt`. New shared code goes to the crate
 //! whose purpose it serves; a new purpose gets a new purpose-named crate.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 /// Core MaKo process lifecycle + EDIFACT transport events (`de.mako.engine.*`).
 ///
@@ -191,6 +191,8 @@ pub mod markt {
 
 /// Billing events (`de.mako.billing.*`), emitted by `billingd`.
 pub mod billing {
+    /// One issued energy charge or its correction.
+    pub const CHARGE_RATED: &str = "de.mako.billing.charge.rated";
     /// Invoice (Rechnung) created. A credit note / Stornorechnung is the same
     /// event with `data.is_correction = true` and a negated amount — there is
     /// deliberately no separate `gutschrift` type (one signed document stream is
@@ -429,6 +431,8 @@ pub mod tarif {
 ///
 /// `agentd` additionally subscribes to the glob `de.mako.vertrag.*`.
 pub mod vertrag {
+    /// A supply contract is created outside an order.
+    pub const ERSTELLT: &str = "de.mako.vertrag.erstellt";
     /// All components NB-confirmed — billing may start.
     pub const AKTIV: &str = "de.mako.vertrag.aktiv";
     /// The grid operator confirmed one component's Anmeldung: supply begins
@@ -481,12 +485,8 @@ pub mod vertrag {
     pub const AUTOERNEUERUNG_ANKUENDIGUNG: &str = "de.mako.vertrag.autoerneuerung.ankuendigung";
     /// 30 days before vertragsende / preisgarantie_bis.
     pub const ABLAUF_ANKUENDIGUNG: &str = "de.mako.vertrag.ablauf.ankuendigung";
-    /// Supply has actually ended: every commodity has passed its Lieferende and
-    /// the contract is `ABGELAUFEN`. Distinct from [`GEKUENDIGT`], which is the
-    /// day the termination was *accepted* — months earlier for a notice period
-    /// that long, and with supply and invoicing running throughout. This is the
-    /// event a Schlussrechnung and the § 147 AO retention clock hang off.
-    pub const ABGESCHLOSSEN: &str = "de.mako.vertrag.abgeschlossen";
+    /// The last supply component reached its Lieferende.
+    pub const BELIEFERUNG_BEENDET: &str = "de.mako.vertrag.belieferung.beendet";
     /// An online order was received and its Bestellnachweis stored
     /// (`POST /api/v1/bestellungen`). `subject` is the partner's own
     /// `bestellreferenz`, so a front end correlates without polling.
@@ -531,52 +531,8 @@ pub mod agent {
     pub const DECISION_MADE: &str = "de.mako.agent.decision.made";
 }
 
-/// GaBi Gas balancing events (`de.mako.gabi.*`), defined in `mako-gabi-gas`.
-///
-/// # What is emitted
-///
-/// Four types, all through the same path: a `mako-gabi-gas` workflow enqueues a
-/// `PendingOutbox` entry whose `message_type` string
-/// `makod::core::erp_adapter::map_message_type_to_erp_event` maps to an
-/// `ErpEventType`, and `OutboxErpWorker` delivers that as a CloudEvent.
-/// [`gabi::ALOCAT_MISSING`] comes from `gabi-gas-allocation`; [`gabi::NOMINATION_CURTAILED`],
-/// [`gabi::NOMINATION_REJECTED`] and [`gabi::NOMRES_MISSING`] from `gabi-gas-nomination`.
-///
-/// # What is not: the success path is silent
-///
-/// All four are failures. GaBi Gas announces **nothing** when a gas day goes
-/// right — and unlike every other domain here, it has no generic fallback
-/// either: `mako-gabi-gas` never enqueues a `ProcessInitiated` or
-/// `ProcessCompleted` entry, so its ALOCAT and NOMINT/NOMRES streams put no
-/// `de.mako.engine.process.*` event on the bus for a subscriber to fall back on. A BKV
-/// watching `de.mako.gabi.*` sees a curtailment and never sees a confirmation.
-///
-/// That is a feature gap, not dead vocabulary, and the ten phantom constants
-/// below are the shape it would take. What each still needs:
-///
-/// | Constant | Where it would come from | What is missing |
-/// |---|---|---|
-/// | [`gabi::NOMINATION_CONFIRMED`] | `nomination::ReceiveNomres`, the `NomresAcceptance::Accepted` arm — the one arm of four that builds an empty outbox while its three siblings enqueue | only the wiring: the state and the payload are already in hand |
-/// | [`gabi::ALLOCATION_COMPLETED`] | `allocation::ReceiveAlocat` with `AllocationVersion::Final`, the moment `AllocationState::is_settled` turns true and the gas day's imbalance becomes settleable | only the wiring |
-/// | [`gabi::CORRECTION_CREATED`] | the same arm with `AllocationVersion::Correction(n)` (§ 46 KoV XV) | only the wiring |
-/// | [`gabi::NOMINATION_CREATED`] | `nomination::SendNomint`, beside the NOMINT it already puts on the wire | only the wiring |
-/// | [`gabi::IMBALANCE_CALCULATED`] | `GasImbalanceSaldo::calculate` exists and is tested, but nothing calls it | a process. Nomination and allocation are separate streams keyed differently, so no single workflow holds both sides of one gas day |
-/// | [`gabi::GAS_QUALITY_VIOLATION`] | `GasBeschaffenheit::validate` (DVGW G 260 ranges) exists and is tested, but nothing calls it | an inbound source. Gasbeschaffenheitsdaten arrive on MSCONS 13007, which is a `mako-geli-gas` PID — no GaBi Gas message carries a Brennwert to check |
-/// | [`gabi::MEASUREMENT_RECEIVED`] | MSCONS 13013, the Gas Allokationsliste | nothing, and it should stay unemitted: `gabi-gas-mmma` is a PID registration with no workflow of its own, and `makod` delegates 13013 to `GpkeAllokationslisteWorkflow`. The fact is already announced under `gpke-allokationsliste` |
-/// | [`gabi::INVOIC_MMM_RECEIVED`] (31007/31008), [`gabi::INVOIC_KAPAZITAET_RECEIVED`] (31010) | the shared `mako_invoic::InvoicWorkflow` | nothing, and these should stay unemitted: that machine already enqueues `ProcessInitiated` carrying `data.workflow = "gabi-gas-invoic"` and `data.pid`, so both facts are on the bus. A `de.mako.gabi.*` twin would name them a second time and would require the family-generic machine to grow a per-family hook |
-/// | [`gabi::FINAL_ALOCAT_DEADLINE`] | — | nothing: it duplicates [`gabi::ALOCAT_MISSING`], which is what the § 47 Ziffer 1 window closing unsettled already means |
-///
-/// Wiring the first four is a three-file change and none of the files is this
-/// one: a `PendingOutbox` in `mako-gabi-gas`, an `ErpEventType` variant plus its
-/// `cloud_event_type()` arm in `mako-engine`, and a `map_message_type_to_erp_event`
-/// arm in `makod`. Nothing fires until all three land — an unmapped
-/// `message_type` is skipped by `OutboxErpWorker`, silently.
-///
-/// # Nothing subscribes either
-///
-/// `gabi-gas-agent` triggers only on [`gabi::ALOCAT_MISSING`], and agentd pins the
-/// absence of an imbalance pattern. So an emitter for any of the ten has to
-/// arrive with a subscriber, or it swaps one silence for another.
+/// GaBi Gas balancing event types. makod publishes allocation and NOMRES
+/// deadline notices, nomination curtailments and nomination rejections.
 pub mod gabi {
     /// ⚠ phantom: no emitter.
     pub const MEASUREMENT_RECEIVED: &str = "de.mako.gabi.measurement.received";
@@ -751,6 +707,7 @@ pub fn all() -> &'static [&'static str] {
         markt::MMMA_IMPORT_SUCCESS,
         markt::MMMA_IMPORT_FAILED,
         // de.mako.billing.*
+        billing::CHARGE_RATED,
         billing::RECHNUNG_ERSTELLT,
         billing::ABRECHNUNGSINFORMATION_MONATLICH,
         billing::XRECHNUNG_B2G_READY,
@@ -814,7 +771,8 @@ pub fn all() -> &'static [&'static str] {
         tarif::ANGEBOT_ABGELAUFEN,
         tarif::EPEX_MISSING,
         // de.mako.vertrag.*
-        vertrag::ABGESCHLOSSEN,
+        vertrag::ERSTELLT,
+        vertrag::BELIEFERUNG_BEENDET,
         vertrag::AKTIV,
         vertrag::LIEFERBEGINN_BESTAETIGT,
         vertrag::LIEFERBEGINN_ABGELEHNT,

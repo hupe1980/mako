@@ -398,13 +398,16 @@ mod gas_enrichment_tests {
             regulatory_rates: RegulatoryRates::default(),
             ..Default::default()
         };
-        let base = vec![BillingPosition::debit(
-            "Arbeitspreis".to_owned(),
-            rust_decimal::Decimal::ONE,
-            "kWh",
-            netto_ct,
-            PositionCategory::Commodity,
-        )];
+        let base = vec![
+            BillingPosition::debit(
+                "Arbeitspreis".to_owned(),
+                rust_decimal::Decimal::ONE,
+                "kWh",
+                netto_ct,
+                PositionCategory::Commodity,
+            )
+            .unwrap(),
+        ];
         let mut all = base.clone();
         all.extend(
             MwStProvider::new(rust_decimal::dec!(0.19))

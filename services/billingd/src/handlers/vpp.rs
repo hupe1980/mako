@@ -6,6 +6,7 @@
 //! document (§ 14 Abs. 2 Satz 2 UStG Gutschriftverfahren).
 
 use super::*;
+use crate::pg::DispatchReceipt;
 use mako_service::ApiError;
 
 // ── § 41e EnWG dispatch settlement (Art. 17 RL (EU) 2019/944) ─────────────────
@@ -14,7 +15,7 @@ use mako_service::ApiError;
 ///
 /// Source: WiM Steuerungsauftrag IFTSTA confirmation (PID 21039) or equivalent
 /// VPP aggregator dispatch confirmation.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VppDispatchEvent {
     /// UTC dispatch start — ISO-8601 e.g. `"2026-01-15T10:00:00Z"`.
@@ -22,26 +23,20 @@ pub struct VppDispatchEvent {
     /// UTC dispatch end — ISO-8601 e.g. `"2026-01-15T10:15:00Z"`.
     pub end_utc: String,
     /// Actual flexibility delivered in kWh (positive = load reduction; negative = load increase).
+    #[schema(value_type = String, format = "decimal")]
     pub flexibility_kwh: rust_decimal::Decimal,
     /// IFTSTA process UUID from makod (for §20 audit trail).
     pub process_id: Option<String>,
-    /// The dispatch transaction id, when the caller has one.
-    ///
-    /// Supplying it makes the manual endpoint share `vpp_dispatch_ledger` with
-    /// the auto-settlement webhook: a dispatch already settled by either path is
-    /// skipped instead of paid twice. Without it the two writers were blind to
-    /// each other, and a period back-filled by hand after the webhook had
-    /// auto-billed part of it remunerated the same flexibility twice with
-    /// nothing in the store to show it.
-    #[serde(default)]
-    pub tx_id: Option<String>,
+    /// Stable dispatch transaction ID shared with the auto-settlement webhook.
+    #[schema(pattern = r"\S")]
+    pub tx_id: String,
 }
 
 /// Request body for `POST /api/v1/billing/vpp/{vpp_id}`.
 ///
 /// `vpp_id` is the operator-assigned virtual power plant identifier
 /// (typically the SR-ID of the `SteuerbareRessource` portfolio in `marktd`).
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VppBillingRequest {
     /// Aggregator MP-ID — the party issuing the Gutschrift.
@@ -53,6 +48,7 @@ pub struct VppBillingRequest {
     /// Billing period end (`YYYY-MM-DD`).
     pub period_to: String,
     /// Capacity price EUR/kWh (agreed in VPP contract or dynamic market price).
+    #[schema(value_type = String, format = "decimal")]
     pub capacity_price_eur_per_kwh: rust_decimal::Decimal,
     /// All confirmed dispatch events in the billing period.
     pub dispatch_events: Vec<VppDispatchEvent>,
@@ -123,9 +119,10 @@ async fn record_seen(
     pool: &sqlx::PgPool,
     tx_id: &str,
     tenant: &str,
+    receipt: DispatchReceipt,
 ) -> Result<(), axum::response::Response> {
-    match crate::pg::record_vpp_dispatch(pool, tx_id, tenant, None).await {
-        Ok(()) => Ok(()),
+    match crate::pg::record_vpp_dispatch(pool, tx_id, tenant, receipt).await {
+        Ok(_) => Ok(()),
         Err(e) => {
             tracing::error!(tx_id, error = %e, "billingd: vpp_dispatch_ledger write FAILED");
             Err(ApiError::internal(e).into_response())
@@ -140,12 +137,12 @@ async fn record_seen(
     params(
         ("vpp_id" = String, Path, description = "The VPP's Marktlokation"),
     ),
-    request_body(content = serde_json::Value, description = "`VppBillingRequest`: the dispatches to settle"),
+    request_body = VppBillingRequest,
     responses(
         (status = 201, description = "The § 41e Gutschrift", body = serde_json::Value),
         (status = 400, description = "Malformed dispatch", body = crate::openapi::Problem),
         (status = 403, description = "Cedar `settle-flexibility` refused", body = crate::openapi::Problem),
-        (status = 409, description = "The period already carries an issued document, or the number is in use", body = crate::openapi::Problem),
+        (status = 409, description = "A concurrent settlement claimed a dispatch, or the number is in use", body = crate::openapi::Problem),
         (status = 422, description = "Well-formed, but it cannot be billed as asked — the code names the rule", body = crate::openapi::Problem),
         (status = 502, description = "An upstream service the calculation reads did not answer", body = crate::openapi::Problem),
     )
@@ -177,10 +174,19 @@ pub async fn post_vpp_billing(
 
     // Dispatches already settled — by an earlier run of this endpoint or by the
     // auto-settlement webhook — are excluded before anything is priced.
-    let stated_tx_ids: Vec<String> = req
+    let mut seen = std::collections::HashSet::new();
+    for ev in &req.dispatch_events {
+        if ev.tx_id.trim().is_empty() || !seen.insert(&ev.tx_id) {
+            return Err(BillingError::unprocessable(
+                "INVALID_DISPATCH_ID",
+                "each dispatch requires a distinct, nonempty tx_id",
+            ));
+        }
+    }
+    let stated_tx_ids: Vec<_> = req
         .dispatch_events
         .iter()
-        .filter_map(|ev| ev.tx_id.clone())
+        .map(|ev| ev.tx_id.clone())
         .collect();
     let already_settled = crate::pg::settled_vpp_dispatches(&pool, &cfg.tenant, &stated_tx_ids)
         .await
@@ -189,7 +195,8 @@ pub async fn post_vpp_billing(
     // ── Positions from dispatch events, through the engine ────────────────────
     // Every event becomes a BillingPosition; VAT, steuerbetraege and traces come
     // from the same machinery as every other invoice.
-    let mut positions: Vec<BillingPosition> = Vec::with_capacity(req.dispatch_events.len());
+    let mut positions: Vec<(String, BillingPosition)> =
+        Vec::with_capacity(req.dispatch_events.len());
     let mut settled_now: Vec<String> = Vec::new();
     let mut total_flex_kwh = Decimal::ZERO;
     // Load-increase (negative flexibility) dispatches are not remunerated on
@@ -198,11 +205,7 @@ pub async fn post_vpp_billing(
     let mut skipped_non_positive = 0usize;
     let mut skipped_duplicate = 0usize;
     for ev in &req.dispatch_events {
-        if ev
-            .tx_id
-            .as_ref()
-            .is_some_and(|tx| already_settled.contains(tx))
-        {
+        if already_settled.contains(&ev.tx_id) {
             skipped_duplicate += 1;
             continue;
         }
@@ -211,13 +214,14 @@ pub async fn post_vpp_billing(
             continue;
         }
         total_flex_kwh += ev.flexibility_kwh;
-        if let Some(tx) = ev.tx_id.clone() {
-            settled_now.push(tx);
-        }
-        positions.push(vpp_dispatch_position(
-            format!("VPP Dispatch {} bis {}", ev.start_utc, ev.end_utc),
-            ev.flexibility_kwh,
-            req.capacity_price_eur_per_kwh,
+        settled_now.push(ev.tx_id.clone());
+        positions.push((
+            ev.tx_id.clone(),
+            vpp_dispatch_position(
+                format!("VPP Dispatch {} bis {}", ev.start_utc, ev.end_utc),
+                ev.flexibility_kwh,
+                req.capacity_price_eur_per_kwh,
+            )?,
         ));
     }
 
@@ -278,7 +282,9 @@ pub async fn post_vpp_billing(
     // document is built: `build_vpp_settlement` returns the BO4E `Rechnung` as
     // JSON, and a recipient attached afterwards would never reach it.
     let buyer = vpp_buyer(&deps, &req.malo_id).await;
-    let (invoice, rechnung_json) = build_vpp_settlement(
+    let (invoice, rechnung_json, rated_charges) = build_vpp_settlement(
+        &cfg.tenant,
+        &format!("VPP_{vpp_id}"),
         &req.malo_id,
         &req.lf_mp_id,
         rechnungsnummer.clone(),
@@ -290,8 +296,7 @@ pub async fn post_vpp_billing(
         buyer
             .as_ref()
             .map(crate::clients::Rechnungsempfaenger::as_context_party),
-    )
-    .map_err(BillingError::Internal)?;
+    )?;
     let total_netto = invoice.netto_eur;
     let total_brutto = invoice.brutto_eur;
 
@@ -302,6 +307,7 @@ pub async fn post_vpp_billing(
     let record_id = insert_billing_record(
         &mut *tx,
         &crate::pg::NewBillingRecord {
+            rated_charges: &rated_charges,
             tenant: &cfg.tenant,
             malo_id: &req.malo_id,
             lf_mp_id: &req.lf_mp_id,
@@ -319,10 +325,22 @@ pub async fn post_vpp_billing(
     )
     .await
     .map_err(crate::error::BillingError::from)?;
+    settled_now.sort_unstable();
     for tx_id in &settled_now {
-        crate::pg::record_vpp_dispatch(&mut *tx, tx_id, &cfg.tenant, Some(record_id))
-            .await
-            .map_err(BillingError::Internal)?;
+        if !crate::pg::record_vpp_dispatch(
+            &mut *tx,
+            tx_id,
+            &cfg.tenant,
+            DispatchReceipt::Settled(record_id),
+        )
+        .await
+        .map_err(BillingError::Internal)?
+        {
+            return Err(BillingError::conflict(
+                "DISPATCH_ALREADY_SETTLED",
+                "a concurrent settlement claimed a dispatch; retry the batch",
+            ));
+        }
     }
     let ce = mako_service::CloudEvent::new(
         mako_service::source("billingd", &cfg.tenant),
@@ -468,6 +486,7 @@ pub(crate) fn disposition(sender_mp_id: &str, aggregator_mp_id: &str) -> Disposi
     responses(
         (status = 202, description = "Accepted — settled, or recorded as not this aggregator's to settle"),
         (status = 401, description = "The signature does not verify", body = crate::openapi::Problem),
+        (status = 422, description = "Dispatch power or the execution window is missing or invalid", body = crate::openapi::Problem),
         (status = 500, description = "The dispatch ledger could not be read; retry", body = crate::openapi::Problem),
     )
 )]
@@ -518,7 +537,13 @@ pub async fn post_vpp_webhook(
     let Some(tx_id) = data
         .get("tx_id")
         .and_then(|v| v.as_str())
-        .or_else(|| event.get("id").and_then(|v| v.as_str()))
+        .filter(|id| !id.trim().is_empty())
+        .or_else(|| {
+            event
+                .get("id")
+                .and_then(|v| v.as_str())
+                .filter(|id| !id.trim().is_empty())
+        })
         .map(str::to_owned)
     else {
         tracing::warn!("billingd: vpp-dispatch webhook — event carries neither data.tx_id nor id");
@@ -556,17 +581,7 @@ pub async fn post_vpp_webhook(
     let execution_time_from = data
         .get("execution_time_from")
         .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_owned();
-    let execution_time_until = data
-        .get("execution_time_until")
-        .and_then(|v| v.as_str())
-        .map(str::to_owned);
-    let max_power_kw: rust_decimal::Decimal = data
-        .get("max_power_kw")
-        .and_then(|v| v.as_str())
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(rust_decimal::Decimal::ZERO);
+        .unwrap_or("");
     // Who ordered the Steuerung. §14a and §41e ride the same wire.
     let sender_mp_id = data
         .get("sender_mp_id")
@@ -582,7 +597,7 @@ pub async fn post_vpp_webhook(
             location_type,
             "billingd: vpp-dispatch webhook — skipping non-SR location"
         );
-        if let Err(e) = record_seen(&pool, &tx_id, &cfg.tenant).await {
+        if let Err(e) = record_seen(&pool, &tx_id, &cfg.tenant, DispatchReceipt::Excluded).await {
             return e;
         }
         return StatusCode::ACCEPTED.into_response();
@@ -593,8 +608,14 @@ pub async fn post_vpp_webhook(
     // day this webhook happens to be processed. Selecting by "today" meant a
     // replayed or delayed event could bill under a different contract version
     // than the one in force when the flexibility was actually delivered.
-    let dispatch_date =
-        parse_dispatch_date(&execution_time_from).unwrap_or_else(mako_fristen::heute);
+    let Ok(start) = time::OffsetDateTime::parse(
+        execution_time_from,
+        &time::format_description::well_known::Rfc3339,
+    ) else {
+        return dispatch_evidence_error("execution_time_from must be an RFC 3339 timestamp")
+            .into_response();
+    };
+    let dispatch_date = mako_fristen::berlin_date(start);
     let contract = match vertragd
         .get_aggregatorvertrag(&location_id, dispatch_date)
         .await
@@ -606,7 +627,8 @@ pub async fn post_vpp_webhook(
                 sr_id = %location_id,
                 "billingd: vpp-dispatch — no Aggregatorvertrag in force; cannot auto-bill"
             );
-            if let Err(e) = record_seen(&pool, &tx_id, &cfg.tenant).await {
+            if let Err(e) = record_seen(&pool, &tx_id, &cfg.tenant, DispatchReceipt::Excluded).await
+            {
                 return e;
             }
             return StatusCode::ACCEPTED.into_response();
@@ -649,7 +671,7 @@ pub async fn post_vpp_webhook(
             "billingd: vpp-dispatch — sender is not the contracted Aggregator; \
              recording as a § 14a Steuerung, not settling it under § 41e"
         );
-        if let Err(e) = record_seen(&pool, &tx_id, &cfg.tenant).await {
+        if let Err(e) = record_seen(&pool, &tx_id, &cfg.tenant, DispatchReceipt::Excluded).await {
             return e;
         }
         return StatusCode::ACCEPTED.into_response();
@@ -662,28 +684,38 @@ pub async fn post_vpp_webhook(
             vpp_id = %contract.vpp_id,
             "billingd: vpp-dispatch — auto-billing disabled; recording dispatch only"
         );
-        if let Err(e) = record_seen(&pool, &tx_id, &cfg.tenant).await {
+        if let Err(e) = record_seen(
+            &pool,
+            &tx_id,
+            &cfg.tenant,
+            DispatchReceipt::AwaitingManualSettlement,
+        )
+        .await
+        {
             return e;
         }
         return StatusCode::ACCEPTED.into_response();
     }
 
-    // ── 7. Compute flexibility_kwh from dispatch window ────────────────────────
-    // flexibility_kwh = max_power_kw × duration_hours
-    // Duration is derived from execution_time_until − execution_time_from.
-    // Falls back to 15 minutes (standard §14a dispatch window) if no end time.
-    let flexibility_kwh = compute_dispatch_flexibility_kwh(
-        max_power_kw,
-        &execution_time_from,
-        execution_time_until.as_deref(),
-    );
+    let execution_time_until = data
+        .get("execution_time_until")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let flexibility_kwh = match dispatch_energy(
+        data.get("max_power_kw").and_then(|v| v.as_str()),
+        start,
+        execution_time_until,
+    ) {
+        Ok(kwh) => kwh,
+        Err(error) => return error.into_response(),
+    };
 
     if flexibility_kwh <= rust_decimal::Decimal::ZERO {
         tracing::warn!(
             tx_id,
             "billingd: vpp-dispatch — zero flexibility; no billing"
         );
-        if let Err(e) = record_seen(&pool, &tx_id, &cfg.tenant).await {
+        if let Err(e) = record_seen(&pool, &tx_id, &cfg.tenant, DispatchReceipt::Excluded).await {
             return e;
         }
         return StatusCode::ACCEPTED.into_response();
@@ -730,16 +762,17 @@ pub async fn post_vpp_webhook(
     // One credit position through the engine's canonical path — VAT,
     // steuerbetraege and the trace come from the same machinery as every other
     // document.
-    let pos = vpp_dispatch_position(
+    let pos = match vpp_dispatch_position(
         format!(
             "VPP Dispatch {} bis {} (SR: {})",
-            execution_time_from,
-            execution_time_until.as_deref().unwrap_or("open"),
-            location_id
+            execution_time_from, execution_time_until, location_id
         ),
         flexibility_kwh,
         contract.capacity_price_eur_per_kwh,
-    );
+    ) {
+        Ok(position) => position,
+        Err(error) => return BillingError::from(error).into_response(),
+    };
 
     let attrs = vec![
         zusatz_attribut("mako:vpp_id", serde_json::json!(contract.vpp_id.clone())),
@@ -752,14 +785,16 @@ pub async fn post_vpp_webhook(
     ];
     // Resolved before the build, for the same reason as above.
     let buyer = vpp_buyer(&deps, &contract.malo_id).await;
-    let (invoice, rechnung_json) = match build_vpp_settlement(
+    let (invoice, rechnung_json, rated_charges) = match build_vpp_settlement(
+        &cfg.tenant,
+        &format!("VPP_{}", contract.vpp_id),
         &contract.malo_id,
         &contract.aggregator_mp_id,
         rechnungsnummer.clone(),
         period_from,
         period_to,
         mwst_rate,
-        vec![pos],
+        vec![(tx_id.to_string(), pos)],
         attrs,
         buyer
             .as_ref()
@@ -790,6 +825,7 @@ pub async fn post_vpp_webhook(
     let record_id = match insert_billing_record(
         &mut *tx,
         &crate::pg::NewBillingRecord {
+            rated_charges: &rated_charges,
             tenant: &cfg.tenant,
             malo_id: &contract.malo_id,
             lf_mp_id: &contract.aggregator_mp_id,
@@ -816,11 +852,17 @@ pub async fn post_vpp_webhook(
 
     // Idempotency ledger — inside the tx, so a re-delivered dispatch cannot be
     // billed twice and a ledger failure fails the whole settlement closed.
-    if let Err(e) =
-        crate::pg::record_vpp_dispatch(&mut *tx, &tx_id, &cfg.tenant, Some(record_id)).await
+    match crate::pg::record_vpp_dispatch(
+        &mut *tx,
+        &tx_id,
+        &cfg.tenant,
+        DispatchReceipt::Settled(record_id),
+    )
+    .await
     {
-        tracing::error!(tx_id, error = %e, "billingd: vpp_dispatch_ledger write failed");
-        return ApiError::internal(e).into_response();
+        Ok(true) => {}
+        Ok(false) => return StatusCode::ACCEPTED.into_response(),
+        Err(e) => return ApiError::internal(e).into_response(),
     }
 
     // ── 9. Enqueue de.mako.vpp.settlement.berechnet ────────────────────────────────
@@ -894,51 +936,35 @@ async fn vpp_buyer(
         .and_then(|v| v.rechnungsempfaenger)
 }
 
-/// Compute delivered flexibility in kWh from dispatch parameters.
-///
-/// `flexibility_kwh = max_power_kw × duration_hours`
-///
-/// Duration is parsed from ISO-8601 UTC timestamps.  Falls back to 15 minutes
-/// (the standard BNetzA §14a dispatch window minimum) when `time_until` is
-/// absent or parsing fails.
-pub(crate) fn compute_dispatch_flexibility_kwh(
-    max_power_kw: rust_decimal::Decimal,
-    time_from: &str,
-    time_until: Option<&str>,
-) -> rust_decimal::Decimal {
-    use rust_decimal::dec;
-
-    let duration_hours = time_until
-        .and_then(|tu| {
-            let f = time::OffsetDateTime::parse(
-                time_from,
-                &time::format_description::well_known::Rfc3339,
-            )
-            .ok()?;
-            let u = time::OffsetDateTime::parse(tu, &time::format_description::well_known::Rfc3339)
-                .ok()?;
-            let secs = (u - f).whole_seconds();
-            if secs > 0 {
-                Some(rust_decimal::Decimal::from(secs) / dec!(3600))
-            } else {
-                None
-            }
-        })
-        .unwrap_or(dec!(0.25)); // 15-minute default
-
-    (max_power_kw * duration_hours).round_kfm(6)
+fn dispatch_evidence_error(detail: &str) -> ApiError {
+    ApiError::unprocessable(detail).with_code("DISPATCH_EVIDENCE_INVALID")
 }
 
-/// The German calendar date an ISO-8601 dispatch timestamp falls on.
-///
-/// The date selects the aggregator contract version in force and groups the
-/// dispatch for § 41e settlement, so it is the day the German market counts —
-/// a dispatch at 00:30 Berlin belongs to that day, not to the one the UTC
-/// clock is still on.
-pub(crate) fn parse_dispatch_date(ts: &str) -> Option<time::Date> {
-    time::OffsetDateTime::parse(ts, &time::format_description::well_known::Rfc3339)
-        .ok()
-        .map(mako_fristen::berlin_date)
+/// Rate only the stated power and elapsed interval of a bounded dispatch.
+fn dispatch_energy(
+    power: Option<&str>,
+    start: time::OffsetDateTime,
+    end: &str,
+) -> Result<Decimal, ApiError> {
+    let power = power
+        .and_then(|kw| kw.parse::<Decimal>().ok())
+        .ok_or_else(|| dispatch_evidence_error("max_power_kw must be an exact decimal"))?;
+    let end = time::OffsetDateTime::parse(end, &time::format_description::well_known::Rfc3339)
+        .map_err(|_| {
+            dispatch_evidence_error("execution_time_until must be an RFC 3339 timestamp")
+        })?;
+    let nanos = (end - start).whole_nanoseconds();
+    if nanos <= 0 {
+        return Err(dispatch_evidence_error(
+            "execution_time_until must follow execution_time_from",
+        ));
+    }
+    let seconds = Decimal::from_i128_with_scale(nanos, 9);
+    power
+        .checked_mul(seconds)
+        .and_then(|kw_s| kw_s.checked_div(Decimal::from(3600)))
+        .map(|kwh| kwh.round_kfm(6))
+        .ok_or_else(|| dispatch_evidence_error("dispatch quantity exceeds decimal precision"))
 }
 
 #[cfg(test)]
@@ -988,6 +1014,27 @@ mod vat_tests {
     use super::vpp_mwst_rate;
     use rust_decimal::dec;
     use time::macros::date;
+
+    #[test]
+    fn a_bounded_dispatch_requires_its_own_power_and_interval() {
+        use super::dispatch_energy;
+        let start = time::macros::datetime!(2026-01-01 00:00 UTC);
+        let end = "2026-01-01T00:15:00Z";
+        assert_eq!(
+            dispatch_energy(Some("11.5"), start, end).unwrap(),
+            dec!(2.875)
+        );
+        assert_eq!(dispatch_energy(Some("0"), start, end).unwrap(), dec!(0));
+        for (kw, until) in [
+            (None, end),
+            (Some("invalid"), end),
+            (Some("11"), ""),
+            (Some("11"), "2025-12-31T23:59:00Z"),
+            (Some("11"), "2026-01-01T00:00:00Z"),
+        ] {
+            assert!(dispatch_energy(kw, start, until).is_err());
+        }
+    }
 
     fn cfg() -> crate::config::BillingdConfig {
         serde_json::from_value(serde_json::json!({

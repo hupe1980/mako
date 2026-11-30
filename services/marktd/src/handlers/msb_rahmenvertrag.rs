@@ -18,7 +18,7 @@ use axum::{
     response::IntoResponse,
 };
 use mako_markt::domain::{MarktpartnerId, Sparte};
-use mako_markt::{cloudevents::MarktEvent, error::MdmError};
+use mako_markt::error::MdmError;
 use mako_service::Json;
 use mako_service::cedar::CedarEnforcer;
 use serde::Deserialize;
@@ -75,7 +75,7 @@ pub async fn upsert_msb_rv(
         Ok(out) => out,
         Err(e) => return e.into_response(),
     };
-    let evt = MarktEvent::new(
+    let evt = crate::events::markt_event(
         &tenant,
         mako_events::markt::MSB_RAHMENVERTRAG_UPDATED,
         id.to_string(),
@@ -93,6 +93,7 @@ pub async fn upsert_msb_rv(
                 t.format(&time::format_description::well_known::Rfc3339).ok()
             }),
         }),
+        Default::default(),
     );
     if let Err(e) = crate::outbox::enqueue(&mut tx, &evt).await {
         return ApiError::internal(anyhow::Error::from(e).context(format!(

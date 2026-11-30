@@ -15,6 +15,10 @@ use uuid::Uuid;
 /// Stored billing record returned by GET endpoints.
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct BillingRecordRow {
+    pub rated_charges: sqlx::types::Json<Vec<serde_json::Value>>,
+    #[serde(skip)]
+    pub(crate) rating_basis:
+        Option<sqlx::types::Json<std::collections::BTreeMap<String, crate::rating::ChargeBasis>>>,
     pub id: Uuid,
     pub malo_id: String,
     pub lf_mp_id: String,
@@ -54,6 +58,8 @@ pub struct BillingRecordRow {
     pub is_correction: bool,
     /// The original record this one corrects.
     pub original_record_id: Option<Uuid>,
+    /// The issued invoice this replacement supersedes.
+    pub replaces_record_id: Option<Uuid>,
     /// Human-readable correction reason.
     pub correction_reason: Option<String>,
     /// The consolidated document (SAMMEL) this record is grouped under.
@@ -88,6 +94,7 @@ pub struct BillingRecordRow {
 /// fills the same fields, and a struct literal names them at the call site.
 #[derive(Debug, Clone, Copy)]
 pub struct NewBillingRecord<'a> {
+    pub rated_charges: &'a [serde_json::Value],
     pub tenant: &'a str,
     pub malo_id: &'a str,
     pub lf_mp_id: &'a str,
@@ -148,6 +155,8 @@ pub enum InsertError {
     /// § 14 Abs. 4 Nr. 4 UStG: this tenant already issued that number.
     #[error("Rechnungsnummer {0} is already used by another document of this tenant")]
     DuplicateRechnungsnummer(String),
+    #[error("the original invoice already has a correction")]
+    AlreadyCorrected,
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
@@ -226,8 +235,8 @@ pub async fn insert_billing_record(
           INSERT INTO billing_records
               (tenant, malo_id, lf_mp_id, product_code, category, rechnungsnummer,
                period_from, period_to, rechnung_json, total_netto_eur, total_brutto_eur,
-               due_on)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $19)
+               due_on, rated_charges)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $19, $20)
           ON CONFLICT (malo_id, lf_mp_id, period_from, period_to, product_code, tenant)
               WHERE is_correction = false
                 AND sammelrechnung_id IS NULL
@@ -236,6 +245,7 @@ pub async fn insert_billing_record(
               DO UPDATE
           SET rechnungsnummer = EXCLUDED.rechnungsnummer,
               due_on          = EXCLUDED.due_on,
+              rated_charges   = EXCLUDED.rated_charges,
               category        = EXCLUDED.category,
               rechnung_json   = EXCLUDED.rechnung_json,
               total_netto_eur = EXCLUDED.total_netto_eur,
@@ -292,6 +302,7 @@ pub async fn insert_billing_record(
     .bind(&z.satz_ct)
     .bind(&z.betrag_eur)
     .bind(rec.due_on)
+    .bind(sqlx::types::Json(rec.rated_charges))
     .fetch_optional(executor)
     .await
     .map_err(|e| {
@@ -491,28 +502,79 @@ pub async fn list_billing_records(
     .context("list_billing_records")
 }
 
-/// Advance a record to `dispatched` inside the caller's transaction, right after
-/// its CloudEvent is enqueued.
-///
-/// Persist-before-dispatch guarantees the enqueued CE will reach the ERP (retry +
-/// DLQ), so once it is on its way the invoice is final: advancing `outcome` past
-/// `'generated'` activates the `insert_billing_record` overwrite guard (a re-run
-/// of the same period is refused → correction path). Idempotent — re-stamping a
-/// dispatched row is a no-op UPDATE.
+/// Freeze the issued line identities under the draft's row lock. A retry returns no lines.
 pub async fn mark_dispatched_tx(
-    executor: impl sqlx::PgExecutor<'_>,
+    tx: &mut sqlx::PgConnection,
     id: Uuid,
-) -> anyhow::Result<()> {
+) -> crate::error::BillingResult<Option<Vec<serde_json::Value>>> {
+    let draft: Option<(String, sqlx::types::Json<Vec<serde_json::Value>>)> =
+        sqlx::query_as("SELECT tenant, rated_charges FROM billing_records WHERE id = $1 AND outcome = 'generated' FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((tenant, sqlx::types::Json(mut charges))) = draft else {
+        return Ok(None);
+    };
+    let refs: Vec<_> = charges
+        .iter()
+        .filter(|line| line.get("corrects").is_none())
+        .filter_map(|line| line["client_reference"].as_str())
+        .collect();
+    if !refs.is_empty() {
+        // A subscriber has already consumed the original reference and its reversal.
+        let cancelled: Vec<String> = sqlx::query_scalar(
+            "SELECT c.client_reference FROM billing_charge_references c
+             JOIN billing_records b ON b.id = c.record_id
+             WHERE c.tenant = $1 AND c.client_reference = ANY($2) AND b.outcome = 'cancelled'",
+        )
+        .bind(&tenant)
+        .bind(refs)
+        .fetch_all(&mut *tx)
+        .await?;
+        let cancelled: std::collections::HashSet<_> = cancelled.into_iter().collect();
+        for line in &mut charges {
+            if let Some(reference) = line["client_reference"].as_str()
+                && cancelled.contains(reference)
+            {
+                crate::rating::reissue(line, id)?;
+            }
+        }
+    }
+    if !charges.is_empty() {
+        let inserted = sqlx::query(
+            "WITH lines AS (
+                 SELECT * FROM jsonb_to_recordset($3) AS c(client_reference text, corrects text)
+             )
+             INSERT INTO billing_charge_references (tenant, record_id, client_reference, corrects)
+             SELECT $1, $2, client_reference, corrects FROM lines
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM lines l WHERE l.corrects IS NOT NULL AND NOT EXISTS (
+                     SELECT 1 FROM billing_charge_references original
+                     WHERE original.tenant = $1 AND original.client_reference = l.corrects
+                       AND original.corrects IS NULL))
+             ORDER BY client_reference",
+        )
+        .bind(&tenant)
+        .bind(id)
+        .bind(sqlx::types::Json(&charges))
+        .execute(&mut *tx)
+        .await?;
+        if inserted.rows_affected() == 0 {
+            return Err(crate::error::BillingError::unprocessable(
+                "RATED_ORIGINAL_INVALID",
+                "A correction must reference an original charge issued in this tenant.",
+            ));
+        }
+    }
     sqlx::query(
-        r"UPDATE billing_records
-          SET outcome = 'dispatched', dispatched_at = now(), updated_at = now()
-          WHERE id = $1 AND outcome = 'generated'",
+        "UPDATE billing_records SET rated_charges = $2, outcome = 'dispatched',
+                 dispatched_at = now(), updated_at = now() WHERE id = $1",
     )
     .bind(id)
-    .execute(executor)
-    .await
-    .context("mark_dispatched_tx")?;
-    Ok(())
+    .bind(sqlx::types::Json(&charges))
+    .execute(tx)
+    .await?;
+    Ok(Some(charges))
 }
 
 /// Attach the EN 16931 semantic model to a record in the caller's transaction.
@@ -682,8 +744,8 @@ pub async fn insert_correction_record(
         r"INSERT INTO billing_records
               (tenant, malo_id, lf_mp_id, product_code, category, rechnungsnummer,
                period_from, period_to, rechnung_json, total_netto_eur, total_brutto_eur,
-               is_correction, original_record_id, correction_reason)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, TRUE, $12, $13)
+               is_correction, original_record_id, correction_reason, rated_charges)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, TRUE, $12, $13, $14)
           RETURNING id",
     )
     .bind(rec.tenant)
@@ -699,6 +761,7 @@ pub async fn insert_correction_record(
     .bind(rec.total_brutto_eur)
     .bind(original_record_id)
     .bind(correction_reason)
+    .bind(sqlx::types::Json(rec.rated_charges))
     .fetch_one(&mut *executor)
     .await
     .map_err(|e| {
@@ -706,6 +769,7 @@ pub async fn insert_correction_record(
             .as_database_error()
             .and_then(sqlx::error::DatabaseError::constraint)
         {
+            Some("br_corrections") => InsertError::AlreadyCorrected,
             Some("br_unique_rechnungsnummer") => {
                 InsertError::DuplicateRechnungsnummer(rec.rechnungsnummer.to_owned())
             }
@@ -766,6 +830,7 @@ pub async fn insert_sammelrechnung_record(
     period_from: Date,
     period_to: Date,
     rechnung_json: &serde_json::Value,
+    rated_charges: &[serde_json::Value],
     total_netto_eur: Decimal,
     total_brutto_eur: Decimal,
 ) -> Result<Uuid, InsertError> {
@@ -773,6 +838,7 @@ pub async fn insert_sammelrechnung_record(
     insert_billing_record(
         executor,
         &NewBillingRecord {
+            rated_charges,
             tenant,
             malo_id: subject_id,
             lf_mp_id,
@@ -1100,7 +1166,7 @@ pub async fn settled_vpp_dispatches(
         return Ok(std::collections::HashSet::new());
     }
     let rows: Vec<String> = sqlx::query_scalar(
-        "SELECT tx_id FROM vpp_dispatch_ledger WHERE tenant = $1 AND tx_id = ANY($2)",
+        "SELECT tx_id FROM vpp_dispatch_ledger WHERE tenant = $1 AND tx_id = ANY($2) AND NOT pending_manual",
     )
     .bind(tenant)
     .bind(tx_ids)
@@ -1110,25 +1176,41 @@ pub async fn settled_vpp_dispatches(
     Ok(rows.into_iter().collect())
 }
 
-/// Record a processed VPP dispatch for idempotency.
+/// How billing handles a confirmed dispatch.
+pub enum DispatchReceipt {
+    Excluded,
+    AwaitingManualSettlement,
+    Settled(Uuid),
+}
+
+/// Record a receipt. A settlement may commit only if it acquires the dispatch.
+#[must_use = "a settlement may commit only after a successful claim"]
 pub async fn record_vpp_dispatch(
     executor: impl sqlx::PgExecutor<'_>,
     tx_id: &str,
     tenant: &str,
-    record_id: Option<Uuid>,
-) -> anyhow::Result<()> {
-    sqlx::query(
-        r"INSERT INTO vpp_dispatch_ledger (tx_id, tenant, record_id)
-          VALUES ($1, $2, $3)
-          ON CONFLICT (tx_id, tenant) DO NOTHING",
+    receipt: DispatchReceipt,
+) -> anyhow::Result<bool> {
+    let (record_id, pending_manual) = match receipt {
+        DispatchReceipt::Excluded => (None, false),
+        DispatchReceipt::AwaitingManualSettlement => (None, true),
+        DispatchReceipt::Settled(id) => (Some(id), false),
+    };
+    let result = sqlx::query(
+        r"INSERT INTO vpp_dispatch_ledger AS ledger (tx_id, tenant, record_id, pending_manual)
+          VALUES ($1, $2, $3, $4)
+          ON CONFLICT (tx_id, tenant) DO UPDATE
+          SET record_id = EXCLUDED.record_id, pending_manual = FALSE
+          WHERE ledger.pending_manual AND EXCLUDED.record_id IS NOT NULL",
     )
     .bind(tx_id)
     .bind(tenant)
     .bind(record_id)
+    .bind(pending_manual)
     .execute(executor)
     .await
     .context("record_vpp_dispatch")?;
-    Ok(())
+    Ok(result.rows_affected() == 1)
 }
 
 // ── §40b EnWG billing-run + Abrechnungsinformation logs ───────────────────────

@@ -105,7 +105,7 @@
 //! [`EivModule`]: `redispatch-eiv-planungsdaten`, `-nichtbeanspruchbarkeit`,
 //! `-stammdaten`, `-kostenblatt` and `-abruf`.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 #![warn(clippy::pedantic)]
 
 pub mod ack_forward;

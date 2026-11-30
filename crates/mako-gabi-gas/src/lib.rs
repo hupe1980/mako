@@ -55,7 +55,7 @@
 //! - Note: BK7-06-067 is the original **GeLi Gas** ruling, not GaBi Gas
 //! - **DVGW G 685** — technical rules for gas metering and allocation
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 #![warn(clippy::pedantic, clippy::must_use_candidate)]
 #![expect(
     clippy::module_name_repetitions,
@@ -96,21 +96,9 @@ pub mod mehr_mindermengen;
 // ── Domain re-exports ─────────────────────────────────────────────────────────
 
 pub use domain::{
-    AllokationsSerie,
-    Bilanzkreis,
-    DeliveryPoint,
-    DeliveryPointDirection,
-    GasBeschaffenheit,
-    GasBeschaffenheitValidationError,
-    GasDay,
-    GasImbalanceSaldo,
-    GasQualityClass,
-    GasQualityFlag,
-    GasQuantity,
-    ImbalanceDirection as GasImbalanceDirection,
-    NominationQuantity,
-    // CloudEvent type constants (de.mako.gabi.*)
-    cloud_events as gabi_cloud_events,
+    AllokationsSerie, Bilanzkreis, DeliveryPoint, DeliveryPointDirection, GasBeschaffenheit,
+    GasBeschaffenheitValidationError, GasDay, GasImbalanceSaldo, GasQualityClass, GasQualityFlag,
+    GasQuantity, ImbalanceDirection as GasImbalanceDirection, NominationQuantity,
 };
 pub use portfolio::{ConservationViolation, GasMarketRole, GasPortfolioBalance, PortfolioPosition};
 

@@ -1,6 +1,7 @@
 //! Quality scoring: assessments, per-batch reports and retroactive rescoring.
 
 use super::*;
+use crate::calendar::as_time;
 
 // ── Quality assessments ─────────────────────────────────────────────────
 
@@ -453,7 +454,7 @@ fn score_one_register(
     let zero_run_length = report
         .findings()
         .filter(|f| f.rule == Rule::ZeroRun)
-        .map(|f| slots_of(f.from, f.to))
+        .map(|f| slots_of(as_time(f.from), as_time(f.to)))
         .max()
         .unwrap_or(0);
 
@@ -673,7 +674,7 @@ mod quality_tests {
 
     fn make_interval(from: OffsetDateTime, value_str: &str) -> metering::MeterInterval {
         metering::MeterInterval::quarter_hour(
-            from,
+            crate::calendar::as_timestamp(from).unwrap(),
             Decimal::from_str_exact(value_str).unwrap(),
             metering::QualityFlag::Measured,
         )

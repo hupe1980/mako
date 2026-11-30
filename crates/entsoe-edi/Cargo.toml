@@ -1,0 +1,24 @@
+[package]
+name = "entsoe-edi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "ENTSO-E ESS 2.3 schedule documents for German intra-area electricity trades"
+keywords = ["entsoe", "ess", "electricity", "edi"]
+categories = ["encoding"]
+
+[dependencies]
+jiff = { version = "1", default-features = false, features = ["std", "static"] }
+rubo4e = { version = "0.15", default-features = false, features = ["identifiers"] }
+thiserror.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+roxmltree = "0.21"
+
+[lints]
+workspace = true

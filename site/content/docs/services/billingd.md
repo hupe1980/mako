@@ -19,6 +19,18 @@ customer from `vertragd`. Given the same inputs a run produces the same
 
 ---
 
+## Rated charges
+
+Preview returns one `rated-charge@1` document per priced line in `rated_charges`. Each carries the signed net amount, supply period, tax category, source and evidence digest. Issuance publishes the same lines on `de.mako.billing.charge.rated`. The subject identifies the line and the partition key identifies its settlement source. A held invoice publishes on release.
+
+| Operation | Effect on rated charges |
+|---|---|
+| Standalone Storno | Reverse each booked line. |
+| Replacement | Emit the difference from the preceding valuation. Each `corrects` names an original issued line in the same tenant. |
+| Revised reading | Keep the booked VAT rate for matching taxable lines. A change of tax category reverses the old line and opens a new one. |
+
+Line references are unique per tenant. Quantity and price appear together when their exact product equals the net amount. Calendar fees use the agreed tariff times the share of active days. A recurring share converts once to decimal working precision. A product or correction difference that exceeds decimal precision stops issuance with HTTP 422 (`RATED_PRODUCT_UNREPRESENTABLE` or `RATED_DIFFERENCE_UNREPRESENTABLE`).
+
 ## The `energy-billing` engine
 
 The arithmetic lives in the pure **`energy-billing`** crate (no I/O, no async):
@@ -55,7 +67,7 @@ the engine's `Tax` and `Abschlag` positions are not wire positions
 (`BillingPosition::is_rechnungsposition`). `Info` positions stay — they carry
 `net_eur == 0` and the § 40 EnWG Zählerstand and Brennwert lines.
 
-**One rounding point per line.** The engine computes to 10⁻⁵ EUR;
+**One rounding point per invoice line.** Rating retains the priced amount.
 `Invoice::from_positions` rounds each position's net to the cent **once**
 (kaufmännisch, DIN 1333, `RoundingStrategy::MidpointAwayFromZero`), and the BO4E
 `Rechnung`, the EN 16931 model and the tax breakdown are all derived from those
@@ -105,7 +117,7 @@ Energiesteuer rate.
 | `EEG` | LF-side feed-in Gutschrift (Vergütung, Marktprämie) |
 | `EINSPEISUNG` | Direktvermarktung: Marktwert − Vermarktungsgebühr |
 | `HEMS` · `EMOBILITY` · `ENERGIEDIENSTLEISTUNG` | Platform/operating fees plus per-event or per-kWh charges |
-| `SHARING` | A `STROM` supply under `strom`, and the § 42c Energy-Sharing credit on the allocation `edmd` serves for the MaLo (`/api/v1/sharing/participants/{malo_id}/allocation`); a missing allocation returns `SHARING_ALLOCATION_MISSING`. A missing quarter or wrong interval count returns `SHARING_ALLOCATION_INCOMPLETE`. Other agreement refusals return `SHARING_ALLOCATION_REFUSED`. A complete zero allocation is valid |
+| `SHARING` | A `STROM` supply plus a credit for edmd’s allocation. Record the plant MeLo in the contract component’s `sharing_community_id`. Billing checks the plant, participant, exact bounds and quarter count. A measured zero is billable. edmd refusals retain their code and fields. |
 
 `productd`'s `BUNDLE` is decomposed into its components; it never appears as a
 billed category. `Product` deserialises from productd's JSON on the
@@ -571,8 +583,13 @@ The negated document crosses the same
 [`ensure_conformant`](@/docs/architecture/domain-model.md#the-bo4e-gate) gate as
 an invoice; the § 41e VPP-Gutschrift does too.
 
-Cancelling **releases the period**: call `/calculate` again for the corrected
-amounts, which draws the next `RE` number. A second Storno is
+For a revised reading, send `reason` and `replacement` to the correction endpoint.
+The replacement takes the same inputs as `/calculate` for the original issuer and
+period. The response contains the new invoice and its full `correction` document.
+Send the replacement via `/{id}/versenden` to queue both documents, cancellation first.
+Both financial records commit together. A failed calculation or a risk hold leaves the issued invoice
+in force. For a further reading, correct the replacement’s `id`. A cancellation
+with only `reason` releases the period for a separate calculation. A second Storno is
 `409 ALREADY_CANCELLED`; a record never issued is `409 NOT_YET_ISSUED` (no
 receivable stands behind it — re-bill or release it). The original's content is
 never modified; both documents stay for **eight years** (§ 147 Abs. 3 AO, from
@@ -609,7 +626,7 @@ Either takes the record off the queue.
 
 ## E-invoicing (EN 16931)
 
-At bill time `Invoice::to_en16931(spec, seller, buyer)` builds the EN 16931
+At bill time `Invoice::to_en16931(profile, seller, buyer)` builds the EN 16931
 model from the rounded lines and billingd stores it in
 `billing_records.en16931_json`.
 
@@ -640,9 +657,16 @@ profile whose rules ran — and on success emits
 included so the bases sum to the net.
 
 BO4E `steuerbetraege` come from `tax_subtotals_of` over the same lines and are
-derived, never stored. Reverse charge (`steuerart = Rcv`, § 13b Abs. 2 Nr. 5
-lit. b UStG) follows the customer master (`vertragd
-kunden.stromwiederverkaeufer`); a request flag cannot switch it off.
+derived, never stored. For domestic electricity reverse charge, billingd checks the issuer’s and recipient’s reseller evidence. The BMF describes both parties’ status and the USt 1 TH form. [BMF, 9 April 2026, section I, para. 1, pp. 1–2](https://www.bundesfinanzministerium.de/Content/DE/Downloads/BMF_Schreiben/Steuerarten/Umsatzsteuer/2026-04-09-Nachweis-USt-1-TH.html)
+
+Configure the issuer’s documents by MP-ID. Record the recipient’s `electricity_reseller_evidence` on the customer in vertragd. Each entry has a document reference and two inclusive dates.
+
+```toml
+[electricity_reseller_issuers]
+"9910000000002" = [{ reference = "VAT-2026-04", valid_from = "2026-01-01", valid_until = "2026-12-31" }]
+```
+
+Set `recipient_electricity_reseller` on a calculation to request the treatment explicitly. The customer’s `stromwiederverkaeufer` flag also requests it for electricity. Preview and issuance require evidence covering each billed supply leg. Adjacent renewals count. If billingd cannot read the electricity contract, it stops with `502 UPSTREAM_UNAVAILABLE`. A gap in the evidence returns `422 RESELLER_EVIDENCE_REQUIRED`. Its `evidence` array names the issuer, recipient or both, with the reason. No invoice is booked.
 
 | Rate | Case |
 |---|---|
@@ -912,29 +936,21 @@ channel and is recorded, not paid.
    event_types = ["de.mako.vpp.dispatch.confirmed"]
    ```
 
-`flexibility_kwh = max_power_kw × (execution_time_until − execution_time_from) /
-3600`; without an end time billingd assumes **15 minutes** — an operating
-default, not a statutory minimum.
+Automatic settlement requires decimal `max_power_kw` and a bounded execution window. Billing multiplies the stated power by the elapsed hours. A missing or invalid input returns `422 DISPATCH_EVIDENCE_INVALID` and leaves the dispatch available for correction.
 
 The Gutschrift has `category = "VPP"`, `product_code = "VPP_{vpp_id}"`,
 `rechnungsart = GUTSCHRIFT`, one `vpp_dispatch` credit position (legal basis `§
 41e EnWG, Art. 17 RL (EU) 2019/944, VPP-Vertrag`), `zusatzAttribute` `vpp_id`,
-`tx_id`, `sr_id`, `flexibility_kwh`, and a `VG` number; VAT runs through
-`MwStProvider` at the period's statutory rate
+`tx_id`, `sr_id`, `flexibility_kwh`, and a `VG` number; VAT uses the period's statutory rate
 (`try_regulatory_rates_for_period`, category `VPP`) on both the webhook and the
 manual run. Neither the Aggregatorvertrag nor the request body carries a VAT
 rate — a body naming `mwst_rate_override` is refused — and a manual period
 straddling a USt Stichtag is refused `422` `ZEITRAUM_UEBERSCHREITET_SATZGRENZE`
 with its `stichtage`.
 
-`vpp_dispatch_ledger (tx_id, tenant, record_id)` records each `tx_id` once and
-is shared by the webhook and `POST /api/v1/billing/vpp/{vpp_id}`: a manual
-`dispatch_events[]` entry with a `tx_id` already settled is reported
-`skipped_already_settled`. A retried delivery answers `202`.
+The webhook and manual endpoint share one dispatch ledger. Supply a distinct, nonempty `tx_id` for each manual dispatch. The response counts previously settled IDs in `skipped_already_settled`. If a concurrent settlement wins, retry the batch after `409 DISPATCH_ALREADY_SETTLED`. A repeated webhook delivery answers `202`.
 
-An event with neither `data.tx_id` nor a CloudEvent `id` is `400`. Without
-auto-billing or a contract the dispatch is recorded in the ledger without a
-document. agentd's `vpp-billing-agent` checks completeness, arithmetic and the
+An event with neither `data.tx_id` nor a CloudEvent `id` is `400`. With automatic billing disabled, an eligible dispatch stays available for manual settlement under the same ID. A dispatch without a contract is recorded as excluded. agentd's `vpp-billing-agent` checks completeness, arithmetic and the
 Art. 17 audit fields.
 
 ---
@@ -1113,7 +1129,7 @@ Prompts: `order-to-cash`, `preview-invoice`, `check-dynamic-tariff`,
 | `unbilled_periods` | Refused periods keyed by tenant, issuer, MaLo and dates. `unbilled_period_status` derives settlement from live issued supply invoices. |
 | `billing_discovery` · `billing_discovery_issuers` | Attempt, coverage window, source outcome and each enumerated issuer’s results |
 | `invoice_number_series` | `(tenant, series, year)` → `last_value`, allocated by upsert under a row lock |
-| `vpp_dispatch_ledger` | `tx_id` (PK), `tenant`, `record_id` |
+| `vpp_dispatch_ledger` | One receipt per `(tenant, tx_id)`. `pending_manual` admits a manual settlement and `record_id` identifies the issued credit. |
 | `billing_run_log` | Monthly sweep audit |
 | `abrechnungsinfo_log` | § 40b Abs. 3 claims |
 

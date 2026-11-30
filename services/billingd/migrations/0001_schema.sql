@@ -85,6 +85,7 @@ CREATE TABLE billing_records (
 
     -- Full rubo4e::current::Rechnung JSONB (§ 14b UStG / § 147 AO: 8 years)
     rechnung_json       JSONB       NOT NULL,
+    rated_charges       JSONB       NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(rated_charges) = 'array'),
     bo4e_version        TEXT        NOT NULL DEFAULT '202607.1.0',
     -- EN 16931 semantic invoice model (serde JSON) — the source for XRechnung /
     -- CII / PEPPOL-UBL rendering, mapped at bill time with full per-line VAT.
@@ -138,6 +139,8 @@ CREATE TABLE billing_records (
 
     -- Correction invoice fields (§ 147 AO / GoBD Stornorechnung / Korrekturrechnung)
     is_correction       BOOLEAN     NOT NULL DEFAULT false,
+    rating_basis        JSONB CHECK (jsonb_typeof(rating_basis) = 'object'),
+    replaces_record_id  UUID UNIQUE REFERENCES billing_records(id),
     original_record_id  UUID        REFERENCES billing_records(id) ON DELETE SET NULL,
     correction_reason   TEXT,
 
@@ -235,6 +238,18 @@ COMMENT ON COLUMN billing_records.template_hash IS
 CREATE UNIQUE INDEX br_unique_rechnungsnummer
     ON billing_records (tenant, rechnungsnummer);
 
+-- Subscribers book each tenant's line reference once, even after outbox retention.
+CREATE TABLE billing_charge_references (
+    tenant TEXT NOT NULL,
+    client_reference TEXT NOT NULL,
+    record_id UUID NOT NULL REFERENCES billing_records(id) ON DELETE CASCADE,
+    corrects TEXT,
+    PRIMARY KEY (tenant, client_reference),
+    CONSTRAINT charge_distinct_original CHECK (corrects <> client_reference),
+    CONSTRAINT charge_original FOREIGN KEY (tenant, corrects)
+        REFERENCES billing_charge_references(tenant, client_reference)
+);
+
 -- One live original per (malo, lf, period, product, tenant).
 --
 -- Corrections, per-MaLo children of a bundle and cancelled periods are
@@ -272,6 +287,9 @@ CREATE OR REPLACE FUNCTION billing_records_immutable_after_issue() RETURNS trigg
 BEGIN
     IF OLD.outcome <> 'generated' AND (
            NEW.rechnung_json IS DISTINCT FROM OLD.rechnung_json
+        OR NEW.rating_basis IS DISTINCT FROM OLD.rating_basis
+        OR NEW.replaces_record_id IS DISTINCT FROM OLD.replaces_record_id
+        OR NEW.rated_charges IS DISTINCT FROM OLD.rated_charges
         OR (OLD.seal_sha256 IS NOT NULL AND NEW.seal_sha256 IS DISTINCT FROM OLD.seal_sha256)
         OR (OLD.verify_token_sha256 IS NOT NULL
             AND NEW.verify_token_sha256 IS DISTINCT FROM OLD.verify_token_sha256)
@@ -295,7 +313,7 @@ CREATE INDEX br_outcome       ON billing_records (outcome, lf_mp_id);
 CREATE INDEX br_review_queue  ON billing_records (tenant, risk_score DESC)
     WHERE risk_band IN ('REVIEW','HELD') AND released_at IS NULL AND reviewed_at IS NULL;
 -- Correction chain lookup
-CREATE INDEX br_corrections   ON billing_records (original_record_id)
+CREATE UNIQUE INDEX br_corrections   ON billing_records (original_record_id)
     WHERE is_correction = true;
 -- Sammelrechnung group
 CREATE INDEX br_sammel_group  ON billing_records (sammelrechnung_id)
@@ -474,6 +492,7 @@ CREATE TABLE vpp_dispatch_ledger (
     tenant          TEXT        NOT NULL,
     -- The billing_records row generated for this dispatch, when one was.
     record_id       UUID        REFERENCES billing_records(id) ON DELETE SET NULL,
+    pending_manual  BOOLEAN     NOT NULL DEFAULT FALSE CHECK (NOT pending_manual OR record_id IS NULL),
     processed_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (tx_id, tenant)
 );

@@ -20,6 +20,7 @@
 //! content rules cannot run on it, and that is a finding of its own rather
 //! than a clean report.
 
+use crate::calendar::{as_time, as_timestamp};
 use metering::series::SeriesError;
 use metering::vee::validation::{Finding, Report, Rule, Rules, Severity, validate};
 use metering::{DayBoundary, MeterInterval, Period, Resolution, Series, Sparte};
@@ -88,8 +89,10 @@ impl SeriesDefect {
             Self::Structure(SeriesError::Duplicate { from })
             | Self::Structure(SeriesError::Misaligned { from, .. })
             | Self::Structure(SeriesError::OutOfRange { from })
-            | Self::Structure(SeriesError::MixedChannels { from }) => vec![*from],
-            Self::Structure(SeriesError::Overlap { earlier, later }) => vec![*earlier, *later],
+            | Self::Structure(SeriesError::MixedChannels { from }) => vec![as_time(*from)],
+            Self::Structure(SeriesError::Overlap { earlier, later }) => {
+                vec![as_time(*earlier), as_time(*later)]
+            }
             Self::Structure(_) => Vec::new(),
         }
     }
@@ -140,8 +143,8 @@ pub fn covering_periods(
     if from >= to {
         return None;
     }
-    let first = boundary.day_of(from)?;
-    let last = boundary.day_of(to - Duration::nanoseconds(1))?;
+    let first = boundary.day_of(as_timestamp(from).ok()?)?;
+    let last = boundary.day_of(as_timestamp(to - Duration::nanoseconds(1)).ok()?)?;
     if first == last {
         return Some(vec![boundary.day(first)?]);
     }
@@ -169,9 +172,9 @@ pub struct WindowReport {
     /// One entry per covering calendar period.
     pub periods: Vec<PeriodReport>,
     /// The window's start.
-    pub from: OffsetDateTime,
+    pub from: metering::prelude::Timestamp,
     /// The window's end (exclusive).
-    pub to: OffsetDateTime,
+    pub to: metering::prelude::Timestamp,
     /// The series' grid.
     pub resolution: Resolution,
     /// Delivered time (any quality) inside the window.
@@ -213,7 +216,7 @@ impl WindowReport {
     /// rounded kaufmännisch to two places.
     #[must_use]
     pub fn coverage_pct(&self) -> Decimal {
-        let expected = (self.to - self.from).whole_seconds();
+        let expected = (self.to - self.from).as_secs();
         if expected <= 0 {
             return Decimal::ZERO;
         }
@@ -261,8 +264,17 @@ pub fn validate_window(
             .collect();
         // A subset of a series is a series on the same grid.
         let part = Series::new(series.resolution(), boundary, inside).ok()?;
-        let mut report = validate(&part, &Rules::new(sparte, period, now, capacity_kw));
-        clip_report(&mut report, boundary, series.resolution(), from, to);
+        let mut report = validate(
+            &part,
+            &Rules::new(sparte, period, as_timestamp(now).ok()?, capacity_kw),
+        );
+        clip_report(
+            &mut report,
+            boundary,
+            series.resolution(),
+            as_timestamp(from).ok()?,
+            as_timestamp(to).ok()?,
+        );
         out.push(PeriodReport {
             series: part,
             report,
@@ -270,12 +282,12 @@ pub fn validate_window(
     }
     let covered = series
         .iter()
-        .map(|iv| (iv.to().min(to) - iv.from().max(from)).max(Duration::ZERO))
+        .map(|iv| (as_time(iv.to()).min(to) - as_time(iv.from()).max(from)).max(Duration::ZERO))
         .fold(Duration::ZERO, |sum, d| sum + d);
     Some(WindowReport {
         periods: out,
-        from,
-        to,
+        from: as_timestamp(from).ok()?,
+        to: as_timestamp(to).ok()?,
         resolution: series.resolution(),
         covered,
     })
@@ -291,8 +303,8 @@ pub fn clip_report(
     report: &mut Report,
     boundary: DayBoundary,
     resolution: Resolution,
-    from: OffsetDateTime,
-    to: OffsetDateTime,
+    from: metering::prelude::Timestamp,
+    to: metering::prelude::Timestamp,
 ) {
     report.findings.retain(|f| f.from < to && f.to > from);
     for f in &mut report.findings {
@@ -316,8 +328,8 @@ pub fn clip_report(
 fn count_slots(
     boundary: DayBoundary,
     resolution: Resolution,
-    from: OffsetDateTime,
-    to: OffsetDateTime,
+    from: metering::prelude::Timestamp,
+    to: metering::prelude::Timestamp,
 ) -> u32 {
     let mut n = 0_u32;
     let mut cursor = boundary.bucket(from, resolution);
@@ -352,7 +364,7 @@ mod tests {
         (0..n)
             .map(|i| {
                 MeterInterval::quarter_hour(
-                    from + Duration::minutes(15 * i),
+                    as_timestamp(from + Duration::minutes(15 * i)).unwrap(),
                     dec!(1) + Decimal::new(i, 2),
                     QualityFlag::Measured,
                 )

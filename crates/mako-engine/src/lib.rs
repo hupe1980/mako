@@ -76,7 +76,7 @@
 //! | [`payload`] | Typed outbound payloads (`AperakPayload`, …) shared by producer and renderer |
 //! | [`driver`] | `WorkflowDriver` — a workflow registered once, by type, under its name |
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 #![warn(clippy::pedantic)]
 #![expect(
     clippy::module_name_repetitions,

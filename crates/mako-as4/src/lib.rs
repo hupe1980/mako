@@ -43,7 +43,7 @@
 //! assert_eq!(Service::from_uri(Service::Redispatch.uri()), Some(Service::Redispatch));
 //! ```
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 pub mod action;
 pub mod constants;

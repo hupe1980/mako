@@ -132,6 +132,8 @@ pub struct CreateKomponenteInput {
     /// `ZF9` and nowhere else.
     #[serde(default)]
     pub enfg_grund: Option<String>,
+    /// Plant MeLo named by the sharing agreement.
+    pub sharing_community_id: Option<rubo4e::identifiers::MeloId>,
     pub fulfillment_data: Option<serde_json::Value>,
     /// The § 14a EnWG modules the customer chose with this Strom component,
     /// recorded from its Lieferbeginn.
@@ -249,7 +251,7 @@ impl CreateKomponenteInput {
     }
 }
 
-/// The Kunde `kunden_id` as a GeLi Gas Anmeldung names him; `standort` is the
+/// The Kunde `customer_id` as a GeLi Gas Anmeldung names him; `standort` is the
 /// contract's supply address, his Korrespondenzanschrift where he has none of
 /// his own (see [`domain::utilmd_kunde`]). `None` when there is no such Kunde.
 ///
@@ -258,7 +260,7 @@ impl CreateKomponenteInput {
 /// Propagates storage errors.
 pub async fn kunde_anmeldedaten(
     conn: &mut sqlx::PgConnection,
-    kunden_id: Uuid,
+    customer_id: Uuid,
     tenant: &str,
     standort: Option<&mako_markt::bo4e::Bo4e<rubo4e::current::Adresse>>,
 ) -> Result<Option<KundeAnmeldedaten>> {
@@ -266,7 +268,7 @@ pub async fn kunde_anmeldedaten(
         "SELECT haushaltskunde, geschaeftspartner, person FROM kunden
              WHERE id=$1 AND tenant=$2",
     )
-    .bind(kunden_id)
+    .bind(customer_id)
     .bind(tenant)
     .fetch_optional(&mut *conn)
     .await?;
@@ -409,15 +411,15 @@ pub struct InsertedVertrag {
 ///
 /// Propagates storage errors.
 pub async fn insert_rahmenvertrag(
-    pool: &PgPool,
-    kunden_id: Uuid,
+    pool: impl sqlx::PgExecutor<'_>,
+    customer_id: Uuid,
     tenant: &str,
     input: &CreateRahmenvertragInput,
 ) -> Result<Uuid> {
     let id = Uuid::new_v4();
     let row = sqlx::query(
         "INSERT INTO rahmenvertraege
-         (id,kunden_id,tenant,gueltig_von,gueltig_bis,
+         (id,customer_id,tenant,gueltig_von,gueltig_bis,
           kuendigungsfrist_monate,auto_renewal,renewal_monate,
           preisanpassungsformel,portfolio_rabatt_prozent,
           rechnungsstellung,sammelrechnung_intervall,erp_rahmenvertrag_id,angebot_id,notizen)
@@ -427,7 +429,7 @@ pub async fn insert_rahmenvertrag(
          RETURNING id",
     )
     .bind(id)
-    .bind(kunden_id)
+    .bind(customer_id)
     .bind(tenant)
     .bind(input.gueltig_von)
     .bind(input.gueltig_bis)
@@ -491,13 +493,13 @@ pub async fn list_all_rahmenvertraege(
 /// Propagates storage errors.
 pub async fn list_rahmenvertraege_by_kunde(
     pool: &PgPool,
-    kunden_id: Uuid,
+    customer_id: Uuid,
     tenant: &str,
 ) -> Result<Vec<RahmenvertragRow>> {
     Ok(sqlx::query_as(
-        "SELECT * FROM rahmenvertraege WHERE kunden_id=$1 AND tenant=$2 ORDER BY gueltig_von DESC",
+        "SELECT * FROM rahmenvertraege WHERE customer_id=$1 AND tenant=$2 ORDER BY gueltig_von DESC",
     )
-    .bind(kunden_id)
+    .bind(customer_id)
     .bind(tenant)
     .fetch_all(pool)
     .await?)
@@ -535,7 +537,7 @@ pub async fn list_rahmenvertrag_malos(
                  vv.standort_bezeichnung, ku.kundentyp
           FROM vertragskomponenten k
           JOIN versorgungsvertraege vv ON vv.id = k.vertrag_id
-          JOIN kunden ku               ON ku.id = vv.kunden_id
+          JOIN kunden ku               ON ku.id = vv.customer_id
           LEFT JOIN LATERAL (
               SELECT product_code FROM komponenten_produkte
                WHERE komp_id = k.id AND gueltig_von <= heute()
@@ -593,14 +595,14 @@ pub async fn list_versorgungsvertraege_by_rahmenvertrag(
 /// lacks a contract fact (see [`CreateKomponenteInput::gas_anmeldung`]).
 pub async fn insert_versorgungsvertrag(
     pool: &PgPool,
-    kunden_id: Uuid,
+    customer_id: Uuid,
     tenant: &str,
     lf_mp_id: &str,
     input: &CreateVersorgungsvertragInput,
 ) -> Result<InsertedVertrag> {
     let mut tx = pool.begin().await?;
     let inserted =
-        insert_versorgungsvertrag_tx(&mut tx, kunden_id, tenant, lf_mp_id, input, None).await?;
+        insert_versorgungsvertrag_tx(&mut tx, customer_id, tenant, lf_mp_id, input, None).await?;
     tx.commit().await?;
     Ok(inserted)
 }
@@ -618,7 +620,7 @@ pub async fn insert_versorgungsvertrag(
 /// Propagates storage errors.
 pub async fn insert_versorgungsvertrag_tx(
     tx: &mut sqlx::PgConnection,
-    kunden_id: Uuid,
+    customer_id: Uuid,
     tenant: &str,
     lf_mp_id: &str,
     input: &CreateVersorgungsvertragInput,
@@ -627,7 +629,7 @@ pub async fn insert_versorgungsvertrag_tx(
     let id = Uuid::new_v4();
     let row = sqlx::query(
         "INSERT INTO versorgungsvertraege
-         (id,kunden_id,rahmenvertrag_id,tenant,kundentyp,vertragsart,bundle_code,
+         (id,customer_id,rahmenvertrag_id,tenant,kundentyp,vertragsart,bundle_code,
           vertragsbeginn,vertragsende,kuendigungsfrist_monate,
           preisgarantie_bis,abrechnungszyklus,auto_renewal,renewal_monate,
           standort_bezeichnung,standort_adresse,zahlungsziel_tage,erp_contract_id,notizen,
@@ -636,10 +638,10 @@ pub async fn insert_versorgungsvertrag_tx(
                  $21,$22,$23)
          ON CONFLICT (tenant,erp_contract_id) WHERE erp_contract_id IS NOT NULL
            DO UPDATE SET updated_at=now()
-         RETURNING id, vertrags_nr, id = $1 AS is_new_insert",
+         RETURNING id, vertrags_nr, created_at, id = $1 AS is_new_insert",
     )
     .bind(id)
-    .bind(kunden_id)
+    .bind(customer_id)
     .bind(input.rahmenvertrag_id)
     .bind(tenant)
     .bind(&input.kundentyp)
@@ -677,7 +679,7 @@ pub async fn insert_versorgungsvertrag_tx(
     let actual_id: Uuid = row.try_get("id")?;
     let vertrags_nr: String = row.try_get("vertrags_nr")?;
     // `id = $1` is true only for a genuine insert; false on conflict.
-    let is_new: bool = row.try_get("is_new_insert").unwrap_or(true);
+    let is_new: bool = row.try_get("is_new_insert")?;
 
     let mut komponenten = Vec::new();
     let mut dispatched = 0usize;
@@ -685,9 +687,14 @@ pub async fn insert_versorgungsvertrag_tx(
     // components is registered at the NB.
     let kunde = if is_new && input.komponenten.iter().any(|k| input.meldet_an(k)) {
         Some(
-            kunde_anmeldedaten(&mut *tx, kunden_id, tenant, input.standort_adresse.as_ref())
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("Kunde {kunden_id} not found"))?,
+            kunde_anmeldedaten(
+                &mut *tx,
+                customer_id,
+                tenant,
+                input.standort_adresse.as_ref(),
+            )
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("Kunde {customer_id} not found"))?,
         )
     } else {
         None
@@ -771,6 +778,21 @@ pub async fn insert_versorgungsvertrag_tx(
                 lieferbeginn: komp.lieferbeginn,
             });
         }
+        if online.is_none() {
+            let created = crate::events::SupplyCreated::new(
+                actual_id,
+                &vertrags_nr,
+                row.try_get("created_at")?,
+                &komponenten,
+            )?;
+            let ce = crate::events::typed_event(actual_id, tenant, &created)?
+                .extension("partitionkey", actual_id.to_string())
+                .extension("causationid", id.to_string())
+                .extension("dataclassification", "confidential")
+                .extension("dataregulation", "GDPR")
+                .extension("datacategory", "standard");
+            mako_service::outbox::enqueue(&mut *tx, &ce).await?;
+        }
         if input.vertragsart.as_deref() == Some("ERSATZVERSORGUNG") {
             ersatzversorgung_begonnen(&mut *tx, tenant, actual_id, input, &komponenten).await?;
         }
@@ -805,7 +827,7 @@ pub async fn vertragsbezug(
     tenant: &str,
 ) -> Result<crate::events::Vertragsbezug> {
     Ok(sqlx::query_as(
-        "SELECT v.id AS vertrag_id, v.vertrags_nr, v.kunden_id, v.erp_contract_id,
+        "SELECT v.id AS vertrag_id, v.vertrags_nr, v.customer_id, v.erp_contract_id,
                 (SELECT b.bestellreferenz FROM bestellungen b
                   WHERE b.vertrag_id = v.id AND b.tenant = v.tenant LIMIT 1) AS bestellreferenz
            FROM versorgungsvertraege v WHERE v.id = $1 AND v.tenant = $2",
@@ -834,7 +856,7 @@ async fn ersatzversorgung_begonnen(
                                                     geschaeftspartner->>'nachname'))), '')
            FROM kunden WHERE id = $1 AND tenant = $2",
     )
-    .bind(vertrag.kunden_id)
+    .bind(vertrag.customer_id)
     .bind(tenant)
     .fetch_optional(&mut *conn)
     .await?
@@ -855,7 +877,16 @@ async fn ersatzversorgung_begonnen(
             kunde_name: kunde_name.clone(),
             quelle: input.eog_quelle.unwrap_or("api").to_owned(),
         };
-        let ce = crate::events::typed_event(vertrag_id, tenant, &payload)?;
+        let ce = crate::events::typed_event(
+            vertrag_id,
+            tenant,
+            &crate::events::EmergencySupplyStarted::from(payload),
+        )?
+        .extension("partitionkey", vertrag_id.to_string())
+        .extension("causationid", vertrag_id.to_string())
+        .extension("dataclassification", "confidential")
+        .extension("dataregulation", "GDPR")
+        .extension("datacategory", "standard");
         mako_service::outbox::enqueue(&mut *conn, &ce).await?;
     }
     Ok(())
@@ -879,9 +910,9 @@ async fn insert_komponente(
           lieferbeginn_anlass,netznutzungsvertrag,netznutzung_zahler,gemeinderabatt_prozent,
           enfg_grundlage,enfg_grund,
           vorversorger_mp_id,vorversorger_kundennummer,vollmacht_erteilt_am,vollmacht_referenz,
-          kuendigung_status,kuendigung_zum)
+          kuendigung_status,kuendigung_zum,sharing_community_id)
          SELECT $1,$2,v.tenant,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,
-                $19,$20,$21,$22,$23,$24
+                $19,$20,$21,$22,$23,$24,$25
          FROM versorgungsvertraege v WHERE v.id=$2",
     )
     .bind(id)
@@ -926,6 +957,7 @@ async fn insert_komponente(
             .map(|_| crate::kuendigung_vorversorger::KuendigungStatus::Ausstehend.as_db()),
     )
     .bind(k.kuendigung_beim_vorversorger.as_ref().map(|kv| kv.zum))
+    .bind(k.sharing_community_id.as_deref())
     .execute(&mut *conn)
     .await?;
     // The product a component starts on is its first valid-time slice. Written
@@ -1036,14 +1068,14 @@ pub async fn list_vertraege_by_referenz(
 /// Propagates storage errors.
 pub async fn list_vertraege_by_kunde(
     pool: &PgPool,
-    kunden_id: Uuid,
+    customer_id: Uuid,
     tenant: &str,
 ) -> Result<Vec<VersorgungsvertragRow>> {
     Ok(sqlx::query_as(
-        "SELECT * FROM versorgungsvertraege WHERE kunden_id=$1 AND tenant=$2
+        "SELECT * FROM versorgungsvertraege WHERE customer_id=$1 AND tenant=$2
          ORDER BY vertragsbeginn DESC",
     )
-    .bind(kunden_id)
+    .bind(customer_id)
     .bind(tenant)
     .fetch_all(pool)
     .await?)
@@ -1080,17 +1112,17 @@ pub async fn list_pending_kuendigungen(
 /// Propagates storage errors.
 pub async fn list_aktive_malo_ids(
     pool: &PgPool,
-    kunden_id: Uuid,
+    customer_id: Uuid,
     tenant: &str,
 ) -> Result<Vec<String>> {
     let rows: Vec<(String,)> = sqlx::query_as(
         "SELECT k.malo_id FROM vertragskomponenten k
          JOIN versorgungsvertraege v ON v.id = k.vertrag_id
-         WHERE v.kunden_id=$1 AND v.tenant=$2
+         WHERE v.customer_id=$1 AND v.tenant=$2
            AND k.status IN ('AKTIV','BESTAETIGT')
            AND k.malo_id IS NOT NULL",
     )
-    .bind(kunden_id)
+    .bind(customer_id)
     .bind(tenant)
     .fetch_all(pool)
     .await?;
@@ -1289,7 +1321,7 @@ pub struct PortfolioItemRow {
 /// Propagates storage errors.
 pub async fn list_portfolio_by_kunde(
     pool: &PgPool,
-    kunden_id: Uuid,
+    customer_id: Uuid,
     tenant: &str,
 ) -> Result<Vec<PortfolioItemRow>> {
     Ok(sqlx::query_as::<_, PortfolioItemRow>(
@@ -1305,11 +1337,11 @@ pub async fn list_portfolio_by_kunde(
                  AND (gueltig_bis IS NULL OR gueltig_bis > heute())
                LIMIT 1
           ) p ON TRUE
-          WHERE v.kunden_id = $1 AND v.tenant = $2
+          WHERE v.customer_id = $1 AND v.tenant = $2
             AND k.status IN ('AKTIV','BESTAETIGT','ANGEMELDET')
           ORDER BY v.standort_bezeichnung, k.sparte",
     )
-    .bind(kunden_id)
+    .bind(customer_id)
     .bind(tenant)
     .fetch_all(pool)
     .await?)
@@ -1370,25 +1402,26 @@ pub async fn update_vertrag_status(
     id: Uuid,
     tenant: &str,
     status: &str,
-) -> Result<()> {
-    // A terminal contract may still progress between terminal states
-    // (GEKÜNDIGT → ABGELAUFEN once every component has ended), but it never
-    // returns to a live one.
-    sqlx::query(mako_service::sql::dynamic(format!(
+) -> Result<bool> {
+    // Only the expiry worker can commit a supply end together with its outbox event.
+    if status == "ABGELAUFEN" {
+        return Ok(false);
+    }
+    let updated = sqlx::query(mako_service::sql::dynamic(format!(
         "UPDATE versorgungsvertraege SET status=$1, updated_at=now(),
-         completed_at = CASE WHEN $1 IN ('ABGELAUFEN','STORNIERT') THEN now() ELSE completed_at END
-         WHERE id=$2 AND tenant=$3
+         completed_at = CASE WHEN $1 = 'STORNIERT' THEN now() ELSE completed_at END
+         WHERE id=$2 AND tenant=$3 AND status <> $1
            AND (status NOT IN {VERTRAG_TERMINAL} OR $1 IN {VERTRAG_TERMINAL})
            -- a withdrawn contract stays withdrawn (§ 355 BGB); no NB answer
            -- or closing worker moves it on
-           AND status <> 'WIDERRUFEN'"
+           AND status NOT IN ('WIDERRUFEN','ABGELAUFEN')"
     )))
     .bind(status)
     .bind(id)
     .bind(tenant)
     .execute(executor)
     .await?;
-    Ok(())
+    Ok(updated.rows_affected() == 1)
 }
 
 /// # Errors
@@ -1402,10 +1435,9 @@ pub async fn update_komponente_status(
     malo_id: Option<&str>,
     erc: Option<&str>,
     reason: Option<&str>,
-) -> Result<()> {
-    // The rejection detail is written only by a rejection. Overwriting it with
-    // NULL on every later update erased the ERC code the customer was told.
-    sqlx::query(mako_service::sql::dynamic(format!(
+) -> Result<bool> {
+    // Follow-up writes preserve the rejection detail shown to the customer.
+    let updated = sqlx::query(mako_service::sql::dynamic(format!(
         "UPDATE vertragskomponenten SET status=$1, updated_at=now(),
          mako_process_id=COALESCE($2,mako_process_id),
          malo_id=COALESCE($3,malo_id),
@@ -1421,18 +1453,12 @@ pub async fn update_komponente_status(
     .bind(id)
     .execute(executor)
     .await?;
-    Ok(())
+    Ok(updated.rows_affected() == 1)
 }
 
 /// Record the day a component's supply ends.
 ///
-/// The status only follows once that day has passed. A Kündigung filed three
-/// months ahead does not end supply today: the customer is still being supplied
-/// and still has to be invoiced for it, and marking the component `BEENDET` at
-/// once took it out of the § 40b billing feed and out of the § 40 Abs. 1 invoice
-/// facts — so the remaining months, and the Schlussrechnung itself, had no
-/// billable component behind them. [`close_due_supply`] makes the transition on
-/// the date.
+/// Future and current-day supply stays billable through its inclusive Lieferende.
 ///
 /// # Errors
 ///
@@ -1456,21 +1482,26 @@ pub async fn schedule_lieferende(
     Ok(())
 }
 
-/// Move supply that has run out into its terminal state, and close the
-/// contracts behind it.
-///
-/// Returns the contracts that reached `ABGELAUFEN`. Nothing else performed this
-/// transition: a Kündigung set the end date, and the contract then sat in
-/// `GEKÜNDIGT` for ever with components that were still nominally in supply.
-///
-/// Runs on the caller's transaction, which enqueues each closed contract's
-/// `de.mako.vertrag.abgeschlossen` before it commits: a closed contract is no longer
-/// due on the next run, so one committed without its event is never announced.
+#[derive(Debug, sqlx::FromRow)]
+pub(crate) struct ClosedSupply {
+    pub previous_status: String,
+    pub client_reference: Option<String>,
+    pub malo_id: Option<String>,
+    pub id: Uuid,
+    pub vertrags_nr: String,
+    pub lieferende: Date,
+    pub sparten: Vec<String>,
+}
+
+/// Close contracts whose last actual supply has ended, in the outbox transaction.
 ///
 /// # Errors
 ///
 /// Propagates storage errors.
-pub async fn close_due_supply(conn: &mut sqlx::PgConnection, tenant: &str) -> Result<Vec<Uuid>> {
+pub(crate) async fn close_due_supply(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: &str,
+) -> Result<Vec<ClosedSupply>> {
     sqlx::query(
         "UPDATE vertragskomponenten
             SET status = 'BEENDET', updated_at = now()
@@ -1480,28 +1511,31 @@ pub async fn close_due_supply(conn: &mut sqlx::PgConnection, tenant: &str) -> Re
             AND lieferende < heute()",
     )
     .bind(tenant)
-    .execute(&mut *conn)
+    .execute(&mut **tx)
     .await?;
 
-    // A contract is over when nothing under it is in supply or on its way
-    // there. `completed_at` is what the § 147 AO retention clock counts from.
-    let closed: Vec<(Uuid,)> = sqlx::query_as(
-        "UPDATE versorgungsvertraege v
-            SET status = 'ABGELAUFEN', completed_at = now(), updated_at = now()
-          WHERE v.tenant = $1
-            AND v.status IN ('AKTIV','TEILERFUELLUNG','GEKÜNDIGT')
-            AND EXISTS (SELECT 1 FROM vertragskomponenten k WHERE k.vertrag_id = v.id)
-            AND NOT EXISTS (
-                SELECT 1 FROM vertragskomponenten k
-                 WHERE k.vertrag_id = v.id
-                   AND k.status IN ('ANGELEGT','ANGEMELDET','BESTAETIGT','AKTIV')
-            )
-          RETURNING v.id",
+    Ok(sqlx::query_as(
+        "WITH ended AS (
+               SELECT vertrag_id, max(lieferende) FILTER (WHERE status='BEENDET') AS lieferende,
+                      array_agg(DISTINCT sparte) FILTER (WHERE status='BEENDET') AS sparten,
+                      CASE WHEN count(DISTINCT malo_id)=1 AND bool_and(malo_id IS NOT NULL) THEN min(malo_id) END AS malo_id
+                 FROM vertragskomponenten WHERE tenant=$1 GROUP BY vertrag_id
+               HAVING bool_or(status='BEENDET') AND bool_and(status IN ('BEENDET','ABGELEHNT','STORNIERT'))
+                  AND max(lieferende) FILTER (WHERE status='BEENDET') < heute()
+           ), due AS (
+               SELECT v.id, v.status AS previous_status, e.lieferende,e.sparten,e.malo_id
+                 FROM versorgungsvertraege v JOIN ended e ON v.id=e.vertrag_id
+                WHERE v.tenant=$1 AND v.status IN ('ANGELEGT','IN_BEARBEITUNG','AKTIV','TEILERFUELLUNG','GEKÜNDIGT')
+                ORDER BY v.id FOR UPDATE OF v
+           )
+           UPDATE versorgungsvertraege v SET status='ABGELAUFEN',completed_at=now(),updated_at=now()
+             FROM due WHERE v.id=due.id AND v.tenant=$1
+           RETURNING v.id,v.vertrags_nr,due.lieferende,due.sparten,due.malo_id,due.previous_status,
+               (SELECT b.bestellreferenz FROM bestellungen b WHERE b.tenant=v.tenant AND b.vertrag_id=v.id) AS client_reference",
     )
     .bind(tenant)
-    .fetch_all(&mut *conn)
-    .await?;
-    Ok(closed.into_iter().map(|(id,)| id).collect())
+    .fetch_all(&mut **tx)
+    .await?)
 }
 
 /// Recompute a contract's status from its components' statuses.
@@ -1752,7 +1786,7 @@ pub async fn widerruf_kuendigung(
     tenant: &str,
 ) -> Result<WiderrufResult> {
     let vertrag: Option<(String, Option<Date>)> = sqlx::query_as(
-        "SELECT status, kuendigung_zum FROM versorgungsvertraege WHERE id = $1 AND tenant = $2",
+        "SELECT status, kuendigung_zum FROM versorgungsvertraege WHERE id = $1 AND tenant = $2 FOR UPDATE",
     )
     .bind(id)
     .bind(tenant)
@@ -1838,6 +1872,7 @@ pub async fn widerruf_kuendigung(
     .await?;
 
     Ok(WiderrufResult {
+        withdrawn_on: heute,
         lieferende_bereits_versandt,
     })
 }
@@ -1845,6 +1880,8 @@ pub async fn widerruf_kuendigung(
 /// What [`widerruf_kuendigung`] could not take back.
 #[derive(Debug, Clone)]
 pub struct WiderrufResult {
+    /// Berlin date on which the withdrawal took effect.
+    pub withdrawn_on: Date,
     /// Components whose Lieferende UTILMD had already left the queue — the
     /// NB has it, and only a Stornierung in `processd` withdraws it.
     pub lieferende_bereits_versandt: Vec<Uuid>,
@@ -1993,6 +2030,8 @@ mod tests {
             abgelehnt_erc: None,
             abgelehnt_reason: None,
             ablese_auftrag_id: None,
+            order_item_id: None,
+            sharing_community_id: None,
             fulfillment_data: None,
         }
     }

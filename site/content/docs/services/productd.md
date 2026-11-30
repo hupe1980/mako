@@ -219,15 +219,15 @@ append-only and never re-quoted: an expired offer is answered with a new one.
 POST /api/v1/products/9900357000004/endkunden-angebote
 Content-Type: application/json
 
-{ "product_code": "STROM-OEKO-24", "sparte": "STROM", "verbrauch_kwh": "3500",
-  "malo_id": "51238696012", "gewuenschter_lieferbeginn": "2027-02-01" }
+{ "product_code": "STROM-OEKO-24", "sparte": "STROM",
+  "items": [{ "id": "supply-1", "malo_id": "51238696012", "verbrauch_kwh": "3500" }], "gewuenschter_lieferbeginn": "2027-02-01" }
 ```
 
-Exactly one of `malo_id` (the NB is read from `marktd`
+Give each supply point its original item ID and annual consumption. The offer freezes each point’s price and sums their annual and monthly amounts. Each point uses exactly one of `malo_id` (the NB is read from `marktd`
 `GET /api/v1/malos/{id}/grid`) and `nb_mp_id`; `plz` is refused
 `plz_nicht_unterstuetzt`. Every input is read for the gewünschte Lieferbeginn:
 
-| Line (`preise[].art`) | Source |
+| Line (`items[].preise[].art`) | Source |
 |---|---|
 | `ARBEITSPREIS`, `GRUNDPREIS` | the product version in force and `PUBLISHED`, or the front end's [`vertriebspreis`](#a-front-end-s-own-price-vertriebspreis) |
 | `NETZENTGELT_ARBEITSPREIS`, `NETZENTGELT_GRUNDPREIS` | `marktd` Preisblatt Netznutzung of the NB — positions `ARBEITSPREIS_WIRKARBEIT`, `GRUNDPREIS` |
@@ -241,7 +241,7 @@ A sheet position needs its unit (`preiseinheit`, and `bezugsgroesse` or
 `zeitbasis`); a sheet with two positions of one kind does not say which
 applies. Anything missing refuses `422 eingabe_fehlt` with `fehlend` naming
 every item at once — never a zero. The answer carries `jahreskosten_brutto_eur`,
-`abschlag_monat_brutto_eur` (a twelfth), `gueltig_bis` (end of the fourteenth
+`abschlag_monat_brutto_eur` (the sum of the monthly advances), `gueltig_bis` (end of the fourteenth
 Berlin day), `lieferbeginn_fruehestens` (the day asked for) and
 `content_sha256`: SHA-256 over the RFC 8785 bytes of every field except `id`,
 `content_sha256` and `created_at`. `product_version` is the same hash over the
@@ -261,12 +261,13 @@ above.
 ```http
 POST /api/v1/products/9900357000004/endkunden-angebote
 
-{ "product_code": "STROM-OEKO-24", "sparte": "STROM", "verbrauch_kwh": "3500",
-  "malo_id": "51238696012", "gewuenschter_lieferbeginn": "2027-02-01",
-  "vertriebspreis": {
-    "arbeitspreis_ct_kwh": "27.5", "grundpreis_eur_jahr": "146",
-    "referenz": "sha256:9f2c…",
-    "angezeigt": { "arbeitspreis_brutto_ct_kwh": "41.87", "jahreskosten_brutto_eur": "1638.52" } } }
+{ "product_code": "STROM-OEKO-24", "sparte": "STROM",
+  "gewuenschter_lieferbeginn": "2027-02-01",
+  "items": [{ "id": "supply-1", "malo_id": "51238696012", "verbrauch_kwh": "3500",
+    "angezeigt": { "arbeitspreis_brutto_ct_kwh": "41.87" } }],
+  "displayed_annual_total_eur": "1638.52",
+  "vertriebspreis": { "arbeitspreis_ct_kwh": "27.5", "grundpreis_eur_jahr": "146",
+    "referenz": "sha256:9f2c…" } }
 ```
 
 | Field | Rule |
@@ -275,7 +276,8 @@ POST /api/v1/products/9900357000004/endkunden-angebote
 | `arbeitspreis_ct_kwh` — or `arbeitspreis_ht_ct_kwh` and `arbeitspreis_nt_ct_kwh` for a Zweitarif basis | net, ≤ 4 decimals |
 | `grundpreis_eur_jahr` | net, ≤ 2 decimals; stored as ct/Tag (× 100 / 365) |
 | `referenz` | optional, 1–128 characters, echoed as `vertriebsreferenz` on the offer |
-| `angezeigt` | optional: what the customer saw, gross — any of `arbeitspreis_brutto_ct_kwh`, `grundpreis_brutto_eur_jahr`, `jahreskosten_brutto_eur`. Compared at the precision given (kaufmännisch gerundet); a difference refuses `422 angezeigt_abweichend` with `abweichungen` naming each line with both values, and stores nothing |
+| `items[].angezeigt` | Optional gross prices shown for this point. Supply any of `arbeitspreis_brutto_ct_kwh`, `grundpreis_brutto_eur_jahr`, `jahreskosten_brutto_eur`. Compared at the precision given (kaufmännisch gerundet); a difference refuses `422 angezeigt_abweichend` with `abweichungen` naming each line with both values, and stores nothing |
+| `displayed_annual_total_eur` | Optional gross annual total shown for all points together, checked at the supplied precision |
 
 A price outside these rules is `422 vertriebspreis_ungueltig`. The price
 becomes a **contract price**: a product version with status `VERTRAG`, code
@@ -662,9 +664,7 @@ digit).
 
 Append-only (row triggers refuse `UPDATE` and `DELETE`, a statement trigger
 `TRUNCATE`). `kanonisch` holds the RFC 8785 bytes `content_sha256` is computed
-over, and a `CHECK` ties the two; the typed columns beside them (`product_version`,
-`nb_mp_id`, `verbrauch_kwh`, `preise`, `jahreskosten_brutto_eur`, `gueltig_bis`,
-…) serve queries.
+over. A database constraint verifies the digest. Read the frozen offer by tenant and ID.
 
 ### `epex_prices`
 

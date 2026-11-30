@@ -366,9 +366,26 @@ mod tests {
     }
 
     #[test]
-    fn compute_digest_is_deterministic() {
-        let i = inputs("uri", b"body", "dt", "tx");
-        assert_eq!(compute_digest(&i), compute_digest(&i));
+    fn digest_header_matches_independent_sha256_vectors() {
+        let key = test_signing_key();
+        let mut request = inputs(
+            "https://api.example.de/maloId/request/v1",
+            br#"{"example":"value"}"#,
+            "2025-06-01T10:00:00Z",
+            "f81d4fae-7dec-11d0-a765-00a0c91e6bf6",
+        );
+        // hashlib hashes each component and then their concatenated binary digests.
+        for (initial, expected) in [
+            (None, "I/df+fMW2dj0zIlsR+lOOr8l843bPxz2WgEBk+Voyus="),
+            (
+                Some("6974b77d-5203-4bb9-a372-5029dbe28a48"),
+                "kKmylvozK77E+4Sw+yIUpOplZMQmV8a0qt4NVbTwPdQ=",
+            ),
+        ] {
+            request.initial_transaction_id = initial;
+            let (header, _) = sign_request(&request, &key).expect("sign");
+            assert_eq!(header, expected);
+        }
     }
 
     #[test]

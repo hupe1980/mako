@@ -222,7 +222,7 @@ describe("the Desk", () => {
           } else if (m.params.name === "kunden_zu_malos") {
             const k = (malo_id: string, name: string) => ({
               malo_id,
-              kunden_id: name,
+              customer_id: name,
               name,
               kunden_nr: null,
               sparte: "STROM",
@@ -2215,7 +2215,7 @@ describe("the Desk", () => {
       list_anmeldungen: {
         anmeldungen: [
           {
-            kunden_id: "k-1",
+            customer_id: "k-1",
             malo_id: "51238696012",
             name: null,
             sparte: "STROM",

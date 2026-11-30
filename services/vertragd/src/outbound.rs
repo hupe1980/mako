@@ -966,7 +966,8 @@ async fn apply_follow_up(conn: &mut sqlx::PgConnection, delivered: &Delivered) -
                 None,
                 None,
             )
-            .await
+            .await?;
+            Ok(())
         }
         // The Kündigung reached `processd`: its process is what the old
         // supplier's answer is matched by.

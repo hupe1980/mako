@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.48.0"
+    "version": "0.49.0"
   },
   "paths": {
     "/api/v1/aggregatorvertraege": {
@@ -172,10 +172,12 @@
         "description": "The `Idempotency-Key` header is required once; the same key with the same\nbody answers with the first response, with another body `422\nidempotency_key_reused`, and while the first is still being processed `409\nidempotency_request_in_flight`.\n\nUnder `[policy] vertragsschluss = \"mit_bestellung\"` the Bestellnachweis,\nthe Bestellung, the contract, the Anmeldung's outbox command, the\ndocuments' commands and the `de.mako.vertrag.bestellung.*` events commit in one\ntransaction (`201`). Under `\"mit_annahme\"` the order is stored\n`EINGEGANGEN` and the contract waits for `…/annehmen` (`202`).",
         "operationId": "bestellen",
         "requestBody": {
-          "description": "`BestellungInput`",
+          "description": "One frozen offer and its original supply points",
           "content": {
             "application/json": {
-              "schema": {}
+              "schema": {
+                "$ref": "#/components/schemas/BestellungInput"
+              }
             }
           },
           "required": true
@@ -849,10 +851,10 @@
           "kunden"
         ],
         "summary": "`POST /api/v1/kunden` — create or update a customer profile (B2C or B2B).",
-        "description": "Idempotent on `erp_kunde_id`. When `oidc_sub` is supplied the primary portal\nidentity is created in the same transaction.",
+        "description": "Idempotent on `erp_customer_id`. When `oidc_sub` is supplied the primary portal\nidentity is created in the same transaction.",
         "operationId": "create_kunde",
         "requestBody": {
-          "description": "`CreateKundeInput`",
+          "description": "Customer data. Each electricity_reseller_evidence entry has reference, valid_from and valid_until.",
           "content": {
             "application/json": {
               "schema": {}
@@ -1102,7 +1104,7 @@
           }
         ],
         "requestBody": {
-          "description": "`UpdateKundeInput`",
+          "description": "Customer changes. Omit electricity_reseller_evidence to keep the documents or send an empty array to clear them.",
           "content": {
             "application/json": {
               "schema": {}
@@ -4434,8 +4436,7 @@
         "tags": [
           "inbound"
         ],
-        "summary": "`POST /api/v1/webhooks/angebot` — `de.mako.tarif.angebot.angenommen` from\n`productd`.",
-        "description": "Creates the Rahmenvertrag and one Versorgungsvertrag per site, from the\n**accepted variant of the BO4E `Angebot`**: what the customer was quoted and\nwhat is contracted come from one document, so they cannot drift. The scalar\nfields on the event are the fallback for a quotation accepted before it was\never priced.\n\nIdempotent twice over — on the CloudEvent id, recorded once the work is\ndone, and on `erp_rahmenvertrag_id = angebot_id` — so a redelivery creates\nnothing, and a redelivery after a failure finishes the work.",
+        "summary": "Accept a signed productd quotation and create its framework and site contracts atomically.\nRedelivery of the same source and event ID returns 200.",
         "operationId": "angebot",
         "requestBody": {
           "description": "A CloudEvent, signed with the `inbound_secret` (Standard Webhooks)",
@@ -5035,6 +5036,147 @@
   },
   "components": {
     "schemas": {
+      "AngebotRef": {
+        "type": "object",
+        "description": "The offer an order accepts.",
+        "required": [
+          "id",
+          "sha256"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sha256": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AngezeigteInformationen": {
+        "type": "object",
+        "description": "The information § 312j Abs. 2 BGB requires „unmittelbar bevor der\nVerbraucher seine Bestellung abgibt\", by the Art. 246a § 1 Abs. 1 Satz 1\nEGBGB number it answers. Each is optional on the wire so that a missing one\nis named rather than refused as a parse error. Nr. 11a concerns a\nmanufacturer's durability guarantee for a *Ware* and has no\nenergy-supply content.",
+        "properties": {
+          "gesamtpreis": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Nr. 5 — der Gesamtpreis."
+          },
+          "gesamtpreis_pro_abrechnungszeitraum": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Nr. 8 — the total per Abrechnungszeitraum of an unbefristeter Vertrag."
+          },
+          "laufzeit_kuendigung": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Nr. 14 — Laufzeit und Kündigung."
+          },
+          "mindestdauer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Nr. 15 — Mindestdauer der Verpflichtungen."
+          },
+          "personalisierter_preis": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Nr. 6 — whether the price was personalised."
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 of the rendered block as shown."
+          },
+          "wesentliche_eigenschaften": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Nr. 1 — die wesentlichen Eigenschaften."
+          },
+          "zusaetzliche_kosten": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Nr. 7 — zusätzliche Kosten."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AnmeldeAngaben": {
+        "type": "object",
+        "description": "The facts of the Anmeldung the contract will carry.",
+        "properties": {
+          "bilanzkreis": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enfg_grund": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enfg_grundlage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gemeinderabatt_prozent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lieferbeginn_anlass": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Lieferbeginnanlass"
+              }
+            ]
+          },
+          "netznutzung_zahler": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "netznutzungsvertrag": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sharing_community_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Plant MeLo named by the sharing agreement."
+          }
+        },
+        "additionalProperties": false
+      },
       "ApiError": {
         "type": "object",
         "description": "The problem body every refusal answers with. Branch on `code`; `detail` is for the developer.",
@@ -5066,6 +5208,152 @@
           }
         },
         "additionalProperties": true
+      },
+      "BestellKunde": {
+        "type": "object",
+        "description": "The ordering customer.",
+        "required": [
+          "kundentyp",
+          "geschaeftspartner"
+        ],
+        "properties": {
+          "customer_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "An existing Kunde of this deployment the order is for — the `customer_id`\nan earlier order's answer returned. Absent, the order creates a Kunde."
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The electronic address for the documents and the § 356a Abs. 4 BGB\nEingangsbestätigung."
+          },
+          "geschaeftspartner": {
+            "type": "object",
+            "description": "Name and address as a BO4E `Geschaeftspartner` — what the Anmeldung's\n`SG12 NAD+Z09` names and every document is addressed to."
+          },
+          "haushaltskunde": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "§ 3 Nr. 57 EnWG; defaults to `kundentyp == \"B2C\"`."
+          },
+          "kundentyp": {
+            "type": "string",
+            "description": "`B2C` | `B2B_SLP` | `B2B_RLM` | `B2B_HV`."
+          },
+          "telefon": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "BestellungInput": {
+        "type": "object",
+        "description": "`POST /api/v1/bestellungen`.",
+        "required": [
+          "bestellreferenz",
+          "items",
+          "angebot_ref",
+          "kunde",
+          "verbraucher",
+          "gewuenschter_lieferbeginn",
+          "kuendigungsfrist_monate",
+          "angezeigte_informationen",
+          "button_beschriftung",
+          "dokumente",
+          "belehrung_angezeigt",
+          "wertersatz_info_angezeigt",
+          "lieferung_in_widerrufsfrist_verlangt",
+          "bestellt_am",
+          "kanal"
+        ],
+        "properties": {
+          "abrechnungszyklus": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "§ 40b EnWG billing cadence; `JAEHRLICH` when absent."
+          },
+          "angebot_ref": {
+            "$ref": "#/components/schemas/AngebotRef",
+            "description": "The frozen Endkunden-Angebot accepted, by id and content hash."
+          },
+          "angezeigte_informationen": {
+            "$ref": "#/components/schemas/AngezeigteInformationen",
+            "description": "The § 312j Abs. 2 BGB information as displayed immediately before the\norder."
+          },
+          "belehrung_angezeigt": {
+            "type": "boolean",
+            "description": "Art. 246a § 1 Abs. 2 Satz 1 Nr. 1 EGBGB — the Widerrufsbelehrung was\ndisplayed before the order."
+          },
+          "bestellreferenz": {
+            "type": "string",
+            "description": "The partner’s original order reference and the subject of its order events."
+          },
+          "bestellt_am": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The click, as the front end reports it."
+          },
+          "button_beschriftung": {
+            "type": "string",
+            "description": "The order button's label (§ 312j Abs. 3 BGB)."
+          },
+          "dokumente": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DokumentRef"
+            },
+            "description": "The documents shown, by SHA-256."
+          },
+          "gewuenschter_lieferbeginn": {
+            "type": "string",
+            "format": "date"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SupplyItem"
+            },
+            "description": "The original checkout items, all covered by the frozen offer.",
+            "minItems": 1
+          },
+          "kanal": {
+            "$ref": "#/components/schemas/Kanal"
+          },
+          "kuendigungsfrist_monate": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The agreed notice period in months, as the offer page stated it."
+          },
+          "kunde": {
+            "$ref": "#/components/schemas/BestellKunde",
+            "description": "The ordering customer."
+          },
+          "lieferung_in_widerrufsfrist_verlangt": {
+            "$ref": "#/components/schemas/Verlangen",
+            "description": "§ 357a Abs. 2 Satz 1 Nr. 1 BGB — the express request to start supply\ninside the Widerrufsfrist."
+          },
+          "verbraucher": {
+            "type": "boolean",
+            "description": "§ 13 BGB — the declared fact on the order. `true` derives the\nWiderrufsrecht and the Vertragsbestätigung; mako does not second-guess it."
+          },
+          "wertersatz_info_angezeigt": {
+            "type": "boolean",
+            "description": "Art. 246a § 1 Abs. 2 Satz 1 Nr. 3 EGBGB — the Wertersatz information\nwas displayed before the order."
+          }
+        },
+        "additionalProperties": false
       },
       "Delivery": {
         "type": "object",
@@ -5170,6 +5458,34 @@
           "delivered",
           "dead_lettered"
         ]
+      },
+      "DokumentArt": {
+        "type": "string",
+        "description": "The documents an order cites. `PREISBLATT` resolves to the offer's product\nversion in `productd`, every other one to a `rechtsdokumente` row.",
+        "enum": [
+          "AGB",
+          "PREISBLATT",
+          "WIDERRUFSBELEHRUNG",
+          "MUSTER_WIDERRUFSFORMULAR",
+          "DATENSCHUTZ"
+        ]
+      },
+      "DokumentRef": {
+        "type": "object",
+        "description": "One document shown before the order.",
+        "required": [
+          "art",
+          "sha256"
+        ],
+        "properties": {
+          "art": {
+            "$ref": "#/components/schemas/DokumentArt"
+          },
+          "sha256": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "Endpoint": {
         "type": "object",
@@ -5355,6 +5671,40 @@
           }
         },
         "additionalProperties": false
+      },
+      "Kanal": {
+        "type": "string",
+        "description": "Where the order was placed.",
+        "enum": [
+          "WEBSITE",
+          "PORTAL_PARTNER",
+          "PORTAL"
+        ]
+      },
+      "KuendigungBeimVorversorger": {
+        "type": "object",
+        "description": "The request to terminate the old contract.",
+        "required": [
+          "zum"
+        ],
+        "properties": {
+          "zum": {
+            "type": "string",
+            "format": "date",
+            "description": "The requested end of the old contract — `SG4 DTM+93` „Ende zum\"."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Lieferbeginnanlass": {
+        "type": "string",
+        "description": "Why a supply begins — the contract fact the Anmeldung states as its `SG4\nSTS+7` Transaktionsgrund: the GeLi Gas Anmeldung NN 44001 (UTILMD AHB Gas\n1.2 Kap. 5.6, S. 45) and the Strom Anmeldung 55001 (UTILMD AHB Strom 2.2\nKap. 8.2, S. 73, [`Self::anmeldung_strom_transaktionsgrund`]).\n\nOn Gas it decides the Mindestvorlauffrist as well: a Wechsel needs 10 WT, an\nEinzug has the NB correct the date (AWH GeLi Gas 2.0 Kap. 2.5.2, Kap. 4).",
+        "enum": [
+          "WECHSEL",
+          "UMZUG",
+          "NEUANLAGE",
+          "ENDE_ERSATZVERSORGUNG"
+        ]
       },
       "Owner": {
         "type": "string",
@@ -5708,6 +6058,96 @@
           }
         }
       },
+      "Sect14aIntake": {
+        "type": "object",
+        "description": "The module set a contract or an order states for one Strom component.\n\nThe customer chooses „gegenüber dem Lieferanten\" at conclusion\n(BK8-22/010-A, Begründung Rn. 148, S. 54), so the choice arrives with the\ncontract and is recorded from its Lieferbeginn.",
+        "required": [
+          "module"
+        ],
+        "properties": {
+          "module": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Sect14aModul"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "Sect14aModul": {
+        "type": "string",
+        "description": "One of the three § 14a Netzentgelt modules of BK8-22/010-A.",
+        "enum": [
+          "MODUL_1",
+          "MODUL_2",
+          "MODUL_3"
+        ]
+      },
+      "SupplyItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "anmeldung"
+        ],
+        "properties": {
+          "anmeldung": {
+            "$ref": "#/components/schemas/AnmeldeAngaben",
+            "description": "The facts the Anmeldung (55001 / 44001) carries beside the MaLo."
+          },
+          "id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1
+          },
+          "kuendigung_beim_vorversorger": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KuendigungBeimVorversorger",
+                "description": "Terminate the old contract on the customer's behalf before the\nAnmeldung (55016 / 44016)."
+              }
+            ]
+          },
+          "malo_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Marktlokation; must be the offer's."
+          },
+          "sect14a": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Sect14aIntake",
+                "description": "The § 14a EnWG modules the customer chose (Strom only), recorded from\nthe Lieferbeginn."
+              }
+            ]
+          },
+          "vorversorger": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Vorversorger",
+                "description": "The customer's previous supplier."
+              }
+            ]
+          },
+          "zaehlernummer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "TestDelivery": {
         "type": "object",
         "description": "What a test delivery came to.",
@@ -5763,6 +6203,76 @@
             "description": "The rows counted, at most 10 000."
           }
         }
+      },
+      "Verlangen": {
+        "type": "object",
+        "description": "§ 357a Abs. 2 Satz 1 Nr. 1 BGB, as the consumer confirmed it.",
+        "required": [
+          "verlangt"
+        ],
+        "properties": {
+          "text_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 of the text the consumer confirmed; required when `verlangt`."
+          },
+          "verlangt": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Vollmacht": {
+        "type": "object",
+        "description": "The customer's authorisation to terminate on their behalf.",
+        "required": [
+          "erteilt_am",
+          "referenz"
+        ],
+        "properties": {
+          "erteilt_am": {
+            "type": "string",
+            "format": "date"
+          },
+          "referenz": {
+            "type": "string",
+            "description": "The front end's reference or digest of the signed Vollmacht."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Vorversorger": {
+        "type": "object",
+        "description": "The customer's previous supplier, as the order or the contract states it.",
+        "required": [
+          "mp_id"
+        ],
+        "properties": {
+          "kundennummer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The customer's number there, stored as the front end states it. Only\na 44016 has an element for it (`SG12 RFF+Z01`, Kann, UTILMD AHB Gas 1.2\nKap. 5.3); the 55016 has none: „ist einzig die MaLo-ID der\nMarktlokation anzugeben\" (GPKE Teil 2 Kap. 1.2.2 Nr. 1, S. 9)."
+          },
+          "mp_id": {
+            "type": "string",
+            "description": "The previous supplier's MP-ID — the receiver of the Kündigung."
+          },
+          "vollmacht": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Vollmacht"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
       }
     }
   },

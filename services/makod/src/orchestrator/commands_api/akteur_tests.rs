@@ -230,7 +230,7 @@ async fn no_outbox_entry_carries_the_principal() {
         let event = crate::erp_adapter::erp_event(&notice)
             .expect("an ERP notification")
             .expect("valid occurrence");
-        let ce = crate::erp_adapter::cloud_event_json(&event);
+        let ce = crate::erp_adapter::cloud_event_json(event).unwrap();
         assert_eq!(ce["makoakteur"], "person", "{ce}");
         assert!(!ce.to_string().contains("sachbearbeiterin"), "{ce}");
     }

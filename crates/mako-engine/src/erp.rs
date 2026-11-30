@@ -1,60 +1,6 @@
-//! ERP integration traits and reference implementations.
-//!
-//! ## Role
-//!
-//! `mako-engine` is a protocol processor — it handles EDIFACT parsing, BDEW
-//! process rules, AS4 delivery, and regulatory deadlines. All contract data,
-//! billing logic, and master data live in the operator's ERP.
-//!
-//! This module defines the **stable integration contract** between `mako-engine`
-//! and external ERP or backend systems.  The payload contract is **BO4E**, not
-//! raw EDIFACT.  ERP adapters never see EDIFACT segment codes or format-version
-//! identifiers — those are absorbed inside `mako-engine`.
-//!
-//! ## Outbound: mako → ERP
-//!
-//! Implement [`ErpAdapter`] and register it at startup.  Every domain event
-//! that requires ERP action is delivered as an [`ErpEvent`].  The production
-//! `WebhookErpAdapter` (in `makod`) serialises events as
-//! **[CloudEvents 1.0](https://cloudevents.io) structured-mode JSON** and POSTs
-//! them to the configured ERP endpoint.
-//!
-//! ```text
-//! POST <erp_webhook_url>
-//! Content-Type: application/cloudevents+json
-//! X-Idempotency-Key: <event.idempotency_key>
-//! webhook-id / webhook-timestamp / webhook-signature   ← Standard Webhooks,
-//!                                                       only when a secret is set
-//!
-//! {
-//!   "specversion": "1.0",
-//!   "id": "<idempotency_key>",
-//!   "source": "urn:mako:makod:tenant:<tenant_id>",
-//!   "type": "de.mako.engine.aperak.accepted",
-//!   "time": "2026-10-01T10:15:00+02:00",
-//!   "subject": "<process_id>",
-//!   "dataschema": "https://.../Marktlokation.json",
-//!   "datacontenttype": "application/json",
-//!   "makoconvid": "<conversation_id>",
-//!   "makocausationid": "<causation_id>",
-//!   "makopid": 55001,
-//!   "data": { "_typ": "MARKTLOKATION", ... }
-//! }
-//! ```
-//!
-//! See [`ErpEventType::cloud_event_type`] for the full type → CE type mapping.
-//! The BO4E payload is always in the `data` field; the `payload_schema` URL
-//! maps to the CloudEvents `dataschema` attribute.
-//!
-//! ## Reference implementations
-//!
-//! | Type | Feature | Use case |
-//! |------|---------|---------|
-//! | `NoopErpAdapter` | `testing` | Unit tests, CI |
-//! | [`LogErpAdapter`] | — | Structured log output; starting point for new integrations |
-//!
-//! For the production `WebhookErpAdapter` and `POST /api/v1/commands` endpoint,
-//! see `makod/src/erp_adapter.rs`.
+//! ERP notifications carry a domain outcome, BO4E payload and stable delivery key.
+//! Implement [`ErpAdapter`] to receive them. makod maps each outcome to the
+//! public event type and handles webhook delivery.
 
 use std::sync::Arc;
 
@@ -65,7 +11,7 @@ use crate::erc::ErcCode;
 use crate::ids::{ConversationId, EventId, ProcessId, TenantId};
 
 /// The outbox `message_type` of the lapse notice: the ERP notification that a
-/// business Frist lapsed (`de.mako.engine.antwortfrist.abgelaufen`).
+/// business Frist lapsed.
 ///
 /// [`Process::run_timeout`](crate::process::Process::run_timeout) enqueues it
 /// for every label a workflow lists in
@@ -235,33 +181,6 @@ impl ErpEventType {
             Self::DeadLetterRecorded => "dead_letter_recorded",
         }
     }
-
-    /// CloudEvents 1.0 `type` attribute for this event.
-    ///
-    /// Follows the reverse-DNS prefix convention (`de.mako.<domain>.<action>`).
-    /// Used by the `WebhookErpAdapter` to populate the `type` field of the
-    /// CloudEvents envelope.
-    #[must_use]
-    pub fn cloud_event_type(&self) -> &'static str {
-        match self {
-            Self::ProcessInitiated => mako_events::mako::PROCESS_INITIATED,
-            Self::AperakAccepted => mako_events::mako::APERAK_ACCEPTED,
-            Self::AperakRejected { .. } => mako_events::mako::APERAK_REJECTED,
-            Self::AntwortfristAbgelaufen => mako_events::mako::ANTWORTFRIST_ABGELAUFEN,
-            Self::ContrlReceived => mako_events::mako::CONTRL_RECEIVED,
-            Self::ProcessAnswered => mako_events::mako::PROCESS_ANSWERED,
-            Self::ProcessCompleted => mako_events::mako::PROCESS_COMPLETED,
-            Self::MaloIdentified => mako_events::mako::MALO_IDENTIFIED,
-            Self::ProcessFailed { .. } => mako_events::mako::PROCESS_FAILED,
-            Self::VppDispatchConfirmed => mako_events::vpp::DISPATCH_CONFIRMED,
-            Self::GabiFinalAllocationOverdue => mako_events::gabi::ALOCAT_MISSING,
-            Self::GabiNominationCurtailed => mako_events::gabi::NOMINATION_CURTAILED,
-            Self::GabiNominationRejected => mako_events::gabi::NOMINATION_REJECTED,
-            Self::GabiNomresMissing => mako_events::gabi::NOMRES_MISSING,
-            Self::AbmeldeanfrageBeantwortet => mako_events::mako::ABMELDEANFRAGE_BEANTWORTET,
-            Self::DeadLetterRecorded => mako_events::mako::DEAD_LETTER_RECORDED,
-        }
-    }
 }
 
 // ── ErpEvent ──────────────────────────────────────────────────────────────────
@@ -275,7 +194,7 @@ impl ErpEventType {
 /// **[CloudEvents 1.0](https://cloudevents.io) structured-mode JSON** envelope
 /// with `Content-Type: application/cloudevents+json`.  The BO4E payload lives
 /// in the CloudEvents `data` field; `payload_schema` maps to `dataschema`;
-/// `event_type` maps to the `type` attribute via [`ErpEventType::cloud_event_type`].
+/// `event_type` maps to the `type` attribute at the service boundary.
 ///
 /// ## Idempotency
 ///
@@ -295,7 +214,7 @@ pub struct ErpEvent {
     /// The mako process that generated this event.
     pub process_id: ProcessId,
 
-    /// Tenant (operator GLN) that owns this process.
+    /// Tenant that owns this process.
     pub tenant_id: TenantId,
 
     /// BDEW business conversation identifier.

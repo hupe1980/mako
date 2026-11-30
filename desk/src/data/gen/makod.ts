@@ -769,22 +769,56 @@ export interface VorabinformationRef {
    * Messlokation from LOC.
    */
   melo_id: string;
+  market_reference: MarketReference;
+}
+/**
+ * Original market transaction addressed to this party.
+ */
+export interface MarketReference {
   /**
-   * Originating gMSB from NAD+MS.
+   * BGM document number.
    */
-  gmsb_mp_id: string;
+  document: string;
   /**
-   * The addressed local MP-ID from NAD+MR.
+   * Transaction number from CNI or IDE.
    */
-  empfaenger_mp_id: string;
+  transaction: string;
+  sender: MarketParty;
+  receiver: MarketParty1;
   /**
-   * Document number from BGM, used as ACW on the answer.
+   * Direction of the original from this deployment.
    */
-  vorabinformation_ref: string;
+  direction: "inbound" | "outbound";
   /**
-   * Vorgangsnummer from CNI, used as ADY on the answer.
+   * Prüfidentifikator when the message carries one.
    */
-  vorgangsnummer: string;
+  pruefidentifikator?: string | null;
+}
+/**
+ * Party sending the original.
+ */
+export interface MarketParty {
+  /**
+   * MP-ID on the original message.
+   */
+  id: string;
+  /**
+   * Market role on the original message.
+   */
+  role: string;
+}
+/**
+ * Party the original addresses.
+ */
+export interface MarketParty1 {
+  /**
+   * MP-ID on the original message.
+   */
+  id: string;
+  /**
+   * Market role on the original message.
+   */
+  role: string;
 }
 /**
  * One message that permanently failed.
@@ -905,4 +939,4 @@ export interface ProbeBefund {
 export const makodUntyped = ["get_format_impact","get_format_version_coverage","get_health","get_malo","get_outbox_status","get_partner","get_policy","list_active_processes","list_commands","list_overdue_deadlines","list_partners","submit_command"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const makodOberflaeche: Record<string, string> = {"einrichtung_checkliste":"b587961a","einrichtung_vorschlag":"63bcbeed","get_process":"b5de52f7","get_process_history":"2b924533","list_dead_letters":"cd716fbd","rehearse_command":"5f4a513c"};
+export const makodOberflaeche: Record<string, string> = {"einrichtung_checkliste":"b587961a","einrichtung_vorschlag":"63bcbeed","get_process":"b5de52f7","get_process_history":"8be38c34","list_dead_letters":"cd716fbd","rehearse_command":"5f4a513c"};

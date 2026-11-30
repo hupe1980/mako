@@ -18,6 +18,12 @@ use crate::position::BillingWarning;
 /// the invoice assembly functions.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum EngineError {
+    /// The exact quantity times unit price cannot fit the supported decimal.
+    #[error("rated quantity times unit price exceeds the supported decimal precision")]
+    UnrepresentableCharge,
+    /// A rated charge lacks a valid source or contains a settlement-only line.
+    #[error("invalid rating input: {0}")]
+    RatingInput(String),
     /// One or more providers raised `Error`-severity regulatory warnings
     /// during validation — the run must not produce an invoice.
     ///
@@ -136,6 +142,8 @@ impl EngineError {
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
+            Self::RatingInput(_) => "INVALID_RATING_INPUT",
+            Self::UnrepresentableCharge => "RATED_PRODUCT_UNREPRESENTABLE",
             Self::ValidationBlocked { .. } => "VALIDATION_BLOCKED",
             Self::PriceOutOfRange { .. } => "PRICE_OUT_OF_RANGE",
             Self::InvalidPeriod { .. } => "INVALID_PERIOD",

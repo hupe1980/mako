@@ -178,7 +178,7 @@ HTTP client or serialisation — `mako_service::CloudEvent` is the envelope,
 ```mermaid
 graph TD
     subgraph pure ["Pure calculation crates (zero I/O)"]
-        billing["billing 0.16 (crates.io)<br/>Document · Line · Tariff/Tiers · rate_series<br/>VAT per line — BG-23 groups derived once<br/>split · Advance/Payment · residual_vat<br/>AmountScale · integer-cent money"]
+        billing["billing (crates.io)<br/>Document · Line · Tariff/Tiers · rate_series<br/>VAT per line — BG-23 groups derived once<br/>split · Advance/Payment · residual_vat<br/>AmountScale · integer-cent money"]
         metering["metering (crates.io)<br/>Series · vee validate / substitute<br/>Formula · community allocate · G 685"]
         eeg["eeg-billing<br/>10 EEG/KWKG schemes · §51/§52/§36h<br/>§14 UStG Gutschrift → BO4E Rechnung (bo4e)"]
         grid["grid-billing<br/>NNE · KA · MMM · MSB · §13a<br/>CalculationTrace · into_rechnung (bo4e)"]

@@ -12,7 +12,6 @@
 //! - [`GasImbalanceSaldo`] — nomination vs. allocation deviation with Ausgleichsenergie price
 //! - [`NominationQuantity`] — submitted / accepted / curtailed breakdown
 //! - [`GasQualityClass`] — H-Gas / L-Gas designation per DVGW G 260
-//! - `cloud_events` — typed `de.mako.gabi.*` CloudEvent type constants
 //!
 //! ## No float money rule
 //!
@@ -338,25 +337,6 @@ impl GasQualityFlag {
 }
 
 // ── CloudEvent type constants ─────────────────────────────────────────────────
-
-/// CloudEvent type constants for GaBi Gas domain events (`de.mako.gabi.*`).
-///
-/// Re-exported from the workspace-wide [`mako_events`] catalog, which is the
-/// single source of truth — including for which of these are actually emitted.
-/// Only four are: [`ALOCAT_MISSING`](mako_events::gabi::ALOCAT_MISSING),
-/// [`NOMINATION_CURTAILED`](mako_events::gabi::NOMINATION_CURTAILED),
-/// [`NOMINATION_REJECTED`](mako_events::gabi::NOMINATION_REJECTED) and
-/// [`NOMRES_MISSING`](mako_events::gabi::NOMRES_MISSING), all of them failures.
-/// The other ten are declared and unemitted, and the [`mako_events::gabi`]
-/// module doc records what each would still need — do not subscribe to one on
-/// the strength of it being declared here.
-///
-/// The one live subscription reflects that: `gabi-gas-agent` triggers on the
-/// concrete [`ALOCAT_MISSING`](mako_events::gabi::ALOCAT_MISSING), in both its
-/// manifest's `## TRIGGERED BY` block and the `builtin` subscription table, not
-/// on a `de.mako.gabi.*` glob — a glob here would advertise ten types that never
-/// arrive.
-pub use mako_events::gabi as cloud_events;
 
 // ── GasQuantity ───────────────────────────────────────────────────────────────
 
@@ -1371,15 +1351,6 @@ mod tests {
     }
 
     // ── CloudEvent constants ───────────────────────────────────────────────────
-
-    #[test]
-    fn cloud_event_constants_have_correct_prefix() {
-        assert!(cloud_events::MEASUREMENT_RECEIVED.starts_with("de.mako.gabi."));
-        assert!(cloud_events::ALLOCATION_COMPLETED.starts_with("de.mako.gabi."));
-        assert!(cloud_events::NOMINATION_CREATED.starts_with("de.mako.gabi."));
-        assert!(cloud_events::IMBALANCE_CALCULATED.starts_with("de.mako.gabi."));
-        assert!(cloud_events::INVOIC_MMM_RECEIVED.starts_with("de.mako.gabi."));
-    }
 
     // ── GasImbalanceSaldo with Ausgleichsenergie ───────────────────────────────
 

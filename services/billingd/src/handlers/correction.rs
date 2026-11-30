@@ -10,6 +10,9 @@ use super::*;
 pub struct CorrectionRequest {
     /// Human-readable reason for the correction (e.g. "Zählerstandskorrektur").
     pub reason: String,
+    /// Re-rate the same issuer and period and issue both documents atomically.
+    #[schema(value_type = Option<Object>)]
+    pub replacement: Option<CalculateRequest>,
     /// Override the Stornorechnung's number. Absent — the normal case — takes
     /// the next number of the tenant's `ST` series.
     #[serde(default)]
@@ -57,32 +60,29 @@ fn ensure_correctable(is_correction: bool, outcome: &str) -> BillingResult<()> {
     }
 }
 
-/// `POST /api/v1/billing/{id}/correction`
-///
-/// Issue a Stornorechnung for an existing record.
-///
-/// 1. Fetch the original by `id` (tenant-scoped).
-/// 2. Produce a correction `Rechnung`: `istOriginal: false`,
-///    `originalRechnungsnummer: <original>`, every monetary position negated,
-///    and its own number from the tenant's `ST` series.
-/// 3. Insert it with `is_correction = TRUE` and `original_record_id`, and
-///    advance the original's `outcome` to `cancelled` — in one transaction.
-/// 4. Enqueue `de.mako.billing.rechnung.erstellt` (`is_correction: true`) so
-///    `accountingd` books the CREDIT.
-///
-/// ## Storno und Neuberechnung
-///
-/// Cancelling the original **releases its period**: `br_unique_original`
-/// excludes cancelled rows, so the corrected amounts are re-billed by calling
-/// `POST /api/v1/billing/{malo_id}/calculate` again for the same window. That
-/// is the flow German accounting practice expects.
-///
-/// ## § 147 AO / GoBD
-///
-/// The original's content is **never** modified — only its outcome — and both
-/// documents stay in `billing_records` for the statutory **8 years**
-/// (§ 147 Abs. 3 AO for a Buchungsbeleg, reduced from ten by the BEG IV with
-/// effect from 01.01.2025).
+async fn check_cancelled<'a>(
+    db: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+    tenant: &str,
+    id: Uuid,
+) -> BillingResult<()> {
+    let replacement: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM billing_records WHERE tenant=$1 AND replaces_record_id=$2",
+    )
+    .bind(tenant)
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    if let Some(replacement_id) = replacement {
+        return Err(BillingError::conflict_with(
+            "ALREADY_CANCELLED",
+            "this invoice has a replacement",
+            serde_json::json!({"replacement_id": replacement_id}),
+        ));
+    }
+    ensure_correctable(false, "cancelled")
+}
+
+/// Reverse an issued invoice, optionally issuing its replacement in the same transaction.
 #[utoipa::path(
     post,
     path = "/api/v1/billing/{id}/correction",
@@ -90,12 +90,15 @@ fn ensure_correctable(is_correction: bool, outcome: &str) -> BillingResult<()> {
     params(
         ("id" = uuid::Uuid, Path, description = "The billing record"),
     ),
-    request_body(content = CorrectionRequest, description = "Why the invoice is reversed"),
+    request_body(content = CorrectionRequest, description = "Reason for the cancellation and optional replacement calculation inputs"),
     responses(
-        (status = 201, description = "The Stornorechnung; the period is free to bill again", body = serde_json::Value),
-        (status = 403, description = "Cedar `correct-billing` refused", body = crate::openapi::Problem),
+        (status = 201, description = "The Stornorechnung and, when requested, its replacement invoice", body = serde_json::Value),
+        (status = 400, description = "Invalid request or billing dates", body = crate::openapi::Problem),
+        (status = 403, description = "Correction or replacement calculation is unauthorized", body = crate::openapi::Problem),
         (status = 404, description = "No such billing record in this tenant (`RECORD_NOT_FOUND`)", body = crate::openapi::Problem),
-        (status = 409, description = "A correction, an already cancelled record, or one never issued", body = crate::openapi::Problem),
+        (status = 409, description = "Invoice already cancelled, unissued, or replacement withheld", body = crate::openapi::Problem),
+        (status = 422, description = "Missing reason, invalid replacement scope or unbillable inputs", body = crate::openapi::Problem),
+        (status = 502, description = "Billing input service unavailable", body = crate::openapi::Problem),
     )
 )]
 pub async fn post_correction(
@@ -112,17 +115,19 @@ pub async fn post_correction(
         .await?
         .ok_or_else(|| BillingError::not_found("RECORD_NOT_FOUND", "billing record not found"))?;
 
+    if original.outcome == "cancelled" {
+        check_cancelled(&pool, &cfg.tenant, original.id).await?;
+    }
     ensure_correctable(original.is_correction, &original.outcome)?;
-
-    // Produce a Korrekturrechnung JSON by negating the original via the library
-    // function. The library owns all sign-negation logic, for consistency with
-    // the engine's `negate_positions()` path.
-    //
-    // The Storno takes its **own** number from the `ST` series. Deriving it as
-    // `KORR-{original}` was einmalig only by luck: re-billing the released
-    // period and correcting *that* invoice produced the same string again, and
-    // `br_unique_rechnungsnummer` refused the second Storno.
-    let original_nr = original.rechnungsnummer.clone();
+    if req.reason.trim().is_empty() {
+        return Err(BillingError::unprocessable(
+            "CORRECTION_REASON_REQUIRED",
+            "a correction needs a reason",
+        ));
+    }
+    if req.replacement.is_some() {
+        authorize(&cedar, &claims, "run-billing", &cfg.tenant)?;
+    }
     let new_nr = next_rechnungsnummer(
         &pool,
         &cfg.tenant,
@@ -131,103 +136,135 @@ pub async fn post_correction(
         original.period_from,
     )
     .await?;
-    let corrected_json =
-        negate_rechnung_json_for_correction(&original.rechnung_json, &original_nr, &new_nr);
-
-    // The outbound gate. A Korrekturrechnung is built by negating the stored
-    // JSON field by field — string-keyed surgery over totals, the tax
-    // breakdown, the advances and every position — so a field the negation
-    // misses yields a document whose totals silently disagree. It is persisted
-    // and published as `de.mako.billing.rechnung.erstellt`, and it was the one
-    // billingd write path that never crossed the gate the ordinary invoice
-    // path crosses. A correction that does not add up must not be booked.
-    let corrected: rubo4e::current::Rechnung = serde_json::from_value(corrected_json.clone())
-        .map_err(|e| anyhow::anyhow!("the correction is not a readable BO4E Rechnung: {e}"))?;
-    mako_markt::bo4e::ensure_conformant(&corrected)
-        .map_err(|e| anyhow::anyhow!("the correction is not a valid BO4E document: {e}"))?;
-
-    let netto = -original.total_netto_eur;
-    let brutto = -original.total_brutto_eur;
-
-    // Korrekturrechnung row + its `de.mako.billing.rechnung.erstellt`
-    // (`is_correction: true`) event commit atomically, so accountingd's CREDIT
-    // ledger entry can never be lost after the correction is persisted.
-    let mut tx = pool.begin().await?;
-    let correction_id = insert_correction_record(
-        &mut tx,
-        &crate::pg::NewBillingRecord {
-            tenant: &cfg.tenant,
-            malo_id: &original.malo_id,
-            lf_mp_id: &original.lf_mp_id,
-            product_code: &original.product_code,
-            category: &original.category,
-            rechnungsnummer: &new_nr,
-            period_from: original.period_from,
-            period_to: original.period_to,
-            rechnung_json: &corrected_json,
-            total_netto_eur: netto,
-            total_brutto_eur: brutto,
-            // The Storno's lines are the original's, negated in the insert.
-            steuerzeilen: &[],
-            due_on: None,
-        },
-        original.id,
-        Some(&req.reason),
-    )
-    .await?;
-
-    let ce = rechnung_erstellt_ce(
-        &cfg.tenant,
-        correction_id,
-        &original.malo_id,
-        &original.lf_mp_id,
-        &corrected_json,
-        true,
-    );
-    issue_record(&mut tx, cfg, correction_id, &ce).await?;
-
-    // The correction credits the original: reuse its EN 16931 model as a credit
-    // note (positive amounts, document type 381) so the render endpoints serve a
-    // conformant Stornorechnung without re-billing.
-    match original
-        .en16931_json
-        .as_ref()
-        .and_then(|v| serde_json::from_value::<en16931::Invoice>(v.clone()).ok())
-    {
-        Some(model) => match crate::einvoice::to_credit_note(&model, &new_nr) {
-            Ok(credit) => crate::einvoice::store_model(&mut *tx, correction_id, &credit).await?,
-            Err(e) => {
-                tracing::warn!(%correction_id, error = %e, "billingd: credit-note transform failed");
-            }
-        },
-        // Not fatal, but not silent either: the Storno then has no EN 16931
-        // model, and /xrechnung, /ubl and /pdf all answer 422 for it.
-        None => tracing::warn!(
-            %correction_id,
-            original_id = %original.id,
-            "billingd: the corrected original carries no EN 16931 model — the Stornorechnung \
-             will have none either, and its e-invoice endpoints will refuse it"
-        ),
+    let cancellation = Cancellation {
+        original,
+        number: new_nr,
+        reason: req.reason,
+    };
+    if let Some(replacement) = req.replacement {
+        let original = &cancellation.original;
+        let dates = parse_period(&replacement.period_from, &replacement.period_to)?;
+        if replacement.lf_mp_id != original.lf_mp_id
+            || dates != (original.period_from, original.period_to)
+            || original.dokumentart != "RECHNUNG"
+        {
+            return Err(BillingError::unprocessable(
+                "REPLACEMENT_SCOPE_MISMATCH",
+                "the replacement must bill the same invoice issuer and period",
+            ));
+        }
+        let malo_id = original.malo_id.clone();
+        return super::calculate::calculate(pool, deps, malo_id, replacement, Some(cancellation))
+            .await;
     }
+    let mut tx = pool.begin().await?;
+    let reversals = crate::rating::reverse_record(&cancellation.original, &cancellation.reason)?;
+    let mut document = cancellation.issue(&mut tx, cfg, &reversals).await?;
+    document["next"] = serde_json::json!(
+        "the period is free again — POST /api/v1/billing/{malo_id}/calculate to re-bill it"
+    );
     tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(document)))
+}
 
-    Ok((
-        StatusCode::CREATED,
-        Json(serde_json::json!({
+pub(super) struct Cancellation {
+    pub(super) original: crate::pg::BillingRecordRow,
+    number: String,
+    pub(super) reason: String,
+}
+
+impl Cancellation {
+    pub(super) async fn issue(
+        &self,
+        tx: &mut sqlx::PgConnection,
+        cfg: &BillingdConfig,
+        rated_charges: &[serde_json::Value],
+    ) -> BillingResult<serde_json::Value> {
+        let original = &self.original;
+        // Lock after rating so upstream calls never hold the invoice row.
+        let outcome: String = sqlx::query_scalar(
+            "SELECT outcome FROM billing_records WHERE tenant=$1 AND id=$2 FOR UPDATE",
+        )
+        .bind(&cfg.tenant)
+        .bind(original.id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if outcome == "cancelled" {
+            check_cancelled(&mut *tx, &cfg.tenant, original.id).await?;
+        }
+        let new_nr = &self.number;
+        let original_nr = &original.rechnungsnummer;
+        let corrected_json =
+            negate_rechnung_json_for_correction(&original.rechnung_json, original_nr, new_nr);
+
+        // Validate the stored field-by-field reversal before publishing any financial event.
+        let corrected: rubo4e::current::Rechnung = serde_json::from_value(corrected_json.clone())
+            .map_err(|e| {
+            anyhow::anyhow!("the correction is not a readable BO4E Rechnung: {e}")
+        })?;
+        mako_markt::bo4e::ensure_conformant(&corrected)
+            .map_err(|e| anyhow::anyhow!("the correction is not a valid BO4E document: {e}"))?;
+
+        let netto = -original.total_netto_eur;
+        let brutto = -original.total_brutto_eur;
+
+        let correction_id = insert_correction_record(
+            &mut *tx,
+            &crate::pg::NewBillingRecord {
+                rated_charges,
+                tenant: &cfg.tenant,
+                malo_id: &original.malo_id,
+                lf_mp_id: &original.lf_mp_id,
+                product_code: &original.product_code,
+                category: &original.category,
+                rechnungsnummer: new_nr,
+                period_from: original.period_from,
+                period_to: original.period_to,
+                rechnung_json: &corrected_json,
+                total_netto_eur: netto,
+                total_brutto_eur: brutto,
+                // The Storno's lines are the original's, negated in the insert.
+                steuerzeilen: &[],
+                due_on: None,
+            },
+            original.id,
+            Some(&self.reason),
+        )
+        .await?;
+
+        let ce = rechnung_erstellt_ce(
+            &cfg.tenant,
+            correction_id,
+            &original.malo_id,
+            &original.lf_mp_id,
+            &corrected_json,
+            true,
+        );
+        issue_record(&mut *tx, cfg, correction_id, &ce).await?;
+
+        // The correction credits the original: reuse its EN 16931 model as a credit
+        // note (positive amounts, document type 381) so the render endpoints serve a
+        // conformant Stornorechnung without re-billing.
+        if let Some(model) = &original.en16931_json {
+            let model = serde_json::from_value(model.clone()).map_err(anyhow::Error::from)?;
+            let credit = crate::einvoice::to_credit_note(&model, new_nr)?;
+            crate::einvoice::store_model(&mut *tx, correction_id, &credit).await?;
+        }
+        Ok(serde_json::json!({
             "original_id": original.id,
             "original_rechnungsnummer": original_nr,
             "correction_id": correction_id,
+            "rated_charges": rated_charges,
             "malo_id": original.malo_id,
             "period_from": original.period_from.to_string(),
             "period_to": original.period_to.to_string(),
             "rechnungsnummer": new_nr,
             "credit_netto_eur": netto,
             "credit_brutto_eur": brutto,
-            "reason": req.reason,
+            "reason": self.reason,
             "original_outcome": "cancelled",
-            "next": "the period is free again — POST /api/v1/billing/{malo_id}/calculate to re-bill it",
-        })),
-    ))
+        }))
+    }
 }
 
 #[cfg(test)]

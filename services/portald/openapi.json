@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.48.0"
+    "version": "0.49.0"
   },
   "paths": {
     "/api/v1/portal/{malo_id}/balance": {
@@ -705,7 +705,7 @@
           "contract"
         ],
         "summary": "`PUT /api/v1/portal/{malo_id}/kontakt`",
-        "description": "Update contact details (GDPR Art. 16 right to rectification). Proxies to\n`PUT /api/v1/kunden/{kunden_id}` on `vertragd` — the customer id comes from\nthe authorization result, never from the request body.",
+        "description": "Update contact details (GDPR Art. 16 right to rectification). Proxies to\n`PUT /api/v1/kunden/{customer_id}` on `vertragd` — the customer id comes from\nthe authorization result, never from the request body.",
         "operationId": "put_portal_kontakt",
         "parameters": [
           {

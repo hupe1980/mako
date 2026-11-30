@@ -92,7 +92,7 @@
 //! | `mako-gabi-gas` | `GaBi` Gas process engine (workflows, deadlines) |
 //! | `edi-energy` | BDEW EDI@Energy formats (UTILMD, MSCONS, APERAK, …) |
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 #![warn(clippy::pedantic)]
 #![expect(
     clippy::module_name_repetitions,

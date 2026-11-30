@@ -55,6 +55,7 @@ use crate::rates::RoundMoney;
 #[derive(Default)]
 pub struct BillingEngine {
     providers: Vec<Box<dyn BillingProvider>>,
+    small_enterprise: bool,
 }
 
 impl BillingEngine {
@@ -62,6 +63,11 @@ impl BillingEngine {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn small_enterprise(mut self, applicable: bool) -> Self {
+        self.small_enterprise = applicable;
+        self
     }
 
     /// Register a `BillingProvider`. Returns `self` for method chaining.
@@ -129,15 +135,43 @@ impl BillingEngine {
         ctx: BillingContext,
         quantities: &Quantities,
     ) -> Result<Invoice, EngineError> {
+        let (positions, warnings) = self.rate_positions(&ctx, quantities)?;
+        finish_invoice(
+            ctx,
+            positions,
+            warnings,
+            self.charged_rate(),
+            |ctx, base| {
+                let mut tax = Vec::new();
+                for provider in self.providers.iter().filter(|p| p.is_tax_pass()) {
+                    tax.extend(provider.bill(ctx, quantities, base)?);
+                }
+                Ok(tax)
+            },
+        )
+    }
+
+    pub(crate) fn charged_rate(&self) -> Option<rust_decimal::Decimal> {
+        self.providers
+            .iter()
+            .filter(|p| p.is_tax_pass())
+            .find_map(|p| p.charged_tax_rate())
+    }
+
+    pub(crate) fn rate_positions(
+        &self,
+        ctx: &BillingContext,
+        quantities: &Quantities,
+    ) -> Result<(Vec<BillingPosition>, Vec<BillingWarning>), EngineError> {
         // ── Pass 0: collect regulatory warnings ───────────────────────────────
         // Run context-level checks and validate_warnings() on all providers.
         // If any Error-severity warning is found, fail before generating any
         // positions — the billing run is invalid and must not be dispatched.
-        let mut warnings: Vec<BillingWarning> = context_warnings(&ctx);
-        warnings.extend(zero_quantity_warning(&ctx, quantities));
+        let mut warnings: Vec<BillingWarning> = context_warnings(ctx);
+        warnings.extend(zero_quantity_warning(ctx, quantities));
         warnings.extend(coverage_warning(quantities));
         for provider in self.providers.iter() {
-            warnings.extend(provider.validate_warnings(&ctx, quantities));
+            warnings.extend(provider.validate_warnings(ctx, quantities));
         }
         if warnings
             .iter()
@@ -151,27 +185,41 @@ impl BillingEngine {
 
         // ── Pass 1: commodity, grid, levy ─────────────────────────────────────
         for provider in self.providers.iter().filter(|p| !p.is_tax_pass()) {
-            let new = provider.bill(&ctx, quantities, &positions)?;
+            let new = provider.bill(ctx, quantities, &positions)?;
             positions.extend(new);
         }
 
         annotate_quantity_source(&mut positions, quantities);
 
-        // ── §13b reverse charge (before the MwSt pass) ────────────────────────
-        // Steuerschuldnerschaft des Leistungsempfängers (§13b Abs. 2 Nr. 5 lit. b
-        // UStG): when the customer is a Stromwiederverkäufer the whole supply is
-        // reverse-charged — the supplier invoices net, the recipient owes the VAT.
-        // Mark every supply position (not Tax/Abschlag/Info) reverse-charge so the
-        // MwStProvider computes 0 and `tax_subtotals_of` emits an `AE` subtotal.
+        if self.small_enterprise {
+            for p in &mut positions {
+                if p.category != crate::PositionCategory::Info
+                    && !p.is_out_of_scope()
+                    && p.applicable_tax_rate.is_none_or(|r| r.is_zero())
+                {
+                    p.tags
+                        .push(crate::position::SMALL_ENTERPRISE_TAG.to_owned());
+                    p.applicable_tax_rate = Some(rust_decimal::Decimal::ZERO);
+                }
+            }
+        }
+
+        // The transport supplies the determination for electricity traded between resellers
+        // (UStG § 13b Abs. 2 Nr. 5 Buchst. b, Abs. 5). Preserve separately classified lines.
         if ctx.reverse_charge {
             use crate::position::PositionCategory;
             positions = positions
                 .into_iter()
                 .map(|p| {
-                    if matches!(
-                        p.category,
-                        PositionCategory::Tax | PositionCategory::Abschlag | PositionCategory::Info
-                    ) {
+                    if p.is_out_of_scope()
+                        || p.vat_exemption().is_some()
+                        || matches!(
+                            p.category,
+                            PositionCategory::Tax
+                                | PositionCategory::Abschlag
+                                | PositionCategory::Info
+                        )
+                    {
                         p
                     } else {
                         p.with_reverse_charge()
@@ -186,11 +234,7 @@ impl BillingEngine {
         // positions. The two must never be able to disagree: a § 19 UStG
         // Kleinunternehmer document that charges 0 and states 19 % is an
         // unrechtmäßiger Steuerausweis under § 14c Abs. 2 UStG.
-        let charged_rate = self
-            .providers
-            .iter()
-            .filter(|p| p.is_tax_pass())
-            .find_map(|p| p.charged_tax_rate());
+        let charged_rate = self.charged_rate();
         if let Some(charged) = charged_rate {
             use crate::position::PositionCategory;
             for p in &mut positions {
@@ -208,124 +252,126 @@ impl BillingEngine {
         // at the rate just stamped on the supply.
         crate::position::state_co2kostaufg_umsatzsteuer(&mut positions, charged_rate);
 
-        // ── Pass 2: taxes (MwSt sees the full commodity/levy base) ─────────────
-        let pre_tax_snap: Vec<BillingPosition> = positions.clone();
-        for provider in self.providers.iter().filter(|p| p.is_tax_pass()) {
-            let new = provider.bill(&ctx, quantities, &pre_tax_snap)?;
-            positions.extend(new);
-        }
+        Ok((positions, warnings))
+    }
+}
 
-        // ── Pass 3: Abschlag deductions ────────────────────────────────────────
-        // §40 Abs. 1 EnWG: the settling invoice must itemise each advance
-        // payment it discharges. These positions do NOT affect netto_eur /
-        // mwst_eur — they reduce zahlbetrag_eur only (already paid by the
-        // customer, now being reconciled).
-        //
-        // An Abschlagsrechnung is the document that *collects* an advance, so
-        // it discharges none: deducting the advances already paid there would
-        // net them off the very request that asks for the next one.
-        if ctx.invoice_type.settles_advances() {
-            for abschlag in &ctx.abschlage {
-                let label = abschlag
-                    .beschreibung
-                    .clone()
-                    .unwrap_or_else(|| format!("Abschlag {}", abschlag.datum));
-                positions.push(
-                    crate::position::BillingPosition::debit(
-                        label,
-                        rust_decimal::Decimal::ONE,
-                        "EUR",
-                        -abschlag.betrag_eur, // negative unit_price → deduction
-                        crate::position::PositionCategory::Abschlag,
-                    )
-                    .with_legal_basis("§40 EnWG"),
-                );
-            }
-        }
+pub(crate) fn finish_invoice(
+    ctx: BillingContext,
+    mut positions: Vec<BillingPosition>,
+    warnings: Vec<BillingWarning>,
+    charged_rate: Option<rust_decimal::Decimal>,
+    taxes: impl Fn(&BillingContext, &[BillingPosition]) -> Result<Vec<BillingPosition>, EngineError>,
+) -> Result<Invoice, EngineError> {
+    // ── Pass 2: taxes (MwSt sees the full commodity/levy base) ─────────────
+    positions.extend(taxes(&ctx, &positions)?);
 
-        // ── Pass 4: Minimum invoice top-up ──────────────────────────────────────
-        // When ctx.minimum_invoice_eur_brutto is set and the computed brutto_eur
-        // is below the minimum, add a Mindestbetrag position and re-run the tax pass.
-        if let Some(min_brutto) = ctx.minimum_invoice_eur_brutto {
-            let current_invoice = Invoice::from_positions(ctx.clone(), positions.clone(), vec![]);
-            let current_brutto = current_invoice.brutto_eur;
-            if current_brutto < min_brutto {
-                let gap_brutto = min_brutto - current_brutto;
-                // The Mindestbetrag is a **contractual** charge, so the rate it
-                // is agreed at is the contract's to state:
-                // `ctx.minimum_invoice_mwst_rate`, falling back to the rate the
-                // document charges. Deriving it from the position mix is
-                // unreliable exactly where it matters — when the net is zero, or
-                // every position is a credit — and using the standard rate
-                // unconditionally left a mixed-rate invoice (7 % Trinkwasser
-                // beside 19 % energy) short of the configured minimum by the
-                // rate difference on the top-up. Under §13b reverse charge the
-                // invoice carries no VAT, so the gap is net as-is.
-                let mwst_rate = ctx
-                    .minimum_invoice_mwst_rate
-                    .or(charged_rate)
-                    .unwrap_or(ctx.regulatory_rates.mwst_rate);
-                let divisor = if ctx.reverse_charge {
-                    rust_decimal::Decimal::ONE
-                } else {
-                    rust_decimal::Decimal::ONE + mwst_rate
-                };
-                let gap_netto = if divisor.is_zero() {
-                    gap_brutto
-                } else {
-                    (gap_brutto / divisor).round_kfm(5)
-                };
-
-                // Only the Tax positions are recomputed: the top-up widens the
-                // tax base, and nothing else about the invoice changes. Every
-                // other position — the Abschlag deductions of Pass 3 included —
-                // carries over untouched, so each advance stays deducted
-                // exactly once whether or not the top-up fires.
-                let mut positions2: Vec<BillingPosition> = positions
-                    .iter()
-                    .filter(|p| p.category != crate::position::PositionCategory::Tax)
-                    .cloned()
-                    .collect();
-                let mut topup = crate::position::BillingPosition::debit(
-                    format!("Mindestbetrag (Minimum {min_brutto:.2}\u{202f}EUR brutto)"),
+    // ── Pass 3: Abschlag deductions ────────────────────────────────────────
+    // §40 Abs. 1 EnWG: the settling invoice must itemise each advance
+    // payment it discharges. These positions do NOT affect netto_eur /
+    // mwst_eur — they reduce zahlbetrag_eur only (already paid by the
+    // customer, now being reconciled).
+    //
+    // An Abschlagsrechnung is the document that *collects* an advance, so
+    // it discharges none: deducting the advances already paid there would
+    // net them off the very request that asks for the next one.
+    if ctx.invoice_type.settles_advances() {
+        for abschlag in &ctx.abschlage {
+            let label = abschlag
+                .beschreibung
+                .clone()
+                .unwrap_or_else(|| format!("Abschlag {}", abschlag.datum));
+            positions.push(
+                crate::position::BillingPosition::debit(
+                    label,
                     rust_decimal::Decimal::ONE,
                     "EUR",
-                    gap_netto,
-                    crate::position::PositionCategory::Commodity,
-                )
-                .with_legal_basis("Vertraglich")
-                .with_tag("mindestbetrag");
-                // Stamp the rate the top-up is agreed at, so the MwSt pass and
-                // the BG-23 breakdown put it in the right bucket instead of the
-                // engine default.
-                if let Some(rate) = ctx.minimum_invoice_mwst_rate.or(charged_rate) {
-                    topup = topup.with_tax_rate(rate);
-                }
-                // The top-up is a supply position like any other: §13b covers it too.
-                if ctx.reverse_charge {
-                    topup = topup.with_reverse_charge();
-                }
-                positions2.push(topup);
-                let pre_tax2: Vec<BillingPosition> = positions2.clone();
-                for provider in self.providers.iter().filter(|p| p.is_tax_pass()) {
-                    let new = provider.bill(&ctx, quantities, &pre_tax2)?;
-                    positions2.extend(new);
-                }
-                // Fall through — a Stornorechnung of a topped-up invoice must
-                // still be negated by Pass 5.
-                positions = positions2;
-            }
+                    -abschlag.betrag_eur, // negative unit_price → deduction
+                    crate::position::PositionCategory::Abschlag,
+                )?
+                .with_legal_basis("§40 EnWG"),
+            );
         }
-
-        // ── Pass 5: Cancellation (Storno) — negate all signs ──────────────────
-        // §41 EnWG: A Stornorechnung reverses the original invoice to EUR 0.
-        // All position signs are inverted so brutto_eur = -(original brutto_eur).
-        if ctx.invoice_type.is_reversal() {
-            negate_positions(&mut positions);
-        }
-
-        Ok(Invoice::from_positions(ctx, positions, warnings))
     }
+
+    // ── Pass 4: Minimum invoice top-up ──────────────────────────────────────
+    // When ctx.minimum_invoice_eur_brutto is set and the computed brutto_eur
+    // is below the minimum, add a Mindestbetrag position and re-run the tax pass.
+    if let Some(min_brutto) = ctx.minimum_invoice_eur_brutto {
+        let current_invoice = Invoice::from_positions(ctx.clone(), positions.clone(), vec![]);
+        let current_brutto = current_invoice.brutto_eur;
+        if current_brutto < min_brutto {
+            let gap_brutto = min_brutto - current_brutto;
+            // The Mindestbetrag is a **contractual** charge, so the rate it
+            // is agreed at is the contract's to state:
+            // `ctx.minimum_invoice_mwst_rate`, falling back to the rate the
+            // document charges. Deriving it from the position mix is
+            // unreliable exactly where it matters — when the net is zero, or
+            // every position is a credit — and using the standard rate
+            // unconditionally left a mixed-rate invoice (7 % Trinkwasser
+            // beside 19 % energy) short of the configured minimum by the
+            // rate difference on the top-up. Under §13b reverse charge the
+            // invoice carries no VAT, so the gap is net as-is.
+            let mwst_rate = ctx
+                .minimum_invoice_mwst_rate
+                .or(charged_rate)
+                .unwrap_or(ctx.regulatory_rates.mwst_rate);
+            let divisor = if ctx.reverse_charge {
+                rust_decimal::Decimal::ONE
+            } else {
+                rust_decimal::Decimal::ONE + mwst_rate
+            };
+            let gap_netto = if divisor.is_zero() {
+                gap_brutto
+            } else {
+                (gap_brutto / divisor).round_kfm(5)
+            };
+
+            // Only the Tax positions are recomputed: the top-up widens the
+            // tax base, and nothing else about the invoice changes. Every
+            // other position — the Abschlag deductions of Pass 3 included —
+            // carries over untouched, so each advance stays deducted
+            // exactly once whether or not the top-up fires.
+            let mut positions2: Vec<BillingPosition> = positions
+                .iter()
+                .filter(|p| p.category != crate::position::PositionCategory::Tax)
+                .cloned()
+                .collect();
+            let mut topup = crate::position::BillingPosition::debit(
+                format!("Mindestbetrag (Minimum {min_brutto:.2}\u{202f}EUR brutto)"),
+                rust_decimal::Decimal::ONE,
+                "EUR",
+                gap_netto,
+                crate::position::PositionCategory::Commodity,
+            )?
+            .with_legal_basis("Vertraglich")
+            .with_tag("mindestbetrag");
+            // Stamp the rate the top-up is agreed at, so the MwSt pass and
+            // the BG-23 breakdown put it in the right bucket instead of the
+            // engine default.
+            if let Some(rate) = ctx.minimum_invoice_mwst_rate.or(charged_rate) {
+                topup = topup.with_tax_rate(rate);
+            }
+            // The top-up is a supply position like any other: §13b covers it too.
+            if ctx.reverse_charge {
+                topup = topup.with_reverse_charge();
+            }
+            positions2.push(topup);
+            positions2.extend(taxes(&ctx, &positions2)?);
+            // Fall through — a Stornorechnung of a topped-up invoice must
+            // still be negated by Pass 5.
+            positions = positions2;
+        }
+    }
+
+    // ── Pass 5: Cancellation (Storno) — negate all signs ──────────────────
+    // §41 EnWG: A Stornorechnung reverses the original invoice to EUR 0.
+    // All position signs are inverted so brutto_eur = -(original brutto_eur).
+    if ctx.invoice_type.is_reversal() {
+        negate_positions(&mut positions);
+    }
+
+    Ok(Invoice::from_positions(ctx, positions, warnings))
 }
 
 // ── Context-level regulatory checks ───────────────────────────────────────────

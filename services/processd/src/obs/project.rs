@@ -204,7 +204,21 @@ pub async fn project(state: &ObsState, event: &serde_json::Value) -> Result<Proj
         &state.verbundene_lieferanten,
     );
 
+    let supplied = data
+        .get("market_reference")
+        .cloned()
+        .map(serde_json::from_value::<mako_service::market_reference::MarketReference>)
+        .transpose()
+        .map_err(|_| ObsError::ConflictingProjection(process_id))?;
+    let stored = existing.as_ref().and_then(|p| p.market_reference.as_ref());
+    if supplied
+        .as_ref()
+        .is_some_and(|r| !r.is_valid() || stored.is_some_and(|old| old != r))
+    {
+        return Err(ObsError::ConflictingProjection(process_id));
+    }
     let projection = ProcessProjection {
+        market_reference: supplied.or_else(|| stored.cloned()),
         process_id,
         pid,
         family,

@@ -295,10 +295,10 @@ pub(crate) async fn get_energy_series(
         .iter()
         .map(|iv| {
             serde_json::json!({
-                "start": iv.from().format(&Rfc3339).unwrap_or_default(),
+                "start": iv.from().to_string(),
                 // The interval's own end, so a consumer building a
                 // `MeterInterval` need not assume a grid.
-                "end": iv.to().format(&Rfc3339).unwrap_or_default(),
+                "end": iv.to().to_string(),
                 "kwh": iv.value().to_string(),
                 // The projection admits only billable qualities, so every
                 // interval here is one — but Estimated/Substituted are among
@@ -314,7 +314,7 @@ pub(crate) async fn get_energy_series(
     // hourly series as 25 % covered.
     let covered: i64 = selected
         .iter()
-        .map(|iv| iv.duration().whole_seconds().max(0))
+        .map(|iv| iv.duration().as_secs().max(0))
         .sum();
     let window = (to - from).whole_seconds().max(1);
     #[expect(
@@ -1114,8 +1114,8 @@ pub(crate) fn resampled_buckets(
                 .and_then(|period| metering::billing::aggregation::aggregate(&series, period).ok())
                 .and_then(|agg| agg.spitzenleistung_kw);
             serde_json::json!({
-                "from": b.from(),
-                "to": b.to(),
+                "from": crate::calendar::as_time(b.from()),
+                "to": crate::calendar::as_time(b.to()),
                 "total_kwh": b.value().to_string(),
                 "peak_kw": peak_kw.map(|kw| kw.to_string()),
                 "quality": crate::store::quality_to_str(b.quality()),

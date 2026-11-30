@@ -30,6 +30,7 @@
 //! are reported as not run for that register. Nothing here enumerates the
 //! rules: the findings are stored by their own code.
 
+use crate::calendar::as_time;
 use std::collections::BTreeMap;
 
 use crate::domain::model::{MeterRead, storage_instant};
@@ -290,7 +291,13 @@ pub fn findings_with_coverage(
                     intervals.push(iv);
                     rows.push(i);
                 }
-                Err(e) => out.push(structural("EMPTY_SPAN", vec![i], e.to_string())),
+                Err(e) => {
+                    let code = match e {
+                        super::ReadIntervalError::OutsideCalendar(_) => "OUT_OF_RANGE",
+                        super::ReadIntervalError::InvalidSpan(_) => "EMPTY_SPAN",
+                    };
+                    out.push(structural(code, vec![i], e.to_string()));
+                }
             }
         }
         let (Some(from), Some(to)) = (
@@ -315,8 +322,14 @@ pub fn findings_with_coverage(
                 continue;
             }
         };
-        let Some(report) = vee::validate_window(&series, sparte, from, to, now, max_plant_power_kw)
-        else {
+        let Some(report) = vee::validate_window(
+            &series,
+            sparte,
+            as_time(from),
+            as_time(to),
+            now,
+            max_plant_power_kw,
+        ) else {
             out.push(structural(
                 "OUT_OF_RANGE",
                 rows,
@@ -332,7 +345,9 @@ pub fn findings_with_coverage(
             } else {
                 rows.iter()
                     .copied()
-                    .filter(|&i| batch[i].dtm_from < f.to && batch[i].dtm_to > f.from)
+                    .filter(|&i| {
+                        batch[i].dtm_from < as_time(f.to) && batch[i].dtm_to > as_time(f.from)
+                    })
                     .collect()
             };
             out.push(RegisterFinding {
@@ -341,7 +356,7 @@ pub fn findings_with_coverage(
                 code: f.rule.as_str(),
                 severity: f.severity(),
                 message: f.message.clone(),
-                span: Some((f.from, f.to)),
+                span: Some((as_time(f.from), as_time(f.to))),
             });
         }
     }

@@ -1,0 +1,33 @@
+name: HTTP contract compatibility
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  breaking:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install oasdiff 1.41.0
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/oasdiff/oasdiff/releases/download/v1.41.0/oasdiff_1.41.0_linux_amd64.tar.gz -o oasdiff.tgz
+          echo '96365453163118e6503eb71742643d9ee67f91aedbaadd1a1ce9c6213e3b71c7  oasdiff.tgz' | sha256sum -c -
+          tar -xzf oasdiff.tgz oasdiff
+      - name: Exercise the compatibility policy
+        run: python3 .github/scripts/test-openapi-breaks.py --oasdiff "$RUNNER_TEMP/oasdiff"
+      - name: Compare published documents
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          BREAKING: ${{ contains(github.event.pull_request.labels.*.name, 'breaking-api') }}
+        run: |
+          options=()
+          if [[ "$BREAKING" == true ]]; then options+=(--breaking-api); fi
+          python3 .github/scripts/check-openapi-breaks.py "$BASE" --oasdiff "$RUNNER_TEMP/oasdiff" "${options[@]}"

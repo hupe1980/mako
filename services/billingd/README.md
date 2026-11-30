@@ -9,11 +9,15 @@ no grid topology, no EDIFACT and no customer master data.
 | | |
 |---|---|
 | **Port** | 9280 (`deploy/ports.toml`) |
-| **Database** | PostgreSQL — `billing_records`, `steuerzeilen`, `unbilled_periods`, `invoice_number_series`, `event_outbox` |
+| **Database** | PostgreSQL — `billing_records`, `billing_charge_references`, `steuerzeilen`, `unbilled_periods`, `invoice_number_series`, `event_outbox` |
 | **MCP** | 18 tools, 6 prompts at `/mcp` |
-| **Emits** | `de.mako.billing.rechnung.erstellt`, `de.mako.billing.xrechnung.b2g.ready`, `de.mako.billing.abrechnungsinformation.monatlich`, `de.mako.vpp.settlement.berechnet` |
+| **Emits** | `de.mako.billing.charge.rated`, `de.mako.billing.rechnung.erstellt`, `de.mako.billing.xrechnung.b2g.ready`, `de.mako.billing.abrechnungsinformation.monatlich`, `de.mako.vpp.settlement.berechnet` |
 | **Consumes** | `de.mako.vpp.dispatch.confirmed` at `POST /api/v1/webhooks/vpp-dispatch` |
 | **Depends on** | `productd`, `edmd`, `marktd`, `vertragd`, `outputd`, `accountingd` |
+
+Read unrounded `rated-charge@1` documents in `rated_charges` on previews and billing records. A Storno reverses the booked lines. A replacement emits the difference from the previous valuation and keeps the booked VAT rate for each matching taxable line. A retry returns the existing replacement ID.
+
+A requested electricity reverse charge requires dated reseller evidence for both parties. Preview and issuance return `422 RESELLER_EVIDENCE_REQUIRED` with the affected parties and reasons when coverage is missing.
 
 ## Run
 
@@ -24,9 +28,9 @@ BILLINGD_CONFIG=deploy/demo/billingd.toml cargo run -p billingd -- --check-confi
 
 ## Energy-sharing credits
 
-A `SHARING` invoice requires a complete allocation for the billed period.
-`SHARING_ALLOCATION_INCOMPLETE` identifies a missing quarter or a mismatched
-interval count. A measured zero credit is billable. [Operator guide](https://hupe1980.github.io/mako/docs/services/billingd/)
+Record the plant MeLo as `sharing_community_id` on the supply component in vertragd.
+A `SHARING` invoice requires edmd’s allocation for that plant, participant and complete billing period.
+A measured zero is billable. [Operator guide](https://hupe1980.github.io/mako/docs/services/billingd/)
 
 ## Billing watch
 
@@ -41,7 +45,7 @@ The LF workspace shows the latest discovery attempt, its closed range of ended s
 | `POST /api/v1/billing/runs/sweep` | run one bounded billing sweep with a UUID Idempotency-Key |
 | `GET /api/v1/billing/unbilled` · `/deadline-summary` | the § 40c Abs. 2 EnWG watch: periods the run could not bill, and per Lieferant owed / on time / late / overdue |
 | `GET /api/v1/billing/{id}/nachrechnung` · `POST /nachrechnen` (token in the body) · `POST /{id}/verify-token/revoke` | Rechnung nachrechnen: the recomputation and seal verdict, the masked view portald renders, revoking the link |
-| `POST /api/v1/billing/{id}/correction` | Storno, releasing the period for a fresh original |
+| `POST /api/v1/billing/{id}/correction` | Storno. Supply `replacement` with the calculation inputs to issue the corrected invoice in the same transaction. Sending the replacement queues both documents |
 | `POST /api/v1/billing/{id}/release` · `/reviewed` · `/versenden` | the risk gate's release, the review, dispatch |
 | `GET /api/v1/billing/{id}/xrechnung` · `/ubl` · `/pdf` | XRechnung CII, PEPPOL UBL, ZUGFeRD PDF/A-3 |
 | `POST /api/v1/billing/{id}/submit-b2g` | XRechnung CIUS check for a public-sector recipient |

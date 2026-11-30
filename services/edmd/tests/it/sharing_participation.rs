@@ -186,6 +186,16 @@ async fn all_sharing_reads_require_a_billable_electricity_value_for_every_quarte
     let (status, share) = get(&participant, &bounds).await;
     assert_eq!(status, StatusCode::OK, "{share}");
     assert_eq!(share["interval_count"], 3);
+    let (status, bound) = get(&participant, &format!("{bounds}&community_id={PLANT}")).await;
+    assert_eq!(status, StatusCode::OK, "{bound}");
+    assert_eq!(bound, share);
+    assert_eq!(
+        get(&participant, &format!("{bounds}&community_id={MEMBER}"))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(share["community_id"], PLANT);
     assert_eq!(
         share["allocated_kwh"]
             .as_str()
@@ -197,6 +207,7 @@ async fn all_sharing_reads_require_a_billable_electricity_value_for_every_quarte
     let (status, grid) = get(&community, &bounds).await;
     assert_eq!(status, StatusCode::OK, "{grid}");
     assert_eq!(grid["production"][1]["quality"], "SUBSTITUTED");
+    assert_eq!(grid["total_production_kwh"], share["total_production_kwh"]);
     let (status, draw) = get(virtual_meter, &bounds).await;
     assert_eq!(status, StatusCode::OK, "{draw}");
     assert_eq!(draw["interval_count"], 3, "{draw}");
@@ -336,12 +347,19 @@ async fn all_sharing_reads_require_a_billable_electricity_value_for_every_quarte
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{error}");
     assert_eq!(error["interval_from"], "2026-07-05T00:00:00Z");
     assert_eq!(error["melo_id"], MEMBER);
-    for query in [
+    let (status, error) = get(
+        &participant,
         "from=2026-07-01T00:00:01Z&to=2026-07-01T00:15:00Z",
-        "as_of=2026-07-01T00:00:00Z",
-    ] {
-        assert_eq!(get(&participant, query).await.0, StatusCode::BAD_REQUEST);
-    }
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["code"], "sharing_window_unaligned");
+    assert_eq!(error["from"], "2026-07-01T00:00:01Z");
+    assert_eq!(error["until"], "2026-07-01T00:15:00Z");
+    assert_eq!(
+        get(&participant, "as_of=2026-07-01T00:00:00Z").await.0,
+        StatusCode::BAD_REQUEST
+    );
 }
 
 #[tokio::test]

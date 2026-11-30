@@ -1,14 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useState } from "react";
-import {
-  Button as AriaButton,
-  Label,
-  Slider,
-  SliderOutput,
-  SliderThumb,
-  SliderTrack,
-} from "react-aria-components";
+import { Label, Slider, SliderOutput, SliderThumb, SliderTrack } from "react-aria-components";
 import { family, freigabeGrund } from "../app/codes";
 import { DIENST } from "../app/dienste";
 import { disclosure } from "../app/disclosure";
@@ -30,6 +23,7 @@ import { useT } from "../i18n";
 import { useVorschlaege } from "../inbox/quellen";
 import { useDarstellbar } from "./entscheidungsprobe";
 import { Entscheiden } from "./Freigaben";
+import { MarketReferenceFields, Wert } from "./MarketReferenceFields";
 import { MarktpartnerAntwort } from "./MarktpartnerAntwort";
 import { useHistorie, Verlauf } from "./Verlauf";
 
@@ -322,36 +316,6 @@ function Entscheidungsleiste({ processId }: { processId: string }) {
   );
 }
 
-function Copy({ value, label }: { value: string; label: string }) {
-  const t = useT();
-  const [done, setDone] = useState(false);
-  return (
-    <AriaButton
-      aria-label={t.prozessAnsicht.kopieren(label)}
-      onPress={() => {
-        navigator.clipboard?.writeText(value).then(() => {
-          setDone(true);
-          setTimeout(() => setDone(false), 1500);
-        });
-      }}
-      className="focus-ring inline-flex size-6 items-center justify-center rounded-[6px] text-text-2 data-[hovered]:bg-fill data-[hovered]:text-text"
-    >
-      <Icon name={done ? "check" : "copy"} size={14} />
-    </AriaButton>
-  );
-}
-
-function Wert({ value, label, copy }: { value: string; label: string; copy?: boolean }) {
-  return (
-    <span className="flex min-w-0 items-center gap-1">
-      <span className="min-w-0 truncate" title={value}>
-        {value}
-      </span>
-      {copy && <Copy value={value} label={label} />}
-    </span>
-  );
-}
-
 /**
  * One process as a record, top to bottom: crumbs, the title with processd's
  * state, one line of facts, the next Frist large on the right and the steps
@@ -547,7 +511,7 @@ export function ProzessAkte({
                 <Wert value={process.stream_id} label={k.stream} copy />
               </Angabe>
               {p && <Angabe name={k.familie}>{family(p.family)}</Angabe>}
-              {partner && partner !== vorabinformation?.gmsb_mp_id && (
+              {partner && partner !== vorabinformation?.market_reference.sender.id && (
                 <Angabe name={k.marktpartner}>
                   <Wert value={partner} label={k.marktpartner} copy />
                 </Angabe>
@@ -567,27 +531,11 @@ export function ProzessAkte({
                   <Angabe name={k.messlokation}>
                     <Wert value={vorabinformation.melo_id} label={k.messlokation} copy />
                   </Angabe>
-                  <Angabe name={k.gmsb}>
-                    <Wert value={vorabinformation.gmsb_mp_id} label={k.gmsb} copy />
-                  </Angabe>
-                  <Angabe name={k.adressierteMpId}>
-                    <Wert
-                      value={vorabinformation.empfaenger_mp_id}
-                      label={k.adressierteMpId}
-                      copy
-                    />
-                  </Angabe>
-                  <Angabe name={k.vorabinfoRef}>
-                    <Wert
-                      value={vorabinformation.vorabinformation_ref}
-                      label={k.vorabinfoRef}
-                      copy
-                    />
-                  </Angabe>
-                  <Angabe name={k.vorgangsnummer}>
-                    <Wert value={vorabinformation.vorgangsnummer} label={k.vorgangsnummer} copy />
-                  </Angabe>
+                  <MarketReferenceFields reference={vorabinformation.market_reference} />
                 </>
+              )}
+              {!vorabinformation && bis === null && p?.market_reference && (
+                <MarketReferenceFields reference={p.market_reference} />
               )}
               {p?.deadline_at && (
                 <Angabe name={k.antwortfrist}>

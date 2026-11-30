@@ -262,21 +262,27 @@ impl Ladevorgang {
             });
         }
 
+        let timestamp = |at: OffsetDateTime| {
+            metering::prelude::Timestamp::from_nanosecond(at.unix_timestamp_nanos())
+                .map_err(|e| EmobError::Allocation(e.to_string()))
+        };
         let samples = [
-            MeterSample::new(self.beginn, Decimal::ZERO),
-            MeterSample::new(self.ende, self.energie_kwh),
+            MeterSample::new(timestamp(self.beginn)?, Decimal::ZERO),
+            MeterSample::new(timestamp(self.ende)?, self.energie_kwh),
         ];
         let series = split_session(&samples, &SessionSplitConfig::quarter_hourly())
             .map_err(|e| EmobError::Allocation(format!("session {}: {e}", self.id)))?;
 
-        let placed: Vec<SlotEnergie> = series
-            .iter()
-            .map(|iv| SlotEnergie {
-                slot: Viertelstunde::containing(iv.from()),
-                kwh: iv.value(),
+        let mut placed = Vec::with_capacity(series.len());
+        for interval in &series {
+            let start = OffsetDateTime::from_unix_timestamp_nanos(interval.from().as_nanosecond())
+                .map_err(|err| EmobError::Allocation(err.to_string()))?;
+            placed.push(SlotEnergie {
+                slot: Viertelstunde::containing(start),
+                kwh: interval.value(),
                 provenance: self.provenance,
-            })
-            .collect();
+            });
+        }
         // The split lays out the same quarter hours `viertelstunden` walks; a
         // disagreement is a defect in this crate, never a caller condition.
         if placed.iter().map(|p| p.slot).ne(slots.iter().copied()) {

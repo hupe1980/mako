@@ -1,6 +1,7 @@
 //! IoT meter ingest (LoRaWAN / M-Bus / REST heat meters).
 
 use super::*;
+use crate::calendar::{as_time, as_timestamp};
 
 // ── IoT meter ingest (LoRaWAN / M-Bus / REST heat meters) ────────────────────
 
@@ -287,8 +288,8 @@ pub(crate) async fn post_iot_reads(
             let from = time::OffsetDateTime::parse(&iv.from, &Rfc3339).ok()?;
             let to = time::OffsetDateTime::parse(&iv.to, &Rfc3339).ok()?;
             let interval = metering::MeterInterval::new(
-                from,
-                to,
+                as_timestamp(from).ok()?,
+                as_timestamp(to).ok()?,
                 stored_quantity(iv.value)?,
                 metering::QualityFlag::Measured,
             )
@@ -310,9 +311,12 @@ pub(crate) async fn post_iot_reads(
     // not depend on which door it came in by. A pushed batch declares its own
     // span, so that is the period coverage is measured against.
     let quality = match (samples.len() >= 3, samples.first(), samples.last()) {
-        (true, Some(first), Some(last)) => {
-            Some(compute_quality(&samples, sparte, first.from(), last.to()))
-        }
+        (true, Some(first), Some(last)) => Some(compute_quality(
+            &samples,
+            sparte,
+            as_time(first.from()),
+            as_time(last.to()),
+        )),
         _ => None,
     };
 
@@ -332,6 +336,7 @@ pub(crate) async fn post_iot_reads(
                                 .iter()
                                 .map(metering::MeterInterval::from)
                                 .find(|f| f.to_string() == *t)
+                                .map(as_time)
                         })
                 })
                 .collect()

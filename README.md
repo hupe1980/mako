@@ -22,7 +22,7 @@ Check EDIFACT against imported BDEW profiles, see which field triggered an APERA
 
 | Layer | What it is |
 |---|---|
-| **Protocol** | `edi-energy`, `dvgw-edi`, `redispatch-xml` formats · `mako-engine` runtime · `makod` — 83 workflows over 499 Prüfidentifikatoren, AS4 with mutual TLS |
+| **Protocol** | `edi-energy`, `dvgw-edi`, `redispatch-xml`, `entsoe-edi` formats · `mako-engine` runtime · `makod` — 83 workflows over 499 Prüfidentifikatoren, AS4 with mutual TLS |
 | **Market data** | `mako-markt` · `marktd` hub: master data, registries, Referenzreihen, durable CloudEvents fan-out |
 | **Settlement & billing** | `grid-billing` + `netzbilanzd` · `eeg-billing` + `einsd` · `energy-billing` + `billingd` |
 | **Customer** | `vertragd` contracts and online Vertragsschluss · `productd` catalogue · `accountingd` ledger · `outputd` documents · `portald` portal |
@@ -129,6 +129,7 @@ Each crate's README carries its scope, PIDs and regulatory sources.
 |---|---|
 | [`edi-energy`](crates/edi-energy/) | Parse, validate and build all 17 EDI@Energy EDIFACT message types; dated profiles with source PDF digests and checked PID, code and data-element assignments |
 | [`dvgw-edi`](crates/dvgw-edi/) | DVGW gas transport — ALOCAT, NOMINT, NOMRES, SSQNOT |
+| [`entsoe-edi`](crates/entsoe-edi/) | ESS 2.3 ScheduleMessage writer for electricity trades within one German control area |
 | [`redispatch-xml`](crates/redispatch-xml/) | Redispatch 2.0 XML — the nine CIM document types |
 | [`energy-api`](crates/energy-api/) | BDEW API-Webdienste Strom — REST/WebSocket client and Axum server |
 | [`mako-as4`](crates/mako-as4/) | BDEW AS4-Profil over `asx` — mutual TLS, sign, encrypt, signed receipts, part properties |
@@ -170,7 +171,7 @@ The HTTP API catalog lists the services with a published OpenAPI 3.1 document.
 | [`netzbilanzd`](services/netzbilanzd/) | `:8680` | NB · ÜNB | Grid settlement — NNE, KA, MMM, MSB, AWH and the MaBiS Summenzeitreihen; issues the INVOIC · 15 MCP tools |
 | [`einsd`](services/einsd/) | `:9180` | NB · LF | Einspeiser registry and EEG/KWKG settlement · 20 MCP tools + 6 prompts |
 | [`invoicd`](services/invoicd/) | `:8280` | LF | INVOIC plausibility from the original receipt and the REMADV/COMDIS lifecycle · 11 MCP tools |
-| [`billingd`](services/billingd/) | `:9280` | LF | Retail billing, issuer-scoped billing watch and recovery, EN 16931, Abschlagspläne · 18 MCP tools |
+| [`billingd`](services/billingd/) | `:9280` | LF | Energy rating and retail invoicing, issuer-scoped billing watch and recovery, EN 16931, Abschlagspläne · 18 MCP tools |
 | [`accountingd`](services/accountingd/) | `:9380` | LF | Massenkontokorrent — tamper-evident double-entry ledger, SEPA, Mahnwesen |
 | [`outputd`](services/outputd/) | `:9880` | — | Customer documents and their delivery, addressed by `[policy] anrede` |
 | [`portald`](services/portald/) | `:9480` | LF | Customer portal gateway and the § 41 EnWG self-service writes |

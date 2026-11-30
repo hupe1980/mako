@@ -10,6 +10,8 @@ import { existsSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 
 const ROOT = new URL("../content/", import.meta.url).pathname;
+const SCHEMA_URL = "https://hupe1980.github.io/mako/schemas/events/";
+const SCHEMAS = new URL("../static/schemas/events/", import.meta.url).pathname;
 
 /** Every Markdown link and image, whatever its target. */
 const MD_LINK = /!?\[[^\]]*\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/g;
@@ -63,6 +65,7 @@ const RUSTDOC_LINK = /\[(`[^`\]\n]+`)\](?![(:])/g;
 const stripCode = (src) =>
   src.replace(/```[\s\S]*?```/g, "").replace(/^ {4,}\S.*$/gm, "");
 
+const missingSchemas = [];
 const offenders = [];
 const rustdocLinks = [];
 const duplicateAnchors = [];
@@ -71,6 +74,13 @@ for await (const file of markdownFiles(ROOT)) {
   const lines = src.split("\n");
   lines.forEach((line, i) => {
     for (const m of line.matchAll(MD_LINK)) {
+      if (m[1].startsWith(SCHEMA_URL)) {
+        const name = m[1].slice(SCHEMA_URL.length);
+        if (!/^[\w.-]+\.json$/.test(name) || !existsSync(join(SCHEMAS, name))) {
+          missingSchemas.push(`${relative(ROOT, file)}:${i + 1}  ${name}`);
+        }
+        continue;
+      }
       if (ALLOWED_TARGET.test(m[1])) continue;
       if (isColocated(file, m[1])) continue;
       offenders.push(`${relative(ROOT, file)}:${i + 1}  ${m[0]}  → target "${m[1]}"`);
@@ -91,6 +101,11 @@ for await (const file of markdownFiles(ROOT)) {
     if (defined.has(m[1])) continue;
     rustdocLinks.push(`${relative(ROOT, file)}  [${m[1]}]`);
   }
+}
+
+if (missingSchemas.length > 0) {
+  console.error("check-links: missing local event schemas\n" + missingSchemas.join("\n"));
+  process.exit(1);
 }
 
 if (duplicateAnchors.length > 0) {

@@ -22,7 +22,7 @@ use crate::{outbound, pg};
 pub struct SetGgvBetreiberRequest {
     /// The Kunde operating the community — the BG-7 buyer of its bundled
     /// Sammelrechnung.
-    pub kunden_id: Uuid,
+    pub customer_id: Uuid,
 }
 
 /// `PUT /api/v1/ggv/{ggv_id}/betreiber` — record who operates a GGV.
@@ -53,7 +53,7 @@ pub async fn put_ggv_betreiber(
     Json(req): Json<SetGgvBetreiberRequest>,
 ) -> ApiResult<StatusCode> {
     authorize(&enforcer, &claims, "write-stammdaten", ctx.tenant())?;
-    if pg::upsert_ggv_betreiber(&ctx.pool, ctx.tenant(), &ggv_id, req.kunden_id)
+    if pg::upsert_ggv_betreiber(&ctx.pool, ctx.tenant(), &ggv_id, req.customer_id)
         .await
         .map_err(ApiError::Internal)?
     {

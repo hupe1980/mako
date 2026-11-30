@@ -693,7 +693,7 @@
       "titel": "Verträge und Kunden",
       "zweck": "Wacht über Preisgarantien, Preisänderungsmitteilungen, auslaufende Verträge und hängende Anmeldungen.",
       "version": "2.1.0",
-      "digest": "16238181cb8d000442528f7594126d0255528ca487f5fc4a2078a0122782cf04",
+      "digest": "6b764af3eeae4a2a9b0cea08b6a3b17a59c45fa0e7915b5ad426cc7699fcfd8f",
       "ausloeser": [
         "de.mako.vertrag.*",
         "de.mako.engine.aperak.rejected",

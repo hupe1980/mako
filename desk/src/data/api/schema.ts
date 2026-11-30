@@ -39,6 +39,8 @@ export type AccountingdGegenforderung = "EEG_52_PFLICHTZAHLUNG" | "ENFG_UMLAGE" 
  * The import door it arrived through.
  */
 export type AccountingdQuelle = "flat" | "camt052" | "camt053" | "camt054";
+export type BillingdResellerParty = "issuer" | "recipient";
+export type BillingdResellerEvidenceReason = "missing" | "expired" | "outside_validity";
 /**
  * `config` or `api`.
  */
@@ -257,6 +259,10 @@ export type ProcessdDeliveryFilter = "all" | "pending" | "delivered" | "failed";
  */
 export type ProcessdDeliveryStatus = "pending" | "delivered" | "dead_lettered";
 /**
+ * Strom or Gas — the two Sparten an Endkunden-Angebot is made for.
+ */
+export type ProductdSparte = "STROM" | "GAS";
+/**
  * `config` or `api`.
  */
 export type ProductdOwner = "config" | "api";
@@ -272,6 +278,30 @@ export type ProductdDeliveryFilter = "all" | "pending" | "delivered" | "failed";
  * `pending`, `delivered` or `dead_lettered`.
  */
 export type ProductdDeliveryStatus = "pending" | "delivered" | "dead_lettered";
+/**
+ * The documents an order cites. `PREISBLATT` resolves to the offer's product
+ * version in `productd`, every other one to a `rechtsdokumente` row.
+ */
+export type VertragdDokumentArt =
+  "AGB" | "PREISBLATT" | "WIDERRUFSBELEHRUNG" | "MUSTER_WIDERRUFSFORMULAR" | "DATENSCHUTZ";
+/**
+ * Why a supply begins — the contract fact the Anmeldung states as its `SG4
+ * STS+7` Transaktionsgrund: the GeLi Gas Anmeldung NN 44001 (UTILMD AHB Gas
+ * 1.2 Kap. 5.6, S. 45) and the Strom Anmeldung 55001 (UTILMD AHB Strom 2.2
+ * Kap. 8.2, S. 73, [`Self::anmeldung_strom_transaktionsgrund`]).
+ *
+ * On Gas it decides the Mindestvorlauffrist as well: a Wechsel needs 10 WT, an
+ * Einzug has the NB correct the date (AWH GeLi Gas 2.0 Kap. 2.5.2, Kap. 4).
+ */
+export type VertragdLieferbeginnanlass = "WECHSEL" | "UMZUG" | "NEUANLAGE" | "ENDE_ERSATZVERSORGUNG";
+/**
+ * One of the three § 14a Netzentgelt modules of BK8-22/010-A.
+ */
+export type VertragdSect14AModul = "MODUL_1" | "MODUL_2" | "MODUL_3";
+/**
+ * Where the order was placed.
+ */
+export type VertragdKanal = "WEBSITE" | "PORTAL_PARTNER" | "PORTAL";
 /**
  * `config` or `api`.
  */
@@ -3959,7 +3989,7 @@ export interface Api {
         };
         requestBody: {
           content: {
-            "application/json": unknown;
+            "application/json": BillingdVppBillingRequest;
           };
         };
         responses: {
@@ -4070,6 +4100,14 @@ export interface Api {
               "application/json": unknown;
             };
           };
+          400: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": BillingdProblem;
+            };
+          };
           403: {
             headers: {
               [k: string]: unknown | undefined;
@@ -4087,6 +4125,22 @@ export interface Api {
             };
           };
           409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": BillingdProblem;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": BillingdProblem;
+            };
+          };
+          502: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -5076,6 +5130,14 @@ export interface Api {
             };
           };
           401: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": BillingdProblem;
+            };
+          };
+          422: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -7331,6 +7393,7 @@ export interface Api {
           query?: {
             from?: string;
             to?: string;
+            community_id?: string;
           };
         };
         responses: {
@@ -22460,7 +22523,7 @@ export interface Api {
         };
         requestBody: {
           content: {
-            "application/json": unknown;
+            "application/json": ProductdRetailOfferRequest;
           };
         };
         responses: {
@@ -23231,7 +23294,7 @@ export interface Api {
         parameters: {};
         requestBody: {
           content: {
-            "application/json": unknown;
+            "application/json": VertragdBestellungInput;
           };
         };
         responses: {
@@ -26532,6 +26595,9 @@ export interface Api {
       "billingd.ProblemDetail": BillingdProblemDetail1;
       "billingd.ReplayWindow": BillingdReplayWindow;
       "billingd.Replayed": BillingdReplayed;
+      "billingd.ResellerEvidenceGap": BillingdResellerEvidenceGap;
+      "billingd.ResellerEvidenceReason": BillingdResellerEvidenceReason;
+      "billingd.ResellerParty": BillingdResellerParty;
       "billingd.RotateSecret": BillingdRotateSecret;
       "billingd.SecretRotated": BillingdSecretRotated;
       "billingd.SweepReceipt": BillingdSweepReceipt;
@@ -26541,6 +26607,8 @@ export interface Api {
       "billingd.UnbilledPeriodRow": BillingdUnbilledPeriodRow;
       "billingd.UnbilledPeriods": BillingdUnbilledPeriods;
       "billingd.VerifyTokenBody": BillingdVerifyTokenBody;
+      "billingd.VppBillingRequest": BillingdVppBillingRequest;
+      "billingd.VppDispatchEvent": BillingdVppDispatchEvent;
       "edmd.Abdeckung": EdmdAbdeckung;
       "edmd.Ablesehindernis": EdmdAblesehindernis1;
       "edmd.AblesehindernisEintrag": EdmdAblesehindernisEintrag;
@@ -26794,6 +26862,7 @@ export interface Api {
       "processd.SecretRotated": ProcessdSecretRotated;
       "processd.TestDelivery": ProcessdTestDelivery;
       "processd.TotalEstimate": ProcessdTotalEstimate3;
+      "productd.Angezeigt": ProductdAngezeigt1;
       "productd.ApiError": ProductdApiError;
       "productd.Delivery": ProductdDelivery;
       "productd.DeliveryFilter": ProductdDeliveryFilter;
@@ -26802,24 +26871,38 @@ export interface Api {
       "productd.EndpointCreate": ProductdEndpointCreate;
       "productd.EndpointCreated": ProductdEndpointCreated;
       "productd.EndpointUpdate": ProductdEndpointUpdate;
+      "productd.OfferItem": ProductdOfferItem;
       "productd.Owner": ProductdOwner2;
       "productd.Page_Delivery": ProductdPageDelivery;
       "productd.Page_Endpoint": ProductdPageEndpoint;
       "productd.Page_Value": ProductdPageValue;
       "productd.ReplayWindow": ProductdReplayWindow;
       "productd.Replayed": ProductdReplayed;
+      "productd.RetailOfferRequest": ProductdRetailOfferRequest;
       "productd.RotateSecret": ProductdRotateSecret;
       "productd.SecretRotated": ProductdSecretRotated;
+      "productd.Sparte": ProductdSparte;
       "productd.TestDelivery": ProductdTestDelivery;
       "productd.TotalEstimate": ProductdTotalEstimate3;
+      "productd.Vertriebspreis": ProductdVertriebspreis;
+      "vertragd.AngebotRef": VertragdAngebotRef1;
+      "vertragd.AngezeigteInformationen": VertragdAngezeigteInformationen1;
+      "vertragd.AnmeldeAngaben": VertragdAnmeldeAngaben1;
       "vertragd.ApiError": VertragdApiError;
+      "vertragd.BestellKunde": VertragdBestellKunde1;
+      "vertragd.BestellungInput": VertragdBestellungInput;
       "vertragd.Delivery": VertragdDelivery;
       "vertragd.DeliveryFilter": VertragdDeliveryFilter;
       "vertragd.DeliveryStatus": VertragdDeliveryStatus2;
+      "vertragd.DokumentArt": VertragdDokumentArt;
+      "vertragd.DokumentRef": VertragdDokumentRef;
       "vertragd.Endpoint": VertragdEndpoint1;
       "vertragd.EndpointCreate": VertragdEndpointCreate;
       "vertragd.EndpointCreated": VertragdEndpointCreated;
       "vertragd.EndpointUpdate": VertragdEndpointUpdate;
+      "vertragd.Kanal": VertragdKanal;
+      "vertragd.KuendigungBeimVorversorger": VertragdKuendigungBeimVorversorger1;
+      "vertragd.Lieferbeginnanlass": VertragdLieferbeginnanlass;
       "vertragd.Owner": VertragdOwner2;
       "vertragd.Page_Delivery": VertragdPageDelivery;
       "vertragd.Page_Endpoint": VertragdPageEndpoint;
@@ -26828,8 +26911,14 @@ export interface Api {
       "vertragd.Replayed": VertragdReplayed;
       "vertragd.RotateSecret": VertragdRotateSecret;
       "vertragd.SecretRotated": VertragdSecretRotated;
+      "vertragd.Sect14aIntake": VertragdSect14AIntake1;
+      "vertragd.Sect14aModul": VertragdSect14AModul;
+      "vertragd.SupplyItem": VertragdSupplyItem;
       "vertragd.TestDelivery": VertragdTestDelivery;
       "vertragd.TotalEstimate": VertragdTotalEstimate3;
+      "vertragd.Verlangen": VertragdVerlangen1;
+      "vertragd.Vollmacht": VertragdVollmacht;
+      "vertragd.Vorversorger": VertragdVorversorger1;
     };
   };
 }
@@ -27943,6 +28032,10 @@ export interface BillingdProblemDetail {
    */
   code: string;
   /**
+   * On RESELLER_EVIDENCE_REQUIRED, one finding for each affected party.
+   */
+  evidence?: BillingdResellerEvidenceGap[] | null;
+  /**
    * What went wrong, for the developer.
    */
   message: string;
@@ -27950,6 +28043,13 @@ export interface BillingdProblemDetail {
    * On a 502: the upstream service that did not answer.
    */
   service?: string | null;
+}
+/**
+ * A party whose reseller evidence does not cover the requested supply period.
+ */
+export interface BillingdResellerEvidenceGap {
+  party: BillingdResellerParty;
+  reason: BillingdResellerEvidenceReason;
 }
 /**
  * `summarize_billing_deadlines`' answer.
@@ -28092,6 +28192,71 @@ export interface BillingdUnbilledPeriodRow {
   settled_by?: string | null;
 }
 /**
+ * Request body for `POST /api/v1/billing/vpp/{vpp_id}`.
+ *
+ * `vpp_id` is the operator-assigned virtual power plant identifier
+ * (typically the SR-ID of the `SteuerbareRessource` portfolio in `marktd`).
+ */
+export interface BillingdVppBillingRequest {
+  /**
+   * Capacity price EUR/kWh (agreed in VPP contract or dynamic market price).
+   */
+  capacity_price_eur_per_kwh: Decimal;
+  /**
+   * All confirmed dispatch events in the billing period.
+   */
+  dispatch_events: BillingdVppDispatchEvent[];
+  /**
+   * Aggregator MP-ID — the party issuing the Gutschrift.
+   */
+  lf_mp_id: string;
+  /**
+   * MaLo-ID of the VPP aggregation point (or primary resource).
+   */
+  malo_id: string;
+  /**
+   * Billing period start (`YYYY-MM-DD`).
+   */
+  period_from: string;
+  /**
+   * Billing period end (`YYYY-MM-DD`).
+   */
+  period_to: string;
+  /**
+   * Override the settlement's number. Absent — the normal case — takes the
+   * next number of the tenant's `VG` (Gutschrift) series.
+   */
+  rechnungsnummer?: string | null;
+}
+/**
+ * One confirmed dispatch event for VPP settlement billing.
+ *
+ * Source: WiM Steuerungsauftrag IFTSTA confirmation (PID 21039) or equivalent
+ * VPP aggregator dispatch confirmation.
+ */
+export interface BillingdVppDispatchEvent {
+  /**
+   * UTC dispatch end — ISO-8601 e.g. `"2026-01-15T10:15:00Z"`.
+   */
+  end_utc: string;
+  /**
+   * Actual flexibility delivered in kWh (positive = load reduction; negative = load increase).
+   */
+  flexibility_kwh: Decimal;
+  /**
+   * IFTSTA process UUID from makod (for §20 audit trail).
+   */
+  process_id?: string | null;
+  /**
+   * UTC dispatch start — ISO-8601 e.g. `"2026-01-15T10:00:00Z"`.
+   */
+  start_utc: string;
+  /**
+   * Stable dispatch transaction ID shared with the auto-settlement webhook.
+   */
+  tx_id: string;
+}
+/**
  * Request body for `POST /api/v1/billing/{id}/correction`.
  */
 export interface BillingdCorrectionRequest {
@@ -28104,6 +28269,10 @@ export interface BillingdCorrectionRequest {
    * the next number of the tenant's `ST` series.
    */
   rechnungsnummer?: string | null;
+  /**
+   * Re-rate the same issuer and period and issue both documents atomically.
+   */
+  replacement?: {} | null;
 }
 /**
  * One page of a list.
@@ -33970,6 +34139,63 @@ export interface ProductdTotalEstimate {
   count: number;
 }
 /**
+ * One product and supply start, priced for all points in the order.
+ */
+export interface ProductdRetailOfferRequest {
+  /**
+   * Gross annual total displayed for the complete order.
+   */
+  displayed_annual_total_eur?: string | null;
+  gewuenschter_lieferbeginn: BusinessDate;
+  /**
+   * @minItems 1
+   */
+  items: [ProductdOfferItem, ...ProductdOfferItem[]];
+  product_code: string;
+  sparte: ProductdSparte;
+  vertriebspreis?: null | ProductdVertriebspreis;
+}
+export interface ProductdOfferItem {
+  angezeigt?: null | ProductdAngezeigt;
+  id: string;
+  malo_id?: string | null;
+  nb_mp_id?: string | null;
+  plz?: string | null;
+  verbrauch_kwh: string;
+}
+/**
+ * Gross prices shown for this supply point.
+ */
+export interface ProductdAngezeigt {
+  arbeitspreis_brutto_ct_kwh?: string | null;
+  grundpreis_brutto_eur_jahr?: string | null;
+  jahreskosten_brutto_eur?: string | null;
+}
+/**
+ * The price a front end sold — the supplier's own lines, net. Every
+ * regulated line (Netzentgelte, Messstellenbetrieb, Konzessionsabgabe,
+ * Umlagen, Steuern) is read from its source, as for a catalogue product.
+ */
+export interface ProductdVertriebspreis {
+  /**
+   * Arbeitspreis Energie, ct/kWh, Eintarif basis.
+   */
+  arbeitspreis_ct_kwh?: string | null;
+  /**
+   * Arbeitspreis HT and NT, ct/kWh, Zweitarif basis.
+   */
+  arbeitspreis_ht_ct_kwh?: string | null;
+  arbeitspreis_nt_ct_kwh?: string | null;
+  /**
+   * Grundpreis Energie, EUR per year.
+   */
+  grundpreis_eur_jahr: string;
+  /**
+   * The front end's own reference (its digest of what it sold), echoed.
+   */
+  referenz?: string | null;
+}
+/**
  * How many deliveries a replay queued.
  */
 export interface ProductdReplayed {
@@ -34392,6 +34618,226 @@ export interface VertragdApiError {
    */
   upstream?: string;
   [k: string]: unknown | undefined;
+}
+/**
+ * `POST /api/v1/bestellungen`.
+ */
+export interface VertragdBestellungInput {
+  /**
+   * § 40b EnWG billing cadence; `JAEHRLICH` when absent.
+   */
+  abrechnungszyklus?: string | null;
+  angebot_ref: VertragdAngebotRef;
+  angezeigte_informationen: VertragdAngezeigteInformationen;
+  /**
+   * Art. 246a § 1 Abs. 2 Satz 1 Nr. 1 EGBGB — the Widerrufsbelehrung was
+   * displayed before the order.
+   */
+  belehrung_angezeigt: boolean;
+  /**
+   * The partner’s original order reference and the subject of its order events.
+   */
+  bestellreferenz: string;
+  /**
+   * The click, as the front end reports it.
+   */
+  bestellt_am: Instant;
+  /**
+   * The order button's label (§ 312j Abs. 3 BGB).
+   */
+  button_beschriftung: string;
+  /**
+   * The documents shown, by SHA-256.
+   */
+  dokumente: VertragdDokumentRef[];
+  gewuenschter_lieferbeginn: BusinessDate;
+  /**
+   * The original checkout items, all covered by the frozen offer.
+   *
+   * @minItems 1
+   */
+  items: [VertragdSupplyItem, ...VertragdSupplyItem[]];
+  kanal: VertragdKanal;
+  /**
+   * The agreed notice period in months, as the offer page stated it.
+   */
+  kuendigungsfrist_monate: number;
+  kunde: VertragdBestellKunde;
+  lieferung_in_widerrufsfrist_verlangt: VertragdVerlangen;
+  /**
+   * § 13 BGB — the declared fact on the order. `true` derives the
+   * Widerrufsrecht and the Vertragsbestätigung; mako does not second-guess it.
+   */
+  verbraucher: boolean;
+  /**
+   * Art. 246a § 1 Abs. 2 Satz 1 Nr. 3 EGBGB — the Wertersatz information
+   * was displayed before the order.
+   */
+  wertersatz_info_angezeigt: boolean;
+}
+/**
+ * The frozen Endkunden-Angebot accepted, by id and content hash.
+ */
+export interface VertragdAngebotRef {
+  id: string;
+  sha256: string;
+}
+/**
+ * The § 312j Abs. 2 BGB information as displayed immediately before the
+ * order.
+ */
+export interface VertragdAngezeigteInformationen {
+  /**
+   * Nr. 5 — der Gesamtpreis.
+   */
+  gesamtpreis?: string | null;
+  /**
+   * Nr. 8 — the total per Abrechnungszeitraum of an unbefristeter Vertrag.
+   */
+  gesamtpreis_pro_abrechnungszeitraum?: string | null;
+  /**
+   * Nr. 14 — Laufzeit und Kündigung.
+   */
+  laufzeit_kuendigung?: string | null;
+  /**
+   * Nr. 15 — Mindestdauer der Verpflichtungen.
+   */
+  mindestdauer?: string | null;
+  /**
+   * Nr. 6 — whether the price was personalised.
+   */
+  personalisierter_preis?: boolean | null;
+  /**
+   * SHA-256 of the rendered block as shown.
+   */
+  sha256?: string | null;
+  /**
+   * Nr. 1 — die wesentlichen Eigenschaften.
+   */
+  wesentliche_eigenschaften?: string | null;
+  /**
+   * Nr. 7 — zusätzliche Kosten.
+   */
+  zusaetzliche_kosten?: string | null;
+}
+/**
+ * One document shown before the order.
+ */
+export interface VertragdDokumentRef {
+  art: VertragdDokumentArt;
+  sha256: string;
+}
+export interface VertragdSupplyItem {
+  anmeldung: VertragdAnmeldeAngaben;
+  id: string;
+  kuendigung_beim_vorversorger?: null | VertragdKuendigungBeimVorversorger;
+  /**
+   * The Marktlokation; must be the offer's.
+   */
+  malo_id?: string | null;
+  sect14a?: null | VertragdSect14AIntake;
+  vorversorger?: null | VertragdVorversorger;
+  zaehlernummer?: string | null;
+}
+/**
+ * The facts the Anmeldung (55001 / 44001) carries beside the MaLo.
+ */
+export interface VertragdAnmeldeAngaben {
+  bilanzkreis?: string | null;
+  enfg_grund?: string | null;
+  enfg_grundlage?: string | null;
+  gemeinderabatt_prozent?: string | null;
+  lieferbeginn_anlass?: null | VertragdLieferbeginnanlass;
+  netznutzung_zahler?: string | null;
+  netznutzungsvertrag?: string | null;
+  /**
+   * Plant MeLo named by the sharing agreement.
+   */
+  sharing_community_id?: string | null;
+}
+/**
+ * Terminate the old contract on the customer's behalf before the
+ * Anmeldung (55016 / 44016).
+ */
+export interface VertragdKuendigungBeimVorversorger {
+  /**
+   * The requested end of the old contract — `SG4 DTM+93` „Ende zum".
+   */
+  zum: BusinessDate;
+}
+/**
+ * The § 14a EnWG modules the customer chose (Strom only), recorded from
+ * the Lieferbeginn.
+ */
+export interface VertragdSect14AIntake {
+  module: VertragdSect14AModul[];
+}
+/**
+ * The customer's previous supplier.
+ */
+export interface VertragdVorversorger {
+  /**
+   * The customer's number there, stored as the front end states it. Only
+   * a 44016 has an element for it (`SG12 RFF+Z01`, Kann, UTILMD AHB Gas 1.2
+   * Kap. 5.3); the 55016 has none: „ist einzig die MaLo-ID der
+   * Marktlokation anzugeben" (GPKE Teil 2 Kap. 1.2.2 Nr. 1, S. 9).
+   */
+  kundennummer?: string | null;
+  /**
+   * The previous supplier's MP-ID — the receiver of the Kündigung.
+   */
+  mp_id: string;
+  vollmacht?: null | VertragdVollmacht;
+}
+/**
+ * The customer's authorisation to terminate on their behalf.
+ */
+export interface VertragdVollmacht {
+  erteilt_am: BusinessDate;
+  /**
+   * The front end's reference or digest of the signed Vollmacht.
+   */
+  referenz: string;
+}
+/**
+ * The ordering customer.
+ */
+export interface VertragdBestellKunde {
+  /**
+   * An existing Kunde of this deployment the order is for — the `customer_id`
+   * an earlier order's answer returned. Absent, the order creates a Kunde.
+   */
+  customer_id?: string | null;
+  /**
+   * The electronic address for the documents and the § 356a Abs. 4 BGB
+   * Eingangsbestätigung.
+   */
+  email?: string | null;
+  /**
+   * Name and address as a BO4E `Geschaeftspartner` — what the Anmeldung's
+   * `SG12 NAD+Z09` names and every document is addressed to.
+   */
+  geschaeftspartner: {};
+  /**
+   * § 3 Nr. 57 EnWG; defaults to `kundentyp == "B2C"`.
+   */
+  haushaltskunde?: boolean | null;
+  /**
+   * `B2C` | `B2B_SLP` | `B2B_RLM` | `B2B_HV`.
+   */
+  kundentyp: string;
+  telefon?: string | null;
+}
+/**
+ * § 357a Abs. 2 Satz 1 Nr. 1 BGB — the express request to start supply
+ * inside the Widerrufsfrist.
+ */
+export interface VertragdVerlangen {
+  /**
+   * SHA-256 of the text the consumer confirmed; required when `verlangt`.
+   */
+  text_sha256?: string | null;
+  verlangt: boolean;
 }
 /**
  * One page of a list.
@@ -34922,6 +35368,10 @@ export interface BillingdProblemDetail1 {
    */
   code: string;
   /**
+   * On RESELLER_EVIDENCE_REQUIRED, one finding for each affected party.
+   */
+  evidence?: BillingdResellerEvidenceGap[] | null;
+  /**
    * What went wrong, for the developer.
    */
   message: string;
@@ -35376,6 +35826,14 @@ export interface ProcessdTotalEstimate3 {
   count: number;
 }
 /**
+ * The all-in prices and Jahreskosten a front end showed, gross.
+ */
+export interface ProductdAngezeigt1 {
+  arbeitspreis_brutto_ct_kwh?: string | null;
+  grundpreis_brutto_eur_jahr?: string | null;
+  jahreskosten_brutto_eur?: string | null;
+}
+/**
  * One event to one endpoint.
  */
 export interface ProductdDelivery {
@@ -35440,6 +35898,100 @@ export interface ProductdTotalEstimate3 {
   count: number;
 }
 /**
+ * The offer an order accepts.
+ */
+export interface VertragdAngebotRef1 {
+  id: string;
+  sha256: string;
+}
+/**
+ * The information § 312j Abs. 2 BGB requires „unmittelbar bevor der
+ * Verbraucher seine Bestellung abgibt", by the Art. 246a § 1 Abs. 1 Satz 1
+ * EGBGB number it answers. Each is optional on the wire so that a missing one
+ * is named rather than refused as a parse error. Nr. 11a concerns a
+ * manufacturer's durability guarantee for a *Ware* and has no
+ * energy-supply content.
+ */
+export interface VertragdAngezeigteInformationen1 {
+  /**
+   * Nr. 5 — der Gesamtpreis.
+   */
+  gesamtpreis?: string | null;
+  /**
+   * Nr. 8 — the total per Abrechnungszeitraum of an unbefristeter Vertrag.
+   */
+  gesamtpreis_pro_abrechnungszeitraum?: string | null;
+  /**
+   * Nr. 14 — Laufzeit und Kündigung.
+   */
+  laufzeit_kuendigung?: string | null;
+  /**
+   * Nr. 15 — Mindestdauer der Verpflichtungen.
+   */
+  mindestdauer?: string | null;
+  /**
+   * Nr. 6 — whether the price was personalised.
+   */
+  personalisierter_preis?: boolean | null;
+  /**
+   * SHA-256 of the rendered block as shown.
+   */
+  sha256?: string | null;
+  /**
+   * Nr. 1 — die wesentlichen Eigenschaften.
+   */
+  wesentliche_eigenschaften?: string | null;
+  /**
+   * Nr. 7 — zusätzliche Kosten.
+   */
+  zusaetzliche_kosten?: string | null;
+}
+/**
+ * The facts of the Anmeldung the contract will carry.
+ */
+export interface VertragdAnmeldeAngaben1 {
+  bilanzkreis?: string | null;
+  enfg_grund?: string | null;
+  enfg_grundlage?: string | null;
+  gemeinderabatt_prozent?: string | null;
+  lieferbeginn_anlass?: null | VertragdLieferbeginnanlass;
+  netznutzung_zahler?: string | null;
+  netznutzungsvertrag?: string | null;
+  /**
+   * Plant MeLo named by the sharing agreement.
+   */
+  sharing_community_id?: string | null;
+}
+/**
+ * The ordering customer.
+ */
+export interface VertragdBestellKunde1 {
+  /**
+   * An existing Kunde of this deployment the order is for — the `customer_id`
+   * an earlier order's answer returned. Absent, the order creates a Kunde.
+   */
+  customer_id?: string | null;
+  /**
+   * The electronic address for the documents and the § 356a Abs. 4 BGB
+   * Eingangsbestätigung.
+   */
+  email?: string | null;
+  /**
+   * Name and address as a BO4E `Geschaeftspartner` — what the Anmeldung's
+   * `SG12 NAD+Z09` names and every document is addressed to.
+   */
+  geschaeftspartner: {};
+  /**
+   * § 3 Nr. 57 EnWG; defaults to `kundentyp == "B2C"`.
+   */
+  haushaltskunde?: boolean | null;
+  /**
+   * `B2C` | `B2B_SLP` | `B2B_RLM` | `B2B_HV`.
+   */
+  kundentyp: string;
+  telefon?: string | null;
+}
+/**
  * One event to one endpoint.
  */
 export interface VertragdDelivery {
@@ -35490,6 +36042,25 @@ export interface VertragdDelivery {
   status: VertragdDeliveryStatus1;
 }
 /**
+ * The request to terminate the old contract.
+ */
+export interface VertragdKuendigungBeimVorversorger1 {
+  /**
+   * The requested end of the old contract — `SG4 DTM+93` „Ende zum".
+   */
+  zum: BusinessDate;
+}
+/**
+ * The module set a contract or an order states for one Strom component.
+ *
+ * The customer chooses „gegenüber dem Lieferanten" at conclusion
+ * (BK8-22/010-A, Begründung Rn. 148, S. 54), so the choice arrives with the
+ * contract and is recorded from its Lieferbeginn.
+ */
+export interface VertragdSect14AIntake1 {
+  module: VertragdSect14AModul[];
+}
+/**
  * A count bounded at [`COUNT_CAP`]: a list over a million rows reports
  * `{count: 10000, capped: true}` rather than counting them.
  */
@@ -35502,6 +36073,33 @@ export interface VertragdTotalEstimate3 {
    * The rows counted, at most 10 000.
    */
   count: number;
+}
+/**
+ * § 357a Abs. 2 Satz 1 Nr. 1 BGB, as the consumer confirmed it.
+ */
+export interface VertragdVerlangen1 {
+  /**
+   * SHA-256 of the text the consumer confirmed; required when `verlangt`.
+   */
+  text_sha256?: string | null;
+  verlangt: boolean;
+}
+/**
+ * The customer's previous supplier, as the order or the contract states it.
+ */
+export interface VertragdVorversorger1 {
+  /**
+   * The customer's number there, stored as the front end states it. Only
+   * a 44016 has an element for it (`SG12 RFF+Z01`, Kann, UTILMD AHB Gas 1.2
+   * Kap. 5.3); the 55016 has none: „ist einzig die MaLo-ID der
+   * Marktlokation anzugeben" (GPKE Teil 2 Kap. 1.2.2 Nr. 1, S. 9).
+   */
+  kundennummer?: string | null;
+  /**
+   * The previous supplier's MP-ID — the receiver of the Kündigung.
+   */
+  mp_id: string;
+  vollmacht?: null | VertragdVollmacht;
 }
 
 /** What `openapi-fetch` reads: every path the gateway forwards, by method. */

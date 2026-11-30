@@ -18,7 +18,7 @@ pub struct MessstellenvertragRow {
     pub tenant: String,
     pub melo_id: String,
     pub msb_mp_id: String,
-    pub kunden_id: Option<Uuid>,
+    pub customer_id: Option<Uuid>,
     pub vertragsbeginn: Date,
     pub kuendigungsfrist_monate: i32,
     pub kuendigung_zum: Option<Date>,
@@ -84,7 +84,7 @@ pub struct UpsertMessstellenvertragInput {
     #[serde(default = "default_frist")]
     pub kuendigungsfrist_monate: i32,
     #[serde(default)]
-    pub kunden_id: Option<Uuid>,
+    pub customer_id: Option<Uuid>,
     #[serde(default)]
     pub kuendigung_zum: Option<Date>,
     #[serde(default)]
@@ -99,7 +99,7 @@ const fn default_frist() -> i32 {
     1
 }
 
-const MSV_COLS: &str = "id, tenant, melo_id, msb_mp_id, kunden_id, vertragsbeginn,
+const MSV_COLS: &str = "id, tenant, melo_id, msb_mp_id, customer_id, vertragsbeginn,
      kuendigungsfrist_monate, kuendigung_zum, kuendigung_eingang,
      frueher_moeglich, beendet_am";
 
@@ -168,12 +168,12 @@ pub async fn upsert_messstellenvertrag(
 ) -> Result<Uuid> {
     let id: Uuid = sqlx::query_scalar(
         r"INSERT INTO messstellenvertraege
-              (tenant, melo_id, msb_mp_id, kunden_id, vertragsbeginn,
+              (tenant, melo_id, msb_mp_id, customer_id, vertragsbeginn,
                kuendigungsfrist_monate, kuendigung_zum, kuendigung_eingang,
                frueher_moeglich, beendet_am)
           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
           ON CONFLICT (tenant, melo_id, msb_mp_id, vertragsbeginn) DO UPDATE
-          SET kunden_id               = EXCLUDED.kunden_id,
+          SET customer_id               = EXCLUDED.customer_id,
               kuendigungsfrist_monate = EXCLUDED.kuendigungsfrist_monate,
               kuendigung_zum          = EXCLUDED.kuendigung_zum,
               kuendigung_eingang      = EXCLUDED.kuendigung_eingang,
@@ -185,7 +185,7 @@ pub async fn upsert_messstellenvertrag(
     .bind(tenant)
     .bind(melo_id)
     .bind(msb_mp_id)
-    .bind(input.kunden_id)
+    .bind(input.customer_id)
     .bind(input.vertragsbeginn)
     .bind(input.kuendigungsfrist_monate)
     .bind(input.kuendigung_zum)
@@ -250,7 +250,7 @@ mod tests {
             tenant: "9900357000004".to_owned(),
             melo_id: "DE000…1".to_owned(),
             msb_mp_id: "9900000000003".to_owned(),
-            kunden_id: None,
+            customer_id: None,
             vertragsbeginn: Date::from_calendar_date(2024, Month::January, 1).unwrap(),
             kuendigungsfrist_monate: frist,
             kuendigung_zum: gekuendigt,

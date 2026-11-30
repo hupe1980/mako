@@ -14,7 +14,7 @@
 //! A revoked token answers like an unknown one.
 
 use base64::Engine as _;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit as _, Mac};
 use rust_decimal::Decimal;
 use schemars::JsonSchema;
 use serde::Serialize;

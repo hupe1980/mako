@@ -12,7 +12,8 @@ keywords     = ["gpke", "edifact", "energy", "mako", "bdew"]
 categories   = ["data-structures"]
 
 [dependencies]
-sha2 = "0.10"
+hex.workspace = true
+sha2 = "0.11"
 mako-fristen = { workspace = true }
 mako-engine = { workspace = true }
 mako-invoic = { workspace = true }

@@ -15,10 +15,7 @@
 //!
 //! # Format family
 //!
-//! Redispatch 2.0 uses CIM/IEC 62325-based XML documents for the primary data
-//! exchange between TSOs, DSOs, and balance responsible parties. Documents are
-//! validated against BDEW-published XSD schemas (topicGroupId 25 in the BDEW
-//! MaKo document API).
+//! The crate reads and writes nine CIM/IEC 62325 XML document types.
 //!
 //! | Document type | XSD version | Latest revision |
 //! |---|---|---|
@@ -35,20 +32,10 @@
 //! These are **not** EDIFACT. IFTSTA status messages for the Redispatch 2.0
 //! workflow are handled separately by the `edi-energy` crate.
 //!
-//! ## Validation is structural and semantic, never XSD
+//! ## Validation
 //!
-//! This crate ships **no** schema bytes and performs **no** XSD validation.
-//! The BDEW XSDs are third-party copyrighted publications and are not
-//! redistributable, so embedding them here would put someone else's material in
-//! every copy of this crate and make a clean build depend on a file that is not
-//! part of it, so the crate has no `bundled-schemas` feature: a feature flag
-//! that does nothing reads as a supported configuration.
-//!
-//! What replaces it is [`validation`]: the structural checks assert the
-//! cardinalities and required elements the XSDs express, and the semantic
-//! checks assert the rules the XSDs *cannot* express. Callers who must validate
-//! against the published schema do so with their own copy and their own XSD
-//! processor.
+//! [`validation`] checks required elements, cardinalities and semantic constraints.
+//! To validate against an XSD, use the published BDEW schema with an external processor.
 //!
 //! # Market roles
 //!
@@ -86,7 +73,7 @@
 //! - **BDEW XML-Datenformate Redispatch 2.0** — XSD schemas and application
 //!   guidelines published on [bdew-mako.de](https://www.bdew-mako.de)
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 pub mod documents;
 pub mod error;

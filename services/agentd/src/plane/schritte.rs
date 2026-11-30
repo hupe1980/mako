@@ -168,7 +168,7 @@ const OBJEKTE: &[(&str, &str)] = &[
     ("receipt_id", "Rechnung"),
     ("dispute_id", "Disput"),
     ("booking_key", "Buchung"),
-    ("kunde_id", "Kunde"),
+    ("customer_id", "Kunde"),
     ("malo_id", "MaLo"),
     ("malo", "MaLo"),
     ("melo_id", "MeLo"),

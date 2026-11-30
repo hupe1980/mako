@@ -27,18 +27,18 @@ pub struct GdprExportRow {
 /// Propagates storage errors.
 pub async fn gdpr_export(
     pool: &PgPool,
-    kunden_id: Uuid,
+    customer_id: Uuid,
     tenant: &str,
 ) -> Result<Option<GdprExportRow>> {
-    let Some(kunde) = kunden::fetch_kunde(pool, kunden_id, tenant).await? else {
+    let Some(kunde) = kunden::fetch_kunde(pool, customer_id, tenant).await? else {
         return Ok(None);
     };
     // Every read propagates: an Auskunft that silently omits a category
     // because a query failed is worse than no answer at all.
-    let person = kunden::fetch_person(pool, kunden_id, tenant).await?;
-    let zahlungsinformation = kunden::fetch_zahlungsinformation(pool, kunden_id, tenant).await?;
-    let identitaeten = kunden::list_identitaeten(pool, kunden_id, tenant).await?;
-    let vertraege = vertraege::list_vertraege_by_kunde(pool, kunden_id, tenant).await?;
+    let person = kunden::fetch_person(pool, customer_id, tenant).await?;
+    let zahlungsinformation = kunden::fetch_zahlungsinformation(pool, customer_id, tenant).await?;
+    let identitaeten = kunden::list_identitaeten(pool, customer_id, tenant).await?;
+    let vertraege = vertraege::list_vertraege_by_kunde(pool, customer_id, tenant).await?;
     let mut komponenten = Vec::new();
     for v in &vertraege {
         komponenten.extend(vertraege::list_komponenten(pool, v.id).await?);
@@ -74,6 +74,7 @@ const ANONYMIZED_FIELDS: &[&str] = &[
     "kunden.person",
     "kunden.zahlungsinformation",
     "kunden.umsatzsteuer_id",
+    "kunden.electricity_reseller_evidence",
     "kunden.organisations_id",
     "kunden.kunden_nr",
     "kunden.notizen",
@@ -109,7 +110,7 @@ const ANONYMIZED_FIELDS: &[&str] = &[
 /// half-pseudonymised customer is not a reachable state.
 pub async fn anonymize_kunde(
     pool: &PgPool,
-    kunden_id: Uuid,
+    customer_id: Uuid,
     tenant: &str,
     requested_by: &str,
     request_reason: Option<&str>,
@@ -119,7 +120,7 @@ pub async fn anonymize_kunde(
 
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM kunden WHERE id=$1 AND tenant=$2)")
-            .bind(kunden_id)
+            .bind(customer_id)
             .bind(tenant)
             .fetch_one(&mut *tx)
             .await?;
@@ -129,11 +130,11 @@ pub async fn anonymize_kunde(
 
     let laufend: Vec<(String,)> = sqlx::query_as(
         "SELECT vertrags_nr FROM versorgungsvertraege
-          WHERE kunden_id = $1 AND tenant = $2
+          WHERE customer_id = $1 AND tenant = $2
             AND status IN ('ANGELEGT','IN_BEARBEITUNG','TEILERFUELLUNG','AKTIV','GEKÜNDIGT')
           ORDER BY vertrags_nr",
     )
-    .bind(kunden_id)
+    .bind(customer_id)
     .bind(tenant)
     .fetch_all(&mut *tx)
     .await?;
@@ -160,13 +161,15 @@ pub async fn anonymize_kunde(
               person             = NULL,
               zahlungsinformation = NULL,
               umsatzsteuer_id    = NULL,
+              stromwiederverkaeufer = false,
+              electricity_reseller_evidence = '[]'::jsonb,
               organisations_id   = NULL,
               kunden_nr          = NULL,
               notizen            = NULL,
               updated_at         = now()
           WHERE id = $1 AND tenant = $2",
     )
-    .bind(kunden_id)
+    .bind(customer_id)
     .bind(tenant)
     .bind(&anon_token)
     .execute(&mut *tx)
@@ -183,9 +186,9 @@ pub async fn anonymize_kunde(
               display_name = NULL,
               aktiv        = FALSE,
               updated_at   = now()
-          WHERE kunden_id = $1 AND tenant = $2",
+          WHERE customer_id = $1 AND tenant = $2",
     )
-    .bind(kunden_id)
+    .bind(customer_id)
     .bind(tenant)
     .execute(&mut *tx)
     .await?;
@@ -198,20 +201,20 @@ pub async fn anonymize_kunde(
           SET standort_adresse = NULL,
               notizen          = NULL,
               updated_at       = now()
-          WHERE kunden_id = $1 AND tenant = $2",
+          WHERE customer_id = $1 AND tenant = $2",
     )
-    .bind(kunden_id)
+    .bind(customer_id)
     .bind(tenant)
     .execute(&mut *tx)
     .await?;
 
     sqlx::query(
         r"INSERT INTO anonymization_log
-          (tenant, kunden_id, anonymized_fields, requested_by, request_reason, retention_basis)
+          (tenant, customer_id, anonymized_fields, requested_by, request_reason, retention_basis)
           VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(tenant)
-    .bind(kunden_id)
+    .bind(customer_id)
     .bind(ANONYMIZED_FIELDS)
     .bind(requested_by)
     .bind(request_reason)

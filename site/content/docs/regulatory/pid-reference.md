@@ -783,5 +783,4 @@ BDEW PID overview. They are handled by the `redispatch-xml` crate.
 IFTSTA status messages that accompany Redispatch 2.0 workflows are EDIFACT and
 use PIDs 21037 and 21038 (see the IFTSTA AHB section above).
 
-See [`crates/redispatch-xml`](https://github.com/hupe1980/mako/blob/main/crates/redispatch-xml/README.md) for schema
-documentation and the parse/serialize/validate API.
+The [Redispatch XML reference](@/docs/reference/redispatch.md#xml-document-types) lists the schemas and shows how to parse and validate a document.

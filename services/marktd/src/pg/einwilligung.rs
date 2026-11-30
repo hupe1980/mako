@@ -209,7 +209,7 @@ impl PgEinwilligungRepository {
         .await
         .map_err(|e| MdmError::Internal(e.to_string()))?;
 
-        let erteilt = mako_markt::cloudevents::MarktEvent::new(
+        let erteilt = crate::events::markt_event(
             &rec.tenant,
             mako_events::markt::EINWILLIGUNG_ERTEILT,
             id.to_string(),
@@ -219,6 +219,7 @@ impl PgEinwilligungRepository {
                 "anschlussnutzer_ref": rec.anschlussnutzer_ref,
                 "location_ids": rec.location_ids,
             }),
+            Default::default(),
         );
         crate::outbox::enqueue(&mut tx, &erteilt)
             .await

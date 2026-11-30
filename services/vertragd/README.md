@@ -16,6 +16,10 @@ speaks no EDIFACT: Anmeldung and Kündigung reach the market through `processd`.
 | **Consumes** | `de.mako.engine.*` process outcomes at `POST /api/v1/events`; `de.mako.tarif.angebot.angenommen` at `POST /api/v1/webhooks/angebot` |
 | **Depends on** | processd, accountingd, edmd, outputd, productd |
 
+The customer record holds verified electricity reseller documents under `electricity_reseller_evidence`. Billing receives them with the invoice recipient for the supply period.
+
+An accepted CPQ quotation creates the framework and every site contract in one transaction. Both inbound webhooks deduplicate by source and event ID.
+
 ## Run
 
 ```bash
@@ -25,6 +29,8 @@ just test-vertragd-db
 ```
 
 ## API
+
+For a sharing agreement, record the plant MeLo in the component’s `sharing_community_id`. Online orders take it in `items[].anmeldung.sharing_community_id`.
 
 | Route | Purpose |
 |---|---|
@@ -45,13 +51,18 @@ just test-vertragd-db
 A Kündigung or Tarifwechsel that misses its Frist is refused `422` with
 `fruehestens` and the `rechtsgrundlage`.
 
-For an online order, HTTP 422 `lieferbeginn_zu_frueh` returns the latest of the frozen offer minimum, the market Vorlauffrist and the applicable withdrawal restriction in `fruehestens`. The requested date may be changed and the order resubmitted.
+One order accepts one frozen offer. Supply the original `items[].id` and Anmeldung details for each point. The `order@1` events report each item’s state. A returning customer supplies `kunde.customer_id`.
 
-Every `de.mako.vertrag.*` delivery links its published JSON Schema through
-`dataschema`. Contract events use the Vertrag UUID as both `subject` and
-`correlationid`. Order and Widerruf events use the caller’s `bestellreferenz`
-as `subject` and the Bestellung UUID as `correlationid`. The subscription
-worker signs the entire CloudEvent for each endpoint. [Event catalog](https://hupe1980.github.io/mako/docs/reference/events/)
+HTTP 422 `lieferbeginn_zu_frueh` returns the latest of the frozen offer minimum, the market Vorlauffrist and the applicable withdrawal restriction in `fruehestens`. The requested date may be changed and the order resubmitted.
+
+On acceptance, `de.mako.vertrag.bestellung.angenommen` emits two events. Subscribers use `dataschema` to select the order outcome or the new product. Both carry the original order reference. An Ersatzversorgung announces the active product from its Lieferbeginn without an order reference.
+
+An operator-created contract emits `de.mako.vertrag.erstellt` with `product-lifecycle@1`, the contract ID as its subject and its creation date in Europe/Berlin.
+
+`de.mako.vertrag.belieferung.beendet` carries `product-lifecycle@1` with state
+`terminated`. Its `dataschema` is `urn:open-utility-stack:product-lifecycle:1`.
+The effective date is the last supplied component’s inclusive Lieferende in Europe/Berlin.
+Mixed or unmapped supply sectors use `other`. Product events use the contract ID as subject. Order outcomes use the partner’s `bestellreferenz`. A timely Widerruf reports the order or product state it changes. A late Widerruf carries vertragd’s own schema. The subscription worker signs each envelope. [Event catalog](https://hupe1980.github.io/mako/docs/reference/events/)
 
 ## Configuration
 

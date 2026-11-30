@@ -74,6 +74,7 @@ mod e2e_wim_steuerungsauftrag;
 mod edifact_dispatch_failure;
 mod engine_modules;
 mod erp_response_dispatch;
+mod ess_fahrplan;
 mod geli_gas_datenabruf_frist;
 mod health_probes;
 mod healthy_deadline_interleavings;

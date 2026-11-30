@@ -58,6 +58,7 @@ mcp = ["dep:rmcp"]
 rate-limit = ["dep:governor"]
 
 [dependencies]
+hex.workspace = true
 thiserror  = { workspace = true }
 anyhow     = { workspace = true }
 serde      = { workspace = true }
@@ -85,7 +86,7 @@ figment    = { workspace = true }
 figment-file-provider-adapter = { workspace = true }
 toml       = "0.8"
 standardwebhooks = "1.3.0"
-sha2       = { version = "0.10", default-features = false }
+sha2       = { version = "0.11", default-features = false }
 base64     = { version = "0.23.1", default-features = false, features = ["std"] }
 # CloudEvents envelope: RFC3339 `time` and UUID `id`. Cheap, always-on — the
 # envelope builder is core to every emitting service.

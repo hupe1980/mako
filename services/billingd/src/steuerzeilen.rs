@@ -142,6 +142,7 @@ mod tests {
     fn levy(tags: &[&str], kwh: Decimal, eur_per_kwh: Decimal, basis: &str) -> BillingPosition {
         let mut p =
             BillingPosition::debit("Steuer", kwh, "kWh", eur_per_kwh, PositionCategory::Levy)
+                .unwrap()
                 .with_legal_basis(basis.to_owned());
         for t in tags {
             p = p.with_tag(*t);

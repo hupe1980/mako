@@ -486,7 +486,7 @@ Use before sending an Angebot to a C&I customer to verify correctness.",
         };
 
         let customer = a.interessent_name.as_deref().unwrap_or_else(|| {
-            a.kunden_id
+            a.customer_id
                 .map(|_| "existing customer")
                 .unwrap_or("unknown")
         });
@@ -924,7 +924,7 @@ impl ProductdMcpHandler {
                  ## 1. Create the Angebot (draft)\n\
                  POST /api/v1/angebote\n\
                  {\n\
-                   \"kunden_id\": \"<UUID from vertragd>\",   -- or use interessent_name for prospects\n\
+                   \"customer_id\": \"<UUID from vertragd>\",   -- or use interessent_name for prospects\n\
                    \"gueltig_bis\": \"2026-08-25\",            -- today + 14 days if omitted\n\
                    \"lieferbeginn\": \"2027-01-01\",\n\
                    \"laufzeit_monate\": 24,\n\

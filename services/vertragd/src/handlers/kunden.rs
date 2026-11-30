@@ -17,17 +17,33 @@ use super::{
 };
 use crate::pg;
 
+fn validate_reseller_evidence(
+    evidence: Option<&[mako_markt::domain::ElectricityResellerEvidence]>,
+) -> ApiResult<()> {
+    if evidence
+        .into_iter()
+        .flatten()
+        .any(|entry| !entry.is_valid())
+    {
+        return Err(ApiError::unprocessable(
+            "Each reseller document needs a reference and an ordered validity period.",
+        )
+        .with_code("reseller_evidence_invalid"));
+    }
+    Ok(())
+}
+
 // ── Kunde ─────────────────────────────────────────────────────────────────────
 
 /// `POST /api/v1/kunden` — create or update a customer profile (B2C or B2B).
 ///
-/// Idempotent on `erp_kunde_id`. When `oidc_sub` is supplied the primary portal
+/// Idempotent on `erp_customer_id`. When `oidc_sub` is supplied the primary portal
 /// identity is created in the same transaction.
 #[utoipa::path(
     post,
     path = "/api/v1/kunden",
     tag = "kunden",
-    request_body(content = serde_json::Value, description = "`CreateKundeInput`"),
+    request_body(content = serde_json::Value, description = "Customer data. Each electricity_reseller_evidence entry has reference, valid_from and valid_until."),
     responses(
         (status = 201, body = serde_json::Value),
         (status = 401, description = "No valid token", body = ApiError),
@@ -42,12 +58,13 @@ pub async fn create_kunde(
     Json(input): Json<pg::CreateKundeInput>,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
     authorize(&enforcer, &claims, "write-kunde", ctx.tenant())?;
+    validate_reseller_evidence(input.electricity_reseller_evidence.as_deref())?;
     let id = pg::upsert_kunde(&ctx.pool, ctx.tenant(), &input)
         .await
         .map_err(ApiError::Internal)?;
     Ok((
         StatusCode::CREATED,
-        Json(serde_json::json!({ "kunden_id": id })),
+        Json(serde_json::json!({ "customer_id": id })),
     ))
 }
 
@@ -90,7 +107,7 @@ pub async fn get_kunde(
     path = "/api/v1/kunden/{id}",
     tag = "kunden",
     params(("id" = uuid::Uuid, Path, description = "The resource's id")),
-    request_body(content = serde_json::Value, description = "`UpdateKundeInput`"),
+    request_body(content = serde_json::Value, description = "Customer changes. Omit electricity_reseller_evidence to keep the documents or send an empty array to clear them."),
     responses(
         (status = 204, description = "Done"),
         (status = 401, description = "No valid token", body = ApiError),
@@ -107,6 +124,7 @@ pub async fn update_kunde(
     Json(input): Json<pg::UpdateKundeInput>,
 ) -> ApiResult<StatusCode> {
     authorize(&enforcer, &claims, "write-kunde", ctx.tenant())?;
+    validate_reseller_evidence(input.electricity_reseller_evidence.as_deref())?;
     if pg::update_kunde(&ctx.pool, id, ctx.tenant(), &input)
         .await
         .map_err(ApiError::Internal)?
@@ -314,7 +332,7 @@ pub async fn authenticate(
     }
 
     ok(serde_json::json!({
-        "kunden_id": kunde.id,
+        "customer_id": kunde.id,
         "kundentyp": kunde.kundentyp,
         "malo_id": q.malo_id,
     }))
@@ -341,7 +359,7 @@ pub async fn upsert_identitaet(
     claims: Claims,
     Extension(enforcer): Extension<Arc<CedarEnforcer>>,
     Extension(ctx): Extension<Arc<Ctx>>,
-    Path(kunden_id): Path<Uuid>,
+    Path(customer_id): Path<Uuid>,
     Json(input): Json<pg::UpsertIdentitaetInput>,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
     authorize(
@@ -350,14 +368,14 @@ pub async fn upsert_identitaet(
         "manage-portal-identitaeten",
         ctx.tenant(),
     )?;
-    require_kunde(&ctx, kunden_id).await?;
+    require_kunde(&ctx, customer_id).await?;
     // Only a genuinely new sub counts against the cap; re-POSTing an existing
     // one is an update, not a new seat.
     let existing = pg::fetch_identitaet_by_sub(&ctx.pool, &input.oidc_sub, ctx.tenant())
         .await
         .map_err(ApiError::Internal)?;
     if existing.is_none() {
-        let count = pg::count_active_identitaeten(&ctx.pool, kunden_id, ctx.tenant())
+        let count = pg::count_active_identitaeten(&ctx.pool, customer_id, ctx.tenant())
             .await
             .map_err(ApiError::Internal)?;
         if count >= i64::from(ctx.cfg.max_identitaeten_per_kunde) {
@@ -367,14 +385,14 @@ pub async fn upsert_identitaet(
             )));
         }
     }
-    let id = pg::upsert_identitaet(&ctx.pool, kunden_id, ctx.tenant(), &input)
+    let id = pg::upsert_identitaet(&ctx.pool, customer_id, ctx.tenant(), &input)
         .await
         .map_err(ApiError::Internal)?;
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({
             "id": id,
-            "kunden_id": kunden_id,
+            "customer_id": customer_id,
             "oidc_sub": input.oidc_sub,
         })),
     ))
@@ -397,11 +415,11 @@ pub async fn list_identitaeten(
     claims: Claims,
     Extension(enforcer): Extension<Arc<CedarEnforcer>>,
     Extension(ctx): Extension<Arc<Ctx>>,
-    Path(kunden_id): Path<Uuid>,
+    Path(customer_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
     authorize(&enforcer, &claims, "read-portal-identitaeten", ctx.tenant())?;
-    require_kunde(&ctx, kunden_id).await?;
-    let rows = pg::list_identitaeten(&ctx.pool, kunden_id, ctx.tenant())
+    require_kunde(&ctx, customer_id).await?;
+    let rows = pg::list_identitaeten(&ctx.pool, customer_id, ctx.tenant())
         .await
         .map_err(ApiError::Internal)?;
     ok(rows)
@@ -424,7 +442,7 @@ pub async fn delete_identitaet(
     claims: Claims,
     Extension(enforcer): Extension<Arc<CedarEnforcer>>,
     Extension(ctx): Extension<Arc<Ctx>>,
-    Path((kunden_id, oidc_sub)): Path<(Uuid, String)>,
+    Path((customer_id, oidc_sub)): Path<(Uuid, String)>,
 ) -> ApiResult<StatusCode> {
     authorize(
         &enforcer,
@@ -432,8 +450,8 @@ pub async fn delete_identitaet(
         "manage-portal-identitaeten",
         ctx.tenant(),
     )?;
-    require_kunde(&ctx, kunden_id).await?;
-    if pg::deactivate_identitaet_by_sub(&ctx.pool, kunden_id, ctx.tenant(), &oidc_sub)
+    require_kunde(&ctx, customer_id).await?;
+    if pg::deactivate_identitaet_by_sub(&ctx.pool, customer_id, ctx.tenant(), &oidc_sub)
         .await
         .map_err(ApiError::Internal)?
     {
@@ -551,7 +569,7 @@ pub async fn put_zahlungsinformation(
     claims: Claims,
     Extension(enforcer): Extension<Arc<CedarEnforcer>>,
     Extension(ctx): Extension<Arc<Ctx>>,
-    Path(kunden_id): Path<Uuid>,
+    Path(customer_id): Path<Uuid>,
     Json(zahlungsinformation): Json<Bo4e<rubo4e::current::Zahlungsinformation>>,
 ) -> ApiResult<Json<serde_json::Value>> {
     authorize(
@@ -561,7 +579,7 @@ pub async fn put_zahlungsinformation(
         ctx.tenant(),
     )?;
     refuse_undefined_fields(&zahlungsinformation)?;
-    require_kunde(&ctx, kunden_id).await?;
+    require_kunde(&ctx, customer_id).await?;
     if let Some(ref iban) = zahlungsinformation.iban
         && let Err(msg) = sepa::validate_iban(iban)
     {
@@ -571,14 +589,14 @@ pub async fn put_zahlungsinformation(
         return Err(ApiError::unprocessable(format!("invalid BIC: {e}")));
     }
     let canonical = canonical_bo4e(&zahlungsinformation)?;
-    if !pg::upsert_zahlungsinformation(&ctx.pool, kunden_id, ctx.tenant(), &canonical)
+    if !pg::upsert_zahlungsinformation(&ctx.pool, customer_id, ctx.tenant(), &canonical)
         .await
         .map_err(ApiError::Internal)?
     {
         return Err(ApiError::NotFound);
     }
     ok(serde_json::json!({
-        "kunden_id": kunden_id,
+        "customer_id": customer_id,
         "zahlungsinformation": canonical,
     }))
 }
@@ -600,10 +618,10 @@ pub async fn get_zahlungsinformation(
     claims: Claims,
     Extension(enforcer): Extension<Arc<CedarEnforcer>>,
     Extension(ctx): Extension<Arc<Ctx>>,
-    Path(kunden_id): Path<Uuid>,
+    Path(customer_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
     authorize(&enforcer, &claims, "read-zahlungsinformation", ctx.tenant())?;
-    pg::fetch_zahlungsinformation(&ctx.pool, kunden_id, ctx.tenant())
+    pg::fetch_zahlungsinformation(&ctx.pool, customer_id, ctx.tenant())
         .await
         .map_err(ApiError::Internal)?
         .map(Json)
@@ -633,10 +651,10 @@ pub async fn gdpr_export(
     claims: Claims,
     Extension(enforcer): Extension<Arc<CedarEnforcer>>,
     Extension(ctx): Extension<Arc<Ctx>>,
-    Path(kunden_id): Path<Uuid>,
+    Path(customer_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
     authorize(&enforcer, &claims, "export-kunde", ctx.tenant())?;
-    let export = pg::gdpr_export(&ctx.pool, kunden_id, ctx.tenant())
+    let export = pg::gdpr_export(&ctx.pool, customer_id, ctx.tenant())
         .await
         .map_err(ApiError::Internal)?
         .ok_or(ApiError::NotFound)?;
@@ -727,7 +745,7 @@ pub async fn anonymize(
             laufende_vertraege,
         } => {
             tracing::info!(
-                kunden_id = %id, contracts = laufende_vertraege.len(),
+                customer_id = %id, contracts = laufende_vertraege.len(),
                 "vertragd: Art. 17 erasure refused — contracts still running"
             );
             Err(ApiError::conflict(format!(
@@ -736,9 +754,9 @@ pub async fn anonymize(
             )))
         }
         pg::gdpr::ErasureOutcome::Anonymized { fields } => {
-            tracing::info!(kunden_id = %id, %requested_by, "vertragd: Art. 17 erasure executed");
+            tracing::info!(customer_id = %id, %requested_by, "vertragd: Art. 17 erasure executed");
             ok(serde_json::json!({
-                "kunden_id": id,
+                "customer_id": id,
                 "anonymized": true,
                 "anonymized_fields": fields,
                 "rechtsgrundlage": "DSGVO Art. 17 — Recht auf Löschung",
@@ -769,16 +787,16 @@ pub async fn portfolio(
     claims: Claims,
     Extension(enforcer): Extension<Arc<CedarEnforcer>>,
     Extension(ctx): Extension<Arc<Ctx>>,
-    Path(kunden_id): Path<Uuid>,
+    Path(customer_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
     authorize(&enforcer, &claims, "read-kunde", ctx.tenant())?;
-    require_kunde(&ctx, kunden_id).await?;
-    let rows = pg::list_portfolio_by_kunde(&ctx.pool, kunden_id, ctx.tenant())
+    require_kunde(&ctx, customer_id).await?;
+    let rows = pg::list_portfolio_by_kunde(&ctx.pool, customer_id, ctx.tenant())
         .await
         .map_err(ApiError::Internal)?;
     let total_malos = rows.iter().filter(|r| r.malo_id.is_some()).count();
     ok(serde_json::json!({
-        "kunden_id": kunden_id,
+        "customer_id": customer_id,
         "total_active_komponenten": rows.len(),
         "total_malos": total_malos,
         "komponenten": rows,
