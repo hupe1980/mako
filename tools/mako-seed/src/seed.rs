@@ -165,8 +165,12 @@ async fn stammdaten(estate: &Estate, moved_out: &crate::move_out::Household) -> 
             .await?
             .ok("PUT lokationszuordnung")?;
         let mut msb = world::body("marktd-melo-msb.json");
+        msb["msb_rolle"] = json!("GRUNDZUSTAENDIG");
+        msb["grundlage"] = json!("VERTRAG");
+        msb["gmsb_mp_id"] = json!(world::STADTWERK_MSB);
         if *malo == moved_out.malo {
             msb["msb_mp_id"] = json!(world::MSB_MESSWERTE);
+            msb["msb_rolle"] = json!("WETTBEWERBLICH");
         }
         estate
             .put("marktd", &format!("/api/v1/melos/{melo}/msb"), &msb)
@@ -353,19 +357,7 @@ async fn eeg(estate: &Estate) -> anyhow::Result<()> {
         days.push(json!({"from": format!("2026-06-{day:02}T00:00:00Z"), "to": to, "value": "96.0", "quality": "MEASURED"}));
     }
     for intervals in [quarters, days] {
-        estate
-            .post(
-                "edmd",
-                &format!("/api/v1/meter-reads/rlm/{}", world::EEG_MALO),
-                &json!({
-                    "intervals": intervals,
-                    "source": "DIRECT_PUSH",
-                    "obis_code": "1-0:2.8.0",
-                    "sender_mp_id": world::MSB_MESSWERTE,
-                }),
-            )
-            .await?
-            .ok("POST meter-reads")?;
+        push_readings(estate, world::EEG_MALO, "1-0:2.8.0", &intervals).await?;
     }
     let settled = estate
         .post(
@@ -991,19 +983,56 @@ async fn ablesungen(estate: &Estate) -> anyhow::Result<()> {
                 i["value"] = json!("0.000");
             }
         }
-        estate
+        push_readings(estate, malo, "1-0:1.8.0", &intervals).await?;
+    }
+    Ok(())
+}
+
+/// edmd accepts each batch in one storage tier and returns its watermark on a mixed batch.
+async fn push_readings(
+    estate: &Estate,
+    malo: &str,
+    obis: &str,
+    intervals: &[Value],
+) -> anyhow::Result<()> {
+    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+    let path = format!("/api/v1/meter-reads/rlm/{malo}");
+    let mut pending = vec![intervals];
+    while let Some(batch) = pending.pop() {
+        let reply = estate
             .post(
                 "edmd",
-                &format!("/api/v1/meter-reads/rlm/{malo}"),
+                &path,
                 &json!({
-                    "intervals": intervals,
-                    "source": "DIRECT_PUSH",
-                    "obis_code": "1-0:1.8.0",
+                    "intervals": batch, "source": "DIRECT_PUSH", "obis_code": obis,
                     "sender_mp_id": world::MSB_MESSWERTE,
                 }),
             )
-            .await?
-            .ok("POST meter-reads")?;
+            .await?;
+        if reply.status != reqwest::StatusCode::UNPROCESSABLE_ENTITY
+            || reply.body["code"] != "mixed_tier_batch"
+        {
+            reply.ok("POST meter-reads")?;
+            continue;
+        }
+        let watermark = reply.body["watermark"]
+            .as_str()
+            .context("missing storage watermark")?;
+        let boundary = OffsetDateTime::parse(watermark, &Rfc3339)?;
+        let mut split = 0;
+        for interval in batch {
+            let from = interval["from"].as_str().context("missing reading start")?;
+            if OffsetDateTime::parse(from, &Rfc3339)? >= boundary {
+                break;
+            }
+            split += 1;
+        }
+        anyhow::ensure!(
+            split > 0 && split < batch.len(),
+            "watermark {watermark} does not split the readings for {malo}"
+        );
+        let (cold, hot) = batch.split_at(split);
+        pending.extend([hot, cold]);
     }
     Ok(())
 }

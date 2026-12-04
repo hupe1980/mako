@@ -237,6 +237,8 @@ pub fn anmeldung_55001(malo: &str, sender: &str, lieferbeginn: Date, reference: 
     let mut out = fixture
         .replace("DEMO-2026-001", reference)
         .replace("MSG-001", &format!("M{reference}"))
+        .replace("00055001", &format!("D{reference}"))
+        .replace("VORGANG0001", &format!("V{reference}"))
         .replace(ERIKA_MALO, malo)
         .replace("202609302200", &dtm92);
     if sender != NORDLICHT {
@@ -551,6 +553,8 @@ mod tests {
         assert!(edi.contains(&format!("UNB+UNOC:3+{VERTRIEB}:500+")));
         // 01.01.2027 begins at 23:00 UTC on 31.12.2026 (MEZ).
         assert!(edi.contains("DTM+92:202612312300?+00:303'"), "{edi}");
+        assert!(edi.contains("IDE+24+VSEED0001'"));
+        assert!(edi.contains("BGM+E01+DSEED0001'"));
         assert!(!edi.contains(NORDLICHT));
         for name in [
             "malo.json",
