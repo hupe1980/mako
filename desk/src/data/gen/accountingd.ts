@@ -463,9 +463,13 @@ export interface Mahnfall {
    */
   due_date: BusinessDate;
   /**
-   * The CloudEvent id of the Sperrauftrag a Mahnstufe 3 raised, if any.
+   * Makod process ID of the accepted suspension order.
    */
   sperrauftrag_ce_id: string | null;
+  /**
+   * Receipt still required for this open case.
+   */
+  pending_evidence: string | null;
 }
 /**
  * One EEG payout order the Netzbetreiber ran (§ 19 Abs. 1 EEG 2023).
@@ -757,4 +761,4 @@ export interface Zuordnungskandidat {
 export const accountingdUntyped = ["compute_bilanzielle_abgrenzung","get_policy","get_vorauszahlung","import_payments","list_sepa_collections","post_manual_booking","run_abschlag_cycle","run_sepa_collection","trigger_jahresabschluss","update_abschlag"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const accountingdOberflaeche: Record<string, string> = {"get_balance":"bde10899","get_parked_booking":"08c56550","list_credit_payouts":"6141a750","list_dunning":"93c066f9","list_eeg_payouts":"639705d4","list_ledger":"2a1365bb","list_overdue":"308dfe74","list_parked_bookings":"6aa2d525","list_unmatched_payments":"58dafea6","suggest_payment_match":"f8d4b100"};
+export const accountingdOberflaeche: Record<string, string> = {"get_balance":"bde10899","get_parked_booking":"08c56550","list_credit_payouts":"6141a750","list_dunning":"6159f378","list_eeg_payouts":"639705d4","list_ledger":"2a1365bb","list_overdue":"308dfe74","list_parked_bookings":"6aa2d525","list_unmatched_payments":"58dafea6","suggest_payment_match":"f8d4b100"};

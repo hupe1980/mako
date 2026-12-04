@@ -4,13 +4,13 @@
 //! with ORDERS 17101, the MSB with 17126; the NB answers within the 10. WT with
 //! UTILMD 44035 / 44060 or refuses with ORDRSP 19101 (Anwendungsübersicht der
 //! Prüfidentifikatoren 4.0 lfd. Nr. 38480–38580). 19101 is the Strom
-//! Geschäftsdatenanfrage's Ablehnung as well, so it routes by the recipient's
-//! Sparte: a Gas 19101 resumes the GeLi Gas Anfragender, a Strom one
-//! `gpke-geschaeftsdatenanfrage`, whatever the module order.
+//! Geschäftsdatenanfrage's Ablehnung as well. The original addressed order
+//! selects the workflow even for a Strom MSB's Anfrage to a Gas NB.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use edi_energy::EdiEnergyMessage as _;
 use mako_engine::deadline::DeadlineStore as _;
 use mako_engine::marktrolle::DeploymentRoles;
 use mako_engine::outbox::OutboxStore as _;
@@ -107,7 +107,23 @@ async fn party(own: &str, rolle: &str) -> (CommandsApiState, EdifactIngestDispat
     let state = CommandsApiState {
         tenant_id,
         tenant: "stadtwerke-test".to_owned(),
-        parties: crate::support::single_party(own),
+        parties: Arc::new(
+            makod::party_registry::MpIdRegistry::from_config(&[makod::config::PartyConfig {
+                mp_id: own.to_owned(),
+                roles: vec![
+                    match rolle {
+                        "LF" => "LFG",
+                        "NB" => "GNB",
+                        msb => msb,
+                    }
+                    .to_owned(),
+                ],
+                primary: true,
+                agency: None,
+                as4: None,
+            }])
+            .unwrap(),
+        ),
         configured_marktrollen: vec![rolle.to_owned()],
         max_body_bytes: 1_048_576,
         snapshot_interval: 100,
@@ -151,6 +167,31 @@ fn the_gas_geschaeftsdatenanfrage_routes_by_role_and_sparte() {
     for pid in [17_101, 17_126] {
         assert_eq!(nb.route(pid), Some(WORKFLOW_NAME), "{pid}");
     }
+    let msb = router_for(
+        &[Rolle::MsbGas],
+        &DeploymentRoles::from_roles([mako_engine::marktrolle::Marktrolle::Msb]),
+        false,
+    );
+    assert_eq!(msb.route(44_060), Some(WORKFLOW_NAME));
+    assert_eq!(msb.route(44_035), None);
+    assert_eq!(
+        msb.route_with_sparte(19_101, Sparte::Gas),
+        Some(WORKFLOW_NAME)
+    );
+    let strom = router_for(
+        &[Rolle::MsbStrom],
+        &DeploymentRoles::from_roles([mako_engine::marktrolle::Marktrolle::Msb]),
+        false,
+    );
+    assert_eq!(strom.route(55_060), Some(mako_gpke::GDA_WORKFLOW_NAME));
+    assert_eq!(
+        strom.route_with_sparte(19_101, Sparte::Strom),
+        Some(mako_gpke::GDA_WORKFLOW_NAME)
+    );
+    assert_eq!(strom.route(44_060), Some(WORKFLOW_NAME));
+    for pid in [17_101, 17_126, 44_001, 44_035, 44_113] {
+        assert_eq!(strom.route(pid), None, "{pid}");
+    }
     let lf = router_for(&[Rolle::LfGas], &DeploymentRoles::lf(), false);
     assert_eq!(lf.route(44_035), Some(WORKFLOW_NAME));
     assert_eq!(
@@ -184,6 +225,18 @@ fn the_gas_geschaeftsdatenanfrage_routes_by_role_and_sparte() {
 #[tokio::test]
 async fn an_outbound_17101_is_resumed_by_the_44035() {
     let (lf, dispatcher) = party(LF_MP, "LF").await;
+    let as_msb = serde_json::json!({"lokation_id": MALO, "nb_mp_id": GNB_MP, "anfragender": "MSB"});
+    assert!(matches!(
+        dispatch_command(
+            &lf,
+            mako_engine::envelope::Akteur::System,
+            "geli.geschaeftsdatenanfrage.anfragen",
+            &as_msb
+        )
+        .await,
+        Err(makod::commands_api::DispatchError::InvalidPayload(_))
+    ));
+    assert!(lf.store.pending_now(10).await.unwrap().is_empty());
     let outcome = dispatch_command(
         &lf,
         mako_engine::envelope::Akteur::System,
@@ -191,7 +244,6 @@ async fn an_outbound_17101_is_resumed_by_the_44035() {
         &serde_json::json!({
             "lokation_id": MALO,
             "nb_mp_id": GNB_MP,
-            "anfragender": "LF",
             "anfrage_nummer": "GDAGAS1",
         }),
     )
@@ -242,7 +294,7 @@ async fn an_outbound_17101_is_resumed_by_the_44035() {
         "{outcome:?}"
     );
     assert!(matches!(
-        state_on(&lf, &anfragender_key("GDAGAS1")).await,
+        state_on(&lf, &anfragender_key(LF_MP, GNB_MP, "GDAGAS1")).await,
         GdaGasState::Beantwortet { antwort_pid, .. } if antwort_pid.as_u32() == 44_035
     ));
 }
@@ -258,13 +310,39 @@ async fn a_gas_19101_resumes_the_anfragender() {
         &serde_json::json!({
             "lokation_id": MALO,
             "nb_mp_id": GNB_MP,
-            "anfragender": "LF",
             "anfrage_nummer": "GDAGAS2",
         }),
     )
     .await
     .expect("anfragen");
     let wire = set_element(&skeleton(19_101, GNB_MP, LF_MP), "RFF+ON:", "GDAGAS2");
+    let ajt = wire
+        .split('\'')
+        .find(|s| s.starts_with("AJT+"))
+        .expect("AJT");
+    let wire = wire.replace(ajt, "AJT+Z15+G_0049");
+    for party in [LF_MP, GNB_MP] {
+        let other = wire.replace(party, "9870021400009");
+        let result = dispatcher
+            .dispatch(
+                &parse(&other),
+                WORKFLOW_NAME,
+                19_101,
+                time::OffsetDateTime::now_utc(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                result,
+                IngestOutcome::Skipped {
+                    reason: "process_not_found",
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
+    }
     let outcome = dispatcher
         .dispatch(
             &parse(&wire),
@@ -279,9 +357,65 @@ async fn a_gas_19101_resumes_the_anfragender() {
         "{outcome:?}"
     );
     assert!(matches!(
-        state_on(&lf, &anfragender_key("GDAGAS2")).await,
+        state_on(&lf, &anfragender_key(LF_MP, GNB_MP, "GDAGAS2")).await,
         GdaGasState::Abgelehnt { .. }
     ));
+}
+
+/// A Strom MSB's Gas order remains in GeLi Gas when the shared 19101 returns.
+#[tokio::test]
+async fn the_original_gas_order_selects_the_workflow_for_a_strom_msbs_refusal() {
+    let msb_id = "9903155000006";
+    let (mut msb, dispatcher) = party(msb_id, "MSB").await;
+    msb.parties = Arc::new(
+        makod::party_registry::MpIdRegistry::from_config(&[("MSB", msb_id), ("GMSB", LF_MP)].map(
+            |(role, id)| makod::config::PartyConfig {
+                mp_id: id.into(),
+                roles: vec![role.into()],
+                primary: role == "MSB",
+                agency: None,
+                as4: None,
+            },
+        ))
+        .unwrap(),
+    );
+    let mut body = serde_json::json!({"lokation_id": "DE0001000001234567890000000000001", "nb_mp_id": GNB_MP, "anfrage_nummer":"METER"});
+    let send = async |payload: &serde_json::Value| {
+        dispatch_command(
+            &msb,
+            mako_engine::envelope::Akteur::System,
+            "geli.geschaeftsdatenanfrage.anfragen",
+            payload,
+        )
+        .await
+    };
+    assert!(matches!(
+        send(&body).await,
+        Err(makod::commands_api::DispatchError::InvalidPayload(_))
+    ));
+    body["sender_mp_id"] = serde_json::json!(msb_id);
+    let DispatchOutcome::Spawned {
+        process_id: original,
+    } = send(&body).await.unwrap()
+    else {
+        panic!("expected sent 17126");
+    };
+    let wire = set_element(&skeleton(19_101, GNB_MP, msb_id), "RFF+ON:", "METER");
+    let ajt = wire.split('\'').find(|s| s.starts_with("AJT+")).unwrap();
+    let wire = wire.replace(ajt, "AJT+A01+E_3004");
+    let reply = dispatcher
+        .dispatch(
+            &parse(&wire),
+            mako_gpke::GDA_WORKFLOW_NAME,
+            19_101,
+            time::OffsetDateTime::now_utc(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(reply, IngestOutcome::Dispatched {workflow_name:WORKFLOW_NAME, process_id} if process_id == original),
+        "{reply:?}"
+    );
 }
 
 // ── NB side ───────────────────────────────────────────────────────────────────
@@ -305,6 +439,19 @@ async fn an_inbound_17101_opens_the_nbs_process_with_its_ten_werktage() {
         "{outcome:?}"
     );
 
+    let resent = wire
+        .replace(&format!("UNH+{}+", msg.message_ref()), "UNH+RESEND+")
+        .replace(&format!("+{}'UNZ+", msg.message_ref()), "+RESEND'UNZ+");
+    let resent = parse(&resent);
+    assert_ne!(msg.message_ref(), resent.message_ref());
+    let outcome = dispatcher
+        .dispatch(&resent, WORKFLOW_NAME, 17_101, eingang)
+        .await
+        .expect("same business order");
+    assert!(
+        matches!(outcome, IngestOutcome::Dispatched { .. }),
+        "{outcome:?}"
+    );
     let deadlines: Vec<_> = nb
         .store
         .as_deadline_store()
@@ -324,7 +471,7 @@ async fn an_inbound_17101_opens_the_nbs_process_with_its_ten_werktage() {
         ]
     );
 
-    let key = netzbetreiber_key(LF_MP, &nummer);
+    let key = netzbetreiber_key(LF_MP, GNB_MP, &nummer);
     let offen = state_on(&nb, &key).await;
     assert!(matches!(offen, GdaGasState::Offen(_)), "{offen:?}");
     dispatch_command(
@@ -349,4 +496,42 @@ async fn an_inbound_17101_opens_the_nbs_process_with_its_ten_werktage() {
         state_on(&nb, &key).await,
         GdaGasState::Abgelehnt { .. }
     ));
+
+    let outcome = dispatcher
+        .dispatch(&resent, WORKFLOW_NAME, 17_101, eingang)
+        .await
+        .expect("same order after settlement");
+    let IngestOutcome::Dispatched { process_id, .. } = outcome else {
+        panic!("{outcome:?}")
+    };
+    use mako_engine::event_store::EventStore as _;
+    let stream = mako_engine::ids::StreamId::for_process(nb.tenant_id, &process_id);
+    let history = nb.store.load(&stream).await.unwrap();
+    let evidence: Vec<_> = history
+        .iter()
+        .filter(|event| event.event_type.as_ref() == "GdaGasRedelivered")
+        .collect();
+    assert_eq!(evidence.len(), 2);
+    assert!(
+        evidence
+            .iter()
+            .all(|event| event.verlauf.as_ref().unwrap().message_ref.as_deref() == Some("RESEND"))
+    );
+    let other_location = set_element(&wire, "LOC+172+", "51238696012");
+    let other_location = if other_location == wire {
+        set_element(&wire, "LOC+172+", "51238696020")
+    } else {
+        other_location
+    };
+    assert!(
+        dispatcher
+            .dispatch(&parse(&other_location), WORKFLOW_NAME, 17_101, eingang)
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        state_on(&nb, &key).await,
+        GdaGasState::Abgelehnt { .. }
+    ));
+    assert_eq!(nb.store.pending_now(10).await.unwrap().len(), pending.len());
 }

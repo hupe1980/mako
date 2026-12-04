@@ -1,32 +1,6 @@
-//! The `family` metric label, derived in one place.
-//!
-//! Three metrics carry it — `makod_process_initiated_total{family}`,
-//! `makod_process_completed_total{family,result}` and the deadline counters —
-//! and a dashboard is only useful if they join. Derived independently, a
-//! command-name split and a workflow-name split disagree (`geli-gas` vs.
-//! `geli`), so an initiated-versus-completed panel shows a family that starts
-//! processes and never finishes any next to one that finishes processes nobody
-//! started. A naive `split('-').next()` also cuts `geli-gas-…` at the wrong
-//! hyphen, and yields the *empty string* for messages `commands_api::netzzugang`
-//! enqueues directly, which carry no `workflow_name`.
-//!
-//! # The shape
-//!
-//! One [`FAMILIES`] table. Each row owns a label, the workflow-name prefix that
-//! produces it and the command-name prefixes that initiate it, so the two
-//! derivations are two lookups into the same row and cannot spell the label
-//! differently. Longest workflow prefix wins, which is what makes `geli-gas-`
-//! beat a hypothetical `geli-`.
-//!
-//! # Where a command's family comes from
-//!
-//! A command's family is the family of the *workflow it starts*, not of its own
-//! name — the completion side has nothing but the workflow name to label with,
-//! so anything else cannot join. Most command prefixes and workflow prefixes
-//! agree, but the `invoic.*` and `maloid.*` commands do not start an `invoic-`
-//! or `maloid-` workflow (there is none): they are entered against the GPKE,
-//! WiM and GeLi Gas billing workflows, and are mapped by full command name in
-//! the `COMMAND_OVERRIDES` table below.
+//! Process initiation, completion and deadline metrics share one family label.
+//! Each command maps to the workflow it starts. INVOIC spans several families,
+//! so its commands have explicit mappings in `COMMAND_OVERRIDES`.
 
 /// One process family: the metric label and the two names that produce it.
 #[derive(Debug, Clone, Copy)]
@@ -80,7 +54,7 @@ pub const FAMILIES: &[Family] = &[
     Family {
         label: "emob",
         workflow_prefix: Some("emob-"),
-        command_prefixes: &[],
+        command_prefixes: &["emob"],
     },
     Family {
         label: "redispatch",
@@ -161,8 +135,7 @@ pub fn from_command(command: &str) -> &'static str {
 mod tests {
     use super::{FAMILIES, UNKNOWN, from_command, from_workflow};
 
-    /// The join that was broken: the label a command initiates under is the
-    /// label its workflow completes under.
+    /// An initiation and its completion carry the same family label.
     #[test]
     fn the_two_derivations_agree_on_the_gas_families() {
         assert_eq!(from_command("geli.lieferbeginn.anmelden"), "geli-gas");

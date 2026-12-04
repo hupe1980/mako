@@ -61,6 +61,8 @@
 pub mod mako {
     /// A MaKo market process was started (first outbound message built).
     pub const PROCESS_INITIATED: &str = "de.mako.engine.process.initiated";
+    /// The partner receipt or the hosted recipient’s commit establishes delivery.
+    pub const PROCESS_DELIVERED: &str = "de.mako.engine.process.delivered";
     /// The counterparty answered and the process still has work to complete.
     pub const PROCESS_ANSWERED: &str = "de.mako.engine.process.answered";
     /// Happy path finished — the process reached its terminal success state.
@@ -275,22 +277,13 @@ pub mod accounting {
     pub const INTEREST_CHARGED: &str = "de.mako.accounting.interest.charged";
     /// EEG payout rejected (e.g. missing bank data).
     pub const EEG_PAYOUT_REJECTED: &str = "de.mako.accounting.eeg.payout.rejected";
-    /// §41f Abs. 1 EnWG — Sperrandrohung: disconnection threatened after an
-    /// unresolved Mahnstufe-3 dunning case, opening the 4-Wochen-Frist.
+    /// Queue the warning letter under EnWG § 41f(1). The provider confirms its delivery by case and notice ID.
     pub const SPERRANDROHUNG: &str = "de.mako.accounting.sperrandrohung";
-    /// §41f Abs. 5 EnWG — Sperrankündigung: the concrete disconnection date is
-    /// announced 8 Werktage in advance (after the 4-Wochen Androhung Frist).
+    /// Queue the dated postal announcement under EnWG § 41f(5), after delivery of the warning.
     pub const SPERRANKUENDIGUNG: &str = "de.mako.accounting.sperrankuendigung";
-    /// §41f Abs. 1 EnWG — Sperrauftrag: **ORDERS 17115** dispatched to the
-    /// Netzbetreiber once the Androhung (4 Wochen) and Ankündigung (8 Werktage)
-    /// Fristen have elapsed, the Abs. 3 arrears gates still hold, and no
-    /// Abwendungsvereinbarung / Unverhältnismäßigkeit halted the sequence. The
-    /// event announces the market message; it does not carry it.
+    /// Makod accepted ORDERS 17115 for the earliest interruption in the delivered postal announcement.
     pub const SPERRAUFTRAG: &str = "de.mako.accounting.sperrauftrag";
-    /// §41f Abs. 7 EnWG — Entsperrauftrag: **ORDERS 17117** dispatched once the
-    /// grounds for the interruption are gone (the arrears were settled). The
-    /// statute makes the restoration *unverzüglich* and unconditional on being
-    /// asked, so this follows automatically from the case settling.
+    /// Makod accepted ORDERS 17117 after the grounds lapsed and the NB confirmed physical interruption.
     pub const ENTSPERRAUFTRAG: &str = "de.mako.accounting.entsperrauftrag";
     /// §41g Abs. 1 S. 2 EnWG — the Grundversorger's offer of an
     /// Abwendungsvereinbarung: due within one week of the customer demanding it
@@ -357,6 +350,8 @@ pub mod netzbilanz {
 ///
 /// Named for the Messwert, not for the daemon that happens to store it.
 pub mod messwert {
+    /// An electricity Berechnungsformel revision known to the NB.
+    pub const FORMULA_CHANGED: &str = "de.mako.messwert.formula.changed";
     /// Hampel grade C/F, or any V-rule finding, on newly ingested readings.
     pub const READING_QUALITY_WARNING: &str = "de.mako.messwert.reading.quality.warning";
     /// Direct iMSys/SMGW push stored.
@@ -431,6 +426,8 @@ pub mod tarif {
 ///
 /// `agentd` additionally subscribes to the glob `de.mako.vertrag.*`.
 pub mod vertrag {
+    /// A party’s personal data was erased.
+    pub const PARTY_ERASED: &str = "de.mako.contract.party-erased";
     /// A supply contract is created outside an order.
     pub const ERSTELLT: &str = "de.mako.vertrag.erstellt";
     /// All components NB-confirmed — billing may start.
@@ -666,171 +663,206 @@ pub mod mabis {
     pub const KORREKTURBEDARF_OPENED: &str = "de.mako.mabis.korrekturbedarf.opened";
 }
 
-/// Every concrete CloudEvents type in the catalog.
-#[must_use]
-pub fn all() -> &'static [&'static str] {
-    &[
-        // de.mako.engine.*
-        mako::PROCESS_INITIATED,
-        mako::PROCESS_ANSWERED,
-        mako::PROCESS_COMPLETED,
-        mako::PROCESS_FAILED,
-        mako::APERAK_ACCEPTED,
-        mako::APERAK_REJECTED,
-        mako::ANTWORTFRIST_ABGELAUFEN,
-        mako::CONTRL_RECEIVED,
-        mako::MALO_IDENTIFIED,
-        mako::ABMELDEANFRAGE_BEANTWORTET,
-        mako::EDIFACT_OUTBOUND,
-        mako::DEAD_LETTER_RECORDED,
-        mako::NETZZUGANG_UEBERMITTLUNGSBEDARF,
-        mako::WEBHOOK_TEST,
-        // de.mako.markt.*
-        markt::MALO_UPDATED,
-        markt::MALO_STAMMDATEN_GEAENDERT,
-        markt::STAMMDATEN_GEAENDERT,
-        markt::MELO_UPDATED,
-        markt::PARTNER_UPDATED,
-        markt::NB_CONTRACT_UPDATED,
-        markt::MSB_RAHMENVERTRAG_UPDATED,
-        markt::GERAET_KONFIGURATION_UPDATED,
-        markt::SR_KONFIGURATIONSPRODUKT_UPDATED,
-        markt::NETZZUGANG_ANTRAG_UPDATED,
-        markt::EINWILLIGUNG_ERTEILT,
-        markt::EINWILLIGUNG_WIDERRUFEN,
-        markt::VERSORGUNG_CHANGED,
-        markt::VERSORGUNG_BELIEFERT,
-        markt::VERSORGUNG_GAP_DETECTED,
-        markt::VERSORGUNG_EOG_BEGONNEN,
-        markt::VERSORGUNG_ERSATZ_AUSLAUFEND,
-        markt::PRICAT_PUBLISHED,
-        markt::MMMA_IMPORT_SUCCESS,
-        markt::MMMA_IMPORT_FAILED,
-        // de.mako.billing.*
-        billing::CHARGE_RATED,
-        billing::RECHNUNG_ERSTELLT,
-        billing::ABRECHNUNGSINFORMATION_MONATLICH,
-        billing::XRECHNUNG_B2G_READY,
-        // de.mako.invoic.*
-        invoic::RECEIPT_DISPUTED,
-        invoic::RECEIPT_SETTLED,
-        invoic::PAYMENT_OVERDUE,
-        // de.mako.eeg.*
-        eeg::VERGUETUNG_BERECHNET,
-        eeg::MARKTPRAEMIE_BERECHNET,
-        eeg::SETTLEMENT_BATCH_DUE,
-        eeg::ANLAGE_FOERDERUNG_AUSLAUFEND,
-        eeg::ANLAGE_MASTR_REGISTRIERT,
-        eeg::VERAEUSSERUNGSFORM_GEWECHSELT,
-        // de.mako.accounting.*
-        accounting::MAHNUNG_ISSUED,
-        accounting::ABSCHLAG_POSTED,
-        accounting::PAYMENT_DUE,
-        accounting::PAYMENT_IMPORTED,
-        accounting::ERSTATTUNG_FAELLIG,
-        accounting::INTEREST_CHARGED,
-        accounting::EEG_PAYOUT_REJECTED,
-        accounting::JAHRESABSCHLUSS_ABGESCHLOSSEN,
-        accounting::SPERRANDROHUNG,
-        accounting::SPERRANKUENDIGUNG,
-        accounting::SPERRAUFTRAG,
-        accounting::ENTSPERRAUFTRAG,
-        accounting::ABWENDUNG_ANGEBOTEN,
-        accounting::ABWENDUNG_GEBROCHEN,
-        accounting::BANKRUECKLAST,
-        accounting::SEPA_COLLECTION_REJECTED,
-        accounting::SEPA_REVERSAL_ISSUED,
-        accounting::SEPA_RECALL_REQUESTED,
-        accounting::SEPA_RECALL_RESOLVED,
-        accounting::PAYEE_VERIFICATION_MISMATCH,
-        // de.mako.netzbilanz.*
-        netzbilanz::INVOIC_DRAFTED,
-        netzbilanz::INVOIC_DISPATCHED,
-        netzbilanz::INVOIC_DISPATCH_OVERDUE,
-        netzbilanz::INVOIC_PAID,
-        netzbilanz::INVOIC_DISPUTED,
-        netzbilanz::KOSTENBLATT_COMPUTED,
-        netzbilanz::KOSTENBLATT_DEADLINE_APPROACHING,
-        // de.mako.messwert.*
-        messwert::READING_QUALITY_WARNING,
-        messwert::READING_DIRECT_STORED,
-        messwert::READING_ORDER_CREATED,
-        messwert::READING_ORDER_COMPLETED,
-        messwert::READING_ORDER_FAILED,
-        messwert::READING_CONFIRMATION_OVERDUE,
-        messwert::READING_DELIVERY_OVERDUE,
-        messwert::READING_DELIVERY_RESUMED,
-        messwert::ESA_TYP2_DELIVERY_OVERDUE,
-        messwert::ESA_TYP2_DELIVERY_RESUMED,
-        messwert::CLS_COMPLIANCE_ISSUE,
-        messwert::CLS_COMPLIANCE_RESOLVED,
-        messwert::SMGW_CERT_EXPIRY_WARNING,
-        // de.mako.tarif.*
-        tarif::PRODUCT_UPDATED,
-        tarif::ANGEBOT_ANGENOMMEN,
-        tarif::ANGEBOT_ABGELAUFEN,
-        tarif::EPEX_MISSING,
-        // de.mako.vertrag.*
-        vertrag::ERSTELLT,
-        vertrag::BELIEFERUNG_BEENDET,
-        vertrag::AKTIV,
-        vertrag::LIEFERBEGINN_BESTAETIGT,
-        vertrag::LIEFERBEGINN_ABGELEHNT,
-        vertrag::ERSATZVERSORGUNG_BEGONNEN,
-        vertrag::ZUORDNUNG_BEENDET,
-        vertrag::KUENDIGUNG_VORVERSORGER_BESTAETIGT,
-        vertrag::KUENDIGUNG_VORVERSORGER_ABGELEHNT,
-        vertrag::KUENDIGUNG_NEULIEFERANT_EINGEGANGEN,
-        vertrag::GEKUENDIGT,
-        vertrag::KUENDIGUNG,
-        vertrag::KUENDIGUNG_WIDERRUFEN,
-        vertrag::TARIFWECHSEL,
-        vertrag::TARIFWECHSEL_GEPLANT,
-        vertrag::PREISGARANTIE_HINTERLEGT,
-        vertrag::PREISAENDERUNG_ANKUENDIGUNG,
-        vertrag::AUTOERNEUERUNG_ANKUENDIGUNG,
-        vertrag::ABLAUF_ANKUENDIGUNG,
-        vertrag::BESTELLUNG_EINGEGANGEN,
-        vertrag::BESTELLUNG_ANGENOMMEN,
-        vertrag::BESTELLUNG_ABGELEHNT,
-        vertrag::WIDERRUF_EINGEGANGEN,
-        // de.mako.vpp.*
-        vpp::DISPATCH_CONFIRMED,
-        vpp::SETTLEMENT_BERECHNET,
-        // de.mako.agent.*
-        agent::DECISION_MADE,
-        // de.mako.gabi.*
-        gabi::MEASUREMENT_RECEIVED,
-        gabi::ALLOCATION_COMPLETED,
-        gabi::NOMINATION_CREATED,
-        gabi::NOMINATION_CURTAILED,
-        gabi::NOMINATION_REJECTED,
-        gabi::NOMRES_MISSING,
-        gabi::NOMINATION_CONFIRMED,
-        gabi::IMBALANCE_CALCULATED,
-        gabi::CORRECTION_CREATED,
-        gabi::INVOIC_MMM_RECEIVED,
-        gabi::INVOIC_KAPAZITAET_RECEIVED,
-        gabi::ALOCAT_MISSING,
-        gabi::GAS_QUALITY_VIOLATION,
-        gabi::FINAL_ALOCAT_DEADLINE,
-        // de.mako.obs.*
-        obs::STP_PARITY_ALERT,
-        obs::DEADLINE_APPROACHING,
-        // de.mako.sperr.*
-        sperr::AUFTRAG_EINGEGANGEN,
-        sperr::AUFTRAG_FAELLIG,
-        sperr::VERSUCH_GESCHEITERT,
-        sperr::AUSFUEHRUNG_UEBERFAELLIG,
-        sperr::AUSFUEHRUNG_NACH_STORNO,
-        sperr::AUSGEFUEHRT,
-        sperr::FEHLGESCHLAGEN,
-        sperr::STORNIERT,
-        sperr::IFTSTA_AUSSTEHEND,
-        // de.mako.mabis.*
-        mabis::SUBMISSION_FAILED,
-        mabis::KORREKTURBEDARF_OPENED,
-    ]
+/// Minimum handling policy for a published event type.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DataHandling {
+    /// Operational data about the deployment.
+    Internal,
+    /// Confidential business data.
+    Commercial,
+    /// Customer, site or other personal data.
+    Personal,
+    /// Restricted payment or bank-account data.
+    Sensitive,
+}
+
+impl DataHandling {
+    /// Value of the CloudEvents dataclassification extension.
+    #[must_use]
+    pub const fn classification(self) -> &'static str {
+        match self {
+            Self::Internal => "internal",
+            Self::Commercial | Self::Personal => "confidential",
+            Self::Sensitive => "restricted",
+        }
+    }
+
+    /// GDPR data category for events containing personal data.
+    #[must_use]
+    pub const fn personal_category(self) -> Option<&'static str> {
+        match self {
+            Self::Internal | Self::Commercial => None,
+            Self::Personal => Some("standard"),
+            Self::Sensitive => Some("sensitive"),
+        }
+    }
+}
+
+macro_rules! catalog {
+    ($($name:path => $handling:ident),+ $(,)?) => {
+        /// Every concrete CloudEvents type in the catalog.
+        #[must_use]
+        pub fn all() -> &'static [&'static str] { &[$($name),+] }
+
+        /// The producer's handling policy for a known event type.
+        #[must_use]
+        pub fn data_handling(event_type: &str) -> Option<DataHandling> {
+            match event_type {
+                $($name => Some(DataHandling::$handling),)+
+                _ => None,
+            }
+        }
+    };
+}
+
+catalog! {
+    mako::PROCESS_INITIATED => Personal,
+    mako::PROCESS_ANSWERED => Personal,
+    mako::PROCESS_DELIVERED => Personal,
+    mako::PROCESS_COMPLETED => Personal,
+    mako::PROCESS_FAILED => Personal,
+    mako::APERAK_ACCEPTED => Personal,
+    mako::APERAK_REJECTED => Personal,
+    mako::ANTWORTFRIST_ABGELAUFEN => Personal,
+    mako::CONTRL_RECEIVED => Personal,
+    mako::MALO_IDENTIFIED => Personal,
+    mako::ABMELDEANFRAGE_BEANTWORTET => Personal,
+    mako::EDIFACT_OUTBOUND => Personal,
+    mako::DEAD_LETTER_RECORDED => Personal,
+    mako::NETZZUGANG_UEBERMITTLUNGSBEDARF => Commercial,
+    mako::WEBHOOK_TEST => Internal,
+    markt::MALO_UPDATED => Personal,
+    markt::MALO_STAMMDATEN_GEAENDERT => Personal,
+    markt::STAMMDATEN_GEAENDERT => Personal,
+    markt::MELO_UPDATED => Personal,
+    markt::PARTNER_UPDATED => Personal,
+    markt::NB_CONTRACT_UPDATED => Personal,
+    markt::MSB_RAHMENVERTRAG_UPDATED => Commercial,
+    markt::GERAET_KONFIGURATION_UPDATED => Personal,
+    markt::SR_KONFIGURATIONSPRODUKT_UPDATED => Personal,
+    markt::NETZZUGANG_ANTRAG_UPDATED => Personal,
+    markt::EINWILLIGUNG_ERTEILT => Personal,
+    markt::EINWILLIGUNG_WIDERRUFEN => Personal,
+    markt::VERSORGUNG_CHANGED => Personal,
+    markt::VERSORGUNG_BELIEFERT => Personal,
+    markt::VERSORGUNG_GAP_DETECTED => Personal,
+    markt::VERSORGUNG_EOG_BEGONNEN => Personal,
+    markt::VERSORGUNG_ERSATZ_AUSLAUFEND => Personal,
+    markt::PRICAT_PUBLISHED => Commercial,
+    markt::MMMA_IMPORT_SUCCESS => Commercial,
+    markt::MMMA_IMPORT_FAILED => Commercial,
+    billing::CHARGE_RATED => Personal,
+    billing::RECHNUNG_ERSTELLT => Personal,
+    billing::ABRECHNUNGSINFORMATION_MONATLICH => Personal,
+    billing::XRECHNUNG_B2G_READY => Personal,
+    invoic::RECEIPT_DISPUTED => Commercial,
+    invoic::RECEIPT_SETTLED => Commercial,
+    invoic::PAYMENT_OVERDUE => Commercial,
+    eeg::VERGUETUNG_BERECHNET => Sensitive,
+    eeg::MARKTPRAEMIE_BERECHNET => Sensitive,
+    eeg::SETTLEMENT_BATCH_DUE => Internal,
+    eeg::ANLAGE_FOERDERUNG_AUSLAUFEND => Personal,
+    eeg::ANLAGE_MASTR_REGISTRIERT => Personal,
+    eeg::VERAEUSSERUNGSFORM_GEWECHSELT => Personal,
+    accounting::MAHNUNG_ISSUED => Personal,
+    accounting::ABSCHLAG_POSTED => Personal,
+    accounting::PAYMENT_DUE => Personal,
+    accounting::PAYMENT_IMPORTED => Sensitive,
+    accounting::ERSTATTUNG_FAELLIG => Personal,
+    accounting::INTEREST_CHARGED => Personal,
+    accounting::EEG_PAYOUT_REJECTED => Personal,
+    accounting::JAHRESABSCHLUSS_ABGESCHLOSSEN => Personal,
+    accounting::SPERRANDROHUNG => Personal,
+    accounting::SPERRANKUENDIGUNG => Personal,
+    accounting::SPERRAUFTRAG => Personal,
+    accounting::ENTSPERRAUFTRAG => Personal,
+    accounting::ABWENDUNG_ANGEBOTEN => Personal,
+    accounting::ABWENDUNG_GEBROCHEN => Personal,
+    accounting::BANKRUECKLAST => Sensitive,
+    accounting::SEPA_COLLECTION_REJECTED => Sensitive,
+    accounting::SEPA_REVERSAL_ISSUED => Sensitive,
+    accounting::SEPA_RECALL_REQUESTED => Sensitive,
+    accounting::SEPA_RECALL_RESOLVED => Sensitive,
+    accounting::PAYEE_VERIFICATION_MISMATCH => Sensitive,
+    netzbilanz::INVOIC_DRAFTED => Personal,
+    netzbilanz::INVOIC_DISPATCHED => Commercial,
+    netzbilanz::INVOIC_DISPATCH_OVERDUE => Personal,
+    netzbilanz::INVOIC_PAID => Commercial,
+    netzbilanz::INVOIC_DISPUTED => Commercial,
+    netzbilanz::KOSTENBLATT_COMPUTED => Personal,
+    netzbilanz::KOSTENBLATT_DEADLINE_APPROACHING => Commercial,
+    messwert::READING_QUALITY_WARNING => Personal,
+    messwert::FORMULA_CHANGED => Personal,
+    messwert::READING_DIRECT_STORED => Personal,
+    messwert::READING_ORDER_CREATED => Personal,
+    messwert::READING_ORDER_COMPLETED => Personal,
+    messwert::READING_ORDER_FAILED => Personal,
+    messwert::READING_CONFIRMATION_OVERDUE => Internal,
+    messwert::READING_DELIVERY_OVERDUE => Personal,
+    messwert::READING_DELIVERY_RESUMED => Personal,
+    messwert::ESA_TYP2_DELIVERY_OVERDUE => Personal,
+    messwert::ESA_TYP2_DELIVERY_RESUMED => Personal,
+    messwert::CLS_COMPLIANCE_ISSUE => Personal,
+    messwert::CLS_COMPLIANCE_RESOLVED => Personal,
+    messwert::SMGW_CERT_EXPIRY_WARNING => Personal,
+    tarif::PRODUCT_UPDATED => Commercial,
+    tarif::ANGEBOT_ANGENOMMEN => Personal,
+    tarif::ANGEBOT_ABGELAUFEN => Personal,
+    tarif::EPEX_MISSING => Internal,
+    vertrag::ERSTELLT => Personal,
+    vertrag::BELIEFERUNG_BEENDET => Personal,
+    vertrag::AKTIV => Personal,
+    vertrag::LIEFERBEGINN_BESTAETIGT => Personal,
+    vertrag::LIEFERBEGINN_ABGELEHNT => Personal,
+    vertrag::ERSATZVERSORGUNG_BEGONNEN => Personal,
+    vertrag::ZUORDNUNG_BEENDET => Personal,
+    vertrag::KUENDIGUNG_VORVERSORGER_BESTAETIGT => Personal,
+    vertrag::KUENDIGUNG_VORVERSORGER_ABGELEHNT => Personal,
+    vertrag::KUENDIGUNG_NEULIEFERANT_EINGEGANGEN => Personal,
+    vertrag::GEKUENDIGT => Personal,
+    vertrag::KUENDIGUNG => Personal,
+    vertrag::KUENDIGUNG_WIDERRUFEN => Personal,
+    vertrag::TARIFWECHSEL => Personal,
+    vertrag::TARIFWECHSEL_GEPLANT => Personal,
+    vertrag::PREISGARANTIE_HINTERLEGT => Personal,
+    vertrag::PREISAENDERUNG_ANKUENDIGUNG => Personal,
+    vertrag::AUTOERNEUERUNG_ANKUENDIGUNG => Personal,
+    vertrag::ABLAUF_ANKUENDIGUNG => Personal,
+    vertrag::PARTY_ERASED => Personal,
+    vertrag::BESTELLUNG_EINGEGANGEN => Personal,
+    vertrag::BESTELLUNG_ANGENOMMEN => Personal,
+    vertrag::BESTELLUNG_ABGELEHNT => Personal,
+    vertrag::WIDERRUF_EINGEGANGEN => Personal,
+    vpp::DISPATCH_CONFIRMED => Personal,
+    vpp::SETTLEMENT_BERECHNET => Personal,
+    agent::DECISION_MADE => Personal,
+    gabi::MEASUREMENT_RECEIVED => Commercial,
+    gabi::ALLOCATION_COMPLETED => Commercial,
+    gabi::NOMINATION_CREATED => Commercial,
+    gabi::NOMINATION_CURTAILED => Commercial,
+    gabi::NOMINATION_REJECTED => Commercial,
+    gabi::NOMRES_MISSING => Commercial,
+    gabi::NOMINATION_CONFIRMED => Commercial,
+    gabi::IMBALANCE_CALCULATED => Commercial,
+    gabi::CORRECTION_CREATED => Commercial,
+    gabi::INVOIC_MMM_RECEIVED => Commercial,
+    gabi::INVOIC_KAPAZITAET_RECEIVED => Commercial,
+    gabi::ALOCAT_MISSING => Commercial,
+    gabi::GAS_QUALITY_VIOLATION => Commercial,
+    gabi::FINAL_ALOCAT_DEADLINE => Commercial,
+    obs::STP_PARITY_ALERT => Internal,
+    obs::DEADLINE_APPROACHING => Personal,
+    sperr::AUFTRAG_EINGEGANGEN => Personal,
+    sperr::AUFTRAG_FAELLIG => Personal,
+    sperr::VERSUCH_GESCHEITERT => Personal,
+    sperr::AUSFUEHRUNG_UEBERFAELLIG => Personal,
+    sperr::AUSFUEHRUNG_NACH_STORNO => Personal,
+    sperr::AUSGEFUEHRT => Personal,
+    sperr::FEHLGESCHLAGEN => Personal,
+    sperr::STORNIERT => Personal,
+    sperr::IFTSTA_AUSSTEHEND => Personal,
+    mabis::SUBMISSION_FAILED => Commercial,
+    mabis::KORREKTURBEDARF_OPENED => Commercial,
 }
 
 /// The canonical event-type pattern matcher, shared by every subscription

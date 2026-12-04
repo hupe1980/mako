@@ -175,6 +175,12 @@ export const de = {
     imHaus: "im Haus",
     imHausHinweis: "Zwischen zwei eigenen Marktrollen, im Haus zugestellt — nicht über AS4.",
     alsRolle: (rolle: string) => `als ${rolle}`,
+    deadlineEvidence: "Belege",
+    registeredDeadline: "Frist erfasst",
+    firedDeadline: "Frist ausgelöst",
+    receiptEvidence: (time: string, reference: string) => `Empfangsbeleg ${time} · ${reference}`,
+    receivedAt: (time: string) => `Eingegangen ${time}`,
+    recordedAt: (time: string) => `Erfasst ${time}`,
     ohneZeitpunkt: "ohne Zeitpunkt",
     schritte: (n: number, text: string) =>
       n === 1 ? "1 interner Schritt" : `${text} interne Schritte`,
@@ -862,6 +868,16 @@ export const de = {
     warum: "Warum?",
   },
   freigabenAnsicht: {
+    assignmentMasterFile: "Stammdaten der Messlokation (JSON-Datei)",
+    invalidMasterFile:
+      "Die Datei enthält kein gültiges Stammdatenobjekt. Wähle den JSON-Export der Messlokation.",
+    trancheZuordnungen: "Zuordnungen zum Lieferbeginn",
+    anmeldeReferenz: "Vorgangsnummer der Anmeldung",
+    trancheStichtag: "Zuordnungsbeginn",
+    trancheLieferant: "Lieferant",
+    trancheId: "Tranche",
+    trancheAnteil: "Anteil",
+    trancheOhneId: "Keine Tranchen-ID erfasst",
     missing: "Diese Freigabe ist nicht in den angezeigten offenen Freigaben.",
     keineDarstellung:
       "Die Marktkommunikation kann diese Nachricht nicht vorab darstellen — übernimm den Vorschlag nicht unverändert, entscheide selbst.",
@@ -1669,6 +1685,12 @@ export const de = {
   },
   /** A service's stable refusal code, said as a sentence; the service's own text sits under „Details“. */
   codes: {
+    application_receipt_order_unresolved:
+      "Prüf die Eingangszeiten beider Anmeldungen. Die Reihenfolge ist offen.",
+    application_receipt_conflict:
+      "Zu dieser Anmeldung ist bereits ein anderer Eingangsbeleg gespeichert.",
+    tranche_allocation_missing:
+      "Ordne dieser Anmeldung die neue Tranchen-ID zu, bevor du sie bestätigst.",
     tranche_assignment_unresolved:
       "Prüfe, welcher Marktlokation die Tranche zum Zuordnungsbeginn gehört und wie groß ihr Anteil ist.",
     tranche_percentage_unresolved:
@@ -1680,9 +1702,11 @@ export const de = {
     supplier_end_unresolved:
       "Prüfe das Lieferende des bisherigen Lieferanten, den Eingang seiner Antwort, den Transaktionsgrund und die Messeinrichtung, bevor du die Anmeldung bestätigst.",
     tranche_notice_roster:
-      "Prüfe alle bisherigen Lieferanten und ihre Anteile zum Zuordnungsbeginn, bevor du die Information versendest.",
+      "Prüfe die Anteile aller bisherigen Lieferanten. Für diese gemeinsame Information ist die Übermittlung der Anteile im Format ungeklärt.",
     tranche_competing_registration:
       "Prüfe die weitere offene Anmeldung auf dieser Marktlokation, bevor du über die neue Tranche entscheidest.",
+    tranche_information_unresolved:
+      "Für diese gemeinsame Information ist die Übermittlung der Tranchenanteile im Format ungeklärt.",
     invalid_process_subject: "Die Anmeldung braucht die Prozess-ID ihres Ursprungsvorgangs.",
     payment_already_assigned: "Diese Zahlung hat schon jemand zugeordnet.",
     begruendung_required:
@@ -1776,6 +1800,7 @@ export const de = {
     VORLAUFFRIST_VIOLATION:
       "Der gewünschte Termin liegt zu früh. Verwende den frühesten Termin aus der Prüfung.",
     lieferbeginn_zu_frueh: "Für diesen Lieferbeginn reicht der Vorlauf der Bestellung nicht aus.",
+    invalid_field_status_code: "Prüfe den EBD-Code für den Auftrag und das gemeldete Ergebnis.",
     sperrauftrag_ungueltig: "Prüfe den Sperrauftrag. Er enthält fehlende oder ungültige Angaben.",
     INVALID_MALO_ID:
       "Die Marktlokations-ID ist ungültig. Prüfe die elf Ziffern und die Prüfziffer.",
@@ -1783,8 +1808,14 @@ export const de = {
     sparte_ungueltig: "Wähle Strom oder Gas.",
     sperrtermin_nicht_berechenbar:
       "Für den Sperrtermin lässt sich keine Frist berechnen. Prüf das Datum.",
-    insufficient_lead_time:
-      "Wähle einen späteren Umstellungszeitpunkt, damit du den Vorlauf einhältst.",
+    suspension_executed: "Der Netzbetreiber hat die Sperrung bestätigt.",
+    suspension_not_executed: "Der Netzbetreiber hat den Sperrauftrag ohne Sperrung abgeschlossen.",
+    suspension_outcome_pending: "Die Rückmeldung zum Sperrauftrag steht noch aus.",
+    insufficient_lead_time: "Wähle einen späteren Termin, damit du den Vorlauf einhältst.",
+    esa_stop_pending: "Ein Auftrag ist noch offen. Versuche die Abbestellung erneut.",
+    esa_consent_denied: "Für diese Anfrage brauchst du eine aktive Einwilligung.",
+    marktd_unavailable:
+      "Die Marktdaten sind nicht verfügbar. Versuche es erneut, sobald die Verbindung wiederhergestellt ist.",
     invalid_payload: "Die Angaben passen nicht zu dem, was der Prozess verlangt.",
     not_implemented: "Das kann die Marktkommunikation noch nicht.",
     engine_error: "Die Marktkommunikation konnte die Anfrage nicht verarbeiten.",

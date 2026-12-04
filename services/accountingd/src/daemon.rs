@@ -16,7 +16,7 @@
 //! | CE type | Trigger |
 //! |---|---|
 //! | `de.mako.accounting.payment.due` | SEPA collection run dispatched (once per run) |
-//! | `de.mako.accounting.erstattung.faellig` | Jahresabschluss refund (pain.001 attached) |
+//! | `de.mako.accounting.erstattung.faellig` | Jahresabschluss refund with a protected pain.001 document |
 //!
 //! All outbound CloudEvents are signed with Standard Webhooks when
 //! `erp_hmac_secret` is set. The §§41f/41g Sperr- and Entsperrauftrag are
@@ -173,6 +173,51 @@ impl Daemon for Accountingd {
                  are debited from",
             )),
             None => {}
+        }
+        if cfg.sperrung_threshold_ct.is_some_and(|v| v < 10_000) {
+            out.push(Befund::blockiert(
+                "sperrung_threshold_ct",
+                "EnWG § 41f(3) requires at least 100 euros in arrears",
+            ));
+        }
+        if cfg
+            .sperrandrohung_frist_days
+            .is_some_and(|v| v < 28 || i32::try_from(v).is_err())
+        {
+            out.push(Befund::blockiert(
+                "sperrandrohung_frist_days",
+                "the warning requires at least four weeks",
+            ));
+        }
+        if cfg
+            .sperrankuendigung_frist_werktage
+            .is_some_and(|v| v < 8 || u32::try_from(v).is_err())
+        {
+            out.push(Befund::blockiert(
+                "sperrankuendigung_frist_werktage",
+                "the announcement requires at least eight Werktage",
+            ));
+        }
+        if let Some(contact) = &cfg.disconnection_contact
+            && (contact.name.trim().is_empty()
+                || !contact.email.contains('@')
+                || contact.email.chars().any(char::is_whitespace))
+        {
+            out.push(Befund::blockiert(
+                "disconnection_contact",
+                "set the LF department name and its contact email address",
+            ));
+        }
+        for (path, value) in [
+            ("sperrkosten_ct", cfg.sperrkosten_ct),
+            ("entsperrkosten_ct", cfg.entsperrkosten_ct),
+        ] {
+            if value.is_some_and(|cost| cost < 0) {
+                out.push(Befund::blockiert(
+                    path,
+                    "expected costs must be nonnegative",
+                ));
+            }
         }
         if cfg.dunning_auto_enabled {
             for (pfad, tage) in cfg.zahlungsfristen() {
@@ -694,16 +739,15 @@ impl Daemon for Accountingd {
                                                             &cfg_sepa.tenant,
                                                         ),
                                                         mako_events::accounting::PAYMENT_DUE,
-                                                        "",
+                                                        id.to_string(),
                                                         serde_json::json!({
                                                             "due_date": target_date.to_string(),
                                                             "groups": batch.groups,
                                                             "account_count": batch.entry_count,
                                                             "total_ct": batch.total_ct,
-                                                            "pain008_xml": &batch.xml,
+                                                            "document_path": format!("/api/v1/sepa/documents/pain008/{id}"),
                                                         }),
-                                                    )
-                                                    .without_subject();
+                                                    );
                                                     match mako_service::outbox::enqueue(
                                                         &mut tx, &ce,
                                                     )
@@ -832,7 +876,7 @@ impl Daemon for Accountingd {
                         tracing::debug!(
                             "accountingd: dunning worker — another replica holds the lock"
                         );
-                        tokio::time::sleep(tokio::time::Duration::from_secs(23 * 3600)).await;
+                        tokio::time::sleep(tokio::time::Duration::from_secs(5 * 60)).await;
                         continue;
                     };
                     let grace_days = cfg_dun.dunning_grace_days.unwrap_or(30);
@@ -963,8 +1007,8 @@ impl Daemon for Accountingd {
                     }
 
                     crate::pg::release_worker_lock(&mut wlock, crate::pg::LOCK_DUNNING).await;
-                    // Run daily; 23h to drift-proof against DST transitions.
-                    tokio::time::sleep(tokio::time::Duration::from_secs(23 * 3600)).await;
+                    // Dunning is date-idempotent; restoration and stand-down also follow intraday payments.
+                    tokio::time::sleep(tokio::time::Duration::from_secs(5 * 60)).await;
                 }
             });
         } else {

@@ -135,12 +135,8 @@ fn a_clean_interchange_is_fehlerfrei_and_an_unreadable_one_is_the_whole_file() {
 }
 
 async fn rendered(own: &str, role: &str, wire: &str) -> String {
-    rendered_for(own, role, wire, "IC9").await
-}
-
-/// [`rendered`], acknowledging the interchange reference `reference`.
-async fn rendered_for(own: &str, role: &str, wire: &str, reference: &str) -> String {
-    let store = SlateDbStore::open_in_memory().await.expect("store");
+    let dir = tempfile::tempdir().unwrap();
+    let store = SlateDbStore::open_local(dir.path()).await.unwrap();
     let registry = registry(own, role);
     let svc = ContrlAckService::new(
         Arc::new(store.clone()),
@@ -150,18 +146,36 @@ async fn rendered_for(own: &str, role: &str, wire: &str, reference: &str) -> Str
     let Syntaxpruefung::Nachrichten(fehler) = syntaxpruefung(wire.as_bytes(), &parse(wire)) else {
         panic!("per-message report expected");
     };
-    svc.emit_message_syntax_errors(wire.as_bytes(), reference, own, COUNTERPARTY, &fehler)
-        .await
-        .expect("enqueued");
-    let queued = store.pending_now(10).await.expect("outbox");
-    let contrl = queued
-        .iter()
-        .find(|m| m.message_type.as_ref() == "CONTRL")
-        .expect("one CONTRL is queued");
-    let bytes = makod::edifact_renderer::render_to_wire_bytes(contrl, &registry)
-        .expect("renders")
-        .bytes;
-    String::from_utf8(bytes).expect("ASCII")
+    let header = edi_energy::Parser::new()
+        .parse_interchange_header(wire.as_bytes())
+        .unwrap();
+    svc.emit_message_syntax_errors(
+        wire.as_bytes(),
+        &header,
+        &fehler,
+        time::macros::datetime!(2026-09-12 09:00 UTC),
+        "rest:per-message",
+    )
+    .await
+    .expect("enqueued");
+    let render = async |store: &SlateDbStore| {
+        let queued = store.pending_now(10).await.unwrap();
+        let [contrl] = queued.as_slice() else {
+            panic!("expected exactly one CONTRL")
+        };
+        makod::edifact_renderer::render_to_wire_bytes(contrl, &registry)
+            .unwrap()
+            .bytes
+    };
+    let expected = render(&store).await;
+    drop(svc);
+    store.close().await.unwrap();
+    drop(store);
+    let reopened = SlateDbStore::open_local(dir.path()).await.unwrap();
+    let replayed = render(&reopened).await;
+    assert_eq!(expected, replayed);
+    reopened.close().await.unwrap();
+    String::from_utf8(replayed).unwrap()
 }
 
 fn assert_per_message(wire: &str) {
@@ -214,17 +228,54 @@ async fn gas_gets_the_per_message_syntaxfehlermeldung_not_an_empfangsbestaetigun
     assert_per_message(&wire);
 }
 
+#[tokio::test]
+async fn the_reopened_outbox_echoes_both_parties_and_names_both_faulty_messages() {
+    let source = interchange(55001, OWN_STROM, "500")
+        .replacen("BGM+", "BGM", 1)
+        .replace(
+            &format!("{COUNTERPARTY}:500"),
+            &format!("{COUNTERPARTY}:14"),
+        );
+    let bytes = rendered(OWN_STROM, "NB", &source).await;
+    let segments = edifact::from_bytes(bytes.as_bytes())
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let references: Vec<_> = segments
+        .iter()
+        .filter(|s| s.tag == "UCM")
+        .map(|s| s.component_str(0, 0))
+        .collect();
+    assert_eq!(references, [Some("1"), Some("2")]);
+    let uci: Vec<_> = segments.iter().filter(|s| s.tag == "UCI").collect();
+    assert_eq!(uci.len(), 1);
+    assert_eq!(uci[0].component_str(0, 0), Some("IC9"));
+    assert_eq!(uci[0].component_str(1, 0), Some(COUNTERPARTY));
+    assert_eq!(uci[0].component_str(1, 1), Some("14"));
+    assert_eq!(uci[0].component_str(2, 0), Some(OWN_STROM));
+    assert_eq!(uci[0].component_str(2, 1), Some("500"));
+    assert_eq!(uci[0].component_str(3, 0), Some("4"));
+    assert_eq!(uci[0].component_str(4, 0), None);
+}
+
+#[test]
+fn an_unreportable_unh_identity_rejects_the_file_at_interchange_level() {
+    let source = interchange(55001, OWN_STROM, "500").replace("UNH+2+", "UNH+123456789012345+");
+    assert!(matches!(
+        syntaxpruefung(source.as_bytes(), &parse(&source)),
+        Syntaxpruefung::Uebertragungsdatei(_)
+    ));
+}
+
 /// `UNT` DE 0074 counts segments, not terminator bytes: `UCI` DE 0020 echoes the
 /// inbound interchange reference, and a released terminator in it (`?'`) is
 /// one character of one value, so the count is the same as for any other
 /// reference.
 #[tokio::test]
 async fn a_released_terminator_in_the_reference_does_not_change_the_unt_count() {
-    let wire = rendered_for(
+    let wire = rendered(
         OWN_STROM,
         "NB",
-        &interchange(55001, OWN_STROM, "500"),
-        "IC'9",
+        &interchange(55001, OWN_STROM, "500").replace("IC9", "IC?'9"),
     )
     .await;
     assert!(wire.contains("UCI+IC?'9+"), "{wire}");

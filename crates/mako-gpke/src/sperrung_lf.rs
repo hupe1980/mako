@@ -1,57 +1,7 @@
-//! GPKE LF-side Sperrung / Entsperrung workflow (ORDRSP 19116–19119, IFTSTA 21039).
-//!
-//! When `makod` operates as a **Lieferant (LF)**, the ERP instructs the engine
-//! to issue a Sperrauftrag (ORDERS 17115) or Entsperrauftrag (ORDERS 17117) to
-//! the Netzbetreiber (NB). This workflow tracks the outbound Sperrauftrag and
-//! handles all inbound responses from the NB and MSB.
-//!
-//! ## Process flow
-//!
-//! ```text
-//! ERP → InitiateSperrung command
-//!        ↓ emits SperrungAuftragInitiiert + ORDERS 17115/17117 outbox entry
-//! AS4 sender → ORDERS 17115/17117 to NB
-//!        ↓
-//! AS4 inbound ← ORDRSP 19116 (Bestätigung) or 19117 (Ablehnung) from NB
-//!        ↓
-//! [on confirmation] NB executes Sperrung
-//!        ↓
-//! AS4 inbound ← IFTSTA 21039 (Auftragsstatus Sperren) from NB
-//! ```
-//!
-//! For **Stornierung** (cancellation before execution):
-//!
-//! ```text
-//! ERP → SendStornierung command
-//!        ↓ emits StornierungGesendet + ORDCHG 39000 outbox entry
-//! AS4 sender → ORDCHG 39000 to NB
-//!        ↓
-//! AS4 inbound ← ORDRSP 19128 (Bestätigung) or 19129 (Ablehnung) from NB
-//! ```
-//!
-//! ## Prüfidentifikatoren
-//!
-//! | Direction   | PID   | Description                                    |
-//! |-------------|-------|------------------------------------------------|
-//! | Outbound LF | 17115 | Sperrauftrag (LF → NB)                        |
-//! | Outbound LF | 17117 | Entsperrauftrag (LF → NB)                     |
-//! | Inbound NB  | 19116 | Bestätigung Sperr-/Entsperrauftrag (NB → LF)  |
-//! | Inbound NB  | 19117 | Ablehnung Sperr-/Entsperrauftrag (NB → LF)    |
-//! | Inbound NB  | 19128 | Bestätigung Stornierung (NB → LF)             |
-//! | Inbound NB  | 19129 | Ablehnung Stornierung (NB → LF)               |
-//! | Inbound NB  | 21039 | Auftragsstatus Sperren (NB → LF)              |
-//!
-//! ## Regulatory basis
-//!
-//! - **BK6-24-174 GPKE Teil 2 Kap. 3.5.1.2 / 3.5.2.2 Prozessschritt 2** — the
-//!   NB answers the Sperr-/Entsperrauftrag „unverzüglich, jedoch spätester ÜT
-//!   ist der 1. WT nach dem ÜT". The ORDERS/ORDRSP AHBs quantify nothing; the
-//!   Festlegung is the only source, and it is a Werktag, not 24 wall-clock
-//!   hours.
-//! - **GPKE Teil 2 Kap. 3.5** also bounds the rest of the process: execution
-//!   within 6 WT nach dem frühestmöglichen Sperrtermin, the IFTSTA 1 WT nach
-//!   Abschluss, the MSB's answer to an Anfrage Sperrung in 3 WT with silence
-//!   counting as consent, and at most **two** Sperrversuche per Auftrag.
+//! The LF issues a Sperrauftrag (17115) or Entsperrauftrag (17117) to the NB.
+//! ORDRSP 19116/19117 answers the order. IFTSTA 21039 reports its execution outcome.
+//! An LF cancellation (ORDCHG 39000) has a separate ORDRSP 19128/19129.
+//! See GPKE Teil 2 ch. 3.5.1–3.5.3, pp. 103–115.
 
 use mako_engine::envelope::{Richtung, Verlauf};
 use mako_engine::types::Pruefidentifikator;
@@ -105,12 +55,45 @@ pub const ANTWORT_WINDOW_LABEL: &str = "gpke-sperrung-lf-antwort";
 
 // ── Domain data ───────────────────────────────────────────────────────────────
 
+/// Contact and timing retained for a retry of the original commission.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CommissioningFacts {
+    /// LF contact named in CTA.
+    pub contact_name: Box<str>,
+    /// COM qualifier and address, in the order sent.
+    pub contact_channels: Vec<(Box<str>, Box<str>)>,
+    /// Timing basis for the original order.
+    pub timing: mako_engine::payload::SupplierOrderTiming,
+}
+
+impl From<&mako_engine::payload::SupplierInstruction> for CommissioningFacts {
+    fn from(instruction: &mako_engine::payload::SupplierInstruction) -> Self {
+        Self {
+            contact_name: instruction.contact.name.clone(),
+            contact_channels: instruction
+                .contact
+                .channels
+                .iter()
+                .map(|channel| (channel.qualifier.clone(), channel.address.clone()))
+                .collect(),
+            timing: instruction.timing,
+        }
+    }
+}
+
 /// Business data captured when the LF initiates a Sperrauftrag.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SperrungAuftragData {
-    /// EIC/MaLo of the supply location.
+    /// Commissioning facts kept for an exact retry of this original.
+    pub instruction: CommissioningFacts,
+    /// Commissioning time at wire minute precision.
+    #[serde(with = "time::serde::rfc3339")]
+    pub issued_at: time::OffsetDateTime,
+    /// Issuing LF named in the original ORDERS.
+    pub lf_mp_id: MarktpartnerCode,
+    /// MaLo of the supply point.
     pub location_id: MaLo,
-    /// GLN of the NB that will execute the Sperrung.
+    /// MP-ID of the NB that will execute the Sperrung.
     pub nb_mp_id: MarktpartnerCode,
     /// BDEW Prüfidentifikator of the outbound ORDERS (17115 or 17117).
     pub pruefidentifikator: Pruefidentifikator,
@@ -120,6 +103,34 @@ pub struct SperrungAuftragData {
 
 // ── Domain events ─────────────────────────────────────────────────────────────
 
+/// Result reported in IFTSTA AHB 2.1 chapter 7.2, pp. 46–47, SG15 STS DE 4405.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ExecutionStatus {
+    /// Z14 — the NB carried out the order.
+    Executed,
+    /// Z13 — the NB reports unsuccessful execution.
+    Failed,
+    /// Z32 — the NB refused a Sperrung.
+    Rejected,
+}
+
+impl ExecutionStatus {
+    /// LF-facing 21039 decision clusters (EBD 4.3 ch. 6.12.3–4, pp. 244–246 and ch. 6.13.2, p. 249).
+    #[must_use]
+    pub fn from_sts(operation: &str, status: &str, code: &str, table: &str) -> Option<(u32, Self)> {
+        Some(match (operation, status, code, table) {
+            ("Z37", "Z14", "A07", "E_0472") => (17115, Self::Executed),
+            ("Z37", "Z13", "A01" | "A02" | "A03" | "A04" | "A05" | "A06" | "A08", "E_0472") => {
+                (17115, Self::Failed)
+            }
+            ("Z37", "Z32", "A01", "E_0501") => (17115, Self::Rejected),
+            ("Z38", "Z14", "A01", "E_0499") => (17117, Self::Executed),
+            ("Z38", "Z13", "A02", "E_0499") => (17117, Self::Failed),
+            _ => return None,
+        })
+    }
+}
+
 /// Events emitted by the GPKE LF-side Sperrung workflow.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", content = "data")]
@@ -128,9 +139,16 @@ pub enum SperrungLfEvent {
     ///
     /// The ORDERS message is dispatched via the outbox at the same time.
     AuftragInitiiert {
-        /// EIC/MaLo of the supply location.
+        /// Contact and timing of the commissioned order.
+        instruction: CommissioningFacts,
+        /// Commissioning time at wire minute precision.
+        #[serde(with = "time::serde::rfc3339")]
+        issued_at: time::OffsetDateTime,
+        /// Issuing LF named in the original ORDERS.
+        lf_mp_id: MarktpartnerCode,
+        /// MaLo of the supply point.
         location_id: MaLo,
-        /// GLN of the NB.
+        /// MP-ID of the NB.
         nb_mp_id: MarktpartnerCode,
         /// Prüfidentifikator (17115 = Sperrauftrag, 17117 = Entsperrauftrag).
         pruefidentifikator: Pruefidentifikator,
@@ -145,16 +163,21 @@ pub enum SperrungLfEvent {
         is_confirmed: bool,
         /// EDIFACT message reference of the inbound ORDRSP.
         message_ref: MessageRef,
-        /// GLN of the sending NB.
+        /// MP-ID of the sending NB.
         sender: MarktpartnerCode,
     },
-    /// IFTSTA 21039 received from NB: Auftragsstatus Sperren (NB executed the Sperrung).
+    /// The NB reports its execution outcome through IFTSTA 21039.
     IftstaAuftragsstatus {
+        /// Completion time for success, document time for failure or refusal.
+        #[serde(with = "time::serde::rfc3339")]
+        outcome_at: time::OffsetDateTime,
+        /// Outcome stated by the reporting NB.
+        outcome: ExecutionStatus,
         /// Prüfidentifikator (always 21039).
         pruefidentifikator: Pruefidentifikator,
         /// EDIFACT message reference of the inbound IFTSTA.
         message_ref: MessageRef,
-        /// GLN of the sending NB.
+        /// MP-ID of the sending NB.
         sender: MarktpartnerCode,
     },
     /// LF sent a Stornierung (ORDCHG 39000) to cancel the pending Sperrauftrag.
@@ -172,7 +195,7 @@ pub enum SperrungLfEvent {
         is_confirmed: bool,
         /// EDIFACT message reference of the inbound ORDRSP.
         message_ref: MessageRef,
-        /// GLN of the sending NB.
+        /// MP-ID of the sending NB.
         sender: MarktpartnerCode,
     },
     /// A registered deadline expired before the NB responded.
@@ -239,16 +262,6 @@ impl EventPayload for SperrungLfEvent {
 // ── Domain state ──────────────────────────────────────────────────────────────
 
 /// Current state of a GPKE LF-side Sperrung process stream.
-///
-/// # Lifecycle
-///
-/// ```text
-/// New → AuftragGesendet → OrdrsepErhalten(confirmed=true) → Ausgefuehrt (IFTSTA 21039)
-///                       → OrdrsepErhalten(confirmed=false) → Abgelehnt (terminal)
-///             ↘ StornierungGesendet → StornoBestaetigt (terminal)
-///                                   → StornoAbgelehnt (terminal)
-///             ↘ FristAbgelaufen → OrdrsepErhalten …
-/// ```
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "status", content = "data")]
 #[derive(Default)]
@@ -262,16 +275,22 @@ pub enum SperrungLfState {
     OrdrsepBestaetigt(SperrungAuftragData),
     /// NB rejected the Sperrauftrag (ORDRSP 19117, terminal).
     OrdrsepAbgelehnt {
+        /// The declined original remains addressable.
+        order: SperrungAuftragData,
         /// Rejection reason from ORDRSP.
         reason: Option<String>,
     },
     /// IFTSTA 21039 received: NB has executed the Sperrung (terminal success).
     Ausgefuehrt(SperrungAuftragData),
+    /// The NB reported unsuccessful execution via IFTSTA.
+    ExecutionFailed(SperrungAuftragData),
+    /// The NB reported a refused Sperrung via IFTSTA.
+    ExecutionRefused(SperrungAuftragData),
     /// Stornierung sent; awaiting NB's Storno-ORDRSP (19128/19129).
     StornierungGesendet(SperrungAuftragData),
     /// NB accepted the Stornierung (ORDRSP 19128, terminal).
     StornoBestaetigt(SperrungAuftragData),
-    /// NB rejected the Stornierung (ORDRSP 19129, terminal — must proceed with Sperrung).
+    /// The NB rejected the cancellation. The original order still awaits its outcome.
     StornoAbgelehnt(SperrungAuftragData),
     /// A window lapsed while the process still waited in `offen`, and no
     /// Festlegung gives that lapse an outcome.
@@ -295,16 +314,18 @@ impl mako_engine::workflow::OccupiesBusinessKey for SperrungLfState {
             // execution notice, or the ORDRSP for a Stornierung.
             Self::AuftragGesendet(_)
             | Self::OrdrsepBestaetigt(_)
-            | Self::StornierungGesendet(_) => true,
+            | Self::StornierungGesendet(_)
+            | Self::StornoAbgelehnt(_) => true,
             // Every terminal outcome. `Ausgefuehrt` matters most: once the NB
             // has executed the Sperrung this process is done, and the
             // Entsperrung that follows — which reuses this workflow — must not
             // be refused as a duplicate.
             Self::New
             | Self::OrdrsepAbgelehnt { .. }
+            | Self::ExecutionFailed(_)
+            | Self::ExecutionRefused(_)
             | Self::Ausgefuehrt(_)
-            | Self::StornoBestaetigt(_)
-            | Self::StornoAbgelehnt(_) => false,
+            | Self::StornoBestaetigt(_) => false,
             // A lapsed window leaves the Vorgang open.
             Self::FristAbgelaufen { offen, .. } => offen.occupies_business_key(),
         }
@@ -321,6 +342,8 @@ impl SperrungLfState {
             Self::OrdrsepBestaetigt(_) => "OrdrsepBestaetigt",
             Self::OrdrsepAbgelehnt { .. } => "OrdrsepAbgelehnt",
             Self::Ausgefuehrt(_) => "Ausgefuehrt",
+            Self::ExecutionFailed(_) => "ExecutionFailed",
+            Self::ExecutionRefused(_) => "ExecutionRefused",
             Self::StornierungGesendet(_) => "StornierungGesendet",
             Self::StornoBestaetigt(_) => "StornoBestaetigt",
             Self::StornoAbgelehnt(_) => "StornoAbgelehnt",
@@ -343,9 +366,10 @@ impl SperrungLfState {
         matches!(
             self,
             Self::OrdrsepAbgelehnt { .. }
+                | Self::ExecutionFailed(_)
+                | Self::ExecutionRefused(_)
                 | Self::Ausgefuehrt(_)
                 | Self::StornoBestaetigt(_)
-                | Self::StornoAbgelehnt(_)
         )
     }
 
@@ -359,8 +383,10 @@ impl SperrungLfState {
             | Self::StornierungGesendet(d)
             | Self::StornoBestaetigt(d)
             | Self::StornoAbgelehnt(d) => Some(d),
+            Self::ExecutionFailed(order) | Self::ExecutionRefused(order) => Some(order),
             Self::FristAbgelaufen { offen, .. } => offen.auftrag_data(),
-            Self::New | Self::OrdrsepAbgelehnt { .. } => None,
+            Self::OrdrsepAbgelehnt { order, .. } => Some(order),
+            Self::New => None,
         }
     }
 }
@@ -374,11 +400,15 @@ pub enum SperrungLfCommand {
     ///
     /// Emits `AuftragInitiiert` + an outbox entry for the ORDERS message.
     InitiateSperrung {
-        /// Prüfidentifikator (17115 = Sperrauftrag, 17117 = Entsperrauftrag).
-        pid: Pruefidentifikator,
-        /// GLN of the NB to send the Sperrauftrag to.
+        /// Commissioning time at wire minute precision.
+        issued_at: time::OffsetDateTime,
+        /// Issuing LF named in the original ORDERS.
+        lf_mp_id: MarktpartnerCode,
+        /// Contact and timing the LF commissioned.
+        instruction: mako_engine::payload::SupplierInstruction,
+        /// MP-ID of the NB to send the Sperrauftrag to.
         nb_mp_id: MarktpartnerCode,
-        /// EIC/MaLo of the supply location.
+        /// MaLo of the supply point.
         location_id: MaLo,
         /// EDIFACT message reference of the outbound ORDERS.
         message_ref: MessageRef,
@@ -391,18 +421,30 @@ pub enum SperrungLfCommand {
         is_confirmed: bool,
         /// EDIFACT message reference of the inbound ORDRSP.
         message_ref: MessageRef,
-        /// GLN of the NB sender.
+        /// MP-ID of the NB sender.
         sender: MarktpartnerCode,
         /// Optional rejection reason from the ORDRSP (19117 only).
         reason: Option<String>,
     },
     /// Inbound IFTSTA 21039 from NB: Auftragsstatus after Sperrung execution.
     ReceiveIftsta {
+        /// Creation time of the market document (DTM+137).
+        document_at: time::OffsetDateTime,
+        /// Completion time for success, document time for failure or refusal.
+        outcome_at: time::OffsetDateTime,
+        /// LF named by NAD+MR.
+        receiver: MarktpartnerCode,
+        /// MaLo named by LOC+172.
+        location_id: MaLo,
+        /// Order PID identified by the STS category (Sperren or Entsperren).
+        order_pid: Pruefidentifikator,
+        /// Outcome stated by the reporting NB.
+        outcome: ExecutionStatus,
         /// Prüfidentifikator (always 21039).
         pid: Pruefidentifikator,
         /// EDIFACT message reference of the inbound IFTSTA.
         message_ref: MessageRef,
-        /// GLN of the NB sender.
+        /// MP-ID of the NB sender.
         sender: MarktpartnerCode,
     },
     /// ERP instructs the LF to stornieren the pending Sperrauftrag.
@@ -420,7 +462,7 @@ pub enum SperrungLfCommand {
         is_confirmed: bool,
         /// EDIFACT message reference of the inbound ORDRSP.
         message_ref: MessageRef,
-        /// GLN of the NB sender.
+        /// MP-ID of the NB sender.
         sender: MarktpartnerCode,
     },
     /// Registered deadline expired.
@@ -480,11 +522,17 @@ impl Workflow for GpkeSperrungLfWorkflow {
         };
         match event {
             SperrungLfEvent::AuftragInitiiert {
+                instruction,
+                issued_at,
+                lf_mp_id,
                 location_id,
                 nb_mp_id,
                 pruefidentifikator,
                 message_ref,
             } => SperrungLfState::AuftragGesendet(SperrungAuftragData {
+                instruction: instruction.clone(),
+                issued_at: *issued_at,
+                lf_mp_id: lf_mp_id.clone(),
                 location_id: location_id.clone(),
                 nb_mp_id: nb_mp_id.clone(),
                 pruefidentifikator: *pruefidentifikator,
@@ -500,14 +548,23 @@ impl Workflow for GpkeSperrungLfWorkflow {
                     if *is_confirmed {
                         SperrungLfState::OrdrsepBestaetigt(data)
                     } else {
-                        SperrungLfState::OrdrsepAbgelehnt { reason: None }
+                        SperrungLfState::OrdrsepAbgelehnt {
+                            order: data,
+                            reason: None,
+                        }
                     }
                 }
                 other => other,
             },
-            SperrungLfEvent::IftstaAuftragsstatus { .. } => match state {
+            SperrungLfEvent::IftstaAuftragsstatus { outcome, .. } => match state {
                 SperrungLfState::OrdrsepBestaetigt(data)
-                | SperrungLfState::AuftragGesendet(data) => SperrungLfState::Ausgefuehrt(data),
+                | SperrungLfState::AuftragGesendet(data)
+                | SperrungLfState::StornierungGesendet(data)
+                | SperrungLfState::StornoAbgelehnt(data) => match outcome {
+                    ExecutionStatus::Executed => SperrungLfState::Ausgefuehrt(data),
+                    ExecutionStatus::Failed => SperrungLfState::ExecutionFailed(data),
+                    ExecutionStatus::Rejected => SperrungLfState::ExecutionRefused(data),
+                },
                 other => other,
             },
             SperrungLfEvent::StornierungGesendet { .. } => match state {
@@ -552,7 +609,9 @@ impl Workflow for GpkeSperrungLfWorkflow {
         let state = state.offen();
         match command {
             SperrungLfCommand::InitiateSperrung {
-                pid,
+                issued_at,
+                lf_mp_id,
+                instruction,
                 nb_mp_id,
                 location_id,
                 message_ref,
@@ -560,11 +619,7 @@ impl Workflow for GpkeSperrungLfWorkflow {
                 if !matches!(state, SperrungLfState::New) {
                     return Err(WorkflowError::invalid_state("New", state.label()));
                 }
-                if !SPERRUNG_ANFRAGE_PIDS.contains(&pid.as_u32()) {
-                    return Err(WorkflowError::rejected(format!(
-                        "expected a Sperrung PID (17115 or 17117), got {pid}",
-                    )));
-                }
+                let pid = instruction.timing.pid();
                 // ORDERS 17115/17117 are shared with the AWH Sperrprozesse Gas,
                 // where the sender is the LFG rather than the LF. Stating the
                 // Sparte is what lets the renderer pick the right own MP-ID in
@@ -575,6 +630,11 @@ impl Workflow for GpkeSperrungLfWorkflow {
                     &mako_engine::payload::OrdersPayload {
                         pid: Some(pid.as_u32()),
                         sparte: Some(mako_engine::types::Sparte::Strom),
+                        sender: Some(lf_mp_id.as_str().to_owned()),
+                        document_code: Some(
+                            if pid.as_u32() == 17115 { "Z51" } else { "Z52" }.into(),
+                        ),
+                        supplier_instruction: Some(instruction.clone()),
                         location: Some(location_id.as_str().to_owned()),
                         message_ref: Some(message_ref.as_str().to_owned()),
                         document_id: Some(message_ref.as_str().to_owned()),
@@ -582,6 +642,9 @@ impl Workflow for GpkeSperrungLfWorkflow {
                     },
                 );
                 let event = SperrungLfEvent::AuftragInitiiert {
+                    instruction: (&instruction).into(),
+                    issued_at,
+                    lf_mp_id,
                     location_id,
                     nb_mp_id,
                     pruefidentifikator: pid,
@@ -615,6 +678,12 @@ impl Workflow for GpkeSperrungLfWorkflow {
             }
 
             SperrungLfCommand::ReceiveIftsta {
+                document_at,
+                outcome_at,
+                location_id,
+                receiver,
+                order_pid,
+                outcome,
                 pid,
                 message_ref,
                 sender,
@@ -627,7 +696,26 @@ impl Workflow for GpkeSperrungLfWorkflow {
                 if state.is_terminal() {
                     return Ok(WorkflowOutput::events(vec![]));
                 }
+                let order = state.auftrag_data().ok_or_else(|| {
+                    WorkflowError::rejected("execution report has no original order")
+                })?;
+                if outcome_at < order.issued_at || outcome_at > document_at {
+                    return Err(WorkflowError::rejected(
+                        "execution must fall between order issue and report creation",
+                    ));
+                }
+                if order.nb_mp_id != sender
+                    || order.lf_mp_id != receiver
+                    || order.location_id != location_id
+                    || order.pruefidentifikator != order_pid
+                {
+                    return Err(WorkflowError::rejected(
+                        "execution report does not match the ordered operation and NB",
+                    ));
+                }
                 Ok(vec![SperrungLfEvent::IftstaAuftragsstatus {
+                    outcome_at,
+                    outcome,
                     pruefidentifikator: pid,
                     message_ref,
                     sender,
@@ -636,29 +724,33 @@ impl Workflow for GpkeSperrungLfWorkflow {
             }
 
             SperrungLfCommand::SendStornierung { message_ref } => {
-                if !matches!(
-                    state,
-                    SperrungLfState::AuftragGesendet(_) | SperrungLfState::OrdrsepBestaetigt(_)
-                ) {
+                let (SperrungLfState::AuftragGesendet(order)
+                | SperrungLfState::OrdrsepBestaetigt(order)) = state
+                else {
                     return Err(WorkflowError::invalid_state(
                         "AuftragGesendet or OrdrsepBestaetigt",
                         state.label(),
                     ));
-                }
-                let auftrag = state.auftrag_data();
-                let nb_mp_id = auftrag
-                    .map(|d| d.nb_mp_id.as_str().to_owned())
-                    .unwrap_or_default();
+                };
                 let pid = 39000_u32;
                 // `SG1 RFF+ON` — the ORDERS being cancelled, by its `BGM` DE
                 // 1004: without it the NB cannot tell which Auftrag to stop.
                 let outbox = PendingOutbox::typed(
-                    nb_mp_id.as_str(),
+                    order.nb_mp_id.as_str(),
                     &mako_engine::payload::OrdchgPayload {
                         pid: Some(pid),
                         sparte: Some(mako_engine::types::Sparte::Strom),
                         message_ref: Some(message_ref.as_str().to_owned()),
-                        order_reference: auftrag.map(|d| d.message_ref.as_str().to_owned()),
+                        sender: Some(order.lf_mp_id.as_str().into()),
+                        document_code: Some(
+                            if order.pruefidentifikator.as_u32() == 17115 {
+                                "Z51"
+                            } else {
+                                "Z52"
+                            }
+                            .into(),
+                        ),
+                        order_reference: Some(order.message_ref.as_str().into()),
                         ..Default::default()
                     },
                 );
@@ -712,11 +804,24 @@ mod tests {
     #[test]
     fn verlauf_states_orders_out_and_ordrsp_and_iftsta_in() {
         let auftrag = SperrungLfEvent::AuftragInitiiert {
+            instruction: CommissioningFacts {
+                contact_name: "Operations".into(),
+                contact_channels: vec![("EM".into(), "supply@example.org".into())],
+                timing: mako_engine::payload::SupplierOrderTiming::EarliestStart(
+                    time::OffsetDateTime::UNIX_EPOCH,
+                ),
+            },
+            issued_at: time::OffsetDateTime::UNIX_EPOCH,
+            lf_mp_id: MarktpartnerCode::new("9900357000004"),
             location_id: MaLo::new("51238696012"),
             nb_mp_id: MarktpartnerCode::new("9900357000004"),
             pruefidentifikator: pid(17_115),
             message_ref: MessageRef::new("ORD-1"),
         };
+        let mut stored = serde_json::to_value(&auftrag).unwrap();
+        stored["data"]["instruction"]["obsolete_contact_key"] = serde_json::json!("old value");
+        let replayed: SperrungLfEvent = serde_json::from_value(stored).unwrap();
+        assert_eq!(replayed.verlauf(), auftrag.verlauf());
         assert_eq!(
             auftrag.verlauf(),
             Some(Verlauf {
@@ -726,6 +831,8 @@ mod tests {
             })
         );
         let iftsta = SperrungLfEvent::IftstaAuftragsstatus {
+            outcome_at: time::OffsetDateTime::UNIX_EPOCH,
+            outcome: ExecutionStatus::Executed,
             pruefidentifikator: pid(21_039),
             message_ref: MessageRef::new("IFT-1"),
             sender: MarktpartnerCode::new("9900357000004"),

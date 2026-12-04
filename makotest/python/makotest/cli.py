@@ -366,6 +366,21 @@ def _validate(args: argparse.Namespace) -> int:
                 "findings": [
                     {
                         "severity": f.severity,
+                        **(
+                            {"segment_position": f.segment_position}
+                            if f.segment_position is not None
+                            else {}
+                        ),
+                        **(
+                            {"condition_causes": f.condition_causes}
+                            if f.condition_causes
+                            else {}
+                        ),
+                        **(
+                            {"parent_repetition": f.parent_repetition}
+                            if f.parent_repetition is not None
+                            else {}
+                        ),
                         "rule_id": f.rule_id,
                         "rule_origin": f.rule_origin,
                         "position": f.position,
@@ -406,10 +421,12 @@ def _validate(args: argparse.Namespace) -> int:
             + ("" if m.rules_applied else "  ⚠ no AHB column applied")
         )
         for f in m.findings:
-            lines.append(
-                f"    {f.severity:8} [{f.rule_id or '-'}] {f.position or '-'}: "
-                f"{f.message}"
-            )
+            where = f.position or "-"
+            if f.segment_position is not None:
+                where += f" (segment {f.segment_position})"
+            if f.parent_repetition is not None:
+                where += f" (parent occurrence {f.parent_repetition + 1})"
+            lines.append(f"    {f.severity:8} [{f.rule_id or '-'}] {where}: {f.message}")
             if f.suggestion:
                 lines.append(f"             hint: {f.suggestion}")
     vacuous = [m for m in report.messages if not m.rules_applied]

@@ -5,10 +5,15 @@ declares: it assembles the domain workflow crates into one process engine on a
 durable [SlateDB](https://github.com/slatedb/slatedb) event store, receives and
 sends EDIFACT over AS4, takes ERP commands over REST and serves the BDEW
 API-Webdienste Strom.
-Eight modules register **83 workflows** over 499 Prüfidentifikatoren; which
+Eight modules register **85 workflows** over 501 Prüfidentifikatoren; which
 ones run is decided by `[deployment] rollen`.
 
-makod answers detected format violations with APERAK Z35. Coded AHB findings use Z29 for a missing mandatory field and Z39 for an inadmissible code. Check an outbound file with `makotest validate outbound.edi --on YYYY-MM-DD --for-sending`. For a 21029 decision, pass the original `market_reference` from process history when several notices are open on one MeLo. For routing, receipts and command fields, see the [operator guide](../../site/content/docs/services/makod.md).
+makod answers detected format violations with APERAK Z35. Coded AHB findings use Z29 for a missing mandatory field and Z39 for an inadmissible code. Check an outbound file with `makotest validate outbound.edi --on YYYY-MM-DD --for-sending`.
+
+The process history shows the original market reference, receipt and deadlines.
+Use its `market_reference` to select the transaction when a Modell-2, 21029 or
+17116 decision has several candidates. The operator guide covers routing,
+equipment commissioning, billing offers and formula dispatch. [Operator guide](../../site/content/docs/services/makod.md)
 
 | | |
 |---|---|
@@ -17,7 +22,9 @@ makod answers detected format violations with APERAK Z35. Coded AHB findings use
 | **MCP** | 18 tools, 6 prompts at `/mcp` |
 | **Emits** | Engine, GaBi and VPP notifications to `[erp] webhook_url`, with a stable outbox ID across retries |
 | **Consumes** | EDIFACT and Redispatch XML over AS4; `de.mako.markt.malo.updated` at `POST /webhooks/marktd` |
-| **Depends on** | marktd (optional: MaLo cache, ESA consent gate, iMS notice recipients) |
+| **Depends on** | marktd for MaLo lookup, active consent at ESA request and order, iMS recipients and Modell-2 network-use evidence |
+
+Inbound AHB checks use the roles and sectors of the NAD parties from `[[party]]` and the tenant’s partner directory. Unknown facts appear in the validation report.
 
 ## Run
 
@@ -37,6 +44,12 @@ or `[as4] allow_no_signing`).
 With local storage, the daemon, `--check` and `migrate` take the same writer lock before opening SlateDB. Use `--check-config` to inspect configuration while the daemon is running. An operating-system process exit releases the lock. Keep `.makod.lock` in place. The configured data directory may be a symlink to the real directory. Its managed `db/` must stay inside that directory.
 
 For a local Strom NB rehearsal, `makod shadow` opens its own SlateDB and captures workflow effects. Use the reconciled example to compare its validated reply with an independent expectation. [Operator guide](https://hupe1980.github.io/mako/docs/services/makod/#shadow-capture)
+
+Generation assignments in GPKE Teil 2 chapters 2.4.2.3–5 (pp. 44–53) use the
+NB's complete 55607 and dated Tranche assignments in marktd. An accepted
+55608 or receipt for the subsequent BGM+Z89 releases the 55037 notices.
+A confirmed supplier switch freezes the affected future assignments from marktd.
+Use the original Anmeldung ID to retry their Aufhebungen.
 
 ## API
 
@@ -69,7 +82,11 @@ default) requires:
   partner makod sends to; a receive-only partner omits both.
   `[[as4.partner]] quirks` and `[as4] lenient_receipts` are refused at load.
 
-AS4 evidence retains each signed receipt by leg. Routed EDIFACT deadlines use the first positive receipt’s wire timestamp (GPKE Teil 1, chapter 7, p. 27).
+A Strom Lieferbeginn confirmation derives the incumbent’s earlier end from the linked `A34` reply and the original application receipt (GPKE Teil 2, chapter 2.1.2, step 10, pp. 23–24).
+
+AS4 evidence retains each signed receipt by leg. Routed EDIFACT, DVGW and Redispatch XML workflows use the first positive receipt’s wire timestamp (GPKE Teil 1, chapter 7, p. 27). REST and hosted delivery retain their first local receipt separately. A supplier inquiry must repeat its original application’s parties, transaction, date and receipt.
+
+MSB assignment confirmations repeat the order’s transaction and supply their own start date. A Gesamtvorgang answer names its report and transaction. If an unreferenced status matches several open processes, select the originating process before proceeding.
 
 Policy: [`[policy.as4] unbekannte_absender`](https://hupe1980.github.io/mako/docs/services/makod/#policy-as4-unbekannte-absender),
 [`[policy.ingest] unbekannter_vorgang`](https://hupe1980.github.io/mako/docs/services/makod/#policy-ingest-unbekannter-vorgang).

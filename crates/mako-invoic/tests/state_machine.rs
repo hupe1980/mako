@@ -34,6 +34,11 @@ struct BothRoles;
 impl InvoicFamily for BothRoles {
     const WORKFLOW_NAME: &'static str = "test-both-roles";
     const DEADLINE_LABEL: &'static str = "test-settlement-deadline";
+    const DEADLINE_LABELS: &'static [&'static str] = &[
+        Self::DEADLINE_LABEL,
+        mako_invoic::COMDIS_WINDOW_LABEL,
+        mako_invoic::SECOND_REMADV_LABEL,
+    ];
     const INVOIC_PIDS: &'static [u32] = &[31002, 31009];
     const SENDS_INVOIC: bool = true;
     const ANSWERS_COMDIS: bool = true;
@@ -85,6 +90,7 @@ fn pid(p: u32) -> Pruefidentifikator {
 
 fn receive(p: u32, validation_passed: bool) -> InvoicCommand {
     InvoicCommand::ReceiveInvoic {
+        second_answer_due: None,
         pid: pid(p),
         sender: issuer(),
         recipient: payer(),
@@ -104,6 +110,13 @@ fn receive(p: u32, validation_passed: bool) -> InvoicCommand {
 
 fn send(p: u32) -> InvoicCommand {
     InvoicCommand::SendInvoic {
+        issued_wim: (p == 31009).then_some(mako_invoic::WimInvoiceTerms {
+            issued_dtm: "202606010000+00".into(),
+            payer_role: mako_invoic::WimPayer::Lf,
+            due_date: time::macros::date!(2026 - 07 - 01),
+            technology_change: false,
+            amount_due: 90.into(),
+        }),
         pid: pid(p),
         sender: issuer(),
         recipient: payer(),
@@ -181,6 +194,8 @@ fn remadv(p: u32) -> InvoicCommand {
     InvoicCommand::ReceiveRemadv {
         pid: pid(p),
         remadv_ref: MessageRef::new("REM-2026-001"),
+        recipient: issuer(),
+        invoice_ref: MessageRef::new("INV-2026-002"),
         sender: payer(),
     }
 }
@@ -409,6 +424,7 @@ async fn a_comdis_announces_the_second_round() {
     let ran = p
         .run(
             InvoicCommand::ReceiveComdis {
+                original: None,
                 comdis_ref: MessageRef::new("COMDIS-1"),
             },
             RunOptions::system(),
@@ -456,6 +472,7 @@ async fn a_comdis_reopens_the_answer_for_a_second_round() {
     // The issuer insists.
     p.run(
         InvoicCommand::ReceiveComdis {
+            original: None,
             comdis_ref: MessageRef::new("COMDIS-1"),
         },
         RunOptions::system(),
@@ -505,6 +522,7 @@ async fn the_second_round_may_refuse_again() {
     .unwrap();
     p.run(
         InvoicCommand::ReceiveComdis {
+            original: None,
             comdis_ref: MessageRef::new("COMDIS-1"),
         },
         RunOptions::system(),
@@ -707,6 +725,7 @@ async fn a_family_without_comdis_refuses_one() {
     let err = p
         .run(
             InvoicCommand::ReceiveComdis {
+                original: None,
                 comdis_ref: MessageRef::new("COM-1"),
             },
             RunOptions::system(),
@@ -724,6 +743,7 @@ async fn a_comdis_refuses_our_payment_advice() {
         .unwrap();
     p.run(
         InvoicCommand::ReceiveComdis {
+            original: None,
             comdis_ref: MessageRef::new("COM-1"),
         },
         RunOptions::system(),
@@ -744,6 +764,7 @@ async fn a_comdis_is_refused_in_the_issuers_states() {
     let err = p
         .run(
             InvoicCommand::ReceiveComdis {
+                original: None,
                 comdis_ref: MessageRef::new("COM-1"),
             },
             RunOptions::system(),
@@ -758,6 +779,7 @@ async fn a_comdis_is_refused_in_the_issuers_states() {
     assert!(
         p.run(
             InvoicCommand::ReceiveComdis {
+                original: None,
                 comdis_ref: MessageRef::new("COM-1"),
             },
             RunOptions::system()
@@ -801,6 +823,7 @@ async fn a_comdis_is_accepted_in_every_payer_state() {
         };
         p.run(
             InvoicCommand::ReceiveComdis {
+                original: None,
                 comdis_ref: MessageRef::new("COM-1"),
             },
             RunOptions::system(),
@@ -818,6 +841,7 @@ async fn a_comdis_before_any_invoice_is_refused() {
     assert!(
         p.run(
             InvoicCommand::ReceiveComdis {
+                original: None,
                 comdis_ref: MessageRef::new("COM-1"),
             },
             RunOptions::system()
@@ -842,4 +866,198 @@ async fn the_invoice_facts_survive_replay() {
     assert_eq!(data.recipient.as_str(), payer().as_str());
     assert_eq!(data.invoice_ref.as_str(), "INV-2026-001");
     assert_eq!(data.document_date, "20260601");
+}
+
+#[test]
+fn the_issuer_window_follows_the_original_payment_date() {
+    use mako_engine::workflow::Workflow;
+    use mako_invoic::{COMDIS_WINDOW_LABEL, WimInvoiceTerms, WimPayer};
+    use time::macros::date;
+    type W = InvoicWorkflow<BothRoles>;
+    for payer_role in [WimPayer::Nb, WimPayer::Esa, WimPayer::Lf] {
+        let mut cmd = send(31009);
+        let InvoicCommand::SendInvoic { issued_wim, .. } = &mut cmd else {
+            unreachable!()
+        };
+        *issued_wim = Some(WimInvoiceTerms {
+            issued_dtm: "202606010000+00".into(),
+            payer_role,
+            due_date: date!(2026 - 04 - 08),
+            technology_change: false,
+            amount_due: 90.into(),
+        });
+        let issued = W::apply(
+            InvoicState::New,
+            &W::handle(&InvoicState::New, cmd).unwrap().events[0],
+        );
+        let confirmed = W::handle(&issued, remadv(33001)).unwrap();
+        assert!(confirmed.deadlines.is_empty());
+        let mut missing = send(31009);
+        let InvoicCommand::SendInvoic { issued_wim, .. } = &mut missing else {
+            unreachable!()
+        };
+        *issued_wim = None;
+        assert!(W::handle(&InvoicState::New, missing).is_err());
+        let mut wrong_doc = remadv(33002);
+        let InvoicCommand::ReceiveRemadv { invoice_ref, .. } = &mut wrong_doc else {
+            unreachable!()
+        };
+        *invoice_ref = MessageRef::new("other");
+        assert!(W::handle(&issued, wrong_doc).is_err());
+        let mut wrong = remadv(33002);
+        let InvoicCommand::ReceiveRemadv { sender, .. } = &mut wrong else {
+            unreachable!()
+        };
+        *sender = issuer();
+        assert!(W::handle(&issued, wrong).is_err());
+        let refusal = W::handle(&issued, remadv(33002)).unwrap();
+        if payer_role == WimPayer::Lf {
+            assert!(refusal.deadlines.is_empty());
+            continue;
+        }
+        let [deadline] = refusal.deadlines.as_slice() else {
+            panic!("one COMDIS deadline")
+        };
+        assert_eq!(deadline.label, COMDIS_WINDOW_LABEL);
+        assert_eq!(
+            deadline.due_at,
+            mako_fristen::end_of_day_berlin(date!(2026 - 04 - 02))
+        );
+        let refused = W::apply(issued, &refusal.events[0]);
+        let terms = refused.data().unwrap().issued_wim.as_ref().unwrap();
+        let (role, tree) = terms.correctness_tree().unwrap();
+        let profile = edi_energy::ReleaseRegistry::global()
+            .profile_for_date_and_track(
+                edi_energy::MessageType::Comdis,
+                date!(2026 - 04 - 01),
+                edi_energy::ReleaseTrack::Short,
+            )
+            .unwrap();
+        let validated = |invoice_ref| {
+            edi_energy::builders::ComdisBuilder::new(profile.release().clone())
+                .sender(issuer().as_str())
+                .receiver(payer().as_str())
+                .document_id("C1")
+                .message_ref("C1")
+                .document_date("202604011000+00")
+                .invoice_correctness(
+                    &edi_energy::builders::InvoiceCorrectness {
+                        invoice_ref,
+                        amount_due: "90",
+                        ebd: tree,
+                        contact: "Messwesen",
+                        contact_comm: "me@example.org",
+                        reason: "The ordered price applies.",
+                    },
+                    profile,
+                    role,
+                )
+                .unwrap()
+        };
+        let notice = |sent_at| InvoicCommand::SendCorrectnessNotice {
+            notice: validated("INV-2026-002"),
+            sent_at,
+        };
+        assert!(
+            W::handle(
+                &refused,
+                InvoicCommand::SendCorrectnessNotice {
+                    notice: validated("OTHER"),
+                    sent_at: deadline.due_at
+                }
+            )
+            .is_err()
+        );
+        assert!(W::handle(&refused, notice(deadline.due_at + time::Duration::SECOND)).is_err());
+        let sent = W::handle(&refused, notice(deadline.due_at)).unwrap();
+        assert_eq!(sent.outbox.len(), 1);
+        assert_eq!(&*sent.outbox[0].message_type, "COMDIS");
+        let answered = W::apply(refused.clone(), &sent.events[0]);
+        assert!(
+            W::handle(&answered, timeout(COMDIS_WINDOW_LABEL))
+                .unwrap()
+                .events
+                .is_empty()
+        );
+        assert!(W::handle(&answered, remadv(33002)).is_err());
+        let mut second = remadv(33002);
+        let InvoicCommand::ReceiveRemadv { remadv_ref, .. } = &mut second else {
+            unreachable!()
+        };
+        *remadv_ref = MessageRef::new("REM-2");
+        assert!(W::handle(&answered, second).unwrap().deadlines.is_empty());
+        let lapse = W::handle(&refused, timeout(COMDIS_WINDOW_LABEL)).unwrap();
+        let expired = W::apply(refused, &lapse.events[0]);
+        assert!(matches!(expired, InvoicState::FristAbgelaufen { .. }));
+        assert!(W::handle(&expired, notice(deadline.due_at)).is_err());
+    }
+}
+
+/// WiM Strom Teil 1 Kap. 6.2 Nr. 4, p. 90, and Teil 2 Kap. 4.5.2 Nr. 4, p. 80.
+#[tokio::test]
+async fn the_second_payer_round_keeps_the_original_payment_date_and_closes_once() {
+    let due = time::macros::date!(2026 - 07 - 01);
+    let p = process::<BothRoles>();
+    let mut invoice = receive(31009, true);
+    if let InvoicCommand::ReceiveInvoic {
+        second_answer_due, ..
+    } = &mut invoice
+    {
+        *second_answer_due = Some(due);
+    }
+    p.run(invoice, RunOptions::system()).await.unwrap();
+    let refuse = || InvoicCommand::DisputeInvoice {
+        message_ref: MessageRef::new("REM-1"),
+        reason: "Incorrect amount".to_owned(),
+        antwort: None,
+    };
+    let notice = |reference| InvoicCommand::ReceiveComdis {
+        original: Some(mako_invoic::InvoiceParties {
+            sender: issuer(),
+            recipient: payer(),
+            invoice_ref: MessageRef::new(reference),
+        }),
+        comdis_ref: MessageRef::new("COM-1"),
+    };
+    assert!(
+        p.run(notice("INV-2026-001"), RunOptions::system())
+            .await
+            .is_err()
+    );
+    p.run(refuse(), RunOptions::system()).await.unwrap();
+    assert!(p.run(notice("OTHER"), RunOptions::system()).await.is_err());
+    let result = p
+        .run(notice("INV-2026-001"), RunOptions::system())
+        .await
+        .unwrap();
+    assert_eq!(result.deadlines.len(), 1);
+    assert_eq!(
+        result.deadlines[0].label(),
+        mako_invoic::SECOND_REMADV_LABEL
+    );
+    assert_eq!(
+        result.deadlines[0].due_at(),
+        mako_fristen::end_of_day_berlin(due)
+    );
+    assert!(!p.state().await.unwrap().is_terminal());
+    p.run(
+        timeout(mako_invoic::SECOND_REMADV_LABEL),
+        RunOptions::system(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(p.state().await.unwrap().label(), "FristAbgelaufen");
+    p.run(refuse(), RunOptions::system()).await.unwrap();
+    assert!(
+        p.run(notice("INV-2026-001"), RunOptions::system())
+            .await
+            .is_err()
+    );
+    p.run(
+        timeout(mako_invoic::SECOND_REMADV_LABEL),
+        RunOptions::system(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(p.state().await.unwrap().label(), "Disputed");
 }

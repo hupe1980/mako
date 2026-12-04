@@ -553,11 +553,14 @@ fn element_value_conditions_are_read_as_values() {
             }
             total += 1;
             match Voraussetzung::parse(&text) {
-                // Both read the element the Bedingung names: `ElementValue`
-                // against a code list, `ElementShape` against the value's
-                // form. What the count separates is reading the element from
-                // settling for the segment around it.
-                Some(Voraussetzung::ElementValue { .. } | Voraussetzung::ElementShape { .. }) => {
+                // Each of these inspects the named element, including a product in a code list.
+                Some(
+                    Voraussetzung::ElementValue { .. }
+                    | Voraussetzung::ElementShape { .. }
+                    | Voraussetzung::InCodeList(_)
+                    | Voraussetzung::Z32ArticleShape { .. }
+                    | Voraussetzung::ProductValueRequired,
+                ) => {
                     as_value += 1;
                 }
                 Some(_) => as_presence += 1,
@@ -605,7 +608,7 @@ fn element_value_conditions_are_read_as_values() {
 }
 
 /// Profile-and-condition pairs where the parser reads the named data element.
-const ELEMENT_VALUE_FLOOR: usize = 413;
+const ELEMENT_VALUE_FLOOR: usize = 423;
 
 /// Whether the text names a data element (`DE` followed by digits).
 fn mentions_de(t: &str) -> bool {
@@ -641,89 +644,118 @@ fn sample_unparsed() {
     }
 }
 
-/// How thinly each Prüfidentifikator is actually validated.
-///
-/// A Bedingung the evaluator cannot read is `Truth::Unknown`, which permits and
-/// never requires. That invariant is honest, and it is also
-/// the one number a buyer would ask about the wrong way round: the count of
-/// unreadable *conditions* says nothing about whether a given Anwendungsfall is
-/// checked, because one unreadable Bedingung may gate forty places in one PID
-/// and none in the next.
-///
-/// So this counts **binding places** — a row or data element the column marks
-/// `Muss`/`X`/`M` — whose status cites at least one Voraussetzung nothing can
-/// read, and reports them per PID. Those places are admitted whatever the
-/// message carries.
-#[test]
-fn the_silent_permit_is_measured_per_pruefidentifikator() {
-    let mut per_pid: BTreeMap<String, usize> = BTreeMap::new();
-    let mut total = 0usize;
-    let mut places = 0usize;
+/// A binding place contributes once to the total and once to each distinct unread prerequisite it cites.
+fn unread_prerequisites(status: &str, conditions: &BTreeMap<String, String>) -> BTreeSet<String> {
+    use edi_energy::profile::conditions::{ConditionKind, Status, is_precondition};
+    let Some(expression) = Status::parse(status).and_then(|status| status.expr) else {
+        return BTreeSet::new();
+    };
+    expression
+        .cited()
+        .into_iter()
+        .filter(|id| ConditionKind::of(id) == ConditionKind::Voraussetzung)
+        .filter(|id| {
+            conditions
+                .get(*id)
+                .is_none_or(|text| is_precondition(text) && Voraussetzung::parse(text).is_none())
+        })
+        .map(str::to_owned)
+        .collect()
+}
 
-    for (label, v) in profiles() {
-        let conds = conditions(&v);
-        // A Voraussetzung is readable when its text is there and parses. A
-        // Bedingung that states a constraint rather than a precondition does
-        // not gate the place at all, so it is not a silent permit.
-        let unreadable = |id: &str| -> bool {
-            match conds.get(id) {
-                None => true,
-                Some(text) => {
-                    edi_energy::profile::conditions::is_precondition(text)
-                        && Voraussetzung::parse(text).is_none()
+#[derive(Default)]
+struct UnreadInventory {
+    by_condition: BTreeMap<Site, usize>,
+    by_pid: BTreeMap<String, usize>,
+    places: usize,
+}
+
+impl UnreadInventory {
+    fn record(&mut self, label: &str, profile: &serde_json::Value) {
+        let conditions = conditions(profile);
+        for case in profile["anwendungsfaelle"].as_array().unwrap() {
+            let rows = case["rows"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|row| row["status"].as_array().into_iter().flatten())
+                .filter_map(serde_json::Value::as_str)
+                .filter(|status| status.starts_with("Muss"));
+            let operands = case["elements"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|element| element["operands"].as_array().into_iter().flatten())
+                .filter_map(|operand| operand["operand"].as_str())
+                .filter(|status| matches!(status.split_whitespace().next(), Some("X" | "M")));
+            let mut gated = 0;
+            for status in rows.chain(operands) {
+                self.places += 1;
+                let unread = unread_prerequisites(status, &conditions);
+                gated += usize::from(!unread.is_empty());
+                for id in unread {
+                    *self.by_condition.entry((label.to_owned(), id)).or_default() += 1;
                 }
             }
-        };
-        let gated = |expr: &str| -> bool {
-            edi_energy::profile::conditions::Status::parse(expr)
-                .and_then(|s| s.expr)
-                .is_some_and(|e| {
-                    e.cited().into_iter().any(|id| {
-                        edi_energy::profile::conditions::ConditionKind::of(id)
-                            == edi_energy::profile::conditions::ConditionKind::Voraussetzung
-                            && unreadable(id)
-                    })
-                })
-        };
-        for af in v["anwendungsfaelle"].as_array().into_iter().flatten() {
-            let pid = af["pid"].as_u64().map_or_else(
-                || af["name"].as_str().unwrap_or("?").to_owned(),
-                |p| p.to_string(),
-            );
-            let key = format!("{label} {pid}");
-            let mut thin = 0usize;
-            for row in af["rows"].as_array().into_iter().flatten() {
-                for st in row["status"].as_array().into_iter().flatten() {
-                    let Some(st) = st.as_str() else { continue };
-                    if !st.starts_with("Muss") {
-                        continue;
-                    }
-                    places += 1;
-                    if gated(st) {
-                        thin += 1;
-                    }
-                }
-            }
-            for el in af["elements"].as_array().into_iter().flatten() {
-                for op in el["operands"].as_array().into_iter().flatten() {
-                    let Some(op) = op["operand"].as_str() else {
-                        continue;
-                    };
-                    if !matches!(op.split_whitespace().next(), Some("X" | "M")) {
-                        continue;
-                    }
-                    places += 1;
-                    if gated(op) {
-                        thin += 1;
-                    }
-                }
-            }
-            total += thin;
-            if thin > 0 {
-                per_pid.insert(key, thin);
+            if gated > 0 {
+                let pid = case["pid"].as_u64().map_or_else(
+                    || {
+                        case["name"]
+                            .as_str()
+                            .expect("a column without a PID has a name")
+                            .to_owned()
+                    },
+                    |pid| pid.to_string(),
+                );
+                *self.by_pid.entry(format!("{label} {pid}")).or_default() += gated;
             }
         }
     }
+
+    fn rows(&self) -> BTreeSet<String> {
+        self.by_condition
+            .iter()
+            .map(|((profile, id), count)| format!("{profile}\t{id}\t{count}"))
+            .collect()
+    }
+}
+
+#[test]
+fn replacing_an_unread_gate_preserves_the_total_but_names_the_changed_condition() {
+    let measure = |status| {
+        let mut inventory = UnreadInventory::default();
+        inventory.record(
+            "example/fv",
+            &serde_json::json!({"conditions": {},
+            "anwendungsfaelle": [{"pid": 55001, "rows": [{"status": [status]}]}]}),
+        );
+        inventory
+    };
+    let before = measure("Muss [1] ∧ [1] ∧ [2]");
+    let after = measure("Muss [1] ∧ [3]");
+    assert_eq!(before.by_pid, after.by_pid);
+    assert_eq!(before.by_pid["example/fv 55001"], 1);
+    let old = before.rows();
+    let new = after.rows();
+    assert_eq!(
+        new.difference(&old).collect::<Vec<_>>(),
+        ["example/fv\t3\t1"]
+    );
+    assert_eq!(
+        old.difference(&new).collect::<Vec<_>>(),
+        ["example/fv\t2\t1"]
+    );
+}
+
+#[test]
+fn the_silent_permit_is_measured_per_pruefidentifikator() {
+    let mut inventory = UnreadInventory::default();
+    for (profile, value) in profiles() {
+        inventory.record(&profile, &value);
+    }
+    let per_pid = &inventory.by_pid;
+    let places = inventory.places;
+    let total: usize = per_pid.values().sum();
 
     let mut worst: Vec<(&String, &usize)> = per_pid.iter().collect();
     worst.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
@@ -741,6 +773,20 @@ fn the_silent_permit_is_measured_per_pruefidentifikator() {
         "found only {places} binding places — the corpus or the shape changed \
          and this measurement is looking at nothing"
     );
+    let expected: BTreeSet<_> = include_str!("../fixtures/unread-prerequisites.tsv")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let actual = inventory.rows();
+    if actual != expected {
+        for row in actual.difference(&expected) {
+            println!("observed: {row}");
+        }
+        for row in expected.difference(&actual) {
+            println!("recorded: {row}");
+        }
+        panic!("unread prerequisite inventory differs from the reviewed fixture");
+    }
     assert_eq!(
         total, SILENT_PERMIT_BUDGET,
         "review the per-PID changes and pin the measured residual"
@@ -752,4 +798,4 @@ fn the_silent_permit_is_measured_per_pruefidentifikator() {
 /// The budget only falls. It is not the count of unreadable Bedingungen: one
 /// of those can gate many places in one Anwendungsfall and none in the next,
 /// which is why the figure that matters is per place and is reported per PID.
-const SILENT_PERMIT_BUDGET: usize = 1794;
+const SILENT_PERMIT_BUDGET: usize = 1179;

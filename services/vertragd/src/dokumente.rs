@@ -62,13 +62,73 @@ impl PartyView {
     }
 }
 
+/// Operator-confirmed, unchanged pass-through under § 41 Abs. 6 EnWG.
+#[derive(
+    utoipa::ToSchema,
+    schemars::JsonSchema,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum PassThrough {
+    VatRate,
+    AggregateRelief,
+}
+
 /// One price line as it changes.
-#[derive(schemars::JsonSchema, Debug, Clone, Serialize, Deserialize)]
+#[derive(utoipa::ToSchema, schemars::JsonSchema, Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PreisPosition {
+    /// Set only when this entire line is the unchanged statutory adjustment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass_through: Option<PassThrough>,
     pub bezeichnung: String,
     pub einheit: String,
     pub bisher: String,
     pub neu: String,
+}
+
+impl PreisPosition {
+    /// A declared relief must reduce the price, and a VAT change must change it.
+    fn valid_pass_through(&self) -> bool {
+        let Some(basis) = self.pass_through else {
+            return true;
+        };
+        let (Ok(before), Ok(after)) = (
+            self.bisher.parse::<rust_decimal::Decimal>(),
+            self.neu.parse::<rust_decimal::Decimal>(),
+        ) else {
+            return false;
+        };
+        match basis {
+            PassThrough::AggregateRelief => after < before,
+            PassThrough::VatRate => after != before,
+        }
+    }
+}
+
+/// A mixed or unspecified price change retains the right to terminate.
+#[must_use = "validate the declared price adjustment before recording it"]
+pub(crate) fn pass_through(lines: &[PreisPosition]) -> Result<Vec<PassThrough>, &'static str> {
+    if !lines.iter().all(PreisPosition::valid_pass_through) {
+        return Err(
+            "A pass-through line needs decimal prices and an aggregate relief must reduce the price.",
+        );
+    }
+    Ok(lines
+        .iter()
+        .map(|line| line.pass_through)
+        .collect::<Option<std::collections::BTreeSet<_>>>()
+        .unwrap_or_default()
+        .into_iter()
+        .collect())
 }
 
 /// The § 41 Abs. 5 Satz 4 EnWG termination right, as the page must state it.
@@ -422,6 +482,30 @@ impl OutputdClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_pure_unchanged_adjustment_is_a_pass_through() {
+        let line = |basis: Option<PassThrough>, before: &str, after: &str| PreisPosition {
+            pass_through: basis,
+            bezeichnung: "Tarif".into(),
+            einheit: "ct/kWh".into(),
+            bisher: before.into(),
+            neu: after.into(),
+        };
+        let vat = line(Some(PassThrough::VatRate), "20", "21");
+        let relief = line(Some(PassThrough::AggregateRelief), "21", "20");
+        assert_eq!(
+            pass_through(&[vat.clone(), relief.clone(), vat.clone()]).unwrap(),
+            [PassThrough::VatRate, PassThrough::AggregateRelief]
+        );
+        assert!(
+            pass_through(&[vat, line(None, "20", "21")])
+                .unwrap()
+                .is_empty()
+        );
+        assert!(pass_through(&[line(Some(PassThrough::AggregateRelief), "20", "21")]).is_err());
+        assert!(pass_through(&[line(Some(PassThrough::VatRate), "missing", "21")]).is_err());
+    }
 
     #[test]
     fn a_natural_person_is_addressed_by_name_and_street() {

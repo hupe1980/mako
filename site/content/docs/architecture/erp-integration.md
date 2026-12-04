@@ -336,13 +336,16 @@ receipt's dispatch stamp and delivered to the endpoint `default`
 
 | Attribute | Value | Notes |
 |---|---|---|
-| `dataschema` | BO4E JSON Schema URL | Present when `data` carries a BO4E object |
+| `dataschema` | URI | BO4E schema, native `/schemas/events/v1/…` payload schema or shared profile URN |
 | `datacontenttype` | `"application/json"` | Always present when `data` is non-null |
 
 **mako extension attributes** (lowercase alphanumeric per CloudEvents spec §3.3):
 
 | Extension | Type | Description |
 |---|---|---|
+| `partitionkey` | string | Business aggregate used by the outbox for ordered delivery. Party erasure omits it. |
+| `dataclassification` | string | Minimum handling level from the event catalogue. Personal data also carries `dataregulation` and `datacategory`. |
+| `correlationid`, `causationid` | string | Conversation and direct cause on engine and derived market events. |
 | `makoconvid` | string | BDEW Vorgangsnummer |
 | `makocausationid` | string | mako domain event UUID that caused this notification |
 | `makopid` | integer | Prüfidentifikator |
@@ -362,7 +365,7 @@ A BO4E object, or the notice's own fields where none applies (the APERAK, CONTRL
 | `de.mako.engine.aperak.rejected` | A counterparty's APERAK Fehlermeldung (29001, or one naming an `ERC`) arrived | as `aperak.accepted`, plus `error_code` (the first `ERC`, also in `makoerc`) |
 | `de.mako.engine.antwortfrist.abgelaufen` | The counterparty let the business Antwortfrist lapse | `Marktlokation` |
 | `de.mako.engine.contrl.received` | A counterparty's CONTRL arrived | `{message_ref, interchange_ref, accepted, action_code, sender, receiver, process_resolved}`; `accepted` is `UCI` DE 0083 = `7` „Übertragung bestätigt", `4` is the rejection (CONTRL MIG 2.0b, UCI); attached to a process as the APERAK is, from the `UCI` interchange reference or a `UCM` message reference |
-| `de.mako.engine.process.answered` | The gMSB received a decision and still owes its LF/NB notices. | MeLo, peer MP-ID, `answer_context`, `antwortcode` and `codeliste`. [Event schema](https://hupe1980.github.io/mako/schemas/events/de.mako.engine.process.answered.json) |
+| `de.mako.engine.process.answered` | The gMSB received a decision and still owes its LF/NB notices. | MeLo, peer MP-ID, `answer_context`, `antwortcode` and `codeliste`. [Event schema](https://hupe1980.github.io/mako/schemas/events/v1/de.mako.engine.process.answered.json) |
 | `de.mako.engine.process.completed` | A process ended on an answer — Bestätigung **or** Ablehnung. Read the verdict, never the type: `data.accepted`, `data.outcome` (`"accepted"` / `"rejected"`) and the response PID in `makopid` (`check-process-verdict` refuses a consumer that reads none). `data.antwortcode` / `data.codeliste` carry the answer's code | `Marktlokation` + `Vertrag` |
 | `de.mako.engine.process.failed` | A Marktnachricht of the process was given up — its delivery budget ran out or the failure is permanent — so the counterparty never received it | `{reason, undelivered_message_id, undelivered_message_type, recipient, pid?}`; `reason` is also `makofailreason` |
 | `de.mako.engine.malo.identified` | MaLo-ID lookup resolved | `Marktlokation` |

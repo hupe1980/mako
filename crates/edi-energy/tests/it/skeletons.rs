@@ -54,6 +54,36 @@ fn every_anwendungsfall_has_a_conformant_skeleton() {
     );
 }
 
+#[cfg(feature = "utilmd")]
+#[test]
+fn the_55235_skeleton_assigns_the_ngz_rule_to_its_own_sg8() {
+    for release in ["S2.1", "S2.2"] {
+        let profile = edi_energy::ReleaseRegistry::global()
+            .profiles_for(edi_energy::MessageType::Utilmd)
+            .find(|profile| profile.release().as_str() == release)
+            .expect(release);
+        let case = profile.anwendungsfall(55235).expect("UTILMD 55235");
+        let segments = profile.skeleton(case, &SkeletonParties::default());
+        let wire = String::from_utf8(edifact::segments_to_bytes(&segments).unwrap()).unwrap();
+        let groups: Vec<_> = wire
+            .split("SEQ+")
+            .filter_map(|group| group.strip_prefix("Z22'"))
+            .collect();
+        for (qualifier, requires_ngz) in [("CAV+ZA5'", false), ("CAV+ZF1'", true)] {
+            let group = groups
+                .iter()
+                .find(|group| group.contains(qualifier))
+                .expect(qualifier);
+            assert_eq!(
+                group.contains("CCI+Z48++ZE7'"),
+                requires_ngz,
+                "{} {qualifier}",
+                profile.release()
+            );
+        }
+    }
+}
+
 /// The sweep above holds a skeleton to what a sender may send, and that is
 /// stricter than validity: a Formatbedingung finding is a warning, which a
 /// receiver answers with „Z35 Format nicht eingehalten" (APERAK AHB 1.1
@@ -438,7 +468,11 @@ RFF+Z13:55001'SEQ+Z79+1'PIA+5+9991000002082:Z11'CCI+Z66'CAV+ZV4:::11XBK-STD-----
     let done = profile.complete(&seed, af, &parties);
     let wire = String::from_utf8(edifact::segments_to_bytes(&done).unwrap()).unwrap();
     let issues = profile.validate(&done, edi_energy::Pruefidentifikator::new(55001).ok());
-    let ids: Vec<&str> = issues.iter().filter_map(|i| i.rule_id()).collect();
+    let ids: Vec<&str> = issues
+        .iter()
+        .filter(|i| i.severity != edifact::ValidationSeverity::Info)
+        .filter_map(|i| i.rule_id())
+        .collect();
     assert_eq!(
         ids,
         ["AHB-55001-00055-LOC-NOT-PERMITTED"],

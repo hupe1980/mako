@@ -71,7 +71,8 @@ use mako_engine::{
     workflow::{CommandPayload, EventPayload, Workflow, WorkflowOutput},
 };
 
-use edi_codes::{BEGINN_ZUM, ENDE_ZUM, transaktionsgrund as grund};
+pub(crate) use edi_codes::transaktionsgrund as grund;
+use edi_codes::{BEGINN_ZUM, ENDE_ZUM};
 
 /// The `SG4 STS+7` DE 9013 and `SG4 DTM` DE 2005 codes this module writes.
 ///

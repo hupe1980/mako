@@ -160,7 +160,43 @@ pub async fn project(state: &ObsState, event: &serde_json::Value) -> Result<Proj
     // arrival: that would silently extend a regulatory window.
     // PID 21029 also identifies the LF/NB informational copy and the mME
     // notice. Only an explicitly addressed iMS wMSB event starts this clock.
-    let answer_context = ersteinbau_answer_context(pid, &workflow_name, mdm_role.as_deref(), data);
+    let blocking_order = pid == 17116
+        && matches!(
+            workflow_name.as_str(),
+            "gpke-sperrung-msb" | "geli-gas-sperrung-msb"
+        );
+    let supplied = data
+        .get("market_reference")
+        .cloned()
+        .map(serde_json::from_value::<mako_service::market_reference::MarketReference>)
+        .transpose()
+        .map_err(|_| ObsError::ConflictingProjection(process_id))?;
+    let stored = existing.as_ref().and_then(|p| p.market_reference.as_ref());
+    if supplied
+        .as_ref()
+        .is_some_and(|r| !r.is_valid() || stored.is_some_and(|old| old != r))
+    {
+        return Err(ObsError::ConflictingProjection(process_id));
+    }
+    let modell_2 = matches!(
+        (pid, workflow_name.as_str()),
+        (55238, "emob-anmeldung") | (55240, "emob-zuordnungsende") | (55242, "emob-abmeldung")
+    );
+    let answer_context = if modell_2 {
+        Some(modell_2_answer_context(
+            pid,
+            supplied.as_ref().or(stored),
+            mdm_role.as_deref(),
+            data,
+        ))
+    } else if blocking_order && data["answer_context"] == "owed" {
+        Some(AnswerContext::Owed)
+    } else {
+        ersteinbau_answer_context(pid, &workflow_name, mdm_role.as_deref(), data)
+    };
+    if modell_2 && supplied.is_some() && answer_context == Some(AnswerContext::Unresolved) {
+        return Err(ObsError::ConflictingProjection(process_id));
+    }
     let stored_context = existing.as_ref().and_then(|p| p.answer_context);
     if let (Some(stored), Some(incoming)) = (stored_context, answer_context)
         && stored != AnswerContext::Unresolved
@@ -171,8 +207,16 @@ pub async fn project(state: &ObsState, event: &serde_json::Value) -> Result<Proj
     }
     let frist = match (existing_deadline, answer_context, state_val) {
         (Some(_), _, _) => None,
+        (None, None, _) if matches!(pid, 55238 | 55240 | 55242) => None,
+        (None, _, _) if blocking_order && workflow_name == "geli-gas-sperrung-msb" => None,
         // Nr. 2 measures from receipt by the wMSB. The gMSB's outgoing
         // announcement establishes who must answer, but proves no receipt time.
+        (None, Some(AnswerContext::Expected), ProcessState::Running)
+            if ce_type == mako_events::mako::PROCESS_DELIVERED
+                && pid == mako_fristen::antwort::ERSTEINBAU_VORABINFORMATION_PID =>
+        {
+            answer_frist(pid, event_time)
+        }
         (None, Some(AnswerContext::Owed) | None, ProcessState::Initiated) => {
             answer_frist(pid, event_time)
         }
@@ -204,19 +248,6 @@ pub async fn project(state: &ObsState, event: &serde_json::Value) -> Result<Proj
         &state.verbundene_lieferanten,
     );
 
-    let supplied = data
-        .get("market_reference")
-        .cloned()
-        .map(serde_json::from_value::<mako_service::market_reference::MarketReference>)
-        .transpose()
-        .map_err(|_| ObsError::ConflictingProjection(process_id))?;
-    let stored = existing.as_ref().and_then(|p| p.market_reference.as_ref());
-    if supplied
-        .as_ref()
-        .is_some_and(|r| !r.is_valid() || stored.is_some_and(|old| old != r))
-    {
-        return Err(ObsError::ConflictingProjection(process_id));
-    }
     let projection = ProcessProjection {
         market_reference: supplied.or_else(|| stored.cloned()),
         process_id,
@@ -261,6 +292,45 @@ pub async fn project(state: &ObsState, event: &serde_json::Value) -> Result<Proj
         return Ok(Projected::Beendet { pid, eingriff });
     }
     Ok(Projected::Upserted)
+}
+
+fn modell_2_answer_context(
+    pid: u32,
+    reference: Option<&mako_service::market_reference::MarketReference>,
+    own_role: Option<&str>,
+    data: &serde_json::Value,
+) -> AnswerContext {
+    use mako_service::market_reference::Direction;
+    let Some(reference) = reference else {
+        return AnswerContext::Unresolved;
+    };
+    let (own, partner, context, label) = match reference.direction {
+        Direction::Inbound => (
+            &reference.receiver,
+            &reference.sender,
+            AnswerContext::Owed,
+            "owed",
+        ),
+        Direction::Outbound => (
+            &reference.sender,
+            &reference.receiver,
+            AnswerContext::Expected,
+            "expected",
+        ),
+    };
+    if data["own_mp_id"] == own.id
+        && data["partner_mp_id"] == partner.id
+        && own_role == Some(&own.role)
+        && data["answer_context"] == label
+        && reference.sender.role == "NB"
+        && reference.receiver.role == if pid == 55240 { "LF" } else { "NB" }
+        && reference.pruefidentifikator.as_deref() == Some(pid.to_string().as_str())
+        && data["sparte"] == "STROM"
+    {
+        context
+    } else {
+        AnswerContext::Unresolved
+    }
 }
 
 /// WiM Strom Teil 1 Kap. 3.5.2 Nr. 1–4, pp. 61–64 assigns these legs to

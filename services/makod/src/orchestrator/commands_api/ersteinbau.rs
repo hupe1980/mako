@@ -10,6 +10,7 @@ use mako_service::market_reference::{Direction, MarketReference};
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct VorabinformationBody {
+    short_notice: Option<mako_wim::ersteinbau::ShortNotice>,
     /// The Messlokation the iMS is to be fitted at.
     melo_id: String,
     /// MP-ID of the wettbewerblicher MSB operating it.
@@ -48,7 +49,7 @@ struct ScheiternBody {
 fn parse_body<T: serde::de::DeserializeOwned>(
     payload: &serde_json::Value,
 ) -> Result<T, DispatchError> {
-    serde_json::from_value(payload.clone())
+    mako_service::json::from_value(payload.clone())
         .map_err(|e| DispatchError::InvalidPayload(format!("payload: {e}")))
 }
 
@@ -103,42 +104,49 @@ pub(super) async fn dispatch_wim_ersteinbau_vorabinformation(
     let wmsb = recipient(&body.wmsb_mp_id)?;
     let umstellung = umstellungsdatum(&body.umstellungszeitpunkt)?;
 
-    let gmsb = answering_party(state)?;
+    let gmsb = super::answering_strom_msb(state)?;
     if wmsb.as_str() == gmsb {
         return Err(DispatchError::InvalidPayload(
             "the gMSB and wMSB need distinct MP-IDs".into(),
         ));
     }
 
-    let obligation = mako_fristen::vorlauf::vorlauf("wim.vorabinformation-ersteinbau-ims")
-        .ok_or_else(|| {
-            DispatchError::InvalidPayload(
-                "the Vorabinformation zum Ersteinbau has no Vorlauffrist in \
+    let sent_on = mako_fristen::berlin_date(now);
+    if let Some(evidence) = &body.short_notice {
+        evidence
+            .validate(sent_on, umstellung)
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    } else {
+        let obligation = mako_fristen::vorlauf::vorlauf("wim.vorabinformation-ersteinbau-ims")
+            .ok_or_else(|| {
+                DispatchError::InvalidPayload(
+                    "the Vorabinformation zum Ersteinbau has no Vorlauffrist in \
                  mako_fristen::vorlauf"
-                    .to_owned(),
-            )
-        })?;
-    match obligation.shape.check(
-        mako_fristen::berlin_date(now),
-        umstellung,
-        mako_fristen::HolidayCalendar::BdewMaKo,
-    ) {
-        mako_fristen::vorlauf::VorlaufVerdict::Ok => {}
-        mako_fristen::vorlauf::VorlaufVerdict::TooLate {
-            earliest_possible, ..
-        } => {
-            return Err(DispatchError::InsufficientLeadTime {
-                earliest_possible,
-                source: obligation.source,
-            });
-        }
-        _ => {
-            return Err(DispatchError::InvalidPayload(
-                "the notice window cannot be calculated".into(),
-            ));
+                        .to_owned(),
+                )
+            })?;
+        match obligation.shape.check(
+            mako_fristen::berlin_date(now),
+            umstellung,
+            mako_fristen::HolidayCalendar::BdewMaKo,
+        ) {
+            mako_fristen::vorlauf::VorlaufVerdict::Ok => {}
+            mako_fristen::vorlauf::VorlaufVerdict::TooLate {
+                earliest_possible, ..
+            } => {
+                return Err(DispatchError::InsufficientLeadTime {
+                    field: "umstellungszeitpunkt",
+                    earliest_possible,
+                    source: obligation.source,
+                });
+            }
+            _ => {
+                return Err(DispatchError::InvalidPayload(
+                    "the notice window cannot be calculated".into(),
+                ));
+            }
         }
     }
-
     let occupancy = find_occupying_process::<WimErsteinbauWorkflow>(
         state,
         melo_id.as_str(),
@@ -165,6 +173,8 @@ pub(super) async fn dispatch_wim_ersteinbau_vorabinformation(
     )
     .key(melo_id.as_str());
     let command = ErsteinbauCommand::SendVorabinformation {
+        sent_on,
+        short_notice: body.short_notice,
         gmsb: MarktpartnerCode::new(gmsb),
         wmsb,
         melo_id: melo_id.clone(),
@@ -205,7 +215,7 @@ async fn dispatch_wim_ersteinbau_scheitern(
 ) -> Result<DispatchOutcome, DispatchError> {
     let body: ScheiternBody = parse_body(payload)?;
     let melo_id = melo(&body.melo_id)?;
-    let own = answering_party(state)?;
+    let own = super::answering_strom_msb(state)?;
     let key = crate::adapters::announcement_location(own, melo_id.as_str());
     let _guard = crate::ingest_dispatcher::business_key_locks()
         .acquire(&key)
@@ -306,6 +316,7 @@ async fn versorgung_der_messlokation(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MarktpartnerinformationBody {
+    continuation: Option<mako_wim::ersteinbau::ContinuedAttempt>,
     melo_id: String,
     market_reference: Option<MarketReference>,
     preisreferenz: mako_engine::types::Preisreferenz,
@@ -331,16 +342,25 @@ pub(super) async fn dispatch_wim_ersteinbau_information(
 ) -> Result<DispatchOutcome, DispatchError> {
     let body: MarktpartnerinformationBody = parse_body(payload)?;
     let melo = melo(&body.melo_id)?;
-    let own = answering_party(state)?;
+    let own = super::answering_strom_msb(state)?;
     let _guard = crate::ingest_dispatcher::business_key_locks()
         .acquire(melo.as_str())
         .await;
+    if body.continuation.is_some() && body.market_reference.is_none() {
+        return Err(DispatchError::InvalidPayload(
+            "a continuation requires the original outgoing market_reference".into(),
+        ));
+    }
     let identity = select_announcement(
         state,
         melo.as_str(),
         own,
         body.market_reference.as_ref(),
-        Decision::InformPartners,
+        if body.continuation.is_some() {
+            Decision::ContinueInstallation
+        } else {
+            Decision::InformPartners
+        },
     )
     .await?;
     let versandtag = mako_fristen::berlin_date(now);
@@ -356,14 +376,17 @@ pub(super) async fn dispatch_wim_ersteinbau_information(
         identity,
         move |current, fv| {
             use mako_engine::workflow::Workflow as _;
-            let latest_send = current
-                .information_deadline()
-                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+            let latest_send = match &body.continuation {
+                Some(evidence) => current.continued_information_deadline(evidence, versandtag),
+                None => current.information_deadline(),
+            }
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
             if versandtag > latest_send {
                 return Err(DispatchError::NoticeWindowClosed { latest_send });
             }
             let nb = information.nb.clone();
             let cmd = ErsteinbauCommand::InformiereMarktpartner {
+                continuation: body.continuation,
                 gmsb,
                 information,
                 versandtag,
@@ -385,10 +408,10 @@ pub(super) async fn dispatch_wim_ersteinbau_information(
                     notice,
                     fv,
                     versandtag,
-                    &edi_energy::profile::Parteirollen {
-                        absender: Some("MSB".into()),
-                        empfaenger: Some(role.into()),
-                    },
+                    &edi_energy::profile::PartnerContext::from_roles(
+                        Some("MSB".into()),
+                        Some(role.into()),
+                    ),
                 )
                 .map_err(DispatchError::InvalidPayload)?;
                 if !findings.is_empty() {
@@ -477,7 +500,7 @@ async fn dispatch_wim_ersteinbau_antwort(
 ) -> Result<DispatchOutcome, DispatchError> {
     let body: AntwortBody = parse_body(payload)?;
     let melo_id = melo(&body.melo_id)?;
-    let own = answering_party(state)?;
+    let own = super::answering_strom_msb(state)?;
     let key = crate::adapters::announcement_location(own, melo_id.as_str());
     let _guard = crate::ingest_dispatcher::business_key_locks()
         .acquire(&key)
@@ -497,26 +520,11 @@ async fn dispatch_wim_ersteinbau_antwort(
     .await
 }
 
-fn answering_party(state: &CommandsApiState) -> Result<&str, DispatchError> {
-    // The envelope role identifies the exact party when a deployment operates several Strom MSBs.
-    ROLLE
-        .try_with(|role| state.parties.mp_id_for_role(role))
-        .unwrap_or_else(|_| state.parties.mp_id_for_role("MSB"))
-        .filter(|id| {
-            state.parties.sparte_of(id) == Some(crate::party_registry::RoleSparte::Strom)
-                && state.parties.ahb_rolle(id) == Some("MSB")
-        })
-        .ok_or_else(|| {
-            DispatchError::InvalidPayload(
-                "the answering role must identify the addressed Strom MSB".into(),
-            )
-        })
-}
-
 enum Decision {
     Answer,
     OwnInstallation,
     InformPartners,
+    ContinueInstallation,
 }
 
 async fn select_announcement(
@@ -550,6 +558,15 @@ async fn select_announcement(
             {
                 (data, Direction::Inbound)
             }
+            (Decision::ContinueInstallation, _) => {
+                let Some(data) = current
+                    .notified_installation()
+                    .filter(|d| d.gmsb.as_str() == own)
+                else {
+                    continue;
+                };
+                (data, Direction::Outbound)
+            }
             (Decision::InformPartners, _) => {
                 let Some(data) = current
                     .offen()
@@ -571,17 +588,5 @@ async fn select_announcement(
         );
         candidates.push((identity, reference));
     }
-    let mut matches = candidates
-        .iter()
-        .enumerate()
-        .filter(|(_, (_, r))| requested.is_none_or(|expected| expected == r));
-    let selected = matches.next().map(|(index, _)| index);
-    let ambiguous = matches.next().is_some();
-    if !ambiguous && let Some(index) = selected {
-        return Ok(candidates.swap_remove(index).0);
-    }
-    Err(DispatchError::MarketReferenceMismatch {
-        ambiguous,
-        candidates: candidates.into_iter().map(|(_, r)| r).collect(),
-    })
+    super::select_market_reference(candidates, requested)
 }

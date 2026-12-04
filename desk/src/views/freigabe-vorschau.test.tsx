@@ -6,7 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RolleProvider } from "../app/rollen";
 import { createDeskRouter } from "../app/router";
-import { vergessen } from "../data/verweigert";
+import { vergessen, verweigern } from "../data/verweigert";
 import { ladeSprache, setSprache } from "../i18n";
 
 // A Freigabe shows what approving would send: processd's rehearsal of the
@@ -97,7 +97,13 @@ const proposal = (urteil: string) => ({
 function stub(
   posts: { url: string; body: unknown; type: string | null }[],
   wartend: unknown = null,
-  opts: { probeAbgelehnt?: boolean; entscheidung?: Response; grund?: string } = {},
+  opts: {
+    probeAbgelehnt?: boolean;
+    entscheidung?: Response;
+    grund?: string;
+    trancheReview?: unknown;
+    rehearsalRefusal?: { code: string; text: string };
+  } = {},
 ) {
   vi.stubGlobal(
     "fetch",
@@ -130,7 +136,16 @@ function stub(
             structuredContent: {
               freigaben: [
                 opts.grund
-                  ? { ...freigabe, pid: 55077, art: "eskaliert", antwort: null, grund: opts.grund }
+                  ? {
+                      ...freigabe,
+                      pid: 55077,
+                      art: "eskaliert",
+                      antwort: null,
+                      grund: opts.grund,
+                      tranche_review: opts.trancheReview,
+                      kann_freigeben: !opts.trancheReview,
+                      kann_ablehnen: true,
+                    }
                   : freigabe,
               ],
               count: 1,
@@ -142,12 +157,12 @@ function stub(
             structuredContent: {
               id: "q-1",
               freigeben: true,
-              urteil: "besteht",
+              urteil: opts.rehearsalRefusal ? "abgelehnt" : "besteht",
               command: "geli.lieferbeginn.antworten",
               marktrolle: "NB",
               payload: { malo_id: "51238696012", antwortcode: "E15" },
               body_sha256: "abc123",
-              grund: null,
+              grund: opts.rehearsalRefusal ?? null,
             },
           };
         else
@@ -163,6 +178,18 @@ function stub(
 describe("a Freigabe's rendering", () => {
   it.each([
     [
+      "application_receipt_order_unresolved: Check the original receipt times.",
+      "Prüf die Eingangszeiten beider Anmeldungen. Die Reihenfolge ist offen.",
+    ],
+    [
+      "tranche_allocation_missing: Assign the new Tranche ID to this application before confirming.",
+      "Ordne dieser Anmeldung die neue Tranchen-ID zu, bevor du sie bestätigst.",
+    ],
+    [
+      "tranche_assignment_unresolved: Resolve the existing Tranche.",
+      "Prüfe, welcher Marktlokation die Tranche zum Zuordnungsbeginn gehört und wie groß ihr Anteil ist.",
+    ],
+    [
       "supplier_end_unresolved: The reported end cannot be confirmed.",
       "Prüfe das Lieferende des bisherigen Lieferanten, den Eingang seiner Antwort, den Transaktionsgrund und die Messeinrichtung, bevor du die Anmeldung bestätigst.",
     ],
@@ -172,7 +199,7 @@ describe("a Freigabe's rendering", () => {
     ],
     [
       "tranche_notice_roster: Review all incumbent suppliers and their shares together.",
-      "Prüfe alle bisherigen Lieferanten und ihre Anteile zum Zuordnungsbeginn, bevor du die Information versendest.",
+      "Prüfe die Anteile aller bisherigen Lieferanten. Für diese gemeinsame Information ist die Übermittlung der Anteile im Format ungeklärt.",
     ],
     [
       "tranche_competing_registration: Another Anmeldung is pending on this MaLo.",
@@ -189,6 +216,41 @@ describe("a Freigabe's rendering", () => {
     expect(details.open).toBe(true);
   });
 
+  it("shows each dated share held by one incumbent on the originating Anmeldung", async () => {
+    stub([], null, {
+      grund: "tranche_notice_roster: Joint Information needs the confirmed shares.",
+      trancheReview: {
+        application_reference: "VG-987",
+        effective_date: "2031-02-01",
+        assignments: [
+          { supplier_id: "9900000000001", tranche_id: "10001234558", percentage: "37.25" },
+          { supplier_id: "9900000000001", tranche_id: "51238696012", percentage: "12.5" },
+        ],
+      },
+    });
+    await open("/freigaben");
+    const review = await screen.findByRole("region", { name: "Zuordnungen zum Lieferbeginn" });
+    expect(within(review).getByText("VG-987")).toBeTruthy();
+    expect((screen.getByRole("radio", { name: "Freigeben" }) as HTMLInputElement).disabled).toBe(
+      true,
+    );
+    expect((screen.getByRole("radio", { name: "Ablehnen" }) as HTMLInputElement).disabled).toBe(
+      false,
+    );
+    expect(within(review).getByText("01.02.2031")).toBeTruthy();
+    expect(within(review).getAllByText("9900000000001")).toHaveLength(2);
+    expect(within(review).getByText("37,25 %")).toBeTruthy();
+    expect(within(review).getByText("12,5 %")).toBeTruthy();
+    act(() => {
+      verweigern({ dienst: "processd", aktion: "entscheiden" }, "decide-queue denied");
+    });
+    expect(screen.queryByRole("radio", { name: "Freigeben" })).toBeNull();
+    expect(screen.getByText("decide-queue denied").closest("details")?.open).toBe(false);
+    const readOnly = screen.getByRole("region", { name: "Zuordnungen zum Lieferbeginn" });
+    expect(within(readOnly).getByText("VG-987")).toBeTruthy();
+    expect(within(readOnly).getAllByText("9900000000001")).toHaveLength(2);
+  });
+
   it("keeps an ambiguous supplier assignment and its evidence visible across a language change", async () => {
     const raw = "supplier_assignment_ambiguous: More than one incumbent on the assignment date.";
     stub([], null, { grund: raw });
@@ -200,6 +262,21 @@ describe("a Freigabe's rendering", () => {
       await screen.findByRole("heading", { name: /Identify the incumbent supplier/ }),
     ).toBeTruthy();
     expect(screen.getByText(raw).closest("details")).toBeTruthy();
+  });
+
+  it("shows the localized preview refusal and keeps the decision unsent", async () => {
+    const posts: { url: string; body: unknown; type: string | null }[] = [];
+    const raw = "The joint 55036 requires each incumbent’s own share.";
+    stub(posts, null, { rehearsalRefusal: { code: "tranche_information_unresolved", text: raw } });
+    await open("/freigaben");
+    fireEvent.click(await screen.findByRole("radio", { name: "Freigeben" }));
+    const preview = await screen.findByRole("region", { name: "Was gesendet wird" });
+    expect(within(preview).getByText(/Übermittlung der Tranchenanteile/)).toBeTruthy();
+    expect(within(preview).getByText(raw).closest("details")?.open).toBe(false);
+    const submit = screen.getByRole("button", { name: "Freigeben" }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    fireEvent.click(submit);
+    expect(posts).toHaveLength(0);
   });
 
   it("shows the message approving would send, and approves that body by its hash", async () => {

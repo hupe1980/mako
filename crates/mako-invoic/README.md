@@ -9,6 +9,13 @@ COMDIS. GPKE, WiM, GaBi Gas and GeLi Gas each register a family here instead of
 implementing the process; the checks an inbound invoice runs are
 [`invoic-checker`](https://crates.io/crates/invoic-checker)'s.
 
+If an NB disputes an iMS invoice or an ESA disputes its ordered service, the
+issuer can send COMDIS 29001 by the second Werktag before the original
+Zahlungsziel. The payer’s second REMADV is due on that date. Accepting the
+objection and issuing a linked 31004 reversal closes the issuer’s notice
+window. An unanswered open window records `FristAbgelaufen` (WiM Strom Teil 1
+Kap. 6.2 Nr. 3–5, pp. 89–90 and Teil 2 Kap. 4.5.2 Nr. 3–5, pp. 79–80).
+
 ## Example
 
 A family is a handful of constants; the workflow is generic over it:

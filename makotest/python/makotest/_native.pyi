@@ -22,6 +22,9 @@ class Finding:
     error_code: str | None
     segment: str | None
     segment_group: str | None
+    segment_position: int | None
+    parent_repetition: int | None
+    condition_causes: dict[str, list[str]]
     element: int | None
     component: int | None
     suggestion: str | None

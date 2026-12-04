@@ -169,6 +169,13 @@ export const en: Katalog = {
     imHaus: "in-house",
     imHausHinweis: "Between two of your own Marktrollen, delivered in-house — not over AS4.",
     alsRolle: (rolle) => `as ${rolle}`,
+    deadlineEvidence: "Evidence",
+    registeredDeadline: "Deadline registered",
+    firedDeadline: "Deadline fired",
+    receiptEvidence: (time: string, reference: string) =>
+      `Delivery evidence ${time} · ${reference}`,
+    receivedAt: (time: string) => `Received ${time}`,
+    recordedAt: (time: string) => `Recorded ${time}`,
     ohneZeitpunkt: "no time recorded",
     schritte: (n, text) => (n === 1 ? "1 internal step" : `${text} internal steps`),
   },
@@ -841,6 +848,16 @@ export const en: Katalog = {
     warum: "Why?",
   },
   freigabenAnsicht: {
+    assignmentMasterFile: "Messlokation master data (JSON file)",
+    invalidMasterFile:
+      "The file does not contain a valid master data object. Select the JSON export for this Messlokation.",
+    trancheZuordnungen: "Assignments at the start of supply",
+    anmeldeReferenz: "Application reference",
+    trancheStichtag: "Assignment start",
+    trancheLieferant: "Supplier",
+    trancheId: "Tranche",
+    trancheAnteil: "Share",
+    trancheOhneId: "No Tranche ID recorded",
     missing: "This approval is outside the open approvals shown.",
     keineDarstellung:
       "The Marktkommunikation cannot render this message ahead — do not take the proposal in unchanged; decide yourself.",
@@ -1621,6 +1638,11 @@ export const en: Katalog = {
     },
   },
   codes: {
+    application_receipt_order_unresolved:
+      "Check the receipt times of both applications. Their order is unresolved.",
+    application_receipt_conflict: "A different receipt is already recorded for this application.",
+    tranche_allocation_missing:
+      "Assign the new Tranche ID to this application before confirming it.",
     tranche_assignment_unresolved:
       "Check the Tranche’s parent Marktlokation and its share on the assignment date.",
     tranche_percentage_unresolved:
@@ -1632,9 +1654,11 @@ export const en: Katalog = {
     supplier_end_unresolved:
       "Check the incumbent supplier’s end date, the reply time, transaction reason and metering equipment before confirming this registration.",
     tranche_notice_roster:
-      "Review all incumbent suppliers and their shares on the assignment date before sending the notice.",
+      "Review each incumbent supplier’s share. The format does not specify how to send these shares in the joint Information.",
     tranche_competing_registration:
       "Review the other pending registration on this Marktlokation before deciding on the new Tranche.",
+    tranche_information_unresolved:
+      "The format does not specify how to transmit the shares in this joint Information.",
     invalid_process_subject: "The Anmeldung requires its originating process ID.",
     payment_already_assigned: "Someone has already assigned this payment.",
     begruendung_required: "Sending another command than proposed needs a reason.",
@@ -1719,13 +1743,20 @@ export const en: Katalog = {
       "The requested date is too early. Use the earliest date from the check.",
     lieferbeginn_zu_frueh:
       "The proposed Lieferbeginn leaves insufficient lead time for this order.",
+    invalid_field_status_code: "Check the EBD code for the order and reported outcome.",
     sperrauftrag_ungueltig: "Check the disconnection order for missing or invalid details.",
     INVALID_MALO_ID: "The market location ID is invalid. Check its eleven digits and check digit.",
     invalid_event_time: "The receipt timestamp is missing or invalid.",
     sparte_ungueltig: "Choose electricity or gas.",
     sperrtermin_nicht_berechenbar:
       "The deadline for this Sperrtermin cannot be calculated. Check the date.",
-    insufficient_lead_time: "Choose a later changeover date to allow the required lead time.",
+    suspension_executed: "The grid operator confirmed the disconnection.",
+    suspension_not_executed: "The grid operator closed the order without disconnecting supply.",
+    suspension_outcome_pending: "The final outcome of the disconnection order is pending.",
+    insufficient_lead_time: "Choose a later date to allow the required lead time.",
+    esa_stop_pending: "An order is still outstanding. Retry the withdrawal.",
+    esa_consent_denied: "Active consent is required for this request.",
+    marktd_unavailable: "Market data is unavailable. Try again once the connection is restored.",
     invalid_payload: "The details do not match what the process requires.",
     not_implemented: "The market communication cannot do this yet.",
     engine_error: "The market communication could not process the request.",

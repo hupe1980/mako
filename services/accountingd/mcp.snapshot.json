@@ -495,7 +495,14 @@
               "format": "date"
             },
             "sperrauftrag_ce_id": {
-              "description": "The CloudEvent id of the Sperrauftrag a Mahnstufe 3 raised, if any.",
+              "description": "Makod process ID of the accepted suspension order.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pending_evidence": {
+              "description": "Receipt still required for this open case.",
               "type": [
                 "string",
                 "null"
@@ -510,7 +517,8 @@
             "amount_due_eur",
             "issued_at",
             "due_date",
-            "sperrauftrag_ce_id"
+            "sperrauftrag_ce_id",
+            "pending_evidence"
           ]
         }
       },

@@ -179,6 +179,7 @@ impl MockGnb {
                     antwort_ebd: None,
                     bemerkung: reason.map(str::to_owned),
                     obligations: vec![],
+                    displacements: None,
                     stammdaten: mako_engine::payload::Stammdaten::default(),
                 },
                 RunOptions::system(),

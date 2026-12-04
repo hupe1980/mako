@@ -9,6 +9,8 @@ pub type MarktEvent = CloudEvent<MarketExtensions>;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct EngineExtensions {
+    /// Upstream conversation shared by all derived publications.
+    pub correlationid: Option<String>,
     pub makoconvid: Option<String>,
     pub makopid: Option<u32>,
     pub makoworkflow: Option<String>,
@@ -22,6 +24,12 @@ pub struct EngineExtensions {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct MarketExtensions {
+    /// Upstream conversation shared by all derived publications.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub correlationid: Option<String>,
+    /// ID of the direct incoming event.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub causationid: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub marktmaloid: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -63,13 +71,21 @@ pub fn markt_event(
             .and_then(Value::as_str)
             .map(str::to_owned);
     }
-    CloudEvent::new_with_extensions(
+    let key = extensions
+        .marktmaloid
+        .clone()
+        .or_else(|| extensions.marktmeloid.clone());
+    let event = CloudEvent::new_with_extensions(
         mako_service::source("marktd", tenant),
         kind,
         subject,
         data,
         extensions,
-    )
+    );
+    match key {
+        Some(key) => event.with_partition_key(key),
+        None => event,
+    }
 }
 
 #[must_use]
@@ -77,25 +93,55 @@ pub fn process_id(event: &InboundMakoEvent) -> Option<uuid::Uuid> {
     event.subject.as_deref()?.parse().ok()
 }
 
+/// Refuse unknown handling labels so forwarding cannot silently reduce a producer's restrictions.
+#[must_use]
+pub fn accepts_handling(event: &InboundMakoEvent) -> bool {
+    let classification = event.dataclassification.as_deref();
+    matches!(
+        classification,
+        None | Some("public" | "internal" | "confidential" | "restricted")
+    ) && matches!(
+        (
+            event.dataregulation.as_deref(),
+            event.datacategory.as_deref()
+        ),
+        (None, None)
+            | (
+                Some("GDPR"),
+                Some("standard" | "sensitive" | "special-category")
+            )
+    )
+}
+
 /// A new marktd publication keeps the occurrence time and derives routing locally.
 #[must_use]
 pub fn forward(event: InboundMakoEvent, tenant: &str) -> MarktEvent {
     let ext = event.extensions;
-    let marktrole = if ext.makoworkflow.as_deref() == Some("wim-ersteinbau") {
-        event.data["own_role"]
-            .as_str()
-            .filter(|role| matches!(*role, "MSB" | "LF" | "NB"))
-            .map(str::to_owned)
-    } else {
-        marktrole_from_workflow(ext.makoworkflow.as_deref())
+    let correlation = ext
+        .correlationid
+        .or_else(|| ext.makoconvid.clone())
+        .unwrap_or_else(|| event.id.clone());
+    let workflow = ext.makoworkflow.as_deref();
+    let role = event.data["own_role"].as_str();
+    let marktrole = match workflow {
+        Some("wim-ersteinbau") => role
+            .filter(|r| matches!(*r, "MSB" | "LF" | "NB"))
+            .map(str::to_owned),
+        Some("emob-zuordnungsende") => role
+            .filter(|r| matches!(*r, "LF" | "NB"))
+            .map(str::to_owned),
+        Some("emob-anmeldung" | "emob-abmeldung") => role.filter(|r| *r == "NB").map(str::to_owned),
+        _ => marktrole_from_workflow(workflow),
     };
     let mut forwarded = markt_event(
         tenant,
         event.ce_type,
-        event.subject.unwrap_or(event.id),
+        event.subject.unwrap_or_default(),
         event.data,
         MarketExtensions {
             marktrole,
+            correlationid: Some(correlation),
+            causationid: Some(event.id),
             makoconvid: ext.makoconvid,
             makopid: ext.makopid,
             makoworkflow: ext.makoworkflow,
@@ -106,9 +152,35 @@ pub fn forward(event: InboundMakoEvent, tenant: &str) -> MarktEvent {
             ..Default::default()
         },
     );
+    if let Some(key) = event.partitionkey {
+        forwarded = forwarded.with_partition_key(key);
+    }
+    // A republished payload retains any stricter handling chosen upstream.
+    forwarded.dataclassification = stricter(
+        forwarded.dataclassification,
+        event.dataclassification,
+        &["public", "internal", "confidential", "restricted"],
+    );
+    forwarded.datacategory = stricter(
+        forwarded.datacategory,
+        event.datacategory,
+        &["standard", "sensitive", "special-category"],
+    );
+    if event.dataregulation.is_some() {
+        forwarded.dataregulation = event.dataregulation;
+    }
     forwarded.time = event.time;
     forwarded.dataschema = event.dataschema;
     forwarded
+}
+
+fn stricter(local: Option<String>, upstream: Option<String>, levels: &[&str]) -> Option<String> {
+    let rank = |value: &Option<String>| levels.iter().position(|&s| Some(s) == value.as_deref());
+    if rank(&upstream) > rank(&local) {
+        upstream
+    } else {
+        local
+    }
 }
 
 fn marktrole_from_workflow(workflow_name: Option<&str>) -> Option<String> {
@@ -149,7 +221,10 @@ mod tests {
         let wire = engine_wire();
         let out = forward(serde_json::from_value(wire.clone()).unwrap(), "local");
         let published = serde_json::to_value(out).unwrap();
-        assert_eq!(published["subject"], wire["id"]);
+        assert!(published.get("subject").is_none());
+        assert_eq!(published["correlationid"], wire["id"]);
+        assert_eq!(published["causationid"], wire["id"]);
+        assert_ne!(published["id"], wire["id"]);
         assert_eq!(published["marktrole"], "LF");
         assert_eq!(published["marktsparte"], "GAS");
         assert_eq!(published["datacontenttype"], "application/json");
@@ -179,6 +254,54 @@ mod tests {
     }
 
     #[test]
+    fn modell_2_forwards_the_lf_role_only_on_the_assignment_end_leg() {
+        let mut wire = engine_wire();
+        wire["makoworkflow"] = "emob-zuordnungsende".into();
+        let event = forward(serde_json::from_value(wire.clone()).unwrap(), "local");
+        assert_eq!(event.extensions.marktrole.as_deref(), Some("LF"));
+        wire["makoworkflow"] = "emob-anmeldung".into();
+        let event = forward(serde_json::from_value(wire).unwrap(), "local");
+        assert!(event.extensions.marktrole.is_none());
+    }
+
+    #[test]
+    fn forward_keeps_the_chain_and_stricter_upstream_handling() {
+        let mut wire = engine_wire();
+        wire["subject"] = "subject".into();
+        wire["partitionkey"] = "aggregate".into();
+        wire["correlationid"] = "conversation".into();
+        wire["dataclassification"] = "restricted".into();
+        wire["dataregulation"] = "GDPR".into();
+        wire["datacategory"] = "sensitive".into();
+        let event = serde_json::from_value(wire).unwrap();
+        assert!(accepts_handling(&event));
+        let event = forward(event, "local");
+        assert_eq!(
+            event.extensions.correlationid.as_deref(),
+            Some("conversation")
+        );
+        assert_eq!(event.extensions.causationid.as_deref(), Some("first-hop"));
+        assert_eq!(event.partitionkey.as_deref(), Some("aggregate"));
+        assert_eq!(event.dataclassification.as_deref(), Some("restricted"));
+        assert_eq!(event.datacategory.as_deref(), Some("sensitive"));
+    }
+
+    #[test]
+    fn unknown_or_incomplete_handling_is_refused() {
+        for (regulation, category, classification) in [
+            ("GDPR", "unrecognised", "restricted"),
+            ("", "standard", "public"),
+            ("GDPR", "standard", "unrecognised"),
+        ] {
+            let mut wire = engine_wire();
+            wire["dataregulation"] = regulation.into();
+            wire["datacategory"] = category.into();
+            wire["dataclassification"] = classification.into();
+            assert!(!accepts_handling(&serde_json::from_value(wire).unwrap()));
+        }
+    }
+
+    #[test]
     fn invalid_engine_attributes_fail_before_forwarding() {
         for (key, value) in [
             ("makopid", "55002"),
@@ -198,6 +321,8 @@ mod tests {
     fn explicit_market_sparte_has_priority() {
         let extensions = MarketExtensions {
             marktsparte: Some("GAS".into()),
+            marktmaloid: Some("malo".into()),
+            marktmeloid: Some("melo".into()),
             ..Default::default()
         };
         let event = markt_event(
@@ -208,6 +333,7 @@ mod tests {
             extensions,
         );
         assert_eq!(event.extensions.marktsparte.as_deref(), Some("GAS"));
+        assert_eq!(event.partitionkey.as_deref(), Some("malo"));
     }
 
     #[test]

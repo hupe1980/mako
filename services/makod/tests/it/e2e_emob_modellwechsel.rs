@@ -48,7 +48,7 @@ fn fixture(pid: u32) -> Vec<u8> {
         .max_by_key(|p| p.valid_from())
         .unwrap_or_else(|| panic!("no UTILMD profile carries {pid}"));
     let af = profile.anwendungsfall(pid).expect("carried");
-    profile
+    let wire = profile
         .skeleton_interchange(
             af,
             &SkeletonParties {
@@ -56,7 +56,28 @@ fn fixture(pid: u32) -> Vec<u8> {
                 receiver: OWN_MP.to_owned(),
             },
         )
-        .unwrap_or_else(|e| panic!("skeleton for {pid}: {e}"))
+        .unwrap_or_else(|e| panic!("skeleton for {pid}: {e}"));
+    if !matches!(pid, 55239 | 55241 | 55243) {
+        return wire;
+    }
+    // A skeleton's X is a placeholder for the decision. An A99 includes the explanatory FTX.
+    let wire = String::from_utf8(wire).unwrap();
+    let mut segments: Vec<String> = wire
+        .trim_end_matches('\'')
+        .split('\'')
+        .map(str::to_owned)
+        .collect();
+    let at = segments
+        .iter()
+        .position(|seg| seg.starts_with("STS+E01"))
+        .expect("status");
+    segments[at] = segments[at].replace("X:E_", "A99:E_");
+    segments.insert(at + 1, "FTX+ACB+++Invalid request".into());
+    let start = segments.iter().position(|s| s.starts_with("UNH+")).unwrap();
+    let end = segments.iter().position(|s| s.starts_with("UNT+")).unwrap();
+    let last = segments[end].rsplit('+').next().unwrap();
+    segments[end] = format!("UNT+{}+{last}", end - start + 1);
+    format!("{}'", segments.join("'")).into_bytes()
 }
 
 async fn dispatch_on(d: &EdifactIngestDispatcher, pid: u32, workflow: &str) -> IngestOutcome {
@@ -102,19 +123,7 @@ async fn an_answer_pid_resumes_and_never_spawns() {
     }
 }
 
-/// A repeated request is never dropped, and stays on its own leg.
-///
-/// Which of the two outcomes it takes depends on the day. The Modell-2
-/// Prüfidentifikatoren exist only in the **FV2026-10-01** profile, and a
-/// format applies six months after publication rather than on it (Allgemeine
-/// Festlegungen 6.1d Kap. 2.5) — so before 01.10.2026 the AHB layer refuses every
-/// 55238, the process reaches `Rejected`, and a resend legitimately opens a
-/// fresh one. From 01.10.2026 the first process stays open and the resend
-/// resumes it.
-///
-/// Both are correct; `Skipped` is not. A dropped duplicate is the failure this
-/// pins: it would leave the counterparty's retry unanswered while mako's own
-/// log shows nothing at all.
+/// A retransmission of an addressed original keeps the same case after closure.
 #[tokio::test]
 async fn a_repeated_anmeldung_is_never_dropped() {
     let d = dispatcher().await;
@@ -133,15 +142,6 @@ async fn a_repeated_anmeldung_is_never_dropped() {
         } => {
             assert_eq!(workflow_name, workflow);
             assert_eq!(same, process_id, "a live leg is resumed, not duplicated");
-        }
-        // The first was refused and is terminal: `Occupancy` lets a fresh
-        // Anmeldung through rather than reopening a settled one.
-        IngestOutcome::Spawned {
-            workflow_name,
-            process_id: fresh,
-        } => {
-            assert_eq!(workflow_name, workflow);
-            assert_ne!(fresh, process_id, "a respawn is a new process");
         }
         other => panic!("a repeated 55238 must reach a process, got {other:?}"),
     }

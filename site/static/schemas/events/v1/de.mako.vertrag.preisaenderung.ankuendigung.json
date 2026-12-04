@@ -1,0 +1,328 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Notice",
+  "type": "object",
+  "properties": {
+    "profile": {
+      "type": "string",
+      "const": "product-notice@1"
+    },
+    "product": {
+      "$ref": "#/$defs/SupplyProduct"
+    },
+    "notice": {
+      "type": "string",
+      "const": "price-change"
+    },
+    "effective": {
+      "$ref": "#/$defs/EffectiveDate"
+    },
+    "sector": {
+      "$ref": "#/$defs/SupplySector"
+    },
+    "pass_through": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PassThrough"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "extensions": {
+      "$ref": "#/$defs/ProductExtensions"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "profile",
+    "product",
+    "notice",
+    "effective",
+    "sector",
+    "extensions"
+  ],
+  "if": {
+    "properties": {
+      "notice": {
+        "const": "price-change"
+      }
+    }
+  },
+  "else": {
+    "not": {
+      "required": [
+        "pass_through"
+      ]
+    }
+  },
+  "$defs": {
+    "SupplyProduct": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "number": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "\\S"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "number"
+      ]
+    },
+    "EffectiveDate": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "format": "date"
+        },
+        "zone": {
+          "type": "string",
+          "const": "Europe/Berlin"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "date",
+        "zone"
+      ]
+    },
+    "SupplySector": {
+      "type": "string",
+      "enum": [
+        "electricity",
+        "gas",
+        "heat",
+        "water",
+        "charging",
+        "other"
+      ]
+    },
+    "PassThrough": {
+      "description": "Operator-confirmed, unchanged pass-through under § 41 Abs. 6 EnWG.",
+      "type": "string",
+      "enum": [
+        "vat-rate",
+        "aggregate-relief"
+      ]
+    },
+    "ProductExtensions": {
+      "type": "object",
+      "properties": {
+        "de.mako": {
+          "$ref": "#/$defs/NativeFact"
+        },
+        "energy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnergyLocation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "de.mako"
+      ]
+    },
+    "NativeFact": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "vertrag_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "customer_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "komp_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "malo_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sparte": {
+          "type": "string"
+        },
+        "current_product_code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "new_product_code": {
+          "type": "string"
+        },
+        "wirksamkeit": {
+          "type": "string",
+          "format": "date"
+        },
+        "vorlauf_tage": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "erforderliche_frist": {
+          "type": "string"
+        },
+        "fruehestens_wirksam": {
+          "type": "string",
+          "format": "date"
+        },
+        "frist_gewahrt": {
+          "type": "boolean"
+        },
+        "rechtsgrundlage": {
+          "type": "string"
+        },
+        "dokument_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "anlass": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "umfang": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PreisPosition"
+          }
+        },
+        "umfang_vollstaendig": {
+          "type": "boolean"
+        },
+        "sonderkuendigungsrecht": {
+          "$ref": "#/$defs/Sonderkuendigungsrecht"
+        }
+      },
+      "required": [
+        "type",
+        "vertrag_id",
+        "customer_id",
+        "komp_id",
+        "sparte",
+        "new_product_code",
+        "wirksamkeit",
+        "vorlauf_tage",
+        "erforderliche_frist",
+        "fruehestens_wirksam",
+        "frist_gewahrt",
+        "rechtsgrundlage",
+        "umfang",
+        "umfang_vollstaendig",
+        "sonderkuendigungsrecht"
+      ]
+    },
+    "PreisPosition": {
+      "description": "One price line as it changes.",
+      "type": "object",
+      "properties": {
+        "pass_through": {
+          "description": "Set only when this entire line is the unchanged statutory adjustment.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PassThrough"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bezeichnung": {
+          "type": "string"
+        },
+        "einheit": {
+          "type": "string"
+        },
+        "bisher": {
+          "type": "string"
+        },
+        "neu": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "bezeichnung",
+        "einheit",
+        "bisher",
+        "neu"
+      ]
+    },
+    "Sonderkuendigungsrecht": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "besteht": {
+              "type": "boolean",
+              "const": true
+            },
+            "rechtsgrundlage": {
+              "type": "string"
+            },
+            "wirksam_zum": {
+              "type": "string",
+              "format": "date"
+            },
+            "entgeltfrei": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "besteht",
+            "rechtsgrundlage",
+            "wirksam_zum",
+            "entgeltfrei"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "besteht": {
+              "type": "boolean",
+              "const": false
+            }
+          },
+          "required": [
+            "besteht"
+          ]
+        }
+      ]
+    },
+    "EnergyLocation": {
+      "type": "object",
+      "properties": {
+        "marktlokation": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "marktlokation"
+      ]
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.preisaenderung.ankuendigung.json",
+  "x-dataschema": "urn:open-utility-stack:product-notice:1"
+}

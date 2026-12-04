@@ -218,8 +218,8 @@ LOC+Z16+51238696781'\
 LOC+Z17+DE00056266802AO6G56M11SN51G21M24S'\
 RFF+Z13:55042'\
 NAD+Z07+++Mustermann:::::Z01'\
-NAD+Z08+++Mustermann:::::Z01+Musterstr. 1+Berlin+++DE'\
-NAD+Z05+++Mustermann:::::Z01+Musterstr. 1+Berlin+++DE'\
+NAD+Z08+++Mustermann:::::Z01+Musterstr. 1+Berlin++10115+DE'\
+NAD+Z05+++Mustermann:::::Z01+Musterstr. 1+Berlin++10115+DE'\
 UNT+15+MSG-001'\
 UNZ+1+WIM-NEG-001'";
 

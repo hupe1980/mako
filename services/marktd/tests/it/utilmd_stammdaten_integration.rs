@@ -119,6 +119,7 @@ async fn seed_rest(pool: &PgPool) {
             MSB,
             date!(2026 - 01 - 01),
             MsbDetails {
+                source: None,
                 rolle: Some(MsbRolle::Grundzustaendig),
                 grundlage: Some(MsbGrundlage::Vertrag),
                 gmsb_mp_id: Some(MSB),

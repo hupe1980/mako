@@ -14,14 +14,14 @@ use mako_gpke::wechselprozesse::SupplierChangeEvent;
 use mako_service::{ApiError, ApiResult};
 
 use super::CommandsApiState;
-use crate::as4_evidence::{As4Evidence, DeliveryKind, LieferbeginnLeg};
+use crate::as4_evidence::{As4Evidence, DeliveryKind, DeliveryLeg};
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub(super) struct LieferbeginnReceipts {
     /// The applicant's receipt for 55002 or 55078.
-    confirmation: Option<LieferbeginnLeg>,
+    confirmation: Option<DeliveryLeg>,
     /// The incumbent's receipt for 55037.
-    supplier_notice: Option<LieferbeginnLeg>,
+    supplier_notice: Option<DeliveryLeg>,
 }
 
 #[must_use = "use the decoded supplier change event"]
@@ -36,7 +36,7 @@ async fn confirmation_leg(
     parent: ProcessId,
     history: &[EventEnvelope],
     recipient: &str,
-) -> Result<Option<LieferbeginnLeg>, EngineError> {
+) -> Result<Option<DeliveryLeg>, EngineError> {
     let Some(event) = history
         .iter()
         .find(|e| e.event_type.as_ref() == "SupplierChangeAntwortGesendet")
@@ -55,7 +55,7 @@ async fn confirmation_leg(
         return Ok(None);
     }
     Ok(ledger
-        .lieferbeginn_leg(parent, pid.as_u32())
+        .delivery_leg(parent, pid.as_u32())
         .await?
         .filter(|leg| leg.cause_event_id == event.event_id && leg.recipient == recipient))
 }
@@ -157,7 +157,7 @@ pub(super) async fn get_receipts(
         .await
         .map_err(ApiError::internal)?;
     let supplier_notice = ledger
-        .lieferbeginn_leg(parent, 55_037)
+        .delivery_leg(parent, 55_037)
         .await
         .map_err(ApiError::internal)?;
     Ok(axum::Json(LieferbeginnReceipts {

@@ -75,5 +75,5 @@
     "neulieferant",
     "naechstmoeglicher_termin"
   ],
-  "$id": "https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.kuendigung-neulieferant.eingegangen.json"
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.kuendigung-neulieferant.eingegangen.json"
 }

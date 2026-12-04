@@ -91,6 +91,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 - **Owned deadlines.** A label outside the workflow's `DEADLINE_LABELS` is
   refused unless it is a delivery window. Deadlines are never cancelled, so
   `on_deadline` checks that the window is still open.
+- **Deadline history.** The originating event records each deadline's ID, label
+  and due instant. A firing that changes the process records the same ID. For an
+  inbound message, the event also retains the transport receipt key and time.
 - **Format versions coexist.** A process keeps the `WorkflowId` it was created
   with; `AdapterRegistry::uncovered_format_versions` names a format version no
   adapter covers.

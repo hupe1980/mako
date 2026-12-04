@@ -222,7 +222,7 @@ fn open_changelog_section(changelog: &str, version: &str) -> Option<String> {
     let top = &changelog[start..end];
     let mut out = String::with_capacity(changelog.len() + heading.len() + 2);
     out.push_str(&changelog[..start]);
-    if top.ends_with(UNRELEASED) {
+    if top == "## [Unreleased]" || top.ends_with(UNRELEASED) {
         out.push_str(&heading);
         out.push_str(&changelog[end..]);
     } else {
@@ -417,6 +417,17 @@ mod tests {
     use super::*;
 
     const PREAMBLE: &str = "# Changelog\n\nWhat changed.\n\n";
+
+    #[test]
+    fn unversioned_entries_ship_under_the_selected_release_number() {
+        let log = format!("{PREAMBLE}## [Unreleased]\n\n- webhook delivery\n");
+        assert_eq!(
+            open_changelog_section(&log, "0.50.0"),
+            Some(format!(
+                "{PREAMBLE}## [0.50.0] — unreleased\n\n- webhook delivery\n"
+            ))
+        );
+    }
 
     #[test]
     fn an_unreleased_top_section_is_relabelled() {

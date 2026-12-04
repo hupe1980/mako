@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.49.0"
+    "version": "0.50.0"
   },
   "paths": {
     "/api/v1/bilanzierungsgebiete/{eic}/mabis-zp": {
@@ -1294,6 +1294,33 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/v1/formula-obligations/{id}": {
+      "get": {
+        "tags": [
+          "malo"
+        ],
+        "operationId": "get_obligation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Original NB formula obligation"
+          },
+          "404": {
+            "description": "Unknown obligation"
           }
         }
       }
@@ -4568,7 +4595,7 @@
         "tags": [
           "partner"
         ],
-        "summary": "`GET /api/v1/partners/:gln`",
+        "summary": "`GET /api/v1/partners/:mp_id`",
         "operationId": "get_partner",
         "parameters": [
           {
@@ -4626,7 +4653,7 @@
         "tags": [
           "partner"
         ],
-        "summary": "`PUT /api/v1/partners/:gln`",
+        "summary": "`PUT /api/v1/partners/:mp_id`",
         "operationId": "put_partner",
         "parameters": [
           {
@@ -6477,6 +6504,19 @@
               ]
             },
             "example": "2025-04-01"
+          },
+          {
+            "name": "tranche_on",
+            "in": "query",
+            "description": "Resolve a Tranche ID to its confirmed parent on this assignment date.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "example": "2026-10-01"
           }
         ],
         "responses": {
@@ -10162,6 +10202,27 @@
         },
         "additionalProperties": false
       },
+      "UnmeasuredApplication": {
+        "type": "object",
+        "description": "Original supplier application awaiting its Tranchengröße.",
+        "required": [
+          "process_id",
+          "lf_mp_id",
+          "received_at"
+        ],
+        "properties": {
+          "lf_mp_id": {
+            "type": "string"
+          },
+          "process_id": {
+            "type": "string"
+          },
+          "received_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "UpsertGeraetRequest": {
         "type": "object",
         "description": "Request body for `PUT /api/v1/geraete/{geraet_id}`.",
@@ -10290,6 +10351,7 @@
           "malo_id",
           "lieferstatus",
           "zuordnungen",
+          "unmeasured_applications",
           "nb_mp_id",
           "version",
           "valid_from"
@@ -10327,6 +10389,13 @@
           "nb_mp_id": {
             "type": "string"
           },
+          "unmeasured_applications": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnmeasuredApplication"
+            },
+            "description": "Signed Anmeldungen awaiting their Tranchengröße."
+          },
           "valid_from": {
             "type": "string",
             "format": "date-time",
@@ -10352,6 +10421,7 @@
           "malo_id",
           "lieferstatus",
           "zuordnungen",
+          "unmeasured_applications",
           "nb_mp_id",
           "updated_at",
           "version"
@@ -10421,6 +10491,13 @@
           },
           "nb_mp_id": {
             "type": "string"
+          },
+          "unmeasured_applications": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnmeasuredApplication"
+            },
+            "description": "Signed Anmeldungen awaiting their Tranchengröße."
           },
           "updated_at": {
             "type": "string",
@@ -10562,6 +10639,14 @@
             "type": "string",
             "format": "decimal",
             "description": "The share in percent — `100` for an untranchierte Marktlokation."
+          },
+          "received_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Signed receipt time of the originating Strom Anmeldung."
           },
           "status": {
             "$ref": "#/components/schemas/Zuordnungsstatus"

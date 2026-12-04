@@ -45,7 +45,7 @@ use std::sync::Arc;
 
 use crate::{AnyMessage, Error, ParseConfig, registry::ReleaseRegistry};
 #[cfg(any_message)]
-use crate::{EdiEnergyReport, Release};
+use crate::{EdiEnergyMessage, EdiEnergyReport, Release};
 
 /// An explicit EDI@Energy processing context.
 ///
@@ -274,15 +274,7 @@ impl Platform {
         tracing::instrument(skip(self, message), fields(message_type = ?message.try_message_type()))
     )]
     pub fn validate(&self, message: &AnyMessage) -> Result<EdiEnergyReport, Error> {
-        let core = message
-            .message_core()
-            .ok_or_else(|| Error::UnknownMessageType {
-                raw_code: crate::error::sanitize_code(
-                    message.try_message_type().map_or("Unknown", |t| t.as_str()),
-                ),
-            })?;
-        let release = core.detect_release()?;
-        core.validate_against_with_semantic_and_registry(release, None, &self.registry)
+        self.validate_against(message, message.detect_release()?)
     }
 
     /// Validate `message` against an explicit `release`, using this platform's registry.
@@ -305,14 +297,7 @@ impl Platform {
         message: &AnyMessage,
         release: &Release,
     ) -> Result<EdiEnergyReport, Error> {
-        let core = message
-            .message_core()
-            .ok_or_else(|| Error::UnknownMessageType {
-                raw_code: crate::error::sanitize_code(
-                    message.try_message_type().map_or("Unknown", |t| t.as_str()),
-                ),
-            })?;
-        core.validate_against_with_semantic_and_registry(release, None, &self.registry)
+        message.validate_against_in(release, &self.registry)
     }
 
     /// A reference to the underlying [`ReleaseRegistry`].

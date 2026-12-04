@@ -256,6 +256,7 @@ async fn ahb_55001_lieferbeginn_validates_and_dispatches() {
         receiver: cmd_receiver,
         location_id: cmd_location,
         document_date: cmd_doc_date,
+        fixed_term: None,
         process_date: String::new(),
         transaktionsgrund: None, // not present in minimal fixture
         transaktionsgrund_ergaenzung: None,
@@ -683,6 +684,7 @@ async fn ahb_31001_invoic_validates_and_dispatches() {
 
     // Step 5: Build the execute command with authoritative AHB result (no bypass).
     let exec_cmd = InvoicCommand::ReceiveInvoic {
+        second_answer_due: None,
         pid: cmd_pid,
         sender: cmd_sender,
         recipient: cmd_recipient,

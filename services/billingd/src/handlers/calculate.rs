@@ -189,9 +189,7 @@ pub(super) async fn calculate(
 
     // A public-law Gebühr is issued as a Bescheid beside the supply invoice,
     // under one `billingRunId` — BR-O-11 ff. forbid the two on one e-invoice.
-    let (fee_charges, rated_charges): (Vec<_>, Vec<_>) = rated_charges
-        .into_iter()
-        .partition(|line| line["tax_category"] == "O");
+    let (fee_charges, rated_charges) = crate::rating::split_public_fees(rated_charges);
     let mut belege = crate::gebuehrenbescheid::trennen(result);
     crate::gebuehrenbescheid::eine_lauf_id(&mut belege);
     let bescheid = match belege.gebuehr.take() {

@@ -87,12 +87,16 @@ pub enum EsaWertebestellungEvent {
         gegenstand: Box<Bestellgegenstand>,
         /// Reference of the outbound REQOTE. The MSB's QUOTES echoes it in
         /// `RFF+AAV` (Zuordnungsschlüssel `ZG-T16`).
+        document_number: String,
+        /// UNH DE 0062 of this delivery.
         message_ref: MessageRef,
     },
     /// QUOTES 15003 Angebot received — the ESA may order until `bindungsfrist`.
     AngebotErhalten {
         /// Belegnummer of the inbound QUOTES. Our ORDERS 17007 must echo it in
         /// `RFF+AAG` (Zuordnungsschlüssel `ZG-T24`).
+        document_number: String,
+        /// UNH DE 0062 of this delivery.
         message_ref: MessageRef,
         /// End of the MSB's Bindungsfrist, resolved from the `DTM+273`
         /// duration against the day the Angebot arrived.
@@ -118,6 +122,8 @@ pub enum EsaWertebestellungEvent {
     /// has); the `E_0252` code behind them has no segment to ride.
     AnfrageAbgelehnt {
         /// Reference of the inbound QUOTES.
+        document_number: String,
+        /// UNH DE 0062 of this delivery.
         message_ref: MessageRef,
         /// `FTX+ACB` — the MSB's stated grounds.
         reason: String,
@@ -505,6 +511,40 @@ pub struct Ansprechpartner {
     pub kommunikation: String,
 }
 
+/// The REQOTE an MSB answers, reconstructed from the addressed QUOTES header.
+#[derive(Debug, Clone)]
+pub struct QuotedRequest {
+    /// Recipient of the QUOTES.
+    pub esa: MarktpartnerCode,
+    /// Issuer of the QUOTES.
+    pub msb: MarktpartnerCode,
+    /// Meldepunkt of the request.
+    pub location: String,
+    /// Original request document number.
+    pub document: String,
+}
+
+impl QuotedRequest {
+    fn verify(&self, state: &EsaWertebestellungState) -> Result<(), WorkflowError> {
+        let EsaWertebestellungState::AnfrageGesendet(data) = state else {
+            return Err(WorkflowError::invalid_state(
+                "AnfrageGesendet",
+                state.label(),
+            ));
+        };
+        if self.esa != data.esa
+            || self.msb != data.msb
+            || self.location != data.lokations_id
+            || self.document != data.anfrage_ref
+        {
+            return Err(WorkflowError::rejected(
+                "the offer does not answer this addressed REQOTE",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Commands for the ESA-origination workflow.
 #[derive(Clone)]
 pub enum EsaWertebestellungCommand {
@@ -523,6 +563,8 @@ pub enum EsaWertebestellungCommand {
         /// level before anything leaves the system.
         gegenstand: Box<Bestellgegenstand>,
         /// Belegnummer of the outbound REQOTE.
+        document_number: String,
+        /// UNH DE 0062 of this delivery.
         message_ref: MessageRef,
         /// Übertragungszeitpunkt of this outbound REQOTE — the instant the 5-WT
         /// Angebot window is measured from. An input rather than a clock read:
@@ -535,7 +577,11 @@ pub enum EsaWertebestellungCommand {
     },
     /// QUOTES 15003 Angebot received (UC 4.1 Nr. 2).
     ReceiveAngebot {
+        /// The original request this answer addresses.
+        request: QuotedRequest,
         /// Belegnummer of the inbound QUOTES.
+        document_number: String,
+        /// UNH DE 0062 of this delivery.
         message_ref: MessageRef,
         /// End of the MSB's Bindungsfrist.
         bindungsfrist: OffsetDateTime,
@@ -546,7 +592,11 @@ pub enum EsaWertebestellungCommand {
     },
     /// QUOTES 15003 with no priced position — the MSB will not deliver.
     ReceiveAnfrageAblehnung {
+        /// The original request this refusal addresses.
+        request: QuotedRequest,
         /// Belegnummer of the inbound QUOTES.
+        document_number: String,
+        /// UNH DE 0062 of this delivery.
         message_ref: MessageRef,
         /// `FTX+ACB` — the grounds the MSB stated.
         reason: Option<String>,
@@ -760,14 +810,15 @@ impl Workflow for EsaWertebestellungWorkflow {
                 ebene,
                 lokations_id,
                 gegenstand,
-                message_ref,
+                document_number,
+                message_ref: _,
             } => S::AnfrageGesendet(Box::new(EsaWertebestellungData {
                 esa: esa.clone(),
                 msb: msb.clone(),
                 ebene: *ebene,
                 lokations_id: lokations_id.clone(),
                 gegenstand: gegenstand.clone(),
-                anfrage_ref: message_ref.as_str().to_owned(),
+                anfrage_ref: document_number.clone(),
                 angebot_ref: None,
                 bestellung_ref: None,
                 stornierung_ref: None,
@@ -779,14 +830,15 @@ impl Workflow for EsaWertebestellungWorkflow {
                 letzte_antwort: None,
             })),
             E::AngebotErhalten {
-                message_ref,
+                document_number,
+                message_ref: _,
                 bindungsfrist,
                 fruehester_start,
                 angebot,
             } => match state {
                 S::AnfrageGesendet(mut data) => {
                     // The ORDERS 17007 must echo this Belegnummer in `RFF+AAG`.
-                    data.angebot_ref = Some(message_ref.as_str().to_owned());
+                    data.angebot_ref = Some(document_number.clone());
                     data.fruehester_start = *fruehester_start;
                     data.angebot.clone_from(angebot);
                     S::AngebotErhalten {
@@ -968,6 +1020,7 @@ impl Workflow for EsaWertebestellungWorkflow {
                 "ORDCHG" => PendingOutbox::typed(
                     data.msb.as_str(),
                     &mako_engine::payload::OrdchgPayload {
+                        document_code: None,
                         pid: Some(pid.as_u32()),
                         sender,
                         message_ref,
@@ -1007,6 +1060,7 @@ impl Workflow for EsaWertebestellungWorkflow {
                     pid: Some(pid.as_u32()),
                     sender,
                     receiver: Some(data.msb.as_str().to_owned()),
+                    document_id: Some(data.anfrage_ref.clone()),
                     message_ref,
                     location: Some(data.lokations_id.clone()),
                     wunschtermin: Some(data.gegenstand.wunschtermin.to_string()),
@@ -1052,6 +1106,7 @@ impl Workflow for EsaWertebestellungWorkflow {
                 ebene,
                 lokations_id,
                 gegenstand,
+                document_number,
                 message_ref,
                 gesendet_am,
                 ansprechpartner,
@@ -1079,7 +1134,7 @@ impl Workflow for EsaWertebestellungWorkflow {
                     ebene,
                     lokations_id: lokations_id.clone(),
                     gegenstand: gegenstand.clone(),
-                    anfrage_ref: message_ref.as_str().to_owned(),
+                    anfrage_ref: document_number.clone(),
                     angebot_ref: None,
                     bestellung_ref: None,
                     stornierung_ref: None,
@@ -1107,6 +1162,7 @@ impl Workflow for EsaWertebestellungWorkflow {
                         ebene,
                         lokations_id,
                         gegenstand,
+                        document_number,
                         message_ref,
                     }],
                     outbox: vec![outbox],
@@ -1115,17 +1171,14 @@ impl Workflow for EsaWertebestellungWorkflow {
             }
 
             C::ReceiveAngebot {
+                request,
+                document_number,
                 message_ref,
                 bindungsfrist,
                 fruehester_start,
                 angebot,
             } => {
-                if !matches!(state, S::AnfrageGesendet(_)) {
-                    return Err(WorkflowError::invalid_state(
-                        "AnfrageGesendet",
-                        state.label(),
-                    ));
-                }
+                request.verify(state)?;
                 // An offer is a **priced** position: `SG31 PRI` is Muss inside
                 // the `SG27 LIN` block and the OBIS list says which registers
                 // will arrive. A 15003 carrying neither is the MSB declining,
@@ -1146,6 +1199,7 @@ impl Workflow for EsaWertebestellungWorkflow {
                 }
                 Ok(WorkflowOutput {
                     events: vec![E::AngebotErhalten {
+                        document_number,
                         message_ref,
                         bindungsfrist,
                         fruehester_start,
@@ -1157,16 +1211,14 @@ impl Workflow for EsaWertebestellungWorkflow {
             }
 
             C::ReceiveAnfrageAblehnung {
+                request,
+                document_number,
                 message_ref,
                 reason,
             } => {
-                if !matches!(state, S::AnfrageGesendet(_)) {
-                    return Err(WorkflowError::invalid_state(
-                        "AnfrageGesendet",
-                        state.label(),
-                    ));
-                }
+                request.verify(state)?;
                 Ok(WorkflowOutput::events(vec![E::AnfrageAbgelehnt {
+                    document_number,
                     message_ref,
                     reason: reason.unwrap_or_else(|| {
                         "QUOTES 15003 ohne bepreiste Position — der MSB nennt keine Gründe"

@@ -253,6 +253,8 @@ pub enum WertebestellungEvent {
         /// Messprodukt, Wunschtermin and Abo mode the ESA asked for.
         gegenstand: Box<Bestellgegenstand>,
         /// Belegnummer of the inbound REQOTE — our QUOTES echoes it in `RFF+AAV`.
+        document_number: String,
+        /// UNH DE 0062 of this delivery.
         message_ref: MessageRef,
         /// AS4 acknowledgement that starts the 5 WT Angebot window.
         quittung: Zustellquittung,
@@ -260,6 +262,8 @@ pub enum WertebestellungEvent {
     /// UC 4.1 Nr. 2 — QUOTES Angebot sent to the ESA.
     AngebotAbgegeben {
         /// Reference of the outbound QUOTES.
+        document_number: String,
+        /// UNH DE 0062 of this delivery.
         message_ref: MessageRef,
         /// End of the MSB's own Bindungsfrist, which bounds the Bestellung.
         #[serde(with = "time::serde::rfc3339")]
@@ -718,6 +722,8 @@ pub enum WertebestellungCommand {
         /// Messprodukt, Wunschtermin and Abo mode extracted from the REQOTE.
         gegenstand: Box<Bestellgegenstand>,
         /// EDIFACT message reference.
+        document_number: String,
+        /// UNH DE 0062 of this delivery.
         message_ref: MessageRef,
         /// AS4 acknowledgement of the inbound message.
         quittung: Zustellquittung,
@@ -732,6 +738,8 @@ pub enum WertebestellungCommand {
     SendAngebot {
         /// Belegnummer of the outbound QUOTES — the ESA's ORDERS echoes it in
         /// `RFF+AAG`.
+        document_number: String,
+        /// UNH DE 0062 of this delivery.
         message_ref: MessageRef,
         /// End of the MSB's Bindungsfrist.
         bindungsfrist: OffsetDateTime,
@@ -1002,7 +1010,8 @@ impl Workflow for WimWertebestellungWorkflow {
                 ebene,
                 lokations_id,
                 gegenstand,
-                message_ref,
+                document_number,
+                message_ref: _,
                 ..
             } => S::AnfrageEingegangen(Box::new(WertebestellungData {
                 esa: esa.clone(),
@@ -1010,7 +1019,7 @@ impl Workflow for WimWertebestellungWorkflow {
                 ebene: *ebene,
                 lokations_id: lokations_id.clone(),
                 gegenstand: gegenstand.clone(),
-                anfrage_ref: Some(message_ref.as_str().to_owned()),
+                anfrage_ref: Some(document_number.clone()),
                 angebot_ref: None,
                 bestellung_ref: None,
                 inbound_order_ref: None,
@@ -1024,11 +1033,12 @@ impl Workflow for WimWertebestellungWorkflow {
             })),
             E::AngebotAbgegeben {
                 bindungsfrist,
-                message_ref,
+                document_number,
+                message_ref: _,
             } => match state {
                 S::AnfrageEingegangen(mut data) => {
                     // The ESA's ORDERS 17007 will echo this in `RFF+AAG`.
-                    data.angebot_ref = Some(message_ref.as_str().to_owned());
+                    data.angebot_ref = Some(document_number.clone());
                     // `E_0256` Prüfschritt 1 asks about this one state later.
                     data.bindungsfrist = Some(*bindungsfrist);
                     S::AngebotAbgegeben {
@@ -1403,6 +1413,7 @@ impl Workflow for WimWertebestellungWorkflow {
                 ebene,
                 lokations_id,
                 gegenstand,
+                document_number,
                 message_ref,
                 quittung,
                 consent_block,
@@ -1428,9 +1439,9 @@ impl Workflow for WimWertebestellungWorkflow {
                     let outbox = quotes_ablehnung(
                         &msb,
                         &esa,
-                        Some(message_ref.as_str()),
+                        None,
                         &lokations_id,
-                        Some(message_ref.as_str()),
+                        Some(&document_number),
                         reason.clone(),
                     );
                     return Ok(WorkflowOutput::with_outbox(
@@ -1446,9 +1457,9 @@ impl Workflow for WimWertebestellungWorkflow {
                     let outbox = quotes_ablehnung(
                         &msb,
                         &esa,
-                        Some(message_ref.as_str()),
+                        None,
                         &lokations_id,
-                        Some(message_ref.as_str()),
+                        Some(&document_number),
                         e.to_string(),
                     );
                     return Ok(WorkflowOutput::with_outbox(
@@ -1470,7 +1481,7 @@ impl Workflow for WimWertebestellungWorkflow {
                         ebene,
                         lokations_id: lokations_id.clone(),
                         gegenstand: gegenstand.clone(),
-                        anfrage_ref: Some(message_ref.as_str().to_owned()),
+                        anfrage_ref: Some(document_number.clone()),
                         angebot_ref: None,
                         bestellung_ref: None,
                         inbound_order_ref: None,
@@ -1491,6 +1502,7 @@ impl Workflow for WimWertebestellungWorkflow {
                         ebene,
                         lokations_id,
                         gegenstand,
+                        document_number,
                         message_ref,
                         quittung,
                     }],
@@ -1500,6 +1512,7 @@ impl Workflow for WimWertebestellungWorkflow {
             }
 
             C::SendAngebot {
+                document_number,
                 message_ref,
                 bindungsfrist,
                 fruehester_start,
@@ -1571,6 +1584,7 @@ impl Workflow for WimWertebestellungWorkflow {
                         receiver: Some(data.esa.as_str().to_owned()),
                         location: Some(data.lokations_id.clone()),
                         message_ref: Some(message_ref.as_str().to_owned()),
+                        document_id: Some(document_number.clone()),
                         // `RFF+AAV` — the REQOTE this answers (`ZG-T16`).
                         korrelation_ref: data.anfrage_ref.clone(),
                         bindungsfrist_tage: u32::try_from(bindungsfrist_tage).ok(),
@@ -1585,6 +1599,7 @@ impl Workflow for WimWertebestellungWorkflow {
                 );
                 Ok(WorkflowOutput {
                     events: vec![E::AngebotAbgegeben {
+                        document_number,
                         message_ref,
                         bindungsfrist,
                     }],

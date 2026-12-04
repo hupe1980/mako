@@ -195,9 +195,9 @@ dependencies = [
 
 [[package]]
 name = "billing"
-version = "0.17.0"
+version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4422249c8d367ec4d5f0dcb46991240224cc6a2095900e6533642951ed2a0d6a"
+checksum = "f89fc6db8b9502da3ce7fdadb5c03175db5081c1fbf65ddedb307f181f167b63"
 dependencies = [
  "rust_decimal",
  "serde",
@@ -545,7 +545,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "edi-energy"
-version = "0.49.0"
+version = "0.50.0"
 dependencies = [
  "edifact",
  "rubo4e",
@@ -577,9 +577,9 @@ dependencies = [
 
 [[package]]
 name = "edifact"
-version = "0.20.0"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7b43453d204faa251573f39a83df6e4d9643a4e2884496786767274356f3cff"
+checksum = "df4d8a3716886d11bb5b0a55556f434a1db8633df75aec9b2665d7099df01ee6"
 dependencies = [
  "edifact-derive",
  "memchr",
@@ -590,9 +590,9 @@ dependencies = [
 
 [[package]]
 name = "edifact-derive"
-version = "0.20.0"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02e55844b72b119220703f56df5472109680e222b448a15668179b2f0118a069"
+checksum = "f641601e02d698cff1f08565cf04e861cc4f2568f87fd60326d41273d789ca0f"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -601,7 +601,7 @@ dependencies = [
 
 [[package]]
 name = "eeg-billing"
-version = "0.49.0"
+version = "0.50.0"
 dependencies = [
  "billing",
  "grid-billing",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "energy-billing"
-version = "0.49.0"
+version = "0.50.0"
 dependencies = [
  "bigdecimal",
  "billing",
@@ -824,7 +824,7 @@ dependencies = [
 
 [[package]]
 name = "grid-billing"
-version = "0.49.0"
+version = "0.50.0"
 dependencies = [
  "billing",
  "rust_decimal",
@@ -1119,7 +1119,7 @@ dependencies = [
 
 [[package]]
 name = "mako-engine"
-version = "0.49.0"
+version = "0.50.0"
 dependencies = [
  "mako-fristen",
  "rand 0.10.4",
@@ -1136,7 +1136,7 @@ dependencies = [
 
 [[package]]
 name = "mako-fristen"
-version = "0.49.0"
+version = "0.50.0"
 dependencies = [
  "time",
  "time-tz",

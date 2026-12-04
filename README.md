@@ -22,7 +22,7 @@ Check EDIFACT against imported BDEW profiles, see which field triggered an APERA
 
 | Layer | What it is |
 |---|---|
-| **Protocol** | `edi-energy`, `dvgw-edi`, `redispatch-xml`, `entsoe-edi` formats · `mako-engine` runtime · `makod` — 83 workflows over 499 Prüfidentifikatoren, AS4 with mutual TLS |
+| **Protocol** | `edi-energy`, `dvgw-edi`, `redispatch-xml`, `entsoe-edi` formats · `mako-engine` runtime · `makod` — 85 workflows over 501 Prüfidentifikatoren, AS4 with mutual TLS and receipt-based deadlines |
 | **Market data** | `mako-markt` · `marktd` hub: master data, registries, Referenzreihen, durable CloudEvents fan-out |
 | **Settlement & billing** | `grid-billing` + `netzbilanzd` · `eeg-billing` + `einsd` · `energy-billing` + `billingd` |
 | **Customer** | `vertragd` contracts and online Vertragsschluss · `productd` catalogue · `accountingd` ledger · `outputd` documents · `portald` portal |
@@ -157,12 +157,12 @@ Each crate's README carries its scope, PIDs and regulatory sources.
 ## Services
 
 Find routes, configuration and deployment details in the service guides.
-The HTTP API catalog lists the services with a published OpenAPI 3.1 document.
-[Service guides](https://hupe1980.github.io/mako/docs/services/) · [HTTP APIs](https://hupe1980.github.io/mako/docs/reference/api/)
+The API and event catalogs list the HTTP operations and the schemas used by webhook subscribers.
+[Service guides](https://hupe1980.github.io/mako/docs/services/) · [HTTP APIs](https://hupe1980.github.io/mako/docs/reference/api/) · [Event schemas](https://hupe1980.github.io/mako/docs/reference/events/)
 
 | Service | Port | Role | Purpose |
 |---|---|---|---|
-| [`makod`](services/makod/) | `:8080` · `:4080` · `:8090` | All | Protocol daemon — 83 workflows over 499 Prüfidentifikatoren, AS4 · REST · iMS |
+| [`makod`](services/makod/) | `:8080` · `:4080` · `:8090` | All | Protocol daemon — 85 workflows over 501 Prüfidentifikatoren, AS4 · REST · iMS |
 | [`marktd`](services/marktd/) | `:8180` | All | Market data hub — MaLo/MeLo, Versorgungsstatus, registries, Zuordnungsermächtigungen, Referenzreihen, CloudEvents fan-out |
 | [`processd`](services/processd/) | `:8580` | NB · LF · MSB | Answers the Entscheidungsbäume and escalates what it cannot decide; process KPIs, Fristen, the § 7a Abs. 5 EnWG report, the Sperrauftrag queue |
 | [`edmd`](services/edmd/) | `:8380` | All | Energy data management — MSCONS, Zählerstandsgang, quality scoring, Ablesesteuerung, tiered store · 19 MCP tools |

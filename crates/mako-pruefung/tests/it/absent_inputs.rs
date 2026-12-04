@@ -934,6 +934,7 @@ mod nb {
 
     fn versorgung(status: LieferStatus, lf: Option<&str>) -> VersorgungsStatusRecord {
         VersorgungsStatusRecord {
+            unmeasured_applications: vec![],
             malo_id: "51238696012".parse().expect("valid MaLo"),
             lieferstatus: status,
             zuordnungen: lf

@@ -249,7 +249,7 @@ pub fn parse(input: &[u8]) -> Result<AnyMessage, Error> {
     parse_with_registry(
         input,
         ParseConfig::default(),
-        crate::registry::ReleaseRegistry::global(),
+        crate::registry::ReleaseRegistry::global_arc(),
     )
 }
 
@@ -310,7 +310,7 @@ fn peek_decimal_mark<R: Read>(reader: R) -> (char, BufReader<R>) {
 pub(crate) fn parse_with_registry(
     input: &[u8],
     config: ParseConfig,
-    registry: &crate::registry::ReleaseRegistry,
+    registry: &std::sync::Arc<crate::registry::ReleaseRegistry>,
 ) -> Result<AnyMessage, Error> {
     let cfg = config.to_reader_config();
     let decimal_mark = crate::decimal::una_decimal_mark(input);
@@ -563,7 +563,7 @@ impl Parser {
         parse_with_registry(
             input,
             self.config,
-            crate::registry::ReleaseRegistry::global(),
+            crate::registry::ReleaseRegistry::global_arc(),
         )
     }
 
@@ -588,7 +588,7 @@ impl Parser {
             .map_err(Error::Parse)?;
         dispatch_message_in(
             segments,
-            crate::registry::ReleaseRegistry::global(),
+            crate::registry::ReleaseRegistry::global_arc(),
             self.config.reference_date,
             decimal_mark,
         )
@@ -693,13 +693,11 @@ impl Parser {
         &self,
         reader: impl Read,
     ) -> Result<crate::interchange::InterchangeHeader, Error> {
-        let reader_cfg = self.config.to_reader_config();
-        let decoded = edifact::decode_reader(BufReader::new(reader)).map_err(Error::Parse)?;
-        let segments: Vec<OwnedSegment> =
-            from_bufread_with_config(BufReader::new(decoded), reader_cfg)
-                .collect::<Result<_, _>>()
-                .map_err(Error::Parse)?;
-        parse_interchange_header_from_segments(&segments)
+        let (header, _) =
+            edifact::InterchangeHeader::read_from(reader, &self.config.to_reader_config())?;
+        Ok(crate::interchange::InterchangeHeader::from_edifact_header(
+            header,
+        ))
     }
 
     /// Fully parse an EDIFACT interchange into a `ParsedInterchange`, materialising
@@ -846,39 +844,13 @@ impl Iterator for InterchangeIter {
 fn parse_interchange_header_from_segments(
     segments: &[OwnedSegment],
 ) -> Result<crate::interchange::InterchangeHeader, Error> {
-    use crate::interchange::InterchangeHeader;
+    use edifact::SegmentSliceExt as _;
     let unb = segments
-        .iter()
-        .find(|s| s.tag == "UNB")
+        .first_tag("UNB")
         .ok_or(Error::MissingSegment("UNB"))?;
-
-    let syntax_id = unb.component_str(0, 0).unwrap_or("UNOC").to_owned();
-    let syntax_version: u8 = unb
-        .component_str(0, 1)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(3);
-    let sender_id = unb.component_str(1, 0).unwrap_or("").to_owned();
-    let sender_qualifier = unb.component_str(1, 1).unwrap_or("").to_owned();
-    let receiver_id = unb.component_str(2, 0).unwrap_or("").to_owned();
-    let receiver_qualifier = unb.component_str(2, 1).unwrap_or("").to_owned();
-    let transmission_datetime = parse_unb_datetime(
-        unb.component_str(3, 0).unwrap_or(""),
-        unb.component_str(3, 1).unwrap_or(""),
-    );
-    let control_ref = unb.element_str(4).unwrap_or("").to_owned();
-    let test_indicator = unb.element_str(10).is_some_and(|v| v.trim() == "1");
-
-    Ok(InterchangeHeader {
-        sender_id: sender_id.into_boxed_str(),
-        sender_qualifier: sender_qualifier.into_boxed_str(),
-        receiver_id: receiver_id.into_boxed_str(),
-        receiver_qualifier: receiver_qualifier.into_boxed_str(),
-        transmission_datetime,
-        control_ref: control_ref.into_boxed_str(),
-        syntax_id: syntax_id.into_boxed_str(),
-        syntax_version,
-        test_indicator,
-    })
+    Ok(crate::interchange::InterchangeHeader::from_edifact_header(
+        edifact::InterchangeHeader::parse(unb)?,
+    ))
 }
 
 /// Core implementation: parse UNB+UNZ envelope and all messages from a flat segment list.
@@ -936,65 +908,14 @@ fn parse_interchange_full_from_segments_with_registry(
     config: &ParseConfig,
     registry: std::sync::Arc<crate::registry::ReleaseRegistry>,
 ) -> Result<crate::interchange::ParsedInterchange, Error> {
-    use crate::interchange::{InterchangeHeader, MessageEnvelope, ParsedInterchange};
-
-    // ── Parse UNB ──────────────────────────────────────────────────────────────
-    let unb = segments
-        .iter()
-        .find(|s| s.tag == "UNB")
-        .ok_or(Error::MissingSegment("UNB"))?;
-
-    // S001: syntax identifier composite — components: [syntax_id, syntax_version]
-    let syntax_id = unb.component_str(0, 0).unwrap_or("UNOC").to_owned();
-    let syntax_version: u8 = unb
-        .component_str(0, 1)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(3);
-
-    // S002 sender — [0004 identification, 0007 qualifier, 0008 reverse routing].
-    // The qualifier is the *second* component (ISO 9735-1 S002); the third is
-    // the reverse-routing address, which BDEW interchanges omit.
-    let sender_id = unb.component_str(1, 0).unwrap_or("").to_owned();
-    let sender_qualifier = unb.component_str(1, 1).unwrap_or("").to_owned();
-
-    // S003 receiver — [0010 identification, 0007 qualifier, 0014 routing].
-    let receiver_id = unb.component_str(2, 0).unwrap_or("").to_owned();
-    let receiver_qualifier = unb.component_str(2, 1).unwrap_or("").to_owned();
-
-    // S004: date+time of preparation — components: [date (YYMMDD), time (HHMM)]
-    let transmission_datetime = parse_unb_datetime(
-        unb.component_str(3, 0).unwrap_or(""),
-        unb.component_str(3, 1).unwrap_or(""),
-    );
-
-    // DE 0020: interchange control reference
-    let control_ref = unb.element_str(4).unwrap_or("").to_owned();
-
+    use crate::interchange::{MessageEnvelope, ParsedInterchange};
+    let header = parse_interchange_header_from_segments(&segments)?;
     #[cfg(feature = "tracing")]
     let _span = tracing::debug_span!(
-        "parse_interchange",
-        sender = %sender_id,
-        receiver = %receiver_id,
-        control_ref = %control_ref,
-        segment_count = segments.len(),
+        "parse_interchange", sender = %header.sender_id, receiver = %header.receiver_id,
+        control_ref = %header.control_ref, segment_count = segments.len(),
     )
     .entered();
-
-    // DE 0035: test indicator.  "1" = test message; absent or any other value = production.
-    // Per Allgemeine Festlegungen V6.1d Kap. 3: test messages must not be processed as production.
-    let test_indicator = unb.element_str(10).is_some_and(|v| v.trim() == "1");
-
-    let header = InterchangeHeader {
-        sender_id: sender_id.into_boxed_str(),
-        sender_qualifier: sender_qualifier.into_boxed_str(),
-        receiver_id: receiver_id.into_boxed_str(),
-        receiver_qualifier: receiver_qualifier.into_boxed_str(),
-        transmission_datetime,
-        control_ref: control_ref.into_boxed_str(),
-        syntax_id: syntax_id.into_boxed_str(),
-        syntax_version,
-        test_indicator,
-    };
 
     // ── Parse UNZ ─────────────────────────────────────────────────────────────
     let unz_seg = segments.iter().rfind(|s| s.tag == "UNZ");
@@ -1065,74 +986,13 @@ fn parse_interchange_full_from_segments_with_registry(
     })
 }
 
-/// Parse a UNB S004 date+time into an `OffsetDateTime`.
-///
-/// EDIFACT date format: `YYMMDD` or `YYYYMMDD`; time format: `HHMM` or `HHMMSS`.
-///
-/// Digits are verified before anything is sliced: these strings come from the
-/// wire, and a byte-index split like `&date[0..2]` panics inside a multi-byte
-/// character — `"aé345"` is six bytes and takes the `YYMMDD` branch.
-pub(crate) fn parse_unb_datetime(date: &str, time: &str) -> Option<time::OffsetDateTime> {
-    use time::{Date, Month, PrimitiveDateTime, Time, UtcOffset};
-
-    fn digits(s: &str, len: usize) -> Option<&str> {
-        (s.len() == len && s.bytes().all(|b| b.is_ascii_digit())).then_some(s)
-    }
-
-    let (year, month_n, day) = match date.len() {
-        // YYMMDD — YY is 20YY, which BDEW interchanges have used since 2000.
-        6 => {
-            let d = digits(date, 6)?;
-            (
-                2000 + d[0..2].parse::<i32>().ok()?,
-                d[2..4].parse::<u8>().ok()?,
-                d[4..6].parse::<u8>().ok()?,
-            )
-        }
-        8 => {
-            let d = digits(date, 8)?;
-            (
-                d[0..4].parse::<i32>().ok()?,
-                d[4..6].parse::<u8>().ok()?,
-                d[6..8].parse::<u8>().ok()?,
-            )
-        }
-        _ => return None,
-    };
-
-    let d = Date::from_calendar_date(year, Month::try_from(month_n).ok()?, day).ok()?;
-
-    let (hh, mi, ss) = match time.len() {
-        4 => {
-            let t = digits(time, 4)?;
-            (
-                t[0..2].parse::<u8>().ok()?,
-                t[2..4].parse::<u8>().ok()?,
-                0u8,
-            )
-        }
-        6 => {
-            let t = digits(time, 6)?;
-            (
-                t[0..2].parse::<u8>().ok()?,
-                t[2..4].parse::<u8>().ok()?,
-                t[4..6].parse::<u8>().ok()?,
-            )
-        }
-        _ => return None,
-    };
-
-    let t = Time::from_hms(hh, mi, ss).ok()?;
-    Some(PrimitiveDateTime::new(d, t).assume_offset(UtcOffset::UTC))
-}
-
 // ── Dispatch ─────────────────────────────────────────────────────────────────
 
 /// Inspect the UNH segment and dispatch to the correct [`AnyMessage`] variant,
 /// using the provided registry to look up PID source strategies.
 pub(crate) fn dispatch_message(
     segments: Vec<OwnedSegment>,
-    registry: &crate::registry::ReleaseRegistry,
+    registry: &std::sync::Arc<crate::registry::ReleaseRegistry>,
 ) -> Result<AnyMessage, Error> {
     dispatch_message_on_date(segments, registry, None)
 }
@@ -1141,7 +1001,7 @@ pub(crate) fn dispatch_message(
 /// ([`crate::una_decimal_mark`]) on the message.
 pub(crate) fn dispatch_message_in(
     segments: Vec<OwnedSegment>,
-    registry: &crate::registry::ReleaseRegistry,
+    registry: &std::sync::Arc<crate::registry::ReleaseRegistry>,
     reference_date: Option<time::Date>,
     decimal_mark: char,
 ) -> Result<AnyMessage, Error> {
@@ -1153,28 +1013,23 @@ pub(crate) fn dispatch_message_in(
 /// `dispatch_message`, recording the date `validate()` will resolve profiles at.
 pub(crate) fn dispatch_message_on_date(
     segments: Vec<OwnedSegment>,
-    registry: &crate::registry::ReleaseRegistry,
+    registry: &std::sync::Arc<crate::registry::ReleaseRegistry>,
     reference_date: Option<time::Date>,
 ) -> Result<AnyMessage, Error> {
     // Locate the UNH segment (always the second segment after UNB).
     // Extract all needed strings before releasing the borrow so `segments` can
     // be moved into the concrete message constructor below.
     let (message_ref, msg_type_code, assoc_code) = {
+        use edifact::SegmentSliceExt as _;
         let unh = segments
-            .iter()
-            .find(|s| s.tag == "UNH")
+            .first_tag("UNH")
             .ok_or(Error::MissingSegment("UNH"))?;
-
-        let message_ref = unh.element_str(0).unwrap_or_default().to_owned();
-        // S009 composite — element 1:
-        //   component 0: DE 0065 — message type (e.g. "UTILMD")
-        //   component 4: DE 0057 — association assigned code (e.g. "5.5.3a")
-        let msg_type_code = unh
-            .component_str(1, 0)
-            .ok_or(Error::MalformedSegment("UNH"))?
-            .to_owned();
-        let assoc_code = unh.component_str(1, 4).unwrap_or_default().to_owned();
-        (message_ref, msg_type_code, assoc_code)
+        let id = edifact::parse_unh(unh)?;
+        (
+            id.message_ref.to_owned(),
+            id.message_type.to_owned(),
+            id.association_code.to_owned(),
+        )
     };
 
     // Shared with the envelope-only routing path and the typed-message path, so
@@ -1224,6 +1079,10 @@ pub(crate) fn dispatch_message_on_date(
         assoc_code,
         pruefidentifikator,
     )?;
+    #[cfg(any_message)]
+    if let Some(core) = message.message_core_mut() {
+        core.registry = Some(std::sync::Arc::clone(registry));
+    }
     if let Some(date) = reference_date {
         message.set_reference_date(date);
     }
@@ -1424,30 +1283,25 @@ fn dispatch_by_type(
 }
 
 #[cfg(test)]
-mod unb_datetime_tests {
-    use super::parse_unb_datetime;
-    use time::macros::datetime;
-
+mod unb_header_tests {
+    use super::*;
     #[test]
-    fn parses_both_edifact_widths() {
+    fn header_only_checks_the_syntax_and_preparation_time_without_reading_the_body() {
+        let parser = Parser::new();
+        let header = parser
+            .parse_interchange_header(&b"UNB+UNOC:3+S+R+260101:0900+1'UNH+?"[..])
+            .unwrap();
         assert_eq!(
-            parse_unb_datetime("260101", "0900"),
-            Some(datetime!(2026-01-01 09:00 UTC))
+            header.transmission_datetime,
+            Some(time::macros::datetime!(2026-01-01 09:00 UTC))
         );
-        assert_eq!(
-            parse_unb_datetime("20260101", "090059"),
-            Some(datetime!(2026-01-01 09:00:59 UTC))
-        );
-    }
-
-    /// A hostile `UNB` must be rejected, not panic the parser.
-    #[test]
-    fn non_ascii_and_malformed_values_are_rejected() {
-        // Six *bytes*, but a character boundary sits inside `[0..2]`.
-        assert_eq!(parse_unb_datetime("aé345", "0900"), None);
-        assert_eq!(parse_unb_datetime("260101", "ü900"), None);
-        assert_eq!(parse_unb_datetime("261301", "0900"), None, "month 13");
-        assert_eq!(parse_unb_datetime("260101", "2500"), None, "hour 25");
-        assert_eq!(parse_unb_datetime("", ""), None);
+        for head in [
+            "UNB++S+R+260101:0900+1'",
+            "UNB+UNOC:X+S+R+260101:0900+1'",
+            "UNB+UNOC:3+S+R+261301:0900+1'",
+            "UNB+UNOC:3+S+R+260101:2500+1'",
+        ] {
+            assert!(parser.parse_interchange_header(head.as_bytes()).is_err());
+        }
     }
 }

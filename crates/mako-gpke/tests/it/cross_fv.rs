@@ -236,6 +236,7 @@ async fn cross_fv_response_accepted_on_fv_start_process() {
             receiver: MarktpartnerCode::new(NB_ID),
             location_id: MaLo::new(MALO_ID),
             document_date: "20250115".to_owned(),
+            fixed_term: None,
             process_date: "20250201".to_owned(),
             message_ref: MessageRef::new(anfrage_ref),
             validation_passed: anfrage_report.is_valid(),
@@ -308,11 +309,12 @@ async fn cross_fv_response_accepted_on_fv_start_process() {
     let antwort_ref = "CROSS-FV-ANTWORT-001";
 
     // NB sends acceptance — this cancels the APERAK deadline.
-    let obligations = Vec::new();
+
     nb.run(
         SupplierChangeCommand::SendAntwort {
             antwort: nb_antwort(true, None),
-            obligations,
+            obligations: vec![],
+            displacements: None,
             lfa_lieferende: None,
         },
         RunOptions::system(),
@@ -490,6 +492,7 @@ async fn cross_fv_s2_2_response_accepted_on_s2_1_process() {
             receiver: MarktpartnerCode::new(NB_ID),
             location_id: MaLo::new(MALO_ID),
             document_date: "20250115".to_owned(),
+            fixed_term: None,
             process_date: "20250201".to_owned(),
             message_ref: MessageRef::new(anfrage_ref),
             validation_passed: anfrage_report.is_valid(),
@@ -524,11 +527,11 @@ async fn cross_fv_s2_2_response_accepted_on_s2_1_process() {
 
     // ── Step 2: NB sends acceptance ───────────────────────────────────────────
 
-    let obligations = Vec::new();
     nb.run(
         SupplierChangeCommand::SendAntwort {
             antwort: nb_antwort(true, None),
-            obligations,
+            obligations: vec![],
+            displacements: None,
             lfa_lieferende: None,
         },
         RunOptions::system(),

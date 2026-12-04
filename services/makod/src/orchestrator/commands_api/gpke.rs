@@ -89,7 +89,7 @@ pub(super) fn cmd_gpke_zuordnung_lf_bestaetigen<'a>(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
 > {
-    Box::pin(dispatch_gpke_zuordnung_lf_antwort(s, p))
+    Box::pin(dispatch_gpke_zuordnung_lf_antwort(s, p, true))
 }
 
 pub(super) fn cmd_gpke_zuordnung_lf_ablehnen<'a>(
@@ -98,7 +98,7 @@ pub(super) fn cmd_gpke_zuordnung_lf_ablehnen<'a>(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
 > {
-    Box::pin(dispatch_gpke_zuordnung_lf_antwort(s, p))
+    Box::pin(dispatch_gpke_zuordnung_lf_antwort(s, p, false))
 }
 
 /// `gpke.kuendigung.bestaetigen` — the LFA agrees to an inbound Kündigung (55017).
@@ -458,7 +458,7 @@ pub(super) async fn dispatch_lf_anmeldung(
         transaktionsgrund_ergaenzung,
         // `SG8 SEQ+Z79` Produkt `9991000002090` — Muss in Geschäftsvorfall 3
         // (Codeliste der Konfigurationen 1.4 Kap. 6.1.1). A bare string is the
-        // prozentuale Aufteilung; `{art, wert}` names one of the other two.
+        // prozentuale Aufteilung. The object names the property and its applicable value.
         tranchengroesse: payload.get("tranchengroesse").cloned(),
         // `SG8 SEQ+Z01`, `SEQ+Z75` and the `SG12` Kunde — Muss on 55001.
         kundendaten,
@@ -791,6 +791,7 @@ fn extract_lf_antwort(
     };
 
     Ok(mako_gpke::LfAntwort {
+        tranche: None,
         antwort_code,
         ebd,
         zustimmung,
@@ -953,45 +954,57 @@ async fn dispatch_gpke_beendigung_zuordnung_antwort(
     .await
 }
 
-/// Dispatch LFN's response to a NB-initiated Ankündigung Zuordnung LF (PIDs 55608/55609).
-///
-/// Called for `gpke.zuordnung-lf.bestaetigen` (→ 55608 Bestätigung) and
-/// `gpke.zuordnung-lf.ablehnen` (→ 55609 Ablehnung).
-///
-/// The LFN receives PID 55607 Ankündigung via AS4 (auto-spawned by the ingest
-/// dispatcher); `processd`'s LF module or an operator answers it. The business
-/// Frist is **15:00 Uhr am ÜT** (GPKE Teil 2 Kap. 2.4.2.2 Nr. 2) — and missing it
-/// is not a lapsed obligation: Prozessschritt 3 has the NB assign the LFN to the
-/// Marktlokation anyway, using whichever Bilanzkreis the LFN last communicated.
-/// The separate APERAK clock is 45 minutes (APERAK AHB 1.1 Kap. 2.4.1).
-///
-/// ## Payload fields
-///
-/// | Field | Required | Wire slot |
-/// |---|---|---|
-/// | `malo_id` | ✓ | Marktlokations-ID identifying the process |
-/// | `antwort_code` | ✓ | `SG4 STS+E01` DE 9013 — `A01` or `A99` |
-/// | `antwort_codeliste` | — | `SG4 STS+E01` DE 1131 — the Anwendungsfall's EBD; defaults to `E_0603` |
-/// | `bilanzkreis` | ✓ on `A01` | `SG8 SEQ+Z79` Produktpaket, Produkt-Code `9991000002082` |
-/// | `bemerkung` | ✓ on `A99` | `SG4 FTX+ACB` Erläuterung — Bedingung `[48]`, the Ablehnung only |
+/// Answer the LFN's 55607 from the EBD its Anwendungsfall determines
+/// (UTILMD AHB Strom 2.2, pp. 145–151, conditions [161]–[164]).
 pub(super) async fn dispatch_gpke_zuordnung_lf_antwort(
     state: &CommandsApiState,
     payload: &serde_json::Value,
+    accepted: bool,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let malo_id = extract_malo_id(payload)?;
-    // 55607–55609 is governed by **four** trees, one per Anwendungsfall of the
-    // NB's Ankündigung — `E_0603` EEG, `E_0604` EEG mit DV-Pflicht, `E_0605`
-    // KWKG, `E_0606`. They publish the same two codes (`A01` Zustimmung, `A99`
-    // Sonstiges) and differ only in which case they belong to, so the caller
-    // names the one the inbound message carried in `SG4 STS+E01` DE 1131. A
-    // `None` default here would send every answer with an empty DE 1131.
-    let antwort = extract_lf_antwort(payload, Some(mako_pruefung::codes::EBD_ZUORDNUNG_LF[0]))?;
-
-    dispatch_to_process::<GpkeAnkuendigungZuordnungLfWorkflow, _>(
+    let lfn = state.own_mp_id(&["LF"], "")?;
+    let malo = extract_malo_id(payload)?;
+    let identity = supplier_decision_identity(
         state,
-        malo_id.as_str(),
+        malo.as_str(),
         mako_gpke::ankuendigung_zuordnung_lf::WORKFLOW_NAME,
-        move || AnkuendigungZuordnungLfCommand::SendAntwort { antwort },
+        payload,
+    )
+    .await?;
+    dispatch_to_identity_in_version::<GpkeAnkuendigungZuordnungLfWorkflow, _>(
+        state,
+        identity,
+        |current, _| {
+            let data = current
+                .data()
+                .filter(|data| data.receiver.as_str() == lfn)
+                .ok_or_else(|| {
+                    DispatchError::InvalidPayload(
+                        "the selected announcement must address the configured LFN".into(),
+                    )
+                })?;
+            let tree = data
+                .transaktionsgrund_ergaenzung
+                .as_deref()
+                .and_then(mako_pruefung::ZuordnungsFall::from_ergaenzung)
+                .ok_or_else(|| {
+                    DispatchError::InvalidPayload(
+                        "the 55607 has no published Anwendungsfall".into(),
+                    )
+                })?
+                .ebd();
+            let antwort = extract_lf_antwort(payload, Some(tree))?;
+            if antwort.ebd.as_deref() != Some(tree)
+                || payload
+                    .get("antwort_tree")
+                    .is_some_and(|t| t.as_str() != Some(tree))
+                || antwort.zustimmung != accepted
+            {
+                return Err(DispatchError::InvalidPayload(format!(
+                    "the answer must match the requested decision and its 55607 tree {tree}"
+                )));
+            }
+            Ok(AnkuendigungZuordnungLfCommand::SendAntwort { antwort })
+        },
     )
     .await
 }
@@ -1023,7 +1036,7 @@ pub(super) async fn dispatch_supplier_change_antwort(
     accepted: bool,
 ) -> Result<DispatchOutcome, DispatchError> {
     let malo_id = extract_malo_id(payload)?;
-    let antwort = extract_lf_antwort(payload, None)?;
+    let mut antwort = extract_lf_antwort(payload, None)?;
 
     if antwort.zustimmung != accepted {
         return Err(DispatchError::InvalidPayload(format!(
@@ -1043,20 +1056,28 @@ pub(super) async fn dispatch_supplier_change_antwort(
         )));
     }
 
-    // **Fall b** — the Zuordnungsende the LFA answered the Abmeldeanfrage with,
-    // when it falls before the Zuordnungsbeginn this Bestätigung confirms. It is
-    // not a segment of the 55002; it rides the completion payload so the supply
-    // projection can see the uncovered interval (§ 38 Abs. 1 EnWG). Absent on
-    // every ordinary answer.
-    let lfa_lieferende = payload
-        .get("lfa_lieferende")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
-
     let identity =
         supplier_decision_identity(state, malo_id.as_str(), "gpke-supplier-change", payload)
             .await?;
+    let proposed = payload
+        .get("lfa_lieferende")
+        .map(|v| {
+            v.as_str()
+                .ok_or_else(|| {
+                    DispatchError::InvalidPayload("lfa_lieferende must be a date".into())
+                })
+                .and_then(super::eog_stammdaten::stichtag)
+        })
+        .transpose()?;
+    let lfa_lieferende = if accepted {
+        confirmed_strom_end(state, &identity, proposed).await?
+    } else if proposed.is_some() {
+        return Err(DispatchError::InvalidPayload(
+            "a refusal cannot set an incumbent end date".into(),
+        ));
+    } else {
+        None
+    };
     if accepted
         && !probe::active()
         && payload.get("process_id").is_some()
@@ -1066,25 +1087,173 @@ pub(super) async fn dispatch_supplier_change_antwort(
         use mako_gpke::wechselprozesse::SupplierChangeEvent;
         let stream = mako_engine::ids::StreamId::for_process(state.tenant_id, &identity.process_id);
         let history = state.store.load(&stream).await?;
-        let digest =
-            mako_gpke::wechselprozesse::confirmation_digest(&antwort, lfa_lieferende.as_deref())
-                .map_err(mako_engine::error::EngineError::from)?;
         let committed = history.iter().find(|event| {
             event.akteur == actor && event.event_type.as_ref() == "SupplierChangeAntwortGesendet"
         });
         if let Some(event) = committed
             && let SupplierChangeEvent::AntwortGesendet {
                 confirmation_digest: Some(stored),
+                tranche,
                 ..
             } = serde_json::from_value(event.payload.clone()).map_err(|e| {
                 DispatchError::Engine(mako_engine::error::EngineError::Deserialization(
                     e.to_string(),
                 ))
             })?
-            && stored == digest
         {
-            return Ok(DispatchOutcome::Dispatched {
-                process_id: identity.process_id,
+            antwort.tranche = tranche;
+            let digest = mako_gpke::wechselprozesse::confirmation_digest(
+                &antwort,
+                lfa_lieferende.as_deref(),
+            )
+            .map_err(mako_engine::error::EngineError::from)?;
+            if stored == digest {
+                return Ok(DispatchOutcome::Dispatched {
+                    process_id: identity.process_id,
+                });
+            }
+            return Err(DispatchError::InvalidPayload(
+                "the decision differs from the committed confirmation".into(),
+            ));
+        }
+    }
+    let mut displacements = None;
+    if accepted {
+        let process = mako_engine::process::Process::<GpkeSupplierChangeWorkflow, _>::from_identity(
+            std::sync::Arc::clone(&state.store),
+            identity.clone(),
+        );
+        let current = process.state().await?;
+        let mut future = Vec::new();
+        if let Some(data) = current.initiated_data()
+            && data.pruefidentifikator.as_u32() == 55_077
+            && matches!(
+                data.transaktionsgrund_ergaenzung.as_deref(),
+                Some("ZW1" | "ZW2")
+            )
+        {
+            let on = super::eog_stammdaten::stichtag(&data.process_date)?;
+            let id = data.location_id.as_str();
+            let missing = || DispatchError::StammdatenUnvollstaendig {
+                malo_id: id.to_owned(),
+                fehlend: vec![format!(
+                    "parent Marktlokation, allocated Tranche and percentage for this application on {on}"
+                )],
+            };
+            let reader = state.marktd_client.as_ref().ok_or_else(missing)?;
+            let (parent, tranche, share) =
+                if data.transaktionsgrund_ergaenzung.as_deref() == Some("ZW1") {
+                    let record = reader
+                        .get_versorgung_for_tranche(id, on)
+                        .await
+                        .map_err(|e| DispatchError::MarktdUnavailable(e.to_string()))?
+                        .ok_or_else(missing)?;
+                    let assignment = record.named_tranche_on(id, on).ok_or_else(missing)?;
+                    future = super::collect_displacements(
+                        &record,
+                        data.grid_operator.as_str(),
+                        Some(id),
+                        on,
+                        None,
+                    )?;
+                    (
+                        record.malo_id.to_string(),
+                        id.to_owned(),
+                        assignment.prozent,
+                    )
+                } else {
+                    let share = data
+                        .tranchengroesse_prozent
+                        .as_deref()
+                        .and_then(edi_energy::utilmd_codes::prozent_hundertstel)
+                        .map(|p| rust_decimal::Decimal::new(i64::from(p), 2))
+                        .ok_or_else(missing)?;
+                    let record = reader
+                        .get_versorgung(id)
+                        .await
+                        .map_err(|e| DispatchError::MarktdUnavailable(e.to_string()))?
+                        .filter(|r| r.malo_id.as_ref() == id)
+                        .ok_or_else(missing)?;
+                    let total = record
+                        .aktive_am(on)
+                        .try_fold(share, |total, a| total.checked_add(a.prozent));
+                    if total.is_none_or(|p| p > rust_decimal::Decimal::ONE_HUNDRED) {
+                        return Err(DispatchError::JointTrancheInformationUnresolved);
+                    }
+                    let tranche = record
+                        .assigned_new_tranche(
+                            identity.process_id.as_uuid(),
+                            data.new_supplier.as_str(),
+                            on,
+                            share,
+                        )
+                        .ok_or_else(missing)?;
+                    future = super::collect_displacements(
+                        &record,
+                        data.grid_operator.as_str(),
+                        Some(tranche),
+                        on,
+                        None,
+                    )?;
+                    (id.to_owned(), tranche.to_owned(), share)
+                };
+            antwort.tranche = Some(Box::new(mako_gpke::wechselprozesse::ConfirmedTranche {
+                parent: mako_engine::types::MaLo::new(parent),
+                tranche: mako_gpke::NeuanlageTranche {
+                    tranche_id: mako_engine::types::MaLo::new(tranche),
+                    basis: "ZD1".to_owned(),
+                    prozent: Some(share.normalize().to_string()),
+                },
+            }));
+        } else if let Some(data) = current
+            .initiated_data()
+            .filter(|d| matches!(d.pruefidentifikator.as_u32(), 55_001 | 55_077))
+        {
+            let on = super::eog_stammdaten::stichtag(&data.process_date)?;
+            let end = data
+                .fixed_term
+                .as_ref()
+                .map(|t| super::eog_stammdaten::stichtag(&t.end))
+                .transpose()?;
+            future = super::displaced_suppliers(
+                state,
+                data.location_id.as_str(),
+                data.grid_operator.as_str(),
+                None,
+                on,
+                end,
+            )
+            .await?;
+        }
+        if !future.is_empty() {
+            use mako_engine::event_store::EventStore as _;
+            let stream =
+                mako_engine::ids::StreamId::for_process(state.tenant_id, &identity.process_id);
+            let history = state.store.load(&stream).await?;
+            let first = history.first().ok_or_else(|| {
+                DispatchError::InvalidPayload("missing originating Anmeldung".into())
+            })?;
+            let received = first.received_at.ok_or_else(|| {
+                DispatchError::InvalidPayload(
+                    "the 55038 requires the original physical Anmeldung receipt".into(),
+                )
+            })?;
+            let data = current.initiated_data().ok_or_else(|| {
+                DispatchError::InvalidPayload("missing originating assignment".into())
+            })?;
+            let rule = match data.pruefidentifikator.as_u32() {
+                55_001 => mako_fristen::meldung::meldepflicht(55_001, 55_038),
+                55_077 => mako_fristen::meldung::meldepflicht(55_077, 55_038),
+                _ => None,
+            }
+            .ok_or_else(|| DispatchError::InvalidPayload("missing 55038 dispatch window".into()))?;
+            displacements = Some(mako_engine::lf_vorgang::DisplacedAssignments {
+                assignments: future,
+                due_at: rule.due_at(
+                    received,
+                    super::eog_stammdaten::stichtag(&data.process_date)?,
+                    mako_fristen::HolidayCalendar::BdewMaKo,
+                ),
             });
         }
     }
@@ -1092,10 +1261,121 @@ pub(super) async fn dispatch_supplier_change_antwort(
         SupplierChangeCommand::SendAntwort {
             antwort,
             obligations: vec![],
+            displacements,
             lfa_lieferende,
         }
     })
     .await
+}
+
+/// GPKE Teil 2 chapter 2.1.2 step 10, pp. 23–24 ties Fall b to the released application.
+async fn confirmed_strom_end(
+    state: &CommandsApiState,
+    parent: &mako_engine::ids::ProcessIdentity,
+    proposed: Option<time::Date>,
+) -> Result<Option<String>, DispatchError> {
+    use super::eog_stammdaten::stichtag;
+    use mako_engine::{event_store::EventStore as _, ids::StreamId};
+    use mako_gpke::wechselprozesse::SupplierChangeEvent;
+
+    let key = anmeldung_meldepflicht_key(&parent.process_id.to_string())?;
+    let inquiry = match current_state::<GpkeBeendigungZuordnungWorkflow>(
+        state,
+        &key,
+        mako_gpke::BEENDIGUNG_ZUORDNUNG_WORKFLOW_NAME,
+    )
+    .await
+    {
+        Err(DispatchError::ProcessNotFound { .. }) if proposed.is_none() => return Ok(None),
+        Err(DispatchError::ProcessNotFound { .. }) => {
+            return Err(DispatchError::InvalidPayload(
+                "lfa_lieferende requires the incumbent's release of this application".into(),
+            ));
+        }
+        other => other?,
+    };
+    let mako_gpke::BeendigungZuordnungState::LfaAntwort {
+        zustimmung: true,
+        data,
+        anmeldung_process_id,
+        meldepflichten,
+        antwortcode,
+        zuordnungsende,
+    } = inquiry.offen()
+    else {
+        return Err(DispatchError::InvalidPayload(
+            "the incumbent has not released this assignment".into(),
+        ));
+    };
+    let history = state
+        .store
+        .load(&StreamId::for_process(state.tenant_id, &parent.process_id))
+        .await?;
+    let application = history
+        .iter()
+        .find(|e| e.event_type.as_ref() == "SupplierChangeInitiated")
+        .ok_or_else(|| {
+            DispatchError::InvalidPayload("missing originating supplier application".into())
+        })?;
+    let SupplierChangeEvent::Initiated {
+        location_id,
+        new_supplier,
+        grid_operator,
+        process_date,
+        vorgangsnummer,
+        pruefidentifikator,
+        ..
+    } = application
+        .decode()
+        .map_err(|e| mako_engine::error::EngineError::Deserialization(e.to_string()))?
+    else {
+        return Err(DispatchError::InvalidPayload(
+            "expected the originating supplier application".into(),
+        ));
+    };
+    let requested = stichtag(&process_date)?;
+    if !matches!(pruefidentifikator.as_u32(), 55_001 | 55_077)
+        || data.location_id != location_id
+        || data.sender != grid_operator
+        || meldepflichten.lfn_mp_id.as_deref() != Some(new_supplier.as_str())
+        || meldepflichten.anmeldung_vorgangsnummer != vorgangsnummer
+        || anmeldung_process_id != &parent.process_id.to_string()
+        || stichtag(&data.process_date)? != requested
+    {
+        return Err(DispatchError::InvalidPayload(
+            "the release does not match the originating supplier application".into(),
+        ));
+    }
+    let effective = if pruefidentifikator.as_u32() == 55_001
+        && antwortcode.as_deref() == Some("A34")
+    {
+        let reported = zuordnungsende.as_deref().ok_or_else(|| {
+            DispatchError::InvalidPayload("A34 requires the incumbent's reported end date".into())
+        })?;
+        let receipt = application.received_at.ok_or_else(|| {
+            DispatchError::InvalidPayload(
+                "missing transport receipt of the originating application".into(),
+            )
+        })?;
+        mako_fristen::vorlauf::strom_lfa_zuordnungsende(
+            requested,
+            Some(stichtag(reported)?),
+            mako_fristen::berlin_date(receipt),
+        )
+        .ok_or_else(|| {
+            DispatchError::InvalidPayload(
+                "the incumbent end date exceeds the supported calendar".into(),
+            )
+        })?
+    } else {
+        requested
+    };
+    if proposed.is_some_and(|date| date != effective) {
+        return Err(DispatchError::InvalidPayload(
+            "lfa_lieferende differs from the effective end of the released inquiry".into(),
+        ));
+    }
+    Ok((effective < requested).then(|| effective.to_string().replace('-', "")))
 }
 
 /// Dispatch the NB's Neuanlage decision (`E_0608`) to `GpkeNeuanlageWorkflow`.
@@ -1505,6 +1785,7 @@ fn neuanlage_antwort(
     };
     let nonempty = |v: &Option<String>| v.clone().filter(|s| !s.trim().is_empty());
     Ok(mako_gpke::LfAntwort {
+        tranche: None,
         antwort_code: body.antwort_code.clone(),
         ebd: Some(ebd),
         zustimmung,
@@ -1628,55 +1909,222 @@ pub(super) async fn dispatch_lf_activate(
     .await
 }
 
-/// Report physical Sperrung/Entsperrung execution to the NB-role
-/// `GpkeSperrungWorkflow` (ORDERS 17115/17117 → IFTSTA 21039).
-///
-/// Called by `processd`'s Sperrauftrag queue after a field technician confirms
-/// (or fails to carry out) the disconnection, and by ERP operators driving it
-/// manually.
-///
-/// **Role: NB.** This is the *grid operator* confirming execution of an order it
-/// received from the Lieferant — not the LF issuing one. The LF-side lifecycle is
-/// [`dispatch_gpke_sperrung_lf_beauftragen`].
-///
-/// Business key = `malo_id`; the inbound ORDERS 17115/17117 spawned the process
-/// and registered the correlation.
-///
-/// Regulatory basis: GPKE Teil 2 Kap. 3.5 — the NB must dispatch IFTSTA 21039 after
-/// physical execution. `durchgefuehrt = false` reports a failed execution with a
-/// reason (meter access denied, safety block, …) so the LF is not left waiting.
+/// Record a field-service outcome on the addressed NB-side order.
 pub(super) async fn dispatch_gpke_sperrung_ausfuehrung(
     state: &CommandsApiState,
     payload: &serde_json::Value,
     durchgefuehrt: bool,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let malo_id = extract_malo_id(payload)?;
-
-    // `note` is what processd sends; `reason` is the ERP-facing alias.
-    let reason = payload
-        .get("reason")
-        .or_else(|| payload.get("note"))
-        .and_then(|v| v.as_str())
-        .map(str::to_owned);
-
-    if !durchgefuehrt && reason.is_none() {
-        return Err(DispatchError::InvalidPayload(
-            "gpke.sperrung.fehlgeschlagen requires \"reason\" (or \"note\") \
-             explaining why execution failed"
-                .to_owned(),
-        ));
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct FieldReport {
+        malo_id: rubo4e::identifiers::MaloId,
+        process_id: mako_engine::ids::ProcessId,
+        lf_mp_id: rubo4e::identifiers::MarktpartnerId,
+        auftragsstatus_qualifier: String,
+        auftragsstatus_code: String,
+        pruefschritt_code: String,
+        #[serde(default, with = "time::serde::rfc3339::option")]
+        fertigstellung: Option<time::OffsetDateTime>,
+        note: Option<String>,
+        reason: Option<String>,
     }
-
-    dispatch_to_process::<GpkeSperrungWorkflow, _>(
+    let report: FieldReport = serde_json::from_value(payload.clone())
+        .map_err(|error| DispatchError::InvalidPayload(error.to_string()))?;
+    let expected_status = if durchgefuehrt { "Z14" } else { "Z13" };
+    if report.auftragsstatus_code != expected_status
+        || (durchgefuehrt && report.fertigstellung.is_none())
+        || report
+            .fertigstellung
+            .is_some_and(|at| !durchgefuehrt || at > time::OffsetDateTime::now_utc())
+    {
+        return Err(DispatchError::InvalidPayload("the field outcome requires its matching status and a past completion instant on success".into()));
+    }
+    let outcome = match report.fertigstellung {
+        Some(completed_at) => mako_gpke::sperrung::FieldOutcome::Executed {
+            completed_at,
+            code: report.pruefschritt_code,
+            note: report.note,
+        },
+        None => mako_gpke::sperrung::FieldOutcome::Failed {
+            code: report.pruefschritt_code,
+            reason: report
+                .reason
+                .filter(|r| !r.trim().is_empty())
+                .ok_or_else(|| {
+                    DispatchError::InvalidPayload("a failed field outcome requires a reason".into())
+                })?,
+        },
+    };
+    let nb = state
+        .parties
+        .mp_id_for_role("NB")
+        .ok_or_else(|| DispatchError::InvalidPayload("a configured Strom NB is required".into()))?;
+    let identity = find_correlated_identity(
         state,
-        malo_id.as_str(),
+        report.malo_id.as_ref(),
         SPERRUNG_WORKFLOW_NAME,
-        move || SperrungCommand::BestaetigueSperrung {
-            durchgefuehrt,
-            reason,
+        Some(report.process_id),
+    )
+    .await?;
+    dispatch_to_identity_in_version::<GpkeSperrungWorkflow, _>(
+        state,
+        identity,
+        move |current, _| {
+            let order = current.sperrung_data().ok_or_else(|| {
+                DispatchError::InvalidPayload("missing original supplier order".into())
+            })?;
+            let operation = match order.pruefidentifikator.as_u32() {
+                17115 => "Z37",
+                17117 => "Z38",
+                _ => {
+                    return Err(DispatchError::InvalidPayload(
+                        "unsupported physical order".into(),
+                    ));
+                }
+            };
+            if order.receiver.as_str() != nb
+                || order.sender.as_str() != report.lf_mp_id.as_ref()
+                || order.location_id.as_str() != report.malo_id.as_ref()
+                || operation != report.auftragsstatus_qualifier
+            {
+                return Err(DispatchError::MarketReferenceMismatch {
+                    ambiguous: false,
+                    candidates: vec![],
+                });
+            }
+            if !outcome.applies_to(order.pruefidentifikator.as_u32()) {
+                return Err(DispatchError::InvalidPayload(
+                    "the EBD code does not match the reported operation and outcome".into(),
+                ));
+            }
+            if report.fertigstellung.is_some_and(|at| {
+                crate::adapters::parse_dtm_datetime(&order.document_date, Some("303"))
+                    .is_none_or(|issued| at < issued)
+            }) {
+                return Err(DispatchError::InvalidPayload(
+                    "field completion predates the original order or lacks its issue time".into(),
+                ));
+            }
+            Ok(SperrungCommand::RecordFieldOutcome { outcome })
         },
     )
     .await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SupplierOrderBody {
+    order_id: Option<mako_engine::ids::SupplierOrderId>,
+    malo_id: rubo4e::identifiers::MaloId,
+    lf_mp_id: Option<rubo4e::identifiers::MarktpartnerId>,
+    contact: mako_engine::partner::ContactPerson,
+    earliest_start: Option<String>,
+    court_appointment: Option<String>,
+    restoration_hours: Option<mako_engine::payload::RestorationHours>,
+}
+
+fn issuing_strom_lf(state: &CommandsApiState) -> Result<&str, DispatchError> {
+    let own = ROLLE
+        .try_with(|role| state.parties.mp_id_for_role(role))
+        .unwrap_or_else(|_| state.parties.mp_id_for_role("LF"));
+    own.filter(|id| {
+        state.parties.sparte_of(id) == Some(crate::party_registry::RoleSparte::Strom)
+            && state.parties.ahb_rolle(id) == Some("LF")
+    })
+    .ok_or_else(|| {
+        DispatchError::InvalidPayload("the supplier order requires a configured Strom LF".into())
+    })
+}
+
+fn supplier_order_key(
+    lf: &str,
+    id: mako_engine::ids::SupplierOrderId,
+) -> Result<String, DispatchError> {
+    if id.as_uuid().get_version_num() != 4 {
+        return Err(DispatchError::InvalidPayload(
+            "order_id must be a UUID v4".into(),
+        ));
+    }
+    Ok(format!("supplier-order:{lf}:{id}"))
+}
+
+impl SupplierOrderBody {
+    fn timing(&self, pid: u32) -> Result<mako_engine::payload::SupplierOrderTiming, DispatchError> {
+        use mako_engine::payload::SupplierOrderTiming;
+        let requested = (
+            pid,
+            self.earliest_start.as_deref(),
+            self.court_appointment.as_deref(),
+            self.restoration_hours,
+        );
+        let (stamp, court_fixed) = match requested {
+            (17115, Some(start), None, None) => (start, false),
+            (17115, None, Some(fixed), None) => (fixed, true),
+            (17117, None, None, Some(hours)) => return Ok(SupplierOrderTiming::Restore(hours)),
+            _ => {
+                return Err(DispatchError::InvalidPayload(
+                    "17115 requires exactly one earliest_start or court_appointment; \
+                     17117 requires restoration_hours"
+                        .into(),
+                ));
+            }
+        };
+        let at = time::OffsetDateTime::parse(stamp, &time::format_description::well_known::Rfc3339)
+            .map_err(|_| {
+                DispatchError::InvalidPayload(
+                    "suspension time must be RFC 3339 with an offset".into(),
+                )
+            })?;
+        if at.second() != 0 || at.nanosecond() != 0 {
+            return Err(DispatchError::InvalidPayload(
+                "suspension time must be an exact minute".into(),
+            ));
+        }
+        Ok(if court_fixed {
+            SupplierOrderTiming::CourtAppointment(at)
+        } else {
+            SupplierOrderTiming::EarliestStart(at)
+        })
+    }
+}
+
+fn check_supplier_lead_time(
+    timing: mako_engine::payload::SupplierOrderTiming,
+    sent_at: time::OffsetDateTime,
+) -> Result<(), DispatchError> {
+    use mako_engine::payload::SupplierOrderTiming;
+    use mako_fristen::vorlauf::{VorlaufVerdict, vorlauf};
+    let (at, rule, field) = match timing {
+        SupplierOrderTiming::EarliestStart(at) => {
+            (at, vorlauf("gpke.sperrauftrag"), "earliest_start")
+        }
+        SupplierOrderTiming::CourtAppointment(at) => (
+            at,
+            vorlauf("gpke.sperrauftrag.termingebunden"),
+            "court_appointment",
+        ),
+        SupplierOrderTiming::Restore(_) => return Ok(()),
+    };
+    let rule =
+        rule.ok_or_else(|| DispatchError::InvalidPayload("no suspension lead-time rule".into()))?;
+    match rule.shape.check(
+        mako_fristen::berlin_date(sent_at),
+        mako_fristen::berlin_date(at),
+        mako_fristen::HolidayCalendar::BdewMaKo,
+    ) {
+        VorlaufVerdict::Ok => Ok(()),
+        VorlaufVerdict::TooLate {
+            earliest_possible, ..
+        } => Err(DispatchError::InsufficientLeadTime {
+            field,
+            earliest_possible,
+            source: rule.source,
+        }),
+        _ => Err(DispatchError::InvalidPayload(
+            "suspension lead-time window cannot be calculated".into(),
+        )),
+    }
 }
 
 /// Spawn an LF-initiated Sperrauftrag (17115) or Entsperrauftrag (17117).
@@ -1703,7 +2151,70 @@ pub(super) async fn dispatch_gpke_sperrung_lf_beauftragen(
         )));
     }
 
-    let malo_id = extract_malo_id(payload)?;
+    let body: SupplierOrderBody = serde_json::from_value(payload.clone())
+        .map_err(|error| DispatchError::InvalidPayload(error.to_string()))?;
+    let malo_id = MaLo::new(body.malo_id.as_ref());
+    let sent_at = time::OffsetDateTime::now_utc();
+    let order_id = body.order_id.unwrap_or_default();
+    let message_ref = MessageRef::new(order_id.as_uuid().simple().to_string());
+
+    use crate::orchestrator::market_reference::{supplier_order, suspension_status_key};
+    let lf = issuing_strom_lf(state)?;
+    if body
+        .lf_mp_id
+        .as_ref()
+        .is_some_and(|expected| expected.as_ref() != lf)
+    {
+        return Err(DispatchError::InvalidPayload(
+            "lf_mp_id does not match the configured Strom LF".into(),
+        ));
+    }
+    let order_key = supplier_order_key(lf, order_id)?;
+    let _order_guard = crate::ingest_dispatcher::business_key_locks()
+        .acquire(&order_key)
+        .await;
+    let timing = body.timing(pid_code)?;
+    let instruction = mako_engine::payload::SupplierInstruction {
+        contact: body.contact,
+        timing,
+    };
+    match state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, &order_key)
+        .await?
+        .as_slice()
+    {
+        [] => {}
+        [identity] if identity.workflow_id.name.as_ref() == SPERRUNG_LF_WORKFLOW_NAME => {
+            let process = mako_engine::process::Process::<GpkeSperrungLfWorkflow, _>::from_identity(
+                Arc::clone(&state.store),
+                identity.clone(),
+            );
+            let current = process.state().await?;
+            if current.auftrag_data().is_some_and(|o| {
+                o.lf_mp_id.as_str() == lf
+                    && o.location_id == malo_id
+                    && o.pruefidentifikator.as_u32() == pid_code
+                    && o.instruction == (&instruction).into()
+                    && o.message_ref == message_ref
+            }) {
+                return Ok(DispatchOutcome::Spawned {
+                    process_id: identity.process_id,
+                });
+            }
+            return Err(DispatchError::InvalidPayload(
+                "order_id is already registered with different commissioning facts".into(),
+            ));
+        }
+        identities => {
+            return Err(DispatchError::AmbiguousProcess {
+                business_key: order_key,
+                count: identities.len(),
+            });
+        }
+    }
+    check_supplier_lead_time(timing, sent_at)?;
 
     // Resolve the NB MP-ID from the MaLo cache — the LF addresses its own grid operator.
     let malo_record = state
@@ -1713,27 +2224,71 @@ pub(super) async fn dispatch_gpke_sperrung_lf_beauftragen(
         .map_err(|e| DispatchError::Engine(mako_engine::error::EngineError::store(e.to_string())))?
         .ok_or_else(|| DispatchError::MaloNotFound(malo_id.to_string()))?;
 
-    let nb_mp_id = malo_record
+    let mut operator = None;
+    for assignment in &malo_record
         .data_market_location
         .data_market_location_network_operators
-        .iter()
-        .max_by_key(|p| (p.execution_time_until.is_none(), &p.execution_time_from))
-        .map(|p| MarktpartnerCode::new(format!("{:013}", p.market_partner_id)))
+    {
+        let instant = |value: &str| {
+            time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339)
+                .map_err(|_| {
+                    DispatchError::InvalidPayload(format!(
+                        "invalid NB assignment timestamp for MaLo {malo_id}"
+                    ))
+                })
+        };
+        let from = instant(&assignment.execution_time_from)?;
+        let until = assignment
+            .execution_time_until
+            .as_deref()
+            .map(instant)
+            .transpose()?;
+        if from <= sent_at && until.is_none_or(|end| sent_at < end) {
+            let nb = &assignment.market_partner_id;
+            if operator.replace(nb).is_some_and(|previous| previous != nb) {
+                return Err(DispatchError::InvalidPayload(format!(
+                    "MaLo {malo_id} has overlapping assignments to different NBs"
+                )));
+            }
+        }
+    }
+    let nb_mp_id = operator
+        .map(|nb| MarktpartnerCode::new(nb.to_string()))
         .ok_or_else(|| {
-            DispatchError::InvalidPayload(format!(
-                "MaLo {malo_id} has no network_operator — NB MP-ID cannot be resolved",
-            ))
+            DispatchError::InvalidPayload(format!("MaLo {malo_id} has no active NB assignment"))
         })?;
 
-    let pid = Pruefidentifikator::new(pid_code).map_err(DispatchError::InvalidPayload)?;
-    let message_ref = MessageRef::new(uuid::Uuid::new_v4().simple().to_string());
-
+    let original = supplier_order(lf, nb_mp_id.as_str(), message_ref.as_str(), pid_code);
+    if !original.is_valid() {
+        return Err(DispatchError::InvalidPayload(
+            "invalid addressed supplier order".into(),
+        ));
+    }
+    let status_key = suspension_status_key(lf, nb_mp_id.as_str(), malo_id.as_str(), pid_code);
     let domain_cmd = SperrungLfCommand::InitiateSperrung {
-        pid,
+        issued_at: sent_at
+            .replace_second(0)
+            .expect("zero seconds")
+            .replace_nanosecond(0)
+            .expect("zero nanoseconds"),
+        lf_mp_id: MarktpartnerCode::new(lf),
+        instruction,
         nb_mp_id,
         location_id: malo_id.clone(),
         message_ref: message_ref.clone(),
     };
+
+    let workflow_id = WorkflowId::new(SPERRUNG_LF_WORKFLOW_NAME, latest_format_version());
+    let output = <GpkeSperrungLfWorkflow as mako_engine::workflow::Workflow>::handle(
+        &Default::default(),
+        domain_cmd.clone(),
+    )
+    .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    super::eog_stammdaten::refuse_what_the_gate_refuses(
+        state,
+        &workflow_id.format_version,
+        &output.outbox,
+    )?;
 
     // Duplicate guard — only a Sperrung still awaiting the NB blocks. An
     // executed one (`Ausgefuehrt`) is terminal, so the Entsperrung that follows
@@ -1757,14 +2312,11 @@ pub(super) async fn dispatch_gpke_sperrung_lf_beauftragen(
         });
     }
 
-    let workflow_id = WorkflowId::new(SPERRUNG_LF_WORKFLOW_NAME, latest_format_version());
-
     // The NB's ORDRSP window is a Werktag deadline, not 24 wall-clock hours:
     // „Unverzüglich, jedoch spätester ÜT ist der 1. WT nach dem ÜT" (GPKE Teil 2
     // Kap. 3.5.1.2 / 3.5.2.2 Prozessschritt 2). A flat 24 h expires on a Saturday
     // for a Friday Sperrauftrag and leaves a Monday-evening one unflagged until
     // Tuesday night.
-    let sent_at = time::OffsetDateTime::now_utc();
     let window = mako_fristen::antwort::operator_window(pid_code, sent_at);
     if !window.is_regulatory {
         tracing::warn!(
@@ -1780,7 +2332,7 @@ pub(super) async fn dispatch_gpke_sperrung_lf_beauftragen(
         workflow_id,
         domain_cmd,
         &[(SPERRUNG_LF_ANTWORT_WINDOW_LABEL, window.deadline)],
-        &[malo_id.as_str(), message_ref.as_str()],
+        &[malo_id.as_str(), &original.key(""), &status_key, &order_key],
     )
     .await?;
 
@@ -1801,15 +2353,134 @@ pub(super) async fn dispatch_gpke_sperrung_lf_stornieren(
     let malo_id = extract_malo_id(payload)?;
     let message_ref = MessageRef::new(uuid::Uuid::new_v4().simple().to_string());
 
-    let document_id = message_ref.clone();
-    dispatch_to_process_keyed::<GpkeSperrungLfWorkflow, _>(
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Cancellation {
+        order_id: Option<mako_engine::ids::SupplierOrderId>,
+        malo_id: String,
+        lf_mp_id: Option<rubo4e::identifiers::MarktpartnerId>,
+        process_id: Option<mako_engine::ids::ProcessId>,
+        market_reference: Option<mako_service::market_reference::MarketReference>,
+    }
+    let body: Cancellation = serde_json::from_value(payload.clone())
+        .map_err(|error| DispatchError::InvalidPayload(error.to_string()))?;
+    let own = issuing_strom_lf(state)?;
+    if body.lf_mp_id.as_ref().is_some_and(|id| id.as_ref() != own) {
+        return Err(DispatchError::InvalidPayload(
+            "lf_mp_id does not match the configured Strom LF".into(),
+        ));
+    }
+    let _guard = crate::ingest_dispatcher::business_key_locks()
+        .acquire(malo_id.as_str())
+        .await;
+    let identity = if let Some(id) = body.order_id {
+        let key = supplier_order_key(own, id)?;
+        find_correlated_identity(state, &key, SPERRUNG_LF_WORKFLOW_NAME, body.process_id).await?
+    } else if let Some(id) = body.process_id {
+        use mako_engine::event_store::EventStore as _;
+        // The MaLo occupancy index retires finished orders. Its stream remains addressable.
+        let stream = mako_engine::ids::StreamId::for_process(state.tenant_id, &id);
+        let history = state.store.load(&stream).await?;
+        let first = history
+            .first()
+            .filter(|e| e.workflow_id.name.as_ref() == SPERRUNG_LF_WORKFLOW_NAME)
+            .ok_or_else(|| DispatchError::ProcessNotFound {
+                business_key: id.to_string(),
+                workflow_name: SPERRUNG_LF_WORKFLOW_NAME,
+            })?;
+        mako_engine::ids::ProcessIdentity::new(id, state.tenant_id, first.workflow_id.clone())
+    } else {
+        super::msb_antworten::select_addressed_order::<GpkeSperrungLfWorkflow>(
+            state,
+            &body.malo_id,
+            SPERRUNG_LF_WORKFLOW_NAME,
+            own,
+            body.market_reference.as_ref(),
+            |current| {
+                use mako_gpke::SperrungLfState;
+                let (SperrungLfState::AuftragGesendet(order)
+                | SperrungLfState::OrdrsepBestaetigt(order)) = current.offen()
+                else {
+                    return None;
+                };
+                Some(crate::orchestrator::market_reference::supplier_order(
+                    order.lf_mp_id.as_str(),
+                    order.nb_mp_id.as_str(),
+                    order.message_ref.as_str(),
+                    order.pruefidentifikator.as_u32(),
+                ))
+            },
+        )
+        .await?
+    };
+    let process = mako_engine::process::Process::<
+        GpkeSperrungLfWorkflow,
+        Arc<mako_engine::store_slatedb::SlateDbStore>,
+    >::from_identity(Arc::clone(&state.store), identity.clone());
+    let current = process.state().await?;
+    let order = current.auftrag_data().ok_or_else(|| {
+        DispatchError::InvalidPayload("cannot cancel a process without a supplier order".into())
+    })?;
+    let reference = crate::orchestrator::market_reference::supplier_order(
+        order.lf_mp_id.as_str(),
+        order.nb_mp_id.as_str(),
+        order.message_ref.as_str(),
+        order.pruefidentifikator.as_u32(),
+    );
+    if reference.sender.id != own
+        || order.location_id != malo_id
+        || body
+            .market_reference
+            .as_ref()
+            .is_some_and(|expected| *expected != reference)
+    {
+        return Err(DispatchError::MarketReferenceMismatch {
+            ambiguous: false,
+            candidates: Vec::new(),
+        });
+    }
+    use mako_gpke::SperrungLfState;
+    if order.pruefidentifikator.as_u32() == 17115 {
+        let outcome = match current.offen() {
+            SperrungLfState::Ausgefuehrt(_) => Some((
+                "suspension_executed",
+                "The NB reported successful suspension",
+            )),
+            SperrungLfState::StornoBestaetigt(_)
+            | SperrungLfState::OrdrsepAbgelehnt { .. }
+            | SperrungLfState::ExecutionRefused(_)
+            | SperrungLfState::ExecutionFailed(_) => Some((
+                "suspension_not_executed",
+                "The NB rejected, cancelled or unsuccessfully completed this suspension order",
+            )),
+            SperrungLfState::StornierungGesendet(_) | SperrungLfState::StornoAbgelehnt(_) => {
+                Some((
+                    "suspension_outcome_pending",
+                    "The order is awaiting its final outcome",
+                ))
+            }
+            _ => None,
+        };
+        if let Some((code, detail)) = outcome {
+            return Err(DispatchError::SuspensionOutcome { code, detail });
+        }
+    }
+    let key = crate::orchestrator::market_reference::suspension_cancellation_key(
+        order.lf_mp_id.as_str(),
+        order.nb_mp_id.as_str(),
+        message_ref.as_str(),
+        order.pruefidentifikator.as_u32(),
+    );
+    let cmd = SperrungLfCommand::SendStornierung { message_ref };
+    let output =
+        <GpkeSperrungLfWorkflow as mako_engine::workflow::Workflow>::handle(&current, cmd.clone())
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    super::eog_stammdaten::refuse_what_the_gate_refuses(
         state,
-        malo_id.as_str(),
-        SPERRUNG_LF_WORKFLOW_NAME,
-        &[document_id.as_str()],
-        move || SperrungLfCommand::SendStornierung { message_ref },
-    )
-    .await
+        &identity.workflow_id.format_version,
+        &output.outbox,
+    )?;
+    dispatch_to_identity::<GpkeSperrungLfWorkflow, _>(state, identity, &[&key], move || cmd).await
 }
 
 // ── EoG (Ersatz-/Grundversorgung, §36/§38 EnWG) ───────────────────────────────
@@ -2188,6 +2859,34 @@ pub(super) fn cmd_gpke_zuordnung_aufheben<'a>(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
 > {
+    if p.get("anmeldung_process_id").is_some() {
+        return Box::pin(async move {
+            use mako_engine::workflow::Workflow as _;
+            let (malo, id) = super::displacement_origin(p)?;
+            let identity = find_correlated_identity(
+                s,
+                malo.as_str(),
+                mako_gpke::wechselprozesse::WORKFLOW_NAME,
+                Some(id),
+            )
+            .await?;
+            if !super::has_signed_confirmation(&s.store, s.tenant_id, id).await? {
+                return Err(DispatchError::ConfirmationReceiptPending);
+            }
+            dispatch_to_identity_in_version::<GpkeSupplierChangeWorkflow, _>(
+                s,
+                identity,
+                |current, fv| {
+                    let cmd = SupplierChangeCommand::SendAufhebungen;
+                    let output = GpkeSupplierChangeWorkflow::handle(current, cmd.clone())
+                        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                    super::eog_stammdaten::refuse_what_the_gate_refuses(s, fv, &output.outbox)?;
+                    Ok(cmd)
+                },
+            )
+            .await
+        });
+    }
     Box::pin(dispatch_gpke_zuordnungsmeldung(
         s,
         p,
@@ -2225,7 +2924,45 @@ async fn dispatch_gpke_zuordnungsmeldung(
     let receiver = require_payload_str(payload, "empfaenger_mp_id")?;
     let transaktionsgrund = require_payload_str(payload, "transaktionsgrund")?;
 
+    if meldung == mako_gpke::Zuordnungsmeldung::Information {
+        let id = payload
+            .get("anmeldung_process_id")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .ok_or_else(|| {
+                DispatchError::InvalidPayload("the 55036 requires its originating Anmeldung".into())
+            })?;
+        let identity = find_correlated_identity(
+            state,
+            malo_id.as_str(),
+            mako_gpke::wechselprozesse::WORKFLOW_NAME,
+            Some(id),
+        )
+        .await?;
+        let process = mako_engine::process::Process::<GpkeSupplierChangeWorkflow, _>::from_identity(
+            Arc::clone(&state.store),
+            identity,
+        );
+        let current = process.state().await?;
+        let data = current.initiated_data().ok_or_else(|| {
+            DispatchError::InvalidPayload("missing originating supplier application".into())
+        })?;
+        if data.pruefidentifikator.as_u32() == 55_077
+            && data.transaktionsgrund_ergaenzung.as_deref() == Some("ZW2")
+        {
+            return Err(DispatchError::JointTrancheInformationUnresolved);
+        }
+    }
+    if meldung == mako_gpke::Zuordnungsmeldung::Aufhebung && transaktionsgrund == "ZH0" {
+        return Err(DispatchError::InvalidPayload(
+            "a Lieferbeginn 55038 (ZH0) requires its originating anmeldung_process_id".into(),
+        ));
+    }
     if meldung == mako_gpke::Zuordnungsmeldung::Beendigung {
+        if transaktionsgrund == "ZG6" {
+            return Err(DispatchError::InvalidPayload(
+                "the EEG Tranche notice is issued from its NB generation assignment".into(),
+            ));
+        }
         let linked = payload.get("anmeldung_process_id").is_some();
         if linked != (transaktionsgrund == "ZC8") {
             return Err(DispatchError::InvalidPayload(
@@ -2411,7 +3148,22 @@ async fn dispatch_gpke_beendigung_zuordnung_anfragen(
             "\"anmeldung_eingang\" is not an RFC 3339 instant: {e}"
         ))
     })?;
+    let original = require_payload_str(payload, "anmeldung_vorgangsnummer")?;
+    let lfn = require_payload_str(payload, "lfn_mp_id")?;
     let zuordnungsbeginn = super::eog_stammdaten::stichtag(&process_date)?;
+    let trigger = super::inquiry_origin(
+        state,
+        super::InquiryOrigin {
+            process_id: &anmeldung_process_id,
+            location: malo_id.as_str(),
+            new_supplier: &lfn,
+            transaction: &original,
+            requested_start: zuordnungsbeginn,
+            received_at: eingang,
+        },
+        false,
+    )
+    .await?;
 
     let notice_key = anmeldung_meldepflicht_key(&anmeldung_process_id)?;
     let nb = state.own_mp_id(&["NB"], "")?;
@@ -2427,7 +3179,7 @@ async fn dispatch_gpke_beendigung_zuordnung_anfragen(
         process_date,
         vorgangsnummer,
         anmeldung_process_id,
-        anmeldung_vorgangsnummer: require_payload_str(payload, "anmeldung_vorgangsnummer")?,
+        anmeldung_vorgangsnummer: original,
         kunde_name: payload
             .get("kunde_name")
             .and_then(|v| v.as_str())
@@ -2436,10 +3188,7 @@ async fn dispatch_gpke_beendigung_zuordnung_anfragen(
             .get("kunde_namensformat")
             .and_then(serde_json::Value::as_str)
             .map(ToOwned::to_owned),
-        lfn_mp_id: payload
-            .get("lfn_mp_id")
-            .and_then(|v| v.as_str())
-            .map(ToOwned::to_owned),
+        lfn_mp_id: Some(lfn),
     };
 
     let workflow_id = WorkflowId::new(
@@ -2457,30 +3206,42 @@ async fn dispatch_gpke_beendigung_zuordnung_anfragen(
         .map(|due_at| (mako_gpke::NB_ANFRAGE_WINDOW_LABEL, due_at))
         .into_iter()
         .collect();
-    // The Meldepflichten this Anfrage shares its condition with — Nr. 2 the
-    // Information to the LFN, Nr. 10 the Beendigung to the LFA (GPKE Teil 2
-    // Kap. 2.1.2, S. 19–23) — on the windows the catalogue states for the
-    // Anmeldung's Eingang. 55001 and 55077 open the same rows. The third row,
-    // 55038 to a LFZ (Nr. 13), is left undecided by name.
-    for m in mako_fristen::meldung::meldepflichten_for(55_001) {
-        if mako_fristen::meldung::nicht_entschieden(
-            m,
-            55_001,
-            55_038,
-            "whether a LFZ is displaced is no fact this Anfrage or processd's decision holds",
-        ) {
-            continue;
-        }
-        if let Some(label) = mako_gpke::beendigung_zuordnung::meldepflicht_label(m.pid) {
-            deadlines.push((
-                label,
-                m.due_at(
-                    eingang,
-                    zuordnungsbeginn,
-                    mako_fristen::HolidayCalendar::BdewMaKo,
-                ),
+    let [information, end] = match trigger {
+        55_001 => [
+            mako_fristen::meldung::meldepflicht(55_001, 55_036),
+            mako_fristen::meldung::meldepflicht(55_001, 55_037),
+        ],
+        55_077 => [
+            mako_fristen::meldung::meldepflicht(55_077, 55_036),
+            mako_fristen::meldung::meldepflicht(55_077, 55_037),
+        ],
+        _ => {
+            return Err(DispatchError::InvalidPayload(
+                "unexpected application PID".into(),
             ));
         }
+    };
+    for (row, label) in [
+        (
+            information,
+            mako_gpke::beendigung_zuordnung::MELDEPFLICHT_INFORMATION_LABEL,
+        ),
+        (
+            end,
+            mako_gpke::beendigung_zuordnung::MELDEPFLICHT_BEENDIGUNG_LABEL,
+        ),
+    ] {
+        let row = row.ok_or_else(|| {
+            DispatchError::InvalidPayload(format!("missing deadline for {label}"))
+        })?;
+        deadlines.push((
+            label,
+            row.due_at(
+                eingang,
+                zuordnungsbeginn,
+                mako_fristen::HolidayCalendar::BdewMaKo,
+            ),
+        ));
     }
     let process_id = spawn_process::<GpkeBeendigungZuordnungWorkflow>(
         &state.store,
@@ -2507,16 +3268,12 @@ pub(super) fn cmd_gpke_nb_lieferende_ankuendigen<'a>(
 
 /// Dispatch the NB's Ankündigung der Beendigung der Zuordnung (UTILMD 55007).
 ///
-/// GPKE Teil 2 Kap. 2.5.2.2 Nr. 1 (S. 60 f.). The spawned process carries both
-/// bounds of Nr. 3 — `mako_fristen::meldung::GPKE_LIEFERENDE_OHNE_ANTWORT`,
-/// 05:00 and 06:00 Uhr des 1. WT nach dem ÜT — so a silent LF's Zuordnung is
-/// ended in that window, and the LF's 55008 / 55009 resume it under its `SG4
-/// IDE+24`, the only key the answer carries.
+/// Delivery of the original E02 to the LF starts the 05:00–06:00 Berlin
+/// silence window on the next WT. Replies correlate by both parties and the
+/// original SG4 IDE+24. GPKE Teil 2 Kap. 2.5.2.2 Nr. 1–3, S. 60–62.
 ///
-/// Before the spawn both the Ankündigung and the Beendigung it may lead to are
-/// rendered and held against their AHB profile, the check the pre-send gate
-/// runs: the Beendigung goes out from a fired deadline, where nobody is left to
-/// refuse it.
+/// Both the Ankündigung and the possible timed Beendigung must pass the
+/// process edition's AHB before the announcement can be queued.
 ///
 /// ## Payload — [`mako_markt::commands::GpkeNbLieferendeAnkuendigen`]
 ///
@@ -2575,16 +3332,12 @@ async fn dispatch_gpke_nb_lieferende_ankuendigen(
         }
     };
 
-    // Both bounds of Nr. 3 from the instant Nr. 1 goes out. The earliest is
-    // where the LF's own answer window closes, so it is the Antwortfrist too.
-    let gesendet = time::OffsetDateTime::now_utc();
-    let (fruehestens, spaetestens) = mako_fristen::meldung::GPKE_LIEFERENDE_OHNE_ANTWORT
-        .window(gesendet, mako_fristen::HolidayCalendar::BdewMaKo);
     let vorgangsnummer = super::vorgangsnummer::neu("");
-    let vorgang_key = nb_lieferende::nb_vorgang_key(&vorgangsnummer);
+    let nb = state.own_mp_id(&["NB"], "")?;
+    let vorgang_key = nb_lieferende::nb_vorgang_key(&nb, &body.lf_mp_id, &vorgangsnummer);
     let domain_cmd = mako_gpke::NbLieferendeCommand::Ankuendigen(Box::new(
         mako_gpke::NbLieferendeAnkuendigung {
-            sender: MarktpartnerCode::new(state.own_mp_id(&["NB"], "")?),
+            sender: MarktpartnerCode::new(nb),
             receiver: MarktpartnerCode::new(body.lf_mp_id),
             location_id: malo_id.clone(),
             zuordnungsende,
@@ -2592,8 +3345,7 @@ async fn dispatch_gpke_nb_lieferende_ankuendigen(
             transaktionsgrund_ergaenzung: body.transaktionsgrund_ergaenzung,
             vorgangsnummer,
             beendigung_vorgangsnummer: super::vorgangsnummer::neu(""),
-            antwortfrist: fruehestens,
-            stilllegung: stilllegung.clone(),
+            stilllegung,
         },
     ));
     {
@@ -2604,15 +3356,13 @@ async fn dispatch_gpke_nb_lieferende_ankuendigen(
             .events
             .iter()
             .fold(new, mako_gpke::GpkeNbLieferendeWorkflow::apply);
-        let beendigung = mako_gpke::GpkeNbLieferendeWorkflow::handle(
-            &angekuendigt,
-            mako_gpke::NbLieferendeCommand::OhneAntwortBeenden {
-                label: nb_lieferende::LF_ANTWORT_WINDOW_LABEL.into(),
-            },
-        )
-        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        let mako_gpke::NbLieferendeState::Angekuendigt(data) = angekuendigt else {
+            return Err(DispatchError::InvalidPayload(
+                "missing announced termination".into(),
+            ));
+        };
         let mut outbox = out.outbox;
-        outbox.extend(beendigung.outbox);
+        outbox.extend(data.silence_preview());
         super::eog_stammdaten::refuse_what_the_gate_refuses(
             state,
             &latest_format_version(),
@@ -2639,33 +3389,12 @@ async fn dispatch_gpke_nb_lieferende_ankuendigen(
         mako_gpke::NB_LIEFERENDE_WORKFLOW_NAME,
         latest_format_version(),
     );
-    let mut deadlines = vec![
-        (nb_lieferende::LF_ANTWORT_WINDOW_LABEL, fruehestens),
-        (nb_lieferende::BEENDIGUNG_SPAETESTENS_LABEL, spaetestens),
-    ];
-    // The Meldepflichten the Stilllegung owes — 55611 to the MSB, 55038 to a
-    // LFZ — on the windows the catalogue states for the SD „Lieferende von NB
-    // an LF", anchored on this 55007.
-    if let Some(st) = &stilllegung {
-        let owed = st.meldepflichten();
-        let ende = super::eog_stammdaten::stichtag(&body.zuordnungsende)?;
-        for m in mako_fristen::meldung::meldepflichten_for(55_007) {
-            if let Some(label) = nb_lieferende::meldepflicht_label(m.pid)
-                && owed.contains(&m.pid)
-            {
-                deadlines.push((
-                    label,
-                    m.due_at(gesendet, ende, mako_fristen::HolidayCalendar::BdewMaKo),
-                ));
-            }
-        }
-    }
     let process_id = spawn_process::<mako_gpke::GpkeNbLieferendeWorkflow>(
         &state.store,
         state.tenant_id,
         workflow_id,
         domain_cmd,
-        &deadlines,
+        &[],
         &[malo_id.as_str(), &vorgang_key],
     )
     .await?;

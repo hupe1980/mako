@@ -1,29 +1,6 @@
-//! Durable `Idempotency-Key` records for `POST /api/v1/commands`.
-//!
-//! The accepted response is stored under the key and replayed verbatim for 24
-//! hours: callers get the same `202` and the same `process_id` however many
-//! times they retry. A key reused for a *different* command or payload is
-//! refused rather than answered with the first one's result — which is what
-//! catches an ERP generating one key per session instead of one per order.
-//!
-//! The per-family business guard is not a substitute. It answers a retry with
-//! `409 duplicate_process` rather than the original `202`, and only while the
-//! process is still active; after a terminal state the same retry would start a
-//! second process.
-//!
-//! # Why the key is hashed
-//!
-//! The value is caller-supplied text and becomes part of a storage key. A key
-//! containing `/`, a NUL byte or a few kilobytes of padding would otherwise
-//! reach the prefix scans the engine keys on. The stored suffix is a SHA-256
-//! digest in hex, so it is fixed-length, prefix-free and contains nothing the
-//! caller chose.
-//!
-//! # Retention
-//!
-//! Records are swept by the same daily worker that purges the AS4 inbox. A
-//! record past the window is treated as absent on read as well, so a stalled
-//! sweep degrades to no replay rather than to a stale one.
+//! HTTP and MCP command retries share a tenant-scoped key for 24 hours.
+//! A completed retry replays the original response only for the same command,
+//! authorized role, actor and payload. The daily retention worker removes expired records.
 
 use mako_engine::error::EngineError;
 use mako_engine::store_slatedb::{KvNamespace, SlateDbStore};
@@ -33,13 +10,7 @@ use time::OffsetDateTime;
 /// Namespace holding one record per `(tenant, Idempotency-Key)`.
 pub(crate) const IDEMPOTENCY: KvNamespace = KvNamespace::new("idem/");
 
-/// How long an accepted response is replayable.
-///
-/// Twenty-four hours is the industry-standard window and comfortably outlives
-/// any ERP retry schedule. It is deliberately shorter than the process
-/// lifetimes involved: the record answers "did this exact request already
-/// land", not "what is this process doing now", which `GET /api/v1/processes`
-/// answers without a time bound.
+/// Replay window for a recorded response.
 pub(crate) const RETENTION: time::Duration = time::Duration::hours(24);
 
 /// A stored response for one idempotency key.
@@ -70,38 +41,34 @@ pub(crate) enum Lookup {
 /// Storage suffix for `(tenant, key)`.
 fn suffix(tenant: &str, key: &str) -> String {
     let mut h = Sha256::new();
+    h.update((tenant.len() as u64).to_be_bytes());
     h.update(tenant.as_bytes());
-    h.update([0u8]);
     h.update(key.as_bytes());
     hex::encode(h.finalize())
 }
 
-/// Fingerprint of the request a key is bound to: the command, who it is
-/// attributed to, and the payload.
-///
-/// The actor is part of the request: the same key sent under another actor
-/// must not replay the first one's response, or a person's command would be
-/// answered as the system's — and the second actor's act never recorded.
+/// Serialises lookup, dispatch and recording for concurrent calls through either command endpoint.
+pub(crate) async fn lock(tenant: &str, key: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    lock_digest(&suffix(tenant, key)).await
+}
+
+async fn lock_digest(digest: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    static LOCKS: std::sync::LazyLock<crate::ingest_dispatcher::BusinessKeyLocks> =
+        std::sync::LazyLock::new(Default::default);
+    LOCKS.acquire(digest).await
+}
+
+/// Binds a retry to the command, authorised role, attributed actor and payload.
 #[must_use]
 pub(crate) fn fingerprint(
     command: &str,
+    role: &str,
     akteur: &mako_engine::envelope::Akteur,
     payload: &serde_json::Value,
 ) -> String {
-    let mut h = Sha256::new();
-    h.update(command.as_bytes());
-    h.update([0u8]);
-    h.update(
-        serde_json::to_string(akteur)
-            .expect("an actor serialises")
-            .as_bytes(),
-    );
-    h.update([0u8]);
-    // `to_string` on a `serde_json::Value` orders object keys deterministically
-    // (the default feature set keeps a `BTreeMap`), so a re-serialised
-    // equivalent payload fingerprints identically.
-    h.update(payload.to_string().as_bytes());
-    hex::encode(h.finalize())
+    let request = serde_json::to_vec(&(command, role, akteur, payload))
+        .expect("command identity and JSON payload serialize");
+    hex::encode(Sha256::digest(request))
 }
 
 /// Consult the store for `key`.
@@ -120,13 +87,11 @@ pub(crate) async fn lookup(
     let Some(raw) = store.kv_get(IDEMPOTENCY, &suffix(tenant, key)).await? else {
         return Ok(Lookup::Fresh);
     };
-    let Ok(record) = serde_json::from_slice::<Record>(&raw) else {
-        // An unreadable record is as good as none: the schema changed or the
-        // blob is corrupt, and refusing the request would strand the caller.
-        tracing::warn!("idempotency record could not be decoded — treating the key as fresh");
-        return Ok(Lookup::Fresh);
-    };
-    let age = OffsetDateTime::now_utc().unix_timestamp() - record.recorded_at;
+    let record: Record = serde_json::from_slice(&raw)
+        .map_err(|e| EngineError::store(format!("invalid command idempotency record: {e}")))?;
+    let age = OffsetDateTime::now_utc()
+        .unix_timestamp()
+        .saturating_sub(record.recorded_at);
     if age > RETENTION.whole_seconds() {
         return Ok(Lookup::Fresh);
     }
@@ -176,9 +141,12 @@ pub async fn purge_expired(
     let cutoff = now.unix_timestamp() - RETENTION.whole_seconds();
     let mut removed = 0usize;
     for (suffix, raw) in store.kv_scan_prefix(IDEMPOTENCY).await? {
-        let expired =
-            serde_json::from_slice::<Record>(&raw).map_or(true, |r| r.recorded_at < cutoff);
+        let expired = serde_json::from_slice::<Record>(&raw).is_ok_and(|r| r.recorded_at < cutoff);
         if expired {
+            let _guard = lock_digest(&suffix).await;
+            if store.kv_get(IDEMPOTENCY, &suffix).await?.as_deref() != Some(raw.as_slice()) {
+                continue;
+            }
             store.kv_delete(IDEMPOTENCY, &suffix).await?;
             removed += 1;
         }
@@ -198,10 +166,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unreadable_record_cannot_release_an_accepted_request() {
+        let store = store().await;
+        store
+            .kv_put(super::IDEMPOTENCY, &super::suffix("tenant", "key"), b"{")
+            .await
+            .unwrap();
+        assert!(lookup(&store, "tenant", "key", "same").await.is_err());
+        assert_eq!(
+            purge_expired(&store, time::OffsetDateTime::now_utc())
+                .await
+                .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
     async fn an_unused_key_is_fresh() {
         let s = store().await;
         let fp = fingerprint(
             "gpke.lieferbeginn.anmelden",
+            "LF",
             &mako_engine::envelope::Akteur::System,
             &json!({"malo_id": "1"}),
         );
@@ -216,6 +201,7 @@ mod tests {
         let s = store().await;
         let fp = fingerprint(
             "gpke.lieferbeginn.anmelden",
+            "LF",
             &mako_engine::envelope::Akteur::System,
             &json!({"malo_id": "1"}),
         );
@@ -234,11 +220,13 @@ mod tests {
         let payload = json!({"malo_id": "1"});
         let system = fingerprint(
             "gpke.lieferbeginn.anmelden",
+            "LF",
             &mako_engine::envelope::Akteur::System,
             &payload,
         );
         let person = fingerprint(
             "gpke.lieferbeginn.anmelden",
+            "LF",
             &mako_engine::envelope::Akteur::Person {
                 principal: "erika".into(),
             },
@@ -251,16 +239,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_role_cannot_replay_another_roles_response() {
+        let store = store().await;
+        let actor = mako_engine::envelope::Akteur::System;
+        let payload = json!({});
+        let request = |role| fingerprint("wim.geraetewechsel.beauftragen", role, &actor, &payload);
+        record(
+            &store,
+            "tenant",
+            "retry",
+            &request("NB"),
+            &json!({"process_id": "p1"}),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            lookup(&store, "tenant", "retry", &request("MSB"))
+                .await
+                .unwrap(),
+            Lookup::Conflict
+        ));
+    }
+
+    #[tokio::test]
     async fn reusing_a_key_for_a_different_request_conflicts() {
         let s = store().await;
         let first = fingerprint(
             "gpke.lieferbeginn.anmelden",
+            "LF",
             &mako_engine::envelope::Akteur::System,
             &json!({"malo_id": "1"}),
         );
 
         let second = fingerprint(
             "gpke.lieferende.abmelden",
+            "LF",
             &mako_engine::envelope::Akteur::System,
             &json!({"malo_id": "1"}),
         );
@@ -286,6 +299,7 @@ mod tests {
         let s = store().await;
         let fp = fingerprint(
             "gpke.lieferbeginn.anmelden",
+            "LF",
             &mako_engine::envelope::Akteur::System,
             &json!({"malo_id": "1"}),
         );
@@ -308,9 +322,14 @@ mod tests {
     /// not reach the storage key.
     #[tokio::test]
     async fn a_hostile_key_is_stored_under_a_digest() {
+        assert_ne!(
+            super::suffix("tenant", "unit\0order"),
+            super::suffix("tenant\0unit", "order")
+        );
         let s = store().await;
         let fp = fingerprint(
             "gpke.lieferbeginn.anmelden",
+            "LF",
             &mako_engine::envelope::Akteur::System,
             &json!({}),
         );
@@ -338,6 +357,7 @@ mod tests {
         let s = store().await;
         let fp = fingerprint(
             "gpke.lieferbeginn.anmelden",
+            "LF",
             &mako_engine::envelope::Akteur::System,
             &json!({}),
         );

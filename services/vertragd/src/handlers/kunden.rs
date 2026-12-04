@@ -674,11 +674,9 @@ pub async fn gdpr_export(
 }
 
 /// Body of the erasure request.
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Deserialize, Default, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AnonymizeRequest {
-    /// Who asked. Falls back to the operator's token subject.
-    pub requested_by: Option<String>,
     /// Why — recorded in the audit log, and required with `force`.
     pub request_reason: Option<String>,
     /// Erase although contracts are still running. Only for the cases where
@@ -702,12 +700,13 @@ pub struct AnonymizeRequest {
     path = "/api/v1/kunden/{id}/anonymize",
     tag = "kunden",
     params(("id" = uuid::Uuid, Path, description = "The resource's id")),
-    request_body(content = serde_json::Value, description = "`AnonymizeRequest` (optional)"),
+    request_body = Option<AnonymizeRequest>,
     responses(
         (status = 200, body = serde_json::Value),
         (status = 401, description = "No valid token", body = ApiError),
         (status = 403, description = "Cedar refused the action", body = ApiError),
         (status = 404, body = ApiError),
+        (status = 409, description = "Active contracts require retention", body = ApiError),
         (status = 422, description = "A refusal naming the rule that decided", body = ApiError),
     )
 )]
@@ -720,13 +719,18 @@ pub async fn anonymize(
 ) -> ApiResult<Json<serde_json::Value>> {
     authorize(&enforcer, &claims, "anonymize-kunde", ctx.tenant())?;
     let req = body.map(|Json(b)| b).unwrap_or_default();
-    if req.force && req.request_reason.is_none() {
+    if req.force
+        && req
+            .request_reason
+            .as_deref()
+            .is_none_or(|r| r.trim().is_empty())
+    {
         return Err(ApiError::unprocessable(
             "force requires request_reason — an override of the Art. 17 Abs. 3 lit. b \
              retention must be justifiable",
         ));
     }
-    let requested_by = req.requested_by.as_deref().unwrap_or_else(|| claims.sub());
+    let requested_by = claims.sub();
     let outcome = pg::anonymize_kunde(
         &ctx.pool,
         id,
@@ -762,7 +766,7 @@ pub async fn anonymize(
                 "rechtsgrundlage": "DSGVO Art. 17 — Recht auf Löschung",
                 "aufbewahrung": "§ 147 Abs. 3 AO: Handelsbriefe 6 Jahre, Buchungsbelege 8 Jahre \
                                  — Vertragsdaten bleiben ohne Personenbezug erhalten",
-                "audit_log": "anonymization_log Eintrag erstellt",
+                "audit_log": "anonymization_log",
             }))
         }
     }

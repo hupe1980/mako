@@ -185,12 +185,7 @@ fn reverse_charge_invoice_maps_to_ae_lines_and_breakdown() {
     );
 }
 
-/// A hoheitliche Abwassergebühr is **not subject to VAT** (EN 16931 `O`), not
-/// zero-rated (`Z`). BR-O-11 … BR-O-14 make `O` exclusive to its document, so a
-/// combined Trinkwasser-plus-Gebühr invoice has no valid rendering — it must be
-/// refused here rather than handed to a recipient whose schematron rejects it
-/// days later. Over 90 % of German municipalities levy the public-law form, so
-/// this was every combined water invoice the platform produced.
+/// EN 16931 BR-O-11 … BR-O-14 require a separate document for category O.
 #[test]
 fn a_public_law_fee_cannot_share_a_document_with_a_taxable_supply() {
     use energy_billing::*;
@@ -253,6 +248,71 @@ fn a_public_law_fee_cannot_share_a_document_with_a_taxable_supply() {
         )
         .expect_err("BR-O-11 ff. forbids mixing O with any other category");
     assert!(format!("{err:?}").contains("EN16931_KATEGORIE_O_NICHT_KOMBINIERBAR"));
+}
+
+#[test]
+fn a_commercial_out_of_scope_fee_has_no_line_rate_or_party_vat_ids() {
+    let fee = energy_billing::BillingPosition::debit(
+        "Mahngebühr",
+        dec!(1),
+        "Stück",
+        dec!(2.50),
+        energy_billing::PositionCategory::Fee,
+    )
+    .unwrap()
+    .with_out_of_scope();
+    let mut invoice = energy_billing::Invoice::from_positions(
+        BillingContext {
+            rechnungsnummer: "RE-77".into(),
+            lf_mp_id: "9900357000004".into(),
+            period: BillingPeriod::new(date!(2026 - 07 - 01), date!(2026 - 07 - 31)).unwrap(),
+            ..Default::default()
+        },
+        vec![fee],
+        vec![],
+    );
+    let model = invoice
+        .to_en16931(
+            &en16931::profiles::EN16931,
+            party("Stadtwerk", "9900357000004"),
+            party("Kunde", "51238696012"),
+        )
+        .unwrap();
+    assert!(model.seller.vat_identifier.is_none() && model.buyer.vat_identifier.is_none());
+    assert_eq!(
+        model.seller.identifiers[0].content(),
+        invoice.context.lf_mp_id
+    );
+    assert_eq!(model.lines[0].vat.category.as_str(), "O");
+    assert!(model.lines[0].vat.rate.is_none());
+    assert_eq!(
+        model.vat_breakdown[0]
+            .exemption_reason_code
+            .as_ref()
+            .map(Code::as_str),
+        Some("VATEX-EU-O")
+    );
+    let report = validate(&model);
+    assert!(report.is_valid(), "{report:?}");
+
+    invoice.context.settlement_form = energy_billing::SettlementForm::Restrechnung;
+    invoice.context.abschlage = vec![energy_billing::AbschlagDeduction {
+        datum: date!(2026 - 07 - 01),
+        betrag_eur: dec!(1.19),
+        ust_satz: dec!(0.19),
+        beschreibung: None,
+    }];
+    let error = invoice
+        .to_en16931(
+            &en16931::profiles::EN16931,
+            party("Stadtwerk", "9900357000004"),
+            party("Kunde", "51238696012"),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(error, energy_billing::EngineError::ValidationBlocked { warnings }
+        if warnings.iter().any(|w| w.code == "EN16931_KATEGORIE_O_NICHT_KOMBINIERBAR"))
+    );
 }
 
 /// The privatised form is an ordinary taxable supply, so it renders.

@@ -152,6 +152,15 @@ pub struct ValidationIssueSummary {
     /// (e.g. structural Layer 1–2 checks that apply to all process variants).
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub pruefidentifikator: Option<u32>,
+    /// Zero-based occurrence of the enclosing group when the finding distinguishes repeated parents.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub parent_repetition: Option<usize>,
+    /// Unresolved AHB prerequisites grouped by cause, with the cited condition identifiers.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")
+    )]
+    pub condition_causes: std::collections::BTreeMap<String, Vec<String>>,
     /// Validation layer that generated this issue.
     ///
     /// Classifies the issue by its origin in the layered validation stack:
@@ -191,6 +200,10 @@ impl ValidationIssueSummary {
             // Use the as_str() helper instead of a
             // hand-written match — future severity variants are handled automatically.
             severity: issue.severity.as_str(),
+            condition_causes: crate::profile::validate::condition_causes(issue),
+            parent_repetition: issue
+                .context_get("parent_repetition")
+                .and_then(|n| n.parse().ok()),
             message: issue.message.clone(),
             rule_id: issue.rule_id.clone(),
             // Owned here so the summary is self-contained across a serde round-trip.

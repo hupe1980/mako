@@ -38,6 +38,7 @@ const FAMILIES: &[&str] = &[
     "invoic",
     "esa",
     "redispatch",
+    "emob",
 ];
 
 /// Command-shaped literals that name something other than a `makod` command,
@@ -64,19 +65,33 @@ const NOT_A_COMMAND: &[(&str, &str)] = &[
     ),
 ];
 
-/// Every `name: "…"` in `makod`'s command registry.
-fn makod_commands(workspace_root: &Path) -> BTreeSet<String> {
+/// Literal and catalogue-backed wire names in makod's command descriptors.
+fn makod_commands(workspace_root: &Path, constants: &BTreeMap<String, String>) -> BTreeSet<String> {
     let path = workspace_root.join("services/makod/src/orchestrator/commands_api/registry.rs");
-    let Ok(src) = std::fs::read_to_string(&path) else {
-        return BTreeSet::new();
-    };
-    src.lines()
-        .filter_map(|line| {
-            let rest = line.trim().strip_prefix("name: \"")?;
-            let end = rest.find('"')?;
-            Some(rest[..end].to_owned())
-        })
-        .collect()
+    let source = std::fs::read_to_string(path).unwrap_or_default();
+    registry_names(&source, constants)
+}
+
+fn registry_names(source: &str, constants: &BTreeMap<String, String>) -> BTreeSet<String> {
+    let mut tokens = source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(str::split_whitespace);
+    let mut names = BTreeSet::new();
+    while tokens.any(|token| token == "name:") {
+        let Some(value) = tokens.next().and_then(|token| token.strip_suffix(',')) else {
+            continue;
+        };
+        if let Some(literal) = value.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            names.insert(literal.to_owned());
+        } else if let Some(wire) = value
+            .strip_prefix("mako_markt::commands::")
+            .and_then(|name| constants.get(name))
+        {
+            names.insert(wire.clone());
+        }
+    }
+    names
 }
 
 /// `CONST_NAME` → wire name, from the shared catalogue.
@@ -362,8 +377,8 @@ fn strip_comment(line: &str) -> String {
 ///
 /// Returns `true` when all three rules hold.
 pub fn run(workspace_root: &Path) -> bool {
-    let registry = makod_commands(workspace_root);
     let constants = command_constants(workspace_root);
+    let registry = makod_commands(workspace_root, &constants);
     let exported = exported_consts(workspace_root);
     let dispatched = dispatched_list(workspace_root);
     let sources = service_sources(workspace_root);
@@ -453,7 +468,21 @@ pub fn run(workspace_root: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{bare_literals, catalogue_uses, is_command_shaped, str_constants};
+    use super::{bare_literals, catalogue_uses, is_command_shaped, registry_names, str_constants};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn registry_names_resolve_wrapped_catalogue_fields_and_literal_fields() {
+        let registry = "name: \"wim.device.receive\",\n  name:\n  mako_markt::commands::CANCEL,\n// name: \"only.a.comment\",";
+        let constants = BTreeMap::from([("CANCEL".into(), "gpke.sperrung.stornieren".into())]);
+        assert_eq!(
+            registry_names(registry, &constants),
+            BTreeSet::from([
+                "wim.device.receive".to_owned(),
+                "gpke.sperrung.stornieren".to_owned()
+            ])
+        );
+    }
 
     #[test]
     fn a_command_shape_is_three_lowercase_parts() {

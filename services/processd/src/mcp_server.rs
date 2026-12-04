@@ -334,6 +334,10 @@ pub struct QueueActionParams {
     /// among the facts it still needs.
     #[serde(default)]
     pub enfg: Option<String>,
+    /// Complete Messlokation master data for a 55169/44169 assignment confirmation.
+    #[serde(default)]
+    #[schemars(with = "Option<std::collections::BTreeMap<String, serde_json::Value>>")]
+    pub stammdaten: Option<mako_engine::payload::Stammdaten>,
     /// The `body_sha256` `rehearse_decision` reported for the body you were
     /// shown; the decision is refused when the body it would send is another.
     #[serde(default)]
@@ -352,6 +356,7 @@ impl QueueActionParams {
             versorgungsart: self.versorgungsart.clone(),
             abrechnungsintervall_monate: self.abrechnungsintervall_monate,
             enfg: self.enfg.clone(),
+            stammdaten: self.stammdaten.clone(),
             body_sha256: self.body_sha256.clone(),
         }
     }

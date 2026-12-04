@@ -344,6 +344,58 @@ fn aperak_builder_constructs_valid_message() {
 
 #[cfg(feature = "contrl")]
 #[test]
+fn reportable_contrl_codes_match_the_bdew_level() {
+    use edi_energy::builders::contrl_syntax_error;
+    use edifact::contrl::ReportingLevel;
+    let profile: serde_json::Value =
+        serde_json::from_str(include_str!("../../profiles/contrl/fv20260101/ahb.json")).unwrap();
+    let elements = profile["anwendungsfaelle"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|case| case["elements"].as_array().unwrap());
+    for (segment, level) in [
+        ("00002", ReportingLevel::Interchange),
+        ("00003", ReportingLevel::Message),
+        ("00004", ReportingLevel::Segment),
+        ("00005", ReportingLevel::DataElement),
+    ] {
+        let field = elements
+            .clone()
+            .find(|field| field["nr"] == segment && field["de"] == "0085")
+            .unwrap();
+        let published: Vec<_> = field["operands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|operand| operand["code"].as_str())
+            .collect();
+        for number in 1..100 {
+            let code = number.to_string();
+            assert_eq!(
+                contrl_syntax_error(level, &code).map(|error| error.code()),
+                published.contains(&code.as_str()).then_some(code.as_str()),
+                "{level:?} DE 0085 {code}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "contrl")]
+#[test]
+fn the_contrl_reference_must_fit_unh_and_unt() {
+    let builder = edi_energy::builders::ContrlBuilder::new(edi_energy::Release::new("2.0b"))
+        .sender("9900357000004")
+        .receiver("4012345000023")
+        .interchange_ref("DAR");
+    for reference in ["", "123456789012345"] {
+        assert!(builder.clone().message_ref(reference).serialize().is_err());
+    }
+    assert!(builder.message_ref("12345678901234").serialize().is_ok());
+}
+
+#[cfg(feature = "contrl")]
+#[test]
 fn contrl_builder_accept() {
     use edi_energy::{Release, builders::ContrlBuilder};
 
@@ -415,6 +467,7 @@ fn contrl_uci_echoes_the_acknowledged_interchange_parties() {
     let msg = ContrlBuilder::new(Release::new("1.0a"))
         .sender(b)
         .receiver(a)
+        .interchange_ref("REF-A-TO-B")
         .answering(a, "9900777888999")
         .reject("7")
         .serialize()
@@ -888,6 +941,28 @@ fn iftsta_typed_fields() {
         m.sender().unwrap().party_id.as_deref(),
         Some("4012345000023")
     );
+}
+
+#[cfg(feature = "iftsta")]
+#[test]
+fn an_unlisted_iftsta_reason_is_owned_by_one_status_report() {
+    for (segments, expected) in [
+        ("STS+Z15+Z13+Z74'", Some("Z74")),
+        ("STS+Z15+Z13+Z75'", Some("Z75")),
+        ("STS+Z15+Z13+Z74:E_0286'", None),
+        ("STS+Z15+Z14+Z74'", None),
+        ("STS+Z19+Z13+Z74'", None),
+        ("STS+Z15+Z13+Z74'STS+Z15+Z13+Z75'", None),
+    ] {
+        let unt_count = 6 + segments.bytes().filter(|c| *c == b'\'').count();
+        let original = std::str::from_utf8(IFTSTA_TYPED).unwrap();
+        let wire = original.replace("UNT+6", &format!("{segments}UNT+{unt_count}"));
+        let edi_energy::AnyMessage::Iftsta(message) = edi_energy::parse(wire.as_bytes()).unwrap()
+        else {
+            panic!("expected IFTSTA");
+        };
+        assert_eq!(message.unlisted_status_reason("Z15", "Z13"), expected);
+    }
 }
 
 #[cfg(feature = "iftsta")]

@@ -604,9 +604,7 @@ pub trait DeadLetterSink: Send + Sync + 'static {
     /// written. The caller must then not settle anything on it.
     fn reject<'a>(&'a self, reason: &'a DeadLetterReason) -> RejectFuture<'a>;
 
-    /// Record a rejected message **and** enqueue the messages that answer it
-    /// (a Verarbeitbarkeitsfehlermeldung) in one write — the refusal and its
-    /// answer are durable together or not at all.
+    /// Persist the refusal, its answers and their deadlines once per receipt.
     ///
     /// The default records the dead letter alone when there is nothing to
     /// answer, and refuses otherwise: a sink without an outbox cannot carry
@@ -621,8 +619,10 @@ pub trait DeadLetterSink: Send + Sync + 'static {
         &'a self,
         reason: &'a DeadLetterReason,
         answers: &'a [crate::outbox::OutboxMessage],
+        deadlines: &'a [crate::deadline::Deadline],
+        receipt: Option<&'a crate::event_store::CorrelationEntry>,
     ) -> RejectFuture<'a> {
-        if answers.is_empty() {
+        if answers.is_empty() && deadlines.is_empty() && receipt.is_none() {
             return self.reject(reason);
         }
         Box::pin(std::future::ready(Err(EngineError::dead_letter(

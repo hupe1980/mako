@@ -30,6 +30,10 @@
 
 use std::collections::HashMap;
 
+use crate::commissioning::{
+    self, CommissioningCommand, CommissioningEvent, CommissioningState, WimCommissioningWorkflow,
+};
+
 use mako_engine::envelope::{Antwortcode, Richtung, Verlauf};
 use mako_engine::payload::{AperakPayload, IftstaPayload, UtilmdPayload};
 use mako_engine::types::Pruefidentifikator;
@@ -551,6 +555,216 @@ fn gesamtvorgang_deadline(
     Ok(PendingDeadline::new(label, berlin_cutoff(due)))
 }
 
+fn handle_equipment(
+    state: &DeviceChangeState,
+    cmd: CommissioningCommand,
+) -> Result<WorkflowOutput<DeviceChangeEvent>, WorkflowError> {
+    let DeviceChangeState::GmsbCommissioning(duty) = state else {
+        return Err(WorkflowError::rejected("no confirmed gMSB self-assignment"));
+    };
+    let output = WimCommissioningWorkflow::handle(duty, cmd)?;
+    Ok(output
+        .events
+        .into_iter()
+        .map(DeviceChangeEvent::Commissioning)
+        .collect::<Vec<_>>()
+        .into())
+}
+
+fn handle_answer(
+    state: &DeviceChangeState,
+    bestaetigt: bool,
+    antwort_code: &str,
+    bemerkung: Option<String>,
+    abweichender_termin: Option<String>,
+    master_data: Option<mako_engine::payload::Stammdaten>,
+) -> Result<WorkflowOutput<DeviceChangeEvent>, WorkflowError> {
+    let data = match state {
+        DeviceChangeState::ValidationPassed(d) | DeviceChangeState::AperakSent(d) => d,
+        _ => {
+            return Err(WorkflowError::invalid_state(
+                "ValidationPassed or AperakSent",
+                state.status_str(),
+            ));
+        }
+    };
+    let request_pid = data.pruefidentifikator.as_u32();
+
+    // The code decides the PID, not the other way round: an EBD
+    // publishes each code in exactly one cluster, and a Zustimmung
+    // code on an Ablehnung PID is refused here rather than being
+    // rendered into an answer nobody can read.
+    let ebd = wim_ebd(request_pid).ok_or_else(|| {
+        WorkflowError::rejected(format!(
+            "PID {request_pid} is not answered by a WiM Entscheidungsbaum"
+        ))
+    })?;
+    let code = mako_pruefung::codes::lookup(ebd, antwort_code).ok_or_else(|| {
+        WorkflowError::rejected(format!(
+            "Antwortcode {antwort_code:?} is not published in {ebd}"
+        ))
+    })?;
+    if code.ist_zustimmung() != Some(bestaetigt) {
+        return Err(WorkflowError::rejected(format!(
+            "{ebd} publishes {} in the {} cluster",
+            code.code,
+            code.cluster.label()
+        )));
+    }
+    let antwort_pid = antwort_pid_for(request_pid, bestaetigt)
+        .ok_or_else(|| WorkflowError::rejected(format!("PID {request_pid} has no answer PID")))?;
+
+    // `Z01`, `Z12` and `Z14` each mean „to a different date than
+    // you asked for". An answer that asserts one without naming the
+    // date is incomplete — `Z12`'s own Anmerkung says the
+    // nächstmöglicher Kündigungszeitpunkt must be carried in `DTM`.
+    if abweichender_termin.is_none() && matches!(code.code, "Z01" | "Z12" | "Z14") {
+        return Err(WorkflowError::rejected(format!(
+            "{ebd} {} ({}) requires `abweichender_termin` — the answer states a \
+                         date change and must name the date",
+            code.code, code.bedeutung
+        )));
+    }
+
+    // The answer date: the deviating one where the code declares
+    // one, otherwise the date the order asked for.
+    let process_date = abweichender_termin
+        .clone()
+        .or_else(|| data.process_date.clone())
+        .unwrap_or_else(|| data.document_date.clone());
+
+    // `SG4 STS+E01`: DE 9013 the Prüfschritt code, DE 1131 the
+    // **Codeliste** it comes from — `S_0090`/`G_0052` and friends,
+    // not the EBD number. The tree stays in the event for the audit
+    // trail; only the Codeliste goes on the wire.
+    let codeliste = code.wire_codeliste().ok_or_else(|| {
+        WorkflowError::rejected(format!(
+            "{ebd} {} names no Codeliste for DE 1131",
+            code.code
+        ))
+    })?;
+    // `SG4 STS+7` is Muss on the answer too, and it echoes the
+    // Grund the request stated — the AHB marks the same code list
+    // on all three Prüfidentifikatoren of every Anwendungsfall.
+    // Where the source carried none (the REST channel), `E03`
+    // „Wechsel" is the only code all four Use-Cases publish and
+    // the only one that asserts nothing extra.
+    let grund = data
+        .transaktionsgrund
+        .clone()
+        .unwrap_or_else(|| TRANSAKTIONSGRUND_WECHSEL.to_owned());
+    if !transaktionsgruende(request_pid).contains(&grund.as_str()) {
+        return Err(WorkflowError::rejected(format!(
+            "Transaktionsgrund {grund:?} is not published for PID {request_pid} \
+                         (expected one of {:?})",
+            transaktionsgruende(request_pid)
+        )));
+    }
+    let mut duty = None;
+    if matches!(antwort_pid, 55169 | 44169) {
+        let master = master_data.as_ref().ok_or_else(|| {
+            WorkflowError::rejected(
+                "the confirmation requires the assigned MSB in the Messlokation master data",
+            )
+        })?;
+        if abweichender_termin.is_some() {
+            return Err(WorkflowError::rejected(
+                "the commitment uses the date of the original 55168",
+            ));
+        }
+        let sector = wim_sparte(request_pid).expect("known assignment PID");
+        if commissioning::self_assignment(sector, master, &data.melo_id, &data.grid_operator)? {
+            let source = commissioning::Commitment {
+                sector,
+                nb: data.incoming_msb.clone(),
+                gmsb: data.grid_operator.clone(),
+                melo: data.melo_id.clone(),
+                transaction: data
+                    .vorgangsnummer
+                    .clone()
+                    .ok_or_else(|| WorkflowError::rejected("missing original NB transaction"))?,
+                assignment_end: data
+                    .process_date
+                    .as_deref()
+                    .and_then(crate::parse_yyyymmdd)
+                    .ok_or_else(|| WorkflowError::rejected("missing original NB assignment end"))?,
+            };
+            duty = Some(WimCommissioningWorkflow::handle(
+                &CommissioningState::New,
+                CommissioningCommand::Open(source),
+            )?);
+        }
+    } else if master_data.is_some() {
+        return Err(WorkflowError::rejected(
+            "gMSB assignment data belongs only to a confirmed Verpflichtungsanfrage",
+        ));
+    }
+    let payload = UtilmdPayload {
+        stammdaten: master_data.unwrap_or_default(),
+        pid: antwort_pid,
+        // We answer, so the roles invert: the party that received
+        // the order is the sender of its answer.
+        sender: data.grid_operator.as_str().to_owned(),
+        receiver: Some(data.incoming_msb.as_str().to_owned()),
+        melo: Some(data.melo_id.as_str().to_owned()),
+        process_date: Some(process_date.clone()),
+        transaktionsgrund: Some(grund),
+        antwort_code: Some(code.code.to_owned()),
+        antwort_codeliste: Some(codeliste.to_owned()),
+        // `SG6 RFF+TN` „Referenz Vorgangsnummer (aus
+        // Anfragenachricht)", Muss on every answer column (UTILMD
+        // AHB Strom 2.2 Kap. 10, Gas 1.2 Kap. 6). The answer's own
+        // `IDE+24` is a fresh number: the MIG requires DE 7402 to be
+        // unique across every Vorgang sent.
+        referenz_vorgangsnummer: data.vorgangsnummer.clone(),
+        bemerkung: bemerkung.clone(),
+        ..Default::default()
+    };
+
+    let outbox = PendingOutbox::typed(data.incoming_msb.as_str(), &payload).caused_by(0);
+
+    // A confirmed Anmeldung is *vorläufig*: the Zuordnung follows the
+    // MSBN's Gesamtvorgang report, due by the 10. WT after the
+    // confirmed Zuordnungsbeginn (Kap. 2.3.2 Nr. 7). If none has
+    // arrived when that closes, the NB reports the Scheitern itself
+    // by the 11. WT (Nr. 16).
+    let mut deadlines = if bestaetigt && matches!(request_pid, 55_042 | 44_042) {
+        let anchor = abweichender_termin
+            .as_deref()
+            .or(data.process_date.as_deref());
+        vec![gesamtvorgang_deadline(
+            GESAMTVORGANG_AUSBLEIBEN_WINDOW_LABEL,
+            anchor,
+        )?]
+    } else {
+        vec![]
+    };
+
+    let mut events = vec![DeviceChangeEvent::AntwortGesendet {
+        pruefidentifikator: Pruefidentifikator::new(antwort_pid)
+            .map_err(WorkflowError::rejected)?,
+        bestaetigt,
+        antwort_code: code.code.to_owned(),
+        antwort_ebd: ebd.to_owned(),
+        bemerkung,
+        abweichender_termin,
+    }];
+    if let Some(opened) = duty {
+        events.extend(
+            opened
+                .events
+                .into_iter()
+                .map(DeviceChangeEvent::Commissioning),
+        );
+        deadlines.extend(opened.deadlines);
+    }
+    Ok(WorkflowOutput::with_outbox_and_deadlines(
+        events,
+        vec![outbox],
+        deadlines,
+    ))
+}
+
 /// Both parties check the reported date against the NB's confirmed date (WiM Teil 1 Kap. 2.3.2 Nr. 5/6).
 fn check_realisierungskorridor(
     reported: &str,
@@ -599,6 +813,8 @@ fn berlin_cutoff(date: time::Date) -> OffsetDateTime {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum DeviceChangeEvent {
+    /// Commissioning facts on a gMSB’s self-assignment.
+    Commissioning(CommissioningEvent),
     /// Process initiated by a valid UTILMD Anmeldung Messstellenbetrieb.
     Initiated {
         /// Messlokation EIC code.
@@ -814,6 +1030,7 @@ impl EventPayload for DeviceChangeEvent {
             Self::Initiated { .. } => "WimDeviceChangeInitiated",
             Self::ValidationPassed { .. } => "WimDeviceChangeValidationPassed",
             Self::AperakDispatched { .. } => "WimDeviceChangeAperakDispatched",
+            Self::Commissioning(event) => event.event_type(),
             Self::AntwortGesendet { .. } => "WimDeviceChangeAntwortGesendet",
             Self::GesamtvorgangGemeldet { .. } => "WimDeviceChangeGesamtvorgangGemeldet",
             Self::InformationsempfaengerErmittelt { .. } => {
@@ -829,6 +1046,8 @@ impl EventPayload for DeviceChangeEvent {
 
     fn verlauf(&self) -> Option<Verlauf> {
         match self {
+            Self::Commissioning(event @ CommissioningEvent::Started { .. }) => event.verlauf(),
+            Self::Commissioning(_) => None,
             Self::Initiated {
                 pruefidentifikator,
                 message_ref,
@@ -1027,6 +1246,8 @@ pub enum DeviceChangeState {
     /// The business Bestätigung/Ablehnung went out; awaiting the physical
     /// device swap (or, for an Ablehnung, nothing further).
     AntwortGesendet(DeviceChangeData),
+    /// The gMSB confirmed its own assignment on 55169/44169.
+    GmsbCommissioning(CommissioningState),
     /// The Gesamtvorgang outcome has been reported and the Zuordnung is not
     /// decided yet — the NB owes its answer within one Werktag.
     GesamtvorgangGemeldet(DeviceChangeData),
@@ -1069,12 +1290,48 @@ impl mako_engine::workflow::OccupiesBusinessKey for DeviceChangeState {
             Self::FristAbgelaufen { offen, .. } => offen.occupies_business_key(),
             // Terminal. A meter can be changed more than once, so a completed
             // Gerätewechsel must not retire the MeLo.
-            Self::New | Self::Completed(_) | Self::Rejected { .. } => false,
+            Self::New | Self::GmsbCommissioning(_) | Self::Completed(_) | Self::Rejected { .. } => {
+                false
+            }
         }
     }
 }
 
 impl DeviceChangeState {
+    /// Whether this open Anmeldung owns the addressed Gesamtvorgang message (IFTSTA AHB 2.1 ch. 6.2, pp. 18–20).
+    #[must_use]
+    pub fn expects_gesamtvorgang(
+        &self,
+        pid: u32,
+        sender: &str,
+        receiver: &str,
+        location: &str,
+        answer_to: Option<&IftstaReferenz>,
+    ) -> bool {
+        let (data, from_msb) = match (self.offen(), pid) {
+            (
+                Self::AntwortGesendet(data),
+                GESAMTVORGANG_ERFOLG_PID | GESAMTVORGANG_SCHEITERN_PID,
+            ) => (data, true),
+            (Self::AuftragBestaetigt(data), GESAMTVORGANG_AUSGEBLIEBEN_PID) => (data, false),
+            (Self::GesamtvorgangGemeldet(data), ZUORDNUNG_ERFOLG_PID | ZUORDNUNG_SCHEITERN_PID)
+                if answer_to.is_some() && data.gesamtvorgang_referenz.as_ref() == answer_to =>
+            {
+                (data, false)
+            }
+            _ => return false,
+        };
+        let (msb, nb) = if from_msb {
+            (sender, receiver)
+        } else {
+            (receiver, sender)
+        };
+        matches!(data.pruefidentifikator.as_u32(), 55_042 | 44_042)
+            && data.melo_id.as_str() == location
+            && data.incoming_msb.as_str() == msb
+            && data.grid_operator.as_str() == nb
+    }
+
     /// Stable string label for the current variant.
     #[must_use]
     pub fn status_str(&self) -> &'static str {
@@ -1086,6 +1343,7 @@ impl DeviceChangeState {
             Self::ValidationPassed(_) => "ValidationPassed",
             Self::AperakSent(_) => "AperakSent",
             Self::AntwortGesendet(_) => "AntwortGesendet",
+            Self::GmsbCommissioning(s) => s.status(),
             Self::GesamtvorgangGemeldet(_) => "GesamtvorgangGemeldet",
             Self::Completed(_) => "Completed",
             Self::Rejected { .. } => "Rejected",
@@ -1113,6 +1371,24 @@ impl DeviceChangeState {
 /// example.
 #[derive(Clone)]
 pub enum DeviceChangeCommand {
+    /// Confirm the assignment identified by the Messlokation master data on 55169/44169.
+    ConfirmGmsbAssignment {
+        /// E_0240 decision.
+        answer_code: String,
+        /// Optional answer note.
+        note: Option<String>,
+        /// Complete assigned master data for the addressed transaction.
+        master_data: mako_engine::payload::Stammdaten,
+    },
+    /// A witnessed first equipment request on this gMSB’s confirmed self-assignment.
+    RecordEquipmentStart {
+        /// Originating child process.
+        child: mako_engine::ids::ProcessId,
+        /// Actual first market document.
+        request: commissioning::EquipmentRequest,
+        /// First market receipt.
+        received_at: OffsetDateTime,
+    },
     /// ERP instructs this party to **send** a WiM MSB-Wechsel order.
     ///
     /// Emits [`DeviceChangeEvent::AuftragGesendet`] plus a `UTILMD` outbox entry.
@@ -1271,6 +1547,8 @@ pub enum DeviceChangeCommand {
     /// (Kap. 2.1.1). It must lie inside the ±9-Werktage Realisierungskorridor
     /// around the Zuordnungsbeginn the NB confirmed, which this command checks.
     MeldeGesamtvorgang {
+        /// BGM document number assigned by the sending MSBN.
+        document_id: String,
         /// `true` for the erfolgreicher Abschluss, `false` for the Scheitern.
         erfolgreich: bool,
         /// `SG15 DTM+2380` (YYYYMMDD) — required when `erfolgreich`.
@@ -1386,6 +1664,9 @@ pub struct WimDeviceChangeWorkflow;
 fn window_open(label: &str, state: &DeviceChangeState) -> bool {
     use DeviceChangeState as S;
     match label {
+        commissioning::WINDOW_LABEL => {
+            matches!(state, S::GmsbCommissioning(CommissioningState::Open(_)))
+        }
         ANTWORT_FRIST_WINDOW_LABEL => {
             matches!(
                 state,
@@ -1406,12 +1687,14 @@ impl Workflow for WimDeviceChangeWorkflow {
     type Command = DeviceChangeCommand;
 
     const DEADLINE_LABELS: &'static [&'static str] = &[
+        commissioning::WINDOW_LABEL,
         ANTWORT_FRIST_WINDOW_LABEL,
         AUFTRAG_ANTWORT_WINDOW_LABEL,
         GESAMTVORGANG_MELDUNG_WINDOW_LABEL,
         GESAMTVORGANG_AUSBLEIBEN_WINDOW_LABEL,
         ZUORDNUNG_ANTWORT_WINDOW_LABEL,
     ];
+    const FRIST_LABELS: &'static [&'static str] = Self::DEADLINE_LABELS;
 
     /// The APERAK of an order that passed validation is the operator's to
     /// decide (`DispatchAperak`), after the receipt.
@@ -1444,6 +1727,20 @@ impl Workflow for WimDeviceChangeWorkflow {
             other => other,
         };
         match event {
+            DeviceChangeEvent::Commissioning(event) => {
+                let current = match state {
+                    DeviceChangeState::GmsbCommissioning(current) => current,
+                    DeviceChangeState::AntwortGesendet(_)
+                        if matches!(event, CommissioningEvent::Committed(_)) =>
+                    {
+                        CommissioningState::New
+                    }
+                    other => return other,
+                };
+                DeviceChangeState::GmsbCommissioning(WimCommissioningWorkflow::apply(
+                    current, event,
+                ))
+            }
             DeviceChangeEvent::AuftragGesendet {
                 melo_id,
                 sender,
@@ -1465,7 +1762,7 @@ impl Workflow for WimDeviceChangeWorkflow {
                 document_date: process_date.clone(),
                 pruefidentifikator: *pruefidentifikator,
                 message_ref: message_ref.clone(),
-                vorgangsnummer: None,
+                vorgangsnummer: Some(message_ref.as_str().to_owned()),
                 process_date: Some(process_date.clone()),
                 bestaetigter_zuordnungsbeginn: None,
                 gemeldeter_zuordnungsbeginn: None,
@@ -1485,9 +1782,8 @@ impl Workflow for WimDeviceChangeWorkflow {
                         // A `Z01` Bestätigung moves the date; everything
                         // downstream measures against what the NB confirmed,
                         // not against what we asked for.
-                        data.bestaetigter_zuordnungsbeginn = bestaetigter_termin
-                            .clone()
-                            .or_else(|| data.process_date.clone());
+                        data.bestaetigter_zuordnungsbeginn
+                            .clone_from(bestaetigter_termin);
                         DeviceChangeState::AuftragBestaetigt(data)
                     } else {
                         DeviceChangeState::Rejected {
@@ -1686,6 +1982,7 @@ impl Workflow for WimDeviceChangeWorkflow {
                         receiver: Some(receiver.as_str().to_owned()),
                         melo: Some(melo_id.as_str().to_owned()),
                         process_date: Some(process_date.clone()),
+                        vorgangsnummer: Some(message_ref.as_str().to_owned()),
                         message_ref: Some(message_ref.as_str().to_owned()),
                         ..Default::default()
                     },
@@ -1736,6 +2033,24 @@ impl Workflow for WimDeviceChangeWorkflow {
                     )));
                 }
 
+                if sender != data.grid_operator {
+                    return Err(WorkflowError::rejected(
+                        "answer sender differs from the original recipient",
+                    ));
+                }
+                // UTILMD AHB Strom 2.2 pp. 676–677 and Gas 1.2 p. 247 require DTM+76 on the confirmation.
+                if is_confirmed
+                    && matches!(request_pid, 55_042 | 44_042)
+                    && bestaetigter_termin
+                        .as_deref()
+                        .and_then(crate::parse_yyyymmdd)
+                        .is_none()
+                {
+                    return Err(WorkflowError::rejected(
+                        "MSB assignment confirmation requires its own planned start date",
+                    ));
+                }
+
                 // A Bestätigung on an Anmeldung opens the Gesamtvorgang leg:
                 // Kap. 2.3.2 Nr. 7 gives us 10 Werktage from the confirmed
                 // Zuordnungsbeginn to report its outcome, and until we do the
@@ -1749,9 +2064,7 @@ impl Workflow for WimDeviceChangeWorkflow {
                     bestaetigter_termin: bestaetigter_termin.clone(),
                 }];
                 if is_confirmed && request_pid == 55_042 {
-                    let anchor = bestaetigter_termin
-                        .as_deref()
-                        .or(data.process_date.as_deref());
+                    let anchor = bestaetigter_termin.as_deref();
                     let deadline =
                         gesamtvorgang_deadline(GESAMTVORGANG_MELDUNG_WINDOW_LABEL, anchor)?;
                     Ok(WorkflowOutput::with_outbox_and_deadlines(
@@ -1836,6 +2149,38 @@ impl Workflow for WimDeviceChangeWorkflow {
                 received_at,
             } => {
                 if !matches!(state, DeviceChangeState::New) {
+                    if matches!(pid.as_u32(), 55168 | 44168) && validation_passed {
+                        let same = match state {
+                            DeviceChangeState::GmsbCommissioning(duty) => {
+                                duty.commitment().is_some_and(|c| {
+                                    c.nb == sender
+                                        && c.gmsb == receiver
+                                        && c.melo == melo_id
+                                        && Some(c.transaction.as_str()) == vorgangsnummer.as_deref()
+                                        && Some(c.assignment_end)
+                                            == process_date
+                                                .as_deref()
+                                                .and_then(crate::parse_yyyymmdd)
+                                })
+                            }
+                            DeviceChangeState::Initiated(d)
+                            | DeviceChangeState::ValidationPassed(d)
+                            | DeviceChangeState::AperakSent(d)
+                            | DeviceChangeState::AntwortGesendet(d) => {
+                                d.pruefidentifikator == pid
+                                    && d.incoming_msb == sender
+                                    && d.grid_operator == receiver
+                                    && d.melo_id == melo_id
+                                    && d.vorgangsnummer == vorgangsnummer
+                                    && d.process_date == process_date
+                                    && d.transaktionsgrund == transaktionsgrund
+                            }
+                            _ => false,
+                        };
+                        if same {
+                            return Ok(vec![].into());
+                        }
+                    }
                     return Err(WorkflowError::invalid_state("New", state.status_str()));
                 }
                 // PID guard: reject any PID not in the WiM MSB-Wechsel family.
@@ -1851,6 +2196,19 @@ impl Workflow for WimDeviceChangeWorkflow {
                 let sender_mp_id = sender.clone();
                 let receiver_gln = receiver.clone();
 
+                // WiM Teil 1 Kap. 2.4.2 step 3: the gMSB judges the NB's own dated inquiry.
+                let decision = (validation_passed && matches!(pid.as_u32(), 55168 | 44168)).then(|| {
+                    PendingOutbox::new(
+                        "ProcessInitiated",
+                        "",
+                        serde_json::json!({
+                            "pid": pid.as_u32(), "melo_id": melo_id, "vorgangsnummer": vorgangsnummer,
+                            "process_date": process_date, "own_mp_id": receiver, "own_role": "MSB",
+                            "partner_mp_id": sender, "answer_context": "owed", "sparte": if pid.as_u32() == 44168 { "GAS" } else {"STROM"},
+                        }),
+                    )
+                    .caused_by(0)
+                });
                 let mut events = vec![DeviceChangeEvent::Initiated {
                     melo_id,
                     incoming_msb: sender,
@@ -1891,7 +2249,7 @@ impl Workflow for WimDeviceChangeWorkflow {
                     );
                     Ok(WorkflowOutput::with_outbox_and_deadlines(
                         events,
-                        vec![],
+                        decision.into_iter().collect(),
                         vec![process_dl],
                     ))
                 } else {
@@ -1991,150 +2349,43 @@ impl Workflow for WimDeviceChangeWorkflow {
                 antwort_code,
                 bemerkung,
                 abweichender_termin,
-            } => {
-                let data = match state {
-                    DeviceChangeState::ValidationPassed(d) | DeviceChangeState::AperakSent(d) => d,
-                    _ => {
-                        return Err(WorkflowError::invalid_state(
-                            "ValidationPassed or AperakSent",
-                            state.status_str(),
-                        ));
-                    }
-                };
-                let request_pid = data.pruefidentifikator.as_u32();
-
-                // The code decides the PID, not the other way round: an EBD
-                // publishes each code in exactly one cluster, and a Zustimmung
-                // code on an Ablehnung PID is refused here rather than being
-                // rendered into an answer nobody can read.
-                let ebd = wim_ebd(request_pid).ok_or_else(|| {
-                    WorkflowError::rejected(format!(
-                        "PID {request_pid} is not answered by a WiM Entscheidungsbaum"
-                    ))
-                })?;
-                let code = mako_pruefung::codes::lookup(ebd, &antwort_code).ok_or_else(|| {
-                    WorkflowError::rejected(format!(
-                        "Antwortcode {antwort_code:?} is not published in {ebd}"
-                    ))
-                })?;
-                if code.ist_zustimmung() != Some(bestaetigt) {
-                    return Err(WorkflowError::rejected(format!(
-                        "{ebd} publishes {} in the {} cluster",
-                        code.code,
-                        code.cluster.label()
-                    )));
-                }
-                let antwort_pid = antwort_pid_for(request_pid, bestaetigt).ok_or_else(|| {
-                    WorkflowError::rejected(format!("PID {request_pid} has no answer PID"))
-                })?;
-
-                // `Z01`, `Z12` and `Z14` each mean „to a different date than
-                // you asked for". An answer that asserts one without naming the
-                // date is incomplete — `Z12`'s own Anmerkung says the
-                // nächstmöglicher Kündigungszeitpunkt must be carried in `DTM`.
-                if abweichender_termin.is_none() && matches!(code.code, "Z01" | "Z12" | "Z14") {
-                    return Err(WorkflowError::rejected(format!(
-                        "{ebd} {} ({}) requires `abweichender_termin` — the answer states a \
-                         date change and must name the date",
-                        code.code, code.bedeutung
-                    )));
-                }
-
-                // The answer date: the deviating one where the code declares
-                // one, otherwise the date the order asked for.
-                let process_date = abweichender_termin
-                    .clone()
-                    .or_else(|| data.process_date.clone())
-                    .unwrap_or_else(|| data.document_date.clone());
-
-                // `SG4 STS+E01`: DE 9013 the Prüfschritt code, DE 1131 the
-                // **Codeliste** it comes from — `S_0090`/`G_0052` and friends,
-                // not the EBD number. The tree stays in the event for the audit
-                // trail; only the Codeliste goes on the wire.
-                let codeliste = code.wire_codeliste().ok_or_else(|| {
-                    WorkflowError::rejected(format!(
-                        "{ebd} {} names no Codeliste for DE 1131",
-                        code.code
-                    ))
-                })?;
-                // `SG4 STS+7` is Muss on the answer too, and it echoes the
-                // Grund the request stated — the AHB marks the same code list
-                // on all three Prüfidentifikatoren of every Anwendungsfall.
-                // Where the source carried none (the REST channel), `E03`
-                // „Wechsel" is the only code all four Use-Cases publish and
-                // the only one that asserts nothing extra.
-                let grund = data
-                    .transaktionsgrund
-                    .clone()
-                    .unwrap_or_else(|| TRANSAKTIONSGRUND_WECHSEL.to_owned());
-                if !transaktionsgruende(request_pid).contains(&grund.as_str()) {
-                    return Err(WorkflowError::rejected(format!(
-                        "Transaktionsgrund {grund:?} is not published for PID {request_pid} \
-                         (expected one of {:?})",
-                        transaktionsgruende(request_pid)
-                    )));
-                }
-                let payload = UtilmdPayload {
-                    pid: antwort_pid,
-                    // We answer, so the roles invert: the party that received
-                    // the order is the sender of its answer.
-                    sender: data.grid_operator.as_str().to_owned(),
-                    receiver: Some(data.incoming_msb.as_str().to_owned()),
-                    melo: Some(data.melo_id.as_str().to_owned()),
-                    process_date: Some(process_date.clone()),
-                    transaktionsgrund: Some(grund),
-                    antwort_code: Some(code.code.to_owned()),
-                    antwort_codeliste: Some(codeliste.to_owned()),
-                    // `SG6 RFF+TN` „Referenz Vorgangsnummer (aus
-                    // Anfragenachricht)", Muss on every answer column (UTILMD
-                    // AHB Strom 2.2 Kap. 10, Gas 1.2 Kap. 6). The answer's own
-                    // `IDE+24` is a fresh number: the MIG requires DE 7402 to be
-                    // unique across every Vorgang sent.
-                    referenz_vorgangsnummer: data.vorgangsnummer.clone(),
-                    bemerkung: bemerkung.clone(),
-                    ..Default::default()
-                };
-
-                let outbox =
-                    PendingOutbox::typed(data.incoming_msb.as_str(), &payload).caused_by(0);
-
-                // A confirmed Anmeldung is *vorläufig*: the Zuordnung follows the
-                // MSBN's Gesamtvorgang report, due by the 10. WT after the
-                // confirmed Zuordnungsbeginn (Kap. 2.3.2 Nr. 7). If none has
-                // arrived when that closes, the NB reports the Scheitern itself
-                // by the 11. WT (Nr. 16).
-                let deadlines = if bestaetigt && matches!(request_pid, 55_042 | 44_042) {
-                    let anchor = abweichender_termin
-                        .as_deref()
-                        .or(data.process_date.as_deref());
-                    vec![gesamtvorgang_deadline(
-                        GESAMTVORGANG_AUSBLEIBEN_WINDOW_LABEL,
-                        anchor,
-                    )?]
-                } else {
-                    vec![]
-                };
-
-                Ok(WorkflowOutput::with_outbox_and_deadlines(
-                    vec![DeviceChangeEvent::AntwortGesendet {
-                        pruefidentifikator: Pruefidentifikator::new(antwort_pid)
-                            .map_err(WorkflowError::rejected)?,
-                        bestaetigt,
-                        antwort_code: code.code.to_owned(),
-                        antwort_ebd: ebd.to_owned(),
-                        bemerkung,
-                        abweichender_termin,
-                    }],
-                    vec![outbox],
-                    deadlines,
-                ))
-            }
-
+            } => handle_answer(
+                state,
+                bestaetigt,
+                &antwort_code,
+                bemerkung,
+                abweichender_termin,
+                None,
+            ),
+            DeviceChangeCommand::ConfirmGmsbAssignment {
+                answer_code,
+                note,
+                master_data,
+            } => handle_answer(state, true, &answer_code, note, None, Some(master_data)),
+            DeviceChangeCommand::RecordEquipmentStart {
+                child,
+                request,
+                received_at,
+            } => handle_equipment(
+                state,
+                CommissioningCommand::RecordStart {
+                    child,
+                    request,
+                    received_at,
+                },
+            ),
             // ── Mitteilung über Gesamtvorgang (Kap. 2.3.2 Nr. 7/8) ──────────
             DeviceChangeCommand::MeldeGesamtvorgang {
+                document_id,
                 erfolgreich,
                 zuordnungsbeginn,
             } => {
+                if document_id.trim().is_empty() || document_id.chars().count() > 35 {
+                    return Err(WorkflowError::rejected(
+                        "BGM document ID must be 1–35 characters",
+                    ));
+                }
+
                 let DeviceChangeState::AuftragBestaetigt(data) = state else {
                     return Err(WorkflowError::invalid_state(
                         "AuftragBestaetigt",
@@ -2155,6 +2406,7 @@ impl Workflow for WimDeviceChangeWorkflow {
                     } else {
                         GESAMTVORGANG_SCHEITERN_PID
                     },
+                    document_id: Some(document_id.clone()),
                     sender: Some(data.incoming_msb.as_str().to_owned()),
                     receiver: Some(data.grid_operator.as_str().to_owned()),
                     melo: Some(data.melo_id.as_str().to_owned()),
@@ -2187,7 +2439,10 @@ impl Workflow for WimDeviceChangeWorkflow {
                         outbound: true,
                         message_ref,
                         fristverletzung: None,
-                        referenz: None,
+                        referenz: Some(IftstaReferenz {
+                            dokumentennummer: document_id,
+                            vorgangsnummer: "1".into(),
+                        }),
                     }],
                     vec![PendingOutbox::typed(data.grid_operator.as_str(), &payload).caused_by(0)],
                 ))
@@ -2523,6 +2778,11 @@ impl Workflow for WimDeviceChangeWorkflow {
                 Ok(vec![DeviceChangeEvent::Completed { device_id }].into())
             }
 
+            DeviceChangeCommand::TimeoutExpired { deadline_id, label }
+                if label.as_ref() == commissioning::WINDOW_LABEL =>
+            {
+                handle_equipment(state, CommissioningCommand::Timeout(deadline_id))
+            }
             DeviceChangeCommand::TimeoutExpired { deadline_id, label } => {
                 if !window_open(&label, lapsed) {
                     return Ok(WorkflowOutput::events(vec![]));
@@ -2743,6 +3003,16 @@ impl Projection for DeviceChangeProjection {
         }
 
         match event {
+            DeviceChangeEvent::Commissioning(event) => {
+                if let DeviceChangeRecord::Active { status, .. } = record {
+                    match event {
+                        CommissioningEvent::Committed(_) => *status = "GmsbCommissioning",
+                        CommissioningEvent::Overdue(_) => *status = "FristAbgelaufen",
+                        CommissioningEvent::Started { .. } => *status = "EquipmentStarted",
+                        CommissioningEvent::Redelivered => {}
+                    }
+                }
+            }
             DeviceChangeEvent::AuftragGesendet {
                 melo_id,
                 sender,
@@ -3111,7 +3381,7 @@ mod tests {
                 sender: MarktpartnerCode::new("9900357000004"),
                 message_ref: MessageRef::new("MSG-ANT-1"),
                 reason: None,
-                bestaetigter_termin: bestaetigter_termin.map(str::to_owned),
+                bestaetigter_termin: Some(bestaetigter_termin.unwrap_or("20260601").to_owned()),
             },
         )
         .expect("antwort");
@@ -3145,7 +3415,7 @@ mod tests {
                 sender: MarktpartnerCode::new("9900357000004"),
                 message_ref: MessageRef::new("MSG-ANT-1"),
                 reason: None,
-                bestaetigter_termin: None,
+                bestaetigter_termin: Some("20260601".into()),
             },
         )
         .expect("antwort");
@@ -3189,6 +3459,7 @@ mod tests {
             WimDeviceChangeWorkflow::handle(
                 &state,
                 DeviceChangeCommand::MeldeGesamtvorgang {
+                    document_id: "REPORT-1".into(),
                     erfolgreich: true,
                     zuordnungsbeginn: Some(fmt(inside)),
                 },
@@ -3198,6 +3469,7 @@ mod tests {
         let err = WimDeviceChangeWorkflow::handle(
             &state,
             DeviceChangeCommand::MeldeGesamtvorgang {
+                document_id: "REPORT-1".into(),
                 erfolgreich: true,
                 zuordnungsbeginn: Some(fmt(outside)),
             },
@@ -3213,6 +3485,7 @@ mod tests {
         let err = WimDeviceChangeWorkflow::handle(
             &auftrag_bestaetigt(None),
             DeviceChangeCommand::MeldeGesamtvorgang {
+                document_id: "REPORT-1".into(),
                 erfolgreich: true,
                 zuordnungsbeginn: None,
             },
@@ -3227,6 +3500,7 @@ mod tests {
             panic!("expected AuftragBestaetigt");
         };
         let send = |date: &str| DeviceChangeCommand::MeldeGesamtvorgang {
+            document_id: "REPORT-1".into(),
             erfolgreich: true,
             zuordnungsbeginn: Some(date.to_owned()),
         };
@@ -3273,6 +3547,7 @@ mod tests {
         let out = WimDeviceChangeWorkflow::handle(
             &state,
             DeviceChangeCommand::MeldeGesamtvorgang {
+                document_id: "REPORT-1".into(),
                 erfolgreich: false,
                 zuordnungsbeginn: None,
             },

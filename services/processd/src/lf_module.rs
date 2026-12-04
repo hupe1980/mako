@@ -10,7 +10,7 @@
 //! | Strom | **55010** | Beendigung der Zuordnung | `E_0624` | 55011 / 55012 | 09:00 Uhr des 1. WT nach dem ÜT |
 //! | Strom | **55013** | Anmeldung E/G (§ 36 / § 38 EnWG) | `E_0615` | 55014 / 55015 | 15:00 Uhr **am ÜT** |
 //! | Strom | **55016** | Kündigung (LFN → LFA) | `E_0614` | 55017 / 55018 | Ablauf des 1. WT nach dem ÜT |
-//! | Strom | **55607** | Ankündigung Zuordnung LF (erz. MaLo / Tranche) | `E_0603`–`E_0606` | 55608 / 55609 | 15:00 Uhr **am ÜT** |
+//! | Strom | **55607** | Ankündigung Zuordnung LF (erz. MaLo / Tranche) | `E_0603`–`E_0606` | 55608 / 55609 | 15:00 on the ÜT for a future start, otherwise on the next WT |
 //! | Gas | **44007** | Abmeldung NN vom NB | `E_3002` | 44008 / 44009 | Ablauf des 3. WT |
 //! | Gas | **44010** | Abmeldeanfrage des NB | `E_3020` | 44011 / 44012 | Ablauf des 3. WT |
 //! | Gas | **44013** | Anmeldung E/G | `E_3008` | 44014 / 44015 | Ablauf des 2. WT |
@@ -676,7 +676,21 @@ impl LfAnfragePayload {
             eingang: event_time,
         };
 
-        let window = mako_fristen::antwort::operator_window(process.trigger_pid, event_time);
+        let window = if process.trigger_pid == 55_607 {
+            let (deadline, _) = mako_fristen::meldung::generation_assignment_window(
+                event_time,
+                anfrage.termin?,
+                mako_fristen::HolidayCalendar::BdewMaKo,
+            );
+            mako_fristen::antwort::OperatorWindow {
+                deadline,
+                expires_at: deadline - mako_fristen::antwort::OPERATOR_HEADROOM,
+                is_regulatory: true,
+                source: "GPKE Teil 2 chapters 2.4.2.2–5, step 2, pp. 42–52",
+            }
+        } else {
+            mako_fristen::antwort::operator_window(process.trigger_pid, event_time)
+        };
         let zuordnungsfall = vorgang
             .transaktionsgrund_ergaenzung
             .as_deref()
@@ -1477,6 +1491,7 @@ mod tests {
 
     fn make_vs(status: LieferStatus, lf_mp_id: Option<&str>) -> VersorgungsStatusRecord {
         VersorgungsStatusRecord {
+            unmeasured_applications: vec![],
             malo_id: "51238696012".parse::<MaloId>().expect("valid MaLo"),
             lieferstatus: status,
             zuordnungen: lf_mp_id
@@ -1518,6 +1533,9 @@ mod tests {
         // `SG4 DTM+154` is Muss on a 55010 and `E_0624` Prüfschritt 5 measures
         // its first Frist from it, so every 55010 fixture carries one — the ÜT
         // of the event day, which is inside the window.
+        if pid == 55_607 {
+            data["process_date"] = serde_json::json!("20260821");
+        }
         if pid == 55_010
             && let Some(d) = data.as_object_mut()
         {
@@ -1722,6 +1740,27 @@ mod tests {
         );
         // No Anwendungsfall at all.
         assert_eq!(resolve_bilanzkreis(&table, None, Some(BG_EON)), None);
+    }
+
+    #[test]
+    fn generation_assignment_operator_window_uses_the_original_receipt_and_start() {
+        for (start, due) in [
+            ("20260821", time::macros::datetime!(2026-08-20 13:00 UTC)),
+            ("20260820", time::macros::datetime!(2026-08-21 13:00 UTC)),
+        ] {
+            let p =
+                LfAnfragePayload::parse(&event(55_607, serde_json::json!({"process_date":start})))
+                    .unwrap();
+            assert_eq!(p.window.deadline, due);
+            assert_eq!(
+                p.window.expires_at,
+                due - mako_fristen::antwort::OPERATOR_HEADROOM
+            );
+        }
+        assert!(
+            LfAnfragePayload::parse(&event(55_607, serde_json::json!({"process_date":null})))
+                .is_none()
+        );
     }
 
     /// 55607 is answered by the LFN, and it is the one process where missing

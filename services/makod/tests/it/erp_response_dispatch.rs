@@ -1,6 +1,7 @@
 //! ERP decisions dispatch to the workflow for the configured Marktrolle and original application.
 //! The authenticated replay test reopens the persisted SlateDB store after the HTTP cache expires.
 
+use mako_engine::deadline::DeadlineStore as _;
 use mako_engine::process::RunOptions;
 use std::sync::Arc;
 
@@ -26,7 +27,9 @@ async fn make_state(marktrollen: &[&str]) -> makod::commands_api::CommandsApiSta
     let store = mako_engine::store_slatedb::SlateDbStore::open_in_memory()
         .await
         .expect("open in-memory SlateDB");
-    state_over(store, marktrollen)
+    let mut state = state_over(store, marktrollen);
+    state.marktd_client = Some(Arc::new(crate::support::stub_marktd(None).await));
+    state
 }
 
 pub(super) fn state_over(
@@ -87,6 +90,7 @@ pub(super) async fn spawn_supplier_change(
                 receiver: MarktpartnerCode::new("9900357000004"),
                 location_id: MaLo::new(malo_id),
                 document_date: "20260701".into(),
+                fixed_term: None,
                 process_date: "20261001".into(),
                 transaktionsgrund: None,
                 transaktionsgrund_ergaenzung: (pid == 55_077).then(|| "ZW0".into()),
@@ -104,7 +108,7 @@ pub(super) async fn spawn_supplier_change(
                 validation_passed: true,
                 validation_errors: vec![],
             },
-            RunOptions::system(),
+            RunOptions::system().received_at(time::macros::datetime!(2026-09-22 07:00 UTC)),
         )
         .await
         .expect("spawn_supplier_change: ReceiveUtilmd");
@@ -507,6 +511,7 @@ async fn a_held_confirmation_survives_http_cache_expiry_and_store_reopen() {
     let open = async || {
         let store = SlateDbStore::open_local(dir.path()).await.unwrap();
         let mut state = state_over(store, &["NB"]);
+        state.marktd_client = Some(Arc::new(crate::support::stub_marktd(None).await));
         let processd = NamedKey {
             name: "processd".into(),
             token: secrecy::SecretString::new("test-processd".into()),
@@ -610,14 +615,27 @@ async fn a_held_confirmation_survives_http_cache_expiry_and_store_reopen() {
     state.store.close().await.unwrap();
 }
 
-/// GPKE Teil 2 chapter 2.1.2 step 10 (pp. 23–24) follows the confirmation of this application.
+/// fristen-and-deadlines/SR-025 · SR-030 — GPKE Teil 2 chapter 2.1.2 step 10, pp. 23–24.
 #[tokio::test]
 async fn the_linked_beendigung_requires_its_confirmed_application_and_end_date() {
     use mako_engine::{envelope::Akteur, ids::ProcessIdentity};
     use makod::commands_api::{DispatchOutcome, dispatch_command};
     let mut state = make_state(&["NB"]).await;
+    state.marktd_client = Some(Arc::new(crate::support::stub_marktd_with_supply(None, "9900357000004", vec![
+        serde_json::json!({"lf_mp_id":"9900001000002","tranche_id":null,"prozent":"100","status":"Aktiv","zuordnungsbeginn":"2026-11-07","process_id":null})
+    ]).await));
     let malo = "51238696012";
     let parent = spawn_supplier_change(&state.store, state.tenant_id, malo, 55001).await;
+    let confirm = serde_json::json!({
+        "malo_id":malo, "process_id":parent, "antwort_code":"A51", "antwort_codeliste":"E_0623",
+    });
+    let mut conflicting = confirm.clone();
+    conflicting["lfa_lieferende"] = serde_json::json!("2026-09-30");
+    let confirm_command = "gpke.lieferbeginn.bestaetigen";
+    assert!(matches!(
+        dispatch_command(&state, Akteur::System, confirm_command, &conflicting).await,
+        Err(makod::commands_api::DispatchError::InvalidPayload(s)) if s.contains("requires the incumbent")
+    ));
     let inquiry = serde_json::json!({
         "malo_id": malo, "anmeldung_process_id": parent, "anmeldung_vorgangsnummer": "VG-ANMELDUNG",
         "lfn_mp_id": "4012345000023", "lfa_mp_id": "9900001000002",
@@ -657,12 +675,22 @@ async fn the_linked_beendigung_requires_its_confirmed_application_and_end_date()
         .into_iter()
         .find(|i: &ProcessIdentity| i.process_id == process_id)
         .unwrap();
+    assert!(matches!(
+        dispatch_command(&state, Akteur::System, confirm_command, &confirm).await,
+        Err(makod::commands_api::DispatchError::InvalidPayload(s)) if s.contains("has not released")
+    ));
     Process::<mako_gpke::GpkeBeendigungZuordnungWorkflow, _>::from_identity(
         Arc::clone(&state.store),
         identity,
     )
     .run(
-        mako_gpke::BeendigungZuordnungCommand::AntwortfristAbgelaufen,
+        mako_gpke::BeendigungZuordnungCommand::ReceiveAntwort {
+            response_pid: Pruefidentifikator::new(55_011).unwrap(),
+            antwortcode: "A34".into(),
+            zustimmung: true,
+            grund: None,
+            zuordnungsende: Some("20260923".into()),
+        },
         RunOptions::system(),
     )
     .await
@@ -679,16 +707,18 @@ async fn the_linked_beendigung_requires_its_confirmed_application_and_end_date()
         matches!(&err, makod::commands_api::DispatchError::InvalidPayload(s) if s.contains("must be confirmed")),
         "{err:?}"
     );
-    dispatch_command(
-        &state,
-        Akteur::System,
-        "gpke.lieferbeginn.bestaetigen",
-        &serde_json::json!({
-            "malo_id":malo, "process_id":parent, "antwort_code":"A51", "antwort_codeliste":"E_0623",
-        }),
-    )
-    .await
-    .unwrap();
+    assert!(matches!(
+        dispatch_command(&state, Akteur::System, confirm_command, &conflicting).await,
+        Err(makod::commands_api::DispatchError::InvalidPayload(s)) if s.contains("effective end")
+    ));
+    dispatch_command(&state, Akteur::System, confirm_command, &confirm)
+        .await
+        .unwrap();
+    let mut matching = confirm;
+    matching["lfa_lieferende"] = serde_json::json!("2026-09-23");
+    dispatch_command(&state, Akteur::System, confirm_command, &matching)
+        .await
+        .unwrap();
     end["process_date"] = serde_json::json!("2026-09-30");
     let err = dispatch_command(&state, Akteur::System, command, &end)
         .await
@@ -697,7 +727,7 @@ async fn the_linked_beendigung_requires_its_confirmed_application_and_end_date()
         matches!(&err, makod::commands_api::DispatchError::InvalidPayload(s) if s.contains("end date differs")),
         "{err:?}"
     );
-    end["process_date"] = serde_json::json!("2026-10-01");
+    end["process_date"] = serde_json::json!("2026-09-23");
     use mako_engine::outbox::OutboxStore as _;
     let evidence =
         makod::as4_evidence::As4Evidence::new(state.store.as_ref().clone(), state.tenant_id);
@@ -789,6 +819,11 @@ async fn the_linked_beendigung_requires_its_confirmed_application_and_end_date()
             serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
         )
     };
+    let cancel = serde_json::json!({"malo_id":malo,"anmeldung_process_id":parent});
+    assert!(matches!(
+        dispatch_command(&state, Akteur::System, "gpke.zuordnung.aufheben", &cancel).await,
+        Err(makod::commands_api::DispatchError::ConfirmationReceiptPending)
+    ));
     let (status, hold) = post_notice().await;
     assert_eq!(status, 412, "{hold}");
     assert_eq!(hold["code"], "confirmation_receipt_pending");
@@ -820,12 +855,80 @@ async fn the_linked_beendigung_requires_its_confirmed_application_and_end_date()
     assert_eq!(status, 200);
     assert_eq!(other_legs["confirmation"]["pid"], 55_078);
     assert_eq!(other_legs["confirmation"]["kind"], "signed_as4");
+    let other_stream = mako_engine::ids::StreamId::for_process(state.tenant_id, &other_parent);
+    let deadline = state
+        .store
+        .as_deadline_store()
+        .for_stream(&other_stream)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|d| d.label() == mako_gpke::wechselprozesse::AUFHEBUNG_LABEL)
+        .expect("55077 opens its LFZ deadline");
+    let process = Process::<GpkeSupplierChangeWorkflow, _>::from_identity(
+        Arc::clone(&state.store),
+        ProcessIdentity::new(
+            other_parent,
+            state.tenant_id,
+            deadline.workflow_id().clone(),
+        ),
+    );
+    use mako_engine::workflow::Workflow as _;
+    assert!(
+        GpkeSupplierChangeWorkflow::on_deadline(&deadline, &process.state().await.unwrap())
+            .is_some()
+    );
+    let cancel_other = serde_json::json!({"malo_id":malo,"anmeldung_process_id":other_parent});
+    dispatch_command(
+        &state,
+        Akteur::System,
+        "gpke.zuordnung.aufheben",
+        &cancel_other,
+    )
+    .await
+    .unwrap();
+    assert!(
+        GpkeSupplierChangeWorkflow::on_deadline(&deadline, &process.state().await.unwrap())
+            .is_none()
+    );
+    assert_eq!(
+        state
+            .store
+            .pending_now(100)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|m| m.process_id == other_parent
+                && m.payload["pid"] == 55_038
+                && m.recipient.as_ref() == "9900001000002")
+            .count(),
+        1
+    );
     assert!(matches!(
         dispatch_command(&state, Akteur::System, command, &end).await,
         Err(makod::commands_api::DispatchError::ConfirmationReceiptPending)
     ));
     crate::as4_security::deliver_with_receipt(&state.store, confirmation, &state.parties).await;
     let (_, released) = read(&state, parent, "recipient-reader").await;
+    for _ in 0..2 {
+        dispatch_command(&state, Akteur::System, "gpke.zuordnung.aufheben", &cancel)
+            .await
+            .unwrap();
+    }
+    let issued = state.store.pending_now(100).await.unwrap();
+    let cancellations: Vec<_> = issued
+        .iter()
+        .filter(|m| {
+            m.process_id == parent
+                && m.message_type.as_ref() == "UTILMD"
+                && m.payload["pid"] == 55_038
+        })
+        .collect();
+    let [notice] = cancellations.as_slice() else {
+        panic!("one 55038 to the frozen LFZ")
+    };
+    assert_eq!(notice.recipient.as_ref(), "9900001000002");
+    assert_eq!(notice.payload["process_date"], "2026-11-07");
     assert_eq!(released["confirmation"]["kind"], "signed_as4");
     assert_eq!(
         released["confirmation"]["outbox_id"],
@@ -847,14 +950,14 @@ async fn the_linked_beendigung_requires_its_confirmed_application_and_end_date()
     assert_eq!(notices.len(), 1);
     assert!(
         evidence
-            .lieferbeginn_leg(parent, 55_037)
+            .delivery_leg(parent, 55_037)
             .await
             .unwrap()
             .is_none()
     );
     crate::as4_security::deliver_with_receipt(&state.store, notices[0], &state.parties).await;
     let leg = evidence
-        .lieferbeginn_leg(parent, 55_037)
+        .delivery_leg(parent, 55_037)
         .await
         .unwrap()
         .unwrap();

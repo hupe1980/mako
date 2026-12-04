@@ -12,7 +12,8 @@
 //! ledger `einsd` builds from `GET /api/v1/eeg/enfg-zahlungen` cannot attribute
 //! it.
 
-use testcontainers::{ContainerAsync, ImageExt as _, runners::AsyncRunner as _};
+use sqlx::ConnectOptions as _;
+use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
 use uuid::Uuid;
 
@@ -33,36 +34,8 @@ async fn app_with(
     auto_payout: bool,
     anpassen: impl FnOnce(&mut toml::map::Map<String, toml::Value>),
 ) -> Option<(axum::Router, sqlx::PgPool, ContainerAsync<Postgres>)> {
-    let pg = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .expect("start PostgreSQL");
-    // On Docker Desktop the port mapping can appear before it forwards PostgreSQL traffic.
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-    let port = loop {
-        match pg.get_host_port_ipv4(5432).await {
-            Ok(port) => break port,
-            Err(testcontainers::TestcontainersError::PortNotExposed { .. })
-                if tokio::time::Instant::now() < deadline =>
-            {
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            }
-            Err(e) => panic!("PostgreSQL host port: {e}"),
-        }
-    };
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test connects straight to its throwaway container; pool sizing is a deployment concern"
-    )]
-    let pool = loop {
-        match sqlx::PgPool::connect(&url).await {
-            Ok(pool) => break pool,
-            Err(error) if tokio::time::Instant::now() >= deadline => panic!("connect: {error}"),
-            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
-        }
-    };
+    let (pool, pg) = crate::postgres_fixture::postgres(4).await;
+    let url = pool.connect_options().to_url_lossy().to_string();
     let mut cfg: toml::Value =
         toml::from_str(include_str!("../../../../deploy/demo/accountingd.toml"))
             .expect("the demo configuration parses");

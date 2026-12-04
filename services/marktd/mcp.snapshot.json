@@ -788,6 +788,14 @@
               ],
               "format": "date"
             },
+            "received_at": {
+              "description": "Signed receipt time of the originating Strom Anmeldung.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
             "process_id": {
               "description": "The process that wrote this assignment.",
               "type": [
@@ -803,6 +811,7 @@
             "status",
             "zuordnungsbeginn",
             "zuordnungsende",
+            "received_at",
             "process_id"
           ]
         },
@@ -814,12 +823,34 @@
             "Aktiv",
             "Abgeloest"
           ]
+        },
+        "UnmeasuredApplication": {
+          "description": "Original supplier application awaiting its Tranchengröße.",
+          "type": "object",
+          "properties": {
+            "process_id": {
+              "type": "string"
+            },
+            "lf_mp_id": {
+              "type": "string"
+            },
+            "received_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "process_id",
+            "lf_mp_id",
+            "received_at"
+          ]
         }
       },
       "required": [
         "malo_id",
         "lieferstatus",
         "zuordnungen",
+        "unmeasured_applications",
         "lf_mp_id",
         "lf_mp_id_next",
         "lf_next_lieferbeginn",
@@ -845,6 +876,13 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/Zuordnung"
+          }
+        },
+        "unmeasured_applications": {
+          "description": "Signed Anmeldungen awaiting their Tranchengröße.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UnmeasuredApplication"
           }
         },
         "lf_mp_id": {
@@ -1004,6 +1042,13 @@
                 "$ref": "#/$defs/Zuordnung"
               }
             },
+            "unmeasured_applications": {
+              "description": "Signed Anmeldungen awaiting their Tranchengröße.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/UnmeasuredApplication"
+              }
+            },
             "lieferende": {
               "type": [
                 "string",
@@ -1041,6 +1086,7 @@
             "malo_id",
             "lieferstatus",
             "zuordnungen",
+            "unmeasured_applications",
             "lieferende",
             "msb_mp_id",
             "nb_mp_id",
@@ -1100,6 +1146,14 @@
               ],
               "format": "date"
             },
+            "received_at": {
+              "description": "Signed receipt time of the originating Strom Anmeldung.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
             "process_id": {
               "description": "The process that wrote this assignment.",
               "type": [
@@ -1115,6 +1169,7 @@
             "status",
             "zuordnungsbeginn",
             "zuordnungsende",
+            "received_at",
             "process_id"
           ]
         },
@@ -1125,6 +1180,27 @@
             "Angekuendigt",
             "Aktiv",
             "Abgeloest"
+          ]
+        },
+        "UnmeasuredApplication": {
+          "description": "Original supplier application awaiting its Tranchengröße.",
+          "type": "object",
+          "properties": {
+            "process_id": {
+              "type": "string"
+            },
+            "lf_mp_id": {
+              "type": "string"
+            },
+            "received_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "process_id",
+            "lf_mp_id",
+            "received_at"
           ]
         }
       },

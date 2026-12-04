@@ -667,45 +667,9 @@ pub struct Lin {
 
 // ── PIA ───────────────────────────────────────────────────────────────────────
 
-/// `PIA` — Additional Product ID (MSCONS SG9).
-///
-/// Carries the OBIS code or metering location identifier.
-///
-/// `PIA` — Additional product ID (MSCONS SG8).
-///
-/// In MSCONS, carries the OBIS measurement identifier for a line item.
-///
-/// `PIA` — Additional Product ID (MSCONS SG9, item identification).
-///
-/// Carries the OBIS measurement identifier for the current line item.
-///
-/// | Element | Component | DE   | Meaning                             |
-/// |---------|-----------|------|-------------------------------------|
-/// | 0       | —         | 4347 | Product ID function qualifier       |
-/// | 1       | 0         | 7140 | OBIS code (full, e.g. `1-0:1.8.0`) |
-/// | 1       | 1         | 7143 | Item type code (`Z12`, `SRW`, …)   |
-///
-/// ## EDIFACT release characters and OBIS codes
-///
-/// OBIS codes (IEC 62056-61) use `:` as part of their notation, which is also
-/// the EDIFACT composite component separator.  The BDEW MSCONS AHB (since
-/// FV2025-10-01) mandates the **EDIFACT release character `?`** to escape each
-/// `:` inside the OBIS value:
-///
-/// ```text
-/// PIA+5+1-1?:1.9.1:SRW'
-///          ^^         ^^ release-char escapes the OBIS colon
-///                     ^^ unescaped colon → component separator → DE 7143 = "SRW"
-/// ```
-///
-/// `edifact` correctly processes release characters: after parsing,
-/// `item_number` contains the full clean OBIS string (`"1-1:1.9.1"`)
-/// and `item_type` contains the DE 7143 qualifier (`"SRW"` or `"Z12"`).
-///
-/// **Builder note:** write the PIA composite through
-/// `Writer::write_composites` (the builders' `emit_comp!`), where the OBIS is
-/// one component and its colons are escaped structurally — never pre-join the
-/// composite with `:` and hand it to `write_simple`.
+/// The primary product ID in the first `PIA` C212. For MSCONS this holds
+/// the OBIS code. For example, `PIA+5+1-1?:1.9.1:SRW'` yields
+/// `item_number = "1-1:1.9.1"` and `item_type = "SRW"`.
 #[derive(Debug, Clone, PartialEq, Eq, EdifactDeserialize, EdifactSerialize)]
 #[edifact(segment = "PIA", layout = crate::messages::layouts::PIA)]
 pub struct Pia {
@@ -717,11 +681,11 @@ pub struct Pia {
     /// This field contains the complete OBIS identifier because the BDEW AHB
     /// requires the `:` inside OBIS values to be escaped with `?:`.
     /// `edifact` strips the release character during parsing.
-    #[edifact(element = "7140")]
+    #[edifact(element = 1, component = 0)]
     pub item_number: Option<String>,
     /// DE 7143 — item type code (e.g. `"Z12"` for OBIS, `"SRW"` for
     /// Strom-Richtung-Wirkleistung).
-    #[edifact(element = "7143")]
+    #[edifact(element = 1, component = 1)]
     pub item_type: Option<String>,
 }
 

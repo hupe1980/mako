@@ -127,6 +127,89 @@ pub async fn handle_webhook(
 
     let ce_type = event["type"].as_str().unwrap_or("").to_owned();
 
+    #[cfg(feature = "role-msb")]
+    if ce_type == mako_events::mako::PROCESS_INITIATED
+        && (matches!(event["makopid"].as_u64(), Some(55_168 | 44_168))
+            || matches!(event["data"]["pid"].as_u64(), Some(55_168 | 44_168)))
+    {
+        if inbound_secret.is_none() {
+            return mako_service::ApiError::unauthorized(
+                "the gMSB inquiry requires a signed receipt",
+            )
+            .with_code("assignment_receipt_unverified")
+            .into_response();
+        }
+        if event["source"] != mako_service::source("marktd", &state.tenant)
+            || event["makopid"] != event["data"]["pid"]
+            || event["makoworkflow"] != "wim-device-change"
+            || crate::msb_module::MsbWechselPayload::parse(&event).is_none()
+        {
+            return mako_service::ApiError::unprocessable("invalid gMSB inquiry identity")
+                .with_code("assignment_receipt_invalid")
+                .into_response();
+        }
+        if !event["data"]["own_mp_id"]
+            .as_str()
+            .is_some_and(|p| state.identitaet.is_msb(p))
+        {
+            return StatusCode::NO_CONTENT.into_response();
+        }
+    }
+
+    #[cfg(any(feature = "role-nb-strom", feature = "role-nb-gas"))]
+    let lfz_handoff = if ce_type == mako_events::mako::PROCESS_COMPLETED
+        && matches!(event["makopid"].as_u64(), Some(44_002 | 55_002 | 55_078))
+        && event["data"]["displaced_assignments"]
+            .as_array()
+            .is_some_and(|d| !d.is_empty())
+        && let Some(nb) = &state.nb
+    {
+        if inbound_secret.is_none() {
+            return mako_service::ApiError::unauthorized(
+                "the LFZ handoff requires a signed confirmation",
+            )
+            .into_response();
+        }
+        let gas = event["makopid"] == 44_002;
+        let workflow = if gas {
+            "geli-gas-supplier-change"
+        } else {
+            "gpke-supplier-change"
+        };
+        if event["source"] != mako_service::source("marktd", &state.tenant)
+            || event["makoworkflow"] != workflow
+            || event["data"]["pid"] != event["makopid"]
+            || event["data"]["accepted"].as_bool() != Some(true)
+        {
+            return mako_service::ApiError::unprocessable(
+                "LFZ duties require the original accepted supplier confirmation",
+            )
+            .with_code("assignment_receipt_invalid")
+            .into_response();
+        }
+        if !event["data"]["grid_operator"]
+            .as_str()
+            .is_some_and(|id| state.identitaet.is_nb(id))
+            || gas && !cfg!(feature = "role-nb-gas")
+            || !gas && !cfg!(feature = "role-nb-strom")
+        {
+            return StatusCode::NO_CONTENT.into_response();
+        }
+        let Some((id, malo)) = event["subject"]
+            .as_str()
+            .and_then(|id| id.parse::<uuid::Uuid>().ok())
+            .zip(event["data"]["malo_id"].as_str())
+        else {
+            return mako_service::ApiError::unprocessable(
+                "missing originating supplier confirmation",
+            )
+            .into_response();
+        };
+        Some((nb, gas, id, malo))
+    } else {
+        None
+    };
+
     // ── 2a. Process read model ────────────────────────────────────────────
     // Ahead of every decision module: a lost `process.initiated` leaves no
     // projection and no deadline, and the process can then breach in silence.
@@ -199,6 +282,34 @@ pub async fn handle_webhook(
                 mako_service::ApiError::internal(e.context("processd EoG: event handling failed"))
                     .into_response()
             }
+        };
+    }
+
+    #[cfg(any(feature = "role-nb-strom", feature = "role-nb-gas"))]
+    if let Some((nb, gas, id, malo)) = lfz_handoff {
+        let command = mako_markt::makod_client::ForwardCommand {
+            command: if gas {
+                mako_markt::commands::GELI_ZUORDNUNG_AUFHEBEN
+            } else {
+                mako_markt::commands::GPKE_ZUORDNUNG_AUFHEBEN
+            }
+            .into(),
+            marktrolle: Some(if gas { "GNB" } else { "NB" }.into()),
+            malo_id: Some(malo.into()),
+            melo_id: None,
+            payload: serde_json::json!({"anmeldung_process_id": id}),
+        };
+        return match nb
+            .makod
+            .resume_command(&format!("processd-lfz-{id}"), &command, None)
+            .await
+        {
+            Ok(ack) if ack.process_id == id => StatusCode::OK.into_response(),
+            Ok(_) => mako_service::ApiError::internal(anyhow::anyhow!(
+                "LFZ dispatch acknowledged a different application"
+            ))
+            .into_response(),
+            Err(e) => mako_service::ApiError::internal(e).into_response(),
         };
     }
 

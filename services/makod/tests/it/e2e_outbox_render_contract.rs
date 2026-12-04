@@ -368,6 +368,8 @@ fn an_ersteinbau_status_names_its_messlokation_and_its_own_anwendungsfall() {
     let out = WimErsteinbauWorkflow::handle(
         &ErsteinbauState::New,
         ErsteinbauCommand::SendVorabinformation {
+            short_notice: None,
+            sent_on: time::macros::date!(2026 - 01 - 01),
             gmsb: MarktpartnerCode::new(GNB),
             wmsb: MarktpartnerCode::new(LFN),
             melo_id: MeLo::new(MELO),
@@ -454,12 +456,12 @@ fn each_21029_renders_the_addressed_column_under_its_own_fv() {
             );
             let parsed = edi_energy::parse(&wire.bytes).unwrap();
             let report = parsed
-                .validate_on_date_with_rollen(
+                .validate_on_date_with_partners(
                     mako_fristen::berlin_date(prepared),
-                    &edi_energy::profile::Parteirollen {
-                        absender: Some("MSB".into()),
-                        empfaenger: Some(role.into()),
-                    },
+                    &edi_energy::profile::PartnerContext::from_roles(
+                        Some("MSB".into()),
+                        Some(role.into()),
+                    ),
                 )
                 .unwrap();
             assert!(

@@ -286,11 +286,11 @@
                     },
                     {
                       "code": "37013",
-                      "name": "Spartenüb. Kommunikationsdaten des MSB"
+                      "name": "Spartenüb. Kommunikationsdaten des MSB Gas"
                     },
                     {
                       "code": "37014",
-                      "name": "Spartenüb. Kommunikationsdaten des MSB"
+                      "name": "Spartenüb. Kommunikationsdaten des MSB Strom"
                     }
                   ],
                   "format": "n5",

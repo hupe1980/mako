@@ -149,6 +149,10 @@ permit(
     context.principal_tenant == context.resource_tenant
 };
 
+// The delivery provider attests arrival of the exact notice sent to the household.
+permit(principal == User::"notice-delivery", action == Action::"confirm-notice-delivery", resource)
+when { context.principal_tenant == context.resource_tenant };
+
 // ── EnFG Belastungsausgleich ──────────────────────────────────────────────────
 // The EEG and KWKG payments are the Netzbetreiber's: § 19 Abs. 1 EEG 2023 gives
 // the plant operator its claim „gegen den Netzbetreiber", and § 13 Abs. 1 EnFG
@@ -253,6 +257,7 @@ forbid(
     action in [
         Action::"write-account",
         Action::"sync-verbraucher",
+        Action::"confirm-notice-delivery",
         Action::"post-entry",
         Action::"manage-dunning",
         Action::"manage-sepa",

@@ -235,6 +235,7 @@ the same type.
 | `POST` | `/api/v1/dunning/{account_id}/escalate` | Manual Mahnstufe; body `{ "stufe": 1–3, "due_days": ≥ 1 }`, both required |
 | `POST` | `/api/v1/dunning/{id}/resolve` | Resolve a case |
 | `POST` | `/api/v1/dunning/{id}/abwendung/angebot` | Record the Abwendungsvereinbarung offer (§ 41g Abs. 1 S. 2 EnWG) |
+| `PUT` | `/api/v1/dunning/{id}/notices/{notice_id}/delivery` | Confirm delivery of an issued customer notice |
 | `GET/POST` | `/api/v1/dunning/{id}/locks` | Mahnsperren: history; place one |
 | `POST` | `/api/v1/accounts/{malo_id}/locks` | Place one on an account with no dunning case (e.g. `insolvenz`) |
 | `DELETE` | `/api/v1/dunning/locks/{lock_id}` | Lift one, with a reason |
@@ -397,26 +398,16 @@ threat block prints only once `sperrandrohung_at` is set.
 
 ### Sperr-Sequenz
 
-Payment-default disconnection of a Haushaltskunde follows **§§ 41f/41g EnWG**
-(consolidated version of 23.12.2025, BGBl. 2025 I Nr. 347). The daily worker
-calls `sperr::run_sperr_sequence` every cycle and advances each qualifying
-Mahnstufe-3 case one phase:
+For a Mahnstufe-3 household case, the LF worker checks the account and its current notices every five minutes. The ERP receives a `case_id` and a distinct `notice_id` for each letter. Its authenticated `notice-delivery` principal records actual delivery with `PUT /api/v1/dunning/{id}/notices/{notice_id}/delivery` and an RFC 3339 `delivered_at`, `channel` and provider `receipt`.
 
-| Phase | Trigger | Action | Basis |
-|---|---|---|---|
-| 1. Sperrandrohung | Mahnstufe 3, both thresholds cleared, no lock | `de.mako.accounting.sperrandrohung`; sets `sperrandrohung_at` | § 41f Abs. 1 |
-| 2. Sperrankündigung | `sperrandrohung_frist_days` (default 28) after the Androhung | `de.mako.accounting.sperrankuendigung`; `geplantes_sperrdatum` = today + `sperrankuendigung_frist_werktage` (default 8) Werktage | § 41f Abs. 5 |
-| 3. Sperrauftrag | `geplantes_sperrdatum` reached | `gpke.sperrung.beauftragen` → **ORDERS 17115** via makod; `de.mako.accounting.sperrauftrag` | § 41f |
-| 4. Entsperrauftrag | arrears settled, an Abwendungsvereinbarung accepted, or Schutzbedürftigkeit found | `gpke.entsperrung.beauftragen` → **ORDERS 17117**; `de.mako.accounting.entsperrauftrag` | § 41f Abs. 7 |
+| Phase | Evidence and action |
+|---|---|
+| Sperrandrohung | The ERP sends the warning with both expected costs, the contact for hardship reports and the avoidance options. |
+| Sperrankündigung | Four weeks after the delivered warning, the ERP receives the concrete date to announce by post. Configure additional Werktage for postal transit. |
+| Sperrauftrag | A postal receipt must leave at least eight Werktage until the announced date and six market Werktage for commissioning. The LF orders 17115 with its contact and the announced Berlin date as the earliest interruption. An expired announcement requires a fresh letter. |
+| Stand-down and Entsperrung | When the grounds lapse, accountingd asks makod to cancel the exact order. A confirmed cancellation, refusal or unsuccessful execution closes it. An outstanding cancellation remains under observation. A confirmed physical interruption triggers 17117 with the operator's selected working hours. |
 
-Phases 1 and 2 commit the state and the event in one transaction. Phase 3 marks
-the case **before** enqueueing, so a lost announcement is replayable and a
-second disconnection order is impossible. Phase 4 is a sweep because restoration
-is owed *unverzüglich* without the customer asking. Phases 3 and 4 are market
-messages: on the NB side the order lands in processd's
-[Sperr-/Entsperrauftrag queue](@/docs/services/processd.md#sperr-entsperrauftrag-queue-nb-role),
-which answers with ORDRSP 19116/19117 and reports execution with IFTSTA 21039,
-tracked by the LF's `gpke-sperrung-lf` process.
+The customer periods and notice content follow [EnWG § 41f(1), (4)–(7)](https://www.gesetze-im-internet.de/enwg_2005/__41f.html). The LF lead time follows GPKE Teil 2, ch. 3.5.1.2, pp. 105–106. Makod obtains the NB from the active assignment for the MaLo.
 
 **Thresholds (§ 41f Abs. 3), re-checked at every phase.** The case stays eligible
 only while both hold:
@@ -435,7 +426,7 @@ customer over the threshold it is measured against.
 **Notice content (§ 41f Abs. 6).** Both notices carry the Grund and the expected
 `sperrkosten_ct` / `entsperrkosten_ct` (a Pauschale is permitted under § 41f
 Abs. 7 S. 2 if it does not exceed actual cost); the Androhung adds the § 41f
-Abs. 4 avoidance options. Unset costs announce a free disconnection.
+Abs. 4 avoidance options. Both costs and the customer contact must be configured before either notice is queued.
 
 **Configuration gates.** Without `makod_url` the sequence does not run (startup
 warning); `makod_url` without `makod_api_key` is a startup error. Without
@@ -843,8 +834,10 @@ scheduler holds an advisory lock so one replica builds the day's batch.
 **Pre-notification.** A daily worker builds and dispatches the pain.008
 `sepa_pre_notification_days` (default **14** calendar days, clamped to 1–60)
 before each `billing_day` and emits `de.mako.accounting.payment.due`, which the ERP
-turns into the debtor's pre-notification (EPC SDD Core Rulebook). This is not
-the bank submission lead time.
+turns into the debtor's pre-notification (EPC SDD Core Rulebook). The payment and
+annual refund events carry `data.document_path`. To obtain the issued pain.008
+or pain.001, GET that path from accountingd with a tenant credential holding
+`manage-sepa`.
 
 ### Collection entries
 
@@ -1252,7 +1245,10 @@ sperrkosten_ct                    = 4500
 entsperrkosten_ct                 = 4500
 sperrung_threshold_ct             = 10000
 sperrandrohung_frist_days         = 28
-sperrankuendigung_frist_werktage  = 8
+sperrankuendigung_frist_werktage  = 12
+disconnection_customer_contact    = "kundenservice@example.org"
+disconnection_contact             = { name = "Marktkommunikation", email = "mako@example.org" }
+restoration_hours                 = "including_outside_working_hours"
 
 # Jahresabschluss worker (default false; start day default "02-01")
 jahresabschluss_auto_enabled = false

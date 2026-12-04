@@ -41,60 +41,24 @@ pub(crate) mod core;
     feature = "utilts",
 ))]
 macro_rules! impl_edi_energy_message {
-    // ── no semantic pack ───────────────────────────────────────────────────
     ($ty:ty) => {
-        impl crate::EdiEnergyMessage for $ty {
-            fn try_message_type(&self) -> Option<crate::MessageType> {
-                Some(self.core.message_type())
-            }
-            fn detect_release(&self) -> Result<&crate::Release, crate::Error> {
-                self.core.detect_release()
-            }
-            fn message_ref(&self) -> &str {
-                &self.core.message_ref
-            }
-            fn decimal_mark(&self) -> char {
-                self.core.decimal_mark
-            }
-            fn detect_pruefidentifikator(&self) -> Result<crate::Pruefidentifikator, crate::Error> {
-                self.core.detect_pruefidentifikator()
-            }
-            fn validate(&self) -> Result<crate::EdiEnergyReport, crate::Error> {
-                let release = self.core.detect_release()?;
-                self.core.validate_against_with_semantic(&release, None)
-            }
-            fn validate_against(
+        impl_edi_energy_message!($ty, pack = None);
+    };
+    ($ty:ty, sem = $pack:expr) => {
+        impl_edi_energy_message!($ty, pack = Some($pack));
+    };
+    ($ty:ty, pack = $pack:expr) => {
+        impl $ty {
+            pub(crate) fn validate_against_in(
                 &self,
                 release: &crate::Release,
+                registry: &crate::ReleaseRegistry,
             ) -> Result<crate::EdiEnergyReport, crate::Error> {
-                self.core.validate_against_with_semantic(release, None)
-            }
-            fn validate_on_date_with_rollen(
-                &self,
-                reference_date: time::Date,
-                rollen: &crate::profile::Parteirollen,
-            ) -> Result<crate::EdiEnergyReport, crate::Error> {
-                let release = self.core.detect_release()?;
                 self.core
-                    .validate_against_with_semantic_and_registry_on_date(
-                        &release,
-                        None,
-                        crate::registry::ReleaseRegistry::global(),
-                        Some(reference_date),
-                        rollen,
-                    )
-            }
-            fn serialize(&self) -> Result<Vec<u8>, crate::Error> {
-                self.core.serialize()
-            }
-            fn segments(&self) -> &[edifact::OwnedSegment] {
-                &self.core.segments
+                    .validate_against_with_semantic_and_registry(release, $pack, registry)
             }
         }
-    };
 
-    // ── with message-type-specific semantic rule pack ──────────────────────
-    ($ty:ty, sem = $pack:expr) => {
         impl crate::EdiEnergyMessage for $ty {
             fn try_message_type(&self) -> Option<crate::MessageType> {
                 Some(self.core.message_type())
@@ -105,6 +69,16 @@ macro_rules! impl_edi_energy_message {
             fn message_ref(&self) -> &str {
                 &self.core.message_ref
             }
+            fn partner_context(&self) -> Option<&crate::profile::PartnerContext> {
+                self.core.partners.as_deref()
+            }
+            fn validation_registry(&self) -> &crate::ReleaseRegistry {
+                self.core
+                    .registry
+                    .as_deref()
+                    .unwrap_or_else(|| crate::ReleaseRegistry::global())
+            }
+
             fn decimal_mark(&self) -> char {
                 self.core.decimal_mark
             }
@@ -112,30 +86,28 @@ macro_rules! impl_edi_energy_message {
                 self.core.detect_pruefidentifikator()
             }
             fn validate(&self) -> Result<crate::EdiEnergyReport, crate::Error> {
-                let release = self.core.detect_release()?;
-                self.core
-                    .validate_against_with_semantic(&release, Some($pack))
+                self.validate_against(self.core.detect_release()?)
             }
             fn validate_against(
                 &self,
                 release: &crate::Release,
             ) -> Result<crate::EdiEnergyReport, crate::Error> {
-                self.core
-                    .validate_against_with_semantic(release, Some($pack))
+                self.validate_against_in(release, self.validation_registry())
             }
-            fn validate_on_date_with_rollen(
+            fn validate_on_date_using(
                 &self,
                 reference_date: time::Date,
-                rollen: &crate::profile::Parteirollen,
+                partners: &crate::profile::PartnerContext,
+                registry: &crate::ReleaseRegistry,
             ) -> Result<crate::EdiEnergyReport, crate::Error> {
                 let release = self.core.detect_release()?;
                 self.core
                     .validate_against_with_semantic_and_registry_on_date(
-                        &release,
-                        Some($pack),
-                        crate::registry::ReleaseRegistry::global(),
+                        release,
+                        $pack,
+                        registry,
                         Some(reference_date),
-                        rollen,
+                        partners,
                     )
             }
             fn serialize(&self) -> Result<Vec<u8>, crate::Error> {

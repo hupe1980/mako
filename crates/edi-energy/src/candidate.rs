@@ -21,7 +21,7 @@ use std::path::Path;
 use edifact::{OwnedSegment, ValidationIssue};
 use serde::{Deserialize, Serialize};
 
-use crate::profile::Parteirollen;
+use crate::profile::PartnerContext;
 use crate::profile::validate::bars_sending;
 use crate::{Error, Profile, ProfileError};
 
@@ -193,13 +193,13 @@ impl Candidate {
         &self,
         binding: &Profile,
         message: &InterchangeMessage,
-        rollen: &Parteirollen,
+        partners: &PartnerContext,
     ) -> Comparison {
         let pid = message.pid_for(binding);
         self.profile.compare(
             binding,
             message,
-            rollen,
+            partners,
             pid,
             binding.mig.pid_exempt || pid.is_some_and(|p| self.manifest.changed_pids.contains(&p)),
         )
@@ -213,16 +213,16 @@ impl Profile {
         &self,
         binding: &Self,
         message: &InterchangeMessage,
-        rollen: &Parteirollen,
+        partners: &PartnerContext,
     ) -> Comparison {
-        self.compare(binding, message, rollen, message.pid_for(binding), true)
+        self.compare(binding, message, partners, message.pid_for(binding), true)
     }
 
     fn compare(
         &self,
         binding: &Self,
         message: &InterchangeMessage,
-        rollen: &Parteirollen,
+        partners: &PartnerContext,
         pid: Option<u32>,
         revalidate: bool,
     ) -> Comparison {
@@ -246,7 +246,7 @@ impl Profile {
         let typed = pid.and_then(|p| crate::Pruefidentifikator::new(p).ok());
         let verdict = |profile: &Profile| -> Vec<ValidationIssue> {
             profile
-                .validate_with_rollen(&message.segments, typed, rollen, message.decimal_mark)
+                .validate_with_partners(&message.segments, typed, partners, message.decimal_mark)
                 .into_iter()
                 .filter(bars_sending)
                 .collect()

@@ -195,6 +195,8 @@ fn the_zuordnung_lf_answer_is_dispatched_with_its_bemerkung() {
             document_date: "20260820".to_owned(),
             process_date: "20260901".to_owned(),
             message_ref: MessageRef::new("ZUORD-001"),
+            fixed_term: None,
+            answer_due: None,
             vorgang: Box::new(mako_gpke::LfVorgangsdaten::default()),
             validation_passed: true,
             validation_errors: vec![],

@@ -17,21 +17,23 @@ use sqlx::PgPool;
 use time::Date;
 use uuid::Uuid;
 
-/// Who brought a product slice about.
-///
-/// § 41 Abs. 5 Satz 1 EnWG obliges a supplier who reserved the right to change
-/// the contract unilaterally to give notice of the *beabsichtigte Ausübung*
-/// of that right, and Satz 4 gives the customer a termination right *"Übt der
-/// Energielieferant ein Recht zur Änderung der Preise … aus"*. Both hang on the
-/// supplier exercising a right — a tariff the customer asked for is an agreed
-/// change, owes no announcement, and carries no Sonderkündigungsrecht.
-#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// The party that changes the tariff.
+#[derive(
+    utoipa::ToSchema,
+    schemars::JsonSchema,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Initiator {
-    /// The supplier changes the price; § 41 Abs. 5 EnWG applies in full.
+    /// The supplier exercises its price-change right.
     Lieferant,
-    /// The customer asked for this tariff; the change is confirmed, not
-    /// announced.
+    /// The customer chooses the tariff.
     Kunde,
 }
 
@@ -116,26 +118,9 @@ pub async fn open_initial(
 /// Idempotent on `(komp_id, ab)`. A change dated **behind** a later slice is
 /// refused: it would reprice a period already decided, and possibly announced.
 ///
-/// `notif_sent` says whether the § 41 Abs. 5 obligation is already settled:
-/// `false` only for a future supplier-initiated change, where the notice is
-/// owed and the daily sweep issues it. A retroactive correction announces a
-/// date that has passed, and a change the customer asked for is not an exercise
-/// of a change right — neither owes anything.
-///
-/// ## The obligation survives a replay
-///
-/// A slice whose notice is still owed carries the customer's § 41 Abs. 5 Satz 4
-/// Sonderkündigungsrecht, and `initiator` is what says the notice is owed at
-/// all. So a re-POST at the same `gueltig_von` may not change it while the
-/// notice is outstanding: re-writing a pending `LIEFERANT` change as `KUNDE`
-/// would take the row out of [`offene_preisanpassungen`], the customer would
-/// never receive the Preisänderungsanzeige, and the breach report
-/// [`unangekuendigt_wirksame`] would come back clean because the record — not
-/// the fact — had been changed. That replay is refused.
-///
-/// A replay that keeps the initiator is the ordinary idempotent case and
-/// updates the slice, including re-opening the obligation when a supplier
-/// changes the product or the announced prices of a change already announced.
+/// A future supplier change queues a notice. A replay of unchanged terms
+/// keeps its delivery key and status. Revised terms get a fresh delivery key.
+/// A pending supplier notice cannot be removed by changing the initiator.
 ///
 /// # Errors
 ///
@@ -175,15 +160,26 @@ pub async fn tarifwechsel(
     }
 
     // The slice this write replays, if there is one.
-    let bestehend: Option<(String, bool)> = sqlx::query_as(
-        "SELECT initiator, preisanpassung_notif_sent FROM komponenten_produkte
-          WHERE komp_id = $1 AND gueltig_von = $2",
+    let bestehend: Option<(String, bool, bool)> = sqlx::query_as(
+        "SELECT initiator, preisanpassung_notif_sent,
+                product_code = $3 AND initiator = $4
+                AND ($5::TEXT IS NULL OR grund IS NOT DISTINCT FROM $5)
+                AND ($6::JSONB IS NULL OR angekuendigte_preise IS NOT DISTINCT FROM $6)
+           FROM komponenten_produkte
+          WHERE komp_id = $1 AND gueltig_von = $2 FOR UPDATE",
     )
     .bind(komp_id)
     .bind(ab)
+    .bind(product_code)
+    .bind(initiator.as_db())
+    .bind(grund)
+    .bind(preise)
     .fetch_optional(&mut *conn)
     .await?;
-    if let Some((bestehender, anzeige_erledigt)) = &bestehend {
+    if let Some((bestehender, anzeige_erledigt, same_terms)) = &bestehend {
+        if *same_terms {
+            return Ok(());
+        }
         let bestehender = Initiator::from_db(bestehender);
         if !anzeige_erledigt && bestehender != initiator {
             anyhow::bail!(
@@ -215,7 +211,9 @@ pub async fn tarifwechsel(
         "UPDATE komponenten_produkte
             SET product_code = $3, grund = COALESCE($4, grund),
                 initiator = $5,
-                preisanpassung_notif_sent = $6,
+                preisanpassung_notif_sent = $6, notice_id = gen_random_uuid(),
+                dokument_id = NULL, dokument_issued_at = NULL,
+                notif_versuche = 0, notif_letzter_fehler = NULL, notif_letzter_versuch = NULL,
                 angekuendigte_preise = COALESCE($7, angekuendigte_preise),
                 gueltig_bis = NULL, updated_at = now()
           WHERE komp_id = $1 AND gueltig_von = $2",
@@ -362,6 +360,8 @@ pub async fn malo_slices_for_component(
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct AnzupassenderPreis {
     pub slice_id: Uuid,
+    #[serde(skip)]
+    pub(crate) notice_id: Uuid,
     pub komp_id: Uuid,
     pub vertrag_id: Uuid,
     pub customer_id: Uuid,
@@ -392,7 +392,7 @@ pub struct AnzupassenderPreis {
 /// `>` is the sweep that announces; `<=` is the breach report — a price change
 /// in force that the customer was never told about.
 const OFFENE_SQL: &str = r"
-    SELECT p.id AS slice_id, p.komp_id, k.vertrag_id, v.customer_id,
+    SELECT p.id AS slice_id, p.notice_id, p.komp_id, k.vertrag_id, v.customer_id,
            k.malo_id, k.sparte, v.vertrags_nr,
            p.angekuendigte_preise, p.notif_versuche, p.notif_letzter_fehler, p.grund,
            p.product_code AS neues_produkt,
@@ -463,24 +463,24 @@ pub async fn unangekuendigt_wirksame(
     )
 }
 
-/// Mark a slice's price-change notice as dispatched.
-///
-/// Written in the same transaction as the notice itself, and only once one has
-/// actually been issued.
-///
-/// # Errors
-///
-/// Propagates storage errors.
-pub async fn mark_notif_sent(executor: impl sqlx::PgExecutor<'_>, slice_id: Uuid) -> Result<()> {
-    sqlx::query(
+/// Claim a pending revision in the transaction that records its notice.
+#[must_use = "only the claimant may issue this revision"]
+pub(crate) async fn claim_notice(
+    conn: &mut sqlx::PgConnection,
+    notice_id: Uuid,
+    slice_id: Uuid,
+) -> Result<bool> {
+    Ok(sqlx::query(
         "UPDATE komponenten_produkte
             SET preisanpassung_notif_sent = true, updated_at = now()
-          WHERE id = $1",
+          WHERE id = $1 AND notice_id = $2 AND NOT preisanpassung_notif_sent",
     )
     .bind(slice_id)
-    .execute(executor)
-    .await?;
-    Ok(())
+    .bind(notice_id)
+    .execute(conn)
+    .await?
+    .rows_affected()
+        == 1)
 }
 
 /// Record why the § 41 Abs. 5 notice for a slice could not be issued.
@@ -492,9 +492,10 @@ pub async fn mark_notif_sent(executor: impl sqlx::PgExecutor<'_>, slice_id: Uuid
 /// # Errors
 ///
 /// Propagates storage errors.
-pub async fn record_notif_failure(
+pub(crate) async fn record_notif_failure(
     executor: impl sqlx::PgExecutor<'_>,
     slice_id: Uuid,
+    notice_id: Uuid,
     fehler: &str,
 ) -> Result<()> {
     sqlx::query(
@@ -503,10 +504,11 @@ pub async fn record_notif_failure(
                 notif_letzter_fehler = $2,
                 notif_letzter_versuch = now(),
                 updated_at = now()
-          WHERE id = $1",
+          WHERE id = $1 AND notice_id = $3 AND NOT preisanpassung_notif_sent",
     )
     .bind(slice_id)
     .bind(fehler)
+    .bind(notice_id)
     .execute(executor)
     .await?;
     Ok(())

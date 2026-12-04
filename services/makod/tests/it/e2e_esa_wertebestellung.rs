@@ -23,9 +23,9 @@
 
 use std::sync::Arc;
 
-use edi_energy::AnyMessage;
+use edi_energy::{AnyMessage, EdiEnergyMessage as _};
 use mako_engine::{ids::TenantId, outbox::OutboxStore, store_slatedb::SlateDbStore};
-use makod::commands_api::{CommandsApiState, DispatchOutcome, dispatch_command};
+use makod::commands_api::{CommandsApiState, DispatchError, DispatchOutcome, dispatch_command};
 use makod::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};
 
 const ESA_MP_ID: &str = "9905550000005";
@@ -58,6 +58,48 @@ fn command_state(
         store: Arc::clone(store),
         marktd_client: None,
     }
+}
+
+async fn consent_registry(
+    active: bool,
+    pause: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+) -> Arc<mako_markt::marktd_client::MarktdClient> {
+    use axum::{Router, extract::Query, routing::get};
+    use mako_markt::repository::{ConsentCode, ConsentDecision};
+    use std::collections::HashMap;
+
+    let app = Router::new().route(
+        "/api/v1/esa/consent-check",
+        get(move |Query(query): Query<HashMap<String, String>>| {
+            let pause = pause.clone();
+            async move {
+                if let Some((checking, resume)) = pause {
+                    checking.notify_one();
+                    resume.notified().await;
+                }
+                let code = if query.get("esa_mp_id").map(String::as_str) != Some(ESA_MP_ID)
+                    || query.get("msb_mp_id").map(String::as_str) != Some(MSB_MP_ID)
+                    || query.get("location_id").map(String::as_str) != Some(MALO_ID)
+                    || query.get("perspective").map(String::as_str) != Some("esa_outbound")
+                {
+                    ConsentCode::NoConsent
+                } else if active {
+                    ConsentCode::Active
+                } else {
+                    ConsentCode::Revoked
+                };
+                axum::Json(ConsentDecision::from_code(code))
+            }
+        }),
+    );
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    Arc::new(mako_markt::marktd_client::MarktdClient::new(
+        format!("http://{addr}"),
+        "test-key".into(),
+        reqwest::Client::new(),
+    ))
 }
 
 fn party_registry() -> makod::party_registry::MpIdRegistry {
@@ -98,16 +140,7 @@ async fn relay_pending(
         .expect("pending outbox");
     let mut outcomes = Vec::new();
     for om in &pending {
-        // `ProcessInitiated` is an ERP notification, not a market message: the
-        // `OutboxErpWorker` delivers it as a CloudEvent to `processd` and the
-        // AS4 worker never sees it. It is what tells the MSB deployment that an
-        // ESA step needs answering — without it `processd`'s ESA module, the
-        // three `mako-pruefung` walks and the operator queue with its Fristen
-        // never ran at all. Acknowledged here so the loopback stays a *wire*
-        // relay; the notification contract itself is pinned in `mako-wim`.
-        // The Anerkennungsmeldung every processed Strom message is owed
-        // (APERAK AHB 1.1 Kap. 2.4) answers the relay's own messages; it opens no
-        // step of the handshake under test.
+        // ERP notices feed processd and APERAK acknowledges delivery. Neither advances the ESA handshake.
         if matches!(&*om.message_type, "ProcessInitiated" | "APERAK") {
             OutboxStore::acknowledge(&**store, om.message_id)
                 .await
@@ -131,6 +164,57 @@ async fn relay_pending(
             ("ORDRSP", 19011..=19014) => ("esa-wertebestellung", dispatcher_esa),
             other => panic!("unexpected outbox message {other:?}"),
         };
+        if matches!(pid, 35003 | 15003) {
+            let document = msg
+                .segments()
+                .iter()
+                .find(|s| s.tag == "BGM")
+                .and_then(|b| b.component_str(1, 0))
+                .unwrap();
+            assert_ne!(
+                msg.message_ref(),
+                document,
+                "the envelope and the business document have independent identities"
+            );
+        }
+        if pid == 15003 {
+            let valid = std::str::from_utf8(&wire.bytes).unwrap();
+            let raw = |tag: &str, qualifier: &str| {
+                msg.segments()
+                    .iter()
+                    .find(|s| s.tag == tag && s.component_str(0, 0) == Some(qualifier))
+                    .unwrap()
+            };
+            let sender = raw("NAD", "MS").component_str(1, 0).unwrap();
+            let receiver = raw("NAD", "MR").component_str(1, 0).unwrap();
+            let location = raw("LOC", "172").component_str(1, 0).unwrap();
+            for wrong in [
+                valid.replacen("RFF+AAV:", "RFF+ZZZ:", 1),
+                valid.replacen("RFF+AAV:", "RFF+AAV:unrelated'RFF+AAV:", 1),
+                valid.replacen("RFF+AAV:", "RFF+AAV:other-", 1),
+                // Keep the interchange address consistent with NAD so this exercises process selection.
+                valid.replace(sender, "9900357000028"),
+                valid.replace(receiver, "9900357000028"),
+                valid.replacen(&format!("LOC+172+{location}"), "LOC+172+51238696781", 1),
+                valid.replacen("NAD+DP'", "NAD+ZZZ'", 1),
+            ] {
+                assert_ne!(wrong, valid);
+                let changed = edi_energy::parse(wrong.as_bytes()).unwrap();
+                let outcome = dispatcher
+                    .dispatch(
+                        &changed,
+                        workflow_name,
+                        pid,
+                        time::OffsetDateTime::now_utc(),
+                    )
+                    .await
+                    .unwrap();
+                assert!(
+                    matches!(outcome, IngestOutcome::Skipped { .. }),
+                    "wrong party, location or original must not move this request: {outcome:?}"
+                );
+            }
+        }
         let outcome = dispatcher
             .dispatch(&msg, workflow_name, pid, time::OffsetDateTime::now_utc())
             .await
@@ -160,7 +244,8 @@ async fn esa_ordrsp_answer_correlates_by_order_reference_not_malo() {
     let tenant_esa = TenantId::from_tenant(ESA_MP_ID);
     let tenant_msb = TenantId::from_tenant(MSB_MP_ID);
 
-    let esa = command_state(&store, tenant_esa, ESA_MP_ID, "ESA");
+    let mut esa = command_state(&store, tenant_esa, ESA_MP_ID, "ESA");
+    esa.marktd_client = Some(consent_registry(true, None).await);
     let msb = command_state(&store, tenant_msb, MSB_MP_ID, "MSB");
 
     let dispatcher_esa = EdifactIngestDispatcher::new(
@@ -184,17 +269,38 @@ async fn esa_ordrsp_answer_correlates_by_order_reference_not_malo() {
 
     // 1. ESA originates the Werteanfrage (REQOTE 35003) for the Pflicht
     //    Messprodukt „ESA, Marktlokation Wirkarbeit Lastgang ¼ h".
+    let request = serde_json::json!({
+        "contact": "Messservice", "contact_comm": "esa@example.de",
+        "msb_mp_id": MSB_MP_ID, "malo_id": MALO_ID,
+        "messprodukt": "9991000003056", "wunschtermin": "2026-03-01",
+    });
+    let active = esa.marktd_client.take();
+    assert!(matches!(
+        dispatch_command(
+            &esa,
+            mako_engine::envelope::Akteur::System,
+            "esa.werteanfrage.stellen",
+            &request
+        )
+        .await,
+        Err(DispatchError::MarktdUnavailable(_))
+    ));
+    assert!(
+        OutboxStore::pending(
+            &*store,
+            100,
+            time::OffsetDateTime::now_utc() + time::Duration::days(1)
+        )
+        .await
+        .unwrap()
+        .is_empty()
+    );
+    esa.marktd_client = active;
     let out = dispatch_command(
         &esa,
         mako_engine::envelope::Akteur::System,
         "esa.werteanfrage.stellen",
-        &serde_json::json!({
-            "contact": "Messservice", "contact_comm": "esa@example.de",
-            "msb_mp_id": MSB_MP_ID,
-            "malo_id": MALO_ID,
-            "messprodukt": "9991000003056",
-            "wunschtermin": "2026-03-01",
-        }),
+        &request,
     )
     .await
     .expect("werteanfrage");
@@ -233,17 +339,89 @@ async fn esa_ordrsp_answer_correlates_by_order_reference_not_malo() {
         "QUOTES must resume the ESA process by RFF+AAV; got {outcomes:?}"
     );
 
+    let order = serde_json::json!({"malo_id": MALO_ID});
+    let active = esa.marktd_client.take();
+    assert!(matches!(
+        dispatch_command(
+            &esa,
+            mako_engine::envelope::Akteur::System,
+            "esa.bestellung.beauftragen",
+            &order
+        )
+        .await,
+        Err(DispatchError::MarktdUnavailable(_))
+    ));
+    esa.marktd_client = Some(consent_registry(false, None).await);
+    assert!(matches!(
+        dispatch_command(
+            &esa,
+            mako_engine::envelope::Akteur::System,
+            "esa.bestellung.beauftragen",
+            &order
+        )
+        .await,
+        Err(DispatchError::EsaConsentDenied(_))
+    ));
+    esa.marktd_client = active;
+    assert!(matches!(
+        dispatch_command(
+            &esa,
+            mako_engine::envelope::Akteur::System,
+            "esa.bestellung.beauftragen",
+            &serde_json::json!({"malo_id": MALO_ID, "msb_mp_id": ESA_MP_ID})
+        )
+        .await,
+        Err(DispatchError::InvalidPayload(_))
+    ));
+    assert!(
+        OutboxStore::pending(
+            &*store,
+            100,
+            time::OffsetDateTime::now_utc() + time::Duration::days(1)
+        )
+        .await
+        .unwrap()
+        .iter()
+        .all(|message| message.message_type.as_ref() != "ORDERS")
+    );
+
     // 3. ESA places the Bestellung (ORDERS 17007). It references the Angebot in
     //    `RFF+AAG` — its published Zuordnungsschlüssel — and carries no LOC;
     //    the ESA process is indexed under the order Belegnummer for the answer.
-    dispatch_command(
+    let checking = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    esa.marktd_client =
+        Some(consent_registry(true, Some((checking.clone(), resume.clone()))).await);
+    let place_order = dispatch_command(
         &esa,
         mako_engine::envelope::Akteur::System,
         "esa.bestellung.beauftragen",
-        &serde_json::json!({ "malo_id": MALO_ID }),
-    )
+        &order,
+    );
+    let concurrent_withdrawal = async {
+        checking.notified().await;
+        let stop = dispatch_command(
+            &esa,
+            mako_engine::envelope::Akteur::System,
+            "esa.abbestellung.beauftragen",
+            &order,
+        );
+        tokio::pin!(stop);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(200), &mut stop)
+                .await
+                .is_err(),
+            "a withdrawal cannot settle during the order's active consent lookup"
+        );
+        resume.notify_one();
+        assert!(matches!(stop.await, Err(DispatchError::EsaStopPending)));
+    };
+    let (placed, ()) = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        tokio::join!(place_order, concurrent_withdrawal)
+    })
     .await
-    .expect("bestellung");
+    .expect("order and withdrawal complete");
+    placed.expect("bestellung");
     let outcomes = relay_pending(&store, &registry, &dispatcher_esa, &dispatcher_msb).await;
     assert!(
         matches!(outcomes.as_slice(), [IngestOutcome::Dispatched { .. }]),
@@ -337,7 +515,8 @@ async fn two_messprodukte_at_one_marktlokation_are_two_subscriptions() {
             .expect("in-memory store"),
     );
     let tenant_esa = TenantId::new();
-    let esa = command_state(&store, tenant_esa, ESA_MP_ID, "ESA");
+    let mut esa = command_state(&store, tenant_esa, ESA_MP_ID, "ESA");
+    esa.marktd_client = Some(consent_registry(true, None).await);
 
     let order = |messprodukt: &str| {
         serde_json::json!({
@@ -397,18 +576,7 @@ async fn two_messprodukte_at_one_marktlokation_are_two_subscriptions() {
     );
 }
 
-/// A GDPR Art. 7(3) Widerruf must stop **every** subscription at the location.
-///
-/// `marktd`'s revocation handler fires `esa.abbestellung.beauftragen` per
-/// covered *location*, with no `messprodukt` — it has no idea how many
-/// subscriptions sit behind one. But an ESA subscription is the (Meldepunkt,
-/// Messprodukt) pair, and the catalogue offers several products for a single
-/// Marktlokation.
-///
-/// Addressed by the bare location key, that resolved to more than one running
-/// process and `dispatch_to_process_keyed` refused it as `AmbiguousProcess`:
-/// the customer withdrew consent and **nothing stopped**. An omitted
-/// `messprodukt` therefore means „all of them".
+/// A location-wide withdrawal stops each product once, including orders awaiting confirmation.
 #[tokio::test]
 async fn a_widerruf_stops_every_subscription_at_the_location() {
     let store = Arc::new(
@@ -418,7 +586,8 @@ async fn a_widerruf_stops_every_subscription_at_the_location() {
     );
     let tenant_esa = TenantId::from_tenant(ESA_MP_ID);
     let tenant_msb = TenantId::from_tenant(MSB_MP_ID);
-    let esa = command_state(&store, tenant_esa, ESA_MP_ID, "ESA");
+    let mut esa = command_state(&store, tenant_esa, ESA_MP_ID, "ESA");
+    esa.marktd_client = Some(consent_registry(true, None).await);
     let msb = command_state(&store, tenant_msb, MSB_MP_ID, "MSB");
     let dispatcher_esa = EdifactIngestDispatcher::new(
         Arc::clone(&store),
@@ -440,6 +609,9 @@ async fn a_widerruf_stops_every_subscription_at_the_location() {
     // `A01` by construction), so a Widerruf that only knows how to send a 17008
     // would fail for it — and failing to stop is the one outcome GDPR
     // Art. 7(3) does not allow.
+    let withdrawal = serde_json::json!({
+        "malo_id": MALO_ID, "esa_mp_id": ESA_MP_ID, "grund": "einwilligung_widerrufen",
+    });
     const PRODUKTE: [(&str, &str); 2] = [("9991000003056", "Z01"), ("9991000003147", "Z03")];
     for (messprodukt, abonnement) in PRODUKTE {
         dispatch_command(
@@ -485,6 +657,46 @@ async fn a_widerruf_stops_every_subscription_at_the_location() {
         .expect("bestellung");
         relay_pending(&store, &registry, &dispatcher_esa, &dispatcher_msb).await;
 
+        if abonnement == "Z03" {
+            let refuse = |payload| {
+                dispatch_command(
+                    &esa,
+                    mako_engine::envelope::Akteur::System,
+                    "esa.abbestellung.beauftragen",
+                    payload,
+                )
+            };
+            let malformed = serde_json::json!({"malo_id": MALO_ID, "messprodukt": false});
+            assert!(matches!(
+                refuse(&malformed).await,
+                Err(DispatchError::InvalidPayload(_))
+            ));
+            let invalid_end = serde_json::json!({"malo_id": MALO_ID, "beendigung_zum": false});
+            assert!(matches!(
+                refuse(&invalid_end).await,
+                Err(DispatchError::InvalidPayload(_))
+            ));
+            let other_party = serde_json::json!({"malo_id": MALO_ID, "esa_mp_id": MSB_MP_ID});
+            assert!(matches!(
+                refuse(&other_party).await,
+                Err(DispatchError::ProcessNotFound { .. })
+            ));
+            assert!(matches!(
+                refuse(&withdrawal).await,
+                Err(DispatchError::EsaStopPending)
+            ));
+            assert!(matches!(
+                refuse(&withdrawal).await,
+                Err(DispatchError::EsaStopPending)
+            ));
+            let now = time::OffsetDateTime::now_utc() + time::Duration::days(1);
+            let pending = OutboxStore::pending(&*store, 100, now).await.unwrap();
+            assert_eq!(
+                pending.iter().filter(|m| m.payload["pid"] == 17008).count(),
+                1
+            );
+        }
+
         dispatch_command(
             &msb,
             mako_engine::envelope::Akteur::System,
@@ -500,19 +712,17 @@ async fn a_widerruf_stops_every_subscription_at_the_location() {
         relay_pending(&store, &registry, &dispatcher_esa, &dispatcher_msb).await;
     }
 
-    // The Widerruf, exactly as `marktd` fires it: location only, no product.
-    dispatch_command(
-        &esa,
-        mako_engine::envelope::Akteur::System,
-        "esa.abbestellung.beauftragen",
-        &serde_json::json!({
-            "malo_id": MALO_ID,
-            "esa_mp_id": ESA_MP_ID,
-            "grund": "einwilligung_widerrufen",
-        }),
-    )
-    .await
-    .expect("a Widerruf must not be refused as ambiguous");
+    esa.marktd_client = Some(Arc::new(crate::support::unreachable_marktd()));
+    for _ in 0..2 {
+        dispatch_command(
+            &esa,
+            mako_engine::envelope::Akteur::System,
+            "esa.abbestellung.beauftragen",
+            &withdrawal,
+        )
+        .await
+        .expect("finish withdrawal");
+    }
 
     // One stop message per subscription, not one for the location — and each in
     // the shape its own Abo mode admits.
@@ -528,8 +738,8 @@ async fn a_widerruf_stops_every_subscription_at_the_location() {
     };
     assert_eq!(
         count("ORDERS", 17008),
-        1,
-        "the Abo subscription is ended with an ORDERS 17008"
+        0,
+        "the first stop is already on the wire"
     );
     assert_eq!(
         count("ORDCHG", 39002),

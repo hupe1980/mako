@@ -651,6 +651,11 @@ fn emit_sg4<W: std::io::Write>(
         // `STS+7++E01+ZW4+E03'`.
         let ergaenzung = grund.ergaenzung.as_deref().unwrap_or("");
         match grund.befristet.as_deref() {
+            Some(reason) if matches!(pid_str, "44001" | "44002" | "44003") => {
+                // UTILMD AHB Gas 1.2, chapter 5.6, p. 46 uses a separate status.
+                emit_seg!(w, "STS", STS_TRANSAKTIONSGRUND, "", &grund.grund);
+                emit_seg!(w, "STS", "Z17", "", reason);
+            }
             Some(befristet) => emit_seg!(
                 w,
                 "STS",

@@ -332,6 +332,8 @@ fn zuordnung_lf(antwort: LfAntwort) -> PendingOutbox {
             document_date: "20261001".into(),
             process_date: "20261201".into(),
             message_ref: MessageRef::new("ZUORD1"),
+            fixed_term: None,
+            answer_due: None,
             vorgang: Box::new(LfVorgangsdaten {
                 transaktionsgrund: Some("E03".into()),
                 transaktionsgrund_ergaenzung: Some("ZW8".into()),

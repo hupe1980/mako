@@ -1,7 +1,7 @@
 {
   "profile": "rated-charge@1",
   "client_reference": "sha256:93afa10fc7f2ebb060bd168635bc4d49061a872e3f778894c45c6e634b242742",
-  "source_reference": "vertrag-7",
+  "source_reference": "mako:vertrag/vertrag-7",
   "product": "COMMUNITY",
   "section": "energy",
   "service_period": {
@@ -55,5 +55,5 @@
     "value": "0.12",
     "scale": 2
   },
-  "rating_evidence_digest": "sha256:c00f0fa240daf18755601f5b6d5a40e7ede579ceb6dc11004e5d56d3f1149e9a"
+  "rating_evidence_digest": "sha256:719d0f108175ea4d505f357c6cb1f1a3e431bc56113f12e55be2ef5a5448a4d1"
 }

@@ -254,6 +254,7 @@ mod check_vorlauf_consulted;
 mod check_wire_timestamps;
 mod check_workflow_interpolation;
 mod check_workflow_purity;
+mod deadline_readers;
 #[cfg(test)]
 mod demo_configs;
 mod dep_age;

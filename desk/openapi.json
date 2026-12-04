@@ -2387,6 +2387,79 @@
         }
       }
     },
+    "/svc/accountingd/api/v1/dunning/{id}/notices/{notice_id}/delivery": {
+      "put": {
+        "tags": [
+          "dunning"
+        ],
+        "operationId": "accountingd.confirm_notice_delivery",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "notice_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/accountingd.NoticeDelivery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Receipt recorded"
+          },
+          "403": {
+            "description": "Delivery service required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/accountingd.ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Receipt does not match the issued notice",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/accountingd.ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Missing receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/accountingd.ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/svc/accountingd/api/v1/dunning/{id}/resolve": {
       "post": {
         "tags": [
@@ -3900,6 +3973,66 @@
           },
           "403": {
             "description": "Cedar `read-banking` refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/accountingd.ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/svc/accountingd/api/v1/sepa/documents/{format}/{id}": {
+      "get": {
+        "tags": [
+          "sepa"
+        ],
+        "summary": "Fetch the exact bank instruction named by a payment or refund event.",
+        "operationId": "accountingd.get_sepa_document",
+        "parameters": [
+          {
+            "name": "format",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/accountingd.SepaFormat"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Issued bank instruction",
+            "content": {
+              "application/xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar `manage-sepa` refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/accountingd.ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Document unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -17182,13 +17315,13 @@
             "description": "The incumbent notice awaits a verified confirmation receipt"
           },
           "422": {
-            "description": "Unknown command, missing marktrolle, missing or reused Idempotency-Key, or an invalid payload"
+            "description": "Unknown command, invalid command envelope or payload, or ESA consent denied"
           },
           "501": {
             "description": "Command registered but not dispatchable in this release"
           },
           "503": {
-            "description": "The idempotency record could not be read; retry"
+            "description": "Required market data or the idempotency record is unavailable, or an ESA withdrawal is pending"
           }
         },
         "security": [
@@ -18897,6 +19030,33 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/svc/marktd/api/v1/formula-obligations/{id}": {
+      "get": {
+        "tags": [
+          "malo"
+        ],
+        "operationId": "marktd.get_obligation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Original NB formula obligation"
+          },
+          "404": {
+            "description": "Unknown obligation"
           }
         }
       }
@@ -22171,7 +22331,7 @@
         "tags": [
           "partner"
         ],
-        "summary": "`GET /api/v1/partners/:gln`",
+        "summary": "`GET /api/v1/partners/:mp_id`",
         "operationId": "marktd.get_partner",
         "parameters": [
           {
@@ -22229,7 +22389,7 @@
         "tags": [
           "partner"
         ],
-        "summary": "`PUT /api/v1/partners/:gln`",
+        "summary": "`PUT /api/v1/partners/:mp_id`",
         "operationId": "marktd.put_partner",
         "parameters": [
           {
@@ -24080,6 +24240,19 @@
               ]
             },
             "example": "2025-04-01"
+          },
+          {
+            "name": "tranche_on",
+            "in": "query",
+            "description": "Resolve a Tranche ID to its confirmed parent on this assignment date.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "example": "2026-10-01"
           }
         ],
         "responses": {
@@ -31383,7 +31556,7 @@
           "queue"
         ],
         "summary": "Approve an approval-queue entry: claim it, then dispatch its command.",
-        "description": "A held Accept is dispatched with the answer frozen when it was queued;\nan escalated entry needs the operator's answer in the body\n(`OperatorAnswer`: `antwort_code`, `antwort_tree`, `antwort_codeliste`,\n`bemerkung`) and is refused with `422` without the fields its command\nneeds.\n\n`expires_at` carries the *business* answer Frist of the queued process,\nread from `mako_fristen::antwort`, less an hour of headroom. Operators\nmust act before it.",
+        "description": "A held answer uses its frozen facts. Supply the missing fields listed on an\nescalation. A gMSB confirmation also requires the assigned Messlokation master data.\n\n`expires_at` carries the *business* answer Frist of the queued process,\nread from `mako_fristen::antwort`, less an hour of headroom. Operators\nmust act before it.",
         "operationId": "processd.approve_queue_entry",
         "parameters": [
           {
@@ -31399,10 +31572,18 @@
         "requestBody": {
           "content": {
             "application/json": {
-              "schema": {}
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/processd.OperatorAnswer"
+                  }
+                ]
+              }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "202": {
@@ -31496,10 +31677,18 @@
         "requestBody": {
           "content": {
             "application/json": {
-              "schema": {}
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/processd.OperatorAnswer"
+                  }
+                ]
+              }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "204": {
@@ -31910,7 +32099,7 @@
           "sperr"
         ],
         "summary": "`PUT /api/v1/sperr-orders/{id}/execute`",
-        "description": "The field team carried the order out. Records the outcome and dispatches\nIFTSTA 21039 (`STS Z14 erfolgreich`).",
+        "description": "Record an executed field visit and queue its report to makod.",
         "operationId": "processd.execute_order",
         "parameters": [
           {
@@ -31936,7 +32125,7 @@
         },
         "responses": {
           "202": {
-            "description": "Recorded; its IFTSTA 21039 is queued. With `conflict: executed_after_cancel` the order was withdrawn before the report arrived: the report is kept and announced, and no IFTSTA is queued",
+            "description": "The field report is queued to makod. An execution after withdrawal is recorded and flagged for review.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -31977,7 +32166,7 @@
             }
           },
           "422": {
-            "description": "`executed_at` is not RFC 3339 or lies in the future",
+            "description": "Invalid completion time or EBD outcome code",
             "content": {
               "application/json": {
                 "schema": {
@@ -32072,7 +32261,7 @@
           "sperr"
         ],
         "summary": "`PUT /api/v1/sperr-orders/{id}/fail`",
-        "description": "A Sperrversuch that did not succeed.\n\nThe **first** one is recorded and the order stays in the queue: GPKE Teil 2\nKap. 3.5.1.2 Nr. 5 gives the NB two Sperrversuche within one Sperrauftrag, and\nanswering `Z13 gescheitert` after one visit ends a process that still owes a\nsecond. The second attempt — or `endgueltig: true` for a legal or factual\nimpossibility — closes the order and dispatches IFTSTA 21039 so the Lieferant\nlearns *why* instead of waiting out their window.",
+        "description": "Record an unsuccessful visit. A suspension has at most two attempts; restoration continues\nuntil completion or a legal or factual impediment (GPKE Teil 2 ch. 3.5.1.2/3.5.2.2, pp. 107, 111).",
         "operationId": "processd.fail_order",
         "parameters": [
           {
@@ -32098,7 +32287,7 @@
         },
         "responses": {
           "202": {
-            "description": "Recorded; its IFTSTA 21039 is queued, or the order stays open for a second Sperrversuch",
+            "description": "The terminal field report is queued to makod, or the order stays open for another visit.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -32139,7 +32328,7 @@
             }
           },
           "422": {
-            "description": "An empty `reason`",
+            "description": "Invalid reason or EBD outcome code",
             "content": {
               "application/json": {
                 "schema": {
@@ -36370,13 +36559,20 @@
           }
         ],
         "requestBody": {
-          "description": "`AnonymizeRequest` (optional)",
           "content": {
             "application/json": {
-              "schema": {}
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/vertragd.AnonymizeRequest"
+                  }
+                ]
+              }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -36409,6 +36605,16 @@
           },
           "404": {
             "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/vertragd.ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Active contracts require retention",
             "content": {
               "application/json": {
                 "schema": {
@@ -38227,10 +38433,11 @@
           }
         ],
         "requestBody": {
-          "description": "`KuendigungInput`",
           "content": {
             "application/json": {
-              "schema": {}
+              "schema": {
+                "$ref": "#/components/schemas/vertragd.KuendigungInput"
+              }
             }
           },
           "required": true
@@ -39034,7 +39241,7 @@
           "vertraege"
         ],
         "summary": "`POST /api/v1/vertraege/{id}/kuendigen` — terminate the contract.",
-        "description": "The notice period comes from the *reason*, not from the contract: an\nordinary termination runs on the agreed period (capped for consumers by\n§ 309 Nr. 9 lit. c BGB), a Grundversorgungsvertrag on the two weeks of\n§ 20 Abs. 1 StromGVV/GasGVV, a move on the six weeks of § 41b Abs. 5 EnWG,\nand a price change ends the contract without notice on the day the change\ntakes effect (§ 41 Abs. 5 Satz 4 EnWG). A `lieferende` earlier than the rule\nallows is refused with the rule quoted.\n\nEverything then happens in one transaction: the components leave supply, the\nLieferende UTILMDs and the Schlussablesung are enqueued, and the\n`de.mako.vertrag.kuendigung` CloudEvent — which carries the § 41 Abs. 8 Nr. 2\nEnWG Textform confirmation the supplier owes the customer — goes into the\noutbox.",
+        "description": "The reason selects the notice period. `SUPPLIER_ORDINARY` requires a\nSondervertrag and respects its fixed term and contractual notice period.\nEach termination emits its initiating party and queues the market follow-up.",
         "operationId": "vertragd.kuendigen_vertrag",
         "parameters": [
           {
@@ -39049,10 +39256,11 @@
           }
         ],
         "requestBody": {
-          "description": "`KuendigungInput`",
           "content": {
             "application/json": {
-              "schema": {}
+              "schema": {
+                "$ref": "#/components/schemas/vertragd.KuendigungInput"
+              }
             }
           },
           "required": true
@@ -39404,7 +39612,7 @@
           "vertraege"
         ],
         "summary": "`POST /api/v1/vertraege/{id}/tarifwechsel` — change a component's product.",
-        "description": "A Tarifwechsel changes price, not supply: no UTILMD is sent, and the MaKo\nstatus is untouched.\n\n## Two different acts\n\n`initiator` is required, because the law treats them differently.\n§ 41 Abs. 5 Satz 1 EnWG binds a supplier who exercises a reserved right to\nchange the contract, and Satz 4 gives the customer a fee-free termination\nright *because* the supplier exercised it. A tariff the customer asked for\nis an agreed change: it is confirmed, it carries no Sonderkündigungsrecht,\nand it is not held to the supplier's notice periods.\n\n## What is enforced for a supplier-initiated future change\n\n- **§ 41 Abs. 5 Satz 3 EnWG.** `preise[]` states the Umfang of the change.\n  Required where this deployment renders the Preisänderungsanzeige itself\n  (`outputd_url` configured), because the lines are the document's content.\n  Where the CloudEvent is the notice, the ERP composing the letter states\n  the Umfang from its own price sheets, and the lines are optional — sent\n  along when the caller has them, and marked absent on the event when not.\n- **§ 41 Abs. 5 Satz 2 EnWG.** The customer is owed a month's notice (two\n  weeks outside households); a Grundversorgungspreis needs the six weeks of\n  § 5 Abs. 2 StromGVV/GasGVV. A Wirksamkeit too close to today is refused\n  *here*, so the notice period cannot be missed by scheduling.\n- **§ 5 Abs. 2 GVV.** A Grundversorgungspreis changes only at the start of a\n  month.\n\n## What is enforced for every Tarifwechsel\n\n- **Preisgarantie.** A change taking effect inside the guarantee window is\n  refused unless the operator overrides it, and every override is written to\n  `preisgarantie_override_log` with the operator's token subject.\n\nA retroactive correction (`wirksamkeit <= today`) is exempt from the notice\nrules — it is not an announced price change but the repair of one already\nagreed.",
+        "description": "A future supplier change queues a price notice. Supply the changed price\nlines when this service renders the letter. Declare `pass_through` per line\nonly for the unchanged adjustment under § 41 Abs. 6 EnWG. A mixed change\nkeeps the ordinary notice period and termination right (§ 41 Abs. 5 EnWG).\nThe price guarantee applies to every change unless explicitly overridden.",
         "operationId": "vertragd.tarifwechsel",
         "parameters": [
           {
@@ -39419,10 +39627,11 @@
           }
         ],
         "requestBody": {
-          "description": "`TarifwechselInput`",
           "content": {
             "application/json": {
-              "schema": {}
+              "schema": {
+                "$ref": "#/components/schemas/vertragd.TarifwechselInput"
+              }
             }
           },
           "required": true
@@ -41228,12 +41437,19 @@
             "format": "date-time",
             "description": "When the Mahnung was issued."
           },
+          "pending_evidence": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Receipt still required for this open case."
+          },
           "sperrauftrag_ce_id": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The CloudEvent id of the Sperrauftrag a Mahnstufe 3 raised, if any."
+            "description": "Makod process ID of the accepted suspension order."
           },
           "stufe": {
             "type": "integer",
@@ -41241,6 +41457,35 @@
             "description": "The Mahnstufe, 1–3."
           }
         }
+      },
+      "accountingd.NoticeChannel": {
+        "type": "string",
+        "enum": [
+          "post",
+          "electronic"
+        ]
+      },
+      "accountingd.NoticeDelivery": {
+        "type": "object",
+        "description": "Delivery confirmed by the service that delivered the named customer notice.",
+        "required": [
+          "delivered_at",
+          "channel",
+          "receipt"
+        ],
+        "properties": {
+          "channel": {
+            "$ref": "#/components/schemas/accountingd.NoticeChannel"
+          },
+          "delivered_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "receipt": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "accountingd.PaidRequest": {
         "type": "object",
@@ -41510,6 +41755,14 @@
           "overdue",
           "credit",
           "settled"
+        ]
+      },
+      "accountingd.SepaFormat": {
+        "type": "string",
+        "description": "Bank documents available to the tenant's SEPA operator.",
+        "enum": [
+          "pain001",
+          "pain008"
         ]
       },
       "accountingd.SetVerbraucherRequest": {
@@ -46795,11 +47048,66 @@
       },
       "makod.DeliveryKind": {
         "type": "string",
-        "description": "How a Lieferbeginn message reached its recipient.",
+        "description": "How a market message reached its recipient.",
         "enum": [
           "signed_as4",
           "local"
         ]
+      },
+      "makod.DeliveryLeg": {
+        "type": "object",
+        "description": "First evidenced delivery of a message from the originating process.",
+        "required": [
+          "kind",
+          "pid",
+          "recipient",
+          "outbox_id",
+          "cause_event_id",
+          "message_id",
+          "received_at"
+        ],
+        "properties": {
+          "cause_event_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Sender event committed in the same transaction as the outbox entry."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/makod.DeliveryKind",
+            "description": "Source of the delivery evidence."
+          },
+          "message_id": {
+            "type": "string",
+            "description": "AS4 UserMessage ID or the local UNH message reference."
+          },
+          "outbox_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Sender’s durable outbox entry."
+          },
+          "pid": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Prüfidentifikator carried by the delivered message.",
+            "minimum": 0
+          },
+          "receipt_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Signed AS4 SignalMessage ID."
+          },
+          "received_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Signed signal timestamp or the local recipient’s physical receipt instant."
+          },
+          "recipient": {
+            "type": "string",
+            "description": "Receiving market participant."
+          }
+        }
       },
       "makod.ErpCommand": {
         "type": "object",
@@ -47105,61 +47413,6 @@
           }
         }
       },
-      "makod.LieferbeginnLeg": {
-        "type": "object",
-        "description": "First evidenced delivery of one message belonging to the originating Anmeldung.",
-        "required": [
-          "kind",
-          "pid",
-          "recipient",
-          "outbox_id",
-          "cause_event_id",
-          "message_id",
-          "received_at"
-        ],
-        "properties": {
-          "cause_event_id": {
-            "type": "string",
-            "format": "uuid",
-            "description": "Sender event committed in the same transaction as the outbox entry."
-          },
-          "kind": {
-            "$ref": "#/components/schemas/makod.DeliveryKind",
-            "description": "Source of the delivery evidence."
-          },
-          "message_id": {
-            "type": "string",
-            "description": "AS4 UserMessage ID or the local UNH message reference."
-          },
-          "outbox_id": {
-            "type": "string",
-            "format": "uuid",
-            "description": "Sender’s durable outbox entry."
-          },
-          "pid": {
-            "type": "integer",
-            "format": "int32",
-            "description": "Prüfidentifikator carried by the delivered message.",
-            "minimum": 0
-          },
-          "receipt_id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Signed AS4 SignalMessage ID."
-          },
-          "received_at": {
-            "type": "string",
-            "format": "date-time",
-            "description": "Signed signal timestamp or the local recipient event’s commit timestamp."
-          },
-          "recipient": {
-            "type": "string",
-            "description": "Receiving market participant."
-          }
-        }
-      },
       "makod.LieferbeginnReceipts": {
         "type": "object",
         "properties": {
@@ -47169,7 +47422,7 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/makod.LieferbeginnLeg",
+                "$ref": "#/components/schemas/makod.DeliveryLeg",
                 "description": "The applicant's receipt for 55002 or 55078."
               }
             ]
@@ -47180,7 +47433,7 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/makod.LieferbeginnLeg",
+                "$ref": "#/components/schemas/makod.DeliveryLeg",
                 "description": "The incumbent's receipt for 55037."
               }
             ]
@@ -49843,6 +50096,27 @@
         },
         "additionalProperties": false
       },
+      "marktd.UnmeasuredApplication": {
+        "type": "object",
+        "description": "Original supplier application awaiting its Tranchengröße.",
+        "required": [
+          "process_id",
+          "lf_mp_id",
+          "received_at"
+        ],
+        "properties": {
+          "lf_mp_id": {
+            "type": "string"
+          },
+          "process_id": {
+            "type": "string"
+          },
+          "received_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "marktd.UpsertGeraetRequest": {
         "type": "object",
         "description": "Request body for `PUT /api/v1/geraete/{geraet_id}`.",
@@ -49971,6 +50245,7 @@
           "malo_id",
           "lieferstatus",
           "zuordnungen",
+          "unmeasured_applications",
           "nb_mp_id",
           "version",
           "valid_from"
@@ -50008,6 +50283,13 @@
           "nb_mp_id": {
             "type": "string"
           },
+          "unmeasured_applications": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/marktd.UnmeasuredApplication"
+            },
+            "description": "Signed Anmeldungen awaiting their Tranchengröße."
+          },
           "valid_from": {
             "type": "string",
             "format": "date-time",
@@ -50033,6 +50315,7 @@
           "malo_id",
           "lieferstatus",
           "zuordnungen",
+          "unmeasured_applications",
           "nb_mp_id",
           "updated_at",
           "version"
@@ -50102,6 +50385,13 @@
           },
           "nb_mp_id": {
             "type": "string"
+          },
+          "unmeasured_applications": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/marktd.UnmeasuredApplication"
+            },
+            "description": "Signed Anmeldungen awaiting their Tranchengröße."
           },
           "updated_at": {
             "type": "string",
@@ -50243,6 +50533,14 @@
             "type": "string",
             "format": "decimal",
             "description": "The share in percent — `100` for an untranchierte Marktlokation."
+          },
+          "received_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Signed receipt time of the originating Strom Anmeldung."
           },
           "status": {
             "$ref": "#/components/schemas/marktd.Zuordnungsstatus"
@@ -51863,27 +52161,27 @@
       },
       "processd.ExecuteRequest": {
         "type": "object",
+        "required": [
+          "executed_at"
+        ],
         "properties": {
           "executed_at": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "`DTM+293 Fertigstellungsdatum` (RFC 3339). Defaults to now."
+            "type": "string",
+            "description": "Actual completion instant, in RFC 3339."
           },
           "note": {
             "type": [
               "string",
               "null"
             ],
-            "description": "`SG25 FTX+ACB` — the field reference the LF sees."
+            "description": "Optional note from the field team."
           },
           "pruefschritt_code": {
             "type": [
               "string",
               "null"
             ],
-            "description": "`SG15 STS DE9013` — the EBD Prüfschritt code for the \"erfolgreich\"\ncluster. The AHB makes it a **Muss**, so an IFTSTA built without one is\ninvalid; it is optional here only because an operator-created order has\nno market correspondent to send an IFTSTA to."
+            "description": "EBD Prüfschritt of a terminal market-linked report."
           }
         },
         "additionalProperties": false
@@ -51909,7 +52207,7 @@
         "properties": {
           "endgueltig": {
             "type": "boolean",
-            "description": "`true` when no further Sperrversuch will be made — a court injunction, a\nglaubhaft gemachter Verhinderungsgrund (Kap. 3.5.1.2 Nr. 5), or simply the\nfield team calling it off.\n\nDefaults to `false`: GPKE Teil 2 Kap. 3.5.1.2 Nr. 5 gives the NB **two**\nSperrversuche within one Sperrauftrag, so an ordinary \"nobody home\"\nreport records the attempt and leaves the order in the queue. The second\nfailure closes it regardless of this flag."
+            "description": "A legal or factual impediment ends the order. Other failed restoration visits keep it open."
           },
           "pruefschritt_code": {
             "type": [
@@ -52021,6 +52319,85 @@
           },
           "request_sha256": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "processd.OperatorAnswer": {
+        "type": "object",
+        "description": "The answer an operator states on approve or reject.\n\nEvery field is optional because a held Accept carries its answer already;\nan escalated decision does not, and is refused without the ones its command\nneeds.",
+        "properties": {
+          "abrechnungsintervall_monate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "`SG6 DTM+Z20` on a Gas 44014 — 1, 3, 6 or 12.",
+            "minimum": 0
+          },
+          "antwort_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The EBD Antwortcode (`SG4 STS+E01` / `AJT`)."
+          },
+          "antwort_codeliste": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Codeliste DE 1131 written on the wire, where the MIG carries one."
+          },
+          "antwort_tree": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Entscheidungsbaum the code is resolved in (`E_0622`, …)."
+          },
+          "bemerkung": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`FTX+ACB` Erläuterung."
+          },
+          "bilanzkreis": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Bilanzkreis an E/G Zustimmung names, where the entry's own facts\ndid not resolve one."
+          },
+          "body_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `body_sha256` of the body the person was shown\n(`rehearse_decision`); the decision is refused 412 when the body it\nwould dispatch is another. Never part of the dispatched body."
+          },
+          "enfg": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Grundlage nach EnFG on a Strom 55014 — `ZG0`, `ZG1` or\n`ZF9+<Grund der Privilegierung>` ([`enfg_werte`])."
+          },
+          "stammdaten": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Complete Messlokation master data for a 55169/44169 assignment confirmation."
+          },
+          "versorgungsart": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`SG10 CCI+Z36` on a Strom 55014 — `ZC9`, `ZD0` or `ZE3`."
           }
         },
         "additionalProperties": false
@@ -53636,6 +54013,24 @@
         },
         "additionalProperties": false
       },
+      "vertragd.AnonymizeRequest": {
+        "type": "object",
+        "description": "Body of the erasure request.",
+        "properties": {
+          "force": {
+            "type": "boolean",
+            "description": "Erase although contracts are still running. Only for the cases where\nArt. 17 applies regardless (e.g. Abs. 1 lit. d, unlawful processing)."
+          },
+          "request_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why — recorded in the audit log, and required with `force`."
+          }
+        },
+        "additionalProperties": false
+      },
       "vertragd.ApiError": {
         "type": "object",
         "description": "The problem body every refusal answers with. Branch on `code`; `detail` is for the developer.",
@@ -54131,6 +54526,14 @@
         },
         "additionalProperties": false
       },
+      "vertragd.Initiator": {
+        "type": "string",
+        "description": "The party that changes the tariff.",
+        "enum": [
+          "LIEFERANT",
+          "KUNDE"
+        ]
+      },
       "vertragd.Kanal": {
         "type": "string",
         "description": "Where the order was placed.",
@@ -54154,6 +54557,58 @@
           }
         },
         "additionalProperties": false
+      },
+      "vertragd.KuendigungInput": {
+        "type": "object",
+        "description": "Terminate a contract.",
+        "required": [
+          "lieferende"
+        ],
+        "properties": {
+          "bemerkung": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "eingang": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "When the customer's notice arrived. Defaults to today; an operator\nentering a letter that arrived last week must be able to say so,\nbecause the notice period runs from receipt, not from data entry."
+          },
+          "grund": {
+            "$ref": "#/components/schemas/vertragd.Kuendigungsgrund",
+            "description": "Why — it decides the notice period. See [`domain::Kuendigungsgrund`]."
+          },
+          "lieferende": {
+            "type": "string",
+            "format": "date",
+            "description": "The day supply ends."
+          },
+          "preisanpassung_wirksam_zum": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "For a § 41 Abs. 5 Satz 4 Sonderkündigung: the day the announced price\nchange takes effect. The termination ends the contract exactly then."
+          }
+        },
+        "additionalProperties": false
+      },
+      "vertragd.Kuendigungsgrund": {
+        "type": "string",
+        "description": "Why a contract is being terminated. The reason, not the contract, decides\nthe notice period — a Sonderkündigung overrides whatever the contract says.",
+        "enum": [
+          "ORDENTLICH",
+          "SUPPLIER_ORDINARY",
+          "PREISANPASSUNG",
+          "UMZUG",
+          "LIEFERANTENWECHSEL"
+        ]
       },
       "vertragd.Lieferbeginnanlass": {
         "type": "string",
@@ -54447,6 +54902,50 @@
           }
         }
       },
+      "vertragd.PassThrough": {
+        "type": "string",
+        "description": "Operator-confirmed, unchanged pass-through under § 41 Abs. 6 EnWG.",
+        "enum": [
+          "vat-rate",
+          "aggregate-relief"
+        ]
+      },
+      "vertragd.PreisPosition": {
+        "type": "object",
+        "description": "One price line as it changes.",
+        "required": [
+          "bezeichnung",
+          "einheit",
+          "bisher",
+          "neu"
+        ],
+        "properties": {
+          "bezeichnung": {
+            "type": "string"
+          },
+          "bisher": {
+            "type": "string"
+          },
+          "einheit": {
+            "type": "string"
+          },
+          "neu": {
+            "type": "string"
+          },
+          "pass_through": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/vertragd.PassThrough",
+                "description": "Set only when this entire line is the unchanged statutory adjustment."
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "vertragd.ReplayWindow": {
         "type": "object",
         "description": "The body of `POST /api/v1/webhooks/endpoints/{id}/replay`.",
@@ -54603,6 +55102,54 @@
               "string",
               "null"
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "vertragd.TarifwechselInput": {
+        "type": "object",
+        "description": "Change the product of one component.",
+        "required": [
+          "komp_id",
+          "new_product_code",
+          "wirksamkeit",
+          "initiator"
+        ],
+        "properties": {
+          "grund": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "initiator": {
+            "$ref": "#/components/schemas/vertragd.Initiator",
+            "description": "The party initiating the change."
+          },
+          "komp_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "UUID of the Vertragskomponente to be re-tariffed."
+          },
+          "new_product_code": {
+            "type": "string",
+            "description": "New product code in `productd`."
+          },
+          "override_preisgarantie": {
+            "type": "boolean",
+            "description": "Operator override: bypass the `preisgarantie_bis` contract lock.\nOnly for operators with a documented price-lock waiver; every use is\nlogged to `preisgarantie_override_log`."
+          },
+          "preise": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/vertragd.PreisPosition"
+            },
+            "description": "Price changes as announced (§ 41 Abs. 5 Satz 3 EnWG). Required for a rendered notice."
+          },
+          "wirksamkeit": {
+            "type": "string",
+            "format": "date",
+            "description": "When the new tariff takes effect."
           }
         },
         "additionalProperties": false

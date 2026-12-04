@@ -103,6 +103,32 @@ pub(crate) fn lf_vorgangsdaten(
     })
 }
 
+/// A bounded Strom Zuordnung carries both DTM+93 and an STS+7 end reason.
+pub(crate) fn strom_fixed_term(
+    u: &edi_energy::messages::utilmd::UtilmdMessage,
+    validation_passed: bool,
+) -> Result<Option<mako_engine::lf_vorgang::FixedSupplyTerm>, EngineError> {
+    let tx = u.transactions().first();
+    let end = prozesstag(
+        sg4_dtm(tx, edi_energy::utilmd_codes::dtm::ENDE_ZUM),
+        mako_fristen::Sparte::Strom,
+    )?;
+    let reason = tx
+        .and_then(|t| t.transaktionsgrund())
+        .and_then(|g| g.befristet);
+    match (end, reason) {
+        (Some(end), Some(reason)) => Ok(Some(mako_engine::lf_vorgang::FixedSupplyTerm {
+            end,
+            reason,
+        })),
+        (None, None) => Ok(None),
+        _ if !validation_passed => Ok(None),
+        _ => Err(EngineError::Deserialization(
+            "bounded Strom Zuordnung requires DTM+93 and its STS+7 end reason".into(),
+        )),
+    }
+}
+
 /// The Sparte a UTILMD belongs to, read off its release: every Gas UTILMD
 /// release code begins `G`, every Strom one `S`.
 pub(crate) fn utilmd_sparte(
@@ -249,7 +275,7 @@ use mako_wim::{
 // One file per market-communication domain. Every registry fn is re-exported
 // here so the flat `crate::adapters::*_registry` paths keep working.
 
-mod emob;
+pub(crate) mod emob;
 mod gabi_gas;
 mod geli_gas;
 mod gpke;
@@ -322,7 +348,8 @@ pub(crate) fn ahb_verdict(msg: &AnyMessage) -> (bool, Vec<String>) {
 pub(crate) fn ahb_pruefung(msg: &AnyMessage) -> Option<edi_energy::EdiEnergyReport> {
     // Which Formatversion the message is judged under follows the day it is
     // judged on, and that day is the German one — see `mako_fristen::heute`.
-    msg.validate_on_date(mako_fristen::heute()).ok()
+    msg.validate_on_date(msg.reference_date().unwrap_or_else(mako_fristen::heute))
+        .ok()
 }
 
 /// The findings of `report` that are AHB-Fehler of their class, each with its
@@ -787,17 +814,33 @@ fn iftsta_zuordnungsbeginn(
         .or_else(|_| prozesstag(dtm, mako_fristen::Sparte::Gas))
 }
 
+/// The unique market sender and recipient in the message header.
+pub(crate) fn message_parties(msg: &AnyMessage) -> Option<(&str, &str)> {
+    Some((message_party(msg, "MS")?, message_party(msg, "MR")?))
+}
+
+/// The unique MP-ID at the requested NAD qualifier.
+pub(crate) fn message_party<'a>(msg: &'a AnyMessage, qualifier: &str) -> Option<&'a str> {
+    let mut segments = msg
+        .segments()
+        .iter()
+        .filter(|s| s.tag == "NAD" && s.component_str(0, 0) == Some(qualifier));
+    let id = segments.next()?.component_str(1, 0)?;
+    (segments.next().is_none() && edi_energy::AgencyCode::for_mp_id(id).is_some()).then_some(id)
+}
+
 /// The report a Gesamtvorgang IFTSTA is: its `BGM` DE 1004 and its `SG14 CNI`
 /// DE 1490, both Muss (IFTSTA AHB 2.1 Kap. 6.2).
 pub(super) fn iftsta_referenz(
     i: &edi_energy::messages::iftsta::IftstaMessage,
 ) -> Option<mako_wim::geraetewechsel::IftstaReferenz> {
-    let dokumentennummer = i.bgm()?.document_id.clone()?;
-    let vorgangsnummer = i
-        .segments()
-        .iter()
-        .find(|s| s.tag == "CNI")
-        .and_then(|s| s.component_str(0, 0))?
+    let dokumentennummer = wim::single_iftsta_segment(i, "BGM", None)?
+        .component_str(1, 0)
+        .filter(|id| !id.is_empty())?
+        .to_owned();
+    let vorgangsnummer = wim::single_iftsta_segment(i, "CNI", None)?
+        .component_str(0, 0)
+        .filter(|id| !id.is_empty())?
         .to_owned();
     Some(mako_wim::geraetewechsel::IftstaReferenz {
         dokumentennummer,
@@ -2879,4 +2922,23 @@ mod dtm_codec_tests {
         );
         assert_eq!(parse_dtm_datetime("20261001", None), None);
     }
+}
+
+/// Digest the message content independently of transport and delivery references.
+fn message_content_digest(
+    release: &str,
+    segments: &[edifact::Segment],
+) -> Result<String, EngineError> {
+    use sha2::{Digest as _, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(release.as_bytes());
+    digest.update([0]);
+    let segments = segments
+        .iter()
+        .filter(|s| !matches!(s.tag.as_ref(), "UNA" | "UNB" | "UNH" | "UNT" | "UNZ"));
+    digest.update(
+        edifact::segments_to_bytes(segments)
+            .map_err(|error| EngineError::Deserialization(error.to_string()))?,
+    );
+    Ok(hex::encode(digest.finalize()))
 }

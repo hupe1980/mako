@@ -2,6 +2,37 @@
 
 Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.50.0] — 2026-12-04
+
+- **Breaking.** PRICAT Z32 price sheets (27002) check metering articles against the recipient, validity start and any gMSB/wMSB restriction. An off-midnight start bars sending. Missing party evidence produces an advisory. Rust callers can supply `PartnerContext::sender_msb_capacity`.
+- **Breaking.** PARTIN, UTILMD and ORDRSP require a postcode when the BDEW country list marks it as required.
+- Platform-parsed messages retain their registry through sending and receipt. Explicit process contexts can override it. Platform validation runs the message type’s semantic checks.
+- PRICAT checks MaBiS and historic MSB article check digits even when the catalogue is unavailable. Advisories distinguish missing catalogue editions from unlisted rows.
+- **Breaking.** An Aufteilungsfaktor takes only its property. A technical-resource allocation takes one TR-ID in S2.2. UTILMD Strom S2.1 and S2.2 check whether a product value is required, forbidden or malformed using the applicable configuration list. Findings identify the affected product occurrence.
+- **Breaking.** `edi-energy` replaces `Parteirollen` with `PartnerContext` for sender and recipient roles and sectors. Makod applies known NAD party facts at receipt and before sending. The marktd partner GET returns the stored `sparte` and an RFC 3339 `updated_at`, matching the list endpoint. Both IFTSTA profiles retain the complete Gas condition [493].
+- **Breaking.** The marktd partner key is `(tenant, mp_id)` across REST and MCP. Saving an LF queues outstanding price sheets per grid operator in the same transaction. Concurrent partner writes receive distinct versions.
+- EDIFACT validation reports why an AHB condition could not be decided. The SDK and browser identify the condition and distinguish unreadable rules, missing party roles and facts left open by the message.
+
+- **Breaking.** `edi-energy` uses `edifact` 0.22 for CONTRL, including the decimal-notation errors 19 and 38 at UCD level. Makod renders the recorded decision after restart, preserves explicit reply references, and refuses invalid references or contradictory fault evidence.
+- Profile checks identify the unread AHB condition and format version when coverage changes, including changes that leave the total unchanged.
+- **Breaking.** Makod matches MSB assignment confirmations and Gesamtvorgang answers to the original transaction. AS4, REST and hosted deliveries retain their first receipt across retries. The process history shows the receipt, rule, due time and firing. A refused message records its protocol answer and deadline atomically.
+- **Breaking.** Supplier changes resolve notices against the dated recipient roster. An unresolved joint Tranche notice stays in NB review. The approval preview reports the same hold as execution, and read-only Desk users can inspect each share. The billing-through-LF offer (15002) requires the MSB’s election on the received 17134. Formula dispatch, invoice corrections and equipment commissioning retain their originating references and separate sender and recipient deadlines.
+- The UTILMD product layout recognises the NB, LF and ÜNB Verwendungszweck fields in a Strom commissioning request. The product ID still comes from the first PIA composite.
+
+- **Breaking.** ESA price requests and orders require active consent from marktd. Orders recheck the original offer parties and location. Partial withdrawals remain retryable and skip queued stops. The WiM consent API distinguishes denial from an unavailable registry.
+
+- **Breaking.** Modell-2 requests and answers use the original parties, BGM and IDE. Makod exposes registration, assignment-end and deregistration commands and starts each inbound answer window at receipt.
+- **Breaking.** Strom and Gas business-data requests take the requester role from the authorized command envelope. WiM equipment-order replies match the original order type, parties and header ON. ESA quotes require the original REQOTE number in header RFF+AAV. Command retries are bound to their authorized market role.
+- **Breaking.** accountingd records customer notice delivery and sends a stable suspension order. A payment withdraws an outstanding order. Reconnection requires evidence of physical interruption.
+- **Breaking.** Native event schemas use `/schemas/events/v1/`. Webhook retries keep the event ID and body and sign each attempt. marktd scopes receipts to tenant, authenticated sender, source and event ID.
+- **Breaking.** vertragd publishes order-item supply dates, the terminating party, withdrawal outcomes and `product-notice@1` for price changes, term expiry and renewal. Erasure publishes `erasure@1` in the audit transaction. The audit takes the operator identity from the authenticated token.
+- The vertragd OpenAPI describes the required termination date (`lieferende`) and the tariff change's `komp_id`, `initiator`, `new_product_code` and `wirksamkeit`. Erasure accepts `force` and `request_reason`; omit `requested_by`.
+- **Breaking.** billingd distinguishes supplier charges from public levies when rating and issuing documents. Contract-rated charges carry a qualified contract reference and retain the source line for corrections. Rated products and correction differences use exact arithmetic from `billing` 0.18.
+- **Breaking.** The 17116 Strom and Gas MSB answer accepts the addressed ORDERS reference. Ambiguous location-only answers return candidates. Repeated deliveries retain the first deadline. CONTRL replies address the parties from the incoming UNB, including Gas.
+- **Breaking.** accountingd payment notifications carry a document reference. Authorized consumers fetch the SEPA file from accountingd. Bank details stay out of subscriber events.
+- edmd exposes the allocatable pool separately from signed generation and requires a directional electricity reading for each sharing participant and quarter.
+- **Breaking.** agentd, processd and invoicd expose `mako_` metric names with a `service` label. Makod counts terminal outcomes after acknowledged ERP delivery. A failed invoicd database query fails the scrape.
+
 ## [0.49.0] — 2026-11-30
 
 - **Breaking.** `entsoe-edi` writes complete ESS 2.3 A02 schedules for a Berlin delivery day. `ScheduleQuantity::from_kw` returns a `Result` when converting to MW, enforcing the ESS 17-character limit.

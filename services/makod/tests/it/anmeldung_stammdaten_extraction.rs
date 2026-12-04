@@ -137,6 +137,21 @@ fn a_lieferbeginn_at_utc_midnight_is_refused() {
     assert!(err.to_string().contains("DTM+92"), "{err}");
 }
 
+/// UTILMD AHB Strom 2.2, chap. 8.2, pp. 65–66 requires both fields of the fixed term.
+#[test]
+fn the_bounded_anmeldung_preserves_its_exclusive_end_and_end_reason() {
+    let cmd = adapt("DTM+92:202612312300?+00:303'DTM+93:202702282300?+00:303'STS+7++E03+ZW4+E01'");
+    let SupplierChangeCommand::ReceiveUtilmd {
+        fixed_term: Some(term),
+        ..
+    } = cmd
+    else {
+        panic!("missing bounded supply application")
+    };
+    assert_eq!(term.end, "20270301");
+    assert_eq!(term.reason, "E01");
+}
+
 /// The Gas Anmeldung's `DTM+92` is the Gastag's 06:00 — `0400` UTC in summer
 /// — and reads back to its own date.
 #[test]

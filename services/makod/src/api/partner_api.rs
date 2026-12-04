@@ -43,7 +43,7 @@ use axum::{
     http::HeaderMap,
     routing::{delete, get, post, put},
 };
-use edi_energy::{AnyMessage, EdiEnergyMessage as _, Platform};
+use edi_energy::{AnyMessage, Platform};
 use mako_engine::{
     ids::TenantId,
     partner::{PartnerRecord, PartnerStore as _},
@@ -420,9 +420,18 @@ pub(crate) async fn handle_import(
                 continue;
             }
         };
+        if matches!(&msg, AnyMessage::Partin(_))
+            && (!crate::adapters::ahb_verdict(&msg).0
+                || crate::adapters::message_parties(&msg).is_none())
+        {
+            skipped += 1;
+            continue;
+        }
         if let AnyMessage::Partin(partin) = msg {
-            let pid = partin.detect_pruefidentifikator().ok().map(|p| p.as_u32());
-            match crate::edifact_api::partin_to_partner_record(&partin, pid) {
+            match crate::edifact_api::partin_to_partner_record(
+                &partin,
+                time::OffsetDateTime::now_utc(),
+            ) {
                 Some(record) => {
                     let mp_id_str = record.mp_id.to_string();
                     match state.store.upsert(state.tenant_id, &record).await {
@@ -438,7 +447,9 @@ pub(crate) async fn handle_import(
                     }
                 }
                 None => {
-                    tracing::debug!("PARTIN import: no sender MP-ID — skipping");
+                    tracing::debug!(
+                        "PARTIN import: sender, application case or validity start unavailable"
+                    );
                     skipped += 1;
                 }
             }
@@ -507,6 +518,7 @@ mod channel_security_tests {
             display_name: None,
             channels,
             roles: Vec::new(),
+            sector: None,
             valid_from: None,
             contacts: Vec::new(),
             country_code: None,

@@ -264,19 +264,27 @@ pub(super) async fn dispatch_wim_geraetewechsel_beauftragen(
         .to_owned();
 
     let pid = Pruefidentifikator::new(pid_code).map_err(DispatchError::InvalidPayload)?;
-    let message_ref = MessageRef::new(format!("WIM-GW-{}", uuid::Uuid::new_v4()));
+    let message_ref = MessageRef::new(uuid::Uuid::new_v4().simple().to_string());
 
+    let sender = state.own_mp_id(
+        &[match (pid_code / 1000, pid_code % 1000) {
+            (55, 168) => "NB",
+            (44, 168) => "GNB",
+            (55, _) => "MSB",
+            _ => "GMSB",
+        }],
+        "",
+    )?;
+    let order_key = crate::orchestrator::market_reference::msb_order_request(
+        pid_code,
+        &sender,
+        &receiver_mp_id,
+        message_ref.as_str(),
+    );
+    let keys = [melo_id.as_str(), order_key.as_str()];
     let domain_cmd = DeviceChangeCommand::InitiateDeviceChange {
         pid,
-        sender: MarktpartnerCode::new(state.own_mp_id(
-            &[match (pid_code / 1000, pid_code % 1000) {
-                (55, 168) => "NB",
-                (44, 168) => "GNB",
-                (55, _) => "MSB",
-                _ => "GMSB",
-            }],
-            "",
-        )?),
+        sender: MarktpartnerCode::new(sender),
         receiver: MarktpartnerCode::new(receiver_mp_id),
         melo_id: melo_id.clone(),
         process_date,
@@ -322,7 +330,7 @@ pub(super) async fn dispatch_wim_geraetewechsel_beauftragen(
         workflow_id,
         domain_cmd,
         &[(mako_wim::AUFTRAG_ANTWORT_WINDOW_LABEL, due_at)],
-        &[melo_id.as_str()],
+        &keys,
     )
     .await?;
 
@@ -375,34 +383,70 @@ pub(super) async fn dispatch_wim_antwort(
 
     if !bestaetigt && antwortcode.is_none() {
         return Err(DispatchError::InvalidPayload(
-            "an Ablehnung must carry \"antwortcode\" — the ground is a code from the              process's Entscheidungsbaum (E_0200 / E_0201 / E_0202 / E_0240), and no              default is defensible"
-                .to_owned(),
+            "an Ablehnung requires an antwortcode from the applicable Entscheidungsbaum".to_owned(),
         ));
     }
 
     // The default Zustimmung depends on which process is being answered, and
     // only the process knows its PID — so resolve it inside the closure
     // against the loaded state rather than guessing here.
-    let outcome = dispatch_to_process_with_state::<WimDeviceChangeWorkflow, _>(
+    let identity =
+        supplier_decision_identity(state, melo_id.as_str(), mako_wim::WORKFLOW_NAME, payload)
+            .await?;
+    let outcome = dispatch_to_identity_in_version::<WimDeviceChangeWorkflow, _>(
         state,
-        melo_id.as_str(),
-        mako_wim::WORKFLOW_NAME,
-        move |st| {
+        identity,
+        move |st, version| {
             let code = match antwortcode.clone() {
                 Some(c) => c,
-                None => default_zustimmung_for(st).ok_or_else(|| {
-                    DispatchError::InvalidPayload(
-                        "the process is not in a state that owes an answer, so no default                          Antwortcode could be resolved"
-                            .to_owned(),
-                    )
+                None => default_zustimmung_for(st.offen()).ok_or_else(|| {
+                    DispatchError::InvalidPayload("the process owes no answer".into())
                 })?,
             };
-            Ok(DeviceChangeCommand::DispatchAntwort {
-                bestaetigt,
-                antwort_code: code,
-                bemerkung: bemerkung.clone(),
-                abweichender_termin: abweichender_termin.clone(),
-            })
+            let assignment = matches!(
+                st.offen(),
+                mako_wim::DeviceChangeState::ValidationPassed(d)
+                    | mako_wim::DeviceChangeState::AperakSent(d)
+                    if matches!(d.pruefidentifikator.as_u32(), 55168 | 44168)
+            );
+            let command = if bestaetigt && assignment {
+                if abweichender_termin.is_some() {
+                    return Err(DispatchError::InvalidPayload(
+                        "the gMSB confirms the NB’s assignment date".into(),
+                    ));
+                }
+                let master = payload.get("stammdaten").ok_or_else(|| {
+                    DispatchError::InvalidPayload(
+                        "the gMSB confirmation requires stammdaten for the assigned Messlokation"
+                            .into(),
+                    )
+                })?;
+                let master_data = mako_service::json::from_value(master.clone())
+                    .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                DeviceChangeCommand::ConfirmGmsbAssignment {
+                    answer_code: code,
+                    note: bemerkung.clone(),
+                    master_data,
+                }
+            } else {
+                DeviceChangeCommand::DispatchAntwort {
+                    bestaetigt,
+                    antwort_code: code,
+                    bemerkung: bemerkung.clone(),
+                    abweichender_termin: abweichender_termin.clone(),
+                }
+            };
+            if assignment {
+                use mako_engine::workflow::Workflow as _;
+                let output = WimDeviceChangeWorkflow::handle(st, command.clone())
+                    .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                super::eog_stammdaten::refuse_what_the_gate_refuses(
+                    state,
+                    version,
+                    &output.outbox,
+                )?;
+            }
+            Ok(command)
         },
     )
     .await?;
@@ -529,13 +573,13 @@ pub(super) async fn informationsempfaenger(
 }
 
 /// `YYYYMMDD` → a date.
-fn parse_yyyymmdd(raw: &str) -> Option<time::Date> {
-    let d: String = raw.chars().filter(char::is_ascii_digit).collect();
-    if d.len() != 8 {
-        return None;
-    }
-    let month = time::Month::try_from(d[4..6].parse::<u8>().ok()?).ok()?;
-    time::Date::from_calendar_date(d[..4].parse().ok()?, month, d[6..8].parse().ok()?).ok()
+pub(super) fn parse_yyyymmdd(raw: &str) -> Option<time::Date> {
+    let format = match raw.len() {
+        8 => time::macros::format_description!("[year][month][day]"),
+        10 => time::macros::format_description!("[year]-[month]-[day]"),
+        _ => return None,
+    };
+    time::Date::parse(raw, format).ok()
 }
 
 /// The unconditional Zustimmung code for whichever MSB-Wechsel process this
@@ -602,11 +646,13 @@ pub(super) async fn dispatch_wim_gesamtvorgang(
                 .to_owned(),
         ));
     }
+    let document_id = uuid::Uuid::new_v4().simple().to_string();
     dispatch_to_process::<WimDeviceChangeWorkflow, _>(
         state,
         melo_id.as_str(),
         mako_wim::WORKFLOW_NAME,
         move || DeviceChangeCommand::MeldeGesamtvorgang {
+            document_id: document_id.clone(),
             erfolgreich,
             zuordnungsbeginn: zuordnungsbeginn.clone(),
         },
@@ -922,16 +968,57 @@ pub(super) async fn dispatch_wim_preisanfrage_angebot_senden(
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
     let location = extract_location(payload)?;
-    let key = location.clone();
-    dispatch_to_process::<WimPreisanfrageWorkflow, _>(
-        state,
-        &key,
-        mako_wim::PREISANFRAGE_WORKFLOW_NAME,
-        move || PreisanfrageCommand::SendAngebot {
+    let equipment_key = format!("wim-equipment-offer:{location}");
+    let registry = state.store.as_process_registry();
+    let mut candidates = registry
+        .lookup_correlated(state.tenant_id, &equipment_key)
+        .await?;
+    candidates.extend(
+        registry
+            .lookup_correlated(state.tenant_id, &location)
+            .await?,
+    );
+    let id: Option<mako_engine::ids::ProcessId> = payload
+        .get("process_id")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let mut eligible = Vec::new();
+    for candidate in candidates.into_iter().filter(|c| {
+        c.workflow_id.name.as_ref() == mako_wim::PREISANFRAGE_WORKFLOW_NAME
+            && id.is_none_or(|id| c.process_id == id)
+    }) {
+        let process = mako_engine::process::Process::<WimPreisanfrageWorkflow, _>::from_identity(
+            state.store.clone(),
+            candidate.clone(),
+        );
+        if matches!(process.state().await?.offen(), mako_wim::preisanfrage::PreisanfrageState::ValidationPassed(d) if state.parties.is_own_mp_id(d.receiver.as_str()))
+        {
+            eligible.push(candidate);
+        }
+    }
+    let identity = match eligible.len() {
+        0 => {
+            return Err(DispatchError::ProcessNotFound {
+                business_key: location,
+                workflow_name: mako_wim::PREISANFRAGE_WORKFLOW_NAME,
+            });
+        }
+        1 => eligible.remove(0),
+        count => {
+            return Err(DispatchError::AmbiguousProcess {
+                business_key: location,
+                count,
+            });
+        }
+    };
+    dispatch_to_identity_in_version::<WimPreisanfrageWorkflow, _>(state, identity, move |_, _| {
+        Ok(PreisanfrageCommand::SendAngebot {
             message_ref: MessageRef::new(format!("WIM-QUOTES-{}", uuid::Uuid::new_v4())),
             location,
-        },
-    )
+        })
+    })
     .await
 }
 
@@ -957,6 +1044,8 @@ fn extract_location(payload: &serde_json::Value) -> Result<String, DispatchError
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PreisanfrageBody {
+    /// Required for the equipment takeover quotation.
+    takeover: Option<mako_wim::preisanfrage::TakeoverRequest>,
     /// REQOTE Prüfidentifikator: 35001, 35002, 35004 or 35005.
     pid: u32,
     /// MP-ID of the MSB asked for the Angebot.
@@ -982,6 +1071,82 @@ pub(super) fn cmd_wim_preisanfrage_anfragen<'a>(
     Box::pin(dispatch_wim_preisanfrage_anfragen(s, p))
 }
 
+/// Check the addressed gMSB, frozen assignment end, realisation corridor and incumbent on the actual MeLo.
+pub(super) async fn check_commissioning_start(
+    state: &CommandsApiState,
+    parent: mako_engine::ids::ProcessId,
+    request: &mako_wim::commissioning::EquipmentRequest,
+) -> Result<(), DispatchError> {
+    use mako_wim::commissioning::{WORKFLOW_NAME, WimCommissioningWorkflow};
+    let candidates = state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, request.melo.as_str())
+        .await?;
+    let identity = candidates
+        .into_iter()
+        .find(|id| id.process_id == parent)
+        .ok_or_else(|| {
+            DispatchError::InvalidPayload("the gMSB process does not own this Messlokation".into())
+        })?;
+    let duty = match identity.workflow_id.name.as_ref() {
+        WORKFLOW_NAME => {
+            mako_engine::process::Process::<WimCommissioningWorkflow, _>::from_identity(
+                state.store.clone(),
+                identity,
+            )
+            .state()
+            .await?
+        }
+        mako_wim::WORKFLOW_NAME => {
+            let current =
+                mako_engine::process::Process::<WimDeviceChangeWorkflow, _>::from_identity(
+                    state.store.clone(),
+                    identity,
+                )
+                .state()
+                .await?;
+            let mako_wim::DeviceChangeState::GmsbCommissioning(duty) = current else {
+                return Err(DispatchError::InvalidPayload(
+                    "the gMSB has not confirmed self-assignment".into(),
+                ));
+            };
+            duty
+        }
+        _ => {
+            return Err(DispatchError::InvalidPayload(
+                "unrelated gMSB commissioning process".into(),
+            ));
+        }
+    };
+    let source = duty.commitment().ok_or_else(|| {
+        DispatchError::InvalidPayload("missing originating gMSB instruction".into())
+    })?;
+    source
+        .check_start(request)
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let day = source.assignment_end.previous_day().ok_or_else(|| {
+        DispatchError::InvalidPayload("the assignment end lacks a previous day".into())
+    })?;
+    let client = state
+        .marktd_client
+        .as_ref()
+        .ok_or_else(|| DispatchError::InvalidPayload("the incumbent MSB requires marktd".into()))?;
+    let incumbent = client
+        .get_melo_msb_at(request.melo.as_str(), day)
+        .await
+        .map_err(|e| {
+            DispatchError::InvalidPayload(format!("lookup of incumbent MSB failed: {e}"))
+        })?;
+    if incumbent.as_deref() != Some(request.incumbent.as_str()) {
+        return Err(DispatchError::InvalidPayload(
+            "the equipment recipient must be the incumbent MSB before the recorded assignment end"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Send a REQOTE Preisanfrage and open the process the MSB's QUOTES resumes.
 ///
 /// The process is keyed on the location the REQOTE carries in `LOC+172`, which
@@ -993,7 +1158,7 @@ async fn dispatch_wim_preisanfrage_anfragen(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let body: PreisanfrageBody = serde_json::from_value(payload.clone())
+    let body: PreisanfrageBody = mako_service::json::from_value(payload.clone())
         .map_err(|e| DispatchError::InvalidPayload(format!("payload: {e}")))?;
     if !mako_wim::REQOTE_PIDS.contains(&body.pid) {
         return Err(DispatchError::InvalidPayload(format!(
@@ -1044,11 +1209,44 @@ async fn dispatch_wim_preisanfrage_anfragen(
             })
             .into_iter()
             .collect();
+    let document = format!("WRQ{}", uuid::Uuid::new_v4().simple());
+    let equipment_role = match body.takeover.as_ref().map(|request| request.sector) {
+        Some(mako_engine::types::Sparte::Gas) => "GMSB",
+        _ => "MSB",
+    };
+    if let Some(takeover) = &body.takeover {
+        let sector = match takeover.sector {
+            mako_engine::types::Sparte::Strom => crate::party_registry::RoleSparte::Strom,
+            mako_engine::types::Sparte::Gas => crate::party_registry::RoleSparte::Gas,
+        };
+        let own = state.own_mp_id(&[equipment_role], "anfragender")?;
+        if state.parties.sparte_of(&own) != Some(sector) || body.melo_id.is_none() {
+            return Err(DispatchError::InvalidPayload(
+                "the 35001 needs the issuing MSB’s sector and a Messlokation".into(),
+            ));
+        }
+        if let Some(parent) = takeover.commissioning_process_id {
+            check_commissioning_start(
+                state,
+                parent,
+                &mako_wim::commissioning::EquipmentRequest {
+                    pid: body.pid,
+                    document: MessageRef::new(document.as_str()),
+                    gmsb: MarktpartnerCode::new(own.as_str()),
+                    incumbent: MarktpartnerCode::new(receiver),
+                    melo: MeLo::new(location.as_str()),
+                    transfer_date: takeover.transfer_date,
+                },
+            )
+            .await?;
+        }
+    }
     let command = PreisanfrageCommand::SendReqote {
+        takeover: body.takeover,
         pid,
         sender: MarktpartnerCode::new(state.own_mp_id(
             &match (body.pid, body.anfragender.as_deref().map(str::trim)) {
-                (35_001, _) => vec!["MSB"],
+                (35_001, _) => vec![equipment_role],
                 (35_002, _) => vec!["LF"],
                 (_, Some("NB")) => vec!["NB"],
                 (_, Some("LF")) => vec!["LF"],
@@ -1063,8 +1261,18 @@ async fn dispatch_wim_preisanfrage_anfragen(
         )?),
         receiver: MarktpartnerCode::new(receiver),
         location: location.clone(),
-        message_ref: MessageRef::new(format!("WIM-REQOTE-{}", uuid::Uuid::new_v4())),
+        message_ref: MessageRef::new(document),
     };
+    if body.pid == 35001 {
+        use mako_engine::workflow::Workflow as _;
+        let out = WimPreisanfrageWorkflow::handle(&Default::default(), command.clone())
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        super::eog_stammdaten::refuse_what_the_gate_refuses(
+            state,
+            &latest_format_version(),
+            &out.outbox,
+        )?;
+    }
     let process_id = spawn_process::<WimPreisanfrageWorkflow>(
         &state.store,
         state.tenant_id,
@@ -1471,7 +1679,7 @@ mod informationsempfaenger_tests {
         use axum::{Json, Router, http::StatusCode, routing::get};
         let app = Router::new()
             .route(
-                "/api/v1/melos/{melo}/msb",
+                "/api/v1/melos/{melo_id}/msb",
                 get(move || async move {
                     match msb {
                         Some(m) => Ok(Json(serde_json::json!({ "msb_mp_id": m }))),
@@ -1491,7 +1699,7 @@ mod informationsempfaenger_tests {
                 }),
             )
             .route(
-                "/api/v1/versorgung/{malo}",
+                "/api/v1/versorgung/{malo_id}",
                 get(move || async move {
                     let zuordnungen = lf.map_or_else(Vec::new, |lf| {
                         vec![serde_json::json!({

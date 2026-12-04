@@ -1,9 +1,8 @@
 //! ESA Wertebestellung — ESA origination side and MSB-side answers.
-//!
-//! Split out of the flat `commands_api` module; shared state, types, and
-//! process-dispatch helpers live in `super`.
 
 use super::*;
+use mako_engine::ids::ProcessIdentity;
+use mako_wim::esa_wertebestellung::EsaWertebestellungState;
 
 pub(super) fn cmd_esa_werteanfrage_stellen<'a>(
     s: &'a CommandsApiState,
@@ -133,20 +132,17 @@ pub(super) fn esa_ebene(
     })
 }
 
-/// Enforce the strict `esa_outbound` consent gate before the ESA originates a
-/// request. Disabled (allows) when no marktd client is configured.
-///
-/// Thin boundary wrapper: the fail-closed policy (a blocked decision *and* a
-/// failed lookup both reject) lives in [`mako_wim::consent::gate_outbound`].
+/// Require a current registry decision before originating an ESA request or order.
 pub(super) async fn esa_outbound_consent_gate(
     state: &CommandsApiState,
     esa: &str,
     msb: &str,
     location: &str,
 ) -> Result<(), DispatchError> {
-    let Some(marktd) = &state.marktd_client else {
-        return Ok(());
-    };
+    use mako_wim::consent::OutboundConsentError;
+    let marktd = state.marktd_client.as_ref().ok_or_else(|| {
+        DispatchError::MarktdUnavailable("ESA consent requires a configured marktd client".into())
+    })?;
     mako_wim::consent::gate_outbound(
         &mako_engine::types::MarktpartnerCode::new(esa),
         &mako_engine::types::MarktpartnerCode::new(msb),
@@ -154,7 +150,12 @@ pub(super) async fn esa_outbound_consent_gate(
         &crate::ingest_dispatcher::MarktdConsentGate { client: marktd },
     )
     .await
-    .map_err(DispatchError::InvalidPayload)
+    .map_err(|error| match error {
+        OutboundConsentError::Denied(reason) => DispatchError::EsaConsentDenied(reason),
+        OutboundConsentError::Unavailable(error) => {
+            DispatchError::MarktdUnavailable(error.to_string())
+        }
+    })
 }
 
 /// Length of a Zählpunktbezeichnung. The one location identifier whose shape
@@ -171,12 +172,12 @@ fn date_field(
     payload: &serde_json::Value,
     keys: &[&str],
 ) -> Result<Option<time::Date>, DispatchError> {
-    let Some((key, raw)) = keys
-        .iter()
-        .find_map(|k| payload.get(*k).and_then(|v| v.as_str()).map(|s| (*k, s)))
-    else {
+    let Some((key, value)) = keys.iter().find_map(|k| payload.get(*k).map(|v| (*k, v))) else {
         return Ok(None);
     };
+    let raw = value.as_str().ok_or_else(|| {
+        DispatchError::InvalidPayload(format!("{key} must be an ISO date string"))
+    })?;
     mako_service::dates::parse_iso_date(key, raw)
         .map(Some)
         .map_err(|e| DispatchError::InvalidPayload(e.to_string()))
@@ -340,23 +341,21 @@ async fn resolve_werteanfrage_msb(
         MsbResolution::Explicit(msb) => return Ok(msb),
         MsbResolution::FromTimeline { melo, von, bis } => (melo, von, bis),
     };
-    let Some(marktd) = &state.marktd_client else {
-        return Err(DispatchError::InvalidPayload(
-            "msb_mp_id is required (no marktd client configured to resolve it from the per-Messlokation \
-             MSB timeline)"
-                .to_owned(),
-        ));
-    };
+    let marktd = state.marktd_client.as_ref().ok_or_else(|| {
+        DispatchError::MarktdUnavailable(
+            "MSB resolution requires a configured marktd client".into(),
+        )
+    })?;
     let msb = marktd
         .get_melo_msb_at(&melo, von)
         .await
-        .map_err(|e| DispatchError::InvalidPayload(format!("MSB timeline lookup failed: {e}")))?
+        .map_err(|e| DispatchError::MarktdUnavailable(format!("MSB timeline lookup failed: {e}")))?
         .ok_or_else(|| {
             DispatchError::InvalidPayload(format!("no MSB on record for MeLo {melo} at {von}"))
         })?;
     if let Some(bis) = bis {
         let msb_at_bis = marktd.get_melo_msb_at(&melo, bis).await.map_err(|e| {
-            DispatchError::InvalidPayload(format!("MSB timeline lookup failed: {e}"))
+            DispatchError::MarktdUnavailable(format!("MSB timeline lookup failed: {e}"))
         })?;
         if msb_at_bis.as_deref() != Some(msb.as_str()) {
             return Err(DispatchError::InvalidPayload(format!(
@@ -411,12 +410,16 @@ pub(super) async fn dispatch_esa_werteanfrage(
         });
     }
 
-    // The Belegnummer must equal the wire UNH reference the renderer emits:
-    // the MSB's QUOTES echoes it in `RFF+AAV`, which is how the Angebot finds
-    // its way back to this process.
+    // The MSB echoes the request document number in SG1 RFF+AAV.
     let message_ref =
         crate::edifact_renderer::msg_ref_from_uuid(&format!("ESAWA{}", uuid::Uuid::new_v4()));
-    let anfrage_key = message_ref.clone();
+    let document_number = uuid::Uuid::new_v4().simple().to_string();
+    let anfrage_key = crate::orchestrator::market_reference::esa_request_key(
+        &esa,
+        &msb,
+        &location,
+        &document_number,
+    );
     let message_ref = MessageRef::new(message_ref);
     let domain_cmd = mako_wim::esa_wertebestellung::EsaWertebestellungCommand::SendWerteanfrage {
         esa: MarktpartnerCode::new(esa),
@@ -424,6 +427,7 @@ pub(super) async fn dispatch_esa_werteanfrage(
         ebene,
         lokations_id: location.clone(),
         gegenstand,
+        document_number,
         message_ref,
         // ÜT of the outbound REQOTE — resolved here so the pure workflow anchors
         // the 5-WT Angebot window on an instant that survives a retry.
@@ -468,16 +472,38 @@ pub(super) async fn dispatch_esa_bestellung(
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
     let location = extract_esa_location(payload)?;
-    let process_key = esa_process_key(payload, &location);
-    // Re-gate: consent can be withdrawn between Anfrage and Bestellung. The
-    // parties are optional here (the process already holds them), but when the
-    // caller supplies them we enforce the strict gate.
-    if let (Some(msb), esa) = (
-        payload.get("msb_mp_id").and_then(|v| v.as_str()),
-        state.own_mp_id(&["ESA"], "")?,
-    ) {
-        esa_outbound_consent_gate(state, &esa, msb, &location).await?;
+    use mako_wim::esa_wertebestellung::{EsaWertebestellungWorkflow, WORKFLOW_NAME};
+    let business_key = esa_process_key(payload, &location)?;
+    let _guard = esa_order_lock(state, &location).await;
+    let mut matches = esa_subscriptions(state, payload, &location, &business_key).await?;
+    if matches.len() > 1 {
+        return Err(DispatchError::AmbiguousProcess {
+            business_key,
+            count: matches.len(),
+        });
     }
+    let (identity, current) = matches.pop().ok_or(DispatchError::ProcessNotFound {
+        business_key,
+        workflow_name: WORKFLOW_NAME,
+    })?;
+    let offer = current
+        .data()
+        .ok_or_else(|| DispatchError::InvalidPayload("missing ESA request".into()))?;
+    if payload
+        .get("msb_mp_id")
+        .is_some_and(|id| id.as_str() != Some(offer.msb.as_str()))
+    {
+        return Err(DispatchError::InvalidPayload(
+            "msb_mp_id does not match the request".into(),
+        ));
+    }
+    esa_outbound_consent_gate(
+        state,
+        offer.esa.as_str(),
+        offer.msb.as_str(),
+        &offer.lokations_id,
+    )
+    .await?;
     // The Belegnummer must equal the wire UNH reference the renderer emits: the
     // MSB's ORDRSP 19011/19012 echoes it in `RFF+ON` (`ZG-T14`), and a later
     // ORDCHG Stornierung references it in `RFF+ON` too (`ZG-T51`).
@@ -486,10 +512,9 @@ pub(super) async fn dispatch_esa_bestellung(
     // ÜT of the outbound ORDERS — pinned once, here, so the Bindungsfrist test
     // and the 2-WT answer window inside the pure workflow survive a retry.
     let gesendet_am = time::OffsetDateTime::now_utc();
-    dispatch_to_process_keyed::<mako_wim::esa_wertebestellung::EsaWertebestellungWorkflow, _>(
+    dispatch_to_identity::<EsaWertebestellungWorkflow, _>(
         state,
-        &process_key,
-        mako_wim::esa_wertebestellung::WORKFLOW_NAME,
+        identity,
         &[message_ref.as_str()],
         || mako_wim::esa_wertebestellung::EsaWertebestellungCommand::SendBestellung {
             message_ref: MessageRef::new(message_ref.clone()),
@@ -505,7 +530,7 @@ pub(super) async fn dispatch_esa_stornierung(
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
     let location = extract_esa_location(payload)?;
-    let process_key = esa_process_key(payload, &location);
+    let process_key = esa_process_key(payload, &location)?;
     let message_ref =
         crate::edifact_renderer::msg_ref_from_uuid(&format!("ESAST{}", uuid::Uuid::new_v4()));
     // ÜT of the outbound ORDCHG — pinned once so the 2-WT answer window the pure
@@ -538,7 +563,7 @@ pub(super) async fn dispatch_wim_wertebestellung_liefern(
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
     let location = extract_esa_location(payload)?;
-    let process_key = esa_process_key(payload, &location);
+    let process_key = esa_process_key(payload, &location)?;
     let reads = payload
         .get("reads")
         .cloned()
@@ -592,7 +617,7 @@ pub(super) async fn dispatch_wim_wertebestellung_anbieten(
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
     let location = extract_esa_location(payload)?;
-    let process_key = esa_process_key(payload, &location);
+    let process_key = esa_process_key(payload, &location)?;
     // ÜT of the outbound QUOTES. The `DTM+273` Bindungsfrist is a **duration**
     // measured from it, so it is pinned here — once — and handed to the pure
     // workflow: a retried `handle` must render the same day count on the wire.
@@ -614,12 +639,11 @@ pub(super) async fn dispatch_wim_wertebestellung_anbieten(
         });
     let angebot = parse_angebot(payload)?;
     let ansprechpartner = parse_ansprechpartner(payload)?;
-    // The Angebot's Belegnummer must equal the wire UNH reference: the ESA's
-    // ORDERS echoes it in `RFF+AAG` (`ZG-T24`), so the process is indexed under
-    // it for the Bestellung to come.
+    // The ESA's order echoes the offer's BGM in RFF+AAG.
     let message_ref =
         crate::edifact_renderer::msg_ref_from_uuid(&format!("MSBANG{}", uuid::Uuid::new_v4()));
-    let key = message_ref.clone();
+    let document_number = uuid::Uuid::new_v4().simple().to_string();
+    let key = document_number.clone();
     dispatch_to_process_keyed::<mako_wim::wertebestellung::WimWertebestellungWorkflow, _>(
         state,
         &process_key,
@@ -627,6 +651,7 @@ pub(super) async fn dispatch_wim_wertebestellung_anbieten(
         &[key.as_str()],
         move || mako_wim::wertebestellung::WertebestellungCommand::SendAngebot {
             ansprechpartner,
+            document_number,
             message_ref: MessageRef::new(message_ref),
             bindungsfrist,
             fruehester_start,
@@ -749,7 +774,7 @@ pub(super) async fn dispatch_wim_wertebestellung_anfrage_ablehnen(
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
     let location = extract_esa_location(payload)?;
-    let process_key = esa_process_key(payload, &location);
+    let process_key = esa_process_key(payload, &location)?;
     let reason = esa_answer_reason(payload)
         .ok_or_else(|| DispatchError::InvalidPayload("reason is required".to_owned()))?;
     dispatch_to_process::<mako_wim::wertebestellung::WimWertebestellungWorkflow, _>(
@@ -794,7 +819,7 @@ pub(super) async fn dispatch_wim_wertebestellung_bestellung_beantworten(
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
     let location = extract_esa_location(payload)?;
-    let process_key = esa_process_key(payload, &location);
+    let process_key = esa_process_key(payload, &location)?;
     let antwort_code = esa_antwort_code(payload, mako_pruefung::codes::EBD_ESA_BESTELLUNG)?;
     let reason = esa_answer_reason(payload);
     dispatch_to_process::<mako_wim::wertebestellung::WimWertebestellungWorkflow, _>(
@@ -817,7 +842,7 @@ pub(super) async fn dispatch_wim_wertebestellung_stornierung_beantworten(
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
     let location = extract_esa_location(payload)?;
-    let process_key = esa_process_key(payload, &location);
+    let process_key = esa_process_key(payload, &location)?;
     let antwort_code = esa_antwort_code(payload, mako_pruefung::codes::EBD_ESA_STORNIERUNG)?;
     let reason = esa_answer_reason(payload);
     dispatch_to_process::<mako_wim::wertebestellung::WimWertebestellungWorkflow, _>(
@@ -844,7 +869,7 @@ pub(super) async fn dispatch_wim_wertebestellung_abbestellung_beantworten(
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
     let location = extract_esa_location(payload)?;
-    let process_key = esa_process_key(payload, &location);
+    let process_key = esa_process_key(payload, &location)?;
     let antwort_code = esa_antwort_code(payload, mako_pruefung::codes::EBD_ESA_BEENDIGUNG)?;
     let reason = esa_answer_reason(payload);
     dispatch_to_process::<mako_wim::wertebestellung::WimWertebestellungWorkflow, _>(
@@ -860,26 +885,7 @@ pub(super) async fn dispatch_wim_wertebestellung_abbestellung_beantworten(
     .await
 }
 
-/// `esa.abbestellung.beauftragen` — originate ORDERS 17008 (UC 4.3 Nr. 1), the
-/// GDPR Art. 7(3) revocation path. Fired by marktd on Widerruf. **Not** gated.
-///
-/// # Every subscription at the location, not one of them
-///
-/// A subscription is the (Meldepunkt, Messprodukt) pair, and an ESA may hold
-/// several at one location — the catalogue offers `9991 00000 305 6`
-/// (Wirkarbeit Lastgang ¼ h) and `9991 00000 314 7` (Energiemenge über ein
-/// Zeitintervall) for the same Marktlokation, among others.
-///
-/// A Widerruf withdraws the lawful basis for **all** of them, and `marktd`
-/// fires this command per covered *location* with no `messprodukt` — it has no
-/// idea how many subscriptions sit behind one. Addressed by the bare location
-/// key that resolves to more than one running process, which
-/// `dispatch_to_process_keyed` refuses as `AmbiguousProcess`: the customer
-/// withdrew consent and **nothing stopped**.
-///
-/// So an omitted `messprodukt` means „all of them" rather than „the only one",
-/// and the command answers with what it actually did. Naming a `messprodukt`
-/// still addresses exactly that subscription.
+/// Stop every addressed subscription, including one-shot orders that require Stornierung.
 pub(super) async fn dispatch_esa_abbestellung(
     state: &CommandsApiState,
     payload: &serde_json::Value,
@@ -897,53 +903,40 @@ pub(super) async fn dispatch_esa_abbestellung(
     let beendigung_zum = date_field(payload, &["beendigung_zum", "ausfuehrungsdatum"])?
         .map_or_else(time::OffsetDateTime::now_utc, |d| d.midnight().assume_utc());
 
-    // One named subscription, or every one running at the location.
-    let keys: Vec<(String, mako_wim::esa::Abonnement)> =
-        match payload.get("messprodukt").and_then(|v| v.as_str()) {
-            Some(m) if !m.is_empty() => {
-                let key = mako_wim::esa::business_key(&location, m);
-                let abo = running_esa_subscriptions(state, &location)
-                    .await?
-                    .into_iter()
-                    .find(|(k, _)| *k == key)
-                    .map_or(mako_wim::esa::Abonnement::StartAbo, |(_, a)| a);
-                vec![(key, abo)]
-            }
-            _ => running_esa_subscriptions(state, &location).await?,
-        };
-    if keys.is_empty() {
-        return Err(DispatchError::ProcessNotFound {
-            business_key: location,
-            workflow_name: mako_wim::esa_wertebestellung::WORKFLOW_NAME,
-        });
-    }
-
+    use mako_wim::esa_wertebestellung::{
+        EsaWertebestellungState as S, EsaWertebestellungWorkflow, WORKFLOW_NAME,
+    };
+    let business_key = esa_process_key(payload, &location)?;
+    let _guard = esa_order_lock(state, &location).await;
+    let subscriptions = esa_subscriptions(state, payload, &location, &business_key).await?;
     let mut outcome = None;
-    let mut failures = Vec::new();
-    for (key, abonnement) in &keys {
+    let mut pending = false;
+    for (identity, subscription) in subscriptions {
+        let data = match subscription.offen() {
+            S::Beliefert(data) => data,
+            S::BestellungGesendet(_) => {
+                // A stop can only be sent once the MSB confirms the order.
+                pending = true;
+                continue;
+            }
+            S::StornierungGesendet(_) | S::AbbestellungGesendet(_) => {
+                outcome.get_or_insert(DispatchOutcome::Dispatched {
+                    process_id: identity.process_id,
+                });
+                continue;
+            }
+            _ => continue,
+        };
         let message_ref =
             crate::edifact_renderer::msg_ref_from_uuid(&format!("ESAAB{}", uuid::Uuid::new_v4()));
         let index = message_ref.clone();
         let grund = grund.clone();
-        // **The stop path follows the Abo mode, not the caller.** A one-shot
-        // order is *stornierbar, nicht abbestellbar*: `E_0254` Prüfschritt 1
-        // answers its Beendigung with `A01` by construction. A Widerruf covers
-        // whatever is running at the location, one-shots included, so it has to
-        // pick the ORDCHG 39002 for those — otherwise the withdrawal simply
-        // fails for them, which is the one outcome GDPR Art. 7(3) does not
-        // allow.
-        let ist_abo = abonnement.ist_abo();
-        // ÜT of whichever stop message this subscription needs — pinned here so
-        // the 2-WT ORDRSP window the pure workflow arms survives a retry.
+        let ist_abo = data.gegenstand.abonnement.ist_abo();
         let gesendet_am = time::OffsetDateTime::now_utc();
-        let result = dispatch_to_process_keyed::<
-            mako_wim::esa_wertebestellung::EsaWertebestellungWorkflow,
-            _,
-        >(
+        let process_id = identity.process_id;
+        let result = dispatch_to_identity::<EsaWertebestellungWorkflow, _>(
             state,
-            key,
-            mako_wim::esa_wertebestellung::WORKFLOW_NAME,
-            // The ORDRSP confirming it echoes this Belegnummer.
+            identity,
             &[index.as_str()],
             move || {
                 if ist_abo {
@@ -963,84 +956,75 @@ pub(super) async fn dispatch_esa_abbestellung(
         )
         .await;
         match result {
-            // Report the first success, but keep going: a Widerruf that stops
-            // three of four subscriptions has not stopped the data flow.
-            Ok(o) => outcome.get_or_insert(o),
-            Err(e) => {
-                tracing::error!(
-                    location = %location, subscription = %key, error = ?e,
-                    "makod: ESA Abbestellung failed for one subscription — \
-                     the consent basis is gone and values may still be arriving"
-                );
-                failures.push(format!("{key}: {e:?}"));
-                continue;
+            Ok(sent) => {
+                outcome.get_or_insert(sent);
             }
-        };
-    }
-    match outcome {
-        Some(o) => {
-            if !failures.is_empty() {
-                tracing::warn!(
-                    location = %location, failed = failures.len(), total = keys.len(),
-                    "makod: ESA Widerruf only partially applied — some subscriptions \
-                     are still delivering without a lawful basis"
-                );
+            Err(DispatchError::Geprobt) => return Err(DispatchError::Geprobt),
+            Err(error) => {
+                tracing::warn!(%process_id, ?error, "ESA withdrawal remains pending");
+                pending = true;
             }
-            Ok(o)
         }
-        None => Err(DispatchError::InvalidPayload(format!(
-            "keine Abbestellung konnte gesendet werden ({})",
-            failures.join("; ")
-        ))),
     }
+    if pending {
+        return Err(DispatchError::EsaStopPending);
+    }
+    outcome.ok_or(DispatchError::ProcessNotFound {
+        business_key,
+        workflow_name: WORKFLOW_NAME,
+    })
 }
 
-/// Every `esa-wertebestellung` process still occupying a business key at this
-/// location.
-///
-/// The correlation index is untyped and append-only, so the location key alone
-/// cannot say how many subscriptions are live; each candidate's state is
-/// replayed and asked. Terminal processes are skipped rather than stopped again.
-///
-/// The Abo mode comes along because it decides **which** stop message applies:
-/// an Abo ends with the ORDERS 17008 Abbestellung, a one-shot with the ORDCHG
-/// 39002 Stornierung (`E_0254` Prüfschritt 1).
-async fn running_esa_subscriptions(
+/// A withdrawal must see an order whose consent lookup already started.
+async fn esa_order_lock(
     state: &CommandsApiState,
     location: &str,
-) -> Result<Vec<(String, mako_wim::esa::Abonnement)>, DispatchError> {
-    use mako_engine::workflow::OccupiesBusinessKey as _;
-
-    let registry = state.store.as_process_registry();
-    let identities = registry
-        .lookup_correlated(state.tenant_id, location)
+) -> tokio::sync::OwnedMutexGuard<()> {
+    crate::ingest_dispatcher::business_key_locks()
+        .acquire(&format!("esa-order-stop:{}:{location}", state.tenant_id))
         .await
-        .map_err(DispatchError::Engine)?;
+}
 
-    let mut keys: Vec<(String, mako_wim::esa::Abonnement)> = Vec::new();
-    for identity in identities
-        .into_iter()
-        .filter(|i| i.workflow_id.name.as_ref() == mako_wim::esa_wertebestellung::WORKFLOW_NAME)
+/// Select live ESA processes by their recorded parties and location, including on retry.
+async fn esa_subscriptions(
+    state: &CommandsApiState,
+    payload: &serde_json::Value,
+    location: &str,
+    key: &str,
+) -> Result<Vec<(ProcessIdentity, EsaWertebestellungState)>, DispatchError> {
+    use mako_engine::workflow::OccupiesBusinessKey as _;
+    use mako_wim::esa_wertebestellung::{EsaWertebestellungWorkflow, WORKFLOW_NAME};
+    let esa = state.own_mp_id(&["ESA"], "")?;
+    let mut subscriptions = Vec::new();
+    if payload
+        .get("esa_mp_id")
+        .is_some_and(|id| id.as_str() != Some(&esa))
     {
-        let process = mako_engine::process::Process::<
-            mako_wim::esa_wertebestellung::EsaWertebestellungWorkflow,
-            Arc<mako_engine::store_slatedb::SlateDbStore>,
-        >::from_identity(Arc::clone(&state.store), identity);
-        let Ok(process_state) = process.state().await else {
-            continue;
-        };
-        if !process_state.occupies_business_key() {
+        return Ok(subscriptions);
+    }
+    for identity in state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, key)
+        .await?
+    {
+        if identity.workflow_id.name.as_ref() != WORKFLOW_NAME {
             continue;
         }
-        let Some(data) = process_state.data() else {
-            continue;
-        };
-        let key = mako_wim::esa::business_key(&data.lokations_id, &data.gegenstand.messprodukt);
-        if !keys.iter().any(|(k, _)| *k == key) {
-            keys.push((key, data.gegenstand.abonnement));
+        let process = mako_engine::process::Process::<EsaWertebestellungWorkflow, _>::from_identity(
+            Arc::clone(&state.store),
+            identity.clone(),
+        );
+        let current = process.state().await?;
+        if current.occupies_business_key()
+            && current
+                .data()
+                .is_some_and(|data| data.esa.as_str() == esa && data.lokations_id == location)
+        {
+            subscriptions.push((identity, current));
         }
     }
-    Ok(keys)
+    Ok(subscriptions)
 }
 
 /// The process key an ESA follow-up command targets.
@@ -1049,15 +1033,24 @@ async fn running_esa_subscriptions(
 /// ambiguous once an ESA holds more than one product at a location. Supplying
 /// `messprodukt` addresses one of them; omitting it keeps the plain location
 /// key, which is unambiguous while only one subscription exists there.
-pub(super) fn esa_process_key(payload: &serde_json::Value, location: &str) -> String {
-    payload
-        .get("messprodukt")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map_or_else(
-            || location.to_owned(),
-            |m| mako_wim::esa::business_key(location, m),
-        )
+pub(super) fn esa_process_key(
+    payload: &serde_json::Value,
+    location: &str,
+) -> Result<String, DispatchError> {
+    match payload.get("messprodukt") {
+        None => Ok(location.to_owned()),
+        Some(value) => {
+            let code = value
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    DispatchError::InvalidPayload(
+                        "messprodukt must be a non-empty product code".into(),
+                    )
+                })?;
+            Ok(mako_wim::esa::business_key(location, code))
+        }
+    }
 }
 
 /// Extract the location (MaLo/MeLo/NeLo) an ESA follow-up command targets.

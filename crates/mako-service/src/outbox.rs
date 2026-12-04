@@ -161,22 +161,11 @@ pub async fn ensure_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
 /// # Errors
 ///
 /// Returns `sqlx::Error` if the envelope cannot be encoded or the insert fails.
-pub async fn enqueue(conn: &mut sqlx::PgConnection, event: &CloudEvent) -> Result<(), sqlx::Error> {
-    enqueue_ordered(conn, event, event.subject.as_deref()).await
-}
-
-/// [`enqueue`], ordering deliveries by `ordering_key` instead of the event's
-/// `subject`: events of one key reach each endpoint in the order they commit,
-/// events of other keys — and events with none — never wait for them.
-///
-/// # Errors
-///
-/// Returns `sqlx::Error` if the envelope cannot be encoded or the insert fails.
-pub async fn enqueue_ordered<E: serde::Serialize + Sync>(
+pub async fn enqueue<E: serde::Serialize + Sync>(
     conn: &mut sqlx::PgConnection,
     event: &CloudEvent<E>,
-    ordering_key: Option<&str>,
 ) -> Result<(), sqlx::Error> {
+    let ordering_key = event.partitionkey.as_deref();
     let envelope = serde_json::to_value(event).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
     sqlx::query(
         "INSERT INTO event_outbox (event_id, ce_type, envelope, ordering_key)
@@ -208,13 +197,14 @@ pub async fn enqueue_to(
 ) -> Result<(), sqlx::Error> {
     let envelope = serde_json::to_value(event).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
     sqlx::query(
-        "INSERT INTO event_outbox (event_id, upstream, ce_type, envelope) VALUES ($1, $2, $3, $4)
+        "INSERT INTO event_outbox (event_id, upstream, ce_type, envelope, ordering_key) VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (event_id) DO NOTHING",
     )
     .bind(&event.id)
     .bind(target)
     .bind(&event.ce_type)
     .bind(envelope)
+    .bind(event.partitionkey.as_deref())
     .execute(conn)
     .await?;
     Ok(())

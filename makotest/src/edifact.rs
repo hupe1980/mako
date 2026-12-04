@@ -62,6 +62,12 @@ pub struct Finding {
     pub segment: Option<String>,
     /// Segment group the issue sits in, e.g. `"SG4"`.
     pub segment_group: Option<String>,
+    /// One-based segment position from UNH.
+    pub segment_position: Option<u32>,
+    /// Zero-based occurrence of the enclosing group when repeated.
+    pub parent_repetition: Option<usize>,
+    /// Unresolved AHB prerequisites grouped by cause.
+    pub condition_causes: std::collections::BTreeMap<String, Vec<String>>,
     /// 0-based data-element index inside the segment, when known.
     pub element: Option<u16>,
     /// 0-based component index inside the element, when known.
@@ -543,6 +549,9 @@ fn finding_of(s: edi_energy::ValidationIssueSummary) -> Finding {
         error_code: s.error_code,
         segment: s.segment_tag,
         segment_group: s.segment_group,
+        parent_repetition: s.parent_repetition,
+        segment_position: s.segment_position,
+        condition_causes: s.condition_causes,
         element: s.element_index,
         component: s.component_index,
         suggestion: s.suggestion,

@@ -425,6 +425,9 @@ pub enum BeendigungZuordnungState {
         zustimmung: bool,
         /// The `E_0624` code, `None` on silence.
         antwortcode: Option<String>,
+        /// DTM+93 of the incumbent's release.
+        #[serde(default)]
+        zuordnungsende: Option<String>,
         /// The Meldepflichten this Anfrage carries.
         #[serde(default)]
         meldepflichten: Meldepflichten,
@@ -933,6 +936,7 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
             BeendigungZuordnungEvent::LfaAntwortErhalten {
                 zustimmung,
                 antwortcode,
+                zuordnungsende,
                 ..
             } => match state {
                 BeendigungZuordnungState::AnfrageGesendet {
@@ -944,6 +948,7 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                     anmeldung_process_id,
                     zustimmung: *zustimmung,
                     antwortcode: antwortcode.clone(),
+                    zuordnungsende: zuordnungsende.clone(),
                     meldepflichten,
                 },
                 other => other,
@@ -966,6 +971,7 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                     anmeldung_process_id,
                     zustimmung,
                     antwortcode,
+                    zuordnungsende,
                     mut meldepflichten,
                 } => {
                     meldepflichten.gesendet.insert(*pid, payload.clone());
@@ -974,6 +980,7 @@ impl Workflow for GpkeBeendigungZuordnungWorkflow {
                         anmeldung_process_id,
                         zustimmung,
                         antwortcode,
+                        zuordnungsende,
                         meldepflichten,
                     }
                 }

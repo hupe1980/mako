@@ -160,6 +160,7 @@ async fn a_healthy_gas_anmeldung_survives_every_deadline() {
                 antwort_ebd: None,
                 bemerkung: None,
                 obligations: vec![],
+                displacements: None,
                 stammdaten: mako_engine::payload::Stammdaten::default(),
             },
             RunOptions::system().attempts(3),

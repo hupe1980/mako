@@ -66,8 +66,6 @@ const UNWIRED: &[(&str, &str)] = &[
     ("KonfigurationCommand", "NbSendsBeauftragung"),
     ("KuendigungCommand", "BeendenBestaetigen"),
     ("LfAbmeldungCommand", "BeendenBestaetigen"),
-    ("ModellwechselCommand", "Senden"),
-    ("ModellwechselCommand", "SendAntwort"),
     ("NeuanlageCommand", "Aktivieren"),
     ("PreisanfrageCommand", "Abschliessen"),
     ("PreislisteCommand", "Aufzeichnen"),

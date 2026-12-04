@@ -79,8 +79,8 @@ CAV+Z73:::Z11'\
 SEQ+Z12'\
 QTY+Z16:100:P1'\
 NAD+Z09+++Mustermann:::::Z01'\
-NAD+Z04+++Mustermann:::::Z01+Musterstr. 1+Berlin+++DE'\
-NAD+Z05+++Mustermann:::::Z01+Musterstr. 1+Berlin+++DE'\
+NAD+Z04+++Mustermann:::::Z01+Musterstr. 1+Berlin++10115+DE'\
+NAD+Z05+++Mustermann:::::Z01+Musterstr. 1+Berlin++10115+DE'\
 UNT+25+MSG-001'\
 UNZ+1+GELI-2025-001'";
 
@@ -313,6 +313,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 antwort_ebd: None,
                 bemerkung: None,
                 obligations: vec![],
+                displacements: None,
                 stammdaten: mako_engine::payload::Stammdaten::default(),
             },
             RunOptions::system().context(aperak_ctx),

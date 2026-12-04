@@ -839,7 +839,7 @@ impl Workflow for GpkeLfAnmeldungWorkflow {
                     .map_err(|e| {
                         WorkflowError::validation(format!(
                             "tranchengroesse: a string (prozentuale Aufteilung) or \
-                             {{art, wert}} — {e}"
+                             an object naming art and its applicable wert — {e}"
                         ))
                     })?;
                 let outbox = PendingOutbox::typed(

@@ -1036,6 +1036,31 @@ async fn after_lieferbeginn_supply_ends_on_the_lieferende_path() {
     assert_withdrawal_events(&pool, &[("product-lifecycle@1", "pendingTerminate")]).await;
     assert_eq!(r["wertersatz_geschuldet"], true);
     assert_eq!(owed(&pool, "LIEFERENDE").await, 1);
+    sqlx::query("UPDATE vertragskomponenten SET lieferende=heute()-1 WHERE vertrag_id=$1")
+        .bind(vertrag)
+        .execute(&pool)
+        .await
+        .unwrap();
+    vertragd::workers::ablauf(&pool, &config("", ""))
+        .await
+        .unwrap();
+    let ended: Value =
+        sqlx::query_scalar("SELECT envelope->'data' FROM event_outbox WHERE ce_type=$1")
+            .bind(mako_events::vertrag::BELIEFERUNG_BEENDET)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(ended["reason"]["code"], "withdrawn");
+    assert_eq!(ended["extensions"]["de.mako"]["status"], "WIDERRUFEN");
+    vertragd::workers::ablauf(&pool, &config("", ""))
+        .await
+        .unwrap();
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM event_outbox WHERE ce_type=$1")
+        .bind(mako_events::vertrag::BELIEFERUNG_BEENDET)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 1);
 }
 
 /// A Widerruf of an order not yet accepted closes it `WIDERRUFEN` —
@@ -1152,6 +1177,12 @@ async fn one_frozen_offer_tracks_each_supply_point_until_the_order_is_settled() 
         second["malo_id"] = json!("51238696020");
         body["items"].as_array_mut().unwrap().push(second);
         if n == 0 {
+            // A checkout caller cannot grant a contract account authority over a supply point.
+            let mut forged = body.clone();
+            forged["items"][0]["account"] = json!("another-account");
+            let (status, refusal) = post_order(&http, &base, Some("forged-account"), &forged).await;
+            assert_eq!(status, 422, "{refusal}");
+            assert!(refusal.to_string().contains("account"), "{refusal}");
             let mut invalid = body.clone();
             invalid["items"][1]["id"] = json!("supply-1");
             assert_eq!(
@@ -1176,8 +1207,8 @@ async fn one_frozen_offer_tracks_each_supply_point_until_the_order_is_settled() 
         for (index, accepted) in answers.into_iter().enumerate() {
             let item = format!("supply-{}", index + 1);
             let process = format!("{reference}-{item}");
-            let row=sqlx::query("UPDATE vertragskomponenten SET mako_process_id=$1 WHERE vertrag_id=$2 AND order_item_id=$3")
-                .bind(&process).bind(id).bind(&item).execute(&pool).await.unwrap();
+            let row=sqlx::query("UPDATE vertragskomponenten SET mako_process_id=$1, lieferbeginn=$4 WHERE vertrag_id=$2 AND order_item_id=$3")
+                .bind(&process).bind(id).bind(&item).bind(mako_fristen::heute() + time::Duration::days(index as i64 + 1)).execute(&pool).await.unwrap();
             assert_eq!(row.rows_affected(), 1);
             let cause = Uuid::new_v4().to_string();
             let data = if accepted {
@@ -1243,6 +1274,13 @@ async fn one_frozen_offer_tracks_each_supply_point_until_the_order_is_settled() 
                 assert_eq!(activation["subject"], receipt["vertrag_id"]);
                 assert_eq!(activation["correlationid"], event["correlationid"]);
                 assert_eq!(activation["data"]["state"], "active");
+                assert_eq!(activation["data"]["product"]["id"], receipt["vertrag_id"]);
+                assert!(activation["data"]["product"].get("account").is_none());
+                assert!(
+                    activation["data"]["extensions"]["energy"]
+                        .get("marktlokation")
+                        .is_none()
+                );
             } else {
                 assert!(activation.is_none());
             }
@@ -1251,6 +1289,15 @@ async fn one_frozen_offer_tracks_each_supply_point_until_the_order_is_settled() 
             for (j, point) in items.iter().enumerate() {
                 assert_eq!(point["id"], body["items"][j]["id"]);
                 assert_eq!(point["action"], "add");
+                if j <= index && answers[j] {
+                    let start = mako_fristen::heute() + time::Duration::days(j as i64 + 1);
+                    assert_eq!(
+                        point["effective"],
+                        json!({"date":start.to_string(),"zone":"Europe/Berlin"})
+                    );
+                } else {
+                    assert!(point.get("effective").is_none());
+                }
                 assert_eq!(
                     point["state"],
                     if j > index {
@@ -1268,6 +1315,8 @@ async fn one_frozen_offer_tracks_each_supply_point_until_the_order_is_settled() 
                     .find(|e| e["data"]["profile"] == "product-lifecycle@1")
                     .unwrap();
                 assert_ne!(product["id"], event["id"]);
+                assert_eq!(product["data"]["product"]["id"], receipt["vertrag_id"]);
+                assert!(product["data"]["product"].get("account").is_none());
                 assert_eq!(product["subject"], receipt["vertrag_id"]);
                 assert_eq!(product["correlationid"], event["correlationid"]);
                 assert_eq!(
@@ -1347,6 +1396,9 @@ async fn a_framework_termination_and_its_withdrawal_keep_the_product_identity() 
         assert_eq!(event["subject"], contract.id.to_string());
         assert_eq!(data["product"]["id"], event["subject"]);
         assert_eq!(data["state"], state);
+        if state == "pendingTerminate" {
+            assert_eq!(data["reason"]["code"], "terminated-by-customer");
+        }
         assert_eq!(data["previous_state"], previous);
         assert_eq!(
             data["effective"],
@@ -1354,6 +1406,21 @@ async fn a_framework_termination_and_its_withdrawal_keep_the_product_identity() 
         );
         assert!(data.get("client_reference").is_none());
     }
+    let supplier = http
+        .post(format!("{base}/api/v1/vertraege/{}/kuendigen", contract.id))
+        .json(&json!({"lieferende":end.to_string(),"grund":"SUPPLIER_ORDINARY"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        supplier.status().as_u16(),
+        202,
+        "{}",
+        supplier.text().await.unwrap()
+    );
+    let codes: Vec<String> = sqlx::query_scalar("SELECT envelope#>>'{data,reason,code}' FROM event_outbox WHERE ce_type=$1 ORDER BY envelope#>>'{data,reason,code}'")
+        .bind(mako_events::vertrag::GEKUENDIGT).fetch_all(&pool).await.unwrap();
+    assert_eq!(codes, ["terminated-by-customer", "terminated-by-supplier"]);
 }
 
 /// The contract, acceptance events and document requests are one order outcome.

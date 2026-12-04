@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PartyErased",
+  "type": "object",
+  "properties": {
+    "profile": {
+      "type": "string",
+      "const": "erasure@1"
+    },
+    "subject": {
+      "$ref": "#/$defs/PartyReference"
+    },
+    "basis": {
+      "type": "string",
+      "const": "request"
+    },
+    "erased_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "profile",
+    "subject",
+    "basis",
+    "erased_at"
+  ],
+  "$defs": {
+    "PartyReference": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "party"
+        },
+        "scheme": {
+          "type": "string",
+          "const": "mako"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "kind",
+        "scheme",
+        "id"
+      ]
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.contract.party-erased.json",
+  "x-dataschema": "urn:open-utility-stack:erasure:1"
+}

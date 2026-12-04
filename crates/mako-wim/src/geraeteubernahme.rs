@@ -262,6 +262,11 @@ pub enum Bestellbezug {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum GeraeteubernahmeEvent {
+    /// The original ORDERS arrived under a new delivery reference.
+    OrderRedelivered {
+        /// UNH DE 0062 of this delivery.
+        message_ref: MessageRef,
+    },
     /// An ORDERS 17001 Bestellung or 17009 Anzeige Gerätewechselabsicht arrived.
     OrdersEmpfangen {
         /// ORDERS PID (17001 or 17009).
@@ -270,10 +275,12 @@ pub enum GeraeteubernahmeEvent {
         msbn: MarktpartnerCode,
         /// MP-ID of this party, the abgebender MSB (MSBA) — the receiver.
         msba: MarktpartnerCode,
+        /// Business content independent of the delivery's UNH.
+        content_digest: String,
         /// References from the selected ORDERS column.
         bezug: Bestellbezug,
-        /// Document date from `DTM+137` (YYYYMMDD).
-        document_date: String,
+        /// Creation time from DTM+137 in CCYYMMDDHHMM UTC.
+        document_date: Option<String>,
         /// The date the order asks for: the Übernahmezeitpunkt on a 17001, the
         /// Gerätewechseltermin on a 17009 (YYYYMMDD).
         termin: Option<String>,
@@ -328,6 +335,7 @@ pub enum GeraeteubernahmeEvent {
 impl EventPayload for GeraeteubernahmeEvent {
     fn event_type(&self) -> &'static str {
         match self {
+            Self::OrderRedelivered { .. } => "WimGeraeteubernahmeOrderRedelivered",
             Self::OrdersEmpfangen { .. } => "WimGeraeteubernahmeOrdersEmpfangen",
             Self::ValidationPassed { .. } => "WimGeraeteubernahmeValidationPassed",
             Self::AntwortGesendet { .. } => "WimGeraeteubernahmeAntwortGesendet",
@@ -340,11 +348,11 @@ impl EventPayload for GeraeteubernahmeEvent {
     fn verlauf(&self) -> Option<Verlauf> {
         match self {
             Self::OrdersEmpfangen {
-                pid, message_ref, ..
+                pid, orders_nummer, ..
             } => Some(Verlauf {
                 richtung: Richtung::Eingang,
                 pid: Some(pid.as_u32()),
-                message_ref: Some(message_ref.as_str().to_owned()),
+                message_ref: Some(orders_nummer.clone()),
             }),
             Self::AntwortGesendet {
                 pruefidentifikator, ..
@@ -353,7 +361,8 @@ impl EventPayload for GeraeteubernahmeEvent {
                 pid: Some(pruefidentifikator.as_u32()),
                 message_ref: None,
             }),
-            Self::ValidationPassed { .. }
+            Self::OrderRedelivered { .. }
+            | Self::ValidationPassed { .. }
             | Self::Abgeschlossen { .. }
             | Self::Abgelehnt { .. }
             | Self::DeadlineExpired { .. } => None,
@@ -392,14 +401,16 @@ pub struct GeraeteubernahmeData {
     pub bezug: Bestellbezug,
     /// Device confirmed at transfer.
     pub uebernommenes_geraet: Option<DeviceId>,
-    /// EDIFACT document date (YYYYMMDD).
-    pub document_date: String,
+    /// Creation time from DTM+137 in CCYYMMDDHHMM UTC.
+    pub document_date: Option<String>,
     /// Übernahmezeitpunkt (17001) or Gerätewechseltermin (17009).
     pub termin: Option<String>,
     /// EDIFACT message reference of the ORDERS.
     pub message_ref: MessageRef,
     /// `BGM` DE 1004 of the ORDERS, echoed in the ORDRSP's `SG1 RFF+ON`.
     pub orders_nummer: String,
+    /// Business content independent of the delivery's UNH.
+    pub content_digest: String,
     /// Sparte of the interchange.
     pub sparte: Sparte,
 }
@@ -409,7 +420,7 @@ pub struct GeraeteubernahmeData {
 /// ```text
 /// New → OrdersEmpfangen → ValidationPassed → Beantwortet → Abgeschlossen
 ///                       ↘ Abgelehnt (AHB validation)   ↘ Abgelehnt (Ablehnungscode)
-///       any non-terminal → Abgelehnt (deadline expired)
+///       open answer window → FristAbgelaufen (late answer still accepted)
 /// ```
 ///
 /// `Beantwortet` is reached by a Zustimmungscode and `Abgelehnt` by an
@@ -431,6 +442,8 @@ pub enum GeraeteubernahmeState {
     Abgeschlossen(GeraeteubernahmeData),
     /// Refused — AHB validation or an Ablehnungscode.
     Abgelehnt {
+        /// Original addressed order.
+        order: GeraeteubernahmeData,
         /// Human-readable rejection reason.
         reason: String,
     },
@@ -482,7 +495,7 @@ impl GeraeteubernahmeState {
 
 impl mako_engine::workflow::OccupiesBusinessKey for GeraeteubernahmeState {
     fn occupies_business_key(&self) -> bool {
-        !matches!(self, Self::New) && !self.is_terminal()
+        !matches!(self, Self::New)
     }
 }
 
@@ -617,10 +630,12 @@ pub enum GeraeteubernahmeCommand {
         sender: MarktpartnerCode,
         /// MP-ID of the message receiver (this party, MSBA).
         receiver: MarktpartnerCode,
+        /// Business content independent of the delivery's UNH.
+        content_digest: String,
         /// References from the selected ORDERS column.
         bezug: Bestellbezug,
-        /// Document date from `DTM+137`.
-        document_date: String,
+        /// Creation time from DTM+137 in CCYYMMDDHHMM UTC.
+        document_date: Option<String>,
         /// Übernahmezeitpunkt (17001) or Gerätewechseltermin (17009), YYYYMMDD.
         termin: Option<String>,
         /// EDIFACT message reference (`UNH` DE 0062).
@@ -718,7 +733,11 @@ impl Workflow for WimGeraeteubernahmeWorkflow {
         // A lapsed window leaves the process waiting where it was; the next
         // event moves it on from there.
         let state = match state {
-            GeraeteubernahmeState::FristAbgelaufen { offen, .. } => *offen,
+            GeraeteubernahmeState::FristAbgelaufen { offen, .. }
+                if !matches!(event, GeraeteubernahmeEvent::OrderRedelivered { .. }) =>
+            {
+                *offen
+            }
             other => other,
         };
         match event {
@@ -731,6 +750,7 @@ impl Workflow for WimGeraeteubernahmeWorkflow {
                 termin,
                 message_ref,
                 orders_nummer,
+                content_digest,
                 sparte,
             } => GeraeteubernahmeState::OrdersEmpfangen(GeraeteubernahmeData {
                 pid: *pid,
@@ -742,6 +762,7 @@ impl Workflow for WimGeraeteubernahmeWorkflow {
                 termin: termin.clone(),
                 message_ref: message_ref.clone(),
                 orders_nummer: orders_nummer.clone(),
+                content_digest: content_digest.clone(),
                 sparte: *sparte,
             }),
             GeraeteubernahmeEvent::ValidationPassed { .. } => {
@@ -761,6 +782,7 @@ impl Workflow for WimGeraeteubernahmeWorkflow {
                 GeraeteubernahmeState::ValidationPassed(data) => {
                     if *abgelehnt {
                         GeraeteubernahmeState::Abgelehnt {
+                            order: data,
                             reason: match begruendung {
                                 Some(text) => format!("{antwort_ebd} {antwort_code}: {text}"),
                                 None => format!("{antwort_ebd} {antwort_code}"),
@@ -779,9 +801,14 @@ impl Workflow for WimGeraeteubernahmeWorkflow {
                 }
                 other => other,
             },
-            GeraeteubernahmeEvent::Abgelehnt { reason } => GeraeteubernahmeState::Abgelehnt {
-                reason: reason.clone(),
+            GeraeteubernahmeEvent::Abgelehnt { reason } => match state {
+                GeraeteubernahmeState::OrdersEmpfangen(order) => GeraeteubernahmeState::Abgelehnt {
+                    order,
+                    reason: reason.clone(),
+                },
+                other => other,
             },
+            GeraeteubernahmeEvent::OrderRedelivered { .. } => state,
             GeraeteubernahmeEvent::DeadlineExpired { label, .. } => match state {
                 GeraeteubernahmeState::OrdersEmpfangen(_)
                 | GeraeteubernahmeState::ValidationPassed(_) => {
@@ -815,11 +842,44 @@ impl Workflow for WimGeraeteubernahmeWorkflow {
                 orders_nummer,
                 validation_passed,
                 validation_errors,
+                content_digest,
                 sparte,
                 received_at,
             } => {
-                if !matches!(state, GeraeteubernahmeState::New) {
-                    return Err(WorkflowError::invalid_state("New", state.status_str()));
+                let validation_error = (!validation_passed).then(|| validation_errors.join("; "));
+                let acknowledgement = aperak(
+                    &receiver,
+                    &sender,
+                    message_ref.as_str(),
+                    &orders_nummer,
+                    document_date.as_deref(),
+                    sparte,
+                    validation_error.as_deref(),
+                );
+                let previous = match state {
+                    GeraeteubernahmeState::OrdersEmpfangen(order)
+                    | GeraeteubernahmeState::ValidationPassed(order)
+                    | GeraeteubernahmeState::Beantwortet(order)
+                    | GeraeteubernahmeState::Abgeschlossen(order)
+                    | GeraeteubernahmeState::Abgelehnt { order, .. } => Some(order),
+                    _ => None,
+                };
+                if let Some(order) = previous {
+                    if order.content_digest != content_digest
+                        || order.pid != pid
+                        || order.msbn != sender
+                        || order.msba != receiver
+                        || order.sparte != sparte
+                        || order.orders_nummer != orders_nummer
+                    {
+                        return Err(WorkflowError::rejected(
+                            "the addressed order already exists with different content",
+                        ));
+                    }
+                    return Ok(WorkflowOutput::with_outbox(
+                        vec![GeraeteubernahmeEvent::OrderRedelivered { message_ref }],
+                        vec![acknowledgement],
+                    ));
                 }
                 if !GERAETEUBERNAHME_PIDS.contains(&pid.as_u32()) {
                     return Err(WorkflowError::rejected(format!(
@@ -835,12 +895,6 @@ impl Workflow for WimGeraeteubernahmeWorkflow {
                         "ORDERS references disagree with the PID".to_owned(),
                     ));
                 }
-                // Clones for the APERAK, which travels back the other way and
-                // names the ORDERS it acknowledges (`SG2 RFF+ACE`, Muss).
-                let absender = sender.clone();
-                let empfaenger = receiver.clone();
-                let orders_ref = message_ref.as_str().to_owned();
-
                 let mut events = vec![GeraeteubernahmeEvent::OrdersEmpfangen {
                     pid,
                     msbn: sender,
@@ -850,25 +904,13 @@ impl Workflow for WimGeraeteubernahmeWorkflow {
                     termin: termin.clone(),
                     message_ref: message_ref.clone(),
                     orders_nummer,
+                    content_digest,
                     sparte,
                 }];
 
-                if !validation_passed {
-                    let reason = validation_errors.join("; ");
-                    events.push(GeraeteubernahmeEvent::Abgelehnt {
-                        reason: reason.clone(),
-                    });
-                    return Ok(WorkflowOutput::with_outbox_and_deadlines(
-                        events,
-                        vec![aperak(
-                            &empfaenger,
-                            &absender,
-                            &orders_ref,
-                            sparte,
-                            Some(&reason),
-                        )],
-                        vec![],
-                    ));
+                if let Some(reason) = validation_error {
+                    events.push(GeraeteubernahmeEvent::Abgelehnt { reason });
+                    return Ok(WorkflowOutput::with_outbox(events, vec![acknowledgement]));
                 }
 
                 // The Mindestvorlaufzeit, before any answer window is opened.
@@ -921,8 +963,7 @@ impl Workflow for WimGeraeteubernahmeWorkflow {
                     )?;
                     events.push(GeraeteubernahmeEvent::ValidationPassed { message_ref });
                     events.push(antwort);
-                    let mut outbox =
-                        vec![aperak(&empfaenger, &absender, &orders_ref, sparte, None)];
+                    let mut outbox = vec![acknowledgement];
                     outbox.extend(ordrsp.into_iter().map(|o| o.caused_by(2)));
                     return Ok(WorkflowOutput::with_outbox_and_deadlines(
                         events,
@@ -940,7 +981,7 @@ impl Workflow for WimGeraeteubernahmeWorkflow {
 
                 Ok(WorkflowOutput::with_outbox_and_deadlines(
                     events,
-                    vec![aperak(&empfaenger, &absender, &orders_ref, sparte, None)],
+                    vec![acknowledgement],
                     deadlines,
                 ))
             }
@@ -1166,6 +1207,8 @@ fn aperak(
     from: &MarktpartnerCode,
     to: &MarktpartnerCode,
     orders_ref: &str,
+    document_number: &str,
+    document_date: Option<&str>,
     sparte: Sparte,
     reason: Option<&str>,
 ) -> PendingOutbox {
@@ -1185,6 +1228,9 @@ fn aperak(
         }
         None => AperakPayload::anerkennung(from.as_str(), to.as_str(), orders_ref),
     };
+    // APERAK AHB 1.1 chapter 3, p. 26: SG2 distinguishes the delivery (ACE),
+    // document (AGO) and original document date (DTM+171).
+    let payload = payload.referencing(document_number, document_date.map(str::to_owned));
     PendingOutbox::typed(to.as_str(), &payload).caused_by(0)
 }
 
@@ -1391,6 +1437,7 @@ impl Projection for GeraeteubernahmeProjection {
         }
 
         match event {
+            GeraeteubernahmeEvent::OrderRedelivered { .. } => {}
             GeraeteubernahmeEvent::OrdersEmpfangen {
                 pid,
                 msbn,
@@ -1474,10 +1521,11 @@ mod tests {
                     geraetenummern: vec![DeviceId::new("1ESY1161234567")],
                 }
             },
-            document_date: "20260302".to_owned(),
+            document_date: Some("202603020900".into()),
             termin: termin.map(str::to_owned),
             message_ref: MessageRef::new("ORD-1"),
             orders_nummer: "ORD-DOC-1".to_owned(),
+            content_digest: "test-order".into(),
             validation_passed: true,
             validation_errors: vec![],
             sparte,
@@ -1582,7 +1630,7 @@ mod tests {
                 );
                 assert!(state.is_terminal(), "a refused Anzeige does not stay open");
                 // The operator sees the earliest Termin still reachable.
-                let GeraeteubernahmeState::Abgelehnt { reason } = &state else {
+                let GeraeteubernahmeState::Abgelehnt { reason, .. } = &state else {
                     panic!("refused states are Abgelehnt");
                 };
                 assert!(

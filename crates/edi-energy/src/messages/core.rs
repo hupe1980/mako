@@ -42,6 +42,10 @@ pub(crate) struct MessageCore {
     /// `None` disambiguates nothing by date: for a wire code shared by two
     /// Formatversionen the last registered profile wins.
     pub(crate) reference_date: Option<time::Date>,
+    /// The parser's catalogue applies through workflow dispatch.
+    pub(crate) registry: Option<std::sync::Arc<ReleaseRegistry>>,
+    /// Receipt-time partner facts shared by all validation consumers.
+    pub(crate) partners: Option<Box<crate::profile::PartnerContext>>,
     /// The interchange's decimal mark (`UNA` position 3): `,` or `.`.
     pub(crate) decimal_mark: char,
 }
@@ -93,6 +97,8 @@ impl MessageCore {
             pruefidentifikator,
             message_type,
             reference_date,
+            partners: None,
+            registry: None,
             decimal_mark: '.',
         }
     }
@@ -122,7 +128,7 @@ impl MessageCore {
     #[cfg_attr(
         feature = "tracing",
         tracing::instrument(
-            skip(self, release, semantic_pack),
+            skip(self, release, semantic_pack, registry),
             fields(
                 message_type = %self.message_type,
                 release = %release,
@@ -130,21 +136,6 @@ impl MessageCore {
             )
         )
     )]
-    pub(crate) fn validate_against_with_semantic(
-        &self,
-        release: &Release,
-        semantic_pack: Option<ProfileRulePack>,
-    ) -> Result<EdiEnergyReport, Error> {
-        self.validate_against_with_semantic_and_registry_on_date(
-            release,
-            semantic_pack,
-            ReleaseRegistry::global(),
-            self.reference_date,
-            &crate::profile::Parteirollen::unbekannt(),
-        )
-    }
-
-    /// Same as [`validate_against_with_semantic`] but uses `registry` instead of the global.
     pub(crate) fn validate_against_with_semantic_and_registry(
         &self,
         release: &Release,
@@ -156,7 +147,9 @@ impl MessageCore {
             semantic_pack,
             registry,
             self.reference_date,
-            &crate::profile::Parteirollen::unbekannt(),
+            self.partners
+                .as_deref()
+                .unwrap_or(&crate::profile::PartnerContext::default()),
         )
     }
 
@@ -173,7 +166,7 @@ impl MessageCore {
         semantic_pack: Option<ProfileRulePack>,
         registry: &ReleaseRegistry,
         reference_date: Option<time::Date>,
-        rollen: &crate::profile::Parteirollen,
+        partners: &crate::profile::PartnerContext,
     ) -> Result<EdiEnergyReport, Error> {
         let date = reference_date
             .or(self.reference_date)
@@ -184,7 +177,9 @@ impl MessageCore {
         // message-level content without first constructing a synthetic interchange.
         let interchange_header = if self.has_interchange_wrapper {
             let vi = edifact::validate_envelope(&self.segments).map_err(Error::Parse)?;
-            Some(crate::interchange::InterchangeHeader::from_edifact_envelope(vi.interchange))
+            Some(crate::interchange::InterchangeHeader::from_edifact_header(
+                vi.interchange.header,
+            ))
         } else {
             None
         };
@@ -213,9 +208,16 @@ impl MessageCore {
                     .with_message_type(self.message_type.as_str())
                     .with_message_ref(&*self.message_ref)
                     .bail_on_first_critical(true);
-                for issue in
-                    profile.validate_with_rollen(&message_segments, pid, rollen, self.decimal_mark)
-                {
+                for issue in crate::profile::validate::validate_using(
+                    profile,
+                    &message_segments,
+                    pid.map(Pruefidentifikator::as_u32),
+                    crate::profile::validate::Inputs {
+                        partners,
+                        lists: registry.code_lists(),
+                        decimal_mark: self.decimal_mark,
+                    },
+                ) {
                     ctx = ctx.with_static_issue(issue);
                 }
                 // The value shape per DE 2379. Which code a qualifier takes is
@@ -296,19 +298,16 @@ impl MessageCore {
     pub(crate) fn extract_unh_fields(
         segments: &[edifact::Segment<'_>],
     ) -> Result<(String, String), edifact::EdifactError> {
-        let unh = segments.iter().find(|s| s.tag == "UNH").ok_or_else(|| {
-            edifact::EdifactError::MissingSegment {
-                tag: "UNH".to_owned(),
-                expected_position: "position 1 (message start)".to_owned(),
-            }
-        })?;
-        let message_ref = unh.element_str(0).unwrap_or_default().to_owned();
-        let assoc_code = unh
-            .get_element(1)
-            .and_then(|e| e.get_component(4))
-            .unwrap_or_default()
-            .to_owned();
-        Ok((message_ref, assoc_code))
+        use edifact::SegmentSliceExt as _;
+        let unh =
+            segments
+                .first_tag("UNH")
+                .ok_or_else(|| edifact::EdifactError::MissingSegment {
+                    tag: "UNH".into(),
+                    expected_position: "position 1 (message start)".into(),
+                })?;
+        let id = edifact::parse_unh(unh)?;
+        Ok((id.message_ref.to_owned(), id.association_code.to_owned()))
     }
 
     /// Extract a Prüfidentifikator during `EdifactDeserialize`.

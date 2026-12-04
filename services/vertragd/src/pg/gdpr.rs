@@ -9,6 +9,33 @@ use super::{
     KundeRow, KundenIdentitaetRow, VersorgungsvertragRow, VertragskomponenteRow, kunden, vertraege,
 };
 
+#[derive(Serialize, schemars::JsonSchema)]
+pub(crate) struct PartyErased {
+    #[schemars(extend("const" = "erasure@1"))]
+    profile: &'static str,
+    subject: PartyReference,
+    #[schemars(extend("const" = "request"))]
+    basis: &'static str,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schemars(with = "String", extend("format" = "date-time"))]
+    erased_at: time::OffsetDateTime,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+struct PartyReference {
+    #[schemars(extend("const" = "party"))]
+    kind: &'static str,
+    #[schemars(extend("const" = "mako"))]
+    scheme: &'static str,
+    #[schemars(with = "String", extend("format" = "uuid"))]
+    id: Uuid,
+}
+
+impl mako_service::EventPayload for PartyErased {
+    const TYPE: &'static str = mako_events::vertrag::PARTY_ERASED;
+    const DATASCHEMA: Option<&'static str> = Some("urn:open-utility-stack:erasure:1");
+}
+
 /// Everything `vertragd` holds about one data subject.
 #[derive(Debug, Serialize)]
 pub struct GdprExportRow {
@@ -77,10 +104,12 @@ const ANONYMIZED_FIELDS: &[&str] = &[
     "kunden.electricity_reseller_evidence",
     "kunden.organisations_id",
     "kunden.kunden_nr",
+    "kunden.erp_customer_id",
     "kunden.notizen",
     "kunden_identitaeten.oidc_sub",
     "kunden_identitaeten.email",
     "kunden_identitaeten.display_name",
+    "kunden_identitaeten.standort_filter",
     "versorgungsvertraege.standort_adresse",
     "versorgungsvertraege.notizen",
 ];
@@ -118,13 +147,13 @@ pub async fn anonymize_kunde(
 ) -> Result<ErasureOutcome> {
     let mut tx = pool.begin().await?;
 
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM kunden WHERE id=$1 AND tenant=$2)")
-            .bind(customer_id)
-            .bind(tenant)
-            .fetch_one(&mut *tx)
-            .await?;
-    if !exists {
+    if sqlx::query_scalar::<_, Uuid>("SELECT id FROM kunden WHERE id=$1 AND tenant=$2 FOR UPDATE")
+        .bind(customer_id)
+        .bind(tenant)
+        .fetch_optional(&mut *tx)
+        .await?
+        .is_none()
+    {
         return Ok(ErasureOutcome::NotFound);
     }
 
@@ -148,11 +177,19 @@ pub async fn anonymize_kunde(
         });
     }
 
-    // One token identifies this erasure across every table, so the rows stay
-    // joinable for the § 147 AO record without naming anybody.
-    let anon_token = format!("anon:{}", Uuid::new_v4().simple());
-
-    sqlx::query(
+    // Reuse the first audit ID as the pseudonym so a retry can distinguish
+    // an already scrubbed party from personal data added since erasure.
+    let audit_id = Uuid::new_v4();
+    let first: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM anonymization_log WHERE tenant=$1 AND customer_id=$2
+         ORDER BY anonymized_at, id LIMIT 1",
+    )
+    .bind(tenant)
+    .bind(customer_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let anon_token = format!("anon:{}", first.unwrap_or(audit_id).simple());
+    let customer = sqlx::query(
         r"UPDATE kunden
           SET geschaeftspartner  = jsonb_build_object(
                   '_typ', 'GESCHAEFTSPARTNER',
@@ -165,9 +202,14 @@ pub async fn anonymize_kunde(
               electricity_reseller_evidence = '[]'::jsonb,
               organisations_id   = NULL,
               kunden_nr          = NULL,
+              erp_customer_id    = NULL,
               notizen            = NULL,
               updated_at         = now()
-          WHERE id = $1 AND tenant = $2",
+          WHERE id = $1 AND tenant = $2 AND (
+            geschaeftspartner IS DISTINCT FROM jsonb_build_object('_typ', 'GESCHAEFTSPARTNER', 'name1', $3::TEXT)
+            OR num_nonnulls(person, zahlungsinformation, umsatzsteuer_id, organisations_id,
+                            kunden_nr, erp_customer_id, notizen) > 0
+            OR stromwiederverkaeufer OR electricity_reseller_evidence <> '[]'::jsonb)",
     )
     .bind(customer_id)
     .bind(tenant)
@@ -175,43 +217,50 @@ pub async fn anonymize_kunde(
     .execute(&mut *tx)
     .await?;
 
-    // A distinct token per identity. Writing one token into every row of a
-    // customer with two portal users violated UNIQUE (tenant, oidc_sub) and
-    // failed the whole erasure — for exactly the B2B customers that have more
-    // than one login.
-    sqlx::query(
+    // The unique login constraint requires one pseudonym per identity.
+    let identities = sqlx::query(
         r"UPDATE kunden_identitaeten
           SET oidc_sub     = 'anon:' || replace(gen_random_uuid()::TEXT, '-', ''),
               email        = NULL,
               display_name = NULL,
+              standort_filter = NULL,
               aktiv        = FALSE,
               updated_at   = now()
-          WHERE customer_id = $1 AND tenant = $2",
+          WHERE customer_id = $1 AND tenant = $2
+            AND (aktiv OR oidc_sub !~ '^anon:[0-9a-f]{32}$'
+                 OR num_nonnulls(email, display_name, standort_filter) > 0)",
     )
     .bind(customer_id)
     .bind(tenant)
     .execute(&mut *tx)
     .await?;
 
-    // The supply address is personal data too — it says where the person
-    // lives. Leaving it behind made the erasure incomplete in the one place a
-    // data subject would notice.
-    sqlx::query(
+    let contracts = sqlx::query(
         r"UPDATE versorgungsvertraege
           SET standort_adresse = NULL,
               notizen          = NULL,
               updated_at       = now()
-          WHERE customer_id = $1 AND tenant = $2",
+          WHERE customer_id = $1 AND tenant = $2
+            AND (standort_adresse IS NOT NULL OR notizen IS NOT NULL)",
     )
     .bind(customer_id)
     .bind(tenant)
     .execute(&mut *tx)
     .await?;
 
-    sqlx::query(
+    if first.is_some()
+        && [customer, identities, contracts]
+            .iter()
+            .all(|row| row.rows_affected() == 0)
+    {
+        return Ok(ErasureOutcome::Anonymized {
+            fields: ANONYMIZED_FIELDS.iter().map(|s| (*s).to_owned()).collect(),
+        });
+    }
+    let erased_at = sqlx::query_scalar(
         r"INSERT INTO anonymization_log
-          (tenant, customer_id, anonymized_fields, requested_by, request_reason, retention_basis)
-          VALUES ($1, $2, $3, $4, $5, $6)",
+          (tenant, customer_id, anonymized_fields, requested_by, request_reason, retention_basis, id, anonymized_at)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp()) RETURNING anonymized_at",
     )
     .bind(tenant)
     .bind(customer_id)
@@ -222,8 +271,27 @@ pub async fn anonymize_kunde(
         "§ 147 Abs. 3 AO: Handelsbriefe 6 Jahre, Buchungsbelege 8 Jahre — \
          Vertragsdaten bleiben ohne Personenbezug erhalten",
     )
-    .execute(&mut *tx)
+    .bind(audit_id)
+    .fetch_one(&mut *tx)
     .await?;
+    let event = crate::events::typed_event(
+        audit_id,
+        tenant,
+        &PartyErased {
+            profile: "erasure@1",
+            subject: PartyReference {
+                kind: "party",
+                scheme: "mako",
+                id: customer_id,
+            },
+            basis: "request",
+            erased_at,
+        },
+    )?
+    .with_id(audit_id.to_string())
+    .with_time(erased_at)
+    .without_subject();
+    mako_service::outbox::enqueue(&mut tx, &event).await?;
 
     tx.commit().await?;
     Ok(ErasureOutcome::Anonymized {

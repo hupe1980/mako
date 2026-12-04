@@ -8,12 +8,12 @@
 //! connects a store of its own from `[database] url`, so it starts against a
 //! real PostgreSQL (`just test-edmd-db`).
 
-use testcontainers::{ContainerAsync, ImageExt as _, runners::AsyncRunner as _};
+use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
 use tower::ServiceExt as _;
 
 /// The router over a throwaway PostgreSQL, with a pool on the same database
-/// and the container that must outlive both. `None` without Docker.
+/// and the container that must outlive both.
 pub(crate) async fn app() -> Option<(axum::Router, sqlx::PgPool, ContainerAsync<Postgres>)> {
     let (cfg, pool, pg) = database().await?;
     let app = mako_service::build_for_test_on::<edmd::Edmd>(edmd_config(cfg), pool.clone())
@@ -23,21 +23,9 @@ pub(crate) async fn app() -> Option<(axum::Router, sqlx::PgPool, ContainerAsync<
 }
 
 /// The shipped demo configuration over a throwaway PostgreSQL, the pool on it
-/// and the container. `None` without Docker.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test connects straight to its throwaway container; pool sizing is a deployment concern"
-)]
+/// and the container.
 async fn database() -> Option<(toml::Value, sqlx::PgPool, ContainerAsync<Postgres>)> {
-    let pg = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .ok()?;
-    let port = pg.get_host_port_ipv4(5432).await.expect("port");
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres?sslmode=disable");
-    let pool = sqlx::PgPool::connect(&url).await.expect("connect");
-
+    let (pool, url, pg) = crate::postgres(5).await;
     let mut cfg: toml::Value = toml::from_str(include_str!("../../../../deploy/demo/edmd.toml"))
         .expect("the demo configuration parses");
     cfg["database"]["url"] = toml::Value::String(url);
@@ -1577,4 +1565,63 @@ async fn a_reading_order_echoes_its_external_ref_and_is_announced_once() {
     ];
     expected.sort_unstable();
     assert_eq!(created, expected, "each order announced once: {events:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn formula_revisions_survive_retries_and_match_the_public_formula() {
+    use edmd::domain::virtual_meter::VirtualMeterRule;
+    use metering::allocation::formula::{FlowDirection, Formula, MeloOperand};
+    let (app, pool, _pg) = app()
+        .await
+        .expect("PostgreSQL for durable formula evidence");
+    let melo = MELO.parse().unwrap();
+    let malo = "51238696012".parse().unwrap();
+    let rule = VirtualMeterRule::Formula {
+        formula: Formula::sum([MeloOperand::new(melo, FlowDirection::Verbrauch)]).unwrap(),
+        sources: [(melo, malo)].into_iter().collect(),
+    };
+    let mut body = serde_json::json!({"virtual_malo_id":"51238696012","sparte":"STROM","valid_from":"2026-07-01","rule_json":rule});
+    let save = async |b: &serde_json::Value| {
+        let (status, result) = call(app.clone(), json_request("POST", "/api/v1/virtual", b)).await;
+        assert!(status.is_success(), "{status} {result}");
+    };
+    save(&body).await;
+    body["display_name"] = "New label".into();
+    save(&body).await;
+    body["valid_from"] = "2026-08-01".into();
+    save(&body).await;
+    let (status, formula) = call(
+        app.clone(),
+        axum::http::Request::get("/api/v1/virtual/51238696012/berechnungsformel")
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert!(status.is_success(), "{formula}");
+    let revisions: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT envelope->'data' FROM event_outbox WHERE ce_type=$1 ORDER BY envelope->>'time'",
+    )
+    .bind(mako_events::messwert::FORMULA_CHANGED)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(revisions.len(), 2);
+    assert_eq!(revisions[0]["gueltig_ab"], "2026-07-01");
+    assert_eq!(revisions[1], formula);
+    let delete = || {
+        axum::http::Request::delete("/api/v1/virtual/51238696012")
+            .body(axum::body::Body::empty())
+            .unwrap()
+    };
+    let (active, problem) = call(app.clone(), delete()).await;
+    assert_eq!(active, axum::http::StatusCode::CONFLICT, "{problem}");
+    assert_eq!(problem["code"], "formula_still_active");
+    body["valid_from"] = "2020-01-01".into();
+    body["valid_to"] = "2020-02-01".into();
+    save(&body).await;
+    assert_eq!(
+        call(app, delete()).await.0,
+        axum::http::StatusCode::NO_CONTENT
+    );
 }

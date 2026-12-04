@@ -208,7 +208,7 @@ async fn an_order_reaches_exactly_one_terminal_outcome() {
     let executed = pg::Outcome::Executed {
         at: time::OffsetDateTime::now_utc(),
         note: Some("TW-2026-0714-001"),
-        pruefschritt_code: Some("A01"),
+        pruefschritt_code: Some("A07"),
     };
     assert!(matches!(
         pg::report_outcome(&pool, id, TENANT, &executed)
@@ -636,7 +636,7 @@ fn executed() -> pg::Outcome<'static> {
     pg::Outcome::Executed {
         at: time::OffsetDateTime::now_utc(),
         note: None,
-        pruefschritt_code: Some("A01"),
+        pruefschritt_code: Some("A07"),
     }
 }
 
@@ -842,6 +842,67 @@ async fn the_first_sperrversuch_does_not_close_the_order() {
         row.iftsta_faellig_am.is_some(),
         "the IFTSTA Frist starts when the Sperrauftrag is abgeschlossen"
     );
+}
+
+/// GPKE Teil 2 ch. 3.5.2.2, p. 111 permits further restoration visits as necessary.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn restoration_retries_until_reconnected_or_a_final_obstacle_is_reported() {
+    let (pool, _pg) = setup()
+        .await
+        .expect("PostgreSQL for restoration work orders");
+    let mut req = order(Some(uniq("restore")));
+    req.order_type = OrderType::Entsperrung;
+    req.ausfuehrung_am = None;
+    req.arbeitszeit = Some(Arbeitszeit::Innerhalb);
+    let id = pg::create_order_pg(&pool, TENANT, &req)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut failure = pg::Outcome::Failed {
+        reason: "site inaccessible",
+        pruefschritt_code: None,
+        endgueltig: false,
+        responsible: None,
+    };
+    for count in 1..=3 {
+        assert_eq!(
+            pg::report_outcome(&pool, id, TENANT, &failure)
+                .await
+                .unwrap(),
+            pg::Reported::VersuchNotiert {
+                sperrversuche: count
+            }
+        );
+    }
+    if let pg::Outcome::Failed { endgueltig, .. } = &mut failure {
+        *endgueltig = true;
+    }
+    assert_eq!(
+        pg::report_outcome(&pool, id, TENANT, &failure)
+            .await
+            .unwrap(),
+        pg::Reported::InvalidStatusCode
+    );
+    if let pg::Outcome::Failed {
+        pruefschritt_code, ..
+    } = &mut failure
+    {
+        *pruefschritt_code = Some("A02");
+    }
+    assert_eq!(
+        pg::report_outcome(&pool, id, TENANT, &failure)
+            .await
+            .unwrap(),
+        pg::Reported::Recorded {
+            iftsta_queued: true
+        }
+    );
+    let row = pg::fetch_order_pg(&pool, id, TENANT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.sperrversuche, 4);
 }
 
 /// A legal or factual impossibility (Kap. 3.5.1.2 Nr. 5: „gerichtliche Verfügung",
@@ -1159,7 +1220,7 @@ async fn the_iftsta_reaches_makod_once_after_an_outage_or_escalates() {
         processd::sperr::iftsta_worker(pool.clone(), up, key.clone()).with_config(fast.clone());
     worker.flush_once().await.unwrap();
     worker.flush_once().await.unwrap();
-    assert_eq!(seen.lock().unwrap().len(), 1, "one IFTSTA on the wire");
+    assert_eq!(seen.lock().unwrap().len(), 1, "one field report to makod");
     assert_eq!(
         seen.lock().unwrap()[0]["command"],
         mako_markt::commands::GPKE_SPERRUNG_BESTAETIGEN

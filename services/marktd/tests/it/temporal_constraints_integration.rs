@@ -10,24 +10,14 @@
 //!
 //! These tests pin that the database refuses the overlap outright.
 //!
-//! ```bash
-//! PostgreSQL is self-managed via testcontainers (only a Docker daemon is
-//! required); tests skip gracefully when Docker is unavailable:
-//!
-//! just test-marktd-db
-//! ```
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
+//! Run with Docker via `just test-marktd-db`.
 
 use sqlx::PgPool;
 
 const SCHEMA: &str = include_str!("../../migrations/0001_initial.sql");
 
-async fn test_pool() -> Option<(PgPool, PgContainer)> {
-    let (url, container) = pg_container().await?;
-    let pool = PgPool::connect(&url).await.ok()?;
+async fn test_pool() -> crate::postgres_fixture::Database {
+    let (pool, container) = crate::postgres_fixture::postgres(4).await;
     sqlx::raw_sql(SCHEMA)
         .execute(&pool)
         .await
@@ -35,7 +25,7 @@ async fn test_pool() -> Option<(PgPool, PgContainer)> {
     mako_service::outbox::ensure_schema(&pool)
         .await
         .expect("outbox schema");
-    Some((pool, container))
+    (pool, container)
 }
 
 /// Seed a MaLo so the `rollenzuordnungen` foreign key is satisfiable.
@@ -50,9 +40,7 @@ async fn seed_malo(pool: &PgPool, malo_id: &str) {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_malo_cannot_have_two_netzbetreiber_on_the_same_day() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let malo = "51238696012";
     seed_malo(&pool, malo).await;
 
@@ -109,9 +97,7 @@ async fn a_malo_cannot_have_two_netzbetreiber_on_the_same_day() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_melo_cannot_have_two_messstellenbetreiber_on_the_same_day() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let melo = "DE0001112223334445556667778889990";
     sqlx::query("INSERT INTO melo (melo_id, data) VALUES ($1, '{}'::jsonb)")
         .bind(melo)
@@ -148,9 +134,7 @@ async fn a_melo_cannot_have_two_messstellenbetreiber_on_the_same_day() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_netzbetreiber_cannot_publish_two_price_sheets_valid_on_one_day() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
 
     sqlx::query(
         "INSERT INTO preisblaetter (nb_mp_id, valid_from, valid_to, data)
@@ -185,9 +169,7 @@ async fn a_netzbetreiber_cannot_publish_two_price_sheets_valid_on_one_day() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_open_started_price_sheet_exists_at_most_once_per_party() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
 
     sqlx::query(
         "INSERT INTO preisblaetter (nb_mp_id, valid_from, data)
@@ -218,9 +200,7 @@ async fn an_open_started_price_sheet_exists_at_most_once_per_party() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_tariff_window_must_be_a_real_interval() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     sqlx::query(
         "INSERT INTO zaehler_register
              (id, zaehler_id, tenant, bezeichnung, zaehlerauspraegung, einheit, valid_from)
@@ -303,9 +283,7 @@ async fn a_tariff_window_must_be_a_real_interval() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_strom_mehr_mindermengenpreise_are_keyed_by_month_alone() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     sqlx::query(
         "INSERT INTO mmm_preise_strom (price_month, mehr_ct_kwh, minder_ct_kwh, source)
          VALUES ('2026-07-01', 7.1234, 6.9876, 'bdew-csv')",
@@ -335,9 +313,7 @@ async fn the_strom_mehr_mindermengenpreise_are_keyed_by_month_alone() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_gas_mabis_zaehlpunkt_cannot_be_recorded() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     // MaBiS is the Marktregeln für die Bilanzkreisabrechnung *Strom*; Gas runs
     // under GaBi Gas and has no MaBiS-Zählpunkt. The CHECK admits 'STROM' only,
     // so the attempt fails at the schema rather than storing an assignment that
@@ -362,9 +338,7 @@ async fn the_tariff_zone_resolves_from_typed_weekday_and_wall_clock_columns() {
     use marktd::pg::PgZaehlzeitRepository;
     use time::macros::datetime;
 
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9900357000004";
 
     // HT Mon–Fri 06:00–22:00, NT Mon–Fri 22:00–06:00 — one row that wraps.
@@ -542,9 +516,7 @@ async fn overlapping_season_windows_resolve_to_the_instants_season() {
     use marktd::pg::PgZaehlzeitRepository;
     use time::macros::datetime;
 
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9900357000004";
     let (apr, okt) = (Some("04-01"), Some("10-01"));
     seed_register_with_windows(
@@ -620,9 +592,7 @@ async fn a_replaced_register_answers_for_the_time_before_its_replacement() {
     use marktd::pg::PgZaehlzeitRepository;
     use time::macros::datetime;
 
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9900357000004";
     let old = Some("2026-10-01");
     seed_register_with_windows(
@@ -699,9 +669,7 @@ async fn a_replaced_register_answers_for_the_time_before_its_replacement() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn contradictory_sharing_master_data_is_refused_with_the_problem_body() {
     use axum::response::IntoResponse as _;
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let tenant = "9900357000004";
     let malo = "51238696012";
     let melo = "DE0001112223334445556667778889990";
@@ -763,9 +731,6 @@ async fn contradictory_sharing_master_data_is_refused_with_the_problem_body() {
     );
 }
 
-/// The Postgres container guard a test holds until it ends — dropping it removes
-/// the container (testcontainers cleans up on `Drop`; no leak, no external reaper).
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
 /// The Netznutzungsvertrag names its own Netznutzer, and says what kind of
 /// party that is.
 ///
@@ -778,9 +743,7 @@ type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgr
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_netznutzungsvertrag_records_who_the_netznutzer_is() {
-    let Some((pool, _pg)) = test_pool().await else {
-        return;
-    };
+    let (pool, _pg) = test_pool().await;
     let malo = "51238696012";
     seed_malo(&pool, malo).await;
 
@@ -828,18 +791,153 @@ async fn a_netznutzungsvertrag_records_who_the_netznutzer_is() {
     );
 }
 
-/// Start a fresh throwaway `postgres:17-alpine` and return its URL plus the
-/// container guard. `None` when Docker is unavailable (tests skip gracefully).
-async fn pg_container() -> Option<(String, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
+/// fristen-and-deadlines/SR-030 and fristen-and-deadlines/SR-037 — the first origin freezes every owed recipient.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn formula_revisions_and_assignments_freeze_the_dated_bundle() {
+    use axum::{Extension, body::Bytes, http::HeaderMap};
+    use marktd::handlers::{
+        Tenant,
+        formula::{EdmdSecret, receive_revision},
+    };
+    use marktd::pg::PgMeloMsbRepository;
+    use time::macros::date;
+    let (pool, _database) = test_pool().await;
+    let tenant = "formula-grid";
+    let malo = "51238696012";
+    let other = "51238696781";
+    let melos = [
+        "DE0001112223334445556667778889990",
+        "DE0001112223334445556667778889991",
+    ];
+    let role_a = "9900357000004";
+    let role_b = "9900012345678";
+    let registry = PgMeloMsbRepository::new(pool.clone());
+    for (melo, msb) in melos.into_iter().zip([role_a, role_b]) {
+        sqlx::query("INSERT INTO melo(melo_id,data) VALUES($1,'{}')")
+            .bind(melo)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for location in [malo, other] {
+            sqlx::query("INSERT INTO lokationszuordnungen(tenant,von_id,von_typ,nach_id,nach_typ,valid_from) VALUES($1,$2,'MELO',$3,'MALO',$4)")
+                .bind(tenant).bind(melo).bind(location).bind(date!(2020-01-01)).execute(&pool).await.unwrap();
+        }
+        registry
+            .assign_msb(tenant, melo, msb, date!(2020 - 01 - 01))
+            .await
+            .unwrap();
+    }
+    let formula = |location: &str| {
+        mako_service::CloudEvent::new(
+            mako_service::source("edmd", tenant),
+            mako_events::messwert::FORMULA_CHANGED,
+            location,
+            serde_json::json!({"virtual_malo_id":location,"gueltig_ab":"2020-01-01","gueltig_bis":null,"status":"Z40","ergebnis_schritt":1,"bestandteile":[]}),
+        )
+    };
+    async fn publish(tenant: &str, pool: &PgPool, ce: &mako_service::CloudEvent) {
+        let wire = serde_json::to_vec(ce).unwrap();
+        let signed = mako_service::webhook::headers(
+            b"signing-key",
+            &ce.id,
+            time::OffsetDateTime::now_utc().unix_timestamp(),
+            &wire,
+        )
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        for (name, value) in signed {
+            headers.insert(name, value.parse().unwrap());
+        }
+        receive_revision(
+            Extension(EdmdSecret(Some("signing-key".into()))),
+            Extension(Tenant(tenant.to_owned())),
+            Extension(pool.clone()),
+            headers,
+            Bytes::from(wire),
+        )
         .await
-        .ok()?;
-    let port = container.get_host_port_ipv4(5432).await.ok()?;
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    Some((url, container))
+        .expect("signed immutable revision");
+    }
+    let first = formula(malo);
+    let second = formula(other);
+    for secret in [None, Some("signing-key".to_owned())] {
+        let refusal = receive_revision(
+            Extension(EdmdSecret(secret)),
+            Extension(Tenant(tenant.to_owned())),
+            Extension(pool.clone()),
+            HeaderMap::new(),
+            Bytes::from(serde_json::to_vec(&first).unwrap()),
+        )
+        .await
+        .expect_err("a formula revision requires a configured signer and its signature");
+        assert_eq!(refusal.status(), axum::http::StatusCode::UNAUTHORIZED);
+    }
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM formula_revisions WHERE tenant=$1")
+        .bind(tenant)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+    publish(tenant, &pool, &second).await;
+    publish(tenant, &pool, &first).await;
+    publish(tenant, &pool, &second).await;
+    publish(tenant, &pool, &second).await;
+    let pairs: Vec<(String, String)> = sqlx::query_as("SELECT r.location_id,d.msb_mp_id FROM formula_obligations d
+        JOIN formula_revisions r USING(tenant,revision_id) WHERE d.tenant=$1 AND d.origin_id=$2 ORDER BY 1,2")
+        .bind(tenant).bind(uuid::Uuid::parse_str(&second.id).unwrap()).fetch_all(&pool).await.unwrap();
+    assert_eq!(pairs.len(), 4);
+    for location in [malo, other] {
+        for msb in [role_a, role_b] {
+            assert!(pairs.contains(&(location.into(), msb.into())));
+        }
+    }
+    let replacement = "4012345000023";
+    registry
+        .assign_msb(tenant, melos[1], replacement, mako_fristen::heute())
+        .await
+        .unwrap();
+    registry
+        .assign_msb(tenant, melos[1], replacement, mako_fristen::heute())
+        .await
+        .unwrap();
+    let new_assignments: Vec<String> = sqlx::query_scalar("SELECT d.msb_mp_id FROM formula_obligations d
+        JOIN formula_origins o USING(tenant,origin_id) WHERE o.origin='msb_assignment' AND d.tenant=$1")
+        .bind(tenant).fetch_all(&pool).await.unwrap();
+    assert_eq!(new_assignments, vec![replacement, replacement]);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM formula_obligations WHERE tenant=$1")
+            .bind(tenant)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        8
+    );
+    let topology = marktd::pg::PgLokationszuordnungRepository::new(pool.clone());
+    let create_edge = || {
+        topology.upsert_edge(
+            tenant,
+            malo,
+            mako_markt::domain::Lokationstyp::Malo,
+            "DE0001112223334445556667778889992",
+            mako_markt::domain::Lokationstyp::Melo,
+            Some(mako_fristen::heute()),
+            None,
+            serde_json::json!({}),
+        )
+    };
+    create_edge().await.unwrap();
+    create_edge().await.unwrap();
+    let obligations: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM formula_obligations o JOIN formula_origins t USING(tenant,origin_id)
+        WHERE o.tenant=$1 AND t.origin='bundle_change'",
+    )
+    .bind(tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        obligations, 4,
+        "a changed bundle sends both formulas to the two MSBs once"
+    );
 }

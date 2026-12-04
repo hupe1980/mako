@@ -31,5 +31,5 @@
     "lf_mp_id",
     "note"
   ],
-  "$id": "https://hupe1980.github.io/mako/schemas/events/de.mako.sperr.storniert.json"
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.sperr.storniert.json"
 }

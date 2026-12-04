@@ -13,6 +13,8 @@
 
 // ── GPKE (electricity supplier processes) ─────────────────────────────────────
 
+/// NB: issue the confirmed Berechnungsformel to its recipient.
+pub const GPKE_BERECHNUNGSFORMEL_ERFASSEN: &str = "gpke.berechnungsformel.erfassen";
 /// LF: initiate a Lieferbeginn Anmeldung (UTILMD 55001).
 pub const GPKE_LIEFERBEGINN_ANMELDEN: &str = "gpke.lieferbeginn.anmelden";
 /// NB: confirm an inbound Lieferbeginn Anmeldung (UTILMD 55002 / 55078).
@@ -104,6 +106,8 @@ pub const GPKE_MSB_ZUORDNUNG_BEENDEN: &str = "gpke.msb-zuordnung.beenden";
 pub const GPKE_SPERRUNG_BEAUFTRAGEN: &str = "gpke.sperrung.beauftragen";
 /// LF → NB: order the Entsperrung of a sperred Marktlokation (ORDERS 17117).
 pub const GPKE_ENTSPERRUNG_BEAUFTRAGEN: &str = "gpke.entsperrung.beauftragen";
+/// LF → NB: cancel an addressed supplier order (ORDCHG 39000).
+pub const GPKE_SPERRUNG_STORNIEREN: &str = "gpke.sperrung.stornieren";
 /// NB: report a Sperrauftrag as carried out (IFTSTA on the 17115 process).
 pub const GPKE_SPERRUNG_BESTAETIGEN: &str = "gpke.sperrung.bestaetigen";
 /// NB: report a Sperrauftrag as not carried out (IFTSTA on the 17115 process).
@@ -324,6 +328,19 @@ pub const WIM_GERAETEWECHSELABSICHT_ANZEIGEN: &str = "wim.geraetewechselabsicht.
 /// MSBN: order the offered devices (ORDERS 17001) from the MSBA.
 pub const WIM_GERAETEUEBERNAHME_BESTELLEN: &str = "wim.geraeteuebernahme.bestellen";
 
+/// Modell-2 registration request.
+pub const EMOB_REGISTRATION_REQUEST: &str = "emob.registration.request";
+/// Modell-2 registration answer.
+pub const EMOB_REGISTRATION_ANSWER: &str = "emob.registration.answer";
+/// Modell-2 assignment-end request.
+pub const EMOB_ASSIGNMENT_END_REQUEST: &str = "emob.assignment-end.request";
+/// Modell-2 assignment-end answer.
+pub const EMOB_ASSIGNMENT_END_ANSWER: &str = "emob.assignment-end.answer";
+/// Modell-2 deregistration request.
+pub const EMOB_DEREGISTRATION_REQUEST: &str = "emob.deregistration.request";
+/// Modell-2 deregistration answer.
+pub const EMOB_DEREGISTRATION_ANSWER: &str = "emob.deregistration.answer";
+
 // ── MaBiS Clearingverfahren ───────────────────────────────────────────────────
 
 /// Answer a `MaBiS` Clearingliste with a **Korrekturliste** — one entry per
@@ -356,6 +373,7 @@ pub const DISPATCHED_BY_SERVICES: &[&str] = &[
     GPKE_EOG_ANMELDEN,
     GPKE_EOG_BESTAETIGEN,
     GPKE_EOG_ABLEHNEN,
+    GPKE_BERECHNUNGSFORMEL_ERFASSEN,
     GPKE_LIEFERBEGINN_BESTAETIGEN,
     GPKE_LIEFERBEGINN_ABLEHNEN,
     GPKE_NEUANLAGE_BESTAETIGEN,
@@ -419,6 +437,7 @@ pub const DISPATCHED_BY_SERVICES: &[&str] = &[
     MABIS_SUMMENZEITREIHE_UEBERMITTELN,
     GPKE_SPERRUNG_BEAUFTRAGEN,
     GPKE_ENTSPERRUNG_BEAUFTRAGEN,
+    GPKE_SPERRUNG_STORNIEREN,
     GPKE_SPERRUNG_BESTAETIGEN,
     GPKE_SPERRUNG_FEHLGESCHLAGEN,
     GELI_EOG_ANMELDEN,
@@ -445,6 +464,12 @@ pub const DISPATCHED_BY_SERVICES: &[&str] = &[
     WIM_TECHNIK_AENDERUNG_BESTELLEN,
     WIM_GERAETEWECHSELABSICHT_ANZEIGEN,
     WIM_GERAETEUEBERNAHME_BESTELLEN,
+    EMOB_REGISTRATION_REQUEST,
+    EMOB_REGISTRATION_ANSWER,
+    EMOB_ASSIGNMENT_END_REQUEST,
+    EMOB_ASSIGNMENT_END_ANSWER,
+    EMOB_DEREGISTRATION_REQUEST,
+    EMOB_DEREGISTRATION_ANSWER,
 ];
 
 /// Every command an approval-queue entry (a Freigabe) dispatches when a
@@ -968,8 +993,9 @@ pub struct GpkeNeuanlageAnmelden {
 pub struct Tranchengroesse {
     /// The Produkteigenschaft.
     pub art: String,
-    /// Its value — on `prozent` the share in per cent.
-    pub wert: String,
+    /// Percentage for `prozent`, one TR-ID for `technische_ressourcen`, absent for `aufteilungsfaktor`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wert: Option<String>,
 }
 
 /// The body of [`GPKE_NEUANLAGE_BESTAETIGEN`] and [`GPKE_NEUANLAGE_ABLEHNEN`] —
@@ -1065,6 +1091,52 @@ pub struct AntwortMesslokation {
     pub melo_id: String,
     /// The Messstellenbetreiber of this Messlokation.
     pub msb: AntwortMsb,
+}
+
+impl AntwortMesslokation {
+    /// Build the metering assignment the NB records on the application date (UTILMD AHB Strom 2.2, chap. 8.2–8.3, pp. 77–79, 91–95).
+    ///
+    /// # Errors
+    /// Names missing MSB, role, legal basis or gMSB evidence.
+    #[must_use = "unresolved metering evidence prevents the confirmation"]
+    pub fn from_dated_assignment(
+        melo: &crate::utilmd_stammdaten::MesslokationStammdaten,
+    ) -> Result<Self, crate::error::MdmError> {
+        use crate::utilmd_stammdaten::{MsbGrundlage, MsbRolle};
+        let missing = |field: &str| crate::error::MdmError::Unprocessable {
+            reason: format!(
+                "Messlokation {} has no {field} on the assignment date",
+                melo.melo_id
+            ),
+        };
+        let meter = melo
+            .messstellenbetrieb
+            .as_ref()
+            .ok_or_else(|| missing("MSB"))?;
+        let rolle = match meter.rolle.ok_or_else(|| missing("MSB role"))? {
+            MsbRolle::Grundzustaendig => "Z39",
+            MsbRolle::Wettbewerblich => "Z40",
+            MsbRolle::Auffang => "Z41",
+        };
+        let grundlage = match meter.grundlage.ok_or_else(|| missing("MSB legal basis"))? {
+            MsbGrundlage::Vertrag => "Z19",
+            MsbGrundlage::Weiterverpflichtung => "Z20",
+        };
+        let gmsb_mp_id = meter
+            .gmsb_mp_id
+            .as_ref()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| missing("gMSB"))?;
+        Ok(Self {
+            melo_id: melo.melo_id.clone(),
+            msb: AntwortMsb {
+                mp_id: meter.msb_mp_id.clone(),
+                rolle: rolle.into(),
+                grundlage: grundlage.into(),
+                gmsb_mp_id: gmsb_mp_id.clone(),
+            },
+        })
+    }
 }
 
 impl GeliLieferbeginnAnmelden {

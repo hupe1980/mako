@@ -43,18 +43,11 @@
 //! Dokumentennummer (`BGM` DE 1004): the ORDRSP 19101 in `SG1 RFF+ON`
 //! (ORDRSP AHB 1.1b Kap. 4.1.2, Hinweis \[521\] „Wert aus BGM+Z14 … DE1004 der
 //! ORDERS"), the UTILMD answer in `SG6 RFF+AAV` „Nummer der Anfrage" (UTILMD
-//! AHB Strom 2.2 Kap. 9.5). The UTILMD's first `LOC` is the Netzlokation, so
-//! a key read from it would never meet the Anfrage — the process is keyed on
-//! the Anfrage-Nummer.
+//! AHB Strom 2.2 Kap. 9.5, S. 605). The UTILMD's first `LOC` is the Netzlokation, so
+//! each side uses the original parties and document number to match the request.
 //!
-//! The Anfragender chooses that number, so it is unique only among the
-//! Anfragen of one sender, and the two sides are keyed apart:
-//! [`anfragender_key`] holds the number this party issued,
-//! [`netzbetreiber_key`] the number together with the Anfragender's MP-ID.
-//! Two Anfragender sending the same number reach two NB processes, and a
-//! deployment that is LF and NB at once holds its own sent Anfrage and the
-//! received copy of it as two processes — on one key the received 17132 would
-//! meet the open `Angefragt` process and be refused.
+//! [`anfragender_key`] and [`netzbetreiber_key`] distinguish the two copies
+//! addressed by the same sender, recipient and document number.
 //!
 //! # The outbound legs
 //!
@@ -63,7 +56,7 @@
 //! ORDERS AHB 1.1b Kap. 4.1.1.1, S. 8), the UTILMD answer (`BGM+E44`,
 //! `SG4 STS+7` with the PID's Transaktionsgrund, `SG6 RFF+AAV` the
 //! Anfrage-Nummer — UTILMD AHB Strom 2.2,
-//! konsolidierte Lesefassung 29.06.2026, Kap. 9.5, S. 599) and the ORDRSP
+//! konsolidierte Lesefassung 29.06.2026, Kap. 9.5, S. 599–600, 605) and the ORDRSP
 //! 19101 (`BGM+Z14`, `SG1 RFF+ON` the Anfrage-Nummer, `SG2 AJT` the code with
 //! its EBD — ORDRSP AHB 1.1b Kap. 4.1.2). The Stammdaten of the answer are
 //! the NB's record of the Lokationsbündel, which the NB's boundary reads
@@ -123,17 +116,16 @@ pub const BGM_ANFRAGE_STAMMDATEN: &str = "Z14";
 /// `BGM` DE 1001 of the UTILMD answers — UTILMD AHB Strom 2.2 Kap. 9.5.
 pub const BGM_ANTWORT: &str = "E44";
 
-/// Correlation key of the Anfragender's process: the Anfrage-Nummer it issued.
+/// The sent request identified by its original parties and ORDERS document number.
 #[must_use]
-pub fn anfragender_key(anfrage_nummer: &str) -> String {
-    format!("gda-anfrage:{anfrage_nummer}")
+pub fn anfragender_key(anfragender: &str, netzbetreiber: &str, anfrage_nummer: &str) -> String {
+    format!("gda-anfrage:{anfragender}:{netzbetreiber}:{anfrage_nummer}")
 }
 
-/// Correlation key of the NB's process: the Anfragender's MP-ID and its
-/// Anfrage-Nummer, which is unique only among that sender's Anfragen.
+/// The received copy of the addressed ORDERS.
 #[must_use]
-pub fn netzbetreiber_key(anfragender: &str, anfrage_nummer: &str) -> String {
-    format!("gda-eingang:{anfragender}:{anfrage_nummer}")
+pub fn netzbetreiber_key(anfragender: &str, netzbetreiber: &str, anfrage_nummer: &str) -> String {
+    format!("gda-eingang:{anfragender}:{netzbetreiber}:{anfrage_nummer}")
 }
 
 /// The `SG4 STS+7` Transaktionsgrund of a UTILMD answer — UTILMD AHB Strom 2.2
@@ -203,6 +195,9 @@ pub struct GdaAnfrage {
     pub lokation_id: String,
     /// The Anfrage-Nummer — the 17132's `BGM` DE 1004.
     pub anfrage_nummer: MessageRef,
+    /// Business content of the received ORDERS, independent of its transport references.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received_order_digest: Option<String>,
 }
 
 // ── Events ────────────────────────────────────────────────────────────────────
@@ -213,6 +208,8 @@ pub struct GdaAnfrage {
 pub enum GdaEvent {
     /// This party (LF / MSB) sent the ORDERS 17132.
     AnfrageGesendet {
+        /// The role under which the order was issued.
+        rolle: Anfragender,
         /// ORDERS PID — 17132.
         pid: Pruefidentifikator,
         /// The Anfrage.
@@ -225,6 +222,13 @@ pub enum GdaEvent {
         /// The Anfrage.
         anfrage: GdaAnfrage,
         /// Interchange reference of the inbound ORDERS.
+        message_ref: MessageRef,
+    },
+    /// A further delivery of the identical ORDERS.
+    Redelivered {
+        /// PID of the received order.
+        pid: Pruefidentifikator,
+        /// UNH of this delivery.
         message_ref: MessageRef,
     },
     /// The inbound 17132 failed AHB validation; the APERAK answers it, not
@@ -284,6 +288,7 @@ impl EventPayload for GdaEvent {
         match self {
             Self::AnfrageGesendet { .. } => "GdaAnfrageGesendet",
             Self::AnfrageEingegangen { .. } => "GdaAnfrageEingegangen",
+            Self::Redelivered { .. } => "GdaRedelivered",
             Self::AnfrageUngueltig { .. } => "GdaAnfrageUngueltig",
             Self::AntwortGesendet { .. } => "GdaAntwortGesendet",
             Self::AblehnungGesendet { .. } => "GdaAblehnungGesendet",
@@ -302,7 +307,8 @@ impl EventPayload for GdaEvent {
             })
         };
         match self {
-            Self::AnfrageGesendet { pid, anfrage } => {
+            Self::Redelivered { pid, message_ref } => stated(Richtung::Eingang, pid, message_ref),
+            Self::AnfrageGesendet { pid, anfrage, .. } => {
                 stated(Richtung::Ausgang, pid, &anfrage.anfrage_nummer)
             }
             Self::AnfrageEingegangen {
@@ -359,7 +365,12 @@ pub enum GdaState {
     #[default]
     New,
     /// Anfragender side: the 17132 is out, the NB's answer is awaited.
-    Angefragt(GdaAnfrage),
+    Angefragt {
+        /// The sent ORDERS.
+        anfrage: GdaAnfrage,
+        /// Determines which reply can settle the request.
+        rolle: Anfragender,
+    },
     /// NB side: the 17132 arrived and passed validation; the answer is owed.
     Offen(GdaAnfrage),
     /// The NB answered with the Stammdaten.
@@ -409,7 +420,7 @@ impl GdaState {
     pub fn status_str(&self) -> &'static str {
         match self {
             Self::New => "New",
-            Self::Angefragt(_) => "Angefragt",
+            Self::Angefragt { .. } => "Angefragt",
             Self::Offen(_) => "Offen",
             Self::Beantwortet { .. } => "Beantwortet",
             Self::Abgelehnt { .. } => "Abgelehnt",
@@ -428,10 +439,10 @@ impl GdaState {
     }
 }
 
-/// An Anfrage holds its key while it waits for its answer, on either side.
+/// The original stays addressable after settlement so a late reply cannot reach a new request.
 impl mako_engine::workflow::OccupiesBusinessKey for GdaState {
     fn occupies_business_key(&self) -> bool {
-        matches!(self.offen(), Self::Angefragt(_) | Self::Offen(_))
+        !matches!(self, Self::New)
     }
 }
 
@@ -442,6 +453,8 @@ impl mako_engine::workflow::OccupiesBusinessKey for GdaState {
 pub enum GdaCommand {
     /// Anfragender: send the ORDERS 17132 and record it.
     SendAnfrage {
+        /// The role under which the order is issued.
+        rolle: Anfragender,
         /// The Anfrage.
         anfrage: GdaAnfrage,
     },
@@ -630,22 +643,29 @@ impl Workflow for GpkeGeschaeftsdatenanfrageWorkflow {
 
     fn apply(state: Self::State, event: &Self::Event) -> Self::State {
         // A lapsed window leaves the process waiting where it was.
-        let state = match state {
-            GdaState::FristAbgelaufen { offen, .. } => *offen,
-            other => other,
+        let state = match (state, event) {
+            (state, GdaEvent::Redelivered { .. }) => state,
+            (GdaState::FristAbgelaufen { offen, .. }, _) => *offen,
+            (other, _) => other,
         };
         match event {
-            GdaEvent::AnfrageGesendet { anfrage, .. } => GdaState::Angefragt(anfrage.clone()),
+            GdaEvent::Redelivered { .. } => state,
+            GdaEvent::AnfrageGesendet { anfrage, rolle, .. } => GdaState::Angefragt {
+                anfrage: anfrage.clone(),
+                rolle: *rolle,
+            },
             GdaEvent::AnfrageEingegangen { anfrage, .. } => GdaState::Offen(anfrage.clone()),
             GdaEvent::AnfrageUngueltig { reason } => GdaState::Ungueltig {
                 reason: reason.clone(),
             },
             GdaEvent::AntwortGesendet { antwort_pid, .. }
             | GdaEvent::AntwortErhalten { antwort_pid, .. } => match state {
-                GdaState::Offen(anfrage) | GdaState::Angefragt(anfrage) => GdaState::Beantwortet {
-                    anfrage,
-                    antwort_pid: *antwort_pid,
-                },
+                GdaState::Offen(anfrage) | GdaState::Angefragt { anfrage, .. } => {
+                    GdaState::Beantwortet {
+                        anfrage,
+                        antwort_pid: *antwort_pid,
+                    }
+                }
                 other => other,
             },
             GdaEvent::AblehnungGesendet { antwortcode, .. } => match state {
@@ -656,7 +676,7 @@ impl Workflow for GpkeGeschaeftsdatenanfrageWorkflow {
                 other => other,
             },
             GdaEvent::AblehnungErhalten { antwortcode, .. } => match state {
-                GdaState::Angefragt(anfrage) => GdaState::Abgelehnt {
+                GdaState::Angefragt { anfrage, .. } => GdaState::Abgelehnt {
                     anfrage,
                     antwortcode: antwortcode.clone(),
                 },
@@ -680,13 +700,14 @@ impl Workflow for GpkeGeschaeftsdatenanfrageWorkflow {
         let lapsed = state;
         let state = state.offen();
         match command {
-            GdaCommand::SendAnfrage { anfrage } => {
+            GdaCommand::SendAnfrage { anfrage, rolle } => {
                 if !matches!(state, GdaState::New) {
                     return Err(WorkflowError::invalid_state("New", state.status_str()));
                 }
                 let outbox = vec![anfrage_outbox(&anfrage).caused_by(0)];
                 Ok(WorkflowOutput::with_outbox(
                     vec![GdaEvent::AnfrageGesendet {
+                        rolle,
                         pid: ANFRAGE_PID,
                         anfrage,
                     }],
@@ -700,10 +721,28 @@ impl Workflow for GpkeGeschaeftsdatenanfrageWorkflow {
                 validation_passed,
                 validation_errors,
             } => {
-                if !matches!(state, GdaState::New) {
-                    return Err(WorkflowError::invalid_state("New", state.status_str()));
-                }
                 require_pid(pid, ANFRAGE_PID)?;
+                match state {
+                    GdaState::New => {}
+                    GdaState::Offen(original)
+                    | GdaState::Beantwortet {
+                        anfrage: original, ..
+                    }
+                    | GdaState::Abgelehnt {
+                        anfrage: original, ..
+                    } if validation_passed
+                        && anfrage.received_order_digest.is_some()
+                        && original == &anfrage =>
+                    {
+                        return Ok(vec![GdaEvent::Redelivered { pid, message_ref }].into());
+                    }
+                    _ => {
+                        return Err(WorkflowError::invalid_state(
+                            "New or identical received ORDERS",
+                            state.status_str(),
+                        ));
+                    }
+                }
                 let mut events = vec![GdaEvent::AnfrageEingegangen {
                     pid,
                     anfrage,
@@ -787,13 +826,18 @@ impl Workflow for GpkeGeschaeftsdatenanfrageWorkflow {
                 antwort_pid,
                 message_ref,
             } => {
-                if !matches!(state, GdaState::Angefragt(_)) {
+                let GdaState::Angefragt { rolle, .. } = state else {
                     return Err(WorkflowError::invalid_state(
                         "Angefragt",
                         state.status_str(),
                     ));
-                }
+                };
                 require_antwort_pid(antwort_pid)?;
+                if (*rolle == Anfragender::Msb) != (antwort_pid.as_u32() == 55_060) {
+                    return Err(WorkflowError::rejected(format!(
+                        "PID {antwort_pid} does not answer a {rolle:?} request"
+                    )));
+                }
                 Ok(vec![GdaEvent::AntwortErhalten {
                     antwort_pid,
                     message_ref,
@@ -806,13 +850,23 @@ impl Workflow for GpkeGeschaeftsdatenanfrageWorkflow {
                 codeliste,
                 message_ref,
             } => {
-                if !matches!(state, GdaState::Angefragt(_)) {
+                let GdaState::Angefragt { rolle, .. } = state else {
                     return Err(WorkflowError::invalid_state(
                         "Angefragt",
                         state.status_str(),
                     ));
-                }
+                };
                 require_pid(pid, ABLEHNUNG_PID)?;
+                if codeliste.as_deref() != Some(rolle.codeliste())
+                    || !antwortcode
+                        .as_deref()
+                        .is_some_and(|code| rolle.ablehnungscodes().contains(&code))
+                {
+                    return Err(WorkflowError::rejected(format!(
+                        "the refusal must name an Ablehnungscode from {}",
+                        rolle.codeliste()
+                    )));
+                }
                 Ok(vec![GdaEvent::AblehnungErhalten {
                     pid,
                     antwortcode,
@@ -847,6 +901,7 @@ mod tests {
             netzbetreiber: MarktpartnerCode::new("9900000000002"),
             lokation_id: "51238696012".into(),
             anfrage_nummer: MessageRef::new("GDA-0001"),
+            received_order_digest: None,
         }
     }
 
@@ -897,10 +952,13 @@ mod tests {
         }
     }
 
-    fn angefragt() -> GdaState {
+    fn angefragt(rolle: Anfragender) -> GdaState {
         run(
             GdaState::New,
-            GdaCommand::SendAnfrage { anfrage: anfrage() },
+            GdaCommand::SendAnfrage {
+                anfrage: anfrage(),
+                rolle,
+            },
         )
         .unwrap()
     }
@@ -934,7 +992,10 @@ mod tests {
     fn the_anfrage_queues_the_orders_17132() {
         let out = GpkeGeschaeftsdatenanfrageWorkflow::handle(
             &GdaState::New,
-            GdaCommand::SendAnfrage { anfrage: anfrage() },
+            GdaCommand::SendAnfrage {
+                anfrage: anfrage(),
+                rolle: Anfragender::Lf,
+            },
         )
         .unwrap();
         assert_eq!(out.outbox.len(), 1);
@@ -977,12 +1038,12 @@ mod tests {
     #[test]
     fn the_two_sides_are_keyed_apart() {
         assert_ne!(
-            anfragender_key("X"),
-            netzbetreiber_key("9900000000001", "X")
+            anfragender_key("9900000000001", "9900357000004", "X"),
+            netzbetreiber_key("9900000000001", "9900357000004", "X")
         );
         assert_ne!(
-            netzbetreiber_key("9900000000001", "X"),
-            netzbetreiber_key("9900000000003", "X")
+            netzbetreiber_key("9900000000001", "9900357000004", "X"),
+            netzbetreiber_key("9900000000003", "9900357000004", "X")
         );
     }
 
@@ -1122,7 +1183,11 @@ mod tests {
     fn anfragender_resumes_on_each_utilmd_answer() {
         for answer in ANTWORT_PIDS {
             let state = run(
-                angefragt(),
+                angefragt(if *answer == 55_060 {
+                    Anfragender::Msb
+                } else {
+                    Anfragender::Lf
+                }),
                 GdaCommand::ReceiveAntwort {
                     antwort_pid: pid(*answer),
                     message_ref: MessageRef::new("UTILMD-1"),
@@ -1134,9 +1199,41 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_for_another_role_keeps_the_request_open() {
+        for (role, other_pid, other_list) in [
+            (Anfragender::Lf, 55_060, "E_0443"),
+            (Anfragender::Msb, 55_035, "E_0441"),
+        ] {
+            let open = angefragt(role);
+            assert!(
+                run(
+                    open.clone(),
+                    GdaCommand::ReceiveAntwort {
+                        antwort_pid: pid(other_pid),
+                        message_ref: MessageRef::new("U")
+                    }
+                )
+                .is_err()
+            );
+            assert!(
+                run(
+                    open,
+                    GdaCommand::ReceiveAblehnung {
+                        pid: ABLEHNUNG_PID,
+                        antwortcode: Some("A01".into()),
+                        codeliste: Some(other_list.into()),
+                        message_ref: MessageRef::new("O")
+                    }
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn anfragender_resumes_on_19101() {
         let state = run(
-            angefragt(),
+            angefragt(Anfragender::Msb),
             GdaCommand::ReceiveAblehnung {
                 pid: ABLEHNUNG_PID,
                 antwortcode: Some("A02".into()),
@@ -1180,7 +1277,7 @@ mod tests {
     #[test]
     fn deadline_on_the_anfragender_side_is_a_noop() {
         let out = GpkeGeschaeftsdatenanfrageWorkflow::handle(
-            &angefragt(),
+            &angefragt(Anfragender::Lf),
             GdaCommand::TimeoutExpired {
                 deadline_id: DeadlineId::new(),
                 label: ANTWORT_WINDOW_LABEL.into(),
@@ -1201,6 +1298,7 @@ mod tests {
         };
         assert_eq!(
             GdaEvent::AnfrageGesendet {
+                rolle: Anfragender::Lf,
                 pid: ANFRAGE_PID,
                 anfrage: anfrage(),
             }

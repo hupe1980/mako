@@ -78,5 +78,5 @@
     "wechsel",
     "netzbetreiber"
   ],
-  "$id": "https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.zuordnung.beendet.json"
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.zuordnung.beendet.json"
 }

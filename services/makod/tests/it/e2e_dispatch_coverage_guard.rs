@@ -167,15 +167,54 @@ fn fixture(pid: u32) -> Option<String> {
         .filter(|p| p.has_anwendungsfall(code))
         .max_by_key(|p| p.valid_from())?;
     let af = profile.anwendungsfall(pid)?;
-    let bytes = profile
-        .skeleton_interchange(
-            af,
-            &SkeletonParties {
-                sender: "4012345000023".to_owned(),
-                receiver: OWN_MP.to_owned(),
-            },
-        )
-        .ok()?;
+    let parties = SkeletonParties {
+        sender: "4012345000023".to_owned(),
+        receiver: OWN_MP.to_owned(),
+    };
+    // These columns name the EBD tree. The decision comes from the business case.
+    let decision = match pid {
+        21039 => Some(("E_0472", "A01")),
+        55239 => Some(("E_0510", "A01")),
+        55241 => Some(("E_0511", "A99")),
+        55243 => Some(("E_0512", "A99")),
+        55608 => Some(("E_0604", "A01")),
+        55609 => Some(("E_0604", "A99")),
+        _ => None,
+    };
+    let bytes = if let Some((tree, code)) = decision {
+        let mut seed = profile.skeleton(af, &parties);
+        // AHB Strom 2.2, chapter 8.7, pp. 146–147: ZW9 selects E_0604.
+        let skeleton_tree = if matches!(pid, 55608 | 55609) {
+            let case = seed
+                .iter_mut()
+                .find(|seg| seg.tag == "STS" && seg.component_str(0, 0) == Some("7"))
+                .unwrap();
+            case.elements[3] = edifact::Element::of(&["ZW9"]).into_owned();
+            "E_0603"
+        } else {
+            tree
+        };
+        let sts = seed
+            .iter_mut()
+            .find(|seg| seg.tag == "STS" && seg.component_str(2, 1) == Some(skeleton_tree))
+            .expect("the profile carries the selected decision tree");
+        sts.elements[2] = edifact::Element::of(&[code, tree]).into_owned();
+        // The affirmative answer supplies the LFN’s BK (GPKE Teil 2, chapter 2.4.2.3, step 2, p. 45).
+        if pid == 55608 {
+            let value = seed.iter_mut().find(|seg| seg.is("CAV", "ZV4")).unwrap();
+            value.elements[0] =
+                edifact::Element::of(&["ZV4", "", "", "11XBK-EEG------Q"]).into_owned();
+        }
+        let segments = profile.complete(&seed, af, &parties);
+        let message = edifact::segments_to_bytes(&segments).unwrap();
+        edi_energy::builders::InterchangeBuilder::new(&parties.sender, &parties.receiver, "1")
+            .transmission("261001", "0700")
+            .message(message)
+            .build()
+            .unwrap()
+    } else {
+        profile.skeleton_interchange(af, &parties).ok()?
+    };
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 

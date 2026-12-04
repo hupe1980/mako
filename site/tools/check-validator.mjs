@@ -16,6 +16,7 @@ const site = new URL("../", html.match(/data-wasm="([^"]+)"/)[1]);
 const price = await readFile(new URL("../../crates/edi-energy/tests/fixtures/pricat/valid/pid_27001_2_1.edi", import.meta.url), "utf8");
 const mixedPrice = await readFile(new URL("../../tools/mako-wasm/tests/fixtures/mixed-price-sheet.edi", import.meta.url), "utf8");
 const orders = await readFile(new URL("../../crates/edi-energy/tests/fixtures/orders/valid/beispiel_17132_bestellung.edi", import.meta.url), "utf8");
+const registration = await readFile(new URL("../../crates/edi-energy/tests/fixtures/utilmd/valid/beispiel_55001_lieferbeginn.edi", import.meta.url), "utf8");
 const marker = "<b>𝄞 Prüfstand</b>";
 
 async function exercise(browser, lang, colorScheme) {
@@ -67,6 +68,23 @@ async function exercise(browser, lang, colorScheme) {
       value => document.querySelector("#ps-status").textContent === value, expected,
     );
     const editor = page.locator("#ps-text");
+    await editor.fill(registration);
+    const registrationNote = page.locator(".ps-finding.is-hinweis").filter({ hasText: ui.unreadable }).first();
+    await registrationNote.waitFor();
+    assert.match(await registrationNote.textContent(), /\[\d+\]/);
+    await page.locator(".ps-verdict.is-ok").waitFor();
+    await editor.fill(registration.replace("11XBK-EEG------Q", "ABCDEFGHIJKLMNOPQR"));
+    const productValue = page.locator(".ps-finding").filter({ hasText: /FMT-55001-.*-CAV-7110-970/ });
+    await productValue.getByRole("button").click();
+    assert.equal(await page.locator(".ps-v:focus").textContent(), "ABCDEFGHIJKLMNOPQR");
+    await editor.fill(registration.replace("9991000002082", "UNKNOWN"));
+    const missingRow = page.locator(".ps-finding.is-hinweis").filter({ hasText: ui.missing_code_list_row }).filter({ hasText: "[40]" }).first();
+    await missingRow.waitFor();
+    await editor.fill(registration.replace("Berlin++10115+DE", "Berlin+++DE"));
+    await page.locator(".ps-finding").filter({ hasText: /AHB-55001-.*-NAD-3251-MISSING/ }).waitFor();
+    await editor.fill(registration.replace("Berlin++10115+DE", "Berlin+++US"));
+    await page.locator(".ps-finding.is-hinweis").filter({ hasText: ui.missing_code_list_row }).filter({ hasText: "[268]" }).first().waitFor();
+    await page.locator(".ps-verdict.is-ok").waitFor();
     const share = page.getByRole("button", { name: ui.share, exact: true });
     const dialog = page.getByRole("dialog", { name: ui.share_title });
     const chip = page.locator(".ps-chip-btn").first();

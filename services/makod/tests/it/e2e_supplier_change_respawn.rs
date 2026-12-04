@@ -1,15 +1,4 @@
-//! A second Anmeldung on a MaLo whose first was answered reaches a process of
-//! its own and is answered.
-//!
-//! `gpke-supplier-change` and `gpke-lf-abmeldung` key their processes on the
-//! MaLo, and the correlation index is append-only. Resuming on presence feeds
-//! the next Anmeldung — or the Lieferende 55004 that reuses the workflow name
-//! on the same MaLo — into the answered process, whose `ReceiveUtilmd` refuses
-//! anything but `New`, and the message dead-letters. The NB's answer is the
-//! last step of the Vorgang (BK6-24-174 GPKE Teil 2 Kap. 2.1.2 Prozessschritt
-//! 5/6, S. 21–22; Kap. 2.5.1.2 Nr. 2/3, S. 55), and the LF's answer to the
-//! Ankündigung 55007 is the last step of its process (Kap. 2.5.2.2 Nr. 2,
-//! S. 61): after it the MaLo is free.
+//! Each supplier transaction has its own process and remains discoverable by MaLo.
 
 use std::sync::Arc;
 
@@ -30,6 +19,15 @@ const MALO: &str = "51238696012";
 /// The newest profile's skeleton of `pid` from `sender` to `receiver`, naming
 /// [`MALO`].
 fn message(pid: u32, sender: &str, receiver: &str) -> edi_energy::AnyMessage {
+    message_with_reference(pid, sender, receiver, "ORIGINAL")
+}
+
+fn message_with_reference(
+    pid: u32,
+    sender: &str,
+    receiver: &str,
+    reference: &str,
+) -> edi_energy::AnyMessage {
     use edi_energy::profile::SkeletonParties;
     let code = edi_energy::Pruefidentifikator::new(pid).expect("five digits");
     let profile = edi_energy::ReleaseRegistry::global()
@@ -59,6 +57,13 @@ fn message(pid: u32, sender: &str, receiver: &str) -> edi_energy::AnyMessage {
             .find(['\'', ':', '+'])
             .expect("LOC is terminated");
     let wire = format!("{}{MALO}{}", &wire[..at], &wire[end..]);
+    let prefix = "IDE+24+";
+    let at = wire.find(prefix).expect("UTILMD transaction") + prefix.len();
+    let end = at
+        + wire[at..]
+            .find(['\'', ':', '+'])
+            .expect("end of transaction reference");
+    let wire = format!("{}{reference}{}", &wire[..at], &wire[end..]);
     edi_energy::parse(wire.as_bytes()).unwrap_or_else(|e| panic!("{pid} parses: {e}"))
 }
 
@@ -120,6 +125,7 @@ fn ablehnung() -> SupplierChangeCommand {
     SupplierChangeCommand::SendAntwort {
         antwort: mako_gpke::LfAntwort::ablehnung("A07", "E_0622"),
         obligations: vec![],
+        displacements: None,
         lfa_lieferende: None,
     }
 }
@@ -136,7 +142,17 @@ async fn a_second_anmeldung_after_an_answered_one_spawns_and_is_answered() {
         .await
         .expect("the NB answers the first Anmeldung");
 
-    let second = spawned(ingest(&dispatcher, wf, 55_001, LF_MP, NB_MP).await);
+    let second = spawned(
+        dispatcher
+            .dispatch(
+                &message_with_reference(55_001, LF_MP, NB_MP, "SECOND"),
+                wf,
+                55_001,
+                time::OffsetDateTime::now_utc(),
+            )
+            .await
+            .unwrap(),
+    );
     assert_ne!(first, second);
     let p = process::<GpkeSupplierChangeWorkflow>(&store, tenant, second).await;
     p.run(ablehnung(), RunOptions::system())
@@ -148,11 +164,9 @@ async fn a_second_anmeldung_after_an_answered_one_spawns_and_is_answered() {
     ));
 }
 
-/// While the first Anmeldung is still owed its answer the MaLo is held: a
-/// second one does not open a process beside it, so the NB's answer by MaLo
-/// still resolves to exactly one.
+/// An exact duplicate shares a transaction reference; a second application by the same LF has its own.
 #[tokio::test]
-async fn an_unanswered_anmeldung_still_holds_the_malo() {
+async fn competing_supplier_applications_have_distinct_market_references() {
     let (store, dispatcher, tenant) = dispatcher(NB_MP).await;
     let wf = "gpke-supplier-change";
     let first = spawned(ingest(&dispatcher, wf, 55_001, LF_MP, NB_MP).await);
@@ -166,7 +180,7 @@ async fn an_unanswered_anmeldung_still_holds_the_malo() {
         .await;
     assert!(
         !matches!(again, Ok(IngestOutcome::Spawned { .. })),
-        "an open Anmeldung must not be paralleled: {again:?}"
+        "the same LF transaction must not open another process: {again:?}"
     );
     let live: Vec<ProcessId> = store
         .as_process_registry()
@@ -178,6 +192,27 @@ async fn an_unanswered_anmeldung_still_holds_the_malo() {
         .map(|i| i.process_id)
         .collect();
     assert_eq!(live, vec![first]);
+    let second = spawned(
+        dispatcher
+            .dispatch(
+                &message_with_reference(55_001, LF_MP, NB_MP, "COMPETING"),
+                wf,
+                55_001,
+                time::OffsetDateTime::now_utc(),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_ne!(first, second);
+    assert_eq!(
+        store
+            .as_process_registry()
+            .lookup_correlated(tenant, MALO)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 /// The Lieferende 55004 that follows an answered Anmeldung on the same MaLo

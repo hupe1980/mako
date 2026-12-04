@@ -69,7 +69,7 @@ Each key can be overridden by `<SERVICE>_<KEY>`, nested keys joined with `__`
 
 ## The service shape
 
-Published crates expose domain types. Put stack profile names and contract bindings in the emitting service. `just check-stack-boundaries` checks each publishable crate’s Rust sources, including doc comments.
+Published crates expose domain types. Put stack profile names and contract bindings in the emitting service. `just check-stack-boundaries` checks each publishable crate’s Rust sources, including doc comments. It also checks the resolved build and runtime dependencies of `edi-energy` for HTTP and storage clients.
 
 Every daemon but `makod` has one shape, and a guard holds each part:
 
@@ -143,7 +143,7 @@ uncomment the `[target.x86_64-unknown-linux-gnu]` section in
 
 - Pre-1.0 releases allow breaking changes. The SQL schema is
   edited in place.
-- Pull requests compare each committed service and Desk OpenAPI document with the base. For an intentional experimental break, add the `breaking-api` label and describe the change under **Breaking** in the current changelog section. The first production deployment starts the 12-month compatibility window. Breaking HTTP contracts then require a new major version.
+- Pull requests compare each committed service and Desk OpenAPI document with the PR base and report cumulative changes since the latest release. For an intentional experimental break, add the `breaking-api` label and describe the change under **Breaking** in the current changelog section. The first production deployment starts the 12-month compatibility window. Breaking HTTP contracts then require a new major version.
 - Docs and comments state current truth — no history, no "used to". A change
   someone running or building on mako would notice gets a line in
   `CHANGELOG.md` under the version being worked on; a breaking one says so.

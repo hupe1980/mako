@@ -6,26 +6,8 @@
 use super::*;
 // ── INVOIC ──────────────────────────────────────────────────────────────────
 
-/// Wrap the INVOIC an issuing process enqueued in its interchange.
-///
-/// The message itself was built from the BO4E `Rechnung` and validated against
-/// the Prüfschablone of its PID at the command (`orchestrator::invoic_ausgang`),
-/// before `SendInvoic` recorded it; this renderer builds nothing and only adds
-/// `UNB` … `UNZ` around it, with the sender and receiver its `NAD+MS` /
-/// `NAD+MR` carry.
-///
-/// Payload fields:
-///
-/// | Field       | Required | Description                                     |
-/// |-------------|----------|-------------------------------------------------|
-/// | `nachricht` | yes      | The INVOIC, `UNH` … `UNT`, as EDIFACT text       |
-/// | `sender`    | yes      | Sender MP-ID — `NAD+MS`, `UNB` DE 0004           |
-/// | `receiver`  | yes      | Receiver MP-ID — `NAD+MR`, `UNB` DE 0010         |
-///
-/// An entry without a `nachricht` is refused: an INVOIC without its positions,
-/// tax and totals is not an invoice, and putting one on the wire is worse than
-/// sending none.
-pub(super) fn render_invoic(
+/// Wrap an already validated INVOIC, COMDIS or QUOTES in its addressed interchange.
+pub(super) fn render_validated_message(
     p: &serde_json::Value,
     msg: &OutboxMessage,
     _registry: &MpIdRegistry,
@@ -38,7 +20,7 @@ pub(super) fn render_invoic(
     ] {
         if value.is_empty() {
             return Err(RenderError::MissingField {
-                message_type: "INVOIC".into(),
+                message_type: msg.message_type.clone(),
                 field: field.into(),
             });
         }

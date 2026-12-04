@@ -257,10 +257,35 @@ impl PgPriCatRepository {
         Ok(rows.iter().map(row_to_version).collect())
     }
 
+    /// Queue the tenant's latest completed sheet per NB if this LF has no successful delivery.
+    pub(crate) async fn queue_for_supplier_tx(
+        conn: &mut sqlx::PgConnection,
+        tenant: &str,
+        lf_mp_id: &str,
+    ) -> Result<(), MdmError> {
+        sqlx::query(
+            r#"UPDATE pricat_versions v
+               SET dispatch_queued_at = now(), dispatch_done_at = NULL, dispatch_error = NULL, updated_at = now()
+               WHERE v.dispatch_done_at IS NOT NULL AND v.id IN (
+                   SELECT DISTINCT ON (nb_mp_id) id FROM pricat_versions
+                   WHERE tenant = $1 ORDER BY nb_mp_id, valid_from DESC
+               ) AND NOT EXISTS (
+                   SELECT 1 FROM pricat_dispatch_log d
+                   WHERE d.pricat_version_id = v.id AND d.lf_mp_id = $2 AND d.outcome = 'ok'
+               )"#,
+        )
+        .bind(tenant)
+        .bind(lf_mp_id)
+        .execute(conn)
+        .await
+        .map_err(|e| MdmError::Internal(e.to_string()))?;
+        Ok(())
+    }
+
     /// Mark a version as queued for dispatch.
     pub async fn mark_queued(&self, id: uuid::Uuid) -> Result<(), MdmError> {
         sqlx::query(
-            "UPDATE pricat_versions SET dispatch_queued_at = now(), updated_at = now()
+            "UPDATE pricat_versions SET dispatch_queued_at = now(), dispatch_done_at = NULL, dispatch_error = NULL, updated_at = now()
              WHERE id = $1",
         )
         .bind(id)

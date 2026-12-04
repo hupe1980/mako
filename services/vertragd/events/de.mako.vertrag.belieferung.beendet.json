@@ -3,6 +3,16 @@
   "title": "SupplyEnded",
   "type": "object",
   "properties": {
+    "reason": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProductReason"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "client_reference": {
       "type": [
         "string",
@@ -44,6 +54,25 @@
     "extensions"
   ],
   "$defs": {
+    "ProductReason": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ReasonCode"
+        }
+      },
+      "required": [
+        "code"
+      ]
+    },
+    "ReasonCode": {
+      "type": "string",
+      "enum": [
+        "terminated-by-customer",
+        "terminated-by-supplier",
+        "withdrawn"
+      ]
+    },
     "PreviousState": {
       "type": "string",
       "enum": [
@@ -135,7 +164,10 @@
         },
         "status": {
           "type": "string",
-          "const": "ABGELAUFEN"
+          "enum": [
+            "ABGELAUFEN",
+            "WIDERRUFEN"
+          ]
         }
       },
       "additionalProperties": false,
@@ -157,6 +189,6 @@
       ]
     }
   },
-  "$id": "https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.belieferung.beendet.json",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.belieferung.beendet.json",
   "x-dataschema": "urn:open-utility-stack:product-lifecycle:1"
 }

@@ -153,6 +153,8 @@ pub struct WebhookConfig {
     pub inbound_path: String,
     /// HMAC-SHA256 shared secret.  Use `"env:MAKOD_WEBHOOK_SECRET"`.
     pub inbound_secret: Option<String>,
+    /// Independent signer of electricity formula revisions received from edmd.
+    pub edmd_formula_secret: Option<String>,
 }
 
 impl Default for WebhookConfig {
@@ -160,6 +162,7 @@ impl Default for WebhookConfig {
         Self {
             inbound_path: default_inbound_path(),
             inbound_secret: None,
+            edmd_formula_secret: None,
         }
     }
 }

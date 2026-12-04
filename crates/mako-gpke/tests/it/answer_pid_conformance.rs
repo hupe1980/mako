@@ -26,9 +26,11 @@ fn response_pid(anfrage: u32, accepted: bool) -> Option<u32> {
             new_supplier: MarktpartnerCode::new("4012345000009"),
             grid_operator: MarktpartnerCode::new("9900123456789"),
             document_date: "20261001".to_owned(),
+            fixed_term: None,
             process_date: "20261001".to_owned(),
             transaktionsgrund: None,
             transaktionsgrund_ergaenzung: None,
+            tranchengroesse_prozent: None,
             vorgangsnummer: "VORGANG0001".to_owned(),
             produktpaket_id: Some("1".to_owned()),
             message_ref: MessageRef::new("MSG-1"),
@@ -45,6 +47,7 @@ fn response_pid(anfrage: u32, accepted: bool) -> Option<u32> {
         SupplierChangeCommand::SendAntwort {
             antwort: nb_antwort(accepted),
             obligations: vec![],
+            displacements: None,
             lfa_lieferende: None,
         },
     )

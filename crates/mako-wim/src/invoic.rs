@@ -97,6 +97,11 @@ pub struct WimInvoic;
 impl InvoicFamily for WimInvoic {
     const WORKFLOW_NAME: &'static str = WORKFLOW_NAME;
     const DEADLINE_LABEL: &'static str = SETTLEMENT_WINDOW_LABEL;
+    const DEADLINE_LABELS: &'static [&'static str] = &[
+        Self::DEADLINE_LABEL,
+        mako_invoic::COMDIS_WINDOW_LABEL,
+        mako_invoic::SECOND_REMADV_LABEL,
+    ];
     const INVOIC_PIDS: &'static [u32] = WIM_INVOIC_PIDS;
     const SENDS_INVOIC: bool = true;
     const ANSWERS_COMDIS: bool = true;

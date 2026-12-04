@@ -61,6 +61,7 @@ pub(super) fn local_sender(
     pid_router.register(55001, "gpke-supplier-change");
     pid_router.register(55002, "gpke-lf-anmeldung");
     pid_router.register(55037, "gpke-zuordnungsmeldung");
+    pid_router.register(55240, mako_emob::EmobZuordnungsendeWorkflow::WORKFLOW_NAME);
     let platform = Arc::new(edi_energy::Platform::with_all_profiles());
     let loopback = Arc::new(makod::edifact_api::EdifactApiState {
         platform: Arc::clone(&platform),
@@ -293,7 +294,7 @@ async fn a_local_lieferbeginn_confirmation_requires_its_matching_recipient_commi
     assert!(sender.send(&msg).await.is_err());
     assert!(
         ledger
-            .lieferbeginn_leg(msg.process_id, 55_002)
+            .delivery_leg(msg.process_id, 55_002)
             .await
             .unwrap()
             .is_none()
@@ -316,7 +317,7 @@ async fn a_local_lieferbeginn_confirmation_requires_its_matching_recipient_commi
         .unwrap();
     sender.send(&msg).await.unwrap();
     let leg = ledger
-        .lieferbeginn_leg(msg.process_id, 55_002)
+        .delivery_leg(msg.process_id, 55_002)
         .await
         .unwrap()
         .unwrap();
@@ -324,6 +325,47 @@ async fn a_local_lieferbeginn_confirmation_requires_its_matching_recipient_commi
     assert_eq!(leg.recipient, lf);
     assert_eq!(leg.cause_event_id, msg.causation_event_id);
     assert!(leg.receipt_id.is_none());
+}
+
+/// The LF response window belongs to the first evidenced delivery of this assignment end.
+#[tokio::test]
+async fn a_local_assignment_end_retains_its_first_delivery() {
+    use mako_engine::{builder::As4Sender as _, ids::TenantId, store_slatedb::SlateDbStore};
+    use makod::as4_evidence::{As4Evidence, DeliveryKind};
+
+    let registry = Arc::new(viu_registry());
+    let tenant = TenantId::from_tenant(OWN_NB);
+    let store = SlateDbStore::open_in_memory().await.unwrap();
+    let sender = local_sender(&store, &registry);
+    let evidence = As4Evidence::new(store, tenant);
+    let mut entry = support::outbox_message(
+        "UTILMD",
+        OWN_LF,
+        serde_json::json!({
+            "pid":55240, "sender":OWN_NB, "receiver":OWN_LF, "malo":"51238696012",
+            "document_code":"E44", "document_number":"REQ-55240", "vorgangsnummer":"TX-55240",
+            "transaktionsgrund":"E03", "process_date":"20270201", "dtm_qualifier":"93", "bilanzierungsende":"20270201"
+        }),
+    );
+    entry.tenant_id = tenant;
+    entry.workflow_name = mako_emob::EmobZuordnungsendeWorkflow::WORKFLOW_NAME.into();
+    sender.send(&entry).await.unwrap();
+    let first = evidence
+        .delivery_leg(entry.process_id, 55240)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.kind, DeliveryKind::Local);
+    assert_eq!(first.recipient, OWN_LF);
+    assert_eq!(first.cause_event_id, entry.causation_event_id);
+    sender.send(&entry).await.unwrap();
+    assert_eq!(
+        evidence
+            .delivery_leg(entry.process_id, 55240)
+            .await
+            .unwrap(),
+        Some(first)
+    );
 }
 
 /// A recipient commit can survive a crash before the sender records local delivery.
@@ -361,11 +403,7 @@ async fn a_local_lieferbeginn_notice_recovers_the_original_commit_after_restart(
             .contains(&parent.to_string())
     );
     local_sender(&store, &registry).send(&msg).await.unwrap();
-    let original = evidence
-        .lieferbeginn_leg(parent, 55037)
-        .await
-        .unwrap()
-        .unwrap();
+    let original = evidence.delivery_leg(parent, 55037).await.unwrap().unwrap();
     assert_eq!(original.kind, DeliveryKind::Local);
     assert_eq!(original.receipt_id, None);
     assert_eq!(original.outbox_id, msg.message_id);
@@ -380,7 +418,7 @@ async fn a_local_lieferbeginn_notice_recovers_the_original_commit_after_restart(
     );
     assert!(
         As4Evidence::new(store.clone(), TenantId::new())
-            .lieferbeginn_leg(parent, 55037)
+            .delivery_leg(parent, 55037)
             .await
             .unwrap()
             .is_none()
@@ -390,7 +428,7 @@ async fn a_local_lieferbeginn_notice_recovers_the_original_commit_after_restart(
     store
         .kv_delete(
             KvNamespace::new("as4ev/"),
-            &format!("{tenant}/lieferbeginn/{parent}/55037/local"),
+            &format!("{tenant}/delivery/{parent}/55037/local"),
         )
         .await
         .unwrap();
@@ -401,7 +439,7 @@ async fn a_local_lieferbeginn_notice_recovers_the_original_commit_after_restart(
     local_sender(&store, &registry).send(&msg).await.unwrap();
     let evidence = As4Evidence::new(store.clone(), tenant);
     assert_eq!(
-        evidence.lieferbeginn_leg(parent, 55037).await.unwrap(),
+        evidence.delivery_leg(parent, 55037).await.unwrap(),
         Some(original)
     );
     let recipients = store
@@ -419,6 +457,6 @@ async fn a_local_lieferbeginn_notice_recovers_the_original_commit_after_restart(
         )
         .await
         .unwrap();
-    assert!(evidence.lieferbeginn_leg(parent, 55037).await.is_err());
+    assert!(evidence.delivery_leg(parent, 55037).await.is_err());
     store.close().await.unwrap();
 }

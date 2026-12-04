@@ -206,21 +206,17 @@ pub async fn get_order(
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExecuteRequest {
-    /// `SG25 FTX+ACB` — the field reference the LF sees.
+    /// Optional note from the field team.
     pub note: Option<String>,
-    /// `DTM+293 Fertigstellungsdatum` (RFC 3339). Defaults to now.
-    pub executed_at: Option<String>,
-    /// `SG15 STS DE9013` — the EBD Prüfschritt code for the "erfolgreich"
-    /// cluster. The AHB makes it a **Muss**, so an IFTSTA built without one is
-    /// invalid; it is optional here only because an operator-created order has
-    /// no market correspondent to send an IFTSTA to.
+    /// Actual completion instant, in RFC 3339.
+    pub executed_at: String,
+    /// EBD Prüfschritt of a terminal market-linked report.
     pub pruefschritt_code: Option<String>,
 }
 
 /// `PUT /api/v1/sperr-orders/{id}/execute`
 ///
-/// The field team carried the order out. Records the outcome and dispatches
-/// IFTSTA 21039 (`STS Z14 erfolgreich`).
+/// Record an executed field visit and queue its report to makod.
 #[utoipa::path(
     put,
     path = "/api/v1/sperr-orders/{id}/execute",
@@ -228,12 +224,12 @@ pub struct ExecuteRequest {
     params(("id" = uuid::Uuid, Path, description = "The order id")),
     request_body = ExecuteRequest,
     responses(
-        (status = 202, description = "Recorded; its IFTSTA 21039 is queued. With `conflict: executed_after_cancel` the order was withdrawn before the report arrived: the report is kept and announced, and no IFTSTA is queued", body = serde_json::Value),
+        (status = 202, description = "The field report is queued to makod. An execution after withdrawal is recorded and flagged for review.", body = serde_json::Value),
         (status = 204, description = "Recorded; an operator-created order owes no IFTSTA"),
         (status = 403, description = "Cedar `execute-sperr-order` refused", body = ApiError),
         (status = 404, description = "No such order", body = ApiError),
         (status = 409, description = "`order_not_pending`: already executed or failed; carries `status` and `executed_at`", body = ApiError),
-        (status = 422, description = "`executed_at` is not RFC 3339 or lies in the future", body = ApiError),
+        (status = 422, description = "Invalid completion time or EBD outcome code", body = ApiError),
     ),
 )]
 pub async fn execute_order(
@@ -247,15 +243,11 @@ pub async fn execute_order(
     if let Err(e) = cedar.check(&claims.principal(), "execute-sperr-order", &tenant) {
         return Err(ApiError::forbidden(e.to_string()));
     }
-    let executed_at = match req.executed_at.as_deref() {
-        Some(s) => OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
-            .map_err(|e| ApiError::unprocessable(format!("executed_at is not RFC 3339: {e}")))?,
-        None => OffsetDateTime::now_utc(),
-    };
-    // IFTSTA AHB 2.1, condition [495]: DTM+293 must be ≤ the document date. A
-    // future Fertigstellungszeitpunkt produces an AHB-invalid message that the
-    // Lieferant's validator rejects — and a field report from the future is
-    // wrong regardless. Caught here rather than at the recipient.
+    let executed_at = OffsetDateTime::parse(
+        &req.executed_at,
+        &time::format_description::well_known::Rfc3339,
+    )
+    .map_err(|e| ApiError::unprocessable(format!("invalid executed_at: {e}")))?;
     if executed_at > OffsetDateTime::now_utc() {
         return Err(ApiError::unprocessable(
             "executed_at lies in the future; DTM+293 Fertigstellungsdatum must be \
@@ -279,14 +271,7 @@ pub struct FailRequest {
     /// `SG15 STS DE9013` — the EBD Prüfschritt code from the "gescheitert"
     /// cluster (`A04`/`A05`/`A06` under EBD E_0472 for a Sperrung).
     pub pruefschritt_code: Option<String>,
-    /// `true` when no further Sperrversuch will be made — a court injunction, a
-    /// glaubhaft gemachter Verhinderungsgrund (Kap. 3.5.1.2 Nr. 5), or simply the
-    /// field team calling it off.
-    ///
-    /// Defaults to `false`: GPKE Teil 2 Kap. 3.5.1.2 Nr. 5 gives the NB **two**
-    /// Sperrversuche within one Sperrauftrag, so an ordinary "nobody home"
-    /// report records the attempt and leaves the order in the queue. The second
-    /// failure closes it regardless of this flag.
+    /// A legal or factual impediment ends the order. Other failed restoration visits keep it open.
     #[serde(default)]
     pub endgueltig: bool,
     /// Whom the visit is put down to: `customer`, `contractor`, `operator` or
@@ -296,14 +281,8 @@ pub struct FailRequest {
 
 /// `PUT /api/v1/sperr-orders/{id}/fail`
 ///
-/// A Sperrversuch that did not succeed.
-///
-/// The **first** one is recorded and the order stays in the queue: GPKE Teil 2
-/// Kap. 3.5.1.2 Nr. 5 gives the NB two Sperrversuche within one Sperrauftrag, and
-/// answering `Z13 gescheitert` after one visit ends a process that still owes a
-/// second. The second attempt — or `endgueltig: true` for a legal or factual
-/// impossibility — closes the order and dispatches IFTSTA 21039 so the Lieferant
-/// learns *why* instead of waiting out their window.
+/// Record an unsuccessful visit. A suspension has at most two attempts; restoration continues
+/// until completion or a legal or factual impediment (GPKE Teil 2 ch. 3.5.1.2/3.5.2.2, pp. 107, 111).
 #[utoipa::path(
     put,
     path = "/api/v1/sperr-orders/{id}/fail",
@@ -311,12 +290,12 @@ pub struct FailRequest {
     params(("id" = uuid::Uuid, Path, description = "The order id")),
     request_body = FailRequest,
     responses(
-        (status = 202, description = "Recorded; its IFTSTA 21039 is queued, or the order stays open for a second Sperrversuch", body = serde_json::Value),
+        (status = 202, description = "The terminal field report is queued to makod, or the order stays open for another visit.", body = serde_json::Value),
         (status = 204, description = "Recorded; an operator-created order owes no IFTSTA"),
         (status = 403, description = "Cedar `execute-sperr-order` refused", body = ApiError),
         (status = 404, description = "No such order", body = ApiError),
         (status = 409, description = "`order_not_pending`: executed, failed or withdrawn; carries `status` and `executed_at`", body = ApiError),
-        (status = 422, description = "An empty `reason`", body = ApiError),
+        (status = 422, description = "Invalid reason or EBD outcome code", body = ApiError),
     ),
 )]
 pub async fn fail_order(
@@ -345,12 +324,9 @@ pub async fn fail_order(
     finish(&pool, id, &tenant, &outcome).await
 }
 
-/// Record a terminal outcome with the IFTSTA 21039 it owes.
+/// Persist the terminal outcome and its command to makod together.
 ///
-/// `202 Accepted` when the IFTSTA is queued: the order **is** recorded and the
-/// Auftragsstatus committed with it, but the outbox worker has yet to hand it
-/// to makod, so the Lieferant has not been told yet. `204` for an
-/// operator-created order, which owes no IFTSTA.
+/// A market-linked order queues a command for makod. An operator-created order closes locally.
 async fn finish(
     pool: &PgPool,
     id: Uuid,
@@ -359,6 +335,10 @@ async fn finish(
 ) -> ApiResult<Response> {
     match report_outcome(pool, id, tenant, outcome).await? {
         Reported::NotFound => Err(ApiError::NotFound),
+        Reported::InvalidStatusCode => Err(ApiError::unprocessable(
+            "pruefschritt_code must match the order and terminal field outcome",
+        )
+        .with_code("invalid_field_status_code")),
         Reported::NichtOffen {
             status,
             executed_at,
@@ -385,10 +365,7 @@ async fn finish(
                 "status": "pending",
                 "sperrversuche": sperrversuche,
                 "iftsta_queued": false,
-                "note": "Sperrversuch recorded. GPKE Teil 2 Kap. 3.5.1.2 Nr. 5 allows two \
-                         attempts within one Sperrauftrag, so the order stays in the \
-                         queue and no IFTSTA 21039 is sent yet. Use endgueltig=true to \
-                         close it on a legal or factual impossibility.",
+                "note": "Unsuccessful visit recorded. The order remains open for another visit.",
             })),
         )
             .into_response()),
@@ -399,9 +376,7 @@ async fn finish(
                     Json(serde_json::json!({
                         "recorded": true,
                         "iftsta_queued": true,
-                        "note": "outcome recorded with its IFTSTA 21039, which the outbox \
-                                 delivers to makod; `iftsta_dispatched_at` on the order says \
-                                 when it went.",
+                        "note": "Field outcome recorded. iftsta_dispatched_at records when makod accepts the command.",
                     })),
                 )
                     .into_response())
@@ -541,12 +516,6 @@ pub async fn get_stats(
 /// `de.mako.engine.process.initiated`, after the read model has projected it. Returns
 /// `Ok(None)` when the event is not an executable Sperr-/Entsperrauftrag, so
 /// the webhook hands it on to the decision modules.
-///
-/// Without this hop the only way an order entered the queue would be an
-/// operator POSTing one by hand, so a Sperrauftrag arriving over AS4 from a
-/// third-party Lieferant would spawn a `makod` process, register a
-/// correlation, and then reach nobody: no field dispatch, no execution, and no
-/// IFTSTA 21039 — while the LF's own process waits for one.
 ///
 /// # Errors
 ///

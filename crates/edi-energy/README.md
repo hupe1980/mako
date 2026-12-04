@@ -5,7 +5,7 @@
 BDEW EDI@Energy EDIFACT for the German energy market: parse, validate and build
 the 17 MaKo message types against profiles generated from the BDEW MIG and AHB
 documents and embedded at build time. Stateless — no async, no I/O — on
-[`edifact`](https://crates.io/crates/edifact) 0.20. It is the format layer under
+[`edifact`](https://crates.io/crates/edifact) 0.22. It is the format layer under
 [`makod`](https://hupe1980.github.io/mako/docs/services/makod/) and works
 standalone for gateways, converters and test harnesses; transport (AS4) and
 process state are not here.
@@ -27,6 +27,8 @@ for issue in report.iter_issues() {
     eprintln!("[{}] {}", issue.rule_id.as_deref().unwrap_or("-"), issue.message);
 }
 ```
+
+An unresolved AHB condition appears in `report.infos()`. The JSON field `conditionCauses` identifies the missing input and the cited rule.
 
 Building a 55001 Anmeldung:
 
@@ -67,15 +69,18 @@ REQOTE and UTILMD carry SM-PKI issuer and subject names as free text. Serializat
   (`profiles/<message>/fv<yyyymmdd>/`), chosen by the `UNH` DE 0057 wire code
   and the date, so several format versions coexist; `profiles/sources.json`
   names every source PDF. Each MIG and AHB records its PDF digest and Poppler version. The validator checks the selected PID’s fields, codes and format rules, including DIN 43863-5 device numbers in UTILMD.
+- **Product values** — UTILMD Strom checks the required value and its format using the product and property in the message’s own group and configuration-list edition. The report names the failing format or the missing selector.
+- **Party conditions** — pass a `PartnerContext` to `validate_on_date_with_partners` when you know the roles or sectors of NAD+MS and NAD+MR. A missing fact produces an informational finding when it affects the decision.
+- **Code lists** — PARTIN, UTILMD and ORDRSP check postcode presence against the address country. PRICAT checks article numbers against the price-sheet column. For Z32, supply the receiver role. Set `PartnerContext::sender_msb_capacity` only when the evidence covers every restricted LF item on the sheet.
 - **Findings name the place** — `AHB-55001-SG6-00057-MISSING`,
   `MIG-00050-LOC-3225-FORMAT`.
 - **Envelope identity** — `parse` refuses a message whose `NAD+MS`/`NAD+MR`
   disagree with the `UNB` sender/receiver (Allgemeine Festlegungen V6.1d Kap. 2.13).
+- **Acknowledgements** — `parse_interchange_header` reads through UNB even if the body cannot be parsed. `ContrlBuilder::for_interchange` copies the control reference, original parties and qualifiers into UCI.
 - **Decimal mark** — read from the interchange's `UNA`, `.` without one.
 - **Limits** — `ParseConfig` bounds input, segment and message size
   (`max_message_bytes`); a writer refusal is `Error::Serialize`.
-- **Isolation** — `parse` uses a global registry; `Platform::with_all_profiles()`
-  gives an isolated one for tests and multi-tenant gateways.
+- **Isolation** — `parse` uses the global registry. Platform-parsed messages retain their registry and its selected code lists. Use `ReleaseRegistry::with_code_lists` to select editions or an explicit process context to override the registry.
 
 ## Features
 

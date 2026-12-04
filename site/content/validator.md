@@ -4,6 +4,12 @@ description = "Check a UTILMD, MSCONS, APERAK, INVOIC or ORDERS message in your 
 template = "validator.html"
 
 [extra.ui]
+parent_occurrence = "Parent group occurrence {n}"
+unreadable = "The validator cannot read this AHB condition."
+missing_context = "Required party evidence is missing. Check the market role, sector or metering operator capacity."
+missing_code_list = "The required code-list edition is unavailable."
+missing_code_list_row = "The code has no reviewed row in the applicable list."
+undetermined = "The message does not establish whether this condition applies."
 title = "Why was my message refused?"
 privacy = "Runs in your browser · the message never leaves this tab"
 lede = "Paste a market message and see what the AHB says about it: every segment named as the MIG names it, every finding on the line it concerns, and by when the answer is due. It is **the validator makod runs**, every active Formatversion included, compiled to WebAssembly."

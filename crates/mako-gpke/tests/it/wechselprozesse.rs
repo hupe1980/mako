@@ -153,6 +153,7 @@ async fn end_to_end_lieferbeginn_strom_pipeline() {
         message_ref,
         validation_passed,
         validation_errors,
+        fixed_term: None,
         bilanzierungsgebiet: None,
         bilanzkreis: None,
         bilanzierungsmethode: None,
@@ -269,6 +270,7 @@ async fn wrong_pid_returns_workflow_error() {
                 receiver: "9900357000004".into(),
                 location_id: "51238696781".into(),
                 document_date: "20250115".into(),
+                fixed_term: None,
                 process_date: "20251001".into(),
                 message_ref: "REF-001".into(),
                 validation_passed: true,
@@ -314,6 +316,7 @@ async fn send_antwort_from_wrong_state_returns_error() {
             SupplierChangeCommand::SendAntwort {
                 antwort: nb_antwort(true, None),
                 obligations: vec![],
+                displacements: None,
                 lfa_lieferende: None,
             },
             RunOptions::system(),

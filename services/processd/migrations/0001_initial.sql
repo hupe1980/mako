@@ -86,6 +86,7 @@ CREATE TABLE approval_queue (
     -- complete was proposed. A decision whose dispatched command and body hash
     -- to it is „Freigabe unverändert"; any other is „Freigabe geändert".
     vorschlag_quelle JSONB NOT NULL,
+    tranche_review JSONB,
     vorschlag_sha256 TEXT,
     -- The same fingerprint of the command and body the decision dispatched,
     -- written with the claim. A proposal's fate is read off it — the body the
@@ -401,9 +402,17 @@ CREATE TABLE process_projections (
     tenant              TEXT        NOT NULL,
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT pp_recipient_answer_context
-        CHECK (answer_context IS NULL OR pid = 21029),
-    CONSTRAINT pp_ersteinbau_receipt_deadline
-        CHECK (pid <> 21029 OR deadline_at IS NULL OR answer_context IS NOT DISTINCT FROM 'owed'),
+        CHECK (answer_context IS NULL OR pid = 21029 OR
+               (answer_context IN ('owed', 'expected', 'unresolved') AND
+                (pid, workflow_name) IN ((55238, 'emob-anmeldung'),
+                                         (55240, 'emob-zuordnungsende'),
+                                         (55242, 'emob-abmeldung'))) OR
+               (pid = 17116 AND answer_context = 'owed' AND
+                workflow_name IN ('gpke-sperrung-msb', 'geli-gas-sperrung-msb'))),
+    CONSTRAINT pp_recipient_receipt_deadline
+        CHECK (pid NOT IN (21029, 55238, 55240, 55242) OR deadline_at IS NULL
+               OR answer_context IS NOT DISTINCT FROM 'owed'
+               OR (pid = 21029 AND answer_context IS NOT DISTINCT FROM 'expected')),
     CONSTRAINT pp_antwort_codeliste_has_code
         CHECK (antwort_codeliste IS NULL OR antwort_code IS NOT NULL)
 );
@@ -576,12 +585,9 @@ CREATE TABLE sperr_orders (
     -- ── Execution ────────────────────────────────────────────────────────────
     status              TEXT        NOT NULL DEFAULT 'pending'
                         CHECK (status IN ('pending', 'executed', 'failed', 'cancelled')),
-    -- „Der NB führt bis zu zwei Sperrversuche innerhalb eines Sperrauftrags
-    -- durch" (GPKE Teil 2 Kap. 3.5.1.2 Nr. 5). A first unsuccessful attempt is
-    -- recorded and the order stays `pending`: reporting Z13 gescheitert after
-    -- one try ends a process the Festlegung says still owes a second visit.
+    -- GPKE Teil 2 ch. 3.5.1.2 step 5 (p. 107) and ch. 3.5.2.2 step 4 (p. 111).
     sperrversuche       INTEGER     NOT NULL DEFAULT 0
-                        CHECK (sperrversuche BETWEEN 0 AND 2),
+                        CHECK (sperrversuche >= 0 AND (order_type = 'entsperrung' OR sperrversuche <= 2)),
     letzter_versuch_am  TIMESTAMPTZ,
     letzter_versuch_grund TEXT,
     -- Whom the last unsuccessful visit is put down to: the Lieferant asks why,

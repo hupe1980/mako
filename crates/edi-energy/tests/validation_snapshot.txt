@@ -1,37 +1,63 @@
 # Validation verdict per fixture: <path>\t<severity>\t<rule id>.
 # Regenerate with BLESS_VALIDATION_SNAPSHOT=1; read the diff before committing.
-# 80 fixtures, 90 lines.
+# 86 fixtures, 234 lines.
 aperak/invalid/missing_acw_ref.edi	error	AHB-29001-SG5-00012-MISSING
 aperak/invalid/missing_acw_ref.edi	error	MIG-SG5-00012-REQUIRED
 aperak/valid/beispiel_29001_verarbeitbarkeitsfehler.edi	clean
 aperak/valid/beispiel_29002_anerkennungsmeldung.edi	clean
-comdis/valid/beispiel_29002_ablehnung_iftsta.edi	clean
+comdis/valid/beispiel_29002_ablehnung_iftsta.edi	info	AHB-29002-00012-AJT-1082-CONDITION-UNKNOWN
 contrl/invalid/missing_uci.edi	error	AHB-col3-00002-UCI-MISSING
 contrl/invalid/missing_uci.edi	error	MIG-00002-UCI-REQUIRED
 contrl/valid/accepted.edi	clean
 contrl/valid/rejected.edi	clean
 iftsta/valid/beispiel_21042_umsetzungsstatus.edi	clean
-insrpt/valid/pid_23012_zs1.edi	clean
-invoic/valid/beispiel_31001_abschlagsrechnung.edi	clean
+insrpt/valid/pid_23012_zs1.edi	info	AHB-23012-00018-DTM-2380-CONDITION-UNKNOWN
+insrpt/valid/pid_23012_zs1.edi	info	AHB-23012-00025-RFF-CONDITION-UNKNOWN
+invoic/valid/beispiel_31001_abschlagsrechnung.edi	info	AHB-31001-00033-DTM-2380-CONDITION-UNKNOWN
 mscons/invalid/bad_melo.edi	error	SEM-MSCONS-LOCATION-FORMAT
 mscons/invalid/bad_melo.edi	warning	FMT-13003-00015-LOC-3225-951
 mscons/invalid/inverted_period.edi	error	SEM-MSCONS-PERIOD-ORDER
 mscons/invalid/missing_sts_z32.edi	error	AHB-13002-00011-NAD-3055-CODE
 mscons/invalid/missing_sts_z32.edi	error	AHB-13002-00034-STS-MISSING
 mscons/invalid/missing_sts_z32.edi	error	AHB-13002-00036-STS-MISSING
+mscons/invalid/missing_sts_z32.edi	info	AHB-13002-00026-QTY-6060-CONDITION-UNKNOWN
+mscons/invalid/missing_sts_z32.edi	info	AHB-13002-00026-QTY-6063-CONDITION-UNKNOWN
+mscons/invalid/missing_sts_z32.edi	info	AHB-13002-00027-DTM-CONDITION-UNKNOWN
+mscons/invalid/missing_sts_z32.edi	info	AHB-13002-00028-DTM-CONDITION-UNKNOWN
+mscons/invalid/missing_sts_z32.edi	info	AHB-13002-00030-DTM-CONDITION-UNKNOWN
 mscons/invalid/missing_sts_z32_qty201.edi	error	AHB-13002-00011-NAD-3055-CODE
 mscons/invalid/missing_sts_z32_qty201.edi	error	AHB-13002-00034-STS-MISSING
-mscons/valid/beispiel_13002_gas_release_2_5.edi	clean
-mscons/valid/beispiel_13002_release_2_4c.edi	clean
+mscons/invalid/missing_sts_z32_qty201.edi	info	AHB-13002-00026-QTY-6060-CONDITION-UNKNOWN
+mscons/invalid/missing_sts_z32_qty201.edi	info	AHB-13002-00026-QTY-6063-CONDITION-UNKNOWN
+mscons/invalid/missing_sts_z32_qty201.edi	info	AHB-13002-00027-DTM-CONDITION-UNKNOWN
+mscons/invalid/missing_sts_z32_qty201.edi	info	AHB-13002-00028-DTM-CONDITION-UNKNOWN
+mscons/invalid/missing_sts_z32_qty201.edi	info	AHB-13002-00030-DTM-CONDITION-UNKNOWN
+mscons/valid/beispiel_13002_gas_release_2_5.edi	info	AHB-13002-00026-QTY-6060-CONDITION-UNKNOWN
+mscons/valid/beispiel_13002_gas_release_2_5.edi	info	AHB-13002-00027-DTM-CONDITION-UNKNOWN
+mscons/valid/beispiel_13002_gas_release_2_5.edi	info	AHB-13002-00028-DTM-CONDITION-UNKNOWN
+mscons/valid/beispiel_13002_gas_release_2_5.edi	info	AHB-13002-00030-DTM-CONDITION-UNKNOWN
+mscons/valid/beispiel_13002_release_2_4c.edi	info	AHB-13002-00028-QTY-6060-CONDITION-UNKNOWN
+mscons/valid/beispiel_13002_release_2_4c.edi	info	AHB-13002-00029-DTM-CONDITION-UNKNOWN
+mscons/valid/beispiel_13002_release_2_4c.edi	info	AHB-13002-00030-DTM-CONDITION-UNKNOWN
+mscons/valid/beispiel_13002_release_2_4c.edi	info	AHB-13002-00032-DTM-CONDITION-UNKNOWN
 ordchg/valid/beispiel_39000_bestellaenderung.edi	clean
 orders/valid/beispiel_17132_bestellung.edi	clean
-ordrsp/valid/pid_19003_1_4b.edi	clean
-partin/valid/pid_37001_1_0f.edi	clean
+ordrsp/valid/geraetewechselabsicht_19015.edi	info	AHB-19015-00015-AJT-1082-CONDITION-UNKNOWN
+ordrsp/valid/pid_19003_1_4b.edi	info	AHB-19003-00015-AJT-1082-CONDITION-UNKNOWN
+partin/valid/pid_37001_1_0f.edi	info	AHB-37001-SG4-00026-CONDITION-UNKNOWN
+partin/valid/pid_37001_1_0f.edi	info	AHB-37001-SG4-00032-CONDITION-UNKNOWN
+partin/valid/pid_37001_1_0f.edi	info	AHB-37001-SG4-00035-CONDITION-UNKNOWN
+partin/valid/pid_37001_1_0f.edi	info	AHB-37001-SG4-00038-CONDITION-UNKNOWN
+partin/valid/pid_37001_1_0f.edi	info	AHB-37001-SG4-00041-CONDITION-UNKNOWN
+partin/valid/pid_37001_1_0f.edi	info	AHB-37001-SG4-00044-CONDITION-UNKNOWN
+partin/valid/pid_37001_1_0f.edi	info	AHB-37001-SG4-00047-CONDITION-UNKNOWN
+partin/valid/pid_37001_1_0f.edi	info	AHB-37001-SG4-00050-CONDITION-UNKNOWN
+partin/valid/pid_37001_1_0f.edi	info	AHB-37001-SG4-00056-CONDITION-UNKNOWN
 pricat/valid/pid_27001_2_1.edi	clean
 pricat/valid/pid_27002_2_0e.edi	clean
 quotes/valid/pid_15005_1_3b.edi	clean
 remadv/valid/beispiel_33001_zahlungsavis.edi	clean
-reqote/valid/beispiel_35004_anfrage.edi	clean
+reqote/valid/beispiel_35004_anfrage.edi	info	AHB-35004-00002-BGM-1001-CONDITION-UNKNOWN
 utilmd/invalid/55036_ohne_sg12_altlieferant.edi	error	AHB-55036-SG12-00517-MISSING
 utilmd/invalid/55240_falsches_bgm.edi	error	AHB-55240-00004-BGM-1001-CODE
 utilmd/invalid/55240_unerlaubte_sg8.edi	error	AHB-55240-00109-SEQ-NOT-PERMITTED
@@ -40,6 +66,8 @@ utilmd/invalid/55242_falscher_loc_qualifier.edi	error	AHB-55242-SG5-00047-MISSIN
 utilmd/invalid/bad_lokations_id.edi	error	AHB-55001-00087-SEQ-1050-MISSING
 utilmd/invalid/bad_lokations_id.edi	error	MIG-00050-LOC-3225-FORMAT
 utilmd/invalid/bad_lokations_id.edi	error	SEM-UTILMD-LOKATIONS-ID
+utilmd/invalid/bad_lokations_id.edi	info	AHB-55001-00085-CAV-CONDITION-UNKNOWN
+utilmd/invalid/bad_lokations_id.edi	info	AHB-55001-00089-CAV-CONDITION-UNKNOWN
 utilmd/invalid/bad_lokations_id.edi	warning	FMT-55001-00050-LOC-3225-950
 utilmd/valid/beispiel_44001_lieferbeginn_gas.edi	clean
 utilmd/valid/beispiel_44022_stornierung_gas.edi	clean
@@ -47,47 +75,163 @@ utilmd/valid/beispiel_44023_bestaetigung_stornierung_gas.edi	clean
 utilmd/valid/beispiel_44024_ablehnung_stornierung_gas.edi	clean
 utilmd/valid/beispiel_44039_kuendigung_msb_gas.edi	clean
 utilmd/valid/beispiel_44040_bestaetigung_kuendigung_msb_gas.edi	clean
-utilmd/valid/beispiel_44041_ablehnung_kuendigung_msb_gas.edi	clean
+utilmd/valid/beispiel_44041_ablehnung_kuendigung_msb_gas.edi	info	AHB-44041-00024-DTM-CONDITION-UNKNOWN
 utilmd/valid/beispiel_44042_anmeldung_msb_gas.edi	clean
-utilmd/valid/beispiel_44043_bestaetigung_anmeldung_msb_gas.edi	clean
+utilmd/valid/beispiel_44043_bestaetigung_anmeldung_msb_gas.edi	info	AHB-44043-SG8-00120-CONDITION-UNKNOWN
 utilmd/valid/beispiel_44044_ablehnung_anmeldung_msb_gas.edi	clean
 utilmd/valid/beispiel_44051_ende_msb_gas.edi	clean
 utilmd/valid/beispiel_44052_bestaetigung_ende_msb_gas.edi	clean
 utilmd/valid/beispiel_44053_ablehnung_ende_msb_gas.edi	clean
-utilmd/valid/beispiel_44168_verpflichtungsanfrage.edi	clean
-utilmd/valid/beispiel_44169_bestaetigung_verpflichtungsanfrage.edi	clean
+utilmd/valid/beispiel_44168_verpflichtungsanfrage.edi	info	AHB-44168-SG10-00119-CONDITION-UNKNOWN
+utilmd/valid/beispiel_44168_verpflichtungsanfrage.edi	info	AHB-44168-SG8-00120-CONDITION-UNKNOWN
+utilmd/valid/beispiel_44169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-44169-SG10-00119-CONDITION-UNKNOWN
+utilmd/valid/beispiel_44169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-44169-SG8-00120-CONDITION-UNKNOWN
 utilmd/valid/beispiel_44170_ablehnung_verpflichtungsanfrage.edi	clean
 utilmd/valid/beispiel_44183_ende_msb_von_nb_gas.edi	clean
-utilmd/valid/beispiel_55001_lieferbeginn.edi	clean
-utilmd/valid/beispiel_55002_lieferende.edi	clean
+utilmd/valid/beispiel_55001_lieferbeginn.edi	info	AHB-55001-00082-CAV-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55001_lieferbeginn.edi	info	AHB-55001-00086-CAV-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55002_lieferende.edi	info	AHB-55002-SG8-00254-CONDITION-UNKNOWN
 utilmd/valid/beispiel_55036_zuordnung_information.edi	clean
 utilmd/valid/beispiel_55039_kuendigung_msb.edi	clean
 utilmd/valid/beispiel_55040_bestaetigung_kuendigung_msb.edi	clean
-utilmd/valid/beispiel_55041_ablehnung_kuendigung_msb.edi	clean
+utilmd/valid/beispiel_55041_ablehnung_kuendigung_msb.edi	info	AHB-55041-00032-DTM-CONDITION-UNKNOWN
 utilmd/valid/beispiel_55042_anmeldung_msb.edi	clean
-utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	clean
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00071-DTM-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00076-RFF-1156-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00079-RFF-1156-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00080-RFF-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00124-CAV-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00142-CAV-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00191-CAV-7111-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00191-CAV-7111-PAKET-20P-Z86-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00191-CAV-7111-PAKET-38P-ZE1-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00193-CAV-7111-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00193-CAV-7111-PAKET-19P-Z47-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00193-CAV-7111-PAKET-20P-Z86-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00193-CAV-7111-PAKET-21P-Z85-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00193-CAV-7111-PAKET-22P-Z47-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00193-CAV-7111-PAKET-22P-Z85-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00193-CAV-7111-PAKET-38P-ZE1-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-00306-RFF-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-SG10-00189-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-SG8-00077-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-SG8-00226-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-SG8-00239-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-SG8-00325-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-SG8-00344-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-SG8-00362-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi	info	AHB-55043-SG8-00373-CONDITION-UNKNOWN
 utilmd/valid/beispiel_55044_ablehnung_anmeldung_msb.edi	clean
 utilmd/valid/beispiel_55051_abmeldung_msb.edi	clean
-utilmd/valid/beispiel_55052_bestaetigung_abmeldung_msb.edi	clean
+utilmd/valid/beispiel_55052_bestaetigung_abmeldung_msb.edi	info	AHB-55052-00024-DTM-CONDITION-UNKNOWN
 utilmd/valid/beispiel_55053_ablehnung_abmeldung_msb.edi	clean
-utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	clean
-utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	clean
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00071-DTM-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00076-RFF-1156-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00079-RFF-1156-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00080-RFF-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00124-CAV-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00142-CAV-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00191-CAV-7111-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00191-CAV-7111-PAKET-20P-Z86-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00191-CAV-7111-PAKET-38P-ZE1-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00193-CAV-7111-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00193-CAV-7111-PAKET-19P-Z47-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00193-CAV-7111-PAKET-20P-Z86-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00193-CAV-7111-PAKET-21P-Z85-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00193-CAV-7111-PAKET-22P-Z47-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00193-CAV-7111-PAKET-22P-Z85-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00193-CAV-7111-PAKET-38P-ZE1-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-00306-RFF-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-SG10-00189-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-SG8-00077-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-SG8-00226-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-SG8-00239-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-SG8-00325-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-SG8-00344-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-SG8-00362-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55168_verpflichtungsanfrage.edi	info	AHB-55168-SG8-00373-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00071-DTM-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00076-RFF-1156-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00079-RFF-1156-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00080-RFF-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00124-CAV-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00142-CAV-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00191-CAV-7111-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00191-CAV-7111-PAKET-20P-Z86-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00191-CAV-7111-PAKET-38P-ZE1-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00193-CAV-7111-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00193-CAV-7111-PAKET-19P-Z47-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00193-CAV-7111-PAKET-20P-Z86-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00193-CAV-7111-PAKET-21P-Z85-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00193-CAV-7111-PAKET-22P-Z47-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00193-CAV-7111-PAKET-22P-Z85-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00193-CAV-7111-PAKET-38P-ZE1-MIN-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-00306-RFF-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-SG10-00189-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-SG8-00077-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-SG8-00226-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-SG8-00239-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-SG8-00325-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-SG8-00344-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-SG8-00362-CONDITION-UNKNOWN
+utilmd/valid/beispiel_55169_bestaetigung_verpflichtungsanfrage.edi	info	AHB-55169-SG8-00373-CONDITION-UNKNOWN
 utilmd/valid/beispiel_55170_ablehnung_verpflichtungsanfrage.edi	clean
+utilmd/valid/gmsb_selbstuebernahme_g12.edi	info	AHB-44169-SG10-00116-CONDITION-UNKNOWN
+utilmd/valid/gmsb_selbstuebernahme_g12.edi	info	AHB-44169-SG8-00117-CONDITION-UNKNOWN
+utilmd/valid/gmsb_selbstuebernahme_s22.edi	info	AHB-55169-00068-DTM-CONDITION-UNKNOWN
+utilmd/valid/gmsb_selbstuebernahme_s22.edi	info	AHB-55169-00073-RFF-1156-CONDITION-UNKNOWN
+utilmd/valid/gmsb_selbstuebernahme_s22.edi	info	AHB-55169-00076-RFF-1156-CONDITION-UNKNOWN
+utilmd/valid/gmsb_selbstuebernahme_s22.edi	info	AHB-55169-00077-RFF-CONDITION-UNKNOWN
+utilmd/valid/gmsb_selbstuebernahme_s22.edi	info	AHB-55169-00118-CAV-CONDITION-UNKNOWN
+utilmd/valid/gmsb_selbstuebernahme_s22.edi	info	AHB-55169-00135-CAV-CONDITION-UNKNOWN
+utilmd/valid/gmsb_selbstuebernahme_s22.edi	info	AHB-55169-00267-RFF-CONDITION-UNKNOWN
+utilmd/valid/gmsb_selbstuebernahme_s22.edi	info	AHB-55169-SG10-00182-CONDITION-UNKNOWN
+utilmd/valid/gmsb_selbstuebernahme_s22.edi	info	AHB-55169-SG8-00074-CONDITION-UNKNOWN
+utilmd/valid/gmsb_selbstuebernahme_s22.edi	info	AHB-55169-SG8-00194-CONDITION-UNKNOWN
+utilmd/valid/gmsb_selbstuebernahme_s22.edi	info	AHB-55169-SG8-00207-CONDITION-UNKNOWN
+utilmd/valid/gmsb_selbstuebernahme_s22.edi	info	AHB-55169-SG8-00286-CONDITION-UNKNOWN
+utilmd/valid/gmsb_selbstuebernahme_s22.edi	info	AHB-55169-SG8-00304-CONDITION-UNKNOWN
+utilmd/valid/gmsb_selbstuebernahme_s22.edi	info	AHB-55169-SG8-00322-CONDITION-UNKNOWN
+utilmd/valid/gmsb_selbstuebernahme_s22.edi	info	AHB-55169-SG8-00333-CONDITION-UNKNOWN
+utilmd/valid/gmsb_verpflichtungsanfrage_g12.edi	info	AHB-44168-SG10-00116-CONDITION-UNKNOWN
+utilmd/valid/gmsb_verpflichtungsanfrage_g12.edi	info	AHB-44168-SG8-00117-CONDITION-UNKNOWN
+utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi	info	AHB-55168-00068-DTM-CONDITION-UNKNOWN
+utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi	info	AHB-55168-00073-RFF-1156-CONDITION-UNKNOWN
+utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi	info	AHB-55168-00076-RFF-1156-CONDITION-UNKNOWN
+utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi	info	AHB-55168-00077-RFF-CONDITION-UNKNOWN
+utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi	info	AHB-55168-00118-CAV-CONDITION-UNKNOWN
+utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi	info	AHB-55168-00135-CAV-CONDITION-UNKNOWN
+utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi	info	AHB-55168-00267-RFF-CONDITION-UNKNOWN
+utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi	info	AHB-55168-SG10-00182-CONDITION-UNKNOWN
+utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi	info	AHB-55168-SG8-00074-CONDITION-UNKNOWN
+utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi	info	AHB-55168-SG8-00194-CONDITION-UNKNOWN
+utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi	info	AHB-55168-SG8-00207-CONDITION-UNKNOWN
+utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi	info	AHB-55168-SG8-00286-CONDITION-UNKNOWN
+utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi	info	AHB-55168-SG8-00304-CONDITION-UNKNOWN
+utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi	info	AHB-55168-SG8-00322-CONDITION-UNKNOWN
+utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi	info	AHB-55168-SG8-00333-CONDITION-UNKNOWN
 utilmd/valid/pid_44109_gas.edi	clean
 utilmd/valid/pid_44111_gas.edi	clean
 utilmd/valid/pid_44112_gas.edi	clean
 utilmd/valid/pid_44113_gas.edi	clean
 utilmd/valid/pid_44115_gas.edi	clean
-utilmd/valid/pid_44116_gas.edi	clean
-utilmd/valid/pid_44117_gas.edi	clean
-utilmd/valid/pid_44119_gas.edi	clean
+utilmd/valid/pid_44116_gas.edi	info	AHB-44116-SG10-00119-CONDITION-UNKNOWN
+utilmd/valid/pid_44116_gas.edi	info	AHB-44116-SG8-00120-CONDITION-UNKNOWN
+utilmd/valid/pid_44117_gas.edi	info	AHB-44117-SG10-00119-CONDITION-UNKNOWN
+utilmd/valid/pid_44117_gas.edi	info	AHB-44117-SG8-00120-CONDITION-UNKNOWN
+utilmd/valid/pid_44119_gas.edi	info	AHB-44119-00029-STS-1131-CONDITION-UNKNOWN
 utilmd/valid/pid_44120_gas.edi	clean
 utilmd/valid/pid_44121_gas.edi	clean
 utilmd/valid/pid_44123_gas.edi	clean
 utilmd/valid/pid_44124_gas.edi	clean
 utilmd/valid/pid_44159_gas.edi	clean
 utilmd/valid/pid_44160_gas.edi	clean
-utilmd/valid/pid_44161_gas.edi	clean
+utilmd/valid/pid_44161_gas.edi	info	AHB-44161-00029-STS-1131-CONDITION-UNKNOWN
 utilmd/valid/pid_44175_gas.edi	clean
 utilmd/valid/pid_44176_gas.edi	clean
-utilts/valid/beispiel_25001_berechnungsformel.edi	clean
+utilmd/valid/tranche_55077.edi	info	AHB-55077-00082-CAV-CONDITION-UNKNOWN
+utilmd/valid/tranche_55077.edi	info	AHB-55077-00086-CAV-CONDITION-UNKNOWN
+utilts/valid/beispiel_25001_berechnungsformel.edi	info	AHB-25001-00016-STS-4405-CONDITION-UNKNOWN
+utilts/valid/beispiel_25001_berechnungsformel.edi	info	AHB-25001-00023-DTM-2380-CONDITION-UNKNOWN
+utilts/valid/beispiel_25001_berechnungsformel.edi	info	AHB-25001-00024-DTM-CONDITION-UNKNOWN
+utilts/valid/beispiel_25001_berechnungsformel.edi	info	AHB-25001-00033-CAV-7111-CONDITION-UNKNOWN

@@ -1,19 +1,10 @@
-//! A Bedingung that predicates a Marktrolle of an MP-ID — „Wenn MP-ID in SG2
-//! NAD+MS mit Rolle MSB nicht vorhanden" — is not a presence test of the
-//! `NAD` segment. The role an MP-ID holds is not on the wire: the validator
-//! decides it from the caller's `Parteirollen` and leaves it undecided where
-//! the caller does not know the role. Read as „`NAD+MS` (not) present" it
-//! decided every such Bedingung the same way for every sender.
-//!
-//! ORDERS AHB 1.1b Kap. 4.13 (S. 91) puts `SG29 IMD` code `Z46` on
-//! `X [45] ∧ [492]` and `Z47` on `X [15] ∧ [492]`, with `[45]` „Wenn MP-ID in
-//! SG2 NAD+MS mit Rolle MSB nicht vorhanden" and `[15]` „… mit Rolle MSB
-//! vorhanden": Z46 is the code a LF or NB sends, Z47 the one a MSB sends.
+//! Role and sector conditions bind to the MP-ID named by the AHB.
+//! ORDERS AHB 1.1b, ch. 4.13, p. 91 gates Z46 on [45] and [492].
 
 #![cfg(feature = "orders")]
 
 use edi_energy::profile::conditions::Voraussetzung;
-use edi_energy::profile::{Parteirollen, SkeletonParties};
+use edi_energy::profile::{PartnerContext, SkeletonParties};
 use edi_energy::{EdiEnergyMessage, MessageType, Profile, ReleaseRegistry};
 use time::macros::date;
 
@@ -35,11 +26,8 @@ fn orders(release: &str) -> &'static Profile {
         .unwrap_or_else(|| panic!("ORDERS {release} is shipped"))
 }
 
-fn rolle(absender: Option<&str>) -> Parteirollen {
-    Parteirollen {
-        absender: absender.map(str::to_owned),
-        empfaenger: Some("MSB".to_owned()),
-    }
+fn rolle(absender: Option<&str>) -> PartnerContext {
+    PartnerContext::from_roles(absender.map(str::to_owned), Some("MSB".to_owned()))
 }
 
 /// The 17004 skeleton from `sender` with its `SG29 IMD` Grund der Anforderung
@@ -48,7 +36,7 @@ fn anfrage_17004(
     (release, tag): (&str, time::Date),
     sender: &str,
     grund: &str,
-    rollen: &Parteirollen,
+    rollen: &PartnerContext,
 ) -> Vec<String> {
     let profile = orders(release);
     let af = profile.anwendungsfall(17004).expect("17004 is a column");
@@ -73,7 +61,7 @@ fn anfrage_17004(
     let wire = format!("{}{grund}{}", &wire[..at], &wire[at + 3..]);
     let msg = edi_energy::parse(wire.as_bytes()).unwrap_or_else(|e| panic!("parses: {e}\n{wire}"));
     let report = msg
-        .validate_on_date_with_rollen(tag, rollen)
+        .validate_on_date_with_partners(tag, rollen)
         .expect("validates");
     report
         .iter_issues()
@@ -116,7 +104,7 @@ fn a_17004_with_z46_from_a_msb_is_refused() {
 fn an_unknown_sender_role_leaves_the_code_undecided() {
     for release in RELEASES {
         for grund in ["Z46", "Z47"] {
-            let issues = anfrage_17004(release, MSB, grund, &Parteirollen::unbekannt());
+            let issues = anfrage_17004(release, MSB, grund, &PartnerContext::default());
             assert!(
                 issues.is_empty(),
                 "ORDERS {} {grund}: {issues:#?}",
@@ -135,7 +123,7 @@ fn no_role_predicate_is_read_as_a_presence_test() {
         for (nr, text) in &profile.ahb.conditions {
             if edi_energy::profile::conditions::predicates_a_role(text)
                 && let Some(v) = Voraussetzung::parse(text)
-                && !matches!(v, Voraussetzung::Rolle { .. })
+                && !matches!(v, Voraussetzung::Partner { .. })
             {
                 read.push(format!(
                     "{} {} [{nr}] {text}",
@@ -149,14 +137,15 @@ fn no_role_predicate_is_read_as_a_presence_test() {
 }
 
 /// The shapes: „mit Rolle X (nicht) vorhanden", „in der Rolle X/Y",
-/// „nicht in der Rolle X oder Y"; a Sparte qualifier stays unread.
+/// „nicht in der Rolle X oder Y"; a sector-qualified condition is a separate shape.
 #[test]
 fn role_bedingungen_read_their_party_roles_and_negation() {
     use edi_energy::profile::Partei;
     let rolle = |t: &str| match Voraussetzung::parse(t) {
-        Some(Voraussetzung::Rolle {
+        Some(Voraussetzung::Partner {
             partei,
             rollen,
+            sector: None,
             negate,
         }) => Some((partei, rollen, negate)),
         _ => None,
@@ -185,4 +174,53 @@ fn role_bedingungen_read_their_party_roles_and_negation() {
         rolle("Wenn MP-ID in SG2 NAD+MR mit Rolle MSB in der Sparte Gas nicht vorhanden"),
         None
     );
+}
+
+#[test]
+fn the_recipient_sector_decides_z46_independently_of_the_sender_sector() {
+    use edi_energy::profile::Sparte;
+    for release in RELEASES {
+        let mut partners = rolle(Some("LF"));
+        partners.sender.sector = Some(Sparte::Gas);
+        partners.receiver.sector = Some(Sparte::Strom);
+        assert!(anfrage_17004(release, LF, "Z46", &partners).is_empty());
+        partners.receiver.sector = Some(Sparte::Gas);
+        assert!(
+            anfrage_17004(release, LF, "Z46", &partners)
+                .iter()
+                .any(|issue| issue.contains("7081") && issue.contains("Z46"))
+        );
+    }
+}
+
+#[test]
+fn every_shipped_sender_or_receiver_sector_predicate_is_read_in_full() {
+    for profile in ReleaseRegistry::global().all_profiles() {
+        for (number, text) in &profile.ahb.conditions {
+            if text.to_lowercase().starts_with("wenn mp-id in ")
+                && text.contains("Sparte")
+                && (text.contains("NAD+MS") || text.contains("NAD+MR"))
+            {
+                assert!(
+                    matches!(
+                        Voraussetzung::parse(text),
+                        Some(Voraussetzung::Partner {
+                            sector: Some(_),
+                            ..
+                        })
+                    ),
+                    "{} [{number}] {text}",
+                    profile.release()
+                );
+            }
+        }
+    }
+    for text in [
+        "wenn MP-ID in NAD+MR aus Sparte",
+        "Wenn MP-ID in SG2 NAD+MR mit Rolle MSB vorhanden und FTX+ZZZ vorhanden",
+        "Wenn MP-ID in NAD+MR aus Sparte Gas oder Strom",
+        "Wenn MP-ID in NAD+VY aus Sparte Gas",
+    ] {
+        assert!(Voraussetzung::parse(text).is_none(), "{text}");
+    }
 }

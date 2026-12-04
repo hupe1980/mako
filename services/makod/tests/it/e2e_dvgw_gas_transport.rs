@@ -40,6 +40,10 @@ async fn ingest_state() -> makod::edifact_api::EdifactApiState {
     let store = SlateDbStore::open_in_memory()
         .await
         .expect("in-memory store");
+    ingest_state_with_store(store)
+}
+
+fn ingest_state_with_store(store: SlateDbStore) -> makod::edifact_api::EdifactApiState {
     let tenant = TenantId::from_tenant(MGV_MP);
     let dispatcher = Arc::new(EdifactIngestDispatcher::new(
         Arc::new(store.clone()),
@@ -182,12 +186,45 @@ async fn dispatch(edi: &str, workflow: &str, pid: u32) -> IngestOutcome {
         .unwrap_or_else(|e| panic!("test interchange for {pid} does not parse: {e}"));
     dispatcher()
         .await
-        .dispatch_dvgw(&msg, workflow, pid, time::OffsetDateTime::now_utc())
+        .dispatch_dvgw(&msg, workflow, pid, time::OffsetDateTime::now_utc(), None)
         .await
         .unwrap_or_else(|e| panic!("dispatch of {pid} failed: {e}"))
 }
 
 // ── The path that did not exist ──────────────────────────────────────────────
+
+#[tokio::test]
+async fn dvgw_redelivery_preserves_the_original_receipt_and_stream() {
+    use mako_engine::{event_store::EventStore as _, registry::ProcessRegistry as _};
+    for receipt in ["rest:alocat-envelope", "local-delivery:alocat-outbox"] {
+        let store = SlateDbStore::open_in_memory().await.unwrap();
+        let state = ingest_state_with_store(store.clone());
+        let edi = alocat(70_001, GAS_DAY, "CLR-2018-001");
+        let received = time::macros::datetime!(2026-03-29 21:59 UTC);
+        let key = format!("{receipt}:0");
+        for at in [received, received + time::Duration::days(1)] {
+            let report = makod::dvgw_ingest::try_ingest(&state, edi.as_bytes(), at, Some(receipt))
+                .await
+                .unwrap();
+            assert!(report.unrecorded.is_none());
+            assert!(report.messages.iter().all(|m| m.error.is_none()));
+        }
+        let owners = store
+            .as_process_registry()
+            .lookup_correlated(state.tenant_id, &key)
+            .await
+            .unwrap();
+        let [owner] = owners.as_slice() else {
+            panic!("one receipt owns one process");
+        };
+        let history = store.load(owner.stream_id()).await.unwrap();
+        assert!(!history.is_empty());
+        assert!(
+            history.iter().all(|e| e.received_at == Some(received)
+                && e.receipt_key.as_deref() == Some(key.as_str()))
+        );
+    }
+}
 
 /// An ALOCAT reaches the allocation workflow and spawns a process.
 #[tokio::test]
@@ -237,22 +274,28 @@ async fn a_ssqnot_reaches_the_mehr_mindermengen_workflow() {
 
     let wf = "gabi-gas-mehr-mindermengen";
     assert!(matches!(
-        d.dispatch_dvgw(&january, wf, 70_095, time::OffsetDateTime::now_utc())
+        d.dispatch_dvgw(&january, wf, 70_095, time::OffsetDateTime::now_utc(), None)
             .await
             .expect("january"),
         IngestOutcome::Spawned { .. }
     ));
     assert!(
         matches!(
-            d.dispatch_dvgw(&january_again, wf, 70_095, time::OffsetDateTime::now_utc())
-                .await
-                .expect("again"),
+            d.dispatch_dvgw(
+                &january_again,
+                wf,
+                70_095,
+                time::OffsetDateTime::now_utc(),
+                None
+            )
+            .await
+            .expect("again"),
             IngestOutcome::Dispatched { .. }
         ),
         "a later report for the same period resumes its process"
     );
     assert!(matches!(
-        d.dispatch_dvgw(&february, wf, 70_095, time::OffsetDateTime::now_utc())
+        d.dispatch_dvgw(&february, wf, 70_095, time::OffsetDateTime::now_utc(), None)
             .await
             .expect("february"),
         IngestOutcome::Spawned { .. }
@@ -344,7 +387,8 @@ async fn each_gas_day_of_an_object_is_its_own_process() {
             &day_one,
             "gabi-gas-allocation",
             70_001,
-            time::OffsetDateTime::now_utc()
+            time::OffsetDateTime::now_utc(),
+            None
         )
         .await
         .expect("day one"),
@@ -356,7 +400,8 @@ async fn each_gas_day_of_an_object_is_its_own_process() {
                 &day_two,
                 "gabi-gas-allocation",
                 70_001,
-                time::OffsetDateTime::now_utc()
+                time::OffsetDateTime::now_utc(),
+                None
             )
             .await
             .expect("day two"),
@@ -370,7 +415,8 @@ async fn each_gas_day_of_an_object_is_its_own_process() {
                 &day_one_correction,
                 "gabi-gas-allocation",
                 70_006,
-                time::OffsetDateTime::now_utc()
+                time::OffsetDateTime::now_utc(),
+                None
             )
             .await
             .expect("correction"),
@@ -424,6 +470,49 @@ async fn an_unassigned_pid_is_refused_rather_than_guessed() {
 }
 
 // ── Family separation ────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_broken_dvgw_message_holds_every_allocation_in_the_interchange() {
+    let state = ingest_state().await;
+    let valid = alocat(70_001, GAS_DAY, "CLR-A");
+    let mixed = valid.replace(
+        "UNZ+1+IC1'",
+        "UNH+2+ORDRSP:D:07A:UN:5.11a'UNT+2+2'UNZ+2+IC1'",
+    );
+    let report = makod::dvgw_ingest::try_ingest(
+        &state,
+        mixed.as_bytes(),
+        time::OffsetDateTime::now_utc(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.rejected(), 2);
+    assert!(
+        report
+            .messages
+            .iter()
+            .all(|member| member.process_id.is_none())
+    );
+    use mako_engine::outbox::OutboxStore as _;
+    let store = SlateDbStore::open_in_memory().await.unwrap();
+    let svc = makod::contrl_ack::ContrlAckService::new(
+        Arc::new(store.clone()),
+        state.tenant_id,
+        state.mp_id_registry.clone(),
+    );
+    svc.emit_for_dvgw_interchange(
+        report.header.as_ref().unwrap(),
+        &report,
+        time::OffsetDateTime::now_utc(),
+        "test",
+    )
+    .await
+    .unwrap();
+    let pending = store.pending_now(10).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].payload["accepted"], false);
+}
 
 /// A BDEW interchange must not be claimed by the DVGW path, and vice versa.
 ///
@@ -498,6 +587,7 @@ async fn a_message_without_a_usable_gas_day_is_refused() {
             "gabi-gas-allocation",
             70_001,
             time::OffsetDateTime::now_utc(),
+            None,
         )
         .await
         .expect_err("a one-hour period is not a gas day");
@@ -562,6 +652,7 @@ async fn the_allocated_quantity_is_the_integral_of_the_rate() {
             "gabi-gas-allocation",
             70_001,
             time::OffsetDateTime::now_utc(),
+            None,
         )
         .await
         .expect("dispatch");
@@ -731,15 +822,22 @@ NAD+MS+{NB_MP}::293'NAD+MR+{MGV_MP}::293'UNT+6+1'UNZ+1+R3'"
 #[tokio::test]
 async fn the_report_carries_what_the_contrl_acknowledgement_needs() {
     let state = ingest_state().await;
-    let wire = alocat(70_001, GAS_DAY, "CLR-A");
+    let wire = alocat(70_001, GAS_DAY, "CLR-A")
+        .replace(&format!("NAD+MS+{NB_MP}"), "NAD+MS+9807317000007");
 
-    let report = makod::dvgw_ingest::try_ingest(&state, wire.as_bytes())
-        .await
-        .expect("the sniff must claim a DVGW interchange");
+    let report = makod::dvgw_ingest::try_ingest(
+        &state,
+        wire.as_bytes(),
+        time::OffsetDateTime::now_utc(),
+        None,
+    )
+    .await
+    .expect("the sniff must claim a DVGW interchange");
 
-    assert_eq!(report.sender_mp_id.as_deref(), Some(NB_MP), "NAD+MS");
-    assert_eq!(report.recipient_mp_id, MGV_MP, "UNB DE 0010");
-    assert_eq!(report.interchange_ref, "IC1", "UNB DE 0020");
+    let header = report.header.unwrap();
+    assert_eq!(header.sender_id.as_ref(), NB_MP, "UNB DE 0004");
+    assert_eq!(header.receiver_id.as_ref(), MGV_MP, "UNB DE 0010");
+    assert_eq!(header.control_ref.as_ref(), "IC1", "UNB DE 0020");
 }
 
 /// A BDEW interchange must not be claimed, so its CONTRL stays on the BDEW path.
@@ -752,9 +850,14 @@ UNH+1+ORDRSP:D:07B:UN:1.1c'BGM+231+19110'DTM+137:202608041045?+00:303'\
 NAD+MS+{NB_MP}::293'NAD+MR+{MGV_MP}::293'UNT+6+1'UNZ+1+R9'"
     );
     assert!(
-        makod::dvgw_ingest::try_ingest(&state, bdew.as_bytes())
-            .await
-            .is_none()
+        makod::dvgw_ingest::try_ingest(
+            &state,
+            bdew.as_bytes(),
+            time::OffsetDateTime::now_utc(),
+            None
+        )
+        .await
+        .is_none()
     );
 }
 
@@ -765,9 +868,14 @@ async fn an_unroutable_message_is_still_accepted_and_dead_lettered() {
     let state = ingest_state().await;
     // In range, so it parses and carries a PID — but no workflow claims it.
     let wire = alocat(70_500, GAS_DAY, "CLR-A");
-    let report = makod::dvgw_ingest::try_ingest(&state, wire.as_bytes())
-        .await
-        .expect("DVGW");
+    let report = makod::dvgw_ingest::try_ingest(
+        &state,
+        wire.as_bytes(),
+        time::OffsetDateTime::now_utc(),
+        None,
+    )
+    .await
+    .expect("DVGW");
     assert_eq!(
         report.accepted(),
         1,
@@ -778,9 +886,14 @@ async fn an_unroutable_message_is_still_accepted_and_dead_lettered() {
     // No Prüfidentifikator at all is a rejection: nothing can be routed or
     // acknowledged.
     let no_pid = wire.replace("RFF+Z13:70500'", "");
-    let report = makod::dvgw_ingest::try_ingest(&state, no_pid.as_bytes())
-        .await
-        .expect("DVGW");
+    let report = makod::dvgw_ingest::try_ingest(
+        &state,
+        no_pid.as_bytes(),
+        time::OffsetDateTime::now_utc(),
+        None,
+    )
+    .await
+    .expect("DVGW");
     assert_eq!(report.rejected(), 1);
     assert_eq!(report.accepted(), 0);
 }
@@ -813,7 +926,8 @@ async fn a_matching_notification_decides_nothing() {
             &nomint,
             "gabi-gas-nomination",
             70_030,
-            time::OffsetDateTime::now_utc()
+            time::OffsetDateTime::now_utc(),
+            None
         )
         .await
         .expect("nomint"),
@@ -837,7 +951,8 @@ async fn a_matching_notification_decides_nothing() {
                     &matching,
                     "gabi-gas-nomination",
                     pid,
-                    time::OffsetDateTime::now_utc()
+                    time::OffsetDateTime::now_utc(),
+                    None
                 )
                 .await
                 .expect("matching notification"),
@@ -922,9 +1037,14 @@ async fn a_dvgw_test_interchange_is_refused() {
         "the fixture's UNB must have been rewritten"
     );
 
-    let report = makod::dvgw_ingest::try_ingest(&state, test_wire.as_bytes())
-        .await
-        .expect("the sniff must still claim a DVGW interchange");
+    let report = makod::dvgw_ingest::try_ingest(
+        &state,
+        test_wire.as_bytes(),
+        time::OffsetDateTime::now_utc(),
+        None,
+    )
+    .await
+    .expect("the sniff must still claim a DVGW interchange");
 
     assert_eq!(
         report.accepted(),
@@ -948,9 +1068,14 @@ async fn a_dvgw_test_interchange_is_refused() {
 async fn the_same_interchange_without_the_test_flag_is_processed() {
     let state = ingest_state().await;
     let wire = alocat(70_001, GAS_DAY, "CLR-T");
-    let report = makod::dvgw_ingest::try_ingest(&state, wire.as_bytes())
-        .await
-        .expect("DVGW");
+    let report = makod::dvgw_ingest::try_ingest(
+        &state,
+        wire.as_bytes(),
+        time::OffsetDateTime::now_utc(),
+        None,
+    )
+    .await
+    .expect("DVGW");
     assert_eq!(report.accepted(), 1);
     assert_eq!(report.rejected(), 0);
 }

@@ -66,6 +66,7 @@ RFF+Z13:55001'\
 SEQ+Z79+1'\
 PIA+5+9991000002082:Z11'\
 CCI+Z66'\
+CAV+ZV4:::11XBK-EEG------Q'\
 SEQ+ZH0+1'\
 CCI+Z65+++Z01'\
 SEQ+Z01'\
@@ -74,8 +75,8 @@ SEQ+Z75'\
 CCI+Z61++ZF9'\
 CAV+ZU5'\
 NAD+Z09+++Mustermann:::::Z01'\
-NAD+Z04+++Mustermann:::::Z01+Musterstr. 1+Berlin+++DE'\
-UNT+23+1'\
+NAD+Z04+++Mustermann:::::Z01+Musterstr. 1+Berlin++10115+DE'\
+UNT+24+1'\
 UNZ+1+1'";
 
 /// A UTILMD interchange where the `LOC+Z16` ID is too short (7 chars).
@@ -95,6 +96,7 @@ RFF+Z13:55001'\
 SEQ+Z79+1'\
 PIA+5+9991000002082:Z11'\
 CCI+Z66'\
+CAV+ZV4:::11XBK-EEG------Q'\
 SEQ+ZH0+1'\
 CCI+Z65+++Z01'\
 SEQ+Z01'\
@@ -103,8 +105,8 @@ SEQ+Z75'\
 CCI+Z61++ZF9'\
 CAV+ZU5'\
 NAD+Z09+++Mustermann:::::Z01'\
-NAD+Z04+++Mustermann:::::Z01+Musterstr. 1+Berlin+++DE'\
-UNT+23+1'\
+NAD+Z04+++Mustermann:::::Z01+Musterstr. 1+Berlin++10115+DE'\
+UNT+24+1'\
 UNZ+1+1'";
 
 /// A UTILMD interchange where the `LOC+Z16` ID contains a lowercase letter.
@@ -124,6 +126,7 @@ RFF+Z13:55001'\
 SEQ+Z79+1'\
 PIA+5+9991000002082:Z11'\
 CCI+Z66'\
+CAV+ZV4:::11XBK-EEG------Q'\
 SEQ+ZH0+1'\
 CCI+Z65+++Z01'\
 SEQ+Z01'\
@@ -132,8 +135,8 @@ SEQ+Z75'\
 CCI+Z61++ZF9'\
 CAV+ZU5'\
 NAD+Z09+++Mustermann:::::Z01'\
-NAD+Z04+++Mustermann:::::Z01+Musterstr. 1+Berlin+++DE'\
-UNT+23+1'\
+NAD+Z04+++Mustermann:::::Z01+Musterstr. 1+Berlin++10115+DE'\
+UNT+24+1'\
 UNZ+1+1'";
 
 /// A UTILMD interchange whose Vorgangsnummer looks nothing like a location ID.
@@ -156,6 +159,7 @@ RFF+Z13:55001'\
 SEQ+Z79+1'\
 PIA+5+9991000002082:Z11'\
 CCI+Z66'\
+CAV+ZV4:::11XBK-EEG------Q'\
 SEQ+ZH0+1'\
 CCI+Z65+++Z01'\
 SEQ+Z01'\
@@ -164,8 +168,8 @@ SEQ+Z75'\
 CCI+Z61++ZF9'\
 CAV+ZU5'\
 NAD+Z09+++Mustermann:::::Z01'\
-NAD+Z04+++Mustermann:::::Z01+Musterstr. 1+Berlin+++DE'\
-UNT+23+1'\
+NAD+Z04+++Mustermann:::::Z01+Musterstr. 1+Berlin++10115+DE'\
+UNT+24+1'\
 UNZ+1+1'";
 
 #[cfg(feature = "utilmd")]

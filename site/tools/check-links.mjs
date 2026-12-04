@@ -10,8 +10,8 @@ import { existsSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 
 const ROOT = new URL("../content/", import.meta.url).pathname;
-const SCHEMA_URL = "https://hupe1980.github.io/mako/schemas/events/";
-const SCHEMAS = new URL("../static/schemas/events/", import.meta.url).pathname;
+const SCHEMA_URL = "https://hupe1980.github.io/mako/schemas/events/v1/";
+const SCHEMAS = new URL("../static/schemas/events/v1/", import.meta.url).pathname;
 
 /** Every Markdown link and image, whatever its target. */
 const MD_LINK = /!?\[[^\]]*\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/g;

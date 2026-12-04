@@ -189,6 +189,24 @@ impl Deadline {
         self.deadline_id
     }
 
+    pub(crate) fn check_owner(
+        &self,
+        stream: &StreamId,
+        process: ProcessId,
+        tenant: TenantId,
+        workflow: &WorkflowId,
+    ) -> Result<(), crate::error::EngineError> {
+        if self.stream_id == *stream
+            && self.process_id == process
+            && self.tenant_id == tenant
+            && self.workflow_id == *workflow
+        {
+            Ok(())
+        } else {
+            Err(crate::error::EngineError::DeadlineOwnerMismatch)
+        }
+    }
+
     /// The stream this deadline belongs to.
     #[must_use]
     pub fn stream_id(&self) -> &StreamId {

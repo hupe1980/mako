@@ -58,7 +58,7 @@ fn each_role_registers_its_module_set() {
             &["gpke", "wim", "mabis", "emob", "redispatch"],
         ),
         (Rolle::NbGas, &["wim", "geli-gas", "mako-gabi-gas"]),
-        (Rolle::MsbStrom, &["gpke", "wim"]),
+        (Rolle::MsbStrom, &["gpke", "wim", "geli-gas"]),
         (Rolle::MsbGas, &["wim", "geli-gas"]),
         (Rolle::EsaStrom, &["wim"]),
         (Rolle::BkvStrom, &["mabis"]),

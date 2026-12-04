@@ -9,7 +9,10 @@
 //! [`ReleaseRegistry`]: crate::ReleaseRegistry
 
 mod article;
+mod code_lists;
+pub use code_lists::{CodeListColumn, CodeListEdition, CodeListRegistry};
 pub mod conditions;
+mod configuration;
 pub mod formatbedingung;
 pub mod model;
 pub mod seed;
@@ -24,7 +27,7 @@ use edifact::{GroupDef, GroupDefBuilder, Segment, SegmentPlace, ValidationIssue}
 
 use crate::registry::PidSource;
 use crate::{MessageType, ProfileError, Pruefidentifikator, Release};
-pub use conditions::{Partei, Parteirollen};
+pub use conditions::{MsbCapacity, Partei, PartnerContext, PartyFacts, Sparte};
 pub use model::{
     AhbProfile, Anwendungsfall, Element, ElementRule, MigProfile, Operand, Row, SegmentNode,
 };
@@ -228,7 +231,7 @@ impl Profile {
     /// excluded). `pid` selects the Prüfschablone; without one, a message
     /// type published without Prüfidentifikatoren is matched by its `BGM`.
     /// A number is read under `.`, the default service string advice's
-    /// decimal mark; [`validate_with_rollen`](Self::validate_with_rollen)
+    /// decimal mark; [`validate_with_partners`](Self::validate_with_partners)
     /// takes the one the interchange's `UNA` declares.
     #[must_use]
     pub fn validate(
@@ -239,23 +242,23 @@ impl Profile {
         validate::validate(self, segments, pid.map(Pruefidentifikator::as_u32))
     }
 
-    /// [`validate`](Self::validate), deciding the Bedingungen on the Marktrolle
-    /// of sender and receiver from `rollen` and reading every number under
+    /// [`validate`](Self::validate), using the sender and recipient facts in `partners`
+    /// and reading every number under
     /// `decimal_mark`, the one the interchange's `UNA` declares
     /// ([`crate::una_decimal_mark`]; Allgemeine Festlegungen 6.1d Kap. 2.18).
     #[must_use]
-    pub fn validate_with_rollen(
+    pub fn validate_with_partners(
         &self,
         segments: &[Segment<'_>],
         pid: Option<Pruefidentifikator>,
-        rollen: &Parteirollen,
+        partners: &PartnerContext,
         decimal_mark: char,
     ) -> Vec<ValidationIssue> {
-        validate::validate_with_rollen(
+        validate::validate_with_partners(
             self,
             segments,
             pid.map(Pruefidentifikator::as_u32),
-            rollen,
+            partners,
             decimal_mark,
         )
     }

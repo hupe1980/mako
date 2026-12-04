@@ -117,6 +117,13 @@ const C212: &[ComponentRef] = &[
     ComponentRef::new(2, "7143", C),
 ];
 
+/// The additional C212 slots identify each party’s Verwendungszweck and its code list.
+const C212_PURPOSE: &[ComponentRef] = &[
+    ComponentRef::new(1, "7140", C),
+    ComponentRef::new(2, "7143", C),
+    ComponentRef::new(3, "1131", C),
+];
+
 /// C502 — Einzelheiten zu Maßangaben (`CCI`). *Nicht benutzt*, keeps its slot.
 const C502: &[ComponentRef] = &[ComponentRef::new(1, "6313", C)];
 
@@ -274,6 +281,10 @@ pub const LIN: SegmentDefinition = SegmentDefinition::new("LIN", "Positionsdaten
 const PIA_ELEMENTS: &[ElementRef] = &[
     ElementRef::new(1, "4347", M, 1),
     ElementRef::composite(2, "C212", M, 1, C212),
+    // UTILMD MIG Strom S2.2, segment 00181, p. 216: NB, LF and ÜNB in wire order.
+    ElementRef::composite(3, "C212", C, 1, C212_PURPOSE),
+    ElementRef::composite(4, "C212", C, 1, C212_PURPOSE),
+    ElementRef::composite(5, "C212", C, 1, C212_PURPOSE),
 ];
 /// `PIA` — Zusätzliche Produkt-ID.
 pub const PIA: SegmentDefinition =

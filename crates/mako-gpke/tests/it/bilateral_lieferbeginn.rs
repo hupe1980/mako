@@ -279,6 +279,7 @@ async fn bilateral_lieferbeginn_strom_happy_path() {
             receiver: nb_receiver,
             location_id: nb_malo,
             document_date: "20250115".to_owned(),
+            fixed_term: None,
             process_date: "20250301".to_owned(),
             message_ref: nb_msg_ref,
             // Force validation_passed=true: this test exercises the bilateral state-machine
@@ -344,7 +345,8 @@ async fn bilateral_lieferbeginn_strom_happy_path() {
     let antwort_ref = "MSG-NB-2025-001";
     let send_antwort = SupplierChangeCommand::SendAntwort {
         antwort: nb_antwort(true, None),
-        obligations: Vec::new(),
+        obligations: vec![],
+        displacements: None,
         lfa_lieferende: None,
     };
 
@@ -515,6 +517,7 @@ async fn bilateral_lieferbeginn_rejection_path() {
             receiver,
             location_id: malo,
             document_date: "20250115".to_owned(),
+            fixed_term: None,
             process_date: "20250301".to_owned(),
             message_ref: msg_ref,
             // Bypass AHB validation: bilateral test checks state-machine flow only.
@@ -542,6 +545,7 @@ async fn bilateral_lieferbeginn_rejection_path() {
     let reject_cmd = SupplierChangeCommand::SendAntwort {
         antwort: nb_antwort(false, Some("MaLo hat laufenden Vertrag")),
         obligations: vec![],
+        displacements: None,
         lfa_lieferende: None,
     };
 
@@ -645,6 +649,7 @@ async fn bilateral_antwortfrist_deadline_fires_on_timeout() {
             receiver,
             location_id: malo,
             document_date: "20250115".to_owned(),
+            fixed_term: None,
             process_date: "20250301".to_owned(),
             message_ref: msg_ref,
             // Bypass AHB validation: bilateral test checks state-machine flow only.

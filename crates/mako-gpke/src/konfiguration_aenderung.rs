@@ -484,6 +484,9 @@ pub struct EingangAuftrag {
     pub empfaenger: MarktpartnerCode,
     /// The Lokation — the first `LOC` DE 3225, when the ORDERS names one.
     pub lokation: Option<String>,
+    /// LF of this Marktlokation from the 17134 supplier group (ORDERS AHB 1.1b, pp. 103–104).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assigned_supplier: Option<MarktpartnerCode>,
     /// `BGM` DE 1004, echoed in the answer's `SG1 RFF+ON`.
     pub dokumentennummer: String,
     /// `BGM` DE 1001.
@@ -1240,6 +1243,7 @@ mod tests {
                 KonfigurationAenderungCommand::ReceiveAuftrag {
                     pid: Pruefidentifikator::new(pid).expect("valid PID"),
                     auftrag: EingangAuftrag {
+                        assigned_supplier: None,
                         absender: MarktpartnerCode::new("9900000000003"),
                         empfaenger: MarktpartnerCode::new("9900555000005"),
                         lokation: Some("DE00056266802AO6G56M11SN51G21M24S".to_owned()),
@@ -1292,6 +1296,7 @@ mod tests {
         let offen = |pid: u32| KonfigurationAenderungState::AuftragEingegangen {
             pid: Pruefidentifikator::new(pid).expect("valid PID"),
             auftrag: EingangAuftrag {
+                assigned_supplier: None,
                 absender: MarktpartnerCode::new("9900000000003"),
                 empfaenger: MarktpartnerCode::new("9900555000005"),
                 lokation: None,
@@ -1342,6 +1347,7 @@ mod tests {
         let offen = |pid: u32| KonfigurationAenderungState::AuftragEingegangen {
             pid: Pruefidentifikator::new(pid).expect("valid PID"),
             auftrag: EingangAuftrag {
+                assigned_supplier: None,
                 absender: MarktpartnerCode::new("9900000000003"),
                 empfaenger: MarktpartnerCode::new("9900555000005"),
                 lokation: None,

@@ -12,7 +12,7 @@
 //!   the type's constant.
 //!
 //! It writes `site/content/docs/reference/events.md` and copies each schema to
-//! `site/static/schemas/events/<type>.json`, its published producer schema URL.
+//! `site/static/schemas/events/v1/<type>.json`, its published producer schema URL.
 //! `--check` refuses a page or a schema that differs.
 //!
 //! [`UNTYPED`] is a shrink-only ratchet: every non-phantom type not yet emitted
@@ -27,9 +27,9 @@ use std::path::{Path, PathBuf};
 
 const CATALOG: &str = "crates/mako-events/src/lib.rs";
 const PAGE: &str = "site/content/docs/reference/events.md";
-const SCHEMAS: &str = "site/static/schemas/events";
+const SCHEMAS: &str = "site/static/schemas/events/v1";
 /// Where the site serves [`SCHEMAS`] — `mako_service::cloudevent::SCHEMA_BASE`.
-const BASE: &str = "https://hupe1980.github.io/mako/schemas/events/";
+const BASE: &str = "https://hupe1980.github.io/mako/schemas/events/v1/";
 
 /// Non-phantom types emitted without a payload bound to them.
 const UNTYPED: &[&str] = &[
@@ -381,8 +381,8 @@ fn render(
          links the producer’s payload schema. The event’s `dataschema` identifies its\n\
          shared profile or the linked schema. A **phantom** is declared and emitted by nothing.\n\n\
          {} types: {typed} with a schema, {phantoms} phantoms.\n\n\
-         | Type | Emitted by | Named in | Schema | What it says |\n\
-         |---|---|---|---|---|\n",
+         | Type | Emitted by | Named in | Schema | Handling | What it says |\n\
+         |---|---|---|---|---|---|\n",
         entries.len()
     );
     for e in entries {
@@ -396,6 +396,13 @@ fn render(
         } else {
             "—".to_owned()
         };
+        let handling = mako_events::data_handling(&e.value).map_or_else(
+            || "—".to_owned(),
+            |policy| match policy.personal_category() {
+                Some(category) => format!("{} · GDPR {category}", policy.classification()),
+                None => policy.classification().to_owned(),
+            },
+        );
         let what = if e.phantom {
             format!("**phantom** — {}", cell(&e.summary))
         } else {
@@ -403,7 +410,7 @@ fn render(
         };
         let _ = writeln!(
             out,
-            "| `{}` | {} | {} | {schema} | {what} |",
+            "| `{}` | {} | {} | {schema} | {handling} | {what} |",
             e.value,
             emitter.unwrap_or("—"),
             if named.is_empty() {

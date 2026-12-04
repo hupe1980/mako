@@ -46,5 +46,5 @@
     "last_error",
     "impact"
   ],
-  "$id": "https://hupe1980.github.io/mako/schemas/events/de.mako.sperr.iftsta.ausstehend.json"
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.sperr.iftsta.ausstehend.json"
 }

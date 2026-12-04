@@ -51,6 +51,40 @@ fn historical_examples() -> std::collections::BTreeMap<String, serde_json::Value
     serde_json::from_str(include_str!("fixtures/vertragd-history.json")).unwrap()
 }
 
+/// The same native withdrawal type carries two different product transitions.
+#[test]
+fn the_withdrawal_schema_accepts_both_product_outcomes() {
+    use mako_events::vertrag::{GEKUENDIGT, WIDERRUF_EINGEGANGEN};
+
+    let examples = historical_examples();
+    let schema = mako_conformance::documents::event_schemas("vertragd")
+        .find(|(kind, _)| *kind == WIDERRUF_EINGEGANGEN)
+        .unwrap()
+        .1;
+    let schema = serde_json::from_str(schema).unwrap();
+    let validator = jsonschema::draft202012::new(&schema).unwrap();
+    for (state, previous, effect) in [
+        ("cancelled", "created", "STORNIERT"),
+        ("pendingTerminate", "active", "LIEFERENDE"),
+    ] {
+        let mut product = examples[GEKUENDIGT].clone();
+        product["state"] = json!(state);
+        product["previous_state"] = json!(previous);
+        product["reason"]["code"] = json!("withdrawn");
+        let mut detail = examples[WIDERRUF_EINGEGANGEN].clone();
+        detail["type"] = json!(WIDERRUF_EINGEGANGEN);
+        detail["widerruf"]["rechtzeitig"] = json!(true);
+        detail["widerruf"]["wirkung"] = json!(effect);
+        if state == "pendingTerminate" {
+            detail["widerruf"]["lieferende"] = product["effective"]["date"].clone();
+        }
+        product["extensions"]["de.mako"] = detail;
+        validator
+            .validate(&product)
+            .unwrap_or_else(|e| panic!("{state}: {e}"));
+    }
+}
+
 /// A schema that admits every JSON object would pass the positive replay. Each
 /// contract must refuse a payload missing its contract or order identity.
 #[test]
@@ -77,6 +111,8 @@ fn the_historical_examples_need_an_identity_and_a_published_shape() {
             "order"
         } else if fields.contains_key("product") {
             "product"
+        } else if ty == mako_events::vertrag::PARTY_ERASED {
+            "subject"
         } else if fields.contains_key("bestellung_id") {
             "bestellung_id"
         } else {
@@ -108,30 +144,37 @@ async fn seed_history(pool: &sqlx::PgPool, cfg: &vertragd::config::VertragdConfi
             continue;
         }
         assert_ne!(event_type, mako_events::vertrag::ERSATZVERSORGUNG_BEGONNEN);
-        let (subject, correlation) = if data.get("order").is_some() {
-            (&data["client_reference"], &data["order"]["id"])
-        } else if data.get("product").is_some() {
-            (&data["product"]["id"], &data["product"]["id"])
-        } else if data.get("bestellung_id").is_some() {
-            (&data["bestellreferenz"], &data["bestellung_id"])
-        } else {
-            (&data["vertrag_id"], &data["vertrag_id"])
+        let source = mako_service::source("vertragd", TENANT);
+        let schema = match data["profile"].as_str() {
+            Some("order@1") => "urn:open-utility-stack:order:1".to_owned(),
+            Some("product-lifecycle@1") => "urn:open-utility-stack:product-lifecycle:1".to_owned(),
+            Some("product-notice@1") => "urn:open-utility-stack:product-notice:1".to_owned(),
+            Some("erasure@1") => "urn:open-utility-stack:erasure:1".to_owned(),
+            Some(profile) => panic!("unrecognised historical profile {profile}"),
+            None => mako_service::cloudevent::schema_url(&event_type),
         };
-        let event = mako_service::CloudEvent::new(
-            mako_service::source("vertragd", TENANT),
-            &event_type,
-            subject.as_str().unwrap().to_owned(),
-            data.clone(),
-        )
-        .with_dataschema(if data["profile"] == "order@1" {
-            "urn:open-utility-stack:order:1".to_owned()
-        } else if data["profile"] == "product-lifecycle@1" {
-            "urn:open-utility-stack:product-lifecycle:1".to_owned()
+        let event = if event_type == mako_events::vertrag::PARTY_ERASED {
+            mako_service::CloudEvent::new_subjectless(source, &event_type, data)
         } else {
-            mako_service::cloudevent::schema_url(&event_type)
-        })
-        .extension("tenantid", TENANT)
-        .extension("correlationid", correlation.as_str().unwrap());
+            let (subject, correlation) = if data.get("order").is_some() {
+                (&data["client_reference"], &data["order"]["id"])
+            } else if data.get("product").is_some() {
+                (&data["product"]["id"], &data["product"]["id"])
+            } else if data.get("bestellung_id").is_some() {
+                (&data["bestellreferenz"], &data["bestellung_id"])
+            } else {
+                (&data["vertrag_id"], &data["vertrag_id"])
+            };
+            mako_service::CloudEvent::new(
+                source,
+                &event_type,
+                subject.as_str().unwrap(),
+                data.clone(),
+            )
+            .extension("correlationid", correlation.as_str().unwrap())
+        }
+        .with_dataschema(schema)
+        .extension("tenantid", TENANT);
         mako_service::outbox::enqueue(&mut tx, &event)
             .await
             .unwrap();

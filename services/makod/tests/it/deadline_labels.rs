@@ -152,6 +152,23 @@ fn guard_text(src: &str) -> String {
     text
 }
 
+/// An invoice family supplies the label table to the shared InvoicWorkflow guard.
+fn undecided_labels(src: &str, invoice_guard: &str) -> Vec<String> {
+    let mut guard = guard_text(src);
+    if src.contains("impl InvoicFamily for ") && src.contains("= InvoicWorkflow<") {
+        guard.push_str(invoice_guard);
+    }
+    let names = guard
+        .lines()
+        .map(|line| line.split_once("//").map_or(line, |(code, _)| code))
+        .flat_map(|code| code.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '$'))
+        .collect::<std::collections::BTreeSet<_>>();
+    declared_label_names(src)
+        .into_iter()
+        .filter(|name| !names.contains(name.as_str()))
+        .collect()
+}
+
 /// The names listed in each `const DEADLINE_LABELS … = &[ … ];` of `src`.
 fn declared_label_names(src: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -165,6 +182,13 @@ fn declared_label_names(src: &str) -> Vec<String> {
             break;
         };
         let list = &src[eq + 1..end];
+        // The labels of this generic workflow live in the implementing families.
+        if list.trim() == "F::DEADLINE_LABELS"
+            && src.contains("impl<F: InvoicFamily> Workflow for InvoicWorkflow<F>")
+        {
+            from = end;
+            continue;
+        }
         let list = list.trim().trim_start_matches('&').trim();
         let list = list.trim_start_matches('[').trim_end_matches(']');
         out.extend(
@@ -323,16 +347,18 @@ fn every_owned_label_is_decided_by_the_guard() {
         "the scanner found only {} workflow files with a DEADLINE_LABELS table",
         files.len()
     );
+    let family_source = files
+        .iter()
+        .find(|(path, _)| path.ends_with("crates/mako-invoic/src/lib.rs"))
+        .unwrap();
+    let invoice_guard = guard_text(&family_source.1);
     let mut undecided = Vec::new();
     for (path, src) in &files {
-        let guard = guard_text(src);
-        for name in declared_label_names(src) {
-            if !guard.contains(&name) {
-                undecided.push(format!(
-                    "{}: {name}",
-                    path.strip_prefix(&root).unwrap_or(path).display()
-                ));
-            }
+        for name in undecided_labels(src, &invoice_guard) {
+            undecided.push(format!(
+                "{}: {name}",
+                path.strip_prefix(&root).unwrap_or(path).display()
+            ));
         }
     }
     assert!(
@@ -411,6 +437,35 @@ fn the_decided_check_catches_an_unmatched_label() {
         .filter(|n| !guard.contains(n))
         .collect();
     assert_eq!(undecided, vec!["B_LABEL".to_owned()]);
+}
+
+#[test]
+fn an_invoice_family_can_only_forward_labels_the_shared_guard_actually_reads() {
+    let family = "
+        impl InvoicFamily for Wim {
+            const DEADLINE_LABELS: &'static [&'static str] = &[Self::DEADLINE_LABEL, SECOND_REMADV_LABEL, REMADV_LABEL];
+        }
+        pub type WimWorkflow = InvoicWorkflow<Wim>;
+    ";
+    let shared = guard_text(
+        "
+        impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
+            const DEADLINE_LABELS: &'static [&'static str] = F::DEADLINE_LABELS;
+        }
+        fn window_open<F: InvoicFamily>(label: &str) -> bool {
+            label == F::DEADLINE_LABEL || label == SECOND_REMADV_LABEL // REMADV_LABEL remains undecided
+        }
+    ",
+    );
+    assert_eq!(undecided_labels(family, &shared), ["REMADV_LABEL"]);
+    assert_eq!(
+        undecided_labels(
+            &family.replace("= InvoicWorkflow<", "= OtherWorkflow<"),
+            &shared
+        )
+        .len(),
+        3
+    );
 }
 
 /// Rule 4 — no workflow guard decides a delivery window.
@@ -1010,16 +1065,13 @@ const UNCLASSIFIED: &[&str] = &[
     "emob-zuordnungsende",
     "esa-wertebestellung",
     "gabi-gas-allocation",
-    "gabi-gas-invoic",
     "gabi-gas-nomination",
     "geli-gas-datenabruf",
     "geli-gas-geschaeftsdatenanfrage",
-    "geli-gas-sperrprozesse-invoic",
     "geli-gas-sperrung-lf",
     "geli-gas-sperrung-nb",
     "geli-gas-stammdatenaenderung",
     "geli-gas-stornierung",
-    "gpke-abrechnung",
     "gpke-abrechnungsdaten",
     "gpke-anfrage-bestellung",
     "gpke-ankuendigung-zuordnung-lf",
@@ -1046,15 +1098,10 @@ const UNCLASSIFIED: &[&str] = &[
     "redispatch-stammdaten",
     "redispatch-statusanfrage",
     "redispatch-verfuegbarkeit",
-    "wim-device-change",
-    "wim-ersteinbau",
     "wim-geraeteubernahme",
     "wim-insrpt",
-    "wim-invoic",
-    "wim-preisanfrage",
     "wim-rechnungsabwicklung",
     "wim-steuerungsauftrag",
-    "wim-technik-aenderung",
     "wim-weiterverpflichtung",
     "wim-wertebestellung",
 ];

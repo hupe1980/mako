@@ -34,14 +34,17 @@ pub struct Gekuendigt {
     #[schemars(with = "String", extend("format" = "uuid"))]
     pub vertrag_id: Uuid,
     pub vertrags_nr: String,
-    #[schemars(with = "String", extend("format" = "uuid"))]
-    pub rahmenvertrag_id: Uuid,
-    pub rahmenvertrag_nr: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>", extend("format" = "uuid"))]
+    pub rahmenvertrag_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rahmenvertrag_nr: Option<String>,
     #[schemars(extend("format" = "date"))]
     pub lieferende: String,
     pub grund: Kuendigungsgrund,
     pub rechtsgrundlage: &'static str,
-    pub kuendigungsbestaetigung: Bestaetigung,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kuendigungsbestaetigung: Option<Bestaetigung>,
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
@@ -59,7 +62,8 @@ pub struct Kuendigung {
     pub frist: String,
     pub rechtsgrundlage: &'static str,
     pub mako_dispatched: usize,
-    pub kuendigungsbestaetigung: Bestaetigung,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kuendigungsbestaetigung: Option<Bestaetigung>,
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
@@ -132,6 +136,8 @@ pub struct AutoerneuerungAnkuendigung {
 #[serde(deny_unknown_fields)]
 pub struct SupplyEnded {
     #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<ProductReason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     client_reference: Option<String>,
     previous_state: PreviousState,
     #[schemars(extend("const" = "product-lifecycle@1"))]
@@ -155,11 +161,26 @@ struct SupplyProduct {
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct EffectiveDate {
+pub(crate) struct EffectiveDate {
     #[schemars(extend("format" = "date"))]
     date: String,
     #[schemars(extend("const" = "Europe/Berlin"))]
     zone: &'static str,
+}
+
+#[path = "notice.rs"]
+mod notice;
+#[cfg(test)]
+pub(crate) use notice::Notice;
+pub(crate) use notice::{ExpiryNotice, notice_event};
+
+impl From<time::Date> for EffectiveDate {
+    fn from(date: time::Date) -> Self {
+        Self {
+            date: date.to_string(),
+            zone: "Europe/Berlin",
+        }
+    }
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
@@ -170,7 +191,7 @@ struct SupplyEndDetail {
     event_type: &'static str,
     #[schemars(with = "String", extend("format" = "uuid"))]
     vertrag_id: Uuid,
-    #[schemars(extend("const" = "ABGELAUFEN"))]
+    #[schemars(extend("enum" = ["ABGELAUFEN", "WIDERRUFEN"]))]
     status: &'static str,
 }
 
@@ -316,7 +337,9 @@ impl mako_service::EventPayload for SupplyCreated {
 
 pub(crate) trait LifecycleFact: mako_service::EventPayload {
     const STATE: &'static str;
-    const WITHDRAWN: bool = false;
+    fn reason(&self) -> Option<ProductReason> {
+        None
+    }
 }
 
 impl LifecycleFact for super::LieferbeginnBestaetigt {
@@ -331,12 +354,63 @@ impl LifecycleFact for KuendigungWiderrufen {
     const STATE: &'static str = "active";
 }
 
+/// Publish the contract's termination together with the recorded notice and market dispatch.
+#[must_use = "handle the termination event before committing the transaction"]
+pub(crate) async fn record_termination(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    contract: &crate::pg::VersorgungsvertragRow,
+    input: &crate::pg::KuendigungInput,
+    legal_basis: &'static str,
+    framework_number: Option<String>,
+) -> anyhow::Result<()> {
+    let confirmation = Bestaetigung::for_notice(input);
+    let previous = if contract.status == "AKTIV" {
+        PreviousState::Active
+    } else {
+        PreviousState::PendingActive
+    };
+    let event = transition_event(
+        tx,
+        &contract.tenant,
+        contract.id,
+        input.lieferende,
+        previous,
+        Gekuendigt {
+            vertrag_id: contract.id,
+            vertrags_nr: contract.vertrags_nr.clone(),
+            rahmenvertrag_id: contract.rahmenvertrag_id,
+            rahmenvertrag_nr: framework_number,
+            lieferende: input.lieferende.to_string(),
+            grund: input.grund,
+            rechtsgrundlage: legal_basis,
+            kuendigungsbestaetigung: confirmation,
+        },
+    )
+    .await?;
+    mako_service::outbox::enqueue(tx, &event).await?;
+    if input.grund != Kuendigungsgrund::SupplierOrdinary {
+        crate::pg::mark_kuendigung_bestaetigt(&mut **tx, contract.id, &contract.tenant).await?;
+    }
+    Ok(())
+}
+
 impl LifecycleFact for Gekuendigt {
     const STATE: &'static str = "pendingTerminate";
+    fn reason(&self) -> Option<ProductReason> {
+        Some(ProductReason {
+            code: if self.grund == Kuendigungsgrund::SupplierOrdinary {
+                ReasonCode::TerminatedBySupplier
+            } else {
+                ReasonCode::TerminatedByCustomer
+            },
+        })
+    }
 }
 
 #[derive(serde::Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(extend("if" = serde_json::json!({"properties":{"state":{"const":"pendingTerminate"}}}),
+    "then" = serde_json::json!({"required":["reason"]})))]
 pub(crate) struct ProductTransition<P: LifecycleFact> {
     #[schemars(extend("const" = "product-lifecycle@1"))]
     profile: &'static str,
@@ -344,7 +418,7 @@ pub(crate) struct ProductTransition<P: LifecycleFact> {
     state: &'static str,
     previous_state: PreviousState,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<WithdrawalReason>,
+    reason: Option<ProductReason>,
     #[serde(skip_serializing_if = "Option::is_none")]
     client_reference: Option<String>,
     product: SupplyProduct,
@@ -376,10 +450,17 @@ impl<P: LifecycleFact> mako_service::EventPayload for ProductTransition<P> {
     const DATASCHEMA: Option<&'static str> = Some("urn:open-utility-stack:product-lifecycle:1");
 }
 
-#[derive(serde::Serialize, schemars::JsonSchema)]
-struct WithdrawalReason {
-    #[schemars(extend("const" = "withdrawn"))]
-    code: &'static str,
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct ProductReason {
+    pub(super) code: ReasonCode,
+}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum ReasonCode {
+    TerminatedByCustomer,
+    TerminatedBySupplier,
+    Withdrawn,
 }
 
 /// Project the changed contract and its supply points in the business transaction.
@@ -401,7 +482,7 @@ pub(crate) async fn product_transition<P: LifecycleFact>(
     let change = ProductTransition {
         profile: "product-lifecycle@1",
         state: P::STATE,
-        reason: P::WITHDRAWN.then_some(WithdrawalReason { code: "withdrawn" }),
+        reason: fact.reason(),
         previous_state,
         client_reference: contract.bestellreferenz,
         product: SupplyProduct {
@@ -435,11 +516,7 @@ pub(crate) async fn transition_event<P: LifecycleFact>(
     fact: P,
 ) -> anyhow::Result<mako_service::CloudEvent> {
     let change = product_transition(tx, tenant, id, effective, previous_state, fact).await?;
-    Ok(super::typed_event(id, tenant, &change)?
-        .extension("partitionkey", id.to_string())
-        .extension("dataclassification", "confidential")
-        .extension("dataregulation", "GDPR")
-        .extension("datacategory", "standard"))
+    Ok(super::typed_event(id, tenant, &change)?.with_partition_key(id.to_string()))
 }
 
 /// Ersatzversorgung starts on the component's Lieferbeginn without a checkout order.
@@ -506,7 +583,7 @@ impl mako_service::EventPayload for EmergencySupplyStarted {
 impl SupplyEnded {
     pub(crate) fn new(supply: crate::pg::vertraege::ClosedSupply) -> anyhow::Result<Self> {
         let previous_state = match supply.previous_status.as_str() {
-            "GEKÜNDIGT" => PreviousState::PendingTerminate,
+            "GEKÜNDIGT" | "WIDERRUFEN" => PreviousState::PendingTerminate,
             "AKTIV" => PreviousState::Active,
             "TEILERFUELLUNG" => PreviousState::PendingActive,
             "ANGELEGT" | "IN_BEARBEITUNG" => PreviousState::Created,
@@ -514,6 +591,9 @@ impl SupplyEnded {
         };
         Ok(Self {
             previous_state,
+            reason: supply.withdrawn.then_some(ProductReason {
+                code: ReasonCode::Withdrawn,
+            }),
             client_reference: supply.client_reference,
             profile: "product-lifecycle@1",
             state: "terminated",
@@ -533,7 +613,11 @@ impl SupplyEnded {
                 detail: SupplyEndDetail {
                     event_type: mako_events::vertrag::BELIEFERUNG_BEENDET,
                     vertrag_id: supply.id,
-                    status: "ABGELAUFEN",
+                    status: if supply.withdrawn {
+                        "WIDERRUFEN"
+                    } else {
+                        "ABGELAUFEN"
+                    },
                 },
             },
         })
@@ -680,6 +764,10 @@ impl Sonderkuendigungsrecht {
 }
 
 impl Bestaetigung {
+    pub(crate) fn for_notice(input: &crate::pg::KuendigungInput) -> Option<Self> {
+        (input.grund != Kuendigungsgrund::SupplierOrdinary).then(|| Self::zum(input.lieferende))
+    }
+
     #[must_use]
     pub fn zum(lieferende: time::Date) -> Self {
         Self {

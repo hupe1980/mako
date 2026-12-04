@@ -40,6 +40,8 @@ pub enum OrderState {
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
+#[schemars(extend("if" = serde_json::json!({"properties":{"state":{"const":"completed"}}}),
+    "then" = serde_json::json!({"required":["effective"]})))]
 struct OrderItem {
     id: String,
     #[schemars(extend("const" = "add"))]
@@ -47,6 +49,8 @@ struct OrderItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     product: Option<OrderId>,
     state: OrderState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effective: Option<super::lifecycle::EffectiveDate>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -154,6 +158,7 @@ pub(super) fn change<P: CheckoutFact>(
                 action: "add",
                 product: product.map(|id| OrderId { id }),
                 state: P::STATE,
+                effective: None,
             })
             .collect(),
         reason: match P::STATE {
@@ -188,12 +193,9 @@ pub(super) fn classify(
 ) -> CloudEvent {
     event
         .extension("tenantid", tenant)
-        .extension("partitionkey", partition.to_string())
+        .with_partition_key(partition.to_string())
         .extension("correlationid", order_id.to_string())
         .extension("causationid", order_id.to_string())
-        .extension("dataclassification", "confidential")
-        .extension("dataregulation", "GDPR")
-        .extension("datacategory", "standard")
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -349,6 +351,8 @@ pub(crate) fn market_order_event<P: MarketFact>(
             product: Some(OrderId {
                 id: component.vertrag_id,
             }),
+            effective: matches!(state, OrderState::Completed)
+                .then(|| super::lifecycle::EffectiveDate::from(component.lieferbeginn)),
             state,
         });
     }

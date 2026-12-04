@@ -83,24 +83,29 @@ async fn post_unrouted(edifact: String) -> (SlateDbStore, serde_json::Value) {
         dispatcher: None,
         contrl_ack: None,
     });
-    let response = makod::edifact_api::router(state)
-        .oneshot(
-            axum::http::Request::post("/edifact")
-                .header("content-type", "application/edifact")
-                .body(axum::body::Body::from(edifact))
-                .expect("request"),
-        )
-        .await
-        .expect("infallible");
-    let body: serde_json::Value = serde_json::from_slice(
-        &response
-            .into_body()
-            .collect()
+    let router = makod::edifact_api::router(state);
+    let mut body = serde_json::Value::Null;
+    for _ in 0..2 {
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::post("/edifact")
+                    .header("content-type", "application/edifact")
+                    .body(axum::body::Body::from(edifact.clone()))
+                    .expect("request"),
+            )
             .await
-            .expect("body")
-            .to_bytes(),
-    )
-    .expect("JSON");
+            .expect("infallible");
+        body = serde_json::from_slice(
+            &response
+                .into_body()
+                .collect()
+                .await
+                .expect("body")
+                .to_bytes(),
+        )
+        .expect("JSON");
+    }
     (store, body)
 }
 
@@ -113,6 +118,23 @@ async fn an_unprocessed_pid_is_answered_z31() {
     assert_eq!(sent.len(), 1, "{body}");
     assert_eq!(sent[0].pid, mako_engine::payload::APERAK_PID_FEHLER);
     assert_eq!(sent[0].error_code.as_deref(), Some("Z31"));
+    let outbox = store.pending_now(10).await.unwrap();
+    let answer = outbox
+        .iter()
+        .find(|m| m.message_type.as_ref() == "APERAK")
+        .unwrap();
+    let received_at = answer.occurred_at.expect("the first REST receipt");
+    use mako_engine::deadline::DeadlineStore as _;
+    let deadlines = store
+        .as_deadline_store()
+        .for_stream(&answer.stream_id)
+        .await
+        .unwrap();
+    assert_eq!(deadlines.len(), 1);
+    assert_eq!(
+        deadlines[0].due_at(),
+        mako_fristen::aperak_strom_due_at(received_at)
+    );
     assert_eq!(sent[0].sender, OWN);
     assert_eq!(sent[0].receiver.as_deref(), Some(SENDER));
     assert_eq!(

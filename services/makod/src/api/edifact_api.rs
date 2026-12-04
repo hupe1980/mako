@@ -130,6 +130,63 @@ pub struct EdifactApiState {
 }
 
 impl EdifactApiState {
+    /// Bind one set of NAD party facts for the conformance report and workflow.
+    pub(crate) async fn bind_partner_facts(&self, msg: &mut AnyMessage, at: time::OffsetDateTime) {
+        let mut partners = self.mp_id_registry.partner_context(msg);
+        let master = self.dispatcher.as_ref().and_then(|d| d.market_directory());
+        for (qualifier, facts) in [("MS", &mut partners.sender), ("MR", &mut partners.receiver)] {
+            let Some(id) = crate::adapters::message_party(msg, qualifier) else {
+                continue;
+            };
+            if self.mp_id_registry.is_own_mp_id(id) {
+                continue;
+            }
+            if let Some(master) = master {
+                let Ok(id) = id.parse() else { continue };
+                match master.get_partner_validation_facts(&id).await {
+                    Ok(Some(record)) if record.updated_at <= at => {
+                        facts.role = record
+                            .marktrolle
+                            .and_then(|r| crate::party_registry::ahb_rolle(r.as_wire()))
+                            .map(str::to_owned);
+                        facts.sector = record.sparte.map(|s| match s {
+                            mako_markt::domain::Sparte::Strom => edi_energy::profile::Sparte::Strom,
+                            mako_markt::domain::Sparte::Gas => edi_energy::profile::Sparte::Gas,
+                        });
+                    }
+                    Ok(_) => {}
+                    Err(error) => tracing::warn!(%error, "marktd partner facts unavailable"),
+                }
+            } else if let Some(store) = &self.partner_store {
+                match store.get(self.tenant_id, &MarktpartnerCode::from(id)).await {
+                    Ok(Some(record)) if record.mp_id.as_str() == id => {
+                        *facts = partner_facts_at(&record, at)
+                    }
+                    Ok(_) => {}
+                    Err(error) => tracing::warn!(%error, "PARTIN partner facts unavailable"),
+                }
+            }
+        }
+        msg.set_partner_context(partners);
+        msg.set_reference_date(mako_fristen::berlin_date(at));
+    }
+
+    /// Store the declared facts of a conforming PARTIN from the named interchange sender.
+    pub(crate) async fn store_partin(
+        &self,
+        msg: &AnyMessage,
+        sender: &str,
+        at: time::OffsetDateTime,
+    ) {
+        if let (AnyMessage::Partin(partin), Some(store)) = (msg, self.partner_store.as_ref())
+            && crate::adapters::message_party(msg, "MS") == Some(sender)
+            && let Some(record) = partin_to_partner_record(partin, at)
+            && let Err(error) = store.upsert(self.tenant_id, &record).await
+        {
+            tracing::warn!(%error, "PARTIN facts could not be stored");
+        }
+    }
+
     /// Resolve the workflow name for `pid`, preferring the commodity-specific
     /// route when the interchange recipient's Sparte is known. See the free
     /// [`resolve_workflow`] function for the routing rules.
@@ -137,6 +194,26 @@ impl EdifactApiState {
     pub fn resolve_workflow(&self, pid: u32, recipient_mp_id: &str) -> Option<&str> {
         resolve_workflow(&self.pid_router, &self.mp_id_registry, pid, recipient_mp_id)
     }
+}
+
+/// A current directory record can speak only for receipts at or after its effective and recording times.
+fn partner_facts_at(
+    record: &PartnerRecord,
+    at: time::OffsetDateTime,
+) -> edi_energy::profile::PartyFacts {
+    use edi_energy::profile::{PartyFacts, Sparte};
+    if record.updated_at > at || record.valid_from.is_some_and(|start| start > at) {
+        return PartyFacts::default();
+    }
+    let role = match record.roles.as_slice() {
+        [one] => crate::party_registry::ahb_rolle(one.as_code()).map(str::to_owned),
+        _ => None,
+    };
+    let sector = record.sector.map(|value| match value {
+        mako_engine::types::Sparte::Strom => Sparte::Strom,
+        mako_engine::types::Sparte::Gas => Sparte::Gas,
+    });
+    PartyFacts { role, sector }
 }
 
 /// Resolve the workflow name for `pid`, preferring the commodity-specific route
@@ -187,7 +264,7 @@ pub(crate) fn routing_pid(msg: &AnyMessage) -> Option<mako_engine::ids::Pid> {
 }
 
 /// Whether `msg` is an APERAK or a CONTRL.
-fn is_quittung(msg: &AnyMessage) -> bool {
+pub(crate) fn is_quittung(msg: &AnyMessage) -> bool {
     matches!(
         msg.try_message_type(),
         Some(edi_energy::MessageType::Aperak | edi_energy::MessageType::Contrl)
@@ -381,16 +458,16 @@ pub(crate) async fn reject_broken_interchange(
     edifact: &[u8],
     results: &[Result<AnyMessage, edi_energy::Error>],
     msg_id: &str,
+    received_at: time::OffsetDateTime,
+    receipt: &str,
 ) -> Result<(), mako_engine::error::EngineError> {
     use mako_engine::dead_letter::{AuditContext, DeadLetterReason};
     // The `UNB` is read off the bytes: the parser refuses the whole file once a
     // message in it does not tokenize, and the CONTRL still needs its parties.
-    let header = crate::contrl_ack::unb_parties(edifact);
+    let header = state.platform.parse_interchange_header(edifact).ok();
     let context = || {
         match &header {
-            Some((sender, receiver, control_ref)) => {
-                AuditContext::from_interchange(sender, receiver, control_ref)
-            }
+            Some(h) => AuditContext::from_interchange(&h.sender_id, &h.receiver_id, &h.control_ref),
             None => AuditContext::now(),
         }
         .with_message_ref(msg_id)
@@ -431,19 +508,18 @@ pub(crate) async fn reject_broken_interchange(
          CONTRL Syntaxfehlermeldung owed",
     );
 
-    let (Some(contrl_svc), Some((sender, receiver, control_ref))) = (contrl_ack, header.as_ref())
-    else {
+    let (Some(contrl_svc), Some(header)) = (contrl_ack, header.as_ref()) else {
         return Ok(());
     };
     let sent = match crate::contrl_ack::syntaxpruefung(edifact, results) {
         crate::contrl_ack::Syntaxpruefung::Nachrichten(fehler) => {
             contrl_svc
-                .emit_message_syntax_errors(edifact, control_ref, receiver, sender, &fehler)
+                .emit_message_syntax_errors(edifact, header, &fehler, received_at, receipt)
                 .await
         }
         crate::contrl_ack::Syntaxpruefung::Uebertragungsdatei(code) => {
             contrl_svc
-                .emit_syntax_error(edifact, control_ref, receiver, sender, code)
+                .emit_syntax_error(edifact, header, code, received_at, receipt)
                 .await
         }
         crate::contrl_ack::Syntaxpruefung::Fehlerfrei => Ok(()),
@@ -484,6 +560,18 @@ pub(crate) async fn dead_letter_dispatch_failure(
     .await
 }
 
+/// Distinct condition numbers whose verdict depends on unavailable partner data.
+pub(crate) fn missing_partner_conditions(
+    report: &edi_energy::EdiEnergyReport,
+) -> std::collections::BTreeSet<&str> {
+    report
+        .iter_issues()
+        .filter_map(|issue| issue.context_get("missing_context"))
+        .flat_map(|ids| ids.split(','))
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
 /// Validate one routed message against its own release profile and record the
 /// outcome; returns `true` when it conforms.
 ///
@@ -521,6 +609,11 @@ pub(crate) fn record_ahb_conformance(msg: &AnyMessage) -> bool {
     let message_type = msg
         .try_message_type()
         .map_or("unknown", edi_energy::MessageType::as_str);
+    let missing = missing_partner_conditions(&report);
+    if !missing.is_empty() {
+        tracing::info!(message_type, message_ref = msg.message_ref(), conditions = ?missing,
+            "AHB validation lacks partner facts");
+    }
     let metrics = mako_engine::metrics::EngineMetrics::global();
     let mut format_rules: Vec<&str> = Vec::new();
     for (klasse, issue) in crate::adapters::ahb_findings(&report) {
@@ -585,6 +678,7 @@ pub(crate) fn unroutable_rejection(
     pid: mako_engine::ids::Pid,
     context: AuditContext,
     tenant_id: TenantId,
+    received_at: time::OffsetDateTime,
 ) -> (
     DeadLetterReason,
     &'static str,
@@ -603,7 +697,9 @@ pub(crate) fn unroutable_rejection(
         MessageStatus::UnknownPid => (
             DeadLetterReason::UnknownPid { pid, context },
             "unknown_pid",
-            z31_answer(msg, pid, tenant_id).into_iter().collect(),
+            z31_answer(msg, pid, tenant_id, received_at)
+                .into_iter()
+                .collect(),
         ),
         _ => (
             DeadLetterReason::UnknownPid { pid, context },
@@ -613,18 +709,81 @@ pub(crate) fn unroutable_rejection(
     }
 }
 
+/// Persist an unroutable message with its addressed answer and receipt-based delivery window.
+pub(crate) async fn record_unroutable(
+    state: &EdifactApiState,
+    msg: &AnyMessage,
+    status: MessageStatus,
+    pid: mako_engine::ids::Pid,
+    context: AuditContext,
+    received_at: time::OffsetDateTime,
+    receipt_key: &str,
+) -> Result<(), mako_engine::error::EngineError> {
+    use mako_engine::{
+        deadline::Deadline, event_store::CorrelationEntry, ids::ProcessIdentity, types::Sparte,
+        version::WorkflowId,
+    };
+    let (reason, result, answers) =
+        unroutable_rejection(status, msg, pid, context, state.tenant_id, received_at);
+    mako_engine::metrics::EngineMetrics::global().inbound_received(pid.as_u32(), result);
+    let Some(answer) = answers.first() else {
+        return state.dl_sink.reject(&reason).await;
+    };
+    let sector = match msg
+        .nad_receiver()
+        .and_then(|mp| state.mp_id_registry.sparte_of(mp))
+    {
+        Some(crate::party_registry::RoleSparte::Gas) => Sparte::Gas,
+        Some(crate::party_registry::RoleSparte::Strom) => Sparte::Strom,
+        _ if crate::contrl_ack::message_is_gas(msg) => Sparte::Gas,
+        _ => Sparte::Strom,
+    };
+    let workflow = WorkflowId::new(
+        "aperak",
+        crate::ingest_dispatcher::detect_format_version(msg).as_str(),
+    );
+    let receipt = CorrelationEntry {
+        tenant_id: state.tenant_id,
+        tag: receipt_key.to_owned(),
+        process_id: answer.process_id,
+        identity: ProcessIdentity::new(answer.process_id, state.tenant_id, workflow.clone()),
+    };
+    let window = crate::ingest_dispatcher::aperak_window(
+        msg.try_message_type(),
+        sector,
+        pid.as_u32(),
+        received_at,
+    )
+    .map(|w| {
+        Deadline::new(
+            answer.stream_id.clone(),
+            answer.process_id,
+            state.tenant_id,
+            workflow,
+            w.label,
+            w.due_at,
+        )
+    });
+    state
+        .dl_sink
+        .reject_answered(&reason, &answers, window.as_slice(), Some(&receipt))
+        .await
+}
+
 /// The `Z31` Verarbeitbarkeitsfehlermeldung for a message whose
 /// Prüfidentifikator this deployment does not process.
 fn z31_answer(
     msg: &AnyMessage,
     pid: mako_engine::ids::Pid,
     tenant_id: TenantId,
+    received_at: time::OffsetDateTime,
 ) -> Option<mako_engine::outbox::OutboxMessage> {
     fehlermeldung_ohne_prozess(
         msg,
         mako_engine::erc::codes::Z31,
         format!("Prüfidentifikator {pid} wird von diesem Empfänger nicht verarbeitet"),
         tenant_id,
+        received_at,
     )
 }
 
@@ -638,6 +797,7 @@ pub(crate) fn fehlermeldung_ohne_prozess(
     code: &str,
     reason: String,
     tenant_id: TenantId,
+    received_at: time::OffsetDateTime,
 ) -> Option<mako_engine::outbox::OutboxMessage> {
     if matches!(
         msg.try_message_type(),
@@ -648,7 +808,12 @@ pub(crate) fn fehlermeldung_ohne_prozess(
     let (own, sender) = (msg.nad_receiver()?, msg.nad_sender()?);
     let payload =
         mako_engine::payload::AperakPayload::fehler(own, sender, msg.message_ref(), code, reason);
-    Some(aperak_ohne_prozess(&payload, sender, tenant_id))
+    Some(aperak_ohne_prozess(
+        &payload,
+        sender,
+        tenant_id,
+        received_at,
+    ))
 }
 
 /// An APERAK `payload` to `recipient` as an outbox entry no process owns.
@@ -656,11 +821,12 @@ pub(crate) fn aperak_ohne_prozess(
     payload: &mako_engine::payload::AperakPayload,
     recipient: &str,
     tenant_id: TenantId,
+    received_at: time::OffsetDateTime,
 ) -> mako_engine::outbox::OutboxMessage {
     use mako_engine::ids::{ConversationId, CorrelationId, EventId, ProcessId, StreamId};
     let process_id = ProcessId::new();
     let pending = mako_engine::outbox::PendingOutbox::typed(recipient, payload);
-    mako_engine::outbox::OutboxMessage::new(
+    let mut answer = mako_engine::outbox::OutboxMessage::new(
         StreamId::for_process(tenant_id, &process_id),
         process_id,
         tenant_id,
@@ -670,7 +836,9 @@ pub(crate) fn aperak_ohne_prozess(
         pending.message_type,
         pending.recipient,
         pending.payload,
-    )
+    );
+    answer.occurred_at = Some(received_at);
+    answer
 }
 
 // ── Auth middleware ───────────────────────────────────────────────────────────
@@ -728,14 +896,10 @@ pub fn router(state: Arc<EdifactApiState>) -> Router {
 
 /// Build a [`PartnerRecord`] from a parsed `PartinMessage`.
 ///
-/// Extracts the sender's MP-ID from `NAD+MS` and maps all `COM` segments to
-/// [`CommunicationChannel`] entries.  The market role is derived from the
-/// BDEW Prüfidentifikator using [`Marktrolle::from_partin_pid`].
-///
-/// Returns `None` when the message has no sender MP-ID (malformed PARTIN).
+/// Read the sender, its application case and its stated start of validity from PARTIN.
 pub(crate) fn partin_to_partner_record(
     msg: &edi_energy::messages::partin::PartinMessage,
-    pid: Option<u32>,
+    received_at: time::OffsetDateTime,
 ) -> Option<PartnerRecord> {
     let sender = msg.sender()?;
     let mp_id_str = sender.party_id.as_deref().filter(|s| !s.is_empty())?;
@@ -768,20 +932,31 @@ pub(crate) fn partin_to_partner_record(
         })
         .collect();
 
-    let roles = pid
-        .and_then(Marktrolle::from_partin_pid)
-        .map(|r| vec![r])
-        .unwrap_or_default();
+    let (role, sector) = Marktrolle::partin_sender(msg.detect_pruefidentifikator().ok()?.as_u32())?;
+    // PARTIN AHB 1.1, ch. 5.1, p. 12: SG1 DTM+157 declares the validity start.
+    let mut starts = msg
+        .segments()
+        .iter()
+        .take_while(|s| s.tag != "NAD")
+        .filter(|s| s.is("DTM", "157"));
+    let valid_from = match starts.next() {
+        Some(start) if starts.next().is_none() && start.component_str(0, 2) == Some("303") => Some(
+            crate::adapters::parse_dtm_datetime(start.component_str(0, 1)?, Some("303"))?,
+        ),
+        Some(_) => return None,
+        None => None,
+    };
 
     Some(PartnerRecord {
         mp_id: MarktpartnerCode::from(mp_id_str),
         display_name: sender.party_name.as_deref().map(Into::into),
         channels,
-        roles,
-        valid_from: None,
+        roles: vec![role],
+        sector: Some(sector),
+        valid_from,
         contacts: vec![],
         country_code: None,
-        updated_at: time::OffsetDateTime::now_utc(),
+        updated_at: received_at,
     })
 }
 
@@ -931,7 +1106,18 @@ async fn ingest_report(
     //
     // It returns `None` for a BDEW interchange, so that path pays one head-only
     // scan and nothing else.
-    if let Some(report) = crate::dvgw_ingest::try_ingest(state.as_ref(), body).await {
+    use sha2::Digest as _;
+    let receipt = format!("rest:{}", hex::encode(sha2::Sha256::digest(body)));
+    let received_at = match &state.dispatcher {
+        Some(dispatcher) => dispatcher
+            .rest_receipt_time(&receipt, received_at)
+            .await
+            .map_err(mako_service::ApiError::internal)?,
+        None => received_at,
+    };
+    if let Some(report) =
+        crate::dvgw_ingest::try_ingest(state.as_ref(), body, received_at, Some(&receipt)).await
+    {
         if let Some(e) = &report.unrecorded
             && unrecorded.is_none()
         {
@@ -971,31 +1157,25 @@ async fn ingest_report(
         // keys the obligation on Sparte, and the DVGW formats *are* the gas
         // transport layer, so it applies unconditionally — and this handler
         // returns before the BDEW path's own emission block below.
-        if let Some(contrl_svc) = state.contrl_ack.as_deref() {
-            let sender = report.sender_mp_id.clone().unwrap_or_default();
-            if let Err(e) = contrl_svc
-                .emit_for_dvgw_interchange(
-                    &sender,
-                    &report.interchange_ref,
-                    &report.recipient_mp_id,
-                    crate::transport::contrl_ack::dvgw_report_has_alocat(&report),
-                )
+        if let (Some(contrl_svc), Some(header)) =
+            (state.contrl_ack.as_deref(), report.header.as_ref())
+            && let Err(e) = contrl_svc
+                .emit_for_dvgw_interchange(header, &report, received_at, &receipt)
                 .await
-            {
-                record(
-                    state,
-                    &DeadLetterReason::ProcessingError {
-                        message: format!("contrl_ack_failed: {e}"),
-                        context: AuditContext::now()
-                            .with_message_type("CONTRL")
-                            .with_receiver_eic(report.recipient_mp_id.as_str())
-                            .with_message_ref(report.interchange_ref.as_str())
-                            .with_tenant_id(state.tenant_id.to_string()),
-                    },
-                    unrecorded,
-                )
-                .await;
-            }
+        {
+            record(
+                state,
+                &DeadLetterReason::ProcessingError {
+                    message: format!("contrl_ack_failed: {e}"),
+                    context: AuditContext::now()
+                        .with_message_type("CONTRL")
+                        .with_receiver_eic(header.receiver_id.as_ref())
+                        .with_message_ref(header.control_ref.as_ref())
+                        .with_tenant_id(state.tenant_id.to_string()),
+                },
+                unrecorded,
+            )
+            .await;
         }
 
         return Ok(Answer::Dvgw(IngestResponse {
@@ -1044,6 +1224,8 @@ async fn ingest_report(
                 body,
                 &results,
                 "edifact-rest",
+                received_at,
+                &receipt,
             )
             .await
             {
@@ -1093,10 +1275,10 @@ async fn ingest_report(
             && let Err(e) = contrl_svc
                 .emit_syntax_error(
                     body,
-                    &pi.header.control_ref,
-                    &pi.header.receiver_id,
-                    &pi.header.sender_id,
+                    &pi.header,
                     crate::contrl_ack::SyntaxFehler::TestKennzeichen,
+                    received_at,
+                    &receipt,
                 )
                 .await
         {
@@ -1137,10 +1319,10 @@ async fn ingest_report(
     // The UNB DE0010 recipient MP-ID drives commodity-aware routing of
     // Sparte-split shared PIDs (INSRPT, WiM Gas device processes).
     let recipient_mp_id = pi.header.receiver_id.to_string();
-    for env in pi.messages {
+    for (index, env) in pi.messages.into_iter().enumerate() {
         // Partial move: `env.header` remains accessible for AuditContext
         // after `env.message` is moved into `msg`.
-        let msg = env.message;
+        let mut msg = env.message;
 
         let message_type = msg.try_message_type().map(|t| t.to_string());
         let pid = routing_pid(&msg);
@@ -1152,9 +1334,12 @@ async fn ingest_report(
 
         // Conformance is recorded for every routed message, not only the ones
         // whose adapter happens to ask — see `record_ahb_conformance`.
-        if status == MessageStatus::Routed {
-            record_ahb_conformance(&msg);
-        }
+        let conforms = if status == MessageStatus::Routed {
+            state.bind_partner_facts(&mut msg, received_at).await;
+            record_ahb_conformance(&msg)
+        } else {
+            false
+        };
 
         // Dead-letter unroutable messages (§ 147 AO / GoBD). A missing PID is
         // dead-lettered on the same path: the message is just as lost, and a
@@ -1174,55 +1359,27 @@ async fn ingest_report(
             };
             let ctx = ctx.with_tenant_id(state.tenant_id.to_string());
             let dead_pid = pid.unwrap_or(mako_engine::ids::Pid::new(1));
-            let (reason, result, answers) =
-                unroutable_rejection(status, &msg, dead_pid, ctx, state.tenant_id);
-            // Track the per-PID refusal in the inbound_received metric so
-            // Alertmanager can alert on `makod_inbound_messages_total{result=…}`.
-            mako_engine::metrics::EngineMetrics::global()
-                .inbound_received(dead_pid.as_u32(), result);
-            if let Err(e) = state.dl_sink.reject_answered(&reason, &answers).await
+            if let Err(e) = record_unroutable(
+                state,
+                &msg,
+                status,
+                dead_pid,
+                ctx,
+                received_at,
+                &format!("{receipt}:{index}"),
+            )
+            .await
                 && unrecorded.is_none()
             {
                 *unrecorded = Some(e);
             }
         }
 
-        // Auto-upsert PARTIN: when we receive a PARTIN message and a
-        // PartnerStore is wired, extract the sender's communication data
-        // and store it immediately — no ERP integration needed.
-        if let (AnyMessage::Partin(partin), Some(ps)) = (&msg, state.partner_store.as_deref()) {
-            match partin_to_partner_record(partin, pid.map(|p| p.as_u32())) {
-                Some(record) => {
-                    if let Err(e) = ps.upsert(state.tenant_id, &record).await {
-                        tracing::warn!(
-                            mp_id = %record.mp_id,
-                            error = %e,
-                            "PARTIN auto-upsert failed — partner data not stored",
-                        );
-                    } else {
-                        tracing::info!(
-                            mp_id = %record.mp_id,
-                            pid = pid.map(|p| p.as_u32()),
-                            "PARTIN auto-upsert: partner record stored",
-                        );
-                    }
-                }
-                None => {
-                    tracing::warn!(
-                        pid = pid.map(|p| p.as_u32()),
-                        "PARTIN received but sender MP-ID missing — skipping auto-upsert",
-                    );
-                }
-            }
+        if conforms {
+            state
+                .store_partin(&msg, &env.header.sender_id, received_at)
+                .await;
         }
-
-        tracing::info!(
-            message_type = ?message_type,
-            pid          = pid.map(|p| p.as_u32()),
-            workflow = ?workflow,
-            status   = ?status,
-            "EDIFACT message received via REST",
-        );
 
         // Phase 2: execute workflow command if dispatcher is wired.
         let mut dispatch_process_id: Option<String> = None;
@@ -1233,7 +1390,15 @@ async fn ingest_report(
             && matches!(status, MessageStatus::Routed)
         {
             match dispatcher
-                .dispatch(&msg, wf_name, pid_val.as_u32(), received_at)
+                .dispatch_with_receipt(
+                    &msg,
+                    wf_name,
+                    pid_val.as_u32(),
+                    received_at,
+                    Some(crate::ingest_dispatcher::IngestReceipt::Rest(&format!(
+                        "{receipt}:{index}"
+                    ))),
+                )
                 .await
             {
                 Ok(outcome) => {
@@ -1333,7 +1498,7 @@ async fn ingest_report(
     if let Some(contrl_svc) = state.contrl_ack.as_deref() {
         let refs: Vec<&AnyMessage> = parsed_msgs.iter().collect();
         if let Err(e) = contrl_svc
-            .emit_for_interchange(&refs, &pi.header.control_ref, &pi.header.receiver_id)
+            .emit_for_interchange(&refs, Some(&pi.header), received_at, &receipt)
             .await
         {
             record(
@@ -1392,6 +1557,31 @@ UNH+1+UTILMD:D:11A:UN:S2.1'BGM+E01+55001+9'DTM+137:202608041045?+00:303'\
     }
 
     /// The control: with both parties present the message routes.
+    #[test]
+    fn partin_records_the_declared_validity_start_and_refuses_ambiguous_evidence() {
+        let wire = include_str!(
+            "../../../../crates/edi-energy/tests/fixtures/partin/valid/pid_37001_1_0f.edi"
+        );
+        let at = time::macros::datetime!(2026-10-01 00:00 UTC);
+        let read = |dtm: &str| {
+            let input = wire.replace("NAD+MS", &format!("{dtm}NAD+MS"));
+            let AnyMessage::Partin(msg) = edi_energy::parse(input.as_bytes()).unwrap() else {
+                panic!("PARTIN")
+            };
+            super::partin_to_partner_record(&msg, at)
+        };
+        assert_eq!(read("").unwrap().valid_from, None);
+        let start = "DTM+157:202611010100?+01:303'";
+        let record = read(start).unwrap();
+        assert_eq!(
+            record.valid_from,
+            Some(time::macros::datetime!(2026-11-01 00:00 UTC))
+        );
+        assert_eq!(record.updated_at, at);
+        assert!(read(&start.repeat(2)).is_none());
+        assert!(read("DTM+157:20261101:102'").is_none());
+    }
+
     #[test]
     fn a_message_carrying_both_parties_is_routed() {
         let msg = utilmd(&format!("NAD+MS+{LF}::293'NAD+MR+{NB}::293'"));

@@ -32,7 +32,7 @@ use mako_engine::payload::OrdersPayload;
 use mako_engine::{
     error::WorkflowError,
     outbox::PendingOutbox,
-    types::{MarktpartnerCode, MessageRef, Pruefidentifikator},
+    types::{MarktpartnerCode, Pruefidentifikator},
     workflow::{CommandPayload, EventPayload, Workflow, WorkflowOutput},
 };
 
@@ -61,7 +61,7 @@ pub const fn beantwortet(ordrsp: u32) -> Option<(u32, bool)> {
 }
 
 /// The ORDERS as the MSBN sent it.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MsbnAuftrag {
     /// 17009 or 17001.
     pub pid: Pruefidentifikator,
@@ -74,8 +74,10 @@ pub struct MsbnAuftrag {
 }
 
 /// The MSBA's answer as received.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MsbaAntwort {
+    /// Original ORDERS identified by SG1 RFF+ON and the reversed NAD parties.
+    pub original: MsbnAuftrag,
     /// 19001, 19002, 19015 or 19016.
     pub pid: Pruefidentifikator,
     /// `SG2 AJT` DE 4465.
@@ -84,14 +86,18 @@ pub struct MsbaAntwort {
     pub codeliste: Option<String>,
     /// `SG3 NAD+VY` — the Eigentümer named beside `Z07`.
     pub eigentuemer: Option<MarktpartnerCode>,
-    /// Interchange reference of the inbound ORDRSP.
-    pub message_ref: MessageRef,
+    /// BGM DE 1004 of the ORDRSP.
+    pub document_number: String,
+    /// Business content of the ORDRSP, independent of delivery identifiers.
+    pub content_digest: String,
 }
 
 /// Events of the MSBN's side.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum MsbnEvent {
+    /// Another delivery of the settled answer needs its own acknowledgement.
+    AnswerRedelivered,
     /// The MSBN sent its ORDERS.
     AuftragGesendet {
         /// The ORDERS.
@@ -107,6 +113,7 @@ pub enum MsbnEvent {
 impl EventPayload for MsbnEvent {
     fn event_type(&self) -> &'static str {
         match self {
+            Self::AnswerRedelivered => "GeraeteubernahmeMsbnAnswerRedelivered",
             Self::AuftragGesendet { .. } => "GeraeteubernahmeMsbnAuftragGesendet",
             Self::AntwortErhalten { .. } => "GeraeteubernahmeMsbnAntwortErhalten",
         }
@@ -114,6 +121,7 @@ impl EventPayload for MsbnEvent {
 
     fn verlauf(&self) -> Option<Verlauf> {
         Some(match self {
+            Self::AnswerRedelivered => return None,
             Self::AuftragGesendet { auftrag } => Verlauf {
                 richtung: Richtung::Ausgang,
                 pid: Some(auftrag.pid.as_u32()),
@@ -122,7 +130,7 @@ impl EventPayload for MsbnEvent {
             Self::AntwortErhalten { antwort } => Verlauf {
                 richtung: Richtung::Eingang,
                 pid: Some(antwort.pid.as_u32()),
-                message_ref: Some(antwort.message_ref.as_str().to_owned()),
+                message_ref: Some(antwort.document_number.clone()),
             },
         })
     }
@@ -135,7 +143,7 @@ impl EventPayload for MsbnEvent {
                     codeliste: antwort.codeliste.clone(),
                 })
             }
-            Self::AuftragGesendet { .. } => None,
+            Self::AuftragGesendet { .. } | Self::AnswerRedelivered => None,
         }
     }
 }
@@ -190,9 +198,9 @@ impl MsbnState {
 }
 
 impl mako_engine::workflow::OccupiesBusinessKey for MsbnState {
-    /// The Dokumentennummer is held while the answer is awaited.
+    /// Retain the addressed document after settlement so a late reply cannot reach a new order.
     fn occupies_business_key(&self) -> bool {
-        matches!(self, Self::Gesendet(_))
+        !matches!(self, Self::New)
     }
 }
 
@@ -227,6 +235,7 @@ impl Workflow for WimGeraeteubernahmeMsbnWorkflow {
 
     fn apply(state: Self::State, event: &Self::Event) -> Self::State {
         match event {
+            MsbnEvent::AnswerRedelivered => state,
             MsbnEvent::AuftragGesendet { auftrag } => MsbnState::Gesendet(auftrag.clone()),
             MsbnEvent::AntwortErhalten { antwort } => match state {
                 MsbnState::Gesendet(auftrag) => {
@@ -269,7 +278,7 @@ impl Workflow for WimGeraeteubernahmeMsbnWorkflow {
                 body.pid = Some(pid);
                 body.sender = Some(auftrag.msbn.as_str().to_owned());
                 body.document_id = Some(auftrag.dokumentennummer.clone());
-                body.message_ref = Some(auftrag.dokumentennummer.clone());
+                body.message_ref = None;
                 let outbox = vec![PendingOutbox::typed(auftrag.msba.as_str(), &body).caused_by(0)];
                 Ok(WorkflowOutput::with_outbox(
                     vec![MsbnEvent::AuftragGesendet { auftrag }],
@@ -277,6 +286,20 @@ impl Workflow for WimGeraeteubernahmeMsbnWorkflow {
                 ))
             }
             MsbnCommand::ReceiveAntwort { antwort } => {
+                if let MsbnState::Bestaetigt {
+                    antwort: settled, ..
+                }
+                | MsbnState::Abgelehnt {
+                    antwort: settled, ..
+                } = state
+                {
+                    if settled == &antwort {
+                        return Ok(vec![MsbnEvent::AnswerRedelivered].into());
+                    }
+                    return Err(WorkflowError::rejected(
+                        "the settled order already has a different answer",
+                    ));
+                }
                 let MsbnState::Gesendet(auftrag) = state else {
                     return Err(WorkflowError::invalid_state("Gesendet", state.label()));
                 };
@@ -291,6 +314,11 @@ impl Workflow for WimGeraeteubernahmeMsbnWorkflow {
                         "{} answers ORDERS {orders}, but this process sent {}",
                         antwort.pid, auftrag.pid
                     )));
+                }
+                if &antwort.original != auftrag {
+                    return Err(WorkflowError::rejected(
+                        "the answer does not address the ORDERS sent by this process",
+                    ));
                 }
                 Ok(vec![MsbnEvent::AntwortErhalten { antwort }].into())
             }
@@ -321,7 +349,7 @@ mod tests {
         // The entry reads back as the ORDERS' typed payload.
         use mako_engine::payload::OutboundPayload as _;
         let typed = OrdersPayload::from_payload(&out.outbox[0].payload).expect("an ORDERS payload");
-        assert_eq!(typed.message_ref.as_deref(), Some("GWA-1"));
+        assert!(typed.message_ref.is_none());
         out.events
             .iter()
             .fold(MsbnState::New, WimGeraeteubernahmeMsbnWorkflow::apply)
@@ -351,10 +379,17 @@ mod tests {
         MsbnCommand::ReceiveAntwort {
             antwort: MsbaAntwort {
                 pid: Pruefidentifikator::new(pid).expect("pid"),
+                original: MsbnAuftrag {
+                    pid: Pruefidentifikator::new(beantwortet(pid).unwrap().0).unwrap(),
+                    msbn: MarktpartnerCode::new("9900357000004"),
+                    msba: MarktpartnerCode::new("9900555000005"),
+                    dokumentennummer: "GWA-1".to_owned(),
+                },
                 antwortcode: Some(code.to_owned()),
                 codeliste: Some("S_0066".to_owned()),
                 eigentuemer: eigentuemer.map(MarktpartnerCode::new),
-                message_ref: MessageRef::new("UNH-19016"),
+                document_number: "ANSWER-1".to_owned(),
+                content_digest: "answer-content".into(),
             },
         }
     }
@@ -385,6 +420,45 @@ mod tests {
                 if antwort.eigentuemer.as_ref().map(MarktpartnerCode::as_str) == Some("9900777000002")),
             "{ende:?}"
         );
+    }
+
+    #[test]
+    fn receiving_an_answer_requires_the_complete_sent_order() {
+        let state = gesendet(BESTELLUNG_PID);
+        let MsbnCommand::ReceiveAntwort { antwort: matching } = antwort(19_001, "Z13", None) else {
+            unreachable!()
+        };
+        let original = &matching.original;
+        for different in [
+            MsbnAuftrag {
+                msbn: original.msba.clone(),
+                ..original.clone()
+            },
+            MsbnAuftrag {
+                msba: original.msbn.clone(),
+                ..original.clone()
+            },
+            MsbnAuftrag {
+                dokumentennummer: "another-order".into(),
+                ..original.clone()
+            },
+            MsbnAuftrag {
+                pid: Pruefidentifikator::new(ABSICHT_PID).unwrap(),
+                ..original.clone()
+            },
+        ] {
+            let mismatch = MsbaAntwort {
+                original: different,
+                ..matching.clone()
+            };
+            assert!(
+                WimGeraeteubernahmeMsbnWorkflow::handle(
+                    &state,
+                    MsbnCommand::ReceiveAntwort { antwort: mismatch }
+                )
+                .is_err()
+            );
+        }
     }
 
     /// A 19001 confirms the Bestellung.

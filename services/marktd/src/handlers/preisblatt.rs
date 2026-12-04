@@ -267,8 +267,7 @@ pub async fn put_preisblatt(
         Err(e) => return failure(e),
     };
 
-    // Emit de.mako.markt.pricat.published so ERP webhook subscribers and the PRICAT
-    // dispatch worker are notified.
+    // The publication reaches subscribers only after the snapshot commits.
     let evt = crate::events::markt_event(
         &tenant,
         mako_events::markt::PRICAT_PUBLISHED,

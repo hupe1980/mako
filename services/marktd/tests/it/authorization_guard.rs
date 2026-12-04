@@ -152,31 +152,21 @@ fn every_handler_module_authenticates_and_authorizes() {
     let mut offenders = Vec::new();
 
     for (module, src) in handler_sources() {
-        let handlers = src.matches("\npub async fn ").count();
-        if handlers == 0 {
+        if unauthenticated_by_design(&module).is_some() {
             continue;
         }
-        if let Some(_reason) = unauthenticated_by_design(&module) {
-            continue;
-        }
-
-        // One `claims: Claims` parameter and one `.check(` per handler. Counting
-        // rather than parsing keeps the guard blunt on purpose: a handler added
-        // without either trips it, and the fix is to add them, not to tune this.
-        let authenticated = src.matches("claims: Claims,").count();
-        let authorized = src.matches(".check(").count();
-
-        if authenticated < handlers {
-            offenders.push(format!(
-                "{module}: {handlers} handlers but only {authenticated} take a `Claims` \
-                 extractor — the remainder are reachable without a bearer token"
-            ));
-        }
-        if authorized < handlers {
-            offenders.push(format!(
-                "{module}: {handlers} handlers but only {authorized} call \
-                 `enforcer.check(..)` — the remainder skip Cedar entirely"
-            ));
+        for handler in src.split("\npub async fn ").skip(1) {
+            let (name, body) = handler.split_once('(').expect("named handler");
+            let body = body.split("\n}").next().expect("function body");
+            if module == "formula" && name == "receive_revision" {
+                if !body.contains("verify_configured_request(Some(secret)") {
+                    offenders.push(format!("{module}::{name} must verify the edmd signature"));
+                }
+            } else if !body.contains("claims: Claims,") || !body.contains(".check(") {
+                offenders.push(format!(
+                    "{module}::{name} needs a Claims extractor and a Cedar check"
+                ));
+            }
         }
     }
 

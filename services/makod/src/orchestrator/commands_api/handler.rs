@@ -100,9 +100,9 @@ pub fn routes<S: Clone + Send + Sync + 'static>(
         (status = 404, description = "No active process for the referenced business key"),
         (status = 412, description = "The incumbent notice awaits a verified confirmation receipt"),
         (status = 409, description = "duplicate_process (adopt the returned process_id) or invalid_state"),
-        (status = 422, description = "Unknown command, missing marktrolle, missing or reused Idempotency-Key, or an invalid payload"),
+        (status = 422, description = "Unknown command, invalid command envelope or payload, or ESA consent denied"),
         (status = 501, description = "Command registered but not dispatchable in this release"),
-        (status = 503, description = "The idempotency record could not be read; retry"),
+        (status = 503, description = "Required market data or the idempotency record is unavailable, or an ESA withdrawal is pending"),
     ),
     security(
         (),
@@ -240,7 +240,13 @@ pub(crate) async fn handle_command(
     // re-dispatching, because "I could not tell whether this already ran" is
     // not a licence to run it again.
     let tenant = state.tenant_id.to_string();
-    let fingerprint = idempotency::fingerprint(&cmd_lower, &akteur, &envelope.payload);
+    let _guard = idempotency::lock(&tenant, &idempotency_key).await;
+    let fingerprint = idempotency::fingerprint(
+        &cmd_lower,
+        &effective_marktrolle,
+        &akteur,
+        &envelope.payload,
+    );
     match idempotency::lookup(&state.store, &tenant, &idempotency_key, &fingerprint).await {
         Ok(idempotency::Lookup::Replay(body)) => {
             info!(
@@ -257,7 +263,7 @@ pub(crate) async fn handle_command(
                 "ERP command rejected — Idempotency-Key reused for a different request",
             );
             return ApiError::unprocessable(
-                "This Idempotency-Key was already used for a different command or payload. \
+                "This Idempotency-Key was already used for a different command, role, actor or payload. \
                  Use a fresh key per business request; reusing one would make the replayed \
                  response refer to another process.",
             )
@@ -328,19 +334,26 @@ pub(crate) async fn handle_command(
             .into_response();
         }
         Err(DispatchError::InsufficientLeadTime {
+            field,
             earliest_possible,
             source,
         }) => {
-            return ApiError::unprocessable(
-                "The planned Umstellungszeitpunkt leaves insufficient lead time.",
-            )
-            .with_code("insufficient_lead_time")
-            .with_fields(serde_json::json!({
-                "field": "umstellungszeitpunkt",
-                "earliest_possible": earliest_possible.to_string(),
-                "source": source,
-            }))
-            .into_response();
+            return ApiError::unprocessable("The planned date leaves insufficient lead time.")
+                .with_code("insufficient_lead_time")
+                .with_fields(serde_json::json!({
+                    "field": field,
+                    "earliest_possible": earliest_possible.to_string(),
+                    "source": source,
+                }))
+                .into_response();
+        }
+        Err(DispatchError::SuspensionOutcome { code, detail }) => {
+            return ApiError::conflict(detail).with_code(code).into_response();
+        }
+        Err(DispatchError::JointTrancheInformationUnresolved) => {
+            return ApiError::precondition_failed(super::JOINT_TRANCHE_INFORMATION)
+                .with_code("tranche_information_unresolved")
+                .into_response();
         }
         Err(DispatchError::ConfirmationReceiptPending) => {
             return ApiError::precondition_failed(
@@ -474,12 +487,22 @@ pub(crate) async fn handle_command(
             )
             .into_response();
         }
+        Err(DispatchError::EsaStopPending) => {
+            return ApiError::unavailable(
+                "At least one order still needs a stop. Retry the withdrawal.",
+            )
+            .with_code("esa_stop_pending")
+            .into_response();
+        }
+        Err(DispatchError::EsaConsentDenied(reason)) => {
+            return ApiError::unprocessable(reason)
+                .with_code("esa_consent_denied")
+                .into_response();
+        }
         Err(DispatchError::MarktdUnavailable(e)) => {
             tracing::warn!(error = %e, command = %cmd_lower, "ERP dispatch: marktd unavailable");
             return ApiError::unavailable(
-                "marktd, which holds what this command needs (the recipient's EDI agreement, \
-                 the Marktlokation's Stammdaten), did not answer — nothing is sent without \
-                 it. Retry.",
+                "Cannot verify the required market data. Check the marktd connection and retry.",
             )
             .with_code("marktd_unavailable")
             .into_response();

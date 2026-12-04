@@ -102,7 +102,7 @@ fn xml(doc: impl Into<Document>) -> String {
 
 /// The EIV's plan for its SR, to the DP (`PlannedResourceScheduleDocument`
 /// AWT 1.0f S. 3, Prozessschritt 1).
-fn plan(mrid: &str) -> String {
+pub(super) fn plan(mrid: &str) -> String {
     xml(PlannedResourceScheduleDocument {
         original_sender_identification: None,
         original_document_identification: None,
@@ -340,9 +340,14 @@ async fn mako_as_eiv_against_mako_as_anb() {
     let ingest = |d: &EdifactIngestDispatcher, xml: String| {
         let d = d.clone();
         async move {
-            makod::redispatch_xml_ingest::dispatch_redispatch_xml(&d, xml.as_bytes())
-                .await
-                .expect("ingest")
+            makod::redispatch_xml_ingest::dispatch_redispatch_xml(
+                &d,
+                xml.as_bytes(),
+                time::OffsetDateTime::now_utc(),
+                None,
+            )
+            .await
+            .expect("ingest")
         }
     };
 
@@ -487,4 +492,56 @@ async fn mako_as_eiv_against_mako_as_anb() {
         state_of::<eiv::AbrufWorkflow>(&store, tenant_eiv, "ACO-1").await,
         eiv::AbrufState::Bestaetigt { .. }
     ));
+}
+
+#[tokio::test]
+async fn an_unaddressed_iftsta_cannot_open_an_activation_for_every_report_from_its_sender() {
+    let store = SlateDbStore::open_in_memory().await.unwrap();
+    let dispatcher = EdifactIngestDispatcher::new(
+        Arc::new(store.clone()),
+        store.as_snapshot_store(),
+        100,
+        TenantId::from_tenant("rd"),
+    );
+    let wire = b"UNB+UNOC:3+9900000000003:500+9900000000010:500+261101:0810+1'UNH+1+IFTSTA:D:18A:UN:2.1'BGM+Z03'RFF+Z13:21037'NAD+MS+9900000000003::293'NAD+MR+9900000000010::293'UNT+6+1'UNZ+1+1'";
+    let msg = edi_energy::parse(wire).unwrap();
+    let received_at = datetime!(2026-11-01 08:10 UTC);
+    let outcome = dispatcher
+        .dispatch(&msg, "redispatch-aktivierung", 21_037, received_at)
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            outcome,
+            IngestOutcome::Skipped {
+                reason: "refused_at_door",
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    // An operator may accept syntax findings for review; the workflow still requires a key.
+    let outcome = dispatcher
+        .with_abgewiesene_klassen(&[])
+        .dispatch(&msg, "redispatch-aktivierung", 21_037, received_at)
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            outcome,
+            IngestOutcome::Skipped {
+                reason: "no_correlation_key",
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert!(
+        store
+            .as_process_registry()
+            .lookup_correlated(TenantId::from_tenant("rd"), "9900000000003-21037")
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }

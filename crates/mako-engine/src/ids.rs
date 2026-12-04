@@ -66,6 +66,14 @@ macro_rules! define_id {
 }
 
 define_id!(
+    FormulaObligationId,
+    "A formula transmission owed to one MSB following a market-data event."
+);
+define_id!(
+    SupplierOrderId,
+    "Supplier-issued UUID identifying an original suspension or restoration order."
+);
+define_id!(
     EventId,
     "Globally unique identifier for a single persisted event."
 );

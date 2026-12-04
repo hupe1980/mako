@@ -18,11 +18,6 @@ pub struct AppState {
     pub correlation_index: PgCorrelationIndex,
     /// Market partners.
     pub partner_repo: PgPartnerRepository,
-    /// This deployment's own tenant identifier — the operator's primary market
-    /// code (`makod.toml` `[[party]] primary = true`).
-    ///
-    /// A BDEW- or DVGW-Codenummer, not a GS1 GLN, and validated as neither: it
-    /// is compared against the caller's `mako_tenant` claim and written on
-    /// tenant-scoped rows, never parsed.
+    /// Data-isolation key for this deployment.
     pub tenant: String,
 }

@@ -44,7 +44,7 @@ pub const EBD_BEENDIGUNG_ANSTOSSEN: &str = "E_0514";
 /// place a refusal in a specific code has no code left — which is why
 /// [`super::modellwechsel`] escalates rather than reaching for `A99` whenever
 /// the caller cannot state the fact.
-pub const A99_NUTZUNGSMOEGLICHKEIT_ENDE: &str = "2027-04-01T00:00+02:00";
+pub const A99_NUTZUNGSMOEGLICHKEIT_ENDE: time::Date = time::macros::date!(2027 - 04 - 01);
 
 const E_0510: Option<&'static str> = Some(EBD_ANMELDUNG);
 const E_0511: Option<&'static str> = Some(EBD_BEENDIGUNG);

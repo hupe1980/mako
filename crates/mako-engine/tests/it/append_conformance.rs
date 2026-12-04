@@ -183,17 +183,15 @@ async fn a_refused_batch_lands_nothing<S: Inspect>(store: &S) {
         identity: ProcessIdentity::new(process, tenant, wid()),
     };
     let outbox = PendingOutbox::new("APERAK", "9900000000001", serde_json::json!({}));
-    let err = store
-        .append(
-            AppendBatch::new(
-                &stream,
-                ExpectedVersion::NoStream,
-                &[event(tenant, process)],
-            )
+    let effects = [event(tenant, process)];
+    let batch = |expected| {
+        AppendBatch::new(&stream, expected, &effects)
             .outbox(std::slice::from_ref(&outbox))
             .deadlines(std::slice::from_ref(&deadline))
-            .correlations(std::slice::from_ref(&correlation)),
-        )
+            .correlations(std::slice::from_ref(&correlation))
+    };
+    let err = store
+        .append(batch(ExpectedVersion::NoStream))
         .await
         .expect_err("a stale expected version is refused");
     assert!(
@@ -205,6 +203,21 @@ async fn a_refused_batch_lands_nothing<S: Inspect>(store: &S) {
     assert!(store.outbox().await.is_empty(), "no outbox entry");
     assert!(store.deadlines(&stream).await.is_empty(), "no deadline");
     assert!(store.resolves(tenant, "51238696012").await.is_empty());
+    let seen = store.load(&stream).await.unwrap().len() as u64;
+    let committed = store
+        .append(batch(ExpectedVersion::Exact(seen)))
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.append(batch(ExpectedVersion::Exact(seen))).await,
+        Err(EngineError::VersionConflict { .. })
+    ));
+    assert_eq!(store.load(&stream).await.unwrap().len(), 2);
+    let entries = store.outbox().await;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].causation_event_id, committed.events[0].event_id);
+    assert_eq!(store.deadlines(&stream).await.len(), 1);
+    assert_eq!(store.resolves(tenant, "51238696012").await, [process]);
 }
 
 /// An outbox entry needs an event to name as its cause; a batch without one

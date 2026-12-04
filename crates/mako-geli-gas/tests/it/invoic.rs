@@ -78,6 +78,7 @@ async fn a_comdis_is_refused() {
     let p = make_process();
     p.run(
         InvoicCommand::ReceiveInvoic {
+            second_answer_due: None,
             pid: SPERRPROZESSE_INVOIC_PID,
             sender: MarktpartnerCode::new("9900357000004"),
             recipient: MarktpartnerCode::new("4012345000023"),
@@ -97,6 +98,7 @@ async fn a_comdis_is_refused() {
     let err = p
         .run(
             InvoicCommand::ReceiveComdis {
+                original: None,
                 comdis_ref: MessageRef::new("COM-1"),
             },
             RunOptions::system(),
@@ -114,6 +116,7 @@ async fn a_foreign_pid_is_refused_on_both_legs() {
     assert!(
         p.run(
             InvoicCommand::ReceiveInvoic {
+                second_answer_due: None,
                 pid: foreign,
                 sender: MarktpartnerCode::new("9900357000004"),
                 recipient: MarktpartnerCode::new("4012345000023"),
@@ -136,6 +139,7 @@ async fn a_foreign_pid_is_refused_on_both_legs() {
     assert!(
         p.run(
             InvoicCommand::SendInvoic {
+                issued_wim: None,
                 pid: foreign,
                 sender: MarktpartnerCode::new("9900357000004"),
                 recipient: MarktpartnerCode::new("4012345000023"),

@@ -33,6 +33,8 @@ report.is_valid  # receiver verdict
 report.is_sendable  # sender preflight for the entire interchange
 ```
 
+Read `finding.condition_causes` for the condition numbers behind an informational AHB finding.
+
 Run `makotest validate outbound.edi --on 2026-10-01 --for-sending` before dispatch. Use `--json` to see both verdicts and the rule and field behind each finding.
 
 ```python

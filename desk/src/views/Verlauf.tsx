@@ -13,6 +13,20 @@ import { formatCount } from "../format/count";
 import { formatInstant } from "../format/date";
 import { eintrag, useT } from "../i18n";
 
+function DeadlineEvidence({ entry }: { entry: HistoryEntry }) {
+  const t = useT();
+  return entry.deadlines?.map((d) => (
+    <p key={d.id} className="m-0 mt-1 text-caption text-text-2">
+      {d.fired ? t.verlauf.firedDeadline : t.verlauf.registeredDeadline}
+      {" · "}
+      {t.zeit.uhr(formatInstant(d.due_at))}
+      <code className="block break-all">
+        {d.label} · {d.id}
+      </code>
+    </p>
+  ));
+}
+
 function Message({ entry }: { entry: HistoryEntry }) {
   const t = useT();
   const eingang = entry.richtung === "eingang";
@@ -46,6 +60,25 @@ function Message({ entry }: { entry: HistoryEntry }) {
           <span className={entry.bedeutung ? undefined : "text-text-2"}>{antwort.text}</span>
         </p>
       )}
+      {eingang && entry.received_at && (
+        <p className="m-0 mt-1 text-caption text-text">
+          {t.verlauf.receivedAt(t.zeit.uhr(formatInstant(entry.received_at)))}
+        </p>
+      )}
+      {(entry.receipt_key || !!entry.deadlines?.length) && (
+        <details className="mt-1 text-caption text-text-2">
+          <summary className="focus-ring cursor-pointer">{t.verlauf.deadlineEvidence}</summary>
+          {entry.received_at && entry.receipt_key && (
+            <p className="m-0 mt-1 break-all">
+              {t.verlauf.receiptEvidence(
+                t.zeit.uhr(formatInstant(entry.received_at)),
+                entry.receipt_key,
+              )}
+            </p>
+          )}
+          <DeadlineEvidence entry={entry} />
+        </details>
+      )}
       {entry.akteur && (
         // Who caused it, as makod states the class; a proposal was involved
         // only in an approval, so only those carry the assistant's colour.
@@ -56,7 +89,9 @@ function Message({ entry }: { entry: HistoryEntry }) {
         </p>
       )}
       <p className="m-0 mt-0.5 text-caption text-text-2">
-        {entry.recorded_at ? t.zeit.uhr(formatInstant(entry.recorded_at)) : t.verlauf.ohneZeitpunkt}
+        {entry.recorded_at
+          ? t.verlauf.recordedAt(t.zeit.uhr(formatInstant(entry.recorded_at)))
+          : t.verlauf.ohneZeitpunkt}
         {entry.message_ref && (
           <>
             {" · "}
@@ -105,6 +140,12 @@ function Schritte({ steps }: { steps: HistoryEntry[] }) {
         {steps.map((s) => (
           <li key={s.sequence} className="font-mono">
             {s.event_type}
+            <DeadlineEvidence entry={s} />
+            {s.received_at && s.receipt_key && (
+              <span className="block break-all font-sans">
+                {t.verlauf.receiptEvidence(t.zeit.uhr(formatInstant(s.received_at)), s.receipt_key)}
+              </span>
+            )}
           </li>
         ))}
       </ul>

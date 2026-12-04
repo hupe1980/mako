@@ -5,9 +5,15 @@ template = "validator.html"
 
 [extra]
 translated_from = "content/validator.md"
-source_sha256 = "66578f061f30a9ae8d544b8d707fa3945ee772fffbfbd64a929a9ca07bc407bd"
+source_sha256 = "1950e6f21536f404c244a2a43ba7183b8740d086e0773d3b21f8e6d5767a1a8c"
 
 [extra.ui]
+parent_occurrence = "Wiederholung {n} der übergeordneten Gruppe"
+unreadable = "Diese AHB-Bedingung lässt sich nicht auswerten."
+missing_context = "Eine Angabe zum Marktpartner fehlt. Prüfe je nach Bedingung Marktrolle, Sparte oder die Eigenschaft als gMSB oder wMSB."
+missing_code_list = "Die erforderliche Ausgabe der Codeliste fehlt."
+missing_code_list_row = "Für diesen Code fehlt ein geprüfter Eintrag in der geltenden Codeliste."
+undetermined = "Aus der Nachricht geht nicht hervor, ob diese Bedingung gilt."
 title = "Warum wurde meine Nachricht abgelehnt?"
 privacy = "Läuft in deinem Browser · die Nachricht verlässt diesen Tab nicht"
 lede = "Füg eine Marktnachricht ein und sieh, was der AHB dazu sagt: jedes Segment so benannt, wie die MIG es nennt, jeder Befund an der Zeile, die er betrifft, und bis wann die Antwort fällig ist. Es prüft **der Validator, mit dem makod arbeitet**, mit jeder aktiven Formatversion, als WebAssembly kompiliert."

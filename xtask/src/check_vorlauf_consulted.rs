@@ -1,46 +1,7 @@
-//! Guard: every catalogued Mindestvorlaufzeit is consulted by something.
-//!
-//! `mako_fristen::vorlauf::WIM` is a table of published windows, each row
-//! carrying its chapter citation. A row that nothing reads is the worst shape a
-//! regulatory constant can take: it reads as implemented precisely *because* the
-//! citation is right there, so a reviewer checking „is the 20-WT Ende-MSB window
-//! handled?" finds the number, the Fundstelle and the correct value, and stops.
-//! The window is still never applied to a message.
-//!
-//! This is not hypothetical. Nineteen of the WiM rows were in exactly that state
-//! — sourced, tested for their arithmetic, and consulted by no production caller
-//! — while the crate's own docs described them as the Fristen mako enforces.
-//!
-//! ## What counts as consulted
-//!
-//! A row is consulted when production code names it, either by its `key` (the
-//! `vorlauf("…")` lookup) or by a constant its `shape` is built from
-//! (`ABMELDUNG_WT`, `REALISIERUNGSKORRIDOR_WT`, …). Both are evidence that some
-//! call site reached the row; neither proves the verdict is acted on, which is
-//! what the domain crate's own tests are for.
-//!
-//! The scan is over everything *outside* `mako-fristen`: the catalogue reaching
-//! its own rows is what a table nothing consults looks like from the inside.
-//! Most rows are named at the call site. Some are reached one hop away, through
-//! a helper in the catalogue's own file — `anmeldung_vorlauf` resolves two rows
-//! by key — so a helper counts as a reader **only when something outside
-//! `mako-fristen` calls the helper**. That second condition is not bookkeeping:
-//! `rechnung_antwort_spaetester_uet` reads three rows, and crediting it before
-//! `makod` called it would have hidden three orphans behind one.
-//!
-//! Test code is excluded deliberately. A row exercised only by a unit test of
-//! its own arithmetic is the defect, not the refutation of it. Comments are
-//! stripped before the scan for the same reason: a doc comment that quotes a
-//! key („checked against `wim.vorabinformation-ersteinbau-ims`") is a claim
-//! about a reader, not a reader, and counting it certifies the very row the
-//! comment says is read.
-//!
-//! ## The exemption list
-//!
-//! [`UNCHECKED`] names the rows that are still only a table, each with what it
-//! would take to wire it. It may only shrink: a row that gains a caller fails
-//! the check until its entry goes, so an exemption cannot outlive its reason.
+//! Every Vorlauf catalogue row needs a production lookup, a rule constant read,
+//! or a catalogue helper that a production caller invokes.
 
+use crate::deadline_readers::{Readers, is_test_source};
 use std::path::Path;
 
 /// The catalogue.
@@ -56,47 +17,8 @@ const CATALOGUE_CRATE: &str = "crates/mako-fristen/";
 /// Trees that may consult it.
 const SCANNED: &[&str] = &["crates", "services"];
 
-/// Rows that no production caller reaches yet, and what wiring each needs.
-///
-/// This list may only shrink.
+/// Documented operator-owned price rules outside the services’ scope.
 const UNCHECKED: &[(&str, &str)] = &[
-    (
-        "wim.mitteilung-rechnung-korrekt",
-        "COMDIS 29001 — a *send-side* window: it binds mako as the invoice issuer, which \
-         has until the 2. WT vor dem Zahlungsziel to say the refused invoice was correct. \
-         `mako-invoic` receives a COMDIS (`ReceiveComdis`) but registers no deadline when a \
-         REMADV Ablehnung arrives, and its families carry one `DEADLINE_LABEL` each — the \
-         settlement window. `esa_comdis_spaetester_uet` is the Teil 2 twin on a separate \
-         constant and has no caller either, so neither leg is wired",
-    ),
-    (
-        "wim.gmsb-uebernahme-anstoss",
-        "has no PID: the Anstoß is a gMSB-internal act, so there is no inbound message to \
-         judge and the window binds mako only where it plays gMSB",
-    ),
-    (
-        "wim.scheitern-aenderung-technik",
-        "has no PID: the 3-WT window binds the MSB's own Scheitern-Meldung, and \
-         `wim-technik-aenderung`'s MSB side sends neither the ORDRSP that confirms an \
-         Änderungstermin nor a Durchführungs-IFTSTA, so nothing anchors or discharges it",
-    ),
-    (
-        "wim.berechnungsformel",
-        "UTILTS 25001 — binds the NB as sender; its send command tracks the MSB answer, \
-         but neither the MSB assignment receipt nor the recorded formula change starts a sender window",
-    ),
-    (
-        "wim.scheitern-aenderung-technik.awh",
-        "has no PID of its own (IFTSTA 21027 to the NB, 21025 to the LF) — binds the MSB's own Scheitern-Meldung after an AWH Bestellung; \
-         `wim-technik-aenderung` records no Umsetzungszeitraum and sends no 21027, so \
-         nothing anchors or discharges it",
-    ),
-    (
-        "wim.angebot-rechnungsabwicklung",
-        "QUOTES 15002 — an elected MSB offer is due 3 WT after the ÜT of the NB's LF-Zuordnungsmitteilung, \
-         which the receiving LF never sees; mako sends 15002 only as the answer to a REQOTE \
-         35002, and no MSB process opens on the LF-Zuordnungsmitteilung to hold the window",
-    ),
     (
         "wim.preisblatt-lf",
         "PRICAT 27002 — mako neither issues nor validates this MSB Preisblatt; the row documents \
@@ -131,22 +53,40 @@ pub fn run(workspace_root: &Path) -> bool {
         return false;
     }
 
-    let mut callers = String::new();
+    let mut callers = Readers::default();
     let mut scanned = 0usize;
+    let catalogue_helpers = helpers(&table);
+    let needles: Vec<&str> = ["vorlauf"]
+        .into_iter()
+        .chain(catalogue_helpers.iter().map(|h| h.name.as_str()))
+        .chain(
+            rows.iter()
+                .flat_map(|r| r.consts.iter().map(String::as_str)),
+        )
+        .collect();
     for dir in SCANNED {
-        concat_production_sources(
+        if let Err(e) = scan_sources(
             &workspace_root.join(dir),
             workspace_root,
+            &needles,
             &mut scanned,
             &mut callers,
-        );
+        ) {
+            eprintln!("check-vorlauf-consulted: {e}");
+            return false;
+        }
     }
-    // Helpers in the catalogue that resolve a row, and are themselves called
-    // from outside it.
-    let reached_helpers: Vec<Helper> = helpers(&table)
-        .into_iter()
-        .filter(|h| callers.contains(&format!("{}(", h.name)))
-        .collect();
+    for helper in catalogue_helpers {
+        if callers.calls.contains(&helper.name)
+            && let Err(e) = callers.scan(&helper.body)
+        {
+            eprintln!(
+                "check-vorlauf-consulted: invalid helper {}: {e}",
+                helper.name
+            );
+            return false;
+        }
+    }
     if scanned == 0 {
         eprintln!(
             "check-vorlauf-consulted: the scan read no source under any of {SCANNED:?} — \
@@ -159,7 +99,7 @@ pub fn run(workspace_root: &Path) -> bool {
     let mut stale: Vec<&str> = Vec::new();
     let mut consulted = 0usize;
     for row in &rows {
-        let named = is_named(row, &callers, &reached_helpers);
+        let named = is_named(row, &callers);
         let exempt = UNCHECKED.iter().any(|(k, _)| *k == row.key);
         match (named, exempt) {
             (true, false) => consulted += 1,
@@ -172,7 +112,7 @@ pub fn run(workspace_root: &Path) -> bool {
     if orphans.is_empty() && stale.is_empty() {
         println!(
             "check-vorlauf-consulted: {consulted} of {} catalogued Vorlauffrist(en) are \
-             consulted by production code ({} documented as not yet wired)",
+             consulted by production code ({} operator-owned Preisblatt rules)",
             rows.len(),
             UNCHECKED.len()
         );
@@ -194,15 +134,8 @@ pub fn run(workspace_root: &Path) -> bool {
     false
 }
 
-/// Whether `row` is named by the production `callers` (comment-stripped) or by
-/// a helper they call.
-fn is_named(row: &Row, callers: &str, reached_helpers: &[Helper]) -> bool {
-    let quoted = format!("\"{}\"", row.key);
-    callers.contains(&quoted)
-        || row.consts.iter().any(|c| callers.contains(c.as_str()))
-        || reached_helpers.iter().any(|h| {
-            h.body.contains(&quoted) || row.consts.iter().any(|c| h.body.contains(c.as_str()))
-        })
+fn is_named(row: &Row, callers: &Readers) -> bool {
+    callers.keys.contains(&row.key) || row.consts.iter().any(|name| callers.values.contains(name))
 }
 
 /// `src` with every comment removed — line comments (`//`, `///`, `//!`) and
@@ -334,48 +267,41 @@ fn screaming_idents(expr: &str) -> Vec<String> {
         .collect()
 }
 
-/// Every production `.rs` file under `dir`, concatenated.
-///
-/// Skips `tests/` and `benches/` trees and everything from a file's first
-/// `#[cfg(test)]` onwards: a row exercised only by a test of its own arithmetic
-/// is the defect this guard is about. In the catalogue's own file the table
-/// literal is dropped too, so a row cannot count as read by its own
-/// declaration.
-fn concat_production_sources(dir: &Path, root: &Path, scanned: &mut usize, out: &mut String) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if path
-                .file_name()
-                .is_some_and(|n| n == "target" || n == "tests" || n == "benches")
-            {
-                continue;
-            }
-            concat_production_sources(&path, root, scanned, out);
-            continue;
-        }
-        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-            continue;
-        }
+fn scan_sources(
+    dir: &Path,
+    root: &Path,
+    needles: &[&str],
+    scanned: &mut usize,
+    callers: &mut Readers,
+) -> Result<(), String> {
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let path = entry.map_err(|e| e.to_string())?.path();
         let rel = path.strip_prefix(root).unwrap_or(&path);
-        if rel
-            .to_string_lossy()
-            .replace('\\', "/")
-            .starts_with(CATALOGUE_CRATE)
+        if is_test_source(rel)
+            || rel.starts_with(CATALOGUE_CRATE)
+            || rel.components().any(|c| c.as_os_str() == "target")
         {
             continue;
         }
-        let Ok(src) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        *scanned += 1;
-        out.push_str(&strip_comments(
-            src.split("#[cfg(test)]").next().unwrap_or_default(),
-        ));
+        if path.is_dir() {
+            scan_sources(&path, root, needles, scanned, callers)?;
+        } else if path.extension().is_some_and(|ext| ext == "rs")
+            && rel
+                .components()
+                .nth(2)
+                .is_some_and(|c| c.as_os_str() == "src")
+        {
+            let src =
+                std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            *scanned += 1;
+            if needles.iter().any(|needle| src.contains(needle)) {
+                callers
+                    .scan(&src)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+        }
     }
+    Ok(())
 }
 
 /// A public function in the catalogue that may resolve a row.
@@ -515,10 +441,21 @@ mod tests {
             "/// checked against `vorlauf(\"wim.vorabinformation-ersteinbau-ims\")`\npub struct S;",
             "//! \"wim.vorabinformation-ersteinbau-ims\"\nfn f() {}",
             "fn f() { /* VORAB_MONATE */ }",
+            r#"fn f() { let s = "wim.vorabinformation-ersteinbau-ims"; }"#,
+            r#"const KEY: &str = "wim.vorabinformation-ersteinbau-ims";"#,
+            r#"fn f() { let s = "VORAB_MONATE"; }"#,
+            r#"#[tokio::test] async fn only_in_tests() { vorlauf("wim.vorabinformation-ersteinbau-ims"); }"#,
+            r#"impl S { #[cfg(all(feature="meter",test))] fn check() { vorlauf("wim.vorabinformation-ersteinbau-ims"); } }"#,
+            r#"#![cfg(test)] fn check() { vorlauf("wim.vorabinformation-ersteinbau-ims"); }"#,
+            r#"#[cfg(test)] mod checks { fn read() { vorlauf("wim.vorabinformation-ersteinbau-ims"); } }"#,
             "fn f() { /* outer /* \"wim.vorabinformation-ersteinbau-ims\" */ */ }",
         ] {
             assert!(
-                !is_named(&row, &strip_comments(only_in_a_comment), &[]),
+                {
+                    let mut readers = Readers::default();
+                    readers.scan(only_in_a_comment).unwrap();
+                    !is_named(&row, &readers)
+                },
                 "{only_in_a_comment}"
             );
         }
@@ -528,10 +465,9 @@ mod tests {
             "fn f() { let c = '\"'; vorlauf(\"wim.vorabinformation-ersteinbau-ims\") }",
             "fn f<'a>(x: &'a str) { vorlauf(r#\"wim.vorabinformation-ersteinbau-ims\"#) }",
         ] {
-            let stripped = strip_comments(in_code);
-            let named = is_named(&row, &stripped, &[])
-                || stripped.contains("wim.vorabinformation-ersteinbau-ims");
-            assert!(named, "{in_code} → {stripped}");
+            let mut readers = Readers::default();
+            readers.scan(in_code).unwrap();
+            assert!(is_named(&row, &readers), "{in_code}");
         }
         // A string holding `//` does not swallow the code after it.
         assert!(strip_comments("let u = \"a//b\"; KEEP").contains("KEEP"));

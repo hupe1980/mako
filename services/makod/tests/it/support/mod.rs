@@ -335,13 +335,34 @@ pub fn strom_stammdaten(
 pub async fn stub_marktd(
     record: Option<mako_markt::utilmd_stammdaten::MaloUtilmdStammdaten>,
 ) -> mako_markt::marktd_client::MarktdClient {
+    let nb = if record
+        .as_ref()
+        .is_some_and(|r| r.sparte == mako_markt::domain::Sparte::Gas)
+    {
+        "9807317000007"
+    } else {
+        "9900357000004"
+    };
+    stub_marktd_with_supply(record, nb, Vec::new()).await
+}
+
+/// The Test-NB's dated supply history beside its UTILMD master data.
+pub async fn stub_marktd_with_supply(
+    record: Option<mako_markt::utilmd_stammdaten::MaloUtilmdStammdaten>,
+    nb: &'static str,
+    assignments: Vec<serde_json::Value>,
+) -> mako_markt::marktd_client::MarktdClient {
     use axum::{extract::Path, response::IntoResponse, routing::get};
     let record = std::sync::Arc::new(record);
     let lokationen = std::sync::Arc::clone(&record);
     let app = axum::Router::new()
+        .route("/api/v1/versorgung/{malo_id}", get(move |Path(id): Path<String>| {
+            let assignments = assignments.clone();
+            async move { axum::Json(serde_json::json!({"malo_id":id,"lieferstatus":"Unbeliefert", "zuordnungen":assignments, "lieferende":null,"msb_mp_id":null,"nb_mp_id":nb, "last_process_id":null,"updated_at":"2026-01-01T00:00:00Z","version":1})) }
+        }))
         .route(
             "/api/v1/malos/{id}/utilmd-stammdaten",
-            get(move |Path(id): Path<String>| {
+            get(move |Path(id): Path<String>, axum::extract::Query(query): axum::extract::Query<std::collections::BTreeMap<String, String>>| {
                 let record = std::sync::Arc::clone(&record);
                 async move {
                     match record.as_ref() {
@@ -352,6 +373,7 @@ pub async fn stub_marktd(
                         Some(r) => {
                             let mut r = r.clone();
                             r.malo_id = id;
+                            r.stichtag = time::Date::parse(&query["stichtag"], time::macros::format_description!("[year]-[month]-[day]")).expect("requested date");
                             axum::Json(r).into_response()
                         }
                         None => axum::http::StatusCode::NOT_FOUND.into_response(),

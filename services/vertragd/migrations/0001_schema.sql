@@ -372,7 +372,7 @@ CREATE TABLE versorgungsvertraege (
     -- Nr. 2 EnWG obliges the supplier to confirm receipt in Textform — recorded
     -- here so the obligation is auditable rather than assumed.
     kuendigung_grund        TEXT        CHECK (kuendigung_grund IS NULL OR kuendigung_grund IN (
-                                'ORDENTLICH','PREISANPASSUNG','UMZUG','LIEFERANTENWECHSEL'
+                                'ORDENTLICH','SUPPLIER_ORDINARY','PREISANPASSUNG','UMZUG','LIEFERANTENWECHSEL'
                             )),
     kuendigung_eingang      DATE,
     kuendigung_zum          DATE,
@@ -701,42 +701,15 @@ CREATE TABLE komponenten_produkte (
     -- of a contract: the customer chose that product when they signed.
     initiator TEXT NOT NULL DEFAULT 'LIEFERANT'
               CHECK (initiator IN ('LIEFERANT', 'KUNDE')),
-    -- § 41 Abs. 5 EnWG: TRUE once the obligation for this slice is settled —
-    -- the notice went out, or none was owed at all (a retroactive correction, a
-    -- switch the customer asked for, the first slice of a contract). FALSE with
-    -- initiator = 'LIEFERANT' and a Wirksamkeit already reached is therefore a
-    -- breach: the price changed and the customer was never told.
+    -- A revision keeps its delivery key on retries and gets a new one when its terms change.
+    notice_id UUID NOT NULL DEFAULT gen_random_uuid(),
     preisanpassung_notif_sent BOOLEAN NOT NULL DEFAULT false,
-    -- Why the last attempt to issue the notice did not produce one, and when.
-    -- A notice that cannot be issued is a failure the daily sweep retries and
-    -- an operator can query, not a log line: the customer is owed a
-    -- Preisänderungsanzeige and nothing else records that they did not get one.
     notif_versuche      INTEGER NOT NULL DEFAULT 0,
     notif_letzter_fehler TEXT,
     notif_letzter_versuch TIMESTAMPTZ,
-    -- § 41 Abs. 5 Satz 1 EnWG — the **Umfang** of the announced change, as the
-    -- notice states it: `[{bezeichnung, einheit, bisher, neu}, …]`.
-    --
-    -- Here rather than resolved from `productd` at notice time, and that is the
-    -- whole point. `vertragd` owns which product a Marktlokation is on;
-    -- `productd` owns what a product costs, and the two are deliberately not
-    -- coupled (see BILLING.md § 3). More importantly, the question a customer
-    -- or a Schlichtungsstelle asks afterwards is *"what were we told our new
-    -- price would be"*, which is a fact about the notice — one that a catalogue
-    -- lookup years later cannot answer, because the catalogue has moved on.
-    --
-    -- Supplied by whoever schedules the Tarifwechsel: they chose the tariff, so
-    -- they hold both price sheets. Mandatory for a supplier-initiated future
-    -- change, which is refused without it: § 41 Abs. 5 Satz 3 EnWG wants the
-    -- Umfang of the change, a notice stating none is not a valid
-    -- Preisänderungsanzeige, and a price change the customer was never validly
-    -- told about must not take effect. NULL therefore occurs only where no
-    -- notice is owed — a retroactive correction, or a switch the customer asked
-    -- for.
+    -- Price lines as announced, including any § 41 Abs. 6 EnWG pass-through.
     angekuendigte_preise JSONB,
-    -- The `outputd` document that communicated the change, and when. A plain
-    -- value, not a foreign key: outputd owns the document and keeps it
-    -- append-only, which is what keeps the reference resolvable.
+    -- outputd retains the issued document under this reference.
     dokument_id   UUID,
     dokument_issued_at TIMESTAMPTZ,
     grund         TEXT,

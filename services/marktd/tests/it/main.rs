@@ -14,6 +14,8 @@ mod mcp_round_trips;
 mod melo_graph_integration;
 mod openapi_coverage;
 mod overlap_is_a_client_error;
+#[path = "../../../../crates/mako-service/tests/it/support/mod.rs"]
+mod postgres_fixture;
 mod published_examples;
 mod referenzreihen_integration;
 mod registries_integration;

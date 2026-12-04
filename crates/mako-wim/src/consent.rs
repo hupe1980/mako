@@ -187,6 +187,7 @@ pub async fn gate_inbound<G: ConsentGate>(
             ebene,
             lokations_id,
             gegenstand,
+            document_number,
             message_ref,
             quittung,
             ..
@@ -197,6 +198,7 @@ pub async fn gate_inbound<G: ConsentGate>(
             ebene,
             lokations_id,
             gegenstand,
+            document_number,
             message_ref,
             quittung,
             consent_block: Some(decision.reason),
@@ -218,37 +220,38 @@ pub async fn gate_inbound<G: ConsentGate>(
     }
 }
 
-/// Enforce the strict outbound consent gate before an ESA originates a
-/// Werteanfrage or Bestellung.
-///
-/// **Fail-closed** (ESA perspective): a blocked decision *and* a failed lookup
-/// both reject — the ESA must not request values it cannot confirm a lawful
-/// basis for.
+/// Failure to authorize an ESA request or order.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum OutboundConsentError {
+    /// The registry confirms that consent or the framework agreement is missing.
+    #[error("{0}")]
+    Denied(String),
+    /// The registry cannot provide a valid outbound decision.
+    #[error(transparent)]
+    Unavailable(#[from] ConsentGateError),
+}
+
+/// Require active consent for the addressed ESA, MSB and location.
 ///
 /// # Errors
 ///
-/// Returns the rejection Begründung (used verbatim by the caller, e.g. as an
-/// HTTP 422 detail) when the consent is missing/blocked or could not be
-/// checked.
+/// Returns the registry's denial or a lookup failure.
+#[must_use = "a failed consent check must prevent dispatch"]
 pub async fn gate_outbound<G: ConsentGate>(
     esa: &MarktpartnerCode,
     msb: &MarktpartnerCode,
     location: &MaLo,
     gate: &G,
-) -> Result<(), String> {
-    match gate
+) -> Result<(), OutboundConsentError> {
+    let decision = gate
         .check(esa, msb, location.as_str(), ConsentPerspective::EsaOutbound)
-        .await
-    {
-        Ok(d) if d.allowed => Ok(()),
-        Ok(d) => Err(format!(
-            "ESA-Einwilligung fehlt für {location}: {} (Rechtsgrundlage nach GDPR Art. 7 \
-             erforderlich, bevor der ESA Werte anfragt)",
-            d.reason
-        )),
-        Err(e) => Err(format!(
-            "ESA-Einwilligung konnte nicht geprüft werden für {location}: {e}"
-        )),
+        .await?;
+    match (decision.code, decision.allowed) {
+        (ConsentCode::Active, true) => Ok(()),
+        (ConsentCode::NoConsent | ConsentCode::Revoked | ConsentCode::FrameworkRejected, false) => {
+            Err(OutboundConsentError::Denied(decision.reason))
+        }
+        _ => Err(ConsentGateError("invalid outbound consent decision".into()).into()),
     }
 }
 
@@ -317,6 +320,7 @@ mod tests {
             ebene: Lokationsebene::Marktlokation,
             lokations_id: "57685676748".to_owned(),
             gegenstand: gegenstand(),
+            document_number: "REQ-1".into(),
             message_ref: MessageRef::new("MSG-1"),
             quittung: Zustellquittung::positive(OffsetDateTime::UNIX_EPOCH),
             consent_block: None,
@@ -437,8 +441,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             err,
-            "ESA-Einwilligung fehlt für 57685676748: keine Einwilligung (Rechtsgrundlage \
-             nach GDPR Art. 7 erforderlich, bevor der ESA Werte anfragt)"
+            OutboundConsentError::Denied("keine Einwilligung".into())
         );
     }
 
@@ -448,9 +451,32 @@ mod tests {
         let err = gate_outbound(&esa, &msb, &loc, &FakeGate::failing())
             .await
             .unwrap_err();
-        assert_eq!(
-            err,
-            "ESA-Einwilligung konnte nicht geprüft werden für 57685676748: marktd unreachable"
-        );
+        assert!(matches!(err, OutboundConsentError::Unavailable(_)));
+    }
+
+    #[tokio::test]
+    async fn outbound_requires_a_consistent_active_decision() {
+        let (esa, msb, loc) = ids();
+        for code in [
+            ConsentCode::Active,
+            ConsentCode::SelfAssertion,
+            ConsentCode::NoConsent,
+            ConsentCode::Revoked,
+            ConsentCode::FrameworkRejected,
+        ] {
+            for allowed in [true, false] {
+                let gate = FakeGate(Ok(ConsentDecision {
+                    code,
+                    allowed,
+                    reason: String::new(),
+                }));
+                let result = gate_outbound(&esa, &msb, &loc, &gate).await;
+                assert_eq!(
+                    result.is_ok(),
+                    code == ConsentCode::Active && allowed,
+                    "{code:?}/{allowed}"
+                );
+            }
+        }
     }
 }

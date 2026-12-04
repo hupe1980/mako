@@ -1,16 +1,10 @@
-//! The NB sends a Berechnungsformel (UTILTS 25001) to an MSB of the
-//! Lokationsbündel — WiM Strom Teil 2 Kap. 2.3.
-//!
-//! The formula is edmd's: the body carries what `GET
-//! /api/v1/virtual/{id}/berechnungsformel` answers — the formula edmd computes
-//! the virtual Marktlokation with, which the Desk draws for the person who
-//! sends it. makod renders it, holds it to its AHB before anything is written,
-//! and tracks the MSB's 25010 by the Vorgangsnummer for 5 Werktage, after
-//! which silence „gilt … als Zustimmung".
+//! Record trusted NB formula obligations and send the frozen UTILTS 25001 to their MSB.
+//! WiM Strom Teil 2 Kap. 2.3.2 Nr. 1–2, p. 18.
 
 use mako_engine::payload::{UtiltsBestandteil, UtiltsPayload, UtiltsZeitraum};
 use mako_gpke::berechnungsformel::{
-    ANTWORT_WINDOW_LABEL, FORMEL_PID, FormelCommand, GpkeBerechnungsformelWorkflow, WORKFLOW_NAME,
+    FORMEL_PID, FormelCommand, FormulaObligation, FormulaOrigin, FrozenFormula,
+    GpkeBerechnungsformelWorkflow, WORKFLOW_NAME,
 };
 
 use super::*;
@@ -21,10 +15,18 @@ const ZEITRAUM: u32 = 1;
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Body {
-    /// The MSB of the Lokationsbündel the formula goes to.
-    empfaenger_mp_id: String,
-    /// edmd's answer for the virtual Marktlokation, as served.
-    formel: Formel,
+    obligation_id: mako_engine::ids::FormulaObligationId,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FrozenObligation {
+    origin_id: mako_engine::ids::EventId,
+    origin: FormulaOrigin,
+    #[serde(with = "time::serde::rfc3339")]
+    anchor: time::OffsetDateTime,
+    msb_mp_id: String,
+    formula: Formel,
 }
 
 /// edmd's `GET /api/v1/virtual/{id}/berechnungsformel` answer.
@@ -52,56 +54,93 @@ struct Bestandteil {
     aufteilung: Option<String>,
 }
 
-pub(super) fn cmd_gpke_berechnungsformel_senden<'a>(
-    s: &'a CommandsApiState,
-    p: &'a serde_json::Value,
+pub(super) fn cmd_formula_record<'a>(
+    state: &'a CommandsApiState,
+    payload: &'a serde_json::Value,
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
 > {
-    Box::pin(dispatch(s, p))
+    Box::pin(async move {
+        let body: Body = serde_json::from_value(payload.clone())
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        let key = format!("formula-obligation:{}", body.obligation_id);
+        let _guard = crate::ingest_dispatcher::business_key_locks()
+            .acquire(&key)
+            .await;
+        match find_identity(state, &key, WORKFLOW_NAME).await {
+            Ok(id) => {
+                return Ok(DispatchOutcome::Dispatched {
+                    process_id: id.process_id,
+                });
+            }
+            Err(DispatchError::ProcessNotFound { .. }) => {}
+            Err(other) => return Err(other),
+        }
+        let client = state.marktd_client.as_ref().ok_or_else(|| {
+            DispatchError::MarktdUnavailable("marktd must resolve formula obligations".into())
+        })?;
+        let origin = client
+            .formula_obligation(body.obligation_id.as_uuid())
+            .await
+            .map_err(|e| DispatchError::MarktdUnavailable(e.to_string()))?
+            .ok_or_else(|| DispatchError::InvalidPayload("unknown formula obligation".into()))?;
+        let origin: FrozenObligation = serde_json::from_value(origin)
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        let mut formula = utilts(&origin.formula, body.obligation_id.as_uuid())?;
+        let nb = state.parties.mp_id_for_role("NB").ok_or_else(|| {
+            DispatchError::InvalidPayload("the formula requires a configured NB".into())
+        })?;
+        formula.sender = Some(nb.into());
+        formula.receiver = Some(origin.msb_mp_id);
+        let reference = formula.vorgangsnummer.clone();
+        let formula = FrozenFormula::new(&formula)
+            .map_err(|error| DispatchError::InvalidPayload(error.to_string()))?;
+        let process_id = spawn_process::<GpkeBerechnungsformelWorkflow>(
+            &state.store,
+            state.tenant_id,
+            WorkflowId::new(WORKFLOW_NAME, latest_format_version()),
+            FormelCommand::Record(Box::new(FormulaObligation {
+                obligation_id: body.obligation_id,
+                origin_id: origin.origin_id,
+                origin: origin.origin,
+                anchor: origin.anchor,
+                formula,
+            })),
+            &[],
+            &[&key, &reference],
+        )
+        .await?;
+        Ok(DispatchOutcome::Spawned { process_id })
+    })
 }
 
-async fn dispatch(
-    state: &CommandsApiState,
-    payload: &serde_json::Value,
-) -> Result<DispatchOutcome, DispatchError> {
-    let body: Body = serde_json::from_value(payload.clone())
-        .map_err(|e| DispatchError::InvalidPayload(format!("payload: {e}")))?;
-    let formel = utilts(&body.formel, uuid::Uuid::new_v4())?;
-    let empfaenger = MarktpartnerCode::new(body.empfaenger_mp_id.trim());
-    let command = FormelCommand::SendFormel {
-        formel: Box::new(formel.clone()),
-        empfaenger,
-    };
-    {
-        use mako_engine::workflow::Workflow as _;
-        let out = GpkeBerechnungsformelWorkflow::handle(
-            &mako_gpke::berechnungsformel::FormelState::New,
-            command.clone(),
-        )
-        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
-        super::eog_stammdaten::refuse_what_the_gate_refuses(
+pub(super) fn cmd_gpke_berechnungsformel_senden<'a>(
+    state: &'a CommandsApiState,
+    payload: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    use mako_engine::workflow::Workflow as _;
+    Box::pin(async move {
+        let body: Body = serde_json::from_value(payload.clone())
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        let key = format!("formula-obligation:{}", body.obligation_id);
+        dispatch_to_process_in_version::<GpkeBerechnungsformelWorkflow, _>(
             state,
-            &latest_format_version(),
-            &out.outbox,
-        )?;
-    }
-    // WiM Strom Teil 2 Kap. 2.3.2 Nr. 2: the answer by the 5. WT.
-    let due_at = mako_fristen::deadline_at_werktage(
-        time::OffsetDateTime::now_utc(),
-        mako_fristen::antwort::BERECHNUNGSFORMEL_ANTWORT_WERKTAGE,
-        mako_fristen::HolidayCalendar::BdewMaKo,
-    );
-    let process_id = spawn_process::<GpkeBerechnungsformelWorkflow>(
-        &state.store,
-        state.tenant_id,
-        WorkflowId::new(WORKFLOW_NAME, latest_format_version()),
-        command,
-        &[(ANTWORT_WINDOW_LABEL, due_at)],
-        &[formel.vorgangsnummer.as_str()],
-    )
-    .await?;
-    Ok(DispatchOutcome::Spawned { process_id })
+            &key,
+            WORKFLOW_NAME,
+            |current, fv| {
+                let cmd = FormelCommand::SendFormel {
+                    sent_at: time::OffsetDateTime::now_utc(),
+                };
+                let output = GpkeBerechnungsformelWorkflow::handle(current, cmd.clone())
+                    .map_err(|e| DispatchError::Engine(e.into()))?;
+                super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &output.outbox)?;
+                Ok(cmd)
+            },
+        )
+        .await
+    })
 }
 
 /// edmd's formula as the 25001 Vorgang: one Verwendungszeitraum from its
@@ -187,6 +226,91 @@ mod tests {
         })
     }
 
+    #[tokio::test]
+    async fn the_formula_doors_replay_the_same_obligation_and_only_send_once() {
+        use axum::{Router, routing::get};
+        let now = time::OffsetDateTime::now_utc();
+        let mut state = super::super::invoic_stellen_tests::nb_state().await;
+        state.parties = Arc::new(
+            crate::party_registry::MpIdRegistry::from_config(&[crate::core::config::PartyConfig {
+                mp_id: "9900259000001".into(),
+                roles: vec!["NB".into()],
+                primary: true,
+                agency: None,
+                as4: None,
+            }])
+            .unwrap(),
+        );
+        let reply = serde_json::json!({
+            "origin_id":uuid::Uuid::new_v4(),"origin":"formula_change",
+            "anchor":now.format(&time::format_description::well_known::Rfc3339).unwrap(),
+            "msb_mp_id":"9900259000002","formula":edmd(),
+        });
+        let app = Router::new().route(
+            "/api/v1/formula-obligations/{id}",
+            get(move || async move { axum::Json(reply) }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        state.marktd_client = Some(Arc::new(mako_markt::marktd_client::MarktdClient::new(
+            format!("http://{addr}"),
+            secrecy::SecretString::from("test-key"),
+            reqwest::Client::new(),
+        )));
+        let id = uuid::Uuid::new_v4();
+        let mut body = serde_json::json!({"obligation_id":id,"anchor":"2026-10-12T12:00:00Z"});
+        assert!(
+            dispatch_command(
+                &state,
+                mako_engine::envelope::Akteur::System,
+                "gpke.berechnungsformel.erfassen",
+                &body
+            )
+            .await
+            .is_err()
+        );
+        body.as_object_mut().unwrap().remove("anchor");
+        let spawned = dispatch_command(
+            &state,
+            mako_engine::envelope::Akteur::System,
+            "gpke.berechnungsformel.erfassen",
+            &body,
+        )
+        .await
+        .unwrap();
+        let DispatchOutcome::Spawned { process_id } = spawned else {
+            panic!("expected new process")
+        };
+        let again = dispatch_command(
+            &state,
+            mako_engine::envelope::Akteur::System,
+            "gpke.berechnungsformel.erfassen",
+            &body,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(again,DispatchOutcome::Dispatched{process_id:found} if found==process_id));
+        dispatch_command(
+            &state,
+            mako_engine::envelope::Akteur::System,
+            "gpke.berechnungsformel.senden",
+            &body,
+        )
+        .await
+        .unwrap();
+        assert!(
+            dispatch_command(
+                &state,
+                mako_engine::envelope::Akteur::System,
+                "gpke.berechnungsformel.senden",
+                &body
+            )
+            .await
+            .is_err()
+        );
+    }
+
     /// The formula edmd serves becomes a 25001 the pre-send gate passes.
     #[test]
     fn edmds_formula_becomes_a_25001_its_profile_accepts() {
@@ -196,12 +320,20 @@ mod tests {
             payload.zeitraeume[0].ab, "202610142200",
             "the Berlin day begins at 22:00 UTC in summer"
         );
+        let mut payload = payload;
+        payload.sender = Some("9900259000001".into());
+        payload.receiver = Some("9900259000002".into());
+        let anchor = time::macros::datetime!(2026-10-12 10:00 UTC);
+        let owed = mako_gpke::berechnungsformel::FormelState::Owed(Box::new(FormulaObligation {
+            obligation_id: mako_engine::ids::FormulaObligationId::new(),
+            origin_id: mako_engine::ids::EventId::new(),
+            origin: FormulaOrigin::FormulaChange,
+            anchor,
+            formula: FrozenFormula::new(&payload).unwrap(),
+        }));
         let out = GpkeBerechnungsformelWorkflow::handle(
-            &mako_gpke::berechnungsformel::FormelState::New,
-            FormelCommand::SendFormel {
-                formel: Box::new(payload),
-                empfaenger: MarktpartnerCode::new("9900259000002"),
-            },
+            &owed,
+            FormelCommand::SendFormel { sent_at: anchor },
         )
         .expect("sends");
         let pending = &out.outbox[0];

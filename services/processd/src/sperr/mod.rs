@@ -1,19 +1,7 @@
 //! The Sperr-/Entsperrauftrag execution queue (Netzbetreiber role).
 //!
-//! The grid operator's work queue for the physical acts GPKE orders it to
-//! perform: an ORDERS **17115 Sperrauftrag** or **17117 Entsperrauftrag** from a
-//! Lieferant becomes a job for the field team, and the outcome goes back as
-//! **IFTSTA 21039** (Auftragsstatus Sperren/Entsperren).
-//!
-//! Without the IFTSTA the Lieferant's `gpke-sperrung-lf` process never reaches a
-//! terminal state and GPKE gives them no way to find out what happened but to
-//! ask — so dispatching it is the queue's whole reason to exist, and the one
-//! state it will not let fall silently on the floor (see [`worker`](crate::sperr::worker)).
-//!
-//! The trigger is the one the NB decision module reads: `makod` spawns the
-//! NB-role `gpke-sperrung` workflow on an inbound ORDERS and announces it as
-//! `de.mako.engine.process.initiated`, which reaches processd's one `POST /webhook`
-//! and is handed to [`handlers::ingest`](crate::sperr::handlers::ingest).
+//! Field teams record work on 17115/17117 orders. A market-linked work order queues
+//! its outcome to its original NB process in makod. The queue tracks local command acceptance.
 //!
 //! # Endpoints
 //!

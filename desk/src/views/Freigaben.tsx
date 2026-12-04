@@ -31,7 +31,8 @@ import { Icon } from "../design/Icon";
 import { Notice, Panel } from "../design/Panel";
 import { SourceChip } from "../design/SourceChip";
 import type { Instant } from "../format/brands";
-import { formatInstant } from "../format/date";
+import { formatBusinessDate, formatInstant } from "../format/date";
+import { formatDecimal } from "../format/money";
 import { type Katalog, useT } from "../i18n";
 import { useVorschlaege } from "../inbox/quellen";
 import { useDarstellbar, useEntscheidungsprobe } from "./entscheidungsprobe";
@@ -149,10 +150,12 @@ export function Entscheiden({
   const brauchtCode = Boolean(codes);
   const ding: Entscheidbar = { art: "freigabe", f };
   const gewaehlteAktion = gewaehlt ? aktion(ding, gewaehlt) : undefined;
-  const vollstaendig = Boolean(gewaehlteAktion?.bereit({ code, text: bemerkung, fakten }));
   // What the choice would send, as processd rehearses it; its hash goes with the decision.
-  const probe = useEntscheidungsprobe(f, gewaehlt, code, codes);
+  const probe = useEntscheidungsprobe(f, gewaehlt, code, codes, fakten, bemerkung);
   const koerper = probe.data?.body_sha256 ?? null;
+  const vollstaendig =
+    probe.data?.urteil !== "abgelehnt" &&
+    Boolean(gewaehlteAktion?.bereit({ code, text: bemerkung, fakten }));
   // The gate's verdict on the waiting proposal: only a passed one is taken in
   // unchanged — and only for the body it was checked for.
   const pv = wartend?.pruefvermerk ?? null;
@@ -217,10 +220,45 @@ export function Entscheiden({
     uebernehmen(wartet.v, wartet.run);
   });
 
+  const roster = f.tranche_review && (
+    <section aria-label={k.trancheZuordnungen} className="flex flex-col gap-2">
+      <h4 className="text-body font-semibold">{k.trancheZuordnungen}</h4>
+      <dl className="grid grid-cols-2 gap-1">
+        {f.tranche_review.application_reference && (
+          <>
+            <dt>{k.anmeldeReferenz}</dt>
+            <dd>{f.tranche_review.application_reference}</dd>
+          </>
+        )}
+        <dt>{k.trancheStichtag}</dt>
+        <dd>{formatBusinessDate(f.tranche_review.effective_date)}</dd>
+      </dl>
+      <table className="w-full text-left text-body">
+        <thead>
+          <tr>
+            <th>{k.trancheLieferant}</th>
+            <th>{k.trancheId}</th>
+            <th>{k.trancheAnteil}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {f.tranche_review.assignments.map((a) => (
+            <tr key={JSON.stringify([a.supplier_id, a.tranche_id, a.percentage])}>
+              <td>{a.supplier_id}</td>
+              <td>{a.tranche_id ?? k.trancheOhneId}</td>
+              <td>{formatDecimal(a.percentage)} %</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+
   if (drift) {
     return (
       <Panel className="flex flex-col gap-4 p-5">
         <h3 className="m-0 text-body font-semibold">{k.entscheidung}</h3>
+        {roster}
         <Notice tone="refusal" title={t.drift.keineEntscheidung(DIENST.processd)} />
       </Panel>
     );
@@ -231,8 +269,12 @@ export function Entscheiden({
       <>
         <Panel className="flex flex-col gap-4 p-5">
           <h3 className="m-0 text-body font-semibold">{k.entscheidung}</h3>
+          {roster}
           <Notice tone="refusal" title={k.verweigert(DIENST.processd)}>
-            {verweigert}
+            <details>
+              <summary className="cursor-default text-caption">{t.refusal.details}</summary>
+              <span lang="en">{verweigert}</span>
+            </details>
           </Notice>
         </Panel>
         <Fragen anker={{ freigabe: f.id }} />
@@ -244,6 +286,7 @@ export function Entscheiden({
     <>
       <Panel className="flex flex-col gap-4 p-5">
         <h3 className="m-0 text-body font-semibold">{k.entscheidung}</h3>
+        {roster}
         {wartet && !herkunft && wartend && (
           <VorschlagKarte
             v={wartet.v}

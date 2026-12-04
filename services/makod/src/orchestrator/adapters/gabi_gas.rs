@@ -50,6 +50,7 @@ pub fn gabi_gas_invoic_registry() -> AdapterRegistry<GaBiGasInvoicWorkflow> {
                 .unwrap_or(msg.message_ref());
 
             Ok(InvoicCommand::ReceiveInvoic {
+                second_answer_due: None,
                 pid,
                 sender: MarktpartnerCode::new(
                     inv.sender()
@@ -115,6 +116,7 @@ pub fn gabi_gas_comdis_registry() -> AdapterRegistry<GaBiGasInvoicWorkflow> {
                 ));
             };
             Ok(InvoicCommand::ReceiveComdis {
+                original: None,
                 comdis_ref: MessageRef::new(msg.message_ref()),
             })
         },

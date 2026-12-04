@@ -32,8 +32,21 @@ async fn app() -> axum::Router {
     let commands = Arc::new(CommandsApiState {
         tenant_id: TenantId::from_tenant(TENANT),
         tenant: "stadtwerke-test".to_owned(),
-        parties: crate::support::single_party(TENANT),
-        configured_marktrollen: vec!["LF".to_owned()],
+        parties: Arc::new(
+            makod::party_registry::MpIdRegistry::from_config(
+                &[("LF", TENANT), ("MSB", "9903155000006")].map(|(role, id)| {
+                    makod::config::PartyConfig {
+                        mp_id: id.into(),
+                        roles: vec![role.into()],
+                        primary: role == "LF",
+                        agency: None,
+                        as4: None,
+                    }
+                }),
+            )
+            .unwrap(),
+        ),
+        configured_marktrollen: vec!["LF".to_owned(), "MSB".to_owned()],
         max_body_bytes: 1_048_576,
         snapshot_interval: 100,
         cedar: Arc::clone(&cedar),
@@ -47,7 +60,7 @@ async fn app() -> axum::Router {
         tenant: TENANT.to_owned(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         cedar: Arc::clone(&cedar),
-        commands,
+        commands: Arc::clone(&commands),
         malo_cache,
         partner_store: Arc::new(store.as_partner_store()),
         process_store: Arc::clone(&store),
@@ -70,7 +83,11 @@ async fn app() -> axum::Router {
         }),
         format_impact: None,
     });
-    mcp_server::router(state, tokio_util::sync::CancellationToken::new())
+    let rest: axum::Router = makod::commands_api::routes(commands).into();
+    rest.merge(mcp_server::router(
+        state,
+        tokio_util::sync::CancellationToken::new(),
+    ))
 }
 
 #[tokio::test]
@@ -90,4 +107,62 @@ async fn a_missing_resource_answers_the_code_of_the_revision() {
         .request_2025("resources/read", json!({ "uri": uri }))
         .await;
     assert_eq!(old.error_code(), Some(-32002), "{old:?}");
+}
+
+#[tokio::test]
+async fn the_authorized_requester_role_binds_replay_across_rest_and_mcp() {
+    let both = app().await;
+    let rest = Endpoint::serve(both.clone(), "/api/v1/commands").await;
+    let mcp = Endpoint::serve(both, "/mcp").await;
+    let body = |role: &str| {
+        json!({
+            "command": "gpke.geschaeftsdatenanfrage.anfragen", "marktrolle": role,
+            "payload": {"lokation_id": "51238696012", "nb_mp_id": "9905550000005", "anfrage_nummer": "GDA-ONE"}
+        })
+    };
+    let submit = async |role: &str, key: &str| {
+        let mut arguments = body(role);
+        arguments["idempotency_key"] = json!(key);
+        mcp.request_2026(
+            "tools/call",
+            Some("submit_command"),
+            json!({"name":"submit_command", "arguments":arguments}),
+        )
+        .await
+    };
+
+    let lf = rest
+        .post(&[("idempotency-key", "lf-key")], &body("LF"))
+        .await;
+    assert_eq!(lf.status, 202, "{lf:?}");
+    let lf_id = lf.message["process_id"].as_str().expect("LF process ID");
+    let retry = submit("LF", "lf-key").await;
+    let tool_body = |reply: &mako_service::mcp::conformance::Answer| -> serde_json::Value {
+        serde_json::from_str(
+            reply.message["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{reply:?}")),
+        )
+        .unwrap()
+    };
+    assert_eq!(tool_body(&retry)["process_id"], lf_id);
+    let refused = submit("MSB", "lf-key").await;
+    assert!(
+        refused.error_code().is_some() && refused.body.contains("idempotency_key_reuse"),
+        "{refused:?}"
+    );
+
+    let msb = tool_body(&submit("MSB", "msb-key").await);
+    let msb_id = msb["process_id"].as_str().expect("MSB process ID");
+    assert_ne!(lf_id, msb_id);
+    let refused = rest
+        .post(&[("idempotency-key", "msb-key")], &body("LF"))
+        .await;
+    assert_eq!(refused.status, 422, "{refused:?}");
+    assert_eq!(refused.message["code"], "idempotency_key_reuse");
+    let retry = rest
+        .post(&[("idempotency-key", "msb-key")], &body("MSB"))
+        .await;
+    assert_eq!(retry.status, 202, "{retry:?}");
+    assert_eq!(retry.message["process_id"], msb_id);
 }

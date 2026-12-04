@@ -355,31 +355,15 @@ pub struct BillingPosition {
 pub const REVERSE_CHARGE_TAG: &str = "reverse-charge";
 pub(crate) const SMALL_ENTERPRISE_TAG: &str = "kleinunternehmer-19-ustg";
 
-/// Tag marking a position as **not subject to VAT** — a hoheitliche Leistung
-/// outside the scope of the UStG, EN 16931 category `O`.
-///
-/// Distinct from zero-rated (`Z`) and from exempt (`E`): a public-law
-/// Abwassergebühr levied under a KAG-Satzung is not a supply the UStG reaches
-/// at all. Set by [`BillingPosition::with_out_of_scope`].
-///
-/// EN 16931 **BR-O-11 … BR-O-14** make `O` exclusive: a document containing one
-/// `O` breakdown group may contain no other breakdown group and no line in any
-/// other category. That is a real constraint on what may share an invoice, not
-/// a formatting detail — see the guard in
-/// [`WaterProvider`](crate::WaterProvider).
+/// EN 16931 category O, independent of the issuing authority.
 pub const OUT_OF_SCOPE_TAG: &str = "nicht-steuerbar";
+const PUBLIC_LAW_FEE_TAG: &str = "public-law-fee";
 
 pub(crate) fn exact_line_amount(
     quantity: Decimal,
     unit_price: Decimal,
 ) -> Result<Decimal, crate::EngineError> {
-    let wide = |value: Decimal| {
-        bigdecimal::BigDecimal::new(value.mantissa().into(), i64::from(value.scale()))
-    };
-    quantity
-        .checked_mul(unit_price)
-        .filter(|amount| wide(*amount) == wide(quantity) * wide(unit_price))
-        .ok_or(crate::EngineError::UnrepresentableCharge)
+    billing::exact::mul(quantity, unit_price).map_err(|_| crate::EngineError::UnrepresentableCharge)
 }
 
 impl BillingPosition {
@@ -528,13 +512,7 @@ impl BillingPosition {
         self.has_tag(REVERSE_CHARGE_TAG)
     }
 
-    /// Mark this position as **not subject to VAT** (EN 16931 `O`).
-    ///
-    /// For hoheitliche Leistungen — a public-law Gebühr levied under a
-    /// KAG-Satzung — which the UStG does not reach. Forces the rate to 0 and
-    /// categorises the position `O`, not `Z`: zero-rating asserts a taxable
-    /// supply at 0 %, which a Gebührenbescheid is not, and the two carry
-    /// different EN 16931 business rules.
+    /// Classify the position outside the scope of VAT (EN 16931 category O).
     #[must_use]
     pub fn with_out_of_scope(mut self) -> Self {
         if !self.has_tag(OUT_OF_SCOPE_TAG) {
@@ -542,6 +520,21 @@ impl BillingPosition {
         }
         self.applicable_tax_rate = Some(Decimal::ZERO);
         self
+    }
+
+    /// Assign a charge or its supporting note to the public-law Gebührenbescheid.
+    #[must_use]
+    pub fn with_public_law_fee(mut self) -> Self {
+        if !self.has_tag(PUBLIC_LAW_FEE_TAG) {
+            self.tags.push(PUBLIC_LAW_FEE_TAG.to_owned());
+        }
+        self.with_out_of_scope()
+    }
+
+    /// Whether this position belongs on a public-law Gebührenbescheid.
+    #[must_use]
+    pub fn is_public_law_fee(&self) -> bool {
+        self.has_tag(PUBLIC_LAW_FEE_TAG)
     }
 
     /// `true` when this position is outside the scope of the UStG.

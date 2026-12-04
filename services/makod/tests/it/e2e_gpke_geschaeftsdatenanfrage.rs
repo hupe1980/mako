@@ -21,7 +21,7 @@ use mako_engine::registry::ProcessRegistry as _;
 use mako_engine::types::{MarktpartnerCode, MessageRef};
 use mako_engine::version::{FormatVersion, WorkflowId};
 use mako_engine::{ids::TenantId, store_slatedb::SlateDbStore};
-use mako_gpke::geschaeftsdatenanfrage::{anfragender_key, netzbetreiber_key};
+use mako_gpke::geschaeftsdatenanfrage::{Anfragender, anfragender_key, netzbetreiber_key};
 use mako_gpke::{
     GDA_WORKFLOW_NAME, GdaAnfrage, GdaCommand, GdaState, GpkeGeschaeftsdatenanfrageWorkflow,
 };
@@ -194,23 +194,19 @@ async fn an_inbound_17132_opens_the_nbs_anfrage_on_its_anfrage_nummer() {
         matches!(outcome, IngestOutcome::Spawned { .. }),
         "got {outcome:?}"
     );
-    let state = state_on(&store, &netzbetreiber_key(ANFRAGENDER, "DOK17132")).await;
-    assert!(
-        matches!(state, GdaState::Offen(_) | GdaState::Ungueltig { .. }),
-        "got {state:?}"
-    );
+    let state = state_on(&store, &netzbetreiber_key(ANFRAGENDER, OWN_MP, "DOK17132")).await;
+    assert!(matches!(state, GdaState::Offen(_)), "got {state:?}");
 }
 
-/// A deployment that is LF and NB at once holds the Anfrage its LF sent and
-/// the copy its NB receives as two processes: the Anfrage-Nummer is the
-/// sender's, so the NB's key carries the sender's MP-ID, and the received
-/// 17132 opens the NB's side instead of meeting the open `Angefragt` process.
+/// A deployment holding both roles keeps the sent and received copies apart.
 #[tokio::test]
 async fn an_lf_and_nb_deployment_receives_its_own_anfrage_as_a_second_process() {
-    let msg = edi_energy::parse(ORDERS_17132.as_bytes()).expect("ORDERS 17132 parses");
+    use edi_energy::EdiEnergyMessage as _;
+    let wire = skeleton(17_132);
+    let msg = edi_energy::parse(wire.as_bytes()).expect("ORDERS 17132 parses");
+    let number = gda_anfrage_nummer(&msg);
     let (store, dispatcher) = store_and_dispatcher().await;
-    // The same deployment's LF side sent this very Anfrage-Nummer and waits.
-    seed_anfrage(&store, "DOK17132").await;
+    seed_anfrage(&store, ANFRAGENDER, OWN_MP, Anfragender::Lf, &number).await;
     let outcome = dispatcher
         .dispatch(
             &msg,
@@ -222,21 +218,67 @@ async fn an_lf_and_nb_deployment_receives_its_own_anfrage_as_a_second_process() 
         .expect("dispatch");
     assert!(
         matches!(outcome, IngestOutcome::Spawned { .. }),
-        "the received 17132 opens the NB's own process, got {outcome:?}"
+        "{outcome:?}"
     );
     assert!(matches!(
-        state_on(&store, &anfragender_key("DOK17132")).await,
-        GdaState::Angefragt(_)
+        state_on(&store, &anfragender_key(ANFRAGENDER, OWN_MP, &number)).await,
+        GdaState::Angefragt { .. }
     ));
     assert!(matches!(
-        state_on(&store, &netzbetreiber_key(ANFRAGENDER, "DOK17132")).await,
-        GdaState::Offen(_) | GdaState::Ungueltig { .. }
+        state_on(&store, &netzbetreiber_key(ANFRAGENDER, OWN_MP, &number)).await,
+        GdaState::Offen(_)
     ));
+
+    let resent = wire
+        .replace(&format!("UNH+{}+", msg.message_ref()), "UNH+RESEND+")
+        .replace(&format!("+{}'UNZ+", msg.message_ref()), "+RESEND'UNZ+");
+    let resent = edi_energy::parse(resent.as_bytes()).unwrap();
+    let outcome = dispatcher
+        .dispatch(
+            &resent,
+            GDA_WORKFLOW_NAME,
+            17_132,
+            time::OffsetDateTime::now_utc(),
+        )
+        .await
+        .expect("identical order");
+    let IngestOutcome::Dispatched { process_id, .. } = outcome else {
+        panic!("{outcome:?}")
+    };
+    use mako_engine::{event_store::EventStore as _, outbox::OutboxStore as _};
+    let history = store
+        .load(&mako_engine::ids::StreamId::for_process(
+            TenantId::from_tenant(OWN_MP),
+            &process_id,
+        ))
+        .await
+        .unwrap();
+    let evidence = history.last().unwrap();
+    assert_eq!(evidence.event_type.as_ref(), "GdaRedelivered");
+    assert_eq!(
+        evidence.verlauf.as_ref().unwrap().message_ref.as_deref(),
+        Some("RESEND")
+    );
+    assert!(
+        store
+            .pending_now(100)
+            .await
+            .unwrap()
+            .iter()
+            .any(|message| message.message_type.as_ref() == "APERAK"
+                && message.payload["orig_message_ref"] == "RESEND")
+    );
 }
 
 // ── Anfragender side ──────────────────────────────────────────────────────────
 
-async fn seed_anfrage(store: &SlateDbStore, anfrage_nummer: &str) {
+async fn seed_anfrage(
+    store: &SlateDbStore,
+    requester: &str,
+    nb: &str,
+    rolle: Anfragender,
+    anfrage_nummer: &str,
+) {
     let process = Process::<GpkeGeschaeftsdatenanfrageWorkflow, _>::new(
         Arc::new(store.clone()),
         TenantId::from_tenant(OWN_MP),
@@ -244,18 +286,20 @@ async fn seed_anfrage(store: &SlateDbStore, anfrage_nummer: &str) {
     );
     let key = CorrelationEntry {
         tenant_id: TenantId::from_tenant(OWN_MP),
-        tag: anfragender_key(anfrage_nummer),
+        tag: anfragender_key(requester, nb, anfrage_nummer),
         process_id: process.process_id(),
         identity: process.identity(),
     };
     process
         .run(
             GdaCommand::SendAnfrage {
+                rolle,
                 anfrage: GdaAnfrage {
-                    anfragender: MarktpartnerCode::new(OWN_MP),
-                    netzbetreiber: MarktpartnerCode::new(ANFRAGENDER),
+                    anfragender: MarktpartnerCode::new(requester),
+                    netzbetreiber: MarktpartnerCode::new(nb),
                     lokation_id: "51238696012".into(),
                     anfrage_nummer: MessageRef::new(anfrage_nummer),
+                    received_order_digest: None,
                 },
             },
             RunOptions::system().correlations(&[key]),
@@ -275,7 +319,41 @@ async fn an_anfragender_that_sent_17132_resumes_on_each_utilmd_answer() {
         assert!(!nummer.is_empty(), "{pid} carries no RFF+AAV");
 
         let (store, dispatcher) = store_and_dispatcher().await;
-        seed_anfrage(&store, &nummer).await;
+        seed_anfrage(
+            &store,
+            OWN_MP,
+            ANFRAGENDER,
+            if pid == 55_060 {
+                Anfragender::Msb
+            } else {
+                Anfragender::Lf
+            },
+            &nummer,
+        )
+        .await;
+        for party in [OWN_MP, ANFRAGENDER] {
+            let other = edi.replace(party, "9903155000006");
+            let msg = edi_energy::parse(other.as_bytes()).expect("parses");
+            let result = dispatcher
+                .dispatch(
+                    &msg,
+                    GDA_WORKFLOW_NAME,
+                    pid,
+                    time::OffsetDateTime::now_utc(),
+                )
+                .await
+                .unwrap();
+            assert!(
+                matches!(
+                    result,
+                    IngestOutcome::Skipped {
+                        reason: "process_not_found",
+                        ..
+                    }
+                ),
+                "{result:?}"
+            );
+        }
         let outcome = dispatcher
             .dispatch(
                 &msg,
@@ -289,7 +367,7 @@ async fn an_anfragender_that_sent_17132_resumes_on_each_utilmd_answer() {
             matches!(outcome, IngestOutcome::Dispatched { .. }),
             "{pid}: got {outcome:?}"
         );
-        let state = state_on(&store, &anfragender_key(&nummer)).await;
+        let state = state_on(&store, &anfragender_key(OWN_MP, ANFRAGENDER, &nummer)).await;
         assert!(
             matches!(state, GdaState::Beantwortet { antwort_pid, .. } if antwort_pid.as_u32() == pid),
             "{pid}: got {state:?}"
@@ -301,12 +379,17 @@ async fn an_anfragender_that_sent_17132_resumes_on_each_utilmd_answer() {
 #[tokio::test]
 async fn an_anfragender_that_sent_17132_resumes_on_the_19101() {
     let edi = skeleton(19_101);
+    let ajt = edi
+        .split('\'')
+        .find(|s| s.starts_with("AJT+"))
+        .expect("AJT");
+    let edi = edi.replace(ajt, "AJT+A01+E_0441");
     let msg = edi_energy::parse(edi.as_bytes()).expect("skeleton parses");
     let nummer = gda_anfrage_nummer(&msg);
     assert!(!nummer.is_empty(), "19101 carries no RFF+ON");
 
     let (store, dispatcher) = store_and_dispatcher().await;
-    seed_anfrage(&store, &nummer).await;
+    seed_anfrage(&store, OWN_MP, ANFRAGENDER, Anfragender::Lf, &nummer).await;
     let outcome = dispatcher
         .dispatch(
             &msg,
@@ -321,9 +404,28 @@ async fn an_anfragender_that_sent_17132_resumes_on_the_19101() {
         "got {outcome:?}"
     );
     assert!(matches!(
-        state_on(&store, &anfragender_key(&nummer)).await,
+        state_on(&store, &anfragender_key(OWN_MP, ANFRAGENDER, &nummer)).await,
         GdaState::Abgelehnt { .. }
     ));
+}
+
+#[test]
+fn ambiguous_or_incomplete_echoes_cannot_address_an_order() {
+    use makod::adapters::gda_process_key;
+    let wire = skeleton(55_035);
+    let echo = wire
+        .split('\'')
+        .find(|s| s.starts_with("RFF+AAV:"))
+        .unwrap();
+    for invalid in [
+        wire.replace(echo, "RFF+AAV:"),
+        wire.replace(echo, &format!("RFF+AAV:{}", "X".repeat(36))),
+        wire.replace(echo, &format!("{echo}'RFF+AAV:OTHER")),
+        wire.replace("NAD+MS+", &format!("NAD+MS+{ANFRAGENDER}::9'NAD+MS+")),
+    ] {
+        let msg = edi_energy::parse(invalid.as_bytes()).expect("parses");
+        assert!(gda_process_key(&msg).is_empty());
+    }
 }
 
 /// An answer to an Anfrage this party never sent opens nothing.

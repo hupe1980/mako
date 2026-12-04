@@ -9,7 +9,7 @@ import {
 } from "./bilanz";
 import type { BusinessDate, Decimal, Instant } from "./brands";
 import { formatBusinessDate, formatInstant, formatInstantUtc } from "./date";
-import { faktKoerper } from "./fakt";
+import { faktKoerper, readMasterData } from "./fakt";
 import { band, distance, seit } from "./frist";
 import { formatCent, formatDecimal, formatEuro } from "./money";
 
@@ -155,6 +155,14 @@ describe("antwortTeile", () => {
 });
 
 describe("faktKoerper", () => {
+  it("reads a master-data file only for the decision that requests it", () => {
+    const file = '{"bloecke":[{"seq":"Z18","segmente":[]}]}';
+    const fact = { feld: "stammdaten", bezeichnung: "", werte: [] };
+    expect(faktKoerper([fact], { stammdaten: file })).toEqual({ stammdaten: JSON.parse(file) });
+    expect(faktKoerper([], { stammdaten: file })).toEqual({});
+    for (const invalid of ["{", "[]", "{}", "null"]) expect(readMasterData(invalid)).toBeNull();
+  });
+
   it("sends the Abrechnungsintervall as a number and the EnFG Grundlage as listed", () => {
     const fakten = [
       { feld: "abrechnungsintervall_monate", bezeichnung: "", werte: [] },

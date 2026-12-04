@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Tarifwechsel",
+  "type": "object",
+  "properties": {
+    "vertrag_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "komp_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "malo_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "old_product_code": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "new_product_code": {
+      "type": "string"
+    },
+    "wirksamkeit": {
+      "type": "string",
+      "format": "date"
+    },
+    "geplant": {
+      "type": "boolean"
+    },
+    "initiator": {
+      "$ref": "#/$defs/Initiator"
+    },
+    "preisanpassungsanzeige_erforderlich": {
+      "type": "boolean"
+    },
+    "sonderkuendigungsrecht": {
+      "$ref": "#/$defs/Sonderkuendigungsrecht"
+    }
+  },
+  "required": [
+    "vertrag_id",
+    "komp_id",
+    "new_product_code",
+    "wirksamkeit",
+    "geplant",
+    "initiator",
+    "preisanpassungsanzeige_erforderlich",
+    "sonderkuendigungsrecht"
+  ],
+  "$defs": {
+    "Initiator": {
+      "description": "The party that changes the tariff.",
+      "oneOf": [
+        {
+          "description": "The supplier exercises its price-change right.",
+          "type": "string",
+          "const": "LIEFERANT"
+        },
+        {
+          "description": "The customer chooses the tariff.",
+          "type": "string",
+          "const": "KUNDE"
+        }
+      ]
+    },
+    "Sonderkuendigungsrecht": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "besteht": {
+              "type": "boolean",
+              "const": true
+            },
+            "rechtsgrundlage": {
+              "type": "string"
+            },
+            "wirksam_zum": {
+              "type": "string",
+              "format": "date"
+            },
+            "entgeltfrei": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "besteht",
+            "rechtsgrundlage",
+            "wirksam_zum",
+            "entgeltfrei"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "besteht": {
+              "type": "boolean",
+              "const": false
+            }
+          },
+          "required": [
+            "besteht"
+          ]
+        }
+      ]
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.tarifwechsel.json"
+}

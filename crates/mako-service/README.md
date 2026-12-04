@@ -78,8 +78,8 @@ What an implementer needs beyond the snippet:
 | `headers`, `dates` | `single_str`, `parse_iso_date` | a repeated header and a malformed date are refused by name |
 | `config` | `load_config`, `DatabaseConfig`, `HttpConfig` | layered TOML and environment config |
 | `webhook` | `sign`, `sign_all`, `signing_key`, `headers`, `verify_request`, `verify_retained_record` | Signs UTF-8 bodies and verifies HTTP deliveries and retained Kafka records with the [Standard Webhooks SDK](https://docs.rs/standardwebhooks/). |
-| `cloudevent` | `CloudEvent`, `CloudEvent::typed`, `EventPayload`, `source`, `post_ce_with_retry` | CloudEvents 1.0 with RFC 3339 occurrence time. `CloudEvent<E>` decodes service-specific extensions into `E`. `CloudEvent::typed` binds the payload to its type and uses `EventPayload::DATASCHEMA` for a shared profile. |
-| `outbox` | `enqueue`, `enqueue_ordered`, `OutboxWorker`, `ensure_schema` | transactional outbox in commit order (`txid`, `seq`) with an ordering key, drained by a worker |
+| `cloudevent` | `CloudEvent`, `CloudEvent::typed`, `EventPayload`, `source`, `post_ce_with_retry` | CloudEvents 1.0 with the catalogue’s handling classification and the business aggregate as `partitionkey`. `CloudEvent<E>` decodes service-specific extensions into `E`. `CloudEvent::typed` binds the payload to its type and uses `EventPayload::DATASCHEMA` for a shared profile. |
+| `outbox` | `enqueue`, `OutboxWorker`, `ensure_schema` | transactional outbox in commit order (`txid`, `seq`) with an ordering key, drained by a worker |
 | `subscriptions` | `Subscriptions`, `SubscriptionsConfig`, `Partner` | webhook endpoints, signed fan-out ordered per key, rotation, replay and `GET /api/v1/events` on the outbox (features `cedar` + `oidc`) |
 | `openapi` | `serve`, `assert_committed`, `ApiError` as a schema | `GET /api/v1/openapi.json`, the committed copy held to it |
 | `page` | `PageQuery`, `Page`, `capped_count` | keyset pagination: `limit` ≤ 200, a cursor bound to its filter |

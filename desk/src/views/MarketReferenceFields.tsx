@@ -43,9 +43,11 @@ export function MarketReferenceFields({ reference }: { reference: MarketReferenc
       <Angabe name={k.vorabinfoRef}>
         <Wert value={reference.document} label={k.vorabinfoRef} copy />
       </Angabe>
-      <Angabe name={k.vorgangsnummer}>
-        <Wert value={reference.transaction} label={k.vorgangsnummer} copy />
-      </Angabe>
+      {reference.transaction && (
+        <Angabe name={k.vorgangsnummer}>
+          <Wert value={reference.transaction} label={k.vorgangsnummer} copy />
+        </Angabe>
+      )}
       <Angabe name={`${k.sendingParty} · ${reference.sender.role}`}>
         <Wert value={reference.sender.id} label={k.sendingParty} copy />
       </Angabe>

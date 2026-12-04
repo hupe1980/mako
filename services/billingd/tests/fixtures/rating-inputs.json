@@ -18,7 +18,7 @@
     "community": "EG-1"
   },
   "reverse_charge": {
-    "product": "STROM", "source": "vertrag-7", "description": "Stromlieferung",
+    "product": "STROM", "source": "vertrag-7", "contract_id": "vertrag-7", "description": "Stromlieferung",
     "quantity": "1200.000", "unit": "kWh", "unit_price": "0.2100"
   },
   "not_subject": {

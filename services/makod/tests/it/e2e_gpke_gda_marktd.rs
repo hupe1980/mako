@@ -205,7 +205,7 @@ async fn nb(marktd: Option<mako_markt::marktd_client::MarktdClient>) -> Nb {
     );
     let key = CorrelationEntry {
         tenant_id,
-        tag: netzbetreiber_key(LF_MP, NUMMER),
+        tag: netzbetreiber_key(LF_MP, NB_MP, NUMMER),
         process_id: process.process_id(),
         identity: process.identity(),
     };
@@ -218,6 +218,7 @@ async fn nb(marktd: Option<mako_markt::marktd_client::MarktdClient>) -> Nb {
                     netzbetreiber: MarktpartnerCode::new(NB_MP),
                     lokation_id: MALO.to_owned(),
                     anfrage_nummer: MessageRef::new(NUMMER),
+                    received_order_digest: None,
                 },
                 message_ref: MessageRef::new("UNH17132"),
                 validation_passed: true,
@@ -261,7 +262,7 @@ impl Nb {
         let identity = mako_engine::registry::ProcessRegistry::lookup_correlated(
             &self.store.as_process_registry(),
             self.state.tenant_id,
-            &netzbetreiber_key(LF_MP, NUMMER),
+            &netzbetreiber_key(LF_MP, NB_MP, NUMMER),
         )
         .await
         .expect("lookup")

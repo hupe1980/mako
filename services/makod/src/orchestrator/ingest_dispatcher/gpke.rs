@@ -54,38 +54,29 @@ impl EdifactIngestDispatcher {
                     // a separate clock, opened by `dispatch` for every message.
                     let received = received_at;
                     let process_due_at = antwort_due_at(pid, received);
-                    // Also index the process under this Sperrauftrag's Belegnummer so
-                    // a later ORDCHG 39000 Stornierung (which carries no LOC) can
-                    // resume it by the RFF+ON order reference.
+                    let key = received_suspension_key(msg, pid).unwrap_or_default();
+                    let _guard = self.key_locks.acquire(malo_id.as_str()).await;
                     self.spawn_or_resume_keyed::<GpkeSperrungWorkflow>(
                         inbound,
-                        malo_id.as_str(),
+                        &key,
                         "gpke-sperrung",
                         cmd,
                         &fv,
                         &[(mako_gpke::SPERRUNG_WINDOW_LABEL, process_due_at)],
-                        &[msg
-                            .segments()
-                            .iter()
-                            .find(|s| s.tag == "BGM")
-                            .and_then(|s| s.component_str(1, 0))
-                            .unwrap_or("")],
-                        Some(|s| !s.is_terminal()),
+                        &[malo_id.as_str()],
+                        Some(occupied_by_own_reference),
                     )
                     .await
                 }
                 19118 | 19119 => {
                     let cmd = adapters::gpke_sperrung_msb_response_registry().dispatch(raw, &fv)?;
-                    let key = sperrung_reply_key(msg, pid);
-                    self.resume_by_key::<GpkeSperrungWorkflow>(inbound, key, "gpke-sperrung", cmd)
+                    let key = blocking_order_reply_key(msg, pid, mako_engine::types::Sparte::Strom);
+                    self.resume_by_key::<GpkeSperrungWorkflow>(inbound, &key, "gpke-sperrung", cmd)
                         .await
                 }
-                // ORDCHG 39000 (LF → NB Stornierung) and 39001 (NB → MSB
-                // Weiterleitung der Stornierung) — both LOC-less; resume by the
-                // original order reference echoed in RFF+ON.
-                39000 | 39001 => {
+                39000 => {
                     let cmd = adapters::gpke_sperrung_stornierung_registry().dispatch(raw, &fv)?;
-                    let order_ref = extract_order_ref_from_msg(msg);
+                    let order_ref = received_suspension_key(msg, pid).unwrap_or_default();
                     self.resume_by_key::<GpkeSperrungWorkflow>(
                         inbound,
                         &order_ref,
@@ -107,11 +98,29 @@ impl EdifactIngestDispatcher {
                 // 21039 is the IFTSTA Auftragsstatus after execution.
                 19116 | 19117 | 19128 | 19129 | 21039 => {
                     let cmd = adapters::gpke_sperrung_lf_registry().dispatch(raw, &fv)?;
-                    let key = if pid == 21039 {
-                        String::from(extract_malo_from_msg(msg))
-                    } else {
-                        sperrung_reply_key(msg, pid).to_owned()
-                    };
+                    if let mako_gpke::SperrungLfCommand::ReceiveIftsta {
+                        document_at,
+                        receiver,
+                        ..
+                    } = &cmd
+                    {
+                        if *document_at > received_at {
+                            return Err(EngineError::Deserialization(
+                                "IFTSTA document date exceeds receipt".into(),
+                            ));
+                        }
+                        if self.mp_id_registry.as_ref().is_some_and(|registry| {
+                            registry.ahb_rolle(receiver.as_str()) != Some("LF")
+                                || registry.sparte_of(receiver.as_str())
+                                    != Some(crate::party_registry::RoleSparte::Strom)
+                        }) {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: "gpke-sperrung-lf",
+                                reason: "unaddressed_recipient",
+                            });
+                        }
+                    }
+                    let key = supplier_suspension_reply_key(msg, pid, &cmd).unwrap_or_default();
                     self.resume_by_key::<GpkeSperrungLfWorkflow>(
                         inbound,
                         &key,
@@ -144,18 +153,31 @@ impl EdifactIngestDispatcher {
                     // clock, opened by `dispatch` for every message.
                     let received = received_at;
                     let process_due_at = antwort_due_at(pid, received);
-                    // An answered Anfrage settles the MaLo, so the next
-                    // Anmeldung — or the Lieferende reusing this workflow name
-                    // on it — opens its own process (`OccupiesBusinessKey` on
-                    // `SupplierChangeState`).
-                    self.spawn_or_resume_guarded::<GpkeSupplierChangeWorkflow>(
+                    let mako_gpke::SupplierChangeCommand::ReceiveUtilmd {
+                        sender,
+                        receiver,
+                        vorgangsnummer: Some(reference),
+                        ..
+                    } = &cmd
+                    else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: "gpke-supplier-change",
+                            reason: "missing_market_reference",
+                        });
+                    };
+                    let key = format!(
+                        "gpke-supplier-request:{}",
+                        serde_json::json!([pid, sender.as_str(), receiver.as_str(), reference])
+                    );
+                    self.spawn_or_resume_keyed::<GpkeSupplierChangeWorkflow>(
                         inbound,
-                        malo_id.as_str(),
+                        &key,
                         "gpke-supplier-change",
                         cmd,
                         &fv,
                         &[(mako_gpke::GPKE_PROCESS_RESPONSE_LABEL, process_due_at)],
-                        mako_engine::workflow::OccupiesBusinessKey::occupies_business_key,
+                        &[malo_id.as_str()],
+                        Some(occupied_by_own_reference),
                     )
                     .await
                 }
@@ -280,7 +302,11 @@ impl EdifactIngestDispatcher {
                     let key = if referenz.is_empty() {
                         String::new()
                     } else {
-                        mako_gpke::nb_lieferende::nb_vorgang_key(referenz)
+                        mako_gpke::nb_lieferende::nb_vorgang_key(
+                            msg.nad_receiver().unwrap_or_default(),
+                            msg.nad_sender().unwrap_or_default(),
+                            referenz,
+                        )
                     };
                     self.resume_by_key::<mako_gpke::GpkeNbLieferendeWorkflow>(
                         inbound,
@@ -755,30 +781,190 @@ impl EdifactIngestDispatcher {
                     reason: "pid_not_in_dispatch_table",
                 }),
             },
+            mako_gpke::generation_assignment::WORKFLOW_NAME => {
+                let bad =
+                    || EngineError::Deserialization("invalid generation assignment answer".into());
+                let AnyMessage::Utilmd(u) = msg else {
+                    return Err(bad());
+                };
+                let [tx] = u.transactions() else {
+                    return Err(bad());
+                };
+                let case = tx
+                    .transaktionsgrund()
+                    .and_then(|g| g.ergaenzung)
+                    .ok_or_else(bad)?;
+                let tree = mako_pruefung::ZuordnungsFall::from_ergaenzung(&case)
+                    .ok_or_else(bad)?
+                    .ebd();
+                let answer = tx.antwort().ok_or_else(bad)?;
+                let accepted = match (pid, answer.code.as_str()) {
+                    (55_608, "A01") => true,
+                    (55_609, "A99") => false,
+                    _ => return Err(bad()),
+                };
+                if !adapters::ahb_verdict(msg).0 || answer.codeliste.as_deref() != Some(tree) {
+                    return Err(bad());
+                }
+                let reference = referenz_vorgangsnummer(msg);
+                if reference.is_empty() {
+                    return Err(bad());
+                }
+                let nb = msg.nad_receiver().ok_or_else(bad)?;
+                let lfn = msg.nad_sender().ok_or_else(bad)?;
+                let key = crate::orchestrator::commands_api::generation_assignment::key(
+                    nb, lfn, reference,
+                );
+                let confirmation = if accepted {
+                    let start = adapters::prozesstag(
+                        tx.dtm.iter().find(|d| d.qualifier == "92"),
+                        mako_fristen::Sparte::Strom,
+                    )?
+                    .ok_or_else(bad)?;
+                    let start = time::Date::parse(
+                        &start,
+                        time::macros::format_description!("[year][month][day]"),
+                    )
+                    .map_err(|_| bad())?;
+                    let end = adapters::prozesstag(
+                        tx.dtm.iter().find(|d| d.qualifier == "93"),
+                        mako_fristen::Sparte::Strom,
+                    )?
+                    .as_deref()
+                    .map(|d| {
+                        time::Date::parse(
+                            d,
+                            time::macros::format_description!("[year][month][day]"),
+                        )
+                    })
+                    .transpose()
+                    .map_err(|_| bad())?;
+                    let bilanzkreis = tx
+                        .bilanzkreis()
+                        .filter(|v| rubo4e::identifiers::BilanzkreisId::new(v).is_ok())
+                        .ok_or_else(bad)?;
+                    Some(mako_gpke::generation_assignment::Confirmation {
+                        start,
+                        end,
+                        bilanzkreis: bilanzkreis.to_owned(),
+                    })
+                } else {
+                    None
+                };
+                let cmd = mako_gpke::generation_assignment::Command::Answer {
+                    confirmation,
+                    nb: mako_engine::types::MarktpartnerCode::new(nb),
+                    lfn: mako_engine::types::MarktpartnerCode::new(lfn),
+                    case,
+                    reference: mako_engine::types::MessageRef::new(reference),
+                    message_ref: mako_engine::types::MessageRef::new(msg.message_ref()),
+                    at: received_at,
+                };
+                self.resume_by_key::<mako_gpke::generation_assignment::WorkflowNb>(
+                    inbound,
+                    &key,
+                    mako_gpke::generation_assignment::WORKFLOW_NAME,
+                    cmd,
+                )
+                .await
+            }
             // ── GPKE Ankündigung/Zuordnung LF — PID 55607 ────────────────────
             // PID 55607: UTILMD Ankündigung Zuordnung LF (NB → LFN) — spawn.
             "gpke-ankuendigung-zuordnung-lf" => match pid {
                 55607 => {
-                    let cmd =
+                    let mut cmd =
                         adapters::gpke_ankuendigung_zuordnung_lf_registry().dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
-                    // Business answer Frist: „spätester ÜZ ist 15:00 Uhr am ÜT"
-                    // (GPKE Teil 2 Kap. 2.4.2.2 Nr. 2). Missing it is not a lapsed
-                    // obligation — Prozessschritt 3 has the NB assign the LFN
-                    // without an answer.
-                    let received = received_at;
-                    let process_due_at = antwort_due_at(pid, received);
-                    self.spawn_or_resume_guarded::<GpkeAnkuendigungZuordnungLfWorkflow>(
+                    let mako_gpke::AnkuendigungZuordnungLfCommand::ReceiveAnkuendigung {
+                        process_date,
+                        validation_passed,
+                        answer_due,
+                        ..
+                    } = &mut cmd
+                    else {
+                        return Err(EngineError::Deserialization("expected a 55607".into()));
+                    };
+                    let AnyMessage::Utilmd(u) = msg else {
+                        return Err(EngineError::Deserialization("expected UTILMD".into()));
+                    };
+                    let [tx] = u.transactions() else {
+                        return Err(EngineError::Deserialization(
+                            "expected one 55607 transaction".into(),
+                        ));
+                    };
+                    let malo = tx.marktlokation().unwrap_or_default();
+                    let step3 = u.bgm().is_some_and(|b| b.document_code == "Z89");
+                    let original = if step3 {
+                        referenz_vorgangsnummer(msg)
+                    } else {
+                        tx.vorgangsnummer().unwrap_or_default()
+                    };
+                    let key = format!(
+                        "generation-lfn:{}",
+                        serde_json::json!([
+                            msg.nad_sender(),
+                            msg.nad_receiver(),
+                            tx.marktlokation(),
+                            tx.tranche(),
+                            original
+                        ])
+                    );
+                    if step3 {
+                        if !*validation_passed || original.is_empty() {
+                            return Err(EngineError::Deserialization(
+                                "55607 step 3 requires a valid BGM+Z89 and RFF+TN".into(),
+                            ));
+                        }
+                        let cmd = mako_gpke::AnkuendigungZuordnungLfCommand::ReceiveAssignment {
+                            original: mako_engine::types::MessageRef::new(original),
+                            message_ref: mako_engine::types::MessageRef::new(msg.message_ref()),
+                            start: process_date.clone(),
+                            fixed_term: adapters::strom_fixed_term(u, true)?,
+                            received_at,
+                            case: tx
+                                .transaktionsgrund()
+                                .and_then(|g| g.ergaenzung)
+                                .unwrap_or_default(),
+                        };
+                        return self
+                            .resume_by_key::<GpkeAnkuendigungZuordnungLfWorkflow>(
+                                inbound,
+                                &key,
+                                "gpke-ankuendigung-zuordnung-lf",
+                                cmd,
+                            )
+                            .await;
+                    }
+                    let deadline = if *validation_passed {
+                        let start = time::Date::parse(
+                            process_date,
+                            time::macros::format_description!("[year][month][day]"),
+                        )
+                        .map_err(|e| EngineError::Deserialization(format!("55607 DTM+92: {e}")))?;
+                        let (due, _) = mako_fristen::meldung::generation_assignment_window(
+                            received_at,
+                            start,
+                            mako_fristen::HolidayCalendar::BdewMaKo,
+                        );
+                        *answer_due = Some(due);
+                        Some((mako_gpke::ANKUENDIGUNG_ZUORDNUNG_ANTWORT_WINDOW_LABEL, due))
+                    } else {
+                        None
+                    };
+                    // GPKE Teil 2 ch. 2.4.2.5, pp. 50–52 applies separately to each Tranche.
+                    // processd uses the parent MaLo and the process ID for its answer.
+                    let mut extra_keys = vec![key.as_str()];
+                    if tx.tranche().is_some() {
+                        extra_keys.push(malo);
+                    }
+                    self.spawn_or_resume_keyed::<GpkeAnkuendigungZuordnungLfWorkflow>(
                         inbound,
-                        malo_id.as_str(),
+                        tx.tranche().unwrap_or(malo),
                         "gpke-ankuendigung-zuordnung-lf",
                         cmd,
                         &fv,
-                        &[(
-                            mako_gpke::ANKUENDIGUNG_ZUORDNUNG_ANTWORT_WINDOW_LABEL,
-                            process_due_at,
-                        )],
-                        mako_engine::workflow::OccupiesBusinessKey::occupies_business_key,
+                        deadline.as_slice(),
+                        &extra_keys,
+                        Some(mako_engine::workflow::OccupiesBusinessKey::occupies_business_key),
                     )
                     .await
                 }
@@ -1075,20 +1261,54 @@ impl EdifactIngestDispatcher {
             "gpke-sperrung-msb" => match pid {
                 mako_gpke::sperrung_msb::ANFRAGE_PID => {
                     let cmd = adapters::gpke_sperrung_msb_registry().dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
+                    let mako_gpke::sperrung_msb::SperrungMsbCommand::ReceiveAnfrage {
+                        anfrage, ..
+                    } = &cmd
+                    else {
+                        return Err(EngineError::Deserialization(
+                            "expected an inbound 17116".into(),
+                        ));
+                    };
+                    let reference = crate::orchestrator::market_reference::blocking_order(
+                        anfrage.netzbetreiber.as_str(),
+                        anfrage.msb.as_str(),
+                        &anfrage.dokumentennummer,
+                    );
+                    if !reference.is_valid() || anfrage.malo.as_str().is_empty() {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: "gpke-sperrung-msb",
+                            reason: "no_correlation_key",
+                        });
+                    }
+                    let location = anfrage.malo.as_str().to_owned();
+                    let _guard = self.key_locks.acquire(&location).await;
                     let frist: Vec<(&'static str, time::OffsetDateTime)> =
                         mako_gpke::sperrung_msb::antwortfrist(received_at)
                             .map(|due| (mako_gpke::sperrung_msb::ANTWORT_WINDOW_LABEL, due))
                             .into_iter()
                             .collect();
-                    self.spawn_or_resume_guarded::<GpkeSperrungMsbWorkflow>(
+                    self.spawn_or_resume_keyed::<GpkeSperrungMsbWorkflow>(
                         inbound,
-                        malo_id.as_str(),
+                        &reference.key(""),
                         "gpke-sperrung-msb",
                         cmd,
                         &fv,
                         &frist,
-                        mako_engine::workflow::OccupiesBusinessKey::occupies_business_key,
+                        &[&location],
+                        Some(occupied_by_own_reference),
+                    )
+                    .await
+                }
+                39001 => {
+                    let key = received_suspension_key(msg, pid).unwrap_or_default();
+                    let cmd = mako_gpke::sperrung_msb::SperrungMsbCommand::ReceiveCancellation {
+                        message_ref: mako_engine::types::MessageRef::new(msg.message_ref()),
+                    };
+                    self.resume_by_key::<mako_gpke::sperrung_msb::GpkeSperrungMsbWorkflow>(
+                        inbound,
+                        &key,
+                        "gpke-sperrung-msb",
+                        cmd,
                     )
                     .await
                 }
@@ -1098,12 +1318,8 @@ impl EdifactIngestDispatcher {
                 }),
             },
             // ── GPKE Geschäftsdatenanfrage (GPKE Teil 4 Kap. 3) ───────────────
-            // ORDERS 17132 opens the NB's side; the UTILMD 55035/55095/55060 and
-            // the ORDRSP 19101 resume the Anfragender's. Every message names the
-            // Anfrage by the ORDERS' BGM DE 1004 — the UTILMD's first LOC is the
-            // Netzlokation and would never meet the Anfrage — and the two sides
-            // are keyed apart (`adapters::gda_process_key`): the number is the
-            // sender's, so the NB's key carries the sender's MP-ID too.
+            // The NB opens the ORDERS. Replies reverse its NAD parties and quote
+            // its BGM number in RFF+AAV or RFF+ON.
             "gpke-geschaeftsdatenanfrage" => {
                 let cmd = adapters::gpke_geschaeftsdatenanfrage_registry().dispatch(raw, &fv)?;
                 let key = adapters::gda_process_key(msg);
@@ -1119,7 +1335,7 @@ impl EdifactIngestDispatcher {
                         cmd,
                         &fv,
                         &[(mako_gpke::GDA_ANTWORT_WINDOW_LABEL, process_due_at)],
-                        |s| !s.is_terminal(),
+                        occupied_by_own_reference,
                     )
                     .await
                 } else {

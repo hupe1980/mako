@@ -272,7 +272,7 @@ fn replay(
     to: &Path,
     input: &Path,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    use edi_energy::{Profile, candidate::read_interchange, profile::Parteirollen};
+    use edi_energy::{Profile, candidate::read_interchange, profile::PartnerContext};
 
     let profile = |dir: &Path| -> Result<Profile, Box<dyn std::error::Error>> {
         Ok(Profile::from_json(
@@ -300,7 +300,7 @@ fn replay(
             )
             .into());
         }
-        let verdict = target.compare_message(&baseline, &message, &Parteirollen::unbekannt());
+        let verdict = target.compare_message(&baseline, &message, &PartnerContext::default());
         messages.push(serde_json::json!({
             "message_ref": message.message_ref, "pid": message.pid_for(&baseline), "comparison": verdict,
         }));

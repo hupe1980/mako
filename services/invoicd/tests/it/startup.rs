@@ -15,7 +15,7 @@ async fn peer() -> String {
     format!("http://{addr}")
 }
 
-async fn config() -> invoicd::config::Config {
+pub(super) async fn config() -> invoicd::config::Config {
     let peer = peer().await;
     serde_json::from_value(serde_json::json!({
         "http": {}, "database": {"url": "postgres://startup-test/invoicd"},

@@ -1,4 +1,4 @@
-"""Compare every published HTTP document against the pull request's base."""
+"""Compare every published HTTP document against a Git revision."""
 import argparse
 import collections
 import re
@@ -30,7 +30,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base")
     parser.add_argument("head", nargs="?", default="HEAD")
-    parser.add_argument("--breaking-api", action="store_true")
+    policy = parser.add_mutually_exclusive_group()
+    policy.add_argument("--breaking-api", action="store_true")
+    policy.add_argument("--report-only", action="store_true",
+                        help="report cumulative changes including previously approved breaks")
     parser.add_argument("--oasdiff", default="oasdiff")
     args = parser.parse_args()
     if shutil.which(args.oasdiff) is None:
@@ -47,7 +50,7 @@ def main():
         for path in sorted(base | head):
             if path not in head:
                 print(f"Removed HTTP document: {path}", flush=True)
-                failed |= not args.breaking_api
+                failed |= not (args.breaking_api or args.report_only)
                 continue
             data = git("show", f"{args.head}:{path}")
             # The opt-in covers compatibility only. A broken document cannot be published.
@@ -58,7 +61,8 @@ def main():
                 failed = True
             elif path in base and not args.breaking_api:
                 old.write_bytes(git("show", f"{args.base}:{path}"))
-                result = subprocess.run([args.oasdiff, "breaking", str(old), str(new), *flags])
+                comparison_flags = ["--allow-external-refs=false"] if args.report_only else flags
+                result = subprocess.run([args.oasdiff, "breaking", str(old), str(new), *comparison_flags])
                 failed |= result.returncode != 0
     return int(failed)
 

@@ -466,16 +466,23 @@ pub struct NeuanlageTranche {
 
 /// `p` as `[914]`, `[955]` and `[930]` admit it: a decimal number (`.` as
 /// the decimal mark) above 0 and below 100 with at most two Nachkommastellen.
-fn prozent_gueltig(p: &str) -> bool {
-    let (ganz, bruch) = p.split_once('.').unwrap_or((p, ""));
-    let ziffern = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
-    !ganz.is_empty()
-        && ziffern(ganz)
-        && ziffern(bruch)
-        && bruch.len() <= 2
-        && p.contains('.') != bruch.is_empty()
-        && ganz.parse::<u32>().is_ok_and(|g| g < 100)
-        && (ganz.bytes().any(|b| b != b'0') || bruch.bytes().any(|b| b != b'0'))
+pub(crate) fn percentage_hundredths(p: &str) -> Option<u16> {
+    let (whole, digits) = p.split_once('.').unwrap_or((p, ""));
+    if !whole.bytes().all(|c| c.is_ascii_digit()) || whole.is_empty() {
+        return None;
+    }
+    let fraction = match digits.as_bytes() {
+        [] if !p.contains('.') => 0,
+        [a @ b'0'..=b'9'] => u16::from(a - b'0') * 10,
+        [a @ b'0'..=b'9', b @ b'0'..=b'9'] => u16::from(a - b'0') * 10 + u16::from(b - b'0'),
+        _ => return None,
+    };
+    let value = whole
+        .parse::<u16>()
+        .ok()?
+        .checked_mul(100)?
+        .checked_add(fraction)?;
+    (1..10_000).contains(&value).then_some(value)
 }
 
 /// The Geschäftsvorfall-3 Ergänzung whose Bestätigung names a Tranche.
@@ -487,7 +494,7 @@ const TRANCHEN_BASEN: &[&str] = &[BASIS_PROZENTUAL, "ZD2", "ZH1"];
 
 impl NeuanlageTranche {
     /// What keeps it from the column — empty when it can be sent.
-    fn maengel(&self) -> Vec<String> {
+    pub(crate) fn maengel(&self) -> Vec<String> {
         let mut m = Vec::new();
         if self.tranche_id.as_str().trim().is_empty() {
             m.push("tranche_id (SG5 LOC+Z21) is empty".to_owned());
@@ -504,7 +511,7 @@ impl NeuanlageTranche {
                 m.push("prozent (SG9 QTY+11) is Muss beside ZD1 (Bedingung [384])".to_owned());
             }
             (true, Some(p)) => {
-                if !prozent_gueltig(p) {
+                if percentage_hundredths(p).is_none() {
                     m.push(format!(
                         "prozent {p:?} (SG9 QTY+11): > 0, < 100, at most two \
                          Nachkommastellen (Bedingungen [914], [955], [930])"
@@ -520,7 +527,7 @@ impl NeuanlageTranche {
     }
 
     /// The `SG5` and `SG8` segments it rides as.
-    fn stammdaten(&self) -> mako_engine::payload::Stammdaten {
+    pub(crate) fn stammdaten(&self) -> mako_engine::payload::Stammdaten {
         use mako_engine::payload::{
             Stammdaten, StammdatenBlock, StammdatenLokation, StammdatenSegment,
         };

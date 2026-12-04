@@ -69,6 +69,9 @@ pub struct VersorgungQuery {
     /// reconstructed from the history log.  Omit for the current state.
     #[param(example = "2025-04-01")]
     pub at: Option<String>,
+    /// Resolve a Tranche ID to its confirmed parent on this assignment date.
+    #[param(example = "2026-10-01")]
+    pub tranche_on: Option<String>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -113,8 +116,33 @@ pub async fn get_versorgungsstatus(
     enforcer
         .check(&claims.principal(), "read-versorgungsstatus", &state.tenant)
         .map_err(|_| ApiError::forbidden("access denied"))?;
-    let status =
-        crate::reads::versorgung(&pool, &state.tenant, &malo_id, query.at.as_deref()).await?;
+    let status = if let Some(on) = query.tranche_on {
+        if query.at.is_some() {
+            return Err(ApiError::bad_request("choose at or tranche_on"));
+        }
+        let on = time::Date::parse(
+            &on,
+            time::macros::format_description!("[year]-[month]-[day]"),
+        )
+        .map_err(|_| ApiError::bad_request("tranche_on must be a date"))?;
+        let mut conn = pool.acquire().await.map_err(ApiError::internal)?;
+        let (parent, _) = PgVersorgungsStatusRepository::tranche_assignment_on(
+            &mut conn,
+            &state.tenant,
+            &malo_id,
+            on,
+        )
+        .await
+        .map_err(super::mdm_error)?
+        .ok_or_else(|| {
+            ApiError::not_found("no confirmed assignment for this Tranche and date")
+                .with_code("versorgung_not_found")
+        })?;
+        drop(conn);
+        crate::reads::versorgung(&pool, &state.tenant, &parent, None).await?
+    } else {
+        crate::reads::versorgung(&pool, &state.tenant, &malo_id, query.at.as_deref()).await?
+    };
     let mut resp_headers = HeaderMap::new();
     if let Ok(v) = etag(status.version).parse() {
         resp_headers.insert("ETag", v);
@@ -261,6 +289,7 @@ pub async fn put_versorgungsstatus(
         list
     });
     let rec = VersorgungsStatusRecord {
+        unmeasured_applications: vec![],
         malo_id,
         lieferstatus,
         zuordnungen,

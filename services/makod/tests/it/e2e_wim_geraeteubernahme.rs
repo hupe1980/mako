@@ -124,6 +124,7 @@ impl MockMsba {
                 termin,
                 message_ref,
                 orders_nummer,
+                content_digest,
                 sparte,
                 received_at,
                 ..
@@ -154,6 +155,7 @@ impl MockMsba {
                     termin,
                     message_ref,
                     orders_nummer,
+                    content_digest,
                     validation_passed,
                     validation_errors: if validation_passed {
                         vec![]
@@ -395,7 +397,7 @@ fn wim_geraeteubernahme_deadline_label_is_canonical() {
 }
 
 #[tokio::test]
-async fn distinct_orders_against_one_offer_spawn_separate_processes() {
+async fn the_msba_distinguishes_order_documents_and_request_pids() {
     use mako_engine::store_slatedb::SlateDbStore;
     use makod::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};
     use std::sync::Arc;
@@ -413,25 +415,31 @@ async fn distinct_orders_against_one_offer_spawn_separate_processes() {
             &edi_energy::Release::new("1.4c"),
         )
         .unwrap();
-    let wire = profile
-        .skeleton_interchange(
-            profile.anwendungsfall(17001).unwrap(),
-            &edi_energy::SkeletonParties {
-                sender: MSBN_ID.into(),
-                receiver: MSBA_ID.into(),
-            },
-        )
-        .unwrap();
-    let original = String::from_utf8(wire).unwrap();
-    let mut ids = Vec::new();
-    for suffix in ["-A", "-B"] {
-        let wire = original.replace("BGM+Z10+", &format!("BGM+Z10+ORDER{suffix}"));
+    let mut ids = std::collections::HashSet::new();
+    for (pid, document) in [(17001, "ORDER-A"), (17001, "ORDER-B"), (17009, "ORDER-A")] {
+        let bytes = profile
+            .skeleton_interchange(
+                profile.anwendungsfall(pid).unwrap(),
+                &edi_energy::SkeletonParties {
+                    sender: MSBN_ID.into(),
+                    receiver: MSBA_ID.into(),
+                },
+            )
+            .unwrap();
+        let original = String::from_utf8(bytes).unwrap();
+        let bgm = original
+            .split('\'')
+            .find(|s| s.starts_with("BGM+"))
+            .unwrap();
+        let mut elements: Vec<_> = bgm.split('+').collect();
+        elements[2] = document;
+        let wire = original.replacen(bgm, &elements.join("+"), 1);
         let message = edi_energy::parse(wire.as_bytes()).unwrap();
         let result = dispatcher
             .dispatch(
                 &message,
                 "wim-geraeteubernahme",
-                17001,
+                pid,
                 time::macros::datetime!(2026-11-02 09:00 UTC),
             )
             .await
@@ -439,9 +447,71 @@ async fn distinct_orders_against_one_offer_spawn_separate_processes() {
         let IngestOutcome::Spawned { process_id, .. } = result else {
             panic!("expected new order: {result:?}")
         };
-        ids.push(process_id);
+        assert!(ids.insert(process_id));
+        use mako_engine::deadline::DeadlineStore as _;
+        let stream =
+            mako_engine::ids::StreamId::for_process(TenantId::from_tenant(MSBA_ID), &process_id);
+        let windows = || async {
+            store
+                .as_deadline_store()
+                .for_stream(&stream)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|d| d.label() == GERAETEUBERNAHME_ORDRSP_DEADLINE_LABEL)
+                .map(|d| (d.deadline_id(), d.due_at()))
+                .collect::<Vec<_>>()
+        };
+        let original_windows = windows().await;
+        let trailer = wire.split('\'').find(|s| s.starts_with("UNT+")).unwrap();
+        let count = trailer.split('+').nth(1).unwrap();
+        let retry = wire
+            .replace(&format!("UNH+{}+", message.message_ref()), "UNH+RETRY+")
+            .replace(trailer, &format!("UNT+{count}+RETRY"));
+        let later = time::macros::datetime!(2026-11-05 09:00 UTC);
+        let repeated = edi_energy::parse(retry.as_bytes()).unwrap();
+        assert_eq!(repeated.message_ref(), "RETRY");
+        let outcome = dispatcher
+            .dispatch(&repeated, "wim-geraeteubernahme", pid, later)
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, IngestOutcome::Dispatched { process_id: existing, .. } if existing == process_id),
+            "{outcome:?}"
+        );
+        assert_eq!(windows().await, original_windows);
+        use mako_engine::outbox::OutboxStore as _;
+        let acks: Vec<_> = store
+            .pending_now(100)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.process_id == process_id && m.message_type.as_ref() == "APERAK")
+            .map(|m| m.payload)
+            .collect();
+        assert_eq!(acks.len(), 2);
+        for id in [message.message_ref(), repeated.message_ref()] {
+            let ack = acks
+                .iter()
+                .find(|p| p["orig_message_ref"] == id)
+                .expect("one acknowledgement per delivery");
+            assert_eq!(ack["orig_document_number"], document);
+            assert_eq!(ack["orig_document_date"].as_str().unwrap().len(), 12);
+        }
+
+        if pid == 17001 {
+            assert_eq!(original_windows.len(), 1);
+            let conflicting = wire.replace("RFF+AAG:", "RFF+AAG:OTHER");
+            assert_ne!(conflicting, wire);
+            let changed = edi_energy::parse(conflicting.as_bytes()).unwrap();
+            let err = dispatcher
+                .dispatch(&changed, "wim-geraeteubernahme", pid, later)
+                .await
+                .expect_err("changed order contents");
+            assert!(err.to_string().contains("different content"), "{err}");
+        }
     }
-    assert_ne!(ids[0], ids[1]);
+    assert_eq!(ids.len(), 3);
 }
 
 /// The MSBA's receiving workflow only handles requests. Replies belong to the MSBN.

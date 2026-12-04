@@ -2,11 +2,31 @@
 
 use std::marker::PhantomData;
 
-use edifact::Writer;
+use edifact::contrl::{
+    Contrl, ContrlIdentifier, ContrlLocation, ContrlOptions, ContrlSubject, RejectionScope,
+    ReportingLevel, SyntaxError,
+};
+use edifact::{Charset, InterchangeAddress, MessageIdentity, Party, SyntaxVersion};
 
 use crate::{Error, Release};
 
-use super::{Set, Unset, bytes_to_segments};
+use super::{Set, Unset};
+
+/// Resolve a reportable DE 0085 at its BDEW level (CONTRL AHB 1.0, chapter 3, pp. 25–27).
+pub fn contrl_syntax_error(level: ReportingLevel, code: &str) -> Option<SyntaxError> {
+    let allowed: &[&str] = match level {
+        ReportingLevel::Interchange => &[
+            "2", "7", "12", "13", "16", "20", "21", "23", "25", "26", "28", "29", "32",
+        ],
+        ReportingLevel::Message => &["12", "13", "16", "21", "22", "26", "28", "29", "39"],
+        ReportingLevel::Segment => &["13", "15", "16", "22", "35", "36"],
+        ReportingLevel::DataElement => {
+            &["12", "13", "16", "19", "21", "22", "37", "38", "39", "40"]
+        }
+        _ => &[],
+    };
+    SyntaxError::from_code(code).filter(|_| allowed.contains(&code))
+}
 
 #[derive(Debug, Clone)]
 struct ContrlBuilderInner {
@@ -20,6 +40,7 @@ struct ContrlBuilderInner {
     /// `UCI` S002 / S003: the acknowledged interchange's `UNB` DE 0004 and DE
     /// 0010, when they are not the swap of this CONTRL's own pair.
     subject: Option<(String, String)>,
+    subject_qualifiers: Option<(String, String)>,
     action_code: String,
     /// `UCI` DE 0085, on a Syntaxfehlermeldung.
     syntax_error: Option<String>,
@@ -86,6 +107,7 @@ impl ContrlBuilder<Unset, Unset> {
                 sender_id: None,
                 receiver_id: None,
                 subject: None,
+                subject_qualifiers: None,
                 action_code: "7".to_owned(),
                 syntax_error: None,
             },
@@ -123,6 +145,10 @@ impl<S, R> ContrlBuilder<S, R> {
         mut self,
         header: &crate::interchange::InterchangeHeader,
     ) -> ContrlBuilder<Set, Set> {
+        self.inner.subject_qualifiers = Some((
+            header.sender_qualifier.to_string(),
+            header.receiver_qualifier.to_string(),
+        ));
         self.inner.sender_id = Some(header.receiver_id.to_string());
         self.inner.receiver_id = Some(header.sender_id.to_string());
         self.inner.subject = Some((header.sender_id.to_string(), header.receiver_id.to_string()));
@@ -136,7 +162,18 @@ impl<S, R> ContrlBuilder<S, R> {
     /// Needed only when they are not the swap of this CONTRL's own parties —
     /// an interchange addressed to an MP-ID other than the one answering.
     pub fn answering(mut self, sender: impl Into<String>, receiver: impl Into<String>) -> Self {
+        self.inner.subject_qualifiers = None;
         self.inner.subject = Some((sender.into(), receiver.into()));
+        self
+    }
+
+    /// Echo the acknowledged UNB's two DE 0007 qualifiers in UCI S002 and S003.
+    pub fn subject_qualifiers(
+        mut self,
+        sender: impl Into<String>,
+        receiver: impl Into<String>,
+    ) -> Self {
+        self.inner.subject_qualifiers = Some((sender.into(), receiver.into()));
         self
     }
 
@@ -199,10 +236,10 @@ impl<S, R> ContrlBuilder<S, R> {
         self.inner.action_code = code.into();
         self
     }
+}
 
-    fn to_bytes(&self) -> Result<Vec<u8>, Error> {
-        // `UCI` S002 / S003 are the acknowledged interchange's DE 0004 / DE
-        // 0010: this CONTRL's recipient and sender, unless stated verbatim.
+impl ContrlBuilder<Set, Set> {
+    fn subject(&self) -> Result<ContrlSubject, Error> {
         let (sender, receiver) = match &self.inner.subject {
             Some((s, r)) => (s.as_str(), r.as_str()),
             None => (
@@ -211,62 +248,120 @@ impl<S, R> ContrlBuilder<S, R> {
             ),
         };
 
-        let mut buf = Vec::new();
-        let mut w = Writer::new(&mut buf);
-
-        emit_comp!(
-            w,
-            "UNH",
-            [&self.inner.message_ref],
-            ["CONTRL", "D", "3", "UN", self.inner.release.as_str()]
-        );
-        // `S002`/`S003` carry the MP-ID with its DE 0007 Verzeichnis, as the
-        // `UNB` they answer does (`14` GS1, `500` BDEW, `502` DVGW).
-        // DE 0085 „Syntaxfehler, Code" belongs to a Syntaxfehlermeldung. An
-        // Empfangsbestätigung reports no error, and an empty trailing element
-        // is not the same as an absent one: it says „a code was transmitted and
-        // it is blank".
-        if let Some(code) = self.inner.syntax_error.as_deref() {
-            emit_comp!(
-                w,
-                "UCI",
-                [&self.inner.interchange_ref],
-                [sender, super::interchange::unb_qualifier_or_refuse(sender)?],
-                [
-                    receiver,
-                    super::interchange::unb_qualifier_or_refuse(receiver)?
-                ],
-                [&self.inner.action_code],
-                [code]
-            );
-        } else {
-            emit_comp!(
-                w,
-                "UCI",
-                [&self.inner.interchange_ref],
-                [sender, super::interchange::unb_qualifier_or_refuse(sender)?],
-                [
-                    receiver,
-                    super::interchange::unb_qualifier_or_refuse(receiver)?
-                ],
-                [&self.inner.action_code]
-            );
-        }
-        w.finish_unt(&self.inner.message_ref)
-            .map_err(Error::write)?;
-        Ok(buf)
+        let derive = super::interchange::unb_qualifier_or_refuse;
+        let (sender_qualifier, receiver_qualifier) = match &self.inner.subject_qualifiers {
+            Some((s, r))
+                if [s, r]
+                    .into_iter()
+                    .all(|q| matches!(q.as_str(), "14" | "500" | "502")) =>
+            {
+                (s.as_str(), r.as_str())
+            }
+            Some(_) => {
+                return Err(Error::Serialize(
+                    "UCI requires an original UNB qualifier of 14, 500 or 502 for each party"
+                        .into(),
+                ));
+            }
+            None => (derive(sender)?, derive(receiver)?),
+        };
+        let address = InterchangeAddress::new(
+            Charset::UnoC,
+            SyntaxVersion::V3,
+            Party::new(sender).with_qualifier(sender_qualifier),
+            Party::new(receiver).with_qualifier(receiver_qualifier),
+            &self.inner.interchange_ref,
+        )
+        .map_err(Error::write)?;
+        Ok(ContrlSubject::new(address))
     }
+
+    fn report(
+        &self,
+        subject: &ContrlSubject,
+        locations: &[ContrlLocation],
+    ) -> Result<Contrl, Error> {
+        let identifier = ContrlIdentifier::syntax_3()
+            .with_association(self.inner.release.as_str())
+            .map_err(Error::write)?;
+        let options = ContrlOptions::new()
+            .identifier(identifier)
+            .rejection(RejectionScope::Interchange);
+        Contrl::from_locations(subject, locations, &options)
+            .map_err(Error::write)?
+            .with_message_reference(&self.inner.message_ref)
+            .map_err(Error::write)
+    }
+
+    fn interchange_report(&self) -> Result<Contrl, Error> {
+        let subject = self.subject()?;
+        match (
+            self.inner.action_code.as_str(),
+            self.inner.syntax_error.as_deref(),
+        ) {
+            ("7", None) => self.report(&subject, &[]),
+            ("4", Some(code)) => {
+                let error = contrl_syntax_error(ReportingLevel::Interchange, code)
+                    .ok_or_else(|| Error::Serialize(format!("invalid UCI DE 0085: {code}")))?;
+                self.report(
+                    &subject,
+                    &[ContrlLocation::uci(error).map_err(Error::write)?],
+                )
+            }
+            _ => Err(Error::Serialize(
+                "UCI requires acceptance or a classified rejection".into(),
+            )),
+        }
+    }
+
+    /// Reject the whole interchange and identify each faulty message in report order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an empty report or a location outside its message.
+    pub fn serialize_message_rejection(
+        self,
+        reports: Vec<(MessageIdentity, ContrlLocation)>,
+    ) -> Result<Vec<u8>, Error> {
+        if reports.is_empty() {
+            return Err(Error::Serialize(
+                "a message rejection requires a fault".into(),
+            ));
+        }
+        let mut subject = self.subject()?;
+        let mut locations = Vec::with_capacity(reports.len());
+        for (index, (identity, location)) in reports.into_iter().enumerate() {
+            if location.message() != Some(index) || location.group().is_some() {
+                return Err(Error::Serialize(
+                    "fault does not identify its reported message".into(),
+                ));
+            }
+            if contrl_syntax_error(location.level(), location.error().code()).is_none()
+                || (location.level() == ReportingLevel::Message
+                    && (location.service_segment().is_none()
+                        || location.element_position().is_some()))
+            {
+                return Err(Error::Serialize(
+                    "fault cannot be reported at this BDEW level".into(),
+                ));
+            }
+            subject = subject.with_message(identity).map_err(Error::write)?;
+            locations.push(location);
+        }
+        self.report(&subject, &locations)?
+            .to_bytes()
+            .map_err(Error::write)
+    }
+
     /// Build and serialize the message to EDIFACT bytes.
     ///
     /// # Errors
     ///
     /// Returns an [`Error`] if serialization fails.
     pub fn serialize(self) -> Result<Vec<u8>, Error> {
-        self.to_bytes()
+        self.interchange_report()?.to_bytes().map_err(Error::write)
     }
-}
 
-impl ContrlBuilder<Set, Set> {
     /// Build and return a fully-parsed [`crate::messages::contrl::ContrlMessage`].
     ///
     /// # Errors
@@ -275,7 +370,7 @@ impl ContrlBuilder<Set, Set> {
     pub fn build(self) -> Result<crate::messages::contrl::ContrlMessage, Error> {
         let message_ref = self.inner.message_ref.clone();
         let assoc_code = self.inner.release.as_str().to_owned();
-        let segments = bytes_to_segments(&self.to_bytes()?)?;
+        let segments = self.interchange_report()?.segments();
         Ok(crate::messages::contrl::ContrlMessage::from_parts(
             segments,
             message_ref.as_str(),

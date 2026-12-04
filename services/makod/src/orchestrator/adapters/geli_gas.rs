@@ -8,17 +8,35 @@ use super::*;
 /// Preserve the LF's statements in the first Vorgang, scoped to their MIG groups.
 fn anmeldung_fakten(
     message: &edi_energy::messages::utilmd::UtilmdMessage,
-) -> mako_engine::lf_vorgang::GasAnmeldefakten {
+    validation_passed: bool,
+) -> Result<mako_engine::lf_vorgang::GasAnmeldefakten, EngineError> {
     use mako_engine::payload::{Stammdaten, StammdatenBlock, StammdatenSegment};
     let mut facts = Stammdaten::default();
     let mut z01 = Vec::new();
-    // UTILMD AHB Gas 1.2, chapter 5.6, p. 48: SG4 STS+Z17 marks a fixed-term Anmeldung.
-    let mut befristet = message.transactions().first().is_some_and(|first| {
-        first
-            .sts
-            .iter()
-            .any(|status| status.category.as_deref() == Some("Z17"))
-    });
+    let first = message.transactions().first();
+    let end = super::prozesstag(super::sg4_dtm(first, "93"), super::utilmd_sparte(message))?;
+    let reason = first
+        .and_then(|tx| {
+            tx.sts
+                .iter()
+                .find(|status| status.category.as_deref() == Some("Z17"))
+        })
+        .and_then(|status| status.reason_code.as_deref());
+    let fixed_term = match (end, reason) {
+        (Some(end), Some(reason @ ("E01" | "E03"))) => {
+            Some(mako_engine::lf_vorgang::FixedSupplyTerm {
+                end,
+                reason: reason.into(),
+            })
+        }
+        (None, None) => None,
+        _ if !validation_passed => None,
+        _ => {
+            return Err(EngineError::Deserialization(
+                "bounded Gas Anmeldung requires DTM+93 and its STS+Z17 end reason".into(),
+            ));
+        }
+    };
     let mut section = "";
     let mut characteristic = "";
     for seg in message
@@ -46,7 +64,6 @@ fn anmeldung_fakten(
             _ => {}
         }
         match (section, seg.tag.as_ref()) {
-            ("", "DTM") if q == "93" => befristet = true,
             ("Z18", "DTM") if q == "Z20" => facts.sg6.push(value()),
             ("Z01", "CCI") => {
                 characteristic = if q == "Z19" {
@@ -77,10 +94,10 @@ fn anmeldung_fakten(
         zeitraum_id: None,
         segmente: z01,
     });
-    mako_engine::lf_vorgang::GasAnmeldefakten {
-        befristet,
+    Ok(mako_engine::lf_vorgang::GasAnmeldefakten {
+        fixed_term,
         stammdaten: facts,
-    }
+    })
 }
 
 /// Build an [`AdapterRegistry`] for [`GeliGasSperrungNbWorkflow`].
@@ -121,16 +138,20 @@ pub fn geli_gas_sperrung_nb_registry() -> AdapterRegistry<GeliGasSperrungNbWorkf
                 .and_then(convert_pid)?;
             let (validation_passed, validation_errors) = super::ahb_verdict(msg);
 
-            // Marktlokation from the LOC segment (element 1, component 0).
             let location_id = mako_engine::types::MaLo::new(
                 o.segments()
                     .iter()
-                    .find(|s| s.tag == "LOC")
+                    .find(|s| s.tag == "LOC" && s.component_str(0, 0) == Some("172"))
                     .and_then(|s| s.component_str(1, 0))
                     .unwrap_or(""),
             );
 
             Ok(GasSperrungNbCommand::ReceiveSperrung {
+                document_number: o
+                    .bgm()
+                    .and_then(|b| b.document_id.clone())
+                    .unwrap_or_default(),
+                content_digest: super::msb_eingang::order_content_digest(o)?,
                 pid,
                 sender: mako_engine::types::MarktpartnerCode::new(
                     o.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""),
@@ -347,7 +368,8 @@ pub fn geli_gas_registry(
                 vorgang: Box::new({
                     let mut vorgang = super::lf_vorgangsdaten(u)?;
                     if pid.as_u32() == 44_001 {
-                        vorgang.gas_anmeldung = Some(Box::new(anmeldung_fakten(u)));
+                        vorgang.gas_anmeldung =
+                            Some(Box::new(anmeldung_fakten(u, validation_passed)?));
                     }
                     vorgang
                 }),
@@ -932,6 +954,7 @@ pub fn geli_gas_sperrprozesse_invoic_registry()
                 .unwrap_or(msg.message_ref());
 
             Ok(InvoicCommand::ReceiveInvoic {
+                second_answer_due: None,
                 pid,
                 sender: MarktpartnerCode::new(
                     inv.sender()
@@ -971,17 +994,7 @@ pub fn geli_gas_sperrprozesse_invoic_registry()
 
 // ── GeLi Gas Sperrung LF side (ORDRSP 19116/19117 — GNB → LFG) ──────────────
 
-/// Build an [`AdapterRegistry`] for [`GeliGasSperrungLfWorkflow`].
-///
-/// Routes ORDRSP 19116 (Bestätigung Gas-Sperr-/Entsperrauftrag, GNB → LFG)
-/// and 19117 (Ablehnung) to [`GasSperrungLfCommand::ReceiveOrdrsp`].
-///
-/// This is a **response adapter** used by the ingest dispatcher to continue
-/// the LFG-side process once the GNB responds to the Gas-Sperrauftrag.
-///
-/// **Loopback use**: in an integrated GNB+LFG deployment (same MP-ID), the
-/// outbox ORDRSP 19116/19117 emitted by the GNB side loops back via the
-/// [`crate::ingest_dispatcher`] to complete the LFG process.
+/// Adapt the addressed suspension order and cancellation replies at the LF.
 #[must_use]
 pub fn geli_gas_sperrung_lf_registry() -> AdapterRegistry<GeliGasSperrungLfWorkflow> {
     let mut registry = AdapterRegistry::new();
@@ -1362,25 +1375,20 @@ pub fn geli_gas_stammdaten_registry(
 
 // ── Geschäftsdatenanfrage Gas (ORDERS 17101 / 17126 → UTILMD / ORDRSP 19101) ─
 
-/// The correlation key a Gas Geschäftsdatenanfrage message reaches its process
-/// by: an inbound ORDERS 17101 / 17126 opens the NB's side under the
-/// Anfragender's `NAD+MS` with its Anfrage-Nummer; an answer resumes the
-/// Anfrage this party sent, keyed on the number alone. The number is read as
-/// on the Strom side ([`super::gda_anfrage_nummer`]): `BGM` DE 1004 of the
-/// ORDERS, `SG6 RFF+AAV` of the UTILMD, `SG1 RFF+ON` of the ORDRSP.
+/// The addressed Gas request an ORDERS or its answer names.
 #[must_use]
 pub fn gda_gas_process_key(msg: &AnyMessage) -> String {
     use mako_geli_gas::geschaeftsdatenanfrage::{anfragender_key, netzbetreiber_key};
-    let nummer = super::gda_anfrage_nummer(msg);
-    if nummer.is_empty() {
-        return nummer;
+    let number = super::gda_anfrage_nummer(msg);
+    let Some((requester, nb)) = super::gpke::gda_parties(msg) else {
+        return String::new();
+    };
+    if number.is_empty() {
+        return number;
     }
     match msg {
-        AnyMessage::Orders(o) => netzbetreiber_key(
-            o.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""),
-            &nummer,
-        ),
-        _ => anfragender_key(&nummer),
+        AnyMessage::Orders(_) => netzbetreiber_key(requester, nb, &number),
+        _ => anfragender_key(requester, nb, &number),
     }
 }
 
@@ -1435,6 +1443,7 @@ pub fn geli_gas_geschaeftsdatenanfrage_registry()
                         ),
                         lokation_id,
                         anfrage_nummer: MessageRef::new(super::gda_anfrage_nummer(msg)),
+                        content_digest: super::msb_eingang::order_content_digest(o)?,
                         message_ref,
                         validation_passed,
                         validation_errors,

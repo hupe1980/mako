@@ -101,13 +101,13 @@ first, and mako takes it in its next release; the disclosure names both.
 
 ## Supported versions
 
-mako is unreleased and pre-1.0. Fixes land on `main` and ship in the next release; no patch
+mako is pre-1.0. Fixes land on `main` and ship in the next release; no patch
 releases are made for earlier tags.
 
 ## What a release carries
 
 - `cargo-deny` runs over the full feature graph against the RustSec advisory
-  database and the licence policy, and is part of the gate.
+  database and the licence policy. A weekly workflow checks advisories in the workspace and fuzz lockfiles between releases.
 - The release pipeline publishes multi-platform images carrying **SLSA build
   provenance (`mode=max`) and an SBOM per platform**, and the release fails if
   either is missing after the manifest merge. Read them with

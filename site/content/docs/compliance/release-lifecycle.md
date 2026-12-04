@@ -96,8 +96,7 @@ When all profile and code changes are merged and `just ci` is green:
      (`validate-profiles` among them). Nothing is published unless both pass.
    - Runs `just semver` against the latest version of each published crate on crates.io: a public-API break the new
      version number does not admit blocks publication.
-   - Publishes the 24 library crates (every crate under `crates/`
-     but `mako-service`, which is `publish = false`) to [crates.io](https://crates.io)
+   - Publishes the workspace’s public library crates to [crates.io](https://crates.io)
      with `cargo publish`, in dependency order, by Trusted Publishing.
    - Builds and pushes multi-arch Docker images (`linux/amd64`, `linux/arm64`)
      for each service daemon to `ghcr.io/hupe1980/mako-<service>` (e.g.
@@ -200,7 +199,7 @@ job from what the earlier jobs produced:
 
 | Section | Content |
 |---|---|
-| `fidelity` | `DAMAGE_BUDGET` and `SILENT_PERMIT_BUDGET` from `extraction_fidelity.rs`, and the values the test measured on the release commit |
+| `fidelity` | `DAMAGE_BUDGET` and `SILENT_PERMIT_BUDGET` from `extraction_fidelity.rs`, and their measured values from a passing fidelity test run. The same run checks the count of binding places for each unread AHB condition in each format version |
 | `outbound_sweep` | the outbound conformance sweep's per-PID result |
 | `guards` | every recipe of `just ci`: an exit status for each recipe that is one `cargo xtask` call (run by the `guards` job) and for `fmt-check`, `clippy` and `check` (run by `preflight`); `not measured` for the `_ci` recipes the release does not run |
 | `mutation_score` | the mutation score |

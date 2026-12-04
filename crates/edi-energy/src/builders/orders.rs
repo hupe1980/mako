@@ -31,6 +31,7 @@ struct OrdersBuilderInner {
     references: Vec<(String, String)>,
     /// `DTM+203` Ausführungsdatum — **Muss** on 17007/17008.
     ausfuehrungsdatum: Option<String>,
+    earliest_start: Option<String>,
     /// `IMD++<7081>` — the coded Produkt-/Leistungsbeschreibung: `Z01` Start
     /// Abo / `Z02` Ende Abo / `Z03` ohne Abo on 17007/17008, `Z10`
     /// Abrechnungsbrennwert und Zustandszahl on 17103.
@@ -152,6 +153,7 @@ impl OrdersBuilder<Unset, Unset> {
                 location: None,
                 references: Vec::new(),
                 ausfuehrungsdatum: None,
+                earliest_start: None,
                 merkmal: None,
                 item_description: None,
                 positionszeitraum: None,
@@ -267,6 +269,12 @@ impl<S, R> OrdersBuilder<S, R> {
     /// it is when the delivery is to start, on an Abbestellung when it stops.
     pub fn ausfuehrungsdatum(mut self, ccyymmddhhmm: impl Into<String>) -> Self {
         self.inner.ausfuehrungsdatum = Some(ccyymmddhhmm.into());
+        self
+    }
+
+    /// Set DTM+469 to the earliest suspension time (UTC, CCYYMMDDHHMM).
+    pub fn earliest_start(mut self, utc_minute: impl Into<String>) -> Self {
+        self.inner.earliest_start = Some(utc_minute.into());
         self
     }
 
@@ -528,6 +536,13 @@ impl<S, R> OrdersBuilder<S, R> {
         // `DTM+273` Betrachtungszeitintervall — format `610` `CCYYMM`.
         if let Some(monat) = &self.inner.zeitintervall {
             emit_comp!(w, "DTM", ["273", monat, "610"]);
+        }
+        if let Some(start) = &self.inner.earliest_start {
+            emit_comp!(
+                w,
+                "DTM",
+                ["469", &super::ccyymmddhhmm_utc("469", start)?, "303"]
+            );
         }
         // Abonnement — `IMD++<7081>`. DE 7081 sits in C272 (element 2), which
         // is why DE 7077 (element 1) stays empty; DE 7009 is C273 (element 3).

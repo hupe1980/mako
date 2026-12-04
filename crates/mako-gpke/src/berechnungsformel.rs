@@ -13,7 +13,7 @@ use mako_engine::deadline::Deadline;
 use mako_engine::envelope::{Antwortcode, Richtung, Verlauf};
 use mako_engine::ids::DeadlineId;
 use mako_engine::outbox::PendingOutbox;
-use mako_engine::payload::UtiltsPayload;
+use mako_engine::payload::{OutboundPayload, UtiltsPayload};
 use mako_engine::types::{MarktpartnerCode, MessageRef};
 use mako_engine::{
     error::WorkflowError,
@@ -33,6 +33,93 @@ pub const ANTWORT_PID: u32 = 25_010;
 /// The 5-WT window for the MSB's answer.
 pub const ANTWORT_WINDOW_LABEL: &str = "gpke-berechnungsformel-antwort";
 
+/// The NB's three-Werktag transmission window, WiM Teil 2 Kap. 2.3.2 Nr. 1, p. 18.
+pub const SEND_WINDOW_LABEL: &str = "gpke-berechnungsformel-send";
+
+/// The authoritative market change that made one formula due to one MSB.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FormulaObligation {
+    /// Immutable obligation ID issued by marktd.
+    pub obligation_id: mako_engine::ids::FormulaObligationId,
+    /// Formula revision or MSB assignment that originated this obligation.
+    pub origin_id: mako_engine::ids::EventId,
+    /// Market event that originated the notice.
+    pub origin: FormulaOrigin,
+    /// Time known to the NB or date of the effective MSB assignment.
+    #[serde(with = "time::serde::rfc3339")]
+    pub anchor: time::OffsetDateTime,
+    /// Formula and parties frozen at the origin.
+    pub formula: FrozenFormula,
+}
+
+/// The addressed UTILTS intent captured before the obligation is recorded.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FrozenFormula {
+    data: FormelData,
+    payload: serde_json::Value,
+}
+
+impl FrozenFormula {
+    /// Bind one complete formula to its recipient and freeze its typed outbound fields for replay.
+    ///
+    /// # Errors
+    /// An incomplete or incorrectly addressed 25001 cannot start a sender window.
+    #[must_use = "an incomplete formula cannot be sent"]
+    pub fn new(formula: &UtiltsPayload) -> Result<Self, WorkflowError> {
+        let invalid = || {
+            WorkflowError::rejected(
+                "a 25001 requires its NB, MSB, location, IDE and distinct periods",
+            )
+        };
+        let sender = formula
+            .sender
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(invalid)?;
+        let receiver = formula
+            .receiver
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(invalid)?;
+        let location = formula
+            .lokation
+            .as_ref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(invalid)?;
+        let periods: std::collections::BTreeSet<_> =
+            formula.zeitraeume.iter().map(|period| period.id).collect();
+        if formula.pid != FORMEL_PID
+            || formula.vorgangsnummer.is_empty()
+            || periods.is_empty()
+            || periods.len() != formula.zeitraeume.len()
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            data: FormelData {
+                issuer: MarktpartnerCode::new(sender),
+                empfaenger: MarktpartnerCode::new(receiver),
+                lokation: location.clone(),
+                vorgangsnummer: formula.vorgangsnummer.clone(),
+                periods,
+            },
+            payload: PendingOutbox::typed(receiver, formula).payload,
+        })
+    }
+}
+
+/// Source of the sender's obligation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FormulaOrigin {
+    /// A new MSB is assigned to a MeLo in the bundle.
+    MsbAssignment,
+    /// The NB learns of a formula revision.
+    FormulaChange,
+    /// A change to the structure of the dated Lokationsbündel.
+    BundleChange,
+}
+
 /// One `STS+E01` of the MSB's 25010: an `E_0218` code for a Zeitraum. Events
 /// carry it, so it reads a field it does not know rather than refuse it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -48,8 +135,12 @@ pub struct ZeitraumAntwort {
 pub struct FormelData {
     /// `IDE+24` — the Vorgangsnummer the 25010 names in `RFF+TN`.
     pub vorgangsnummer: String,
+    /// The original sending NB.
+    pub issuer: MarktpartnerCode,
     /// The MSB it went to.
     pub empfaenger: MarktpartnerCode,
+    /// The SG6 period identifiers the recipient must answer exactly once.
+    pub periods: std::collections::BTreeSet<u32>,
     /// The Markt- or Netzlokation the formula computes.
     pub lokation: String,
 }
@@ -61,6 +152,10 @@ pub enum FormelState {
     /// Nothing sent.
     #[default]
     New,
+    /// The NB owes one frozen formula to the addressed MSB.
+    Owed(Box<FormulaObligation>),
+    /// The NB did not send by the third Werktag.
+    FristAbgelaufen(Box<FormulaObligation>),
     /// Sent; the MSB's answer is owed.
     Gesendet(FormelData),
     /// Every Zeitraum agreed — by its code, or by the lapse of the window.
@@ -92,6 +187,8 @@ impl FormelState {
     pub fn label(&self) -> &'static str {
         match self {
             Self::New => "New",
+            Self::Owed(_) => "Owed",
+            Self::FristAbgelaufen(_) => "FristAbgelaufen",
             Self::Gesendet(_) => "Gesendet",
             Self::Zugestimmt { .. } => "Zugestimmt",
             Self::Abgelehnt { .. } => "Abgelehnt",
@@ -103,22 +200,31 @@ impl FormelState {
 /// Live while the answer is owed.
 impl mako_engine::workflow::OccupiesBusinessKey for FormelState {
     fn occupies_business_key(&self) -> bool {
-        matches!(self, Self::Gesendet(_))
+        matches!(
+            self,
+            Self::Owed(_) | Self::Gesendet(_) | Self::FristAbgelaufen(_)
+        )
     }
 }
 
 /// Commands.
 #[derive(Debug, Clone)]
 pub enum FormelCommand {
-    /// The NB sends its Berechnungsformel to one MSB.
+    /// Record the issuer, recipient, formula and original knowledge date.
+    Record(Box<FormulaObligation>),
+    /// Send the stored formula.
     SendFormel {
-        /// The 25001, as edmd computes the Lokation's values from it.
-        formel: Box<UtiltsPayload>,
-        /// The MSB.
-        empfaenger: MarktpartnerCode,
+        /// Instant supplied by the transport boundary.
+        sent_at: time::OffsetDateTime,
     },
     /// The MSB's 25010 arrived.
     ReceiveAntwort {
+        /// The MSB answering the NB.
+        sender: MarktpartnerCode,
+        /// The NB addressed by the MSB.
+        receiver: MarktpartnerCode,
+        /// Original formula IDE referenced by RFF+TN.
+        reference: String,
         /// One code per Zeitraum.
         antworten: Vec<ZeitraumAntwort>,
         /// `UNH` DE 0062 of the 25010.
@@ -139,6 +245,16 @@ impl CommandPayload for FormelCommand {}
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type")]
 pub enum FormelEvent {
+    /// The original duty and the snapshot it carries.
+    FormulaOwed {
+        /// Frozen evidence used at transmission.
+        obligation: Box<FormulaObligation>,
+    },
+    /// The NB did not send within its own window.
+    SendWindowLapsed {
+        /// Expired NB sender deadline.
+        deadline_id: DeadlineId,
+    },
     /// The 25001 went out.
     FormelGesendet {
         /// What was sent.
@@ -195,6 +311,8 @@ pub fn urteil(antworten: &[ZeitraumAntwort]) -> Urteil {
 impl EventPayload for FormelEvent {
     fn event_type(&self) -> &'static str {
         match self {
+            Self::FormulaOwed { .. } => "FormulaOwed",
+            Self::SendWindowLapsed { .. } => "FormulaSendWindowLapsed",
             Self::FormelGesendet { .. } => "BerechnungsformelGesendet",
             Self::AntwortErhalten { .. } => "BerechnungsformelAntwortErhalten",
             Self::StillschweigendZugestimmt { .. } => "BerechnungsformelStillschweigendZugestimmt",
@@ -213,7 +331,9 @@ impl EventPayload for FormelEvent {
                 pid: Some(ANTWORT_PID),
                 message_ref: Some(message_ref.as_str().to_owned()),
             }),
-            Self::StillschweigendZugestimmt { .. } => None,
+            Self::FormulaOwed { .. }
+            | Self::SendWindowLapsed { .. }
+            | Self::StillschweigendZugestimmt { .. } => None,
         }
     }
 
@@ -239,7 +359,24 @@ impl EventPayload for FormelEvent {
 /// Whether `label`'s window is still open: the answer window while the
 /// answer is owed.
 fn window_open(label: &str, state: &FormelState) -> bool {
-    label == ANTWORT_WINDOW_LABEL && matches!(state, FormelState::Gesendet(_))
+    (label == SEND_WINDOW_LABEL && matches!(state, FormelState::Owed(_)))
+        || (label == ANTWORT_WINDOW_LABEL && matches!(state, FormelState::Gesendet(_)))
+}
+
+fn send_cutoff(anchor: time::OffsetDateTime) -> Result<time::OffsetDateTime, WorkflowError> {
+    use mako_fristen::vorlauf::{VorlaufShape, vorlauf};
+    let Some(VorlaufShape::LatestWerktageAfter(days)) =
+        vorlauf("wim.berechnungsformel").map(|r| r.shape)
+    else {
+        return Err(WorkflowError::rejected("missing formula sending window"));
+    };
+    mako_fristen::checked_add_werktage(
+        mako_fristen::berlin_date(anchor),
+        days,
+        mako_fristen::HolidayCalendar::BdewMaKo,
+    )
+    .map(mako_fristen::end_of_day_berlin)
+    .ok_or_else(|| WorkflowError::rejected("formula deadline outside the calendar"))
 }
 
 /// The NB's Berechnungsformel workflow.
@@ -250,8 +387,8 @@ impl Workflow for GpkeBerechnungsformelWorkflow {
     type Event = FormelEvent;
     type Command = FormelCommand;
 
-    const DEADLINE_LABELS: &'static [&'static str] = &[ANTWORT_WINDOW_LABEL];
-    const FRIST_LABELS: &'static [&'static str] = &[ANTWORT_WINDOW_LABEL];
+    const DEADLINE_LABELS: &'static [&'static str] = &[SEND_WINDOW_LABEL, ANTWORT_WINDOW_LABEL];
+    const FRIST_LABELS: &'static [&'static str] = &[SEND_WINDOW_LABEL, ANTWORT_WINDOW_LABEL];
 
     /// The window lapsed while the answer was owed: „gilt dies als Zustimmung".
     fn on_deadline(deadline: &Deadline, state: &Self::State) -> Option<Self::Command> {
@@ -263,6 +400,12 @@ impl Workflow for GpkeBerechnungsformelWorkflow {
 
     fn apply(state: Self::State, event: &Self::Event) -> Self::State {
         match (state, event) {
+            (FormelState::New, FormelEvent::FormulaOwed { obligation }) => {
+                FormelState::Owed(obligation.clone())
+            }
+            (FormelState::Owed(obligation), FormelEvent::SendWindowLapsed { .. }) => {
+                FormelState::FristAbgelaufen(obligation)
+            }
             (_, FormelEvent::FormelGesendet { data }) => FormelState::Gesendet(data.clone()),
             (
                 FormelState::Gesendet(data),
@@ -298,43 +441,69 @@ impl Workflow for GpkeBerechnungsformelWorkflow {
         command: Self::Command,
     ) -> Result<WorkflowOutput<Self::Event>, WorkflowError> {
         match command {
-            FormelCommand::SendFormel { formel, empfaenger } => {
+            FormelCommand::Record(obligation) => {
                 if !matches!(state, FormelState::New) {
                     return Err(WorkflowError::invalid_state("New", state.label()));
                 }
-                if formel.pid != FORMEL_PID {
-                    return Err(WorkflowError::rejected(format!(
-                        "a Berechnungsformel is UTILTS {FORMEL_PID}, not {}",
-                        formel.pid
-                    )));
-                }
-                let Some(lokation) = formel.lokation.clone() else {
-                    return Err(WorkflowError::rejected(
-                        "a Berechnungsformel names the Lokation it computes (LOC+172)",
-                    ));
+                let cutoff = send_cutoff(obligation.anchor)?;
+                Ok(WorkflowOutput::with_outbox_and_deadline(
+                    vec![FormelEvent::FormulaOwed { obligation }],
+                    vec![],
+                    mako_engine::workflow::PendingDeadline::new(SEND_WINDOW_LABEL, cutoff),
+                ))
+            }
+            FormelCommand::SendFormel { sent_at } => {
+                let FormelState::Owed(obligation) = state else {
+                    return Err(WorkflowError::invalid_state("Owed", state.label()));
                 };
-                if formel.zeitraeume.is_empty() {
+                if sent_at > send_cutoff(obligation.anchor)? {
                     return Err(WorkflowError::rejected(
-                        "a Berechnungsformel names at least one Verwendungszeitraum",
+                        "the three-Werktag sending window has closed",
                     ));
                 }
-                let data = FormelData {
-                    vorgangsnummer: formel.vorgangsnummer.clone(),
-                    empfaenger: empfaenger.clone(),
-                    lokation,
-                };
-                let outbox = PendingOutbox::typed(empfaenger.as_str(), &*formel);
-                Ok(WorkflowOutput::with_outbox(
+                let frozen = &obligation.formula;
+                let data = frozen.data.clone();
+                let outbox = PendingOutbox::new(
+                    UtiltsPayload::MESSAGE_TYPE,
+                    data.empfaenger.as_str(),
+                    frozen.payload.clone(),
+                )
+                .caused_by(0);
+                let due = mako_fristen::deadline_at_werktage(
+                    sent_at,
+                    mako_fristen::antwort::BERECHNUNGSFORMEL_ANTWORT_WERKTAGE,
+                    mako_fristen::HolidayCalendar::BdewMaKo,
+                );
+                Ok(WorkflowOutput::with_outbox_and_deadline(
                     vec![FormelEvent::FormelGesendet { data }],
                     vec![outbox],
+                    mako_engine::workflow::PendingDeadline::new(ANTWORT_WINDOW_LABEL, due),
                 ))
             }
             FormelCommand::ReceiveAntwort {
                 antworten,
                 message_ref,
+                sender,
+                receiver,
+                reference,
             } => {
-                if !matches!(state, FormelState::Gesendet(_)) {
+                let FormelState::Gesendet(data) = state else {
                     return Err(WorkflowError::invalid_state("Gesendet", state.label()));
+                };
+                if sender != data.empfaenger
+                    || receiver != data.issuer
+                    || reference != data.vorgangsnummer
+                {
+                    return Err(WorkflowError::rejected(
+                        "the UTILTS answer parties or RFF+TN do not match the issued formula",
+                    ));
+                }
+                let periods: std::collections::BTreeSet<_> =
+                    antworten.iter().map(|answer| answer.zeitraum_id).collect();
+                if periods.len() != antworten.len() || periods != data.periods {
+                    return Err(WorkflowError::rejected(
+                        "the answer must identify every issued Verwendungszeitraum exactly once",
+                    ));
                 }
                 let urteil = urteil(&antworten);
                 Ok(vec![FormelEvent::AntwortErhalten {
@@ -347,6 +516,9 @@ impl Workflow for GpkeBerechnungsformelWorkflow {
             FormelCommand::TimeoutExpired { deadline_id, label } => {
                 if !window_open(&label, state) {
                     return Ok(Vec::new().into());
+                }
+                if label.as_ref() == SEND_WINDOW_LABEL {
+                    return Ok(vec![FormelEvent::SendWindowLapsed { deadline_id }].into());
                 }
                 Ok(vec![FormelEvent::StillschweigendZugestimmt { deadline_id }].into())
             }
@@ -362,6 +534,8 @@ mod tests {
     fn formel() -> UtiltsPayload {
         UtiltsPayload {
             pid: FORMEL_PID,
+            sender: Some("9900259000001".into()),
+            receiver: Some("9900259000002".into()),
             vorgangsnummer: "BF0001".into(),
             lokation: Some("51238696012".into()),
             zeitraeume: vec![UtiltsZeitraum {
@@ -375,15 +549,31 @@ mod tests {
         }
     }
 
-    fn gesendet() -> FormelState {
+    fn owed() -> FormelState {
         let out = GpkeBerechnungsformelWorkflow::handle(
             &FormelState::New,
+            FormelCommand::Record(Box::new(FormulaObligation {
+                obligation_id: mako_engine::ids::FormulaObligationId::new(),
+                origin_id: mako_engine::ids::EventId::new(),
+                origin: FormulaOrigin::FormulaChange,
+                anchor: time::macros::datetime!(2026-10-12 10:00 UTC),
+                formula: FrozenFormula::new(&formel()).unwrap(),
+            })),
+        )
+        .unwrap();
+        assert_eq!(out.deadlines[0].label, SEND_WINDOW_LABEL);
+        GpkeBerechnungsformelWorkflow::apply(FormelState::New, &out.events[0])
+    }
+
+    fn gesendet() -> FormelState {
+        let out = GpkeBerechnungsformelWorkflow::handle(
+            &owed(),
             FormelCommand::SendFormel {
-                formel: Box::new(formel()),
-                empfaenger: MarktpartnerCode::new("9900259000002"),
+                sent_at: time::macros::datetime!(2026-10-13 10:00 UTC),
             },
         )
-        .expect("sends");
+        .unwrap();
+        assert_eq!(out.deadlines[0].label, ANTWORT_WINDOW_LABEL);
         assert_eq!(out.outbox[0].message_type.as_ref(), "UTILTS");
         out.events
             .iter()
@@ -398,17 +588,66 @@ mod tests {
                 zeitraum_id: *zeitraum_id,
             })
             .collect();
+        let mut sent = gesendet();
+        if let FormelState::Gesendet(data) = &mut sent {
+            data.periods = codes.iter().map(|(_, period)| *period).collect();
+        }
         let out = GpkeBerechnungsformelWorkflow::handle(
-            &gesendet(),
+            &sent,
             FormelCommand::ReceiveAntwort {
                 antworten,
                 message_ref: MessageRef::new("ANT1"),
+                reference: "BF0001".into(),
+                sender: MarktpartnerCode::new("9900259000002"),
+                receiver: MarktpartnerCode::new("9900259000001"),
             },
         )
         .expect("receives");
         out.events
             .iter()
-            .fold(gesendet(), GpkeBerechnungsformelWorkflow::apply)
+            .fold(sent, GpkeBerechnungsformelWorkflow::apply)
+    }
+
+    /// fristen-and-deadlines/SR-037 — an unsent formula lapses without presumed agreement.
+    #[test]
+    fn unsent_formula_lapses_without_agreement() {
+        let owed = owed();
+        let late = FormelCommand::SendFormel {
+            sent_at: time::macros::datetime!(2026-10-16 10:00 UTC),
+        };
+        assert!(GpkeBerechnungsformelWorkflow::handle(&owed, late.clone()).is_err());
+        let expiry = GpkeBerechnungsformelWorkflow::handle(
+            &owed,
+            FormelCommand::TimeoutExpired {
+                deadline_id: DeadlineId::new(),
+                label: SEND_WINDOW_LABEL.into(),
+            },
+        )
+        .unwrap();
+        let expired = GpkeBerechnungsformelWorkflow::apply(owed, &expiry.events[0]);
+        assert!(matches!(expired, FormelState::FristAbgelaufen(_)));
+        assert!(GpkeBerechnungsformelWorkflow::handle(&expired, late).is_err());
+    }
+
+    #[test]
+    fn only_the_addressed_msb_can_answer_the_original_reference() {
+        for (sender, receiver, reference, period) in [
+            ("9900259000001", "9900259000002", "BF0001", 1),
+            ("9900259000002", "9900259000001", "different", 1),
+            ("9900259000002", "9900259000001", "BF0001", 2),
+        ] {
+            let cmd = FormelCommand::ReceiveAntwort {
+                antworten: vec![ZeitraumAntwort {
+                    code: "A12".into(),
+                    zeitraum_id: period,
+                }],
+                message_ref: MessageRef::new("answer"),
+                sender: MarktpartnerCode::new(sender),
+                receiver: MarktpartnerCode::new(receiver),
+                reference: reference.into(),
+            };
+            assert!(GpkeBerechnungsformelWorkflow::handle(&gesendet(), cmd).is_err());
+        }
     }
 
     /// `E_0218` decides: `A12` agrees, `A06` refuses, and one refusal among
@@ -448,6 +687,8 @@ mod tests {
             state,
             FormelState::Zugestimmt {
                 data: FormelData {
+                    periods: [1].into_iter().collect(),
+                    issuer: MarktpartnerCode::new("9900259000001"),
                     vorgangsnummer: "BF0001".into(),
                     empfaenger: MarktpartnerCode::new("9900259000002"),
                     lokation: "51238696012".into(),

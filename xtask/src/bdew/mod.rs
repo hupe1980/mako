@@ -266,7 +266,6 @@ fn is_boilerplate(line: &str) -> bool {
         || t.ends_with("Anwendungshandbuch Strom")
         || t.ends_with("Anwendungshandbuch Gas")
         || (t.ends_with("MIG") && t.split_whitespace().count() <= 3)
-        || (t == "Strom" || t == "Gas")
 }
 
 /// `line` with runs of whitespace collapsed to one space, trimmed — the form
@@ -446,5 +445,9 @@ mod tests {
         ));
         assert!(is_boilerplate("UTILMD  Anwendungshandbuch  Strom"));
         assert!(!is_boilerplate("SG4 DTM 00020 Muss"));
+        // IFTSTA AHB 2.1, p. 19: the last word of [493] occupies its own line.
+        for sector in ["Gas", "Strom"] {
+            assert!(!is_boilerplate(sector));
+        }
     }
 }

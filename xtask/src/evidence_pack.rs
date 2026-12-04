@@ -255,6 +255,15 @@ fn fidelity(src: &str, log: Option<String>) -> Result<Value, String> {
     };
     let measured_damage = figure_after(&log, "distinct conditions");
     let measured_silent = figure_after(&log, "binding places gated by an unreadable Voraussetzung");
+    if measured_damage.is_some() && measured_silent.is_some() {
+        let verdict = log
+            .lines()
+            .rev()
+            .find(|line| line.starts_with("test result: "));
+        if !verdict.is_some_and(|line| line.starts_with("test result: ok.")) {
+            return Err("fidelity.log has measurements without a passing test result".into());
+        }
+    }
     match (measured_damage, measured_silent) {
         (Some(d), Some(s)) => Ok(json!({
             "status": MEASURED,
@@ -552,6 +561,7 @@ check-licenses:
 running 2 tests
 distinct conditions     : 44
 binding places gated by an unreadable Voraussetzung: 2100 of 24000, in 300 of the shipped Anwendungsfälle. Worst:
+test result: ok. 2 passed; 0 failed; 0 ignored
 ";
 
     /// A scratch workspace with the two files `assemble` reads from the tree,
@@ -626,6 +636,14 @@ binding places gated by an unreadable Voraussetzung: 2100 of 24000, in 300 of th
         ] {
             let result = fidelity(SRC, Some(LOG.replace(before, after))).unwrap();
             assert_eq!(result["within_budget"], false);
+        }
+    }
+
+    #[test]
+    fn equal_fidelity_totals_require_a_passing_inventory_check() {
+        for verdict in ["test result: FAILED. 1 passed; 1 failed", ""] {
+            let (figures, _) = LOG.split_once("test result:").unwrap();
+            assert!(fidelity(SRC, Some(format!("{figures}{verdict}"))).is_err());
         }
     }
 

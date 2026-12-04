@@ -297,6 +297,30 @@ pub const GELI_GAS: &[Meldepflicht] = &[
     },
 ];
 
+/// Latest first 55607 and eligible sending day for a future Zuordnung
+/// (GPKE Teil 2 chapters 2.4.2.3–5, step 1, pp. 44, 48, 51).
+#[must_use]
+pub fn future_generation_announcement(start: Date, cal: HolidayCalendar) -> OffsetDateTime {
+    crate::berlin_at(crate::sub_werktage(start, 1, cal), at(13))
+}
+
+/// GPKE Teil 2 chapters 2.4.2.2–5 steps 2–3, pp. 42–52: 15:00 closes the answer window,
+/// 16:00 closes the subsequent assignment window on that same German day.
+#[must_use]
+pub fn generation_assignment_window(
+    received: OffsetDateTime,
+    start: Date,
+    cal: HolidayCalendar,
+) -> (OffsetDateTime, OffsetDateTime) {
+    let transmission_day = crate::berlin_date(received);
+    let day = if start > transmission_day {
+        transmission_day
+    } else {
+        crate::add_werktage(transmission_day, 1, cal)
+    };
+    (crate::berlin_at(day, at(15)), crate::berlin_at(day, at(16)))
+}
+
 /// GPKE Strom — the notification the NB owes the **LFA** when it assigns a
 /// LF of its own accord in the LF-Zuordnung bei EEG-/KWKG-Anlagen.
 ///
@@ -489,22 +513,10 @@ pub fn bei_ausbleibender_antwort(unanswered_pid: u32) -> Option<&'static Ausblei
         .find(|a| a.unanswered == unanswered_pid)
 }
 
-/// Whether `m` is the row `pid` of the lookup for `trigger_pid` — the one a
-/// caller reads and deliberately leaves undecided, for `grund`.
-///
-/// A row a caller cannot decide (whether it is owed is no fact it holds) is
-/// still returned by [`meldepflichten_for`]; skipping it silently would read as
-/// consulting it. Naming the skip here, with its reason, is what
-/// `check-controls-consulted` counts as unread.
+/// The notice owed by this originating transaction.
 #[must_use]
-pub fn nicht_entschieden(
-    m: &Meldepflicht,
-    trigger_pid: u32,
-    pid: u32,
-    grund: &'static str,
-) -> bool {
-    debug_assert!(!grund.is_empty(), "a skipped Meldepflicht states why");
-    m.pid == pid && m.triggered_by.contains(&trigger_pid)
+pub fn meldepflicht(trigger: u32, notice: u32) -> Option<&'static Meldepflicht> {
+    meldepflichten_for(trigger).find(|row| row.pid == notice)
 }
 
 /// Every catalogued Meldepflicht, across all families.

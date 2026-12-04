@@ -126,7 +126,7 @@ fn build_utilmd() -> Result<(), Box<dyn std::error::Error>> {
             namensformat::PERSON,
             "Musterstr. 1",
             "Berlin",
-            "",
+            "10115",
             "DE",
         )
         .done()

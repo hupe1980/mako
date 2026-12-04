@@ -26,7 +26,7 @@ Prüfidentifikator, AHB and Marktlokation are defined in the
 | `UtilmdBuilder` | UTILMD (grid connection processes) |
 | `MsconsBuilder` | MSCONS (metered consumption reports) |
 | `AperakBuilder` | APERAK (application error acknowledgements) |
-| `ContrlBuilder` | CONTRL — Empfangsbestätigung (`UCI` DE 0083 `7`) and Syntaxfehlermeldung (`4` + DE 0085) |
+| `ContrlBuilder` | CONTRL — accept an interchange, reject it with a UCI error, or use `serialize_message_rejection` for faults in individual messages |
 | `RemadvBuilder` | REMADV (remittance advice) *(requires `remadv` feature)* |
 | `OrdersBuilder` | ORDERS — orders (Sperrung, Konfiguration, ESA Bestellung/Abbestellung 17007/17008) *(`orders`)* |
 | `OrdrespBuilder` | ORDRSP — order answers, incl. the ESA-Antworten 19011–19014 *(`ordrsp`)* |

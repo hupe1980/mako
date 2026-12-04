@@ -32,16 +32,22 @@ static QUEUE_PENDING: OnceLock<IntGauge> = OnceLock::new();
 static QUEUE_OVERDUE: OnceLock<IntGauge> = OnceLock::new();
 static EOG_OPEN: OnceLock<IntGauge> = OnceLock::new();
 
+fn metric(name: &str, description: &str) -> prometheus::Opts {
+    prometheus::Opts::new(name, description).const_label("service", "processd")
+}
+
 fn decisions() -> &'static IntCounterVec {
     DECISIONS.get_or_init(|| {
         register_int_counter_vec!(
-            "processd_decisions_total",
-            "NB Anmeldung STP decisions, by outcome and Prüfidentifikator. \
-             `rate(processd_decisions_total{decision=\"Accept\"}[1d]) / \
-             rate(processd_decisions_total[1d])` is the STP rate the ≥ 95 % target refers to.",
+            metric(
+                "mako_process_decisions_total",
+                "NB Anmeldung STP decisions, by outcome and Prüfidentifikator. \
+             `rate(mako_process_decisions_total{decision=\"Accept\"}[1d]) / \
+             rate(mako_process_decisions_total[1d])` is the STP rate the ≥ 95 % target refers to."
+            ),
             &["decision", "pid"]
         )
-        .expect("processd_decisions_total registration")
+        .expect("mako_process_decisions_total registration")
     })
 }
 
@@ -50,15 +56,17 @@ static BEENDET: OnceLock<IntCounterVec> = OnceLock::new();
 fn beendet() -> &'static IntCounterVec {
     BEENDET.get_or_init(|| {
         register_int_counter_vec!(
-            "mako_process_beendet_total",
-            "Processes that ended, by Prüfidentifikator and their most human actor \
+            metric(
+                "mako_process_completions_total",
+                "Processes that ended, by Prüfidentifikator and their most human actor \
              (eingriff: system, freigabe, freigabe-geaendert, person). \
-             `increase(mako_process_beendet_total{eingriff=\"system\"}[30d]) / \
-             increase(mako_process_beendet_total[30d])` is the share that ran without a \
-             person — the definition the KPI report serves beside it.",
+             `increase(mako_process_completions_total{eingriff=\"system\"}[30d]) / \
+             increase(mako_process_completions_total[30d])` is the share that ran without a \
+             person — the definition the KPI report serves beside it."
+            ),
             &["pid", "eingriff"]
         )
-        .expect("mako_process_beendet_total registration")
+        .expect("mako_process_completions_total registration")
     })
 }
 
@@ -79,28 +87,28 @@ pub fn record_decision(decision: &str, pid: u32) {
 fn gauges() -> (&'static IntGauge, &'static IntGauge, &'static IntGauge) {
     (
         QUEUE_PENDING.get_or_init(|| {
-            register_int_gauge!(
-                "processd_approval_queue_pending",
+            register_int_gauge!(metric(
+                "mako_process_approval_queue_pending",
                 "Queue entries waiting for an operator decision. Each one is a market \
                  process whose answer deadline is running."
-            )
-            .expect("processd_approval_queue_pending registration")
+            ))
+            .expect("mako_process_approval_queue_pending registration")
         }),
         QUEUE_OVERDUE.get_or_init(|| {
-            register_int_gauge!(
-                "processd_approval_queue_overdue",
+            register_int_gauge!(metric(
+                "mako_process_approval_queue_overdue",
                 "Pending queue entries already past `expires_at` — the answer deadline \
                  has been missed and the market message is unanswered. Alert on > 0."
-            )
-            .expect("processd_approval_queue_overdue registration")
+            ))
+            .expect("mako_process_approval_queue_overdue registration")
         }),
         EOG_OPEN.get_or_init(|| {
-            register_int_gauge!(
-                "processd_eog_open",
+            register_int_gauge!(metric(
+                "mako_process_eog_open",
                 "Ersatz-/Grundversorgung cases not yet closed (§ 36/§ 38 EnWG). Rising \
                  without falling means supply gaps are being detected but not resolved."
-            )
-            .expect("processd_eog_open registration")
+            ))
+            .expect("mako_process_eog_open registration")
         }),
     )
 }
@@ -150,5 +158,31 @@ async fn sample(pool: &PgPool, tenant: &str) {
         // Keep the previous sample: a database blip should not read on a
         // dashboard as "the queue drained".
         Err(e) => tracing::warn!(error = %e, "metrics: gauge sample failed"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_scrape_identifies_the_service_that_owns_each_series() {
+        super::record_decision("Accept", 55001);
+        super::record_beendet(55001, mako_engine::envelope::Eingriffsklasse::System);
+        let _ = super::gauges();
+        let body = prometheus::TextEncoder::new()
+            .encode_to_string(&prometheus::gather())
+            .expect("encode process metrics");
+        for name in [
+            "mako_process_decisions_total",
+            "mako_process_completions_total",
+            "mako_process_approval_queue_pending",
+            "mako_process_approval_queue_overdue",
+            "mako_process_eog_open",
+        ] {
+            assert!(
+                body.lines()
+                    .any(|line| line.starts_with(name) && line.contains("service=\"processd\"")),
+                "{name}"
+            );
+        }
     }
 }

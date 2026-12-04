@@ -39,6 +39,8 @@ assert!(ctx.registered_workflows().contains(&EmobAnmeldungWorkflow::WORKFLOW_NAM
 | `emob-zuordnungsende` | 55240 → 55241 | `E_0511` | Ablauf des 3. WT | LF |
 | `emob-abmeldung` | 55242 → 55243 | `E_0512` | Ablauf des 3. WT | NB (VNB) |
 
+Each original retains its BGM, IDE and addressed parties. A reply echoes the original IDE in RFF+TN (UTILMD AHB Strom 2.2, chapter 11, pp. 804–816).
+
 An expired window ends in `FristAbgelaufen`: Modell 2 gives silence no default
 outcome. An Antwortcode is read as `(ebd, code)` — `A01` is an Ablehnung in
 `E_0510` and a Zustimmung in `E_0511`/`E_0512`. The trees live in

@@ -471,6 +471,7 @@ pub fn read_event_types() -> Vec<String> {
     [
         mako_events::mako::PROCESS_INITIATED,
         mako_events::mako::PROCESS_ANSWERED,
+        mako_events::mako::PROCESS_DELIVERED,
         mako_events::mako::PROCESS_COMPLETED,
         mako_events::mako::PROCESS_FAILED,
         mako_events::mako::APERAK_ACCEPTED,

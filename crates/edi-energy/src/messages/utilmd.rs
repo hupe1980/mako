@@ -315,12 +315,13 @@ impl UtilmdTransaction {
             .iter()
             .filter(|g| g.seq.action.as_deref() == Some(produkt::SEQ_PRODUKTPAKET))
             .find_map(|g| {
-                let wert = g.product_value(produkt::TRANCHENGROESSE, produkt::CAV_WERT)?;
-                Some(crate::utilmd_codes::Tranchengroesse {
-                    eigenschaft: g
-                        .product_value(produkt::TRANCHENGROESSE, produkt::CAV_EIGENSCHAFT)
-                        .map(ToOwned::to_owned),
-                    wert: wert.to_owned(),
+                let property = g.product_value(produkt::TRANCHENGROESSE, produkt::CAV_EIGENSCHAFT);
+                let value = g.product_value(produkt::TRANCHENGROESSE, produkt::CAV_WERT);
+                (property.is_some() || value.is_some()).then(|| {
+                    crate::utilmd_codes::Tranchengroesse {
+                        eigenschaft: property.map(ToOwned::to_owned),
+                        wert: value.map(ToOwned::to_owned),
+                    }
                 })
             })
     }

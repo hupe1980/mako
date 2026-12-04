@@ -35,6 +35,11 @@ pub const SECT13B_EXEMPTION_REASON: &str =
 /// BT-121 VATEX code for the reverse-charge category.
 pub const VATEX_REVERSE_CHARGE: &str = "VATEX-EU-AE";
 
+/// EN 16931 BR-O-10 exemption reason for category O.
+pub const OUT_OF_SCOPE_REASON: &str = "Nicht umsatzsteuerbar";
+/// BT-121 VATEX code for supplies outside the scope of VAT.
+pub const VATEX_OUT_OF_SCOPE: &str = "VATEX-EU-O";
+
 /// BT-97 reason on the document-level allowance a **Restrechnung** deducts each
 /// advance with (§ 14 Abs. 5 Satz 2 UStG).
 pub const ABSCHLAG_ALLOWANCE_REASON: &str = "Abzug erhaltener Abschlagszahlung";
@@ -82,8 +87,8 @@ impl Invoice {
     pub fn to_en16931(
         &self,
         profile: &en16931::Profile,
-        seller: Party,
-        buyer: Party,
+        mut seller: Party,
+        mut buyer: Party,
     ) -> Result<EnInvoice, crate::EngineError> {
         /// A `time::Date` as EN 16931 spells one. `None` only for a date outside
         /// the four-digit calendar year, which a billing period cannot be.
@@ -110,10 +115,15 @@ impl Invoice {
         let type_code = if is_credit { "381" } else { "380" };
         let default_rate = self.context.regulatory_rates.mwst_rate;
 
+        let advances = self.advance_payments()?;
+        let restrechnung = self.context.settlement_form == crate::SettlementForm::Restrechnung
+            && !advances.is_empty()
+            && !is_credit;
+
         // BR-O-11 … BR-O-14 — `O` may not share a document with any other
         // category. Checked before anything is built, so the caller gets the
         // reason rather than a file that fails validation downstream.
-        let categories: std::collections::BTreeSet<VatCategory> = self
+        let mut categories: std::collections::BTreeSet<&str> = self
             .positions
             .iter()
             .filter(|p| {
@@ -127,9 +137,14 @@ impl Invoice {
                     p,
                     p.applicable_tax_rate.unwrap_or(default_rate).normalize(),
                 )
+                .code()
             })
             .collect();
-        if categories.len() > 1 && categories.iter().any(|c| c.is_exclusive()) {
+        if restrechnung {
+            categories.extend(advances.iter().map(|advance| advance.vat.category().code()));
+        }
+        let out_of_scope = categories.contains(VatCategory::OutOfScope.code());
+        if out_of_scope && categories.len() > 1 {
             return Err(crate::EngineError::ValidationBlocked {
                 warnings: vec![crate::BillingWarning {
                     code: "EN16931_KATEGORIE_O_NICHT_KOMBINIERBAR",
@@ -138,14 +153,27 @@ impl Invoice {
                         "EN 16931 BR-O-11 ff.: eine nicht steuerbare Position (Kategorie O, \
                          z. B. eine öffentlich-rechtliche Abwassergebühr) darf nicht mit \
                          anderen Steuerkategorien auf einem Beleg stehen. Gefunden: {}",
-                        categories
-                            .iter()
-                            .map(|c| c.code())
-                            .collect::<Vec<_>>()
-                            .join(", ")
+                        categories.iter().copied().collect::<Vec<_>>().join(", ")
                     ),
                 }],
             });
+        }
+
+        if out_of_scope {
+            // EN 16931 BR-O-02, BR-O-03 and BR-O-04 exclude BT-31 and BT-48 on this document.
+            // BR-CO-26 still requires a seller identifier. The LF's own MP-ID is BT-29.
+            if seller.identifiers.is_empty() && seller.legal_registration.is_none() {
+                let issuer = self.context.lf_mp_id.trim();
+                if issuer.is_empty() {
+                    return Err(crate::EngineError::Unrepresentable {
+                        field: "BT-29 (seller identifier for category O)".into(),
+                        value: self.context.lf_mp_id.clone(),
+                    });
+                }
+                seller.identifiers.push(en16931::Identifier::new(issuer));
+            }
+            seller.vat_identifier = None;
+            buyer.vat_identifier = None;
         }
 
         // BT-2 — the actual Ausstellungsdatum (§ 14 Abs. 4 Nr. 3 UStG), which
@@ -245,7 +273,6 @@ impl Invoice {
             if cat == VatCategory::ReverseCharge {
                 has_reverse_charge = true;
             }
-            let cat = cat.code();
             let pct = (rate * Decimal::ONE_HUNDRED).normalize();
             let net = (p.net_eur * sign).round_kfm(2);
             builder = builder.line(InvoiceLine {
@@ -265,8 +292,8 @@ impl Invoice {
                     ..Default::default()
                 },
                 vat: LineVat {
-                    category: Code::from(cat),
-                    rate: Some(Percentage::from(pct)),
+                    category: Code::from(cat.code()),
+                    rate: (!out_of_scope).then(|| Percentage::from(pct)),
                 },
                 item: Item {
                     name: Some(p.description.clone()),
@@ -284,11 +311,6 @@ impl Invoice {
         // nowhere, so every settling invoice went out as an Endrechnung
         // regardless — including the e-invoices for which the BMF recommends
         // the other form.
-        let advances = self.advance_payments()?;
-        let restrechnung = self.context.settlement_form == crate::SettlementForm::Restrechnung
-            && !advances.is_empty()
-            && !is_credit;
-
         if restrechnung {
             // **Restrechnung** (BMF-Schreiben v. 15.10.2024, Rn. 48): invoice
             // the remainder. EN 16931's core profiles have nowhere to carry
@@ -322,7 +344,7 @@ impl Invoice {
                     percentage: None,
                     vat: LineVat {
                         category: Code::from(cat),
-                        rate: Some(Percentage::from(pct)),
+                        rate: (!out_of_scope).then(|| Percentage::from(pct)),
                     },
                     reason: Some(ABSCHLAG_ALLOWANCE_REASON.to_owned()),
                     // UNCL 5189 code 95 — "Discount". EN 16931 has no advance-
@@ -340,6 +362,9 @@ impl Invoice {
         let mut inv = builder.build();
         let paid = (self.abschlag_total_eur * sign).round_kfm(2);
         let mut rec = en16931::reconcile::Reconciler::new();
+        if out_of_scope {
+            rec = rec.exemption("O", Some(OUT_OF_SCOPE_REASON), Some(VATEX_OUT_OF_SCOPE));
+        }
         if has_reverse_charge {
             // BR-AE-10: the AE breakdown must carry an exemption reason.
             rec = rec.exemption(

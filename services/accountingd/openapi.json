@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.49.0"
+    "version": "0.50.0"
   },
   "paths": {
     "/api/v1/accounts/{malo_id}": {
@@ -2395,6 +2395,79 @@
         }
       }
     },
+    "/api/v1/dunning/{id}/notices/{notice_id}/delivery": {
+      "put": {
+        "tags": [
+          "dunning"
+        ],
+        "operationId": "confirm_notice_delivery",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "notice_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NoticeDelivery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Receipt recorded"
+          },
+          "403": {
+            "description": "Delivery service required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Receipt does not match the issued notice",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Missing receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/dunning/{id}/resolve": {
       "post": {
         "tags": [
@@ -3919,6 +3992,66 @@
         }
       }
     },
+    "/api/v1/sepa/documents/{format}/{id}": {
+      "get": {
+        "tags": [
+          "sepa"
+        ],
+        "summary": "Fetch the exact bank instruction named by a payment or refund event.",
+        "operationId": "get_sepa_document",
+        "parameters": [
+          {
+            "name": "format",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SepaFormat"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Issued bank instruction",
+            "content": {
+              "application/xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar `manage-sepa` refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Document unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/sepa/mandates": {
       "post": {
         "tags": [
@@ -5389,12 +5522,19 @@
             "format": "date-time",
             "description": "When the Mahnung was issued."
           },
+          "pending_evidence": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Receipt still required for this open case."
+          },
           "sperrauftrag_ce_id": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The CloudEvent id of the Sperrauftrag a Mahnstufe 3 raised, if any."
+            "description": "Makod process ID of the accepted suspension order."
           },
           "stufe": {
             "type": "integer",
@@ -5402,6 +5542,35 @@
             "description": "The Mahnstufe, 1–3."
           }
         }
+      },
+      "NoticeChannel": {
+        "type": "string",
+        "enum": [
+          "post",
+          "electronic"
+        ]
+      },
+      "NoticeDelivery": {
+        "type": "object",
+        "description": "Delivery confirmed by the service that delivered the named customer notice.",
+        "required": [
+          "delivered_at",
+          "channel",
+          "receipt"
+        ],
+        "properties": {
+          "channel": {
+            "$ref": "#/components/schemas/NoticeChannel"
+          },
+          "delivered_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "receipt": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "PaidRequest": {
         "type": "object",
@@ -5671,6 +5840,14 @@
           "overdue",
           "credit",
           "settled"
+        ]
+      },
+      "SepaFormat": {
+        "type": "string",
+        "description": "Bank documents available to the tenant's SEPA operator.",
+        "enum": [
+          "pain001",
+          "pain008"
         ]
       },
       "SetVerbraucherRequest": {

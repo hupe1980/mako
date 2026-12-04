@@ -92,6 +92,15 @@
           ],
           "default": null
         },
+        "stammdaten": {
+          "description": "Complete Messlokation master data for a 55169/44169 assignment confirmation.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true,
+          "default": null
+        },
         "body_sha256": {
           "description": "The `body_sha256` `rehearse_decision` reported for the body you were\nshown; the decision is refused when the body it would send is another.",
           "type": [
@@ -183,6 +192,15 @@
                 "string",
                 "null"
               ],
+              "default": null
+            },
+            "stammdaten": {
+              "description": "Complete Messlokation master data for a 55169/44169 assignment confirmation.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": true,
               "default": null
             },
             "body_sha256": {
@@ -394,6 +412,15 @@
                 "string",
                 "null"
               ],
+              "default": null
+            },
+            "stammdaten": {
+              "description": "Complete Messlokation master data for a 55169/44169 assignment confirmation.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": true,
               "default": null
             },
             "body_sha256": {
@@ -1659,12 +1686,12 @@
           "description": "The business answer on a recipient-specific IFTSTA 21029 leg.",
           "oneOf": [
             {
-              "description": "We are the wMSB receiving the decision request.",
+              "description": "The local party owes the decision.",
               "type": "string",
               "const": "owed"
             },
             {
-              "description": "We are the gMSB awaiting the wMSB's decision.",
+              "description": "The addressed counterparty owes the decision.",
               "type": "string",
               "const": "expected"
             },
@@ -1686,11 +1713,15 @@
           "properties": {
             "document": {
               "description": "BGM document number.",
-              "type": "string"
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 35
             },
             "transaction": {
-              "description": "Transaction number from CNI or IDE.",
-              "type": "string"
+              "description": "Original CNI or IDE, absent for a single-transaction ORDERS or ORDRSP.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 35
             },
             "sender": {
               "description": "Party sending the original.",
@@ -1706,20 +1737,32 @@
             },
             "pruefidentifikator": {
               "description": "Prüfidentifikator when the message carries one.",
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string",
+              "pattern": "^[0-9]{5}$"
             }
           },
           "additionalProperties": false,
           "required": [
             "document",
-            "transaction",
             "sender",
             "receiver",
             "direction"
-          ]
+          ],
+          "if": {
+            "properties": {
+              "pruefidentifikator": {
+                "pattern": "^(17|19)[0-9]{3}$"
+              }
+            },
+            "required": [
+              "pruefidentifikator"
+            ]
+          },
+          "else": {
+            "required": [
+              "transaction"
+            ]
+          }
         },
         "MarketParty": {
           "description": "A participant addressed in one market role.",
@@ -1727,11 +1770,14 @@
           "properties": {
             "id": {
               "description": "MP-ID on the original message.",
-              "type": "string"
+              "type": "string",
+              "pattern": "^[0-9]{13}$"
             },
             "role": {
               "description": "Market role on the original message.",
-              "type": "string"
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 8
             }
           },
           "additionalProperties": false,
@@ -2029,6 +2075,63 @@
     "outputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$defs": {
+        "TrancheReview": {
+          "description": "The dated evidence for the GPKE Geschäftsvorfall 3 Information.",
+          "type": "object",
+          "properties": {
+            "application_reference": {
+              "description": "SG4 IDE+24 on the originating Anmeldung.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "effective_date": {
+              "description": "Requested Zuordnungsbeginn (German civil date).",
+              "type": "string",
+              "format": "date"
+            },
+            "assignments": {
+              "description": "Every confirmed appointment effective on that date.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/TrancheShare"
+              }
+            }
+          },
+          "required": [
+            "application_reference",
+            "effective_date",
+            "assignments"
+          ]
+        },
+        "TrancheShare": {
+          "description": "One supplier's specific effective assignment on the generating MaLo.",
+          "type": "object",
+          "properties": {
+            "supplier_id": {
+              "description": "Incumbent supplier's market-partner ID.",
+              "type": "string"
+            },
+            "tranche_id": {
+              "description": "Named Tranche, when recorded by the NB.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "percentage": {
+              "description": "Exact percentage assigned on the requested date.",
+              "type": "string",
+              "format": "decimal"
+            }
+          },
+          "required": [
+            "supplier_id",
+            "tranche_id",
+            "percentage"
+          ]
+        },
         "FreigabeArt": {
           "description": "Whether the answer is already decided.",
           "oneOf": [
@@ -2117,7 +2220,7 @@
           "type": "object",
           "properties": {
             "feld": {
-              "description": "The decision body's key: `bilanzkreis`, `versorgungsart`,\n`abrechnungsintervall_monate` or `enfg`.",
+              "description": "The key of the field the decision body requires.",
               "type": "string"
             },
             "bezeichnung": {
@@ -2125,7 +2228,7 @@
               "type": "string"
             },
             "werte": {
-              "description": "The values the segment admits; empty where the value is free text (a\nBilanzkreis is the LF's own code).",
+              "description": "Allowed choices, empty for an operator-supplied value.",
               "type": "array",
               "items": {
                 "$ref": "#/$defs/FaktWert"
@@ -2227,6 +2330,17 @@
         "grund": {
           "description": "Why the entry needs a person, with the Antwortfrist it runs against.",
           "type": "string"
+        },
+        "tranche_review": {
+          "description": "Original application and NB roster requiring manual market clarification.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TrancheReview"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "art": {
           "description": "Held answer or escalation.",
@@ -3055,12 +3169,12 @@
           "description": "The business answer on a recipient-specific IFTSTA 21029 leg.",
           "oneOf": [
             {
-              "description": "We are the wMSB receiving the decision request.",
+              "description": "The local party owes the decision.",
               "type": "string",
               "const": "owed"
             },
             {
-              "description": "We are the gMSB awaiting the wMSB's decision.",
+              "description": "The addressed counterparty owes the decision.",
               "type": "string",
               "const": "expected"
             },
@@ -3082,11 +3196,15 @@
           "properties": {
             "document": {
               "description": "BGM document number.",
-              "type": "string"
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 35
             },
             "transaction": {
-              "description": "Transaction number from CNI or IDE.",
-              "type": "string"
+              "description": "Original CNI or IDE, absent for a single-transaction ORDERS or ORDRSP.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 35
             },
             "sender": {
               "description": "Party sending the original.",
@@ -3102,20 +3220,32 @@
             },
             "pruefidentifikator": {
               "description": "Prüfidentifikator when the message carries one.",
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string",
+              "pattern": "^[0-9]{5}$"
             }
           },
           "additionalProperties": false,
           "required": [
             "document",
-            "transaction",
             "sender",
             "receiver",
             "direction"
-          ]
+          ],
+          "if": {
+            "properties": {
+              "pruefidentifikator": {
+                "pattern": "^(17|19)[0-9]{3}$"
+              }
+            },
+            "required": [
+              "pruefidentifikator"
+            ]
+          },
+          "else": {
+            "required": [
+              "transaction"
+            ]
+          }
         },
         "MarketParty": {
           "description": "A participant addressed in one market role.",
@@ -3123,11 +3253,14 @@
           "properties": {
             "id": {
               "description": "MP-ID on the original message.",
-              "type": "string"
+              "type": "string",
+              "pattern": "^[0-9]{13}$"
             },
             "role": {
               "description": "Market role on the original message.",
-              "type": "string"
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 8
             }
           },
           "additionalProperties": false,
@@ -3292,12 +3425,12 @@
           "description": "The business answer on a recipient-specific IFTSTA 21029 leg.",
           "oneOf": [
             {
-              "description": "We are the wMSB receiving the decision request.",
+              "description": "The local party owes the decision.",
               "type": "string",
               "const": "owed"
             },
             {
-              "description": "We are the gMSB awaiting the wMSB's decision.",
+              "description": "The addressed counterparty owes the decision.",
               "type": "string",
               "const": "expected"
             },
@@ -3319,11 +3452,15 @@
           "properties": {
             "document": {
               "description": "BGM document number.",
-              "type": "string"
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 35
             },
             "transaction": {
-              "description": "Transaction number from CNI or IDE.",
-              "type": "string"
+              "description": "Original CNI or IDE, absent for a single-transaction ORDERS or ORDRSP.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 35
             },
             "sender": {
               "description": "Party sending the original.",
@@ -3339,20 +3476,32 @@
             },
             "pruefidentifikator": {
               "description": "Prüfidentifikator when the message carries one.",
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string",
+              "pattern": "^[0-9]{5}$"
             }
           },
           "additionalProperties": false,
           "required": [
             "document",
-            "transaction",
             "sender",
             "receiver",
             "direction"
-          ]
+          ],
+          "if": {
+            "properties": {
+              "pruefidentifikator": {
+                "pattern": "^(17|19)[0-9]{3}$"
+              }
+            },
+            "required": [
+              "pruefidentifikator"
+            ]
+          },
+          "else": {
+            "required": [
+              "transaction"
+            ]
+          }
         },
         "MarketParty": {
           "description": "A participant addressed in one market role.",
@@ -3360,11 +3509,14 @@
           "properties": {
             "id": {
               "description": "MP-ID on the original message.",
-              "type": "string"
+              "type": "string",
+              "pattern": "^[0-9]{13}$"
             },
             "role": {
               "description": "Market role on the original message.",
-              "type": "string"
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 8
             }
           },
           "additionalProperties": false,
@@ -3514,6 +3666,17 @@
               "description": "Why the entry needs a person, with the Antwortfrist it runs against.",
               "type": "string"
             },
+            "tranche_review": {
+              "description": "Original application and NB roster requiring manual market clarification.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TrancheReview"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "art": {
               "description": "Held answer or escalation.",
               "$ref": "#/$defs/FreigabeArt"
@@ -3658,6 +3821,63 @@
             "gesendet_sha256"
           ]
         },
+        "TrancheReview": {
+          "description": "The dated evidence for the GPKE Geschäftsvorfall 3 Information.",
+          "type": "object",
+          "properties": {
+            "application_reference": {
+              "description": "SG4 IDE+24 on the originating Anmeldung.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "effective_date": {
+              "description": "Requested Zuordnungsbeginn (German civil date).",
+              "type": "string",
+              "format": "date"
+            },
+            "assignments": {
+              "description": "Every confirmed appointment effective on that date.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/TrancheShare"
+              }
+            }
+          },
+          "required": [
+            "application_reference",
+            "effective_date",
+            "assignments"
+          ]
+        },
+        "TrancheShare": {
+          "description": "One supplier's specific effective assignment on the generating MaLo.",
+          "type": "object",
+          "properties": {
+            "supplier_id": {
+              "description": "Incumbent supplier's market-partner ID.",
+              "type": "string"
+            },
+            "tranche_id": {
+              "description": "Named Tranche, when recorded by the NB.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "percentage": {
+              "description": "Exact percentage assigned on the requested date.",
+              "type": "string",
+              "format": "decimal"
+            }
+          },
+          "required": [
+            "supplier_id",
+            "tranche_id",
+            "percentage"
+          ]
+        },
         "FreigabeArt": {
           "description": "Whether the answer is already decided.",
           "oneOf": [
@@ -3746,7 +3966,7 @@
           "type": "object",
           "properties": {
             "feld": {
-              "description": "The decision body's key: `bilanzkreis`, `versorgungsart`,\n`abrechnungsintervall_monate` or `enfg`.",
+              "description": "The key of the field the decision body requires.",
               "type": "string"
             },
             "bezeichnung": {
@@ -3754,7 +3974,7 @@
               "type": "string"
             },
             "werte": {
-              "description": "The values the segment admits; empty where the value is free text (a\nBilanzkreis is the LF's own code).",
+              "description": "Allowed choices, empty for an operator-supplied value.",
               "type": "array",
               "items": {
                 "$ref": "#/$defs/FaktWert"
@@ -4334,6 +4554,53 @@
             "string",
             "null"
           ]
+        },
+        "bemerkung": {
+          "description": "Optional note accompanying the decision.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bilanzkreis": {
+          "description": "Bilanzkreis of a held E/G confirmation.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "versorgungsart": {
+          "description": "E/G supply classification.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "abrechnungsintervall_monate": {
+          "description": "E/G billing interval in months.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "enfg": {
+          "description": "E/G EnFG basis.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stammdaten": {
+          "description": "Complete Messlokation master data for a 55169/44169 assignment confirmation.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true,
+          "default": null
         }
       }
     },
@@ -4365,7 +4632,7 @@
           "type": "object",
           "properties": {
             "code": {
-              "description": "`not_pending`, `unknown_command`, `answer_frozen`, `missing_fields`,\n`wrong_tree`, `code_outside_tree`, `fact_not_taken` or `invalid_fact`.",
+              "description": "Stable machine-readable reason for the refused decision.",
               "type": "string"
             },
             "text": {
@@ -4541,6 +4808,15 @@
           ],
           "default": null
         },
+        "stammdaten": {
+          "description": "Complete Messlokation master data for a 55169/44169 assignment confirmation.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true,
+          "default": null
+        },
         "body_sha256": {
           "description": "The `body_sha256` `rehearse_decision` reported for the body you were\nshown; the decision is refused when the body it would send is another.",
           "type": [
@@ -4632,6 +4908,15 @@
                 "string",
                 "null"
               ],
+              "default": null
+            },
+            "stammdaten": {
+              "description": "Complete Messlokation master data for a 55169/44169 assignment confirmation.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": true,
               "default": null
             },
             "body_sha256": {

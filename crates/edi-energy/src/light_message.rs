@@ -61,17 +61,16 @@ impl LightMessage {
         registry: &crate::registry::ReleaseRegistry,
     ) -> Result<Self, Error> {
         let (message_ref, message_type_code, assoc_code) = {
+            use edifact::SegmentSliceExt as _;
             let unh = segments
-                .iter()
-                .find(|s| s.tag == "UNH")
+                .first_tag("UNH")
                 .ok_or(Error::MissingSegment("UNH"))?;
-            let message_ref = unh.element_str(0).unwrap_or_default().to_owned();
-            let message_type_code = unh
-                .component_str(1, 0)
-                .ok_or(Error::MalformedSegment("UNH"))?
-                .to_owned();
-            let assoc_code = unh.component_str(1, 4).unwrap_or_default().to_owned();
-            (message_ref, message_type_code, assoc_code)
+            let id = edifact::parse_unh(unh)?;
+            (
+                id.message_ref.to_owned(),
+                id.message_type.to_owned(),
+                id.association_code.to_owned(),
+            )
         };
 
         // The same scan the full parse runs, so a routing decision here cannot
@@ -149,6 +148,9 @@ impl LightMessage {
     /// Returns `Err` when the message type is compiled out (`FeatureNotEnabled`)
     /// or the UNH segment is malformed.
     pub fn into_message(self) -> Result<AnyMessage, Error> {
-        crate::parse::dispatch_message(self.segments, crate::registry::ReleaseRegistry::global())
+        crate::parse::dispatch_message(
+            self.segments,
+            crate::registry::ReleaseRegistry::global_arc(),
+        )
     }
 }

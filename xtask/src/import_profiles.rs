@@ -572,9 +572,92 @@ fn import_article_numbers(root: &Path, check: bool) -> Result<(), String> {
     {
         return Err("incomplete article-number table or column assignments".into());
     }
-    let path = root.join(PROFILES_DIR).join("article-numbers-5.6.tsv");
+    let directory = root.join(PROFILES_DIR);
+    article_table(
+        &directory.join("article-numbers-5.6.tsv"),
+        &tsv,
+        name,
+        check,
+    )?;
+    let chapter = bdew::pdf_text(&bytes, &["-layout", "-f", "53", "-l", "56"])?;
+    article_table(
+        &directory.join("pricat-metering-articles-5.6.tsv"),
+        &metering_articles(&chapter)?,
+        name,
+        check,
+    )
+}
+
+// Chapter 3.5.1 (LF) and 3.5.2 (NB), pp. 53–56. Footnotes can be joined
+// to the last digit or printed on a line preceding the description.
+fn metering_articles(chapter: &str) -> Result<String, String> {
+    use std::fmt::Write as _;
+    let row = regex::Regex::new(r"^\s*([0-9]-[0-9]{2}-[0-9]-[0-9]{3})\s*(\d+)?(?:\s|$)").unwrap();
+    let mut recipient = None;
+    let mut rows = std::collections::BTreeMap::new();
+    let marks = regex::Regex::new(r"\s(X|--)\s+(X|--)$").unwrap();
+    let mut lines = chapter.lines().map(str::trim).peekable();
+    while let Some(line) = lines.next() {
+        if line.starts_with("3.5.1 ") {
+            recipient = Some("LF");
+        } else if line.starts_with("3.5.2 ") {
+            recipient = Some("NB");
+        } else if let Some(fields) = row.captures(line) {
+            let code = fields[1].to_owned();
+            let role = recipient.ok_or("article precedes its recipient table")?;
+            let period = match fields.get(2).map(|part| part.as_str()) {
+                None => "always",
+                Some("16") => "before-2026",
+                Some("17") => "from-2026",
+                Some(other) => return Err(format!("unknown footnote {other} on article {code}")),
+            };
+            let capacity = if role == "LF" {
+                let flags = marks
+                    .captures(line)
+                    .or_else(|| {
+                        // A detached footnote places the description and its marks on the next line.
+                        fields.get(2).and_then(|_| marks.captures(lines.peek()?))
+                    })
+                    .ok_or_else(|| format!("missing sender columns for {code}"))?;
+                match (&flags[1], &flags[2]) {
+                    ("X", "X") => "either",
+                    ("X", "--") => "gMSB",
+                    ("--", "X") => "wMSB",
+                    _ => return Err(format!("article {code} has no permitted sender")),
+                }
+            } else {
+                "either"
+            };
+            if rows
+                .insert(code.clone(), (role, period, capacity))
+                .is_some()
+            {
+                return Err(format!("duplicate PRICAT metering article {code}"));
+            }
+        }
+    }
+    let counts = |role, period| {
+        rows.values()
+            .filter(|(r, p, _)| *r == role && *p == period)
+            .count()
+    };
+    if [("LF", 20), ("NB", 12)].iter().any(|&(role, always)| {
+        counts(role, "always") != always
+            || counts(role, "before-2026") != 2
+            || counts(role, "from-2026") != 1
+    }) {
+        return Err("incomplete chapter 3.5 recipient or validity table".into());
+    }
+    let mut table = String::new();
+    for (code, (role, period, capacity)) in rows {
+        writeln!(table, "{code}\t{role}\t{period}\t{capacity}").unwrap();
+    }
+    Ok(table)
+}
+
+fn article_table(path: &Path, tsv: &str, name: &str, check: bool) -> Result<(), String> {
     if check {
-        if std::fs::read_to_string(&path).map_err(|e| e.to_string())? != tsv {
+        if std::fs::read_to_string(path).map_err(|e| e.to_string())? != tsv {
             return Err(format!("{} differs from {name}", path.display()));
         }
         Ok(())

@@ -43,6 +43,9 @@ pub const WORKFLOW_NAME: &str = "geli-gas-sperrung-msb";
 /// ORDERS 17116 „Anfrage Sperrung", GNB → gMSB.
 pub const ANFRAGE_PID: u32 = 17_116;
 
+/// NB → MSB cancellation (ORDCHG AHB 1.1 ch. 3.1, pp. 6–7).
+pub const CANCELLATION_PID: u32 = 39_001;
+
 /// ORDRSP 19118 „Bestätigung Anfrage Sperrung".
 pub const BESTAETIGUNG_PID: u32 = 19_118;
 
@@ -56,6 +59,8 @@ pub const BGM_SPERRUNG: &str = "Z51";
 /// The Anfrage as the gMSB received it.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AnfrageSperrungGas {
+    /// Digest of the original ORDERS business segments.
+    pub content_digest: String,
     /// The GNB asking — `NAD+MS`.
     pub netzbetreiber: MarktpartnerCode,
     /// The gMSB asked — `NAD+MR`; the answer's sender.
@@ -66,6 +71,21 @@ pub struct AnfrageSperrungGas {
     pub dokumentennummer: String,
     /// Interchange reference of the inbound ORDERS.
     pub message_ref: MessageRef,
+}
+
+impl AnfrageSperrungGas {
+    fn notification(&self, kind: &'static str) -> PendingOutbox {
+        PendingOutbox::new(
+            kind,
+            "",
+            serde_json::json!({
+                "pid": ANFRAGE_PID, "malo_id": self.malo, "sparte": "GAS",
+                "own_mp_id": self.msb, "own_role": "MSB", "partner_mp_id": self.netzbetreiber,
+                "order_reference": self.dokumentennummer, "answer_context": "owed"
+            }),
+        )
+        .caused_by(0)
+    }
 }
 
 /// The gMSB's answer as sent.
@@ -90,6 +110,16 @@ pub enum SperrungMsbGasEvent {
         /// The Anfrage.
         anfrage: AnfrageSperrungGas,
     },
+    /// The NB forwarded the cancellation of its original 17116.
+    CancellationReceived {
+        /// UNH reference of the inbound 39001.
+        message_ref: MessageRef,
+    },
+    /// An identical order delivered with its own transport reference.
+    Redelivered {
+        /// UNH reference of the delivery being acknowledged.
+        message_ref: MessageRef,
+    },
     /// The ORDERS failed its AHB check.
     AnfrageUngueltig {
         /// The findings.
@@ -107,6 +137,8 @@ pub enum SperrungMsbGasEvent {
 impl EventPayload for SperrungMsbGasEvent {
     fn event_type(&self) -> &'static str {
         match self {
+            Self::CancellationReceived { .. } => "SperrungMsbGasCancellationReceived",
+            Self::Redelivered { .. } => "SperrungMsbGasRedelivered",
             Self::AnfrageEingegangen { .. } => "SperrungMsbGasAnfrageEingegangen",
             Self::AnfrageUngueltig { .. } => "SperrungMsbGasAnfrageUngueltig",
             Self::AntwortGesendet { .. } => "SperrungMsbGasAntwortGesendet",
@@ -115,6 +147,16 @@ impl EventPayload for SperrungMsbGasEvent {
 
     fn verlauf(&self) -> Option<Verlauf> {
         match self {
+            Self::CancellationReceived { message_ref } => Some(Verlauf {
+                richtung: Richtung::Eingang,
+                pid: Some(CANCELLATION_PID),
+                message_ref: Some(message_ref.as_str().to_owned()),
+            }),
+            Self::Redelivered { message_ref } => Some(Verlauf {
+                richtung: Richtung::Eingang,
+                pid: Some(ANFRAGE_PID),
+                message_ref: Some(message_ref.as_str().to_owned()),
+            }),
             Self::AnfrageEingegangen { pid, anfrage } => Some(Verlauf {
                 richtung: Richtung::Eingang,
                 pid: Some(pid.as_u32()),
@@ -154,6 +196,8 @@ pub enum SperrungMsbGasState {
     New,
     /// The Anfrage is open; the gMSB owes its answer.
     Offen(AnfrageSperrungGas),
+    /// The NB withdrew the order naming this original 17116.
+    Cancelled(AnfrageSperrungGas),
     /// The Anfrage failed its AHB check.
     Ungueltig {
         /// The findings.
@@ -173,6 +217,7 @@ impl SperrungMsbGasState {
     #[must_use]
     pub const fn label(&self) -> &'static str {
         match self {
+            Self::Cancelled(_) => "Cancelled",
             Self::New => "New",
             Self::Offen(_) => "Offen",
             Self::Ungueltig { .. } => "Ungueltig",
@@ -183,7 +228,10 @@ impl SperrungMsbGasState {
     /// Whether the process has ended.
     #[must_use]
     pub const fn is_terminal(&self) -> bool {
-        matches!(self, Self::Ungueltig { .. } | Self::Beantwortet { .. })
+        matches!(
+            self,
+            Self::Cancelled(_) | Self::Ungueltig { .. } | Self::Beantwortet { .. }
+        )
     }
 }
 
@@ -197,6 +245,11 @@ impl mako_engine::workflow::OccupiesBusinessKey for SperrungMsbGasState {
 /// Commands of the gMSB-side Anfrage Sperrung.
 #[derive(Debug, Clone)]
 pub enum SperrungMsbGasCommand {
+    /// Forwarded cancellation that names this original 17116.
+    ReceiveCancellation {
+        /// UNH reference of the inbound 39001.
+        message_ref: MessageRef,
+    },
     /// Inbound ORDERS 17116.
     ReceiveAnfrage {
         /// Prüfidentifikator read from `SG1 RFF+Z13`.
@@ -254,6 +307,14 @@ impl Workflow for GeliGasSperrungMsbWorkflow {
 
     fn apply(state: Self::State, event: &Self::Event) -> Self::State {
         match event {
+            SperrungMsbGasEvent::CancellationReceived { .. } => match state {
+                SperrungMsbGasState::Offen(order)
+                | SperrungMsbGasState::Beantwortet { anfrage: order, .. } => {
+                    SperrungMsbGasState::Cancelled(order)
+                }
+                other => other,
+            },
+            SperrungMsbGasEvent::Redelivered { .. } => state,
             SperrungMsbGasEvent::AnfrageEingegangen { anfrage, .. } => {
                 SperrungMsbGasState::Offen(anfrage.clone())
             }
@@ -275,12 +336,49 @@ impl Workflow for GeliGasSperrungMsbWorkflow {
         command: Self::Command,
     ) -> Result<WorkflowOutput<Self::Event>, WorkflowError> {
         match command {
+            SperrungMsbGasCommand::ReceiveCancellation { message_ref } => {
+                let notification = match state {
+                    SperrungMsbGasState::Offen(order) => {
+                        Some(order.notification("ProcessCompleted"))
+                    }
+                    SperrungMsbGasState::Beantwortet { .. } | SperrungMsbGasState::Cancelled(_) => {
+                        None
+                    }
+                    _ => {
+                        return Err(WorkflowError::invalid_state(
+                            "received 17116",
+                            state.label(),
+                        ));
+                    }
+                };
+                Ok(WorkflowOutput::with_outbox(
+                    vec![SperrungMsbGasEvent::CancellationReceived { message_ref }],
+                    notification.into_iter().collect(),
+                ))
+            }
             SperrungMsbGasCommand::ReceiveAnfrage {
                 pid,
                 anfrage,
                 validation_passed,
                 validation_errors,
             } => {
+                let previous = match state {
+                    SperrungMsbGasState::Offen(original)
+                    | SperrungMsbGasState::Cancelled(original)
+                    | SperrungMsbGasState::Beantwortet {
+                        anfrage: original, ..
+                    } => Some(original),
+                    _ => None,
+                };
+                if validation_passed
+                    && pid.as_u32() == ANFRAGE_PID
+                    && previous.is_some_and(|p| p.content_digest == anfrage.content_digest)
+                {
+                    return Ok(vec![SperrungMsbGasEvent::Redelivered {
+                        message_ref: anfrage.message_ref,
+                    }]
+                    .into());
+                }
                 if !matches!(state, SperrungMsbGasState::New) {
                     return Err(WorkflowError::invalid_state("New", state.label()));
                 }
@@ -289,13 +387,18 @@ impl Workflow for GeliGasSperrungMsbWorkflow {
                         "expected the Anfrage Sperrung {ANFRAGE_PID}, got {pid}"
                     )));
                 }
+                let notification =
+                    validation_passed.then(|| anfrage.notification("ProcessInitiated"));
                 let mut events = vec![SperrungMsbGasEvent::AnfrageEingegangen { pid, anfrage }];
                 if !validation_passed {
                     events.push(SperrungMsbGasEvent::AnfrageUngueltig {
                         reason: validation_errors.join("; "),
                     });
                 }
-                Ok(events.into())
+                Ok(WorkflowOutput::with_outbox(
+                    events,
+                    notification.into_iter().collect(),
+                ))
             }
             SperrungMsbGasCommand::SendAntwort {
                 antwortcode,
@@ -331,6 +434,7 @@ impl Workflow for GeliGasSperrungMsbWorkflow {
                         },
                     )
                     .caused_by(0),
+                    anfrage.notification("ProcessCompleted"),
                 ];
                 Ok(WorkflowOutput::with_outbox(
                     vec![SperrungMsbGasEvent::AntwortGesendet {
@@ -354,6 +458,7 @@ mod tests {
             SperrungMsbGasCommand::ReceiveAnfrage {
                 pid: Pruefidentifikator::new(ANFRAGE_PID).expect("pid"),
                 anfrage: AnfrageSperrungGas {
+                    content_digest: "test-order".into(),
                     netzbetreiber: MarktpartnerCode::new("9870012345678"),
                     msb: MarktpartnerCode::new("9807317000007"),
                     malo: MaLo::new("51238696012"),

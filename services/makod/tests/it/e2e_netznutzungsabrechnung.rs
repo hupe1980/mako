@@ -98,6 +98,7 @@ impl MockNb {
         self.process
             .run(
                 InvoicCommand::ReceiveInvoic {
+                    second_answer_due: None,
                     pid: Pruefidentifikator::new(pid).unwrap(),
                     sender: MarktpartnerCode::new(NB_ID),
                     recipient: MarktpartnerCode::new(LF_ID),
@@ -322,6 +323,7 @@ async fn e2e_gpke_abrechnung_invalid_pid_rejected() {
         .process
         .run(
             InvoicCommand::ReceiveInvoic {
+                second_answer_due: None,
                 pid: Pruefidentifikator::new(31003).unwrap(),
                 sender: MarktpartnerCode::new(NB_ID),
                 recipient: MarktpartnerCode::new(LF_ID),
@@ -363,6 +365,7 @@ async fn e2e_gpke_abrechnung_duplicate_receive_rejected() {
         .process
         .run(
             InvoicCommand::ReceiveInvoic {
+                second_answer_due: None,
                 pid: Pruefidentifikator::new(31001).unwrap(),
                 sender: MarktpartnerCode::new(NB_ID),
                 recipient: MarktpartnerCode::new(LF_ID),

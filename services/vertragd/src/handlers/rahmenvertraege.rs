@@ -217,7 +217,7 @@ pub async fn malos(
     tag = "rahmenvertraege",
     operation_id = "kuendigen_rahmenvertrag",
     params(("id" = uuid::Uuid, Path, description = "The resource's id")),
-    request_body(content = serde_json::Value, description = "`KuendigungInput`"),
+    request_body = pg::KuendigungInput,
     responses(
         (status = 202, body = serde_json::Value),
         (status = 401, description = "No valid token", body = ApiError),
@@ -279,6 +279,12 @@ pub async fn kuendigen(
             }));
             continue;
         };
+        if !input.supplier_terms_allow(v) {
+            uebersprungen.push(
+                serde_json::json!({"vertrag_id":v.id,"code":"supplier_termination_unavailable"}),
+            );
+            continue;
+        }
         let frist = domain::kuendigungsfrist(
             eingang,
             Vertragsart::from_db(&v.vertragsart),
@@ -304,35 +310,15 @@ pub async fn kuendigen(
             .await
             .map_err(ApiError::Internal)?;
         dispatched += result.dispatched.len();
-        let ce = events::transition_event(
+        events::record_termination(
             &mut tx,
-            ctx.tenant(),
-            v.id,
-            input.lieferende,
-            if v.status == "AKTIV" {
-                events::PreviousState::Active
-            } else {
-                events::PreviousState::PendingActive
-            },
-            events::Gekuendigt {
-                vertrag_id: v.id,
-                vertrags_nr: v.vertrags_nr.clone(),
-                rahmenvertrag_id,
-                rahmenvertrag_nr: rahmenvertrag.rahmenvertrag_nr.clone(),
-                lieferende: input.lieferende.to_string(),
-                grund: input.grund,
-                rechtsgrundlage: frist.rechtsgrundlage,
-                kuendigungsbestaetigung: events::Bestaetigung::zum(input.lieferende),
-            },
+            v,
+            &input,
+            frist.rechtsgrundlage,
+            Some(rahmenvertrag.rahmenvertrag_nr.clone()),
         )
         .await
         .map_err(ApiError::Internal)?;
-        mako_service::outbox::enqueue(&mut tx, &ce)
-            .await
-            .map_err(|e| ApiError::Internal(e.into()))?;
-        pg::mark_kuendigung_bestaetigt(&mut *tx, v.id, ctx.tenant())
-            .await
-            .map_err(ApiError::Internal)?;
         tx.commit().await.map_err(sqlx_err)?;
         gekuendigt.push(v.id);
     }

@@ -94,6 +94,9 @@ impl PgMeloRepository {
         if_match: Option<i64>,
         bo4e_version: &str,
     ) -> Result<i64, MdmError> {
+        super::formula::lock(conn, &self.tenant)
+            .await
+            .map_err(super::write_error)?;
         let current: Option<i64> =
             sqlx::query_scalar("SELECT version FROM melo WHERE melo_id = $1")
                 .bind(melo_id.as_ref())
@@ -158,7 +161,7 @@ impl PgMeloRepository {
         // Close open melo→malo edges that no longer match the FK parent.
         // (`nach_id IS DISTINCT FROM $4` also closes everything when the
         // parent is removed.)
-        sqlx::query(
+        let mut changed: Vec<String> = sqlx::query_scalar(
             r"UPDATE lokationszuordnungen
               SET valid_to = $3, updated_at = now()
               WHERE tenant = $1
@@ -166,13 +169,13 @@ impl PgMeloRepository {
                 AND von_typ = 'MELO'
                 AND nach_typ = 'MALO'
                 AND valid_to IS NULL
-                AND nach_id IS DISTINCT FROM $4",
+                AND nach_id IS DISTINCT FROM $4 RETURNING nach_id",
         )
         .bind(&self.tenant)
         .bind(&melo_str)
         .bind(today)
         .bind(&new_parent)
-        .execute(&mut *conn)
+        .fetch_all(&mut *conn)
         .await
         .map_err(|e| MdmError::Internal(e.to_string()))?;
 
@@ -198,6 +201,7 @@ impl PgMeloRepository {
             .map_err(|e| MdmError::Internal(e.to_string()))?;
 
             if !open_edge_exists {
+                changed.push(parent.clone());
                 // Dated upsert path — matches the `lz_unique_dated` partial
                 // index, so a same-day re-parent back reopens the closed edge.
                 sqlx::query(
@@ -217,6 +221,13 @@ impl PgMeloRepository {
             }
         }
 
+        if !changed.is_empty() {
+            changed.push(melo_str);
+            let roots: Vec<&str> = changed.iter().map(String::as_str).collect();
+            super::formula::topology_changed(conn, &self.tenant, &roots, today)
+                .await
+                .map_err(super::write_error)?;
+        }
         Ok(new_version)
     }
 

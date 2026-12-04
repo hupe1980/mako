@@ -592,10 +592,12 @@ A receipt nearing `pay_by` without `dispatched_at` is re-sent with
 
 Tenant-scoped gauges:
 
+These metrics carry `service="invoicd"`.
+
 | Metric | Alert when |
 |--------|------------|
-| `invoicd_receipts_total` | — |
-| `invoicd_disputes_total` | rising against a single counterparty |
-| `invoicd_overdue_remadv_total` | `> 0` — an unanswered invoice past its Zahlungsziel |
-| `invoicd_dlq_open_total` | `> 0` — an unprocessed Buchungsbeleg |
-| `invoicd_receipts_by_pid_outcome{pid, outcome}` | — |
+| `mako_invoice_receipts` | — |
+| `mako_invoice_disputes` | rising against a single counterparty |
+| `mako_invoice_remadv_due` | `> 0` — an unanswered invoice past its Zahlungsziel |
+| `mako_invoice_dlq_open` | `> 0` — an unprocessed Buchungsbeleg |
+| `mako_invoice_receipts_by_pid_outcome{pid, outcome}` | — |

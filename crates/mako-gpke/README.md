@@ -39,11 +39,12 @@ assert!(ctx.registered_workflows().contains(&mako_gpke::wechselprozesse::WORKFLO
 | Lieferende von NB an LF | `nb-lieferende`, `lf-abmeldung` | 55007 → 55008/55009 |
 | Beendigung der Zuordnung | `beendigung-zuordnung` | 55010 → 55011/55012, correlated by the issuing NB, responding LF and inquiry reference |
 | Ersatz-/Grundversorgung (§§ 36, 38 EnWG) | `eog` | 55013 → 55014/55015 |
-| Zuordnungsmeldungen | `zuordnungsmeldung`, `ankuendigung-zuordnung-lf` | 55036–55038, 55611; 55607 → 55608/55609 |
+| Zuordnungsmeldungen | `zuordnungsmeldung`, `ankuendigung-zuordnung-lf`, `generation-assignment` | 55036–55038, 55611; 55607 → 55608/55609 |
 | Neuanlage | `neuanlage` | 55600/55601 → 55602–55605 |
 | Stammdatenänderung (GPKE Teil 4) | `stammdatenaenderung` | 55615–55694, 55109/55110; Rückmeldung A01/A02 |
 | Messwerte | `messwerte` | MSCONS 13005/13006/13015–13019/13025/13027 |
-| Datenabruf | `datenabruf`, `datenabruf-msb`, `geschaeftsdatenanfrage`, `anfrage-bestellung` | ORDERS 17004/17102/17113, 17132, UTILMD 55555 |
+| Datenabruf | `datenabruf`, `datenabruf-msb`, `anfrage-bestellung` | ORDERS 17004/17102/17113, UTILMD 55555 |
+| Geschäftsdatenanfrage | `geschaeftsdatenanfrage` | ORDERS 17132 → UTILMD 55035/55095 (LF), 55060 (MSB), or ORDRSP 19101; replies quote the original ORDERS number and reverse its parties |
 | Allokationsliste | `allokationsliste` | ORDERS 17110/17114, ORDRSP 19110/19115, MSCONS 13014 |
 | Konfiguration (GPKE Teil 3) | `konfiguration`, `konfiguration-aenderung` | ORDERS 17134/17135, 17118/17120–17123/17128–17131/17133; ORDRSP 19120/19121/19123/19124/19127/19130–19133 |
 | Sperrung | `sperrung`, `sperrung-lf`, `sperrung-msb` | ORDERS 17115–17117, ORDCHG 39000/39001, ORDRSP 19116–19119/19128/19129 |

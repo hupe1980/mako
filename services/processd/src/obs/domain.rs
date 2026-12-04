@@ -61,9 +61,9 @@ impl ProcessState {
     pub fn from_event(ce_type: &str, data: &serde_json::Value) -> Option<Self> {
         match ce_type {
             mako_events::mako::PROCESS_INITIATED => Some(Self::Initiated),
-            mako_events::mako::APERAK_ACCEPTED | mako_events::mako::PROCESS_ANSWERED => {
-                Some(Self::Running)
-            }
+            mako_events::mako::PROCESS_DELIVERED
+            | mako_events::mako::APERAK_ACCEPTED
+            | mako_events::mako::PROCESS_ANSWERED => Some(Self::Running),
             mako_events::mako::APERAK_REJECTED => Some(Self::Rejected),
             mako_events::mako::ANTWORTFRIST_ABGELAUFEN => Some(Self::AntwortfristAbgelaufen),
             mako_events::mako::PROCESS_COMPLETED => Some(if verdict_is_negative(data) {
@@ -212,9 +212,9 @@ impl DeadlineRisk {
 #[serde(rename_all = "snake_case")]
 #[sqlx(type_name = "TEXT", rename_all = "snake_case")]
 pub enum AnswerContext {
-    /// We are the wMSB receiving the decision request.
+    /// The local party owes the decision.
     Owed,
-    /// We are the gMSB awaiting the wMSB's decision.
+    /// The addressed counterparty owes the decision.
     Expected,
     /// The addressed LF or NB receives a notice.
     Informational,

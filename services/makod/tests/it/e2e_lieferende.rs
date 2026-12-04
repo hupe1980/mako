@@ -243,6 +243,7 @@ impl MockNb {
                 location_id,
                 document_date,
                 process_date,
+                fixed_term,
                 message_ref,
                 ..
             } => {
@@ -263,6 +264,7 @@ impl MockNb {
                     location_id,
                     document_date,
                     process_date,
+                    fixed_term,
                     message_ref,
                     bilanzierungsgebiet: None,
                     bilanzkreis: None,
@@ -299,14 +301,14 @@ impl MockNb {
     /// Returns the rendered UTILMD wire bytes for transport back to the LFN.
     async fn send_antwort(&self, accepted: bool, reason: Option<&str>) -> Vec<u8> {
         // The answer to a 55004 carries no follow-up obligations.
-        let obligations: Vec<mako_engine::outbox::PendingOutbox> = vec![];
 
         let (_, outbox) = self
             .process
             .run(
                 SupplierChangeCommand::SendAntwort {
                     antwort: nb_antwort(accepted, reason),
-                    obligations,
+                    obligations: vec![],
+                    displacements: None,
                     lfa_lieferende: None,
                 },
                 RunOptions::system(),

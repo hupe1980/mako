@@ -110,12 +110,52 @@
         },
         "state": {
           "$ref": "#/$defs/OrderState"
+        },
+        "effective": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EffectiveDate"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "id",
         "action",
         "state"
+      ],
+      "if": {
+        "properties": {
+          "state": {
+            "const": "completed"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "effective"
+        ]
+      }
+    },
+    "EffectiveDate": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "format": "date"
+        },
+        "zone": {
+          "type": "string",
+          "const": "Europe/Berlin"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "date",
+        "zone"
       ]
     },
     "OrderReason": {
@@ -333,5 +373,5 @@
       ]
     }
   },
-  "$id": "https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.lieferbeginn.abgelehnt.json"
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.lieferbeginn.abgelehnt.json"
 }

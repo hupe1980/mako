@@ -37,7 +37,7 @@ graph TB
     subgraph NB ["NB module (--features nb-only)"]
         NC["mako-pruefung<br/>NB: E_0622 · E_0623 · E_0607 · E_0608 · G_0011 · G_0007<br/>LF: E_0609 · E_0624 · E_0614 · E_0615<br/>STP target ≥ 95%"]
         EOG["EoG gap closure<br/>§36/§38 EnWG · §38 timer"]
-        SPERR["Sperrauftrag queue<br/>sperr_orders · IFTSTA 21039"]
+        SPERR["Sperrauftrag queue<br/>field visits and outcomes"]
         NC --> pg
         EOG --> pg
         SPERR --> pg
@@ -192,7 +192,11 @@ true` accepts both, for local development (`just dev` runs processd on
 
 ## NB module — Anmeldung STP
 
-Open the Anmeldung from the NB worklist when a Tranche has an unresolved share or assignment, or one supplier’s answer could apply to several shares. A new Tranche with another pending Anmeldung also needs review. GPKE Teil 2 chapter 2.1.2, step 1, p. 19 limits the competing-registration refusal to cases 1 and 2. EBD 4.3 chapter 6.6.1, step 270, p. 76 checks for the competing Anmeldung before selecting a case.
+For competing Strom applications, `processd` compares the original signed receipt times, including when both applications name the same supplier. Equal or missing times take the applications to NB review. [GPKE Teil 2, chapter 2.1.2, step 1, p. 19](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_GPKE_Teil2_Lesefassung.pdf?__blob=publicationFile&v=1#page=19)
+
+For ZW1, marktd looks up the named Tranche on the requested date. A ZW2 percentage confirmation needs the allocated Tranche ID. Open the Anmeldung in the NB worklist if the share or assignment is missing, if one reply could cover several shares, or if another Anmeldung is pending for a new Tranche. The competing-registration rule covers cases 1 and 2, while the EBD checks for a pending Anmeldung before selecting the case. (GPKE Teil 2, chapter 2.1.2, step 1, p. 19 and EBD 4.3, chapter 6.6.1, step 270, p. 76.)
+
+For a joint 55036, **Freigaben** shows the original reference and each dated supplier, Tranche and share, including in read-only mode. Both the decision preview and the approval endpoint return `tranche_information_unresolved` for a positive decision. The case stays in review because the published message has no field linking a supplier to its share. [GPKE Teil 2, chapter 2.1.2, step 2, p. 20](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_GPKE_Teil2_Lesefassung.pdf?__blob=publicationFile&v=1#page=20) · [UTILMD AHB Strom 2.2, chapter 8.11, pp. 174–178](https://www.bdew-mako.de/api/downloadFile/12279#page=174)
 
 ### Decision pipeline (`nb_module.rs`)
 
@@ -282,16 +286,13 @@ command and `makod` refuses to render the message without it.
 **Geschäftsvorfall.** On 55077/55078 `SG4 STS+7` DE 9013 element 3 carries
 `ZW0` (ganze Marktlokation), `ZW1` (bestehende Tranche) or `ZW2` (neu zu bildende
 Tranche); `E_0622` Prüfschritte 300/310 branch on it, and a message carrying
-none escalates. Geschäftsvorfall 3 asks **all** Tranchen-LFA and decides on
-arithmetic (Prüfschritte 500–540): at least one release (`A53`), enough
-percentage (`A54`), and whether a residual share would stay in the NB's own
-Bilanzkreis on a direktvermarktungspflichtige Marktlokation (`A55` / `A56`).
+none escalates. Where the requested share exceeds available capacity, the NB reviews the dated roster in Freigaben. EBD 4.3, chapter 6.6.1, steps 500–540, distinguishes release (`A53`), sufficient percentage (`A54`) and residual capacity in the NB’s Bilanzkreis (`A55` / `A56`).
 
 | Geschäftsvorfall-3 detail | Behaviour |
 |---|---|
 | Direktvermarktungspflicht (Prüfschritt 540) | From `einsd` — installed capacity against the 100-kW ceiling of §21 Abs. 1 Satz 1 Nr. 1 EEG; §20 Satz 1 Nr. 3 EEG pays the Marktprämie only from a pure EE-Bilanzkreis. No register answer → escalate |
 | The registered share | `SG8` Produkt-Code `9991000002090`, Produkteigenschaft „prozentuale Aufteilung" (Muss on GV 3). An Aufteilungsfaktor or Aufteilung auf Technische Ressourcen escalates |
-| Answers | One per Tranchen-LFA before deciding; a lapsed 09:00 Frist resolves whatever is outstanding as Zustimmung; an LFA code `E_0624` does not publish escalates |
+| Answers | One per requested Tranche. A multi-incumbent case stays in review while its joint Information is unresolved. |
 
 **Three trees, three alphabets.** Strom splits into two branches that share no
 Antwortcode, and Gas answers from a different Codeliste:
@@ -906,8 +907,8 @@ Antwortfrist sweep.
 | `partner_mp_id` | MP-ID of the counterparty |
 | `mdm_role` | The operator's own Marktrolle in the process (`LF`, `NB`, `MSB`, `BIKO`), the `marktrole` marktd derives from the workflow name — not the counterparty's |
 | `answered_at` | Occurrence of the coded business reply, including where the process still owes its LF/NB notifications. |
-| `market_reference` | Original 21029 document, transaction, sender and receiver with roles, direction and Prüfidentifikator. The process and open-process MCP results retain this reference for the answer command. |
-| `answer_context` | On IFTSTA 21029, `owed` for the receiving wMSB, `expected` for the sending gMSB, `informational` for the addressed LF or NB, and `unresolved` for incomplete or inconsistent context. Other PIDs carry `null`. |
+| `market_reference` | Original document, sender and receiver with roles, direction and Prüfidentifikator. A 21029 includes the CNI transaction. A 17116 is identified by its addressed document and omits `transaction`. The process and open-process MCP results retain this reference for the answer command. |
+| `answer_context` | On IFTSTA 21029, `owed` for the receiving wMSB, `expected` for the sending gMSB, `informational` for the addressed LF or NB, and `unresolved` for incomplete or inconsistent context. For 17116 the addressed MSB owes the answer. |
 | `eingriff` | The most human actor any event named (`makoakteur`): `system` < `freigabe` < `freigabe-geaendert` < `person`; never lowered |
 | `started_at` / `last_event_at` | First and most recent event seen for this process |
 | `deadline_at` | The **business Antwortfrist**. A missing deadline can indicate an informational copy, missing receipt time, unresolved responsibility or a process without a quantified window |
@@ -946,7 +947,7 @@ sized by.
 | GPKE Strom | **a clock time on the 1. Werktag after the ÜT**: 11:00 Anmeldung (55001/55077), 06:00 Abmeldung (55004), 05:00 Lieferende NB→LF (55007), 09:00 Beendigung der Zuordnung (55010); Kündigung 55016 to the end of the 1. WT | BK6-24-174 GPKE Teil 2 |
 | GeLi Gas | Ablauf des **4. WT** Anmeldung (44001), **3. WT** Abmeldung (44004), **2. WT** Ersatz-/Grundversorgung (44013), **3. WT** Kündigung (44016) | BK7-24-01-009 Kap. 3.1–3.3 |
 | WiM (Strom + Gas) | **3 / 5 / 7 / 1 Werktage** (55039/55042/55051/55168 resp. 44039/44042/44051/44168), to the end of that Werktag in Berlin; REQOTE Preisanfrage 4/5/5 WT je PID; Rechnungsabwicklung 8 WT | BK6-24-174 Anlage 2a Kap. 2.2.2–2.5.2, 3.2.2, 3.6.3 · BDEW-AWH Änderung der Technik V1.1 Kap. 2.1.2 · AWH WiM Gas 2.0 |
-| Ersteinbau iMS (21029) | Third Werktag after receipt by the wMSB. On the gMSB’s outgoing announcement the receipt time is unknown. The counterparty record lists `eingang_unbestaetigt` outside measured performance. LF and NB receive informational copies. | [BK6-24-174, WiM Strom Teil 1 Kap. 3.5.2 Nr. 1–4, pp. 61–64](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_WiM_Teil1_Lesefassung_korr.pdf?__blob=publicationFile&v=4#page=61) |
+| Ersteinbau iMS (21029) | Third Werktag after receipt by the wMSB. The gMSB record shows `eingang_unbestaetigt` until a signed partner receipt or the hosted wMSB’s durable receipt establishes that time. LF and NB receive informational copies. | [BK6-24-174, WiM Strom Teil 1 Kap. 3.5.2 Nr. 1–4, pp. 61–64](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_WiM_Teil1_Lesefassung_korr.pdf?__blob=publicationFile&v=4#page=61) |
 | Everything else | `null` — **unknown, never unbounded** | — |
 
 A PID with no published window carries no deadline, is absent from every breach
@@ -1073,30 +1074,12 @@ warning; a sweep returning a full batch reports `saturated`.
 
 ## Sperr-/Entsperrauftrag queue (NB role)
 
-The Sperrauftrag queue is a module of an NB build (`role-nb-strom` /
-`role-nb-gas`): the Netzbetreiber's work queue for the physical acts GPKE orders it to perform. An **ORDERS 17115
-Sperrauftrag** or **17117 Entsperrauftrag** from a Lieferant becomes a job for
-the field team; the outcome goes back as **IFTSTA 21039** (Auftragsstatus
-Sperren/Entsperren). Without the IFTSTA the Lieferant's `gpke-sperrung-lf`
-process never reaches a terminal state, so the queue retries and reports its
-dispatch.
-
-```mermaid
-flowchart LR
-    LF["Lieferant"] -->|"ORDERS 17115 / 17117"| MAKOD["makod<br/>gpke-sperrung"]
-    MAKOD -->|"de.mako.engine.process.initiated"| WH["processd<br/>POST /webhook"]
-    WH --> Q[("sperr_orders<br/>pending")]
-    OP["Operator"] -->|"POST /api/v1/sperr-orders"| Q
-    Q --> FIELD["Field team"]
-    FIELD -->|"PUT /execute or /fail"| Q
-    Q -->|"gpke.sperrung.bestaetigen<br/>/ .fehlgeschlagen"| MAKOD
-    MAKOD -->|"IFTSTA 21039"| LF
-```
-
-The market inbox queues PIDs 17115 and 17117, keyed on the `makod` process so an
-AS4 redelivery does not queue a second disconnection; an operator order has no
-`process_id` and owes no IFTSTA. PID **17116** (Anfrage Sperrung, NB → MSB) is
-not queued: it is not an order to execute.
+An NB build manages physical Sperrung and Entsperrung orders. Operators can create
+orders directly. A verified `de.mako.engine.process.initiated` with the facts of a
+17115 or 17117 also opens a work order, keyed on its source `process_id`. The
+field team records the outcome with `/execute` or `/fail`. For a market order,
+processd queues the report to makod, which records it on the NB process. Physical
+execution at the LF requires the NB’s separate IFTSTA 21039.
 
 | Column | EDIFACT | Meaning |
 |---|---|---|
@@ -1152,7 +1135,11 @@ field is stated, not enforced.
 leaves the order `pending`; the second closes it, as does `endgueltig: true` for a
 legal or factual impossibility. A report may name whom the visit is put down
 to — `responsible`: `customer`, `contractor`, `operator` or `nobody` — and the
-order shows it with `letzter_versuch_grund` while it is still open.
+order shows it with `letzter_versuch_grund` while it is still open. An
+Entsperrauftrag stays open across further visits until restoration succeeds or
+a legal or factual impediment is confirmed (GPKE Teil 2 ch. 3.5.2.2, step 4,
+p. 111). Supply the actual `executed_at` on success and the matching EBD
+`pruefschritt_code` for the terminal outcome of a market-linked order.
 
 ### Carried out by another system
 
@@ -1181,28 +1168,20 @@ same routes and events; nothing here knows which.
 
 ### Reporting the outcome
 
-`PUT /api/v1/sperr-orders/{id}/execute` and `.../fail` **claim the order first**
-(`UPDATE … WHERE status = 'pending'`) and only then dispatch, so a concurrent
-execute and fail cannot both reach the wire. The IFTSTA carries `SG15 STS` `Z37`
-(Sperren) / `Z38` (Entsperren) with `Z14 erfolgreich` or `Z13 gescheitert`, the
-EBD Prüfschritt code (`pruefschritt_code`, a **Muss**), and `DTM+293`
-Fertigstellungsdatum — Muss on `Z14` and ≤ the document date (condition [495]),
-so a future `executed_at` is refused at the API (IFTSTA AHB 2.1 Kap. 7.2).
+`PUT /api/v1/sperr-orders/{id}/execute` and `.../fail` claim a pending order
+once. A successful visit records its completion time. A failed visit records
+the reason. The field report identifies the order, MaLo, LF and operation.
 
-`202`: recorded, and the IFTSTA 21039 committed with it as an `event_outbox`
-command to `makod` (key `processd-sperr-iftsta-<order>`); the Lieferant is told
-once the outbox worker delivers it, which stamps `iftsta_dispatched_at` and
-`iftsta_ref`. `204`: an operator-created order, which owes no IFTSTA.
+A `202` response can record an attempt, a terminal outcome or an execution
+after withdrawal. For a terminal market order the same transaction queues a
+command to makod under `processd-sperr-iftsta-<order>`. `iftsta_dispatched_at`
+and `iftsta_ref` record acceptance by makod. An operator-created order closes
+locally with `204`.
 
-A terminal order with `iftsta_dispatched_at IS NULL` has an uninformed
-Lieferant. The command follows the shared outbox policy — retries with backoff,
-then the dead letter; `iftsta_attempts` and `iftsta_last_error` on the order are
-read off it. A sweep announces `de.mako.sperr.iftsta.ausstehend` once when the
-command is dead-lettered or `iftsta_faellig_am` has passed. `/stats` reports
-`iftsta_outstanding` (in flight), `iftsta_ueberfaellig` (past the 1-WT window)
-and `iftsta_stuck` (dead-lettered — **the number that needs a human**). A stuck
-dispatch almost always means `makod` has no `gpke-sperrung` process for that
-MaLo in `ValidationPassed`; after fixing the cause, requeue the command.
+The outbox retries the command with backoff. `iftsta_attempts` and
+`iftsta_last_error` expose delivery to makod. A sweep announces
+`de.mako.sperr.iftsta.ausstehend` when the command is dead-lettered or its
+deadline passes. Inspect the error before requeueing.
 
 ### Emitted events
 
@@ -1224,7 +1203,7 @@ notices then reach only the registered endpoints.
 | `de.mako.sperr.storniert` | A pending order was withdrawn; no IFTSTA |
 | `de.mako.sperr.ausfuehrung.ueberfaellig` | The 6-WT execution window closed with the order still open. The sweep claims each overdue order once, including across worker replicas. |
 | `de.mako.sperr.ausfuehrung.nach-storno` | An execution was reported for an order withdrawn beforehand |
-| `de.mako.sperr.iftsta.ausstehend` | The IFTSTA command was dead-lettered **or** the Kap. 3.5.1.2 Nr. 5 Frist has passed, and the LF is still uninformed |
+| `de.mako.sperr.iftsta.ausstehend` | The command to makod is dead-lettered or its deadline has passed |
 
 Each type's `data` has a published schema, linked from the
 [event catalog](@/docs/reference/events.md). `agentd`'s `sperrd-agent`
@@ -1509,13 +1488,15 @@ key's `roles`).
 
 ## Monitoring
 
+These metrics carry `service="processd"`.
+
 | Metric | Type | Description |
 |--------|------|-------------|
-| `processd_decisions_total{decision,pid}` | counter | NB STP decisions by outcome (`Accept`/`Reject`/`Escalate`) and PID (`55001`/`55077`/`55004`/`44001`/`44004`) |
-| `processd_approval_queue_pending` | gauge | Processes waiting for an operator decision |
-| `processd_approval_queue_overdue` | gauge | Pending entries past `expires_at` — the answer deadline has been missed |
-| `processd_eog_open` | gauge | Ersatz-/Grundversorgung cases not yet closed (§ 36/§ 38 EnWG) |
-| `mako_process_beendet_total{pid,eingriff}` | counter | Processes that ended, once each, by their most human actor (`system`, `freigabe`, `freigabe-geaendert`, `person`) — the share that ran without a person is `eingriff="system"` over all |
+| `mako_process_decisions_total{decision,pid}` | counter | NB STP decisions by outcome (`Accept`/`Reject`/`Escalate`) and PID (`55001`/`55077`/`55004`/`44001`/`44004`) |
+| `mako_process_approval_queue_pending` | gauge | Processes waiting for an operator decision |
+| `mako_process_approval_queue_overdue` | gauge | Pending entries past `expires_at` — the answer deadline has been missed |
+| `mako_process_eog_open` | gauge | Ersatz-/Grundversorgung cases not yet closed (§ 36/§ 38 EnWG) |
+| `mako_process_completions_total{pid,eingriff}` | counter | Processes that ended, once each, by their most human actor (`system`, `freigabe`, `freigabe-geaendert`, `person`) — the share that ran without a person is `eingriff="system"` over all |
 
 `GET /obs/metrics` serves the read model's gauges, computed from the store on
 each scrape: `processd_obs_process_projections_total`,
@@ -1527,7 +1508,7 @@ each scrape: `processd_obs_process_projections_total`,
 |---|---|---|
 | STP rate | `Accept / total` < 90 % (target ≥ 95 %) | missing `malo_grid` records |
 | Escalation share | `Escalate / total` > 5 % | grid or register coverage |
-| Overdue | `processd_approval_queue_overdue` > 0 | a business answer Frist was missed |
+| Overdue | `mako_process_approval_queue_overdue` > 0 | a business answer Frist was missed |
 | Decision latency | > 10 s | marktd connectivity |
 
 ---
@@ -1590,12 +1571,8 @@ about the MSBA's Messstellenbetriebsvertrag in `vertragd`
 `vertragd` derives `naechstmoeglich` from the notice period, capped by § 309
 Nr. 9 lit. c BGB.
 
-**Verpflichtungsanfrage (55168 / 44168), `E_0240` / `E_2006`.** One transmitted
-after the 5. WT before the Zuordnungsende its `SG4 DTM+76` names is refused
-`E17` (Kap. 2.4.2 Nr. 3), on 55170 resp. 44170. Otherwise Kap. 2.4.2
-Nr. 4 leaves the answer „nach eigenem Ermessen" to the gMSB, so it escalates
-with its 1-Werktag window.
-Escalated decisions still write an `anmeldung_decisions` row.
+**Verpflichtungsanfrage (55168 / 44168).** Processd checks the signed receipt for the addressed gMSB. The NB’s transaction and its own SG4 DTM+76 fix the assignment end. A request received after the fifth preceding Werktag is refused on 55170 or 44170 with E17. The gMSB decides within one Werktag. An arrival before the eighth preceding Werktag is flagged for review. The approval and refusal both identify the original process. To confirm, select the JSON master-data export for the assigned Messlokation in the Desk. [WiM Strom Teil 1, chapter 2.4.2, steps 3–4, pp. 34–35](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_WiM_Teil1_Lesefassung_korr.pdf?__blob=publicationFile&v=4#page=34) · [AWH WiM Gas 2.0, chapter 3.6.2, steps 3–4, pp. 31–32](https://www.bdew.de/media/documents/AWH-WiM-Gas_Version_2.0_20250804_final_1_dh7KDjj.pdf#page=31)
+
 
 ---
 

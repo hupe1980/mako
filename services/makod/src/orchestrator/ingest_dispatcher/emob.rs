@@ -53,33 +53,77 @@ impl EdifactIngestDispatcher {
         pid: u32,
         inbound: Inbound<'_>,
     ) -> Result<IngestOutcome, EngineError> {
+        if let Some(registry) = &self.mp_id_registry {
+            let expected = if pid == 55240 { "LF" } else { "NB" };
+            if !msg.nad_receiver().is_some_and(|id| {
+                registry.ahb_rolle(id) == Some(expected)
+                    && registry.sparte_of(id) == Some(crate::party_registry::RoleSparte::Strom)
+            }) {
+                return Ok(IngestOutcome::Skipped {
+                    workflow_name: "emob",
+                    reason: "wrong_recipient_role",
+                });
+            }
+        }
         let fv = detect_format_version(msg);
         let raw: &dyn Any = msg;
-        // Every leg keys on the **Marktlokation** — the one object all six
-        // messages name in `SG5 LOC+Z16`. The three legs are separate workflow
-        // names, so they can share it without colliding.
-        let malo = extract_malo_from_msg(msg);
-        let now = mako_fristen::berlin_now();
-
         macro_rules! leg {
             ($wf:ty, $wire:expr, $anfrage:ident, $antwort:ident) => {{
                 let leg: LegWire = $wire;
                 if pid == leg.anfrage_pid {
                     let cmd = adapters::$anfrage().dispatch(raw, &fv)?;
-                    let deadlines: Vec<_> = antwortfrist(pid, now).into_iter().collect();
-                    self.spawn_or_resume_guarded::<$wf>(
+                    let mako_emob::modellwechsel::ModellwechselCommand::ReceiveAnfrage {
+                        data, ..
+                    } = &cmd
+                    else {
+                        unreachable!("the request adapter produces ReceiveAnfrage")
+                    };
+                    let reference = crate::orchestrator::market_reference::modell_2(
+                        mako_service::market_reference::Direction::Inbound,
+                        data,
+                    );
+                    if !reference.is_valid() || data.malo.as_str().is_empty() {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: <$wf>::WORKFLOW_NAME,
+                            reason: "missing_market_reference",
+                        });
+                    }
+                    let location = data.malo.as_str().to_owned();
+                    let key = reference.key(&location);
+                    let deadlines: Vec<_> =
+                        antwortfrist(pid, inbound.received_at).into_iter().collect();
+                    self.spawn_or_resume_keyed::<$wf>(
                         inbound,
-                        malo.as_str(),
+                        &key,
                         <$wf>::WORKFLOW_NAME,
                         cmd,
                         &fv,
                         &deadlines,
-                        |state: &<$wf as Workflow>::State| !state.ist_terminal(),
+                        &[&location],
+                        Some(occupied_by_own_reference),
                     )
                     .await
                 } else {
-                    let cmd = adapters::$antwort().dispatch(raw, &fv)?;
-                    self.resume_by_key::<$wf>(inbound, malo.as_str(), <$wf>::WORKFLOW_NAME, cmd)
+                    let AnyMessage::Utilmd(u) = msg else {
+                        return Err(EngineError::Deserialization(
+                            "Modell 2 requires UTILMD".into(),
+                        ));
+                    };
+                    let Some(key) = reply_key(u, leg) else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: <$wf>::WORKFLOW_NAME,
+                            reason: "missing_market_reference",
+                        });
+                    };
+                    let mut cmd = adapters::$antwort().dispatch(raw, &fv)?;
+                    if let mako_emob::modellwechsel::ModellwechselCommand::ReceiveAntwort {
+                        antwort,
+                        ..
+                    } = &mut cmd
+                    {
+                        antwort.received_at = Some(inbound.received_at);
+                    }
+                    self.resume_by_key::<$wf>(inbound, &key, <$wf>::WORKFLOW_NAME, cmd)
                         .await
                 }
             }};
@@ -113,4 +157,25 @@ impl EdifactIngestDispatcher {
             }),
         }
     }
+}
+
+fn reply_key(msg: &edi_energy::messages::utilmd::UtilmdMessage, leg: LegWire) -> Option<String> {
+    let [transaction] = msg.transactions() else {
+        return None;
+    };
+    let mut references = transaction
+        .references
+        .iter()
+        .filter(|r| r.qualifier == "TN");
+    let tn = references.next()?.reference.as_deref()?;
+    if tn.trim().is_empty() || references.next().is_some() {
+        return None;
+    }
+    Some(crate::orchestrator::market_reference::modell_2_reply_key(
+        leg.anfrage_pid,
+        msg.receiver()?.party_id.as_deref()?,
+        msg.sender()?.party_id.as_deref()?,
+        transaction.marktlokation().unwrap_or(""),
+        tn,
+    ))
 }

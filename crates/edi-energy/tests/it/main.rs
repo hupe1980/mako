@@ -7,6 +7,8 @@ mod builder_writer_guard;
 #[cfg(feature = "utilmd")]
 mod candidate;
 mod charset;
+#[cfg(feature = "utilmd")]
+mod condition_advisories;
 mod condition_anchoring;
 mod conformance;
 mod element_positions;
@@ -28,6 +30,10 @@ mod party_agency_code;
     feature = "ordrsp"
 ))]
 mod pid_detection;
+#[cfg(all(feature = "partin", feature = "utilmd", feature = "ordrsp"))]
+mod postal_codes;
+#[cfg(feature = "utilmd")]
+mod product_values;
 mod registry;
 mod role_conditions;
 mod roundtrip;

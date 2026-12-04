@@ -21,7 +21,7 @@ customer from `vertragd`. Given the same inputs a run produces the same
 
 ## Rated charges
 
-Preview returns one `rated-charge@1` document per priced line in `rated_charges`. Each carries the signed net amount, supply period, tax category, source and evidence digest. Issuance publishes the same lines on `de.mako.billing.charge.rated`. The subject identifies the line and the partition key identifies its settlement source. A held invoice publishes on release.
+Preview returns one `rated-charge@1` document per priced line in `rated_charges`. Each carries the signed net amount, supply period, tax category, source and evidence digest. Issuance publishes the same lines on `de.mako.billing.charge.rated`. The subject identifies the line and the partition key identifies its settlement source. For a contract-rated line, `source_reference` is `mako:vertrag/<id>` using the contract number or, when absent, its ID. A dispatch keeps its own reference. A held invoice publishes on release.
 
 | Operation | Effect on rated charges |
 |---|---|
@@ -390,6 +390,8 @@ would bill only the Grundpreis and taxes. An operator who charges nothing states
 Abwasser side.
 
 ### A public-law Gebühr is a Bescheid, beside the invoice {#gebuehrenbescheid}
+
+A supplier’s out-of-scope fee stays on the commercial document in rated-charge section `fees`. A public-law assessment uses `energy.public-fee`. Both carry VAT category `O` and its exemption text. An EN 16931 invoice can carry only category `O` when it contains such a line.
 
 A period carrying taxable supply and an öffentlich-rechtliche Abwassergebühr
 (`abwasser_regime = PUBLIC_LAW_FEE`, EN 16931 category `O`) is issued as two

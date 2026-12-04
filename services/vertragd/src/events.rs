@@ -2,12 +2,11 @@
 //!
 //! # Emitted
 //!
-//! The subscription worker signs each delivery. The source inventory test
-//! `the_emitted_event_table_lists_every_type_vertragd_emits` checks that each emitter
-//! appears here.
+//! The subscription worker signs each delivery.
 //!
 //! | Event type | When |
 //! |---|---|
+//! | `de.mako.contract.party-erased` | A party’s erasure commits, identified by its customer UUID |
 //! | `de.mako.vertrag.erstellt` | A contract is created outside a Bestellung |
 //! | `de.mako.vertrag.aktiv` | All components NB-confirmed, billing may start |
 //! | `de.mako.vertrag.lieferbeginn.bestaetigt` | The grid operator confirmed one component's Anmeldung; with the Lieferbeginn and the caller's references |
@@ -17,7 +16,7 @@
 //! | `de.mako.vertrag.kuendigung-neulieferant.eingegangen` | A new supplier's Kündigung reached this deployment as the old supplier (55016/44016) |
 //! | `de.mako.vertrag.kuendigung-vorversorger.bestaetigt` | The previous supplier confirmed the Kündigung sent on the customer's behalf |
 //! | `de.mako.vertrag.kuendigung-vorversorger.abgelehnt` | It refused, with the Antwortcode's class and whether the Anmeldung went out |
-//! | `de.mako.vertrag.gekuendigt` | Lieferende dispatched (Rahmenvertrag cascade, per child) |
+//! | `de.mako.vertrag.gekuendigt` | Contract termination recorded, including each child in a Rahmenvertrag cascade |
 //! | `de.mako.vertrag.kuendigung` | Kündigung accepted, Lieferende dispatched |
 //! | `de.mako.vertrag.kuendigung-widerrufen` | Kündigung withdrawn before Lieferende |
 //! | `de.mako.vertrag.tarifwechsel` | Product change applied immediately |
@@ -372,17 +371,18 @@ pub fn typed_event<P: mako_service::EventPayload>(
 #[cfg(test)]
 fn event_schemas() -> Vec<(&'static str, Value)> {
     vec![
+        mako_service::cloudevent::event_schema::<crate::pg::gdpr::PartyErased>(),
         mako_service::cloudevent::event_schema::<ProductTransition<Aktiv>>(),
         mako_service::cloudevent::event_schema::<ProductTransition<KuendigungWiderrufen>>(),
         mako_service::cloudevent::event_schema::<ProductTransition<Gekuendigt>>(),
         mako_service::cloudevent::event_schema::<Kuendigung>(),
         mako_service::cloudevent::event_schema::<Tarifwechsel>(),
         mako_service::cloudevent::event_schema::<PreisgarantieHinterlegt>(),
-        mako_service::cloudevent::event_schema::<PreisaenderungAnkuendigung>(),
-        mako_service::cloudevent::event_schema::<AutoerneuerungAnkuendigung>(),
+        mako_service::cloudevent::event_schema::<Notice<PreisaenderungAnkuendigung>>(),
+        mako_service::cloudevent::event_schema::<Notice<AutoerneuerungAnkuendigung>>(),
         mako_service::cloudevent::event_schema::<SupplyCreated>(),
         mako_service::cloudevent::event_schema::<SupplyEnded>(),
-        mako_service::cloudevent::event_schema::<AblaufAnkuendigung>(),
+        mako_service::cloudevent::event_schema::<ExpiryNotice>(),
         mako_service::cloudevent::event_schema::<order::OrderChange<BestellungEingegangen>>(),
         mako_service::cloudevent::event_schema::<order::Acceptance>(),
         mako_service::cloudevent::event_schema::<order::OrderChange<BestellungAbgelehnt>>(),
@@ -408,7 +408,7 @@ mod tests {
         let catalog: std::collections::BTreeSet<_> = mako_events::all()
             .iter()
             .copied()
-            .filter(|t| t.starts_with("de.mako.vertrag."))
+            .filter(|t| t.starts_with("de.mako.vertrag.") || t.starts_with("de.mako.contract."))
             .collect();
         assert_eq!(
             schemas
@@ -465,108 +465,17 @@ mod tests {
         );
     }
 
-    /// The emitted-event table names every `de.mako.vertrag.*` type vertragd emits.
-    ///
-    /// The table is the only place a subscriber can read what this service puts
-    /// on the bus — the constants live in `mako-events`, which says nothing
-    /// about who emits them, and the emission sites are spread over the workers
-    /// and the handlers. A missing row is therefore an event nobody outside the
-    /// code knows exists.
-    ///
-    /// `de.mako.vertrag.belieferung.beendet`, emitted by `workers::ablauf` on every closed
-    /// supply, is the event a Schlussrechnung hangs off — a missing row would
-    /// hide it from the one consumer that most needs it.
-    ///
-    /// Read off the sources rather than from a second hand-kept list: a list
-    /// drifts from the emitters exactly the way the table can.
+    /// Subscribers can find every emitted schema in the service's event table.
     #[test]
     fn the_emitted_event_table_lists_every_type_vertragd_emits() {
-        /// `MODULE_DOC` is this file; every other `.rs` under `src/` is scanned
-        /// for emissions.
-        const MARKER: &str = "mako_events::vertrag::";
-
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut sources = String::new();
-        collect_rs(&root, &mut sources);
-
-        let mut emitted: Vec<String> = Vec::new();
-        for (i, _) in sources.match_indices(MARKER) {
-            let rest = &sources[i + MARKER.len()..];
-            let end = rest
-                .find(|c: char| !(c.is_ascii_uppercase() || c == '_'))
-                .unwrap_or(rest.len());
-            let name = &rest[..end];
-            if !name.is_empty() {
-                emitted.push(name.to_owned());
-            }
-        }
-        emitted.sort();
-        emitted.dedup();
-        assert!(
-            emitted.len() > 5,
-            "found only {} emitted types — the scanner broke, not the service",
-            emitted.len()
-        );
-
-        // `SCREAMING_SNAKE` → the wire type, the way `mako-events` spells it:
-        // `KUENDIGUNG_WIDERRUFEN` is `de.mako.vertrag.kuendigung-widerrufen`, and
-        // `PREISAENDERUNG_ANKUENDIGUNG` is `de.mako.vertrag.preisaenderung.ankuendigung`
-        // — one uses a hyphen, the other a dot, so the constant's *value* is the
-        // only reliable source. Take it from the catalogue.
-        let table = include_str!("events.rs");
-        let table = table
-            .split("# Emitted")
-            .nth(1)
-            .expect("the emitted section");
-        let table = table
+        let documented: std::collections::BTreeSet<_> = include_str!("events.rs")
             .lines()
-            .filter(|line| line.starts_with("//! | "))
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        let missing: Vec<&str> = emitted
-            .iter()
-            .filter(|name| {
-                let wire = wire_type(name);
-                !table.contains(&format!("`{wire}`"))
-            })
-            .map(String::as_str)
+            .filter_map(|line| line.strip_prefix("//! | `")?.split_once('`').map(|r| r.0))
             .collect();
-
-        assert!(
-            missing.is_empty(),
-            "these `de.mako.vertrag.*` types are emitted by vertragd but absent from the \
-             emitted-event table in this module's doc comment: {missing:?}"
-        );
-    }
-
-    /// The catalogue value for `mako_events::vertrag::<name>`.
-    fn wire_type(name: &str) -> String {
-        for ty in mako_events::all() {
-            let Some(suffix) = ty.strip_prefix("de.mako.vertrag.") else {
-                continue;
-            };
-            if suffix.replace(['-', '.'], "_").to_uppercase() == name {
-                return (*ty).to_owned();
-            }
-        }
-        panic!("`mako_events::vertrag::{name}` names no catalogued type");
-    }
-
-    /// Append every `.rs` file under `dir` to `out`.
-    fn collect_rs(dir: &std::path::Path, out: &mut String) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                collect_rs(&path, out);
-            } else if path.extension().is_some_and(|e| e == "rs")
-                && let Ok(s) = std::fs::read_to_string(&path)
-            {
-                out.push_str(&s);
-            }
-        }
+        let emitted: std::collections::BTreeSet<_> = super::event_schemas()
+            .into_iter()
+            .map(|(ty, _)| ty)
+            .collect();
+        assert_eq!(documented, emitted);
     }
 }

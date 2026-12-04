@@ -90,8 +90,8 @@
 //! |-------|--------------------------------------------------|
 //! | 55607 | Ankündigung Zuordnung LF (NB → LFN)              |
 //!
-//! PIDs 55608 (Bestätigung) and 55609 (Ablehnung) are outbound responses derived
-//! by `GpkeAnkuendigungZuordnungLfWorkflow` and never routed as inbound.
+//! The LF sends 55608 (Bestätigung) or 55609 (Ablehnung). On the NB side,
+//! `gpke-generation-assignment` receives the answer for the original 55607.
 //!
 //! The LF answers 55008 / 55009 from `GpkeLfAbmeldungWorkflow`; the NB sends the
 //! 55007 from `GpkeNbLieferendeWorkflow`, which those answers resume.
@@ -223,6 +223,7 @@ pub mod berechnungsformel;
 pub mod datenabruf;
 pub mod datenabruf_msb;
 pub mod eog;
+pub mod generation_assignment;
 pub mod geschaeftsdatenanfrage;
 pub mod konfiguration;
 pub mod konfiguration_aenderung;
@@ -492,6 +493,9 @@ impl mako_engine::builder::EngineModule for GpkeModule {
             WorkflowDriver::of::<nb_lieferende::GpkeNbLieferendeWorkflow>(
                 nb_lieferende::WORKFLOW_NAME,
             ),
+            WorkflowDriver::of::<generation_assignment::WorkflowNb>(
+                generation_assignment::WORKFLOW_NAME,
+            ),
             WorkflowDriver::of::<ankuendigung_zuordnung_lf::GpkeAnkuendigungZuordnungLfWorkflow>(
                 ankuendigung_zuordnung_lf::WORKFLOW_NAME,
             ),
@@ -545,14 +549,20 @@ impl mako_engine::builder::EngineModule for GpkeModule {
             || roles.contains(Marktrolle::Nmsb)
             || roles.contains(Marktrolle::Amsb)
         {
-            router.register(sperrung_msb::ANFRAGE_PID, sperrung_msb::WORKFLOW_NAME);
-            // Sparte-qualified as every Sperrung PID is: GeLi Gas carries
-            // 17116 for its gMSB.
-            router.register_with_sparte(
-                sperrung_msb::ANFRAGE_PID,
-                mako_engine::types::Sparte::Strom,
-                sperrung_msb::WORKFLOW_NAME.to_owned(),
+            // The NB answers the MSB's 17132 with 55060 or 19101 (PID overview 4.0, pp. 55–56).
+            router.register(55_060, geschaeftsdatenanfrage::WORKFLOW_NAME);
+            router.register(
+                geschaeftsdatenanfrage::ABLEHNUNG_PID.as_u32(),
+                geschaeftsdatenanfrage::WORKFLOW_NAME,
             );
+            for pid in [sperrung_msb::ANFRAGE_PID, sperrung_msb::CANCELLATION_PID] {
+                router.register(pid, sperrung_msb::WORKFLOW_NAME);
+                router.register_with_sparte(
+                    pid,
+                    mako_engine::types::Sparte::Strom,
+                    sperrung_msb::WORKFLOW_NAME.to_owned(),
+                );
+            }
             for &pid in datenabruf_msb::ORDERS_PIDS {
                 router.register(pid, datenabruf_msb::WORKFLOW_NAME);
             }
@@ -604,6 +614,9 @@ impl mako_engine::builder::EngineModule for GpkeModule {
         // Kap. 2.5.2.2 Nr. 2). Only the NB sends a 55007, so only the NB takes
         // the answer back.
         if roles.contains(Marktrolle::Nb) {
+            for pid in [55_608, 55_609] {
+                router.register(pid, generation_assignment::WORKFLOW_NAME);
+            }
             for &pid in nb_lieferende::ANTWORT_PIDS {
                 router.register(pid, nb_lieferende::WORKFLOW_NAME);
             }
@@ -685,9 +698,7 @@ impl mako_engine::builder::EngineModule for GpkeModule {
             sperrung_pid(router, pid, sperrung::WORKFLOW_NAME);
         }
 
-        // ORDCHG 39000/39001 (Stornierung Sperr-/Entsperrauftrag).
-        // 39000: LF → NB (LF cancels a pending Sperrauftrag).
-        // 39001: NB → MSB (Weiterleitung der Stornierung — NB forwards LF cancellation to MSB).
+        // ORDCHG 39000 cancels the supplier’s original order at the NB.
         for &pid in ORDCHG_STORNIERUNG_PIDS {
             sperrung_pid(router, pid, sperrung::WORKFLOW_NAME);
         }
@@ -854,13 +865,21 @@ impl mako_engine::builder::EngineModule for GpkeModule {
             router.register(pid, datenabruf::WORKFLOW_NAME);
         }
 
-        // GPKE Teil 4 Kap. 3 Geschäftsdatenanfrage — ORDERS 17132 (LF · MSB → NB),
-        // answered by UTILMD 55035/55095/55060 or refused by ORDRSP 19101
-        // (ORDERS AHB 1.1b Kap. 4.1.1; Anwendungsübersicht 4.0 lfd. Nr.
-        // 25540–25640). Receipt implies the side: a 17132 arrives at the NB,
-        // the answers at the Anfragender, so no role gate is needed.
-        for &pid in geschaeftsdatenanfrage::GDA_PIDS {
-            router.register(pid, geschaeftsdatenanfrage::WORKFLOW_NAME);
+        // ORDERS AHB 1.1b ch. 4.1.1.1, pp. 8–9; UTILMD AHB Strom 2.2 ch. 9.5, p. 599.
+        if roles.contains(Marktrolle::Nb) {
+            router.register(
+                geschaeftsdatenanfrage::ANFRAGE_PID.as_u32(),
+                geschaeftsdatenanfrage::WORKFLOW_NAME,
+            );
+        }
+        if roles.contains(Marktrolle::Lf) {
+            for pid in [
+                55_035,
+                55_095,
+                geschaeftsdatenanfrage::ABLEHNUNG_PID.as_u32(),
+            ] {
+                router.register(pid, geschaeftsdatenanfrage::WORKFLOW_NAME);
+            }
         }
 
         // GPKE Allokationsliste — LF requests allocation lists (MMM Strom/Gas).

@@ -66,12 +66,12 @@ fn registry() -> &'static Mutex<Registry> {
 
 /// The Prometheus name for one agentplane instrument.
 ///
-/// `agentplane.runs` → `agentd_agentplane_runs_total`. Derived rather than
+/// `agentplane.runs` → `mako_agentplane_runs_total`. Derived rather than
 /// mapped: a table of 23 names here would be a second catalogue, and the first
 /// instrument upstream adds would be missing from it silently.
 #[must_use]
 pub fn prometheus_name(i: &Instrument) -> String {
-    let base = format!("agentd_{}", i.name.replace(['.', '-'], "_"));
+    let base = format!("mako_{}", i.name.replace(['.', '-'], "_"));
     match i.kind {
         // The convention Prometheus tooling assumes for a monotonic series.
         Kind::Counter => format!("{base}_total"),
@@ -176,15 +176,23 @@ fn record(i: &Instrument, dim: &str, value: u64) {
     match i.kind {
         Kind::Counter => {
             let family = families.0.entry(key.clone()).or_insert_with(|| {
-                register_int_counter_vec!(key.clone(), i.description.to_owned(), &[NO_DIMENSION])
-                    .unwrap_or_else(|e| panic!("register {key}: {e}"))
+                register_int_counter_vec!(
+                    prometheus::Opts::new(key.clone(), i.description)
+                        .const_label("service", "agentd"),
+                    &[NO_DIMENSION]
+                )
+                .unwrap_or_else(|e| panic!("register {key}: {e}"))
             });
             family.with_label_values(&[dim]).inc_by(value);
         }
         Kind::Gauge => {
             let family = families.1.entry(key.clone()).or_insert_with(|| {
-                register_int_gauge_vec!(key.clone(), i.description.to_owned(), &[NO_DIMENSION])
-                    .unwrap_or_else(|e| panic!("register {key}: {e}"))
+                register_int_gauge_vec!(
+                    prometheus::Opts::new(key.clone(), i.description)
+                        .const_label("service", "agentd"),
+                    &[NO_DIMENSION]
+                )
+                .unwrap_or_else(|e| panic!("register {key}: {e}"))
             });
             family
                 .with_label_values(&[dim])
@@ -202,15 +210,15 @@ mod tests {
     fn names_follow_the_prometheus_convention() {
         assert_eq!(
             prometheus_name(&agentplane::runtime::metrics::RUNS),
-            "agentd_agentplane_runs_total"
+            "mako_agentplane_runs_total"
         );
         assert_eq!(
             prometheus_name(&agentplane::runtime::metrics::OPEN_CASES),
-            "agentd_agentplane_cases_open"
+            "mako_agentplane_cases_open"
         );
         assert_eq!(
             prometheus_name(&agentplane::runtime::metrics::DEADLINE_BREACHES),
-            "agentd_agentplane_deadlines_breached_total"
+            "mako_agentplane_deadlines_breached_total"
         );
     }
 
@@ -277,6 +285,12 @@ mod tests {
                     .any(|l| l.name() == NO_DIMENSION && l.value() == "failed")
             })
             .expect("the run outcome must survive as a label, not be flattened away");
+        assert!(
+            sample
+                .get_label()
+                .iter()
+                .any(|label| label.name() == "service" && label.value() == "agentd")
+        );
         assert!(sample.get_counter().value() >= 1.0);
     }
 

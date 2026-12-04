@@ -97,6 +97,15 @@ use mako_engine::{
 /// Bestätigung that names the Messlokationen behind the Marktlokation.
 pub(crate) const GEMESSENE_MALO: &str = "ZW7";
 
+/// The two locations and share on 55078 (UTILMD AHB Strom 2.2, chap. 8.3, pp. 84, 86, 92–93).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ConfirmedTranche {
+    /// Parent Marktlokation in SG5 LOC+Z16.
+    pub parent: MaLo,
+    /// SG5 LOC+Z21 and its SG8 SEQ+Z15 share.
+    pub tranche: crate::NeuanlageTranche,
+}
+
 /// `ZW6` „Pauschale Marktlokation".
 ///
 /// What a Bestätigung naming no Messlokation says, and the only thing it *can*
@@ -136,6 +145,9 @@ pub const UTILMD_PIDS: &[u32] = &[
     55004, // Abmeldung (LF → NB); answers 55005/55006
     55077, // Anmeldung Lieferbeginn erz. MaLo (LFN → NB, BK6-24-174)
 ];
+
+/// Latest 55038 ÜZ is noon on the first Werktag after the Anmeldung (GPKE Teil 2, chapter 2.1.2 step 13, p. 24).
+pub const AUFHEBUNG_LABEL: &str = "gpke-lieferbeginn-meldepflicht-55038";
 
 /// The subset of [`UTILMD_PIDS`] this workflow can carry to completion.
 ///
@@ -187,6 +199,8 @@ pub const IFTSTA_PIDS: &[u32] = &[
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum SupplierChangeEvent {
+    /// A 55038 for one displaced LFZ was queued.
+    AufhebungGesendet(mako_engine::lf_vorgang::DisplacedSupplier),
     /// Process initiated by a valid UTILMD Lieferbeginn.
     Initiated {
         /// Marktlokation EIC code.
@@ -200,12 +214,18 @@ pub enum SupplierChangeEvent {
         /// Process-specific date (e.g. Lieferbeginn-Datum, DTM 163), `YYYYMMDD`.
         #[serde(default)]
         process_date: String,
+        /// The original 55001 fixed supply term, when the LFN states one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fixed_term: Option<mako_engine::lf_vorgang::FixedSupplyTerm>,
         /// SG4 STS Transaktionsgrund (DE9013), when transmitted.
         #[serde(default)]
         transaktionsgrund: Option<String>,
         /// SG4 STS Transaktionsgrundergänzung (DE9013 element 3).
         #[serde(default)]
         transaktionsgrund_ergaenzung: Option<String>,
+        /// Requested percentage for a new Tranche (ZW2).
+        #[serde(default)]
+        tranchengroesse_prozent: Option<String>,
         /// EDIFACT message reference.
         message_ref: MessageRef,
         /// `IDE+24` DE 7402 — the sender's Vorgangsnummer, echoed by the
@@ -227,9 +247,15 @@ pub enum SupplierChangeEvent {
     /// to the counterparty. The response PID is derived from the anfrage PID and
     /// the `accepted` flag by `response_pid_for`.
     AntwortGesendet {
+        /// Confirmed future assignments displaced by this decision.
+        #[serde(default)]
+        displacements: Option<mako_engine::lf_vorgang::DisplacedAssignments>,
         /// Digest of the approved market facts and Fall b boundary for an exact confirmation retry.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         confirmation_digest: Option<String>,
+        /// Dated Tranche facts bound to the committed confirmation and its retry.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tranche: Option<Box<ConfirmedTranche>>,
         /// Derived outbound UTILMD response PID.
         response_pid: Option<Pruefidentifikator>,
         /// `true` if the request was accepted, `false` if rejected.
@@ -291,6 +317,7 @@ pub fn confirmation_digest(
 impl EventPayload for SupplierChangeEvent {
     fn event_type(&self) -> &'static str {
         match self {
+            Self::AufhebungGesendet(_) => "SupplierChangeAufhebungGesendet",
             Self::Initiated { .. } => "SupplierChangeInitiated",
             Self::ValidationPassed { .. } => "SupplierChangeValidationPassed",
             Self::AntwortGesendet { .. } => "SupplierChangeAntwortGesendet",
@@ -303,6 +330,11 @@ impl EventPayload for SupplierChangeEvent {
 
     fn verlauf(&self) -> Option<Verlauf> {
         match self {
+            Self::AufhebungGesendet(_) => Some(Verlauf {
+                richtung: Richtung::Ausgang,
+                pid: Some(55_038),
+                message_ref: None,
+            }),
             Self::Initiated {
                 pruefidentifikator,
                 message_ref,
@@ -361,6 +393,12 @@ pub struct InitiatedData {
     /// Process-specific date (e.g. Lieferbeginn-Datum, DTM 163) from the UTILMD (`YYYYMMDD`).
     #[serde(default)]
     pub process_date: String,
+    /// The original 55001 fixed supply term, when the LFN states one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_term: Option<mako_engine::lf_vorgang::FixedSupplyTerm>,
+    /// LFZ assignments still awaiting 55038.
+    #[serde(default)]
+    pub displacements: Option<mako_engine::lf_vorgang::DisplacedAssignments>,
     /// Earlier LFA end in the committed positive answer, when applicable.
     #[serde(default)]
     pub lfa_lieferende: Option<String>,
@@ -378,6 +416,9 @@ pub struct InitiatedData {
     /// `ZAP` and the Anmeldung says `ZW4`.
     #[serde(default)]
     pub transaktionsgrund_ergaenzung: Option<String>,
+    /// Requested percentage for a new Tranche (ZW2).
+    #[serde(default)]
+    pub tranchengroesse_prozent: Option<String>,
     /// `SG8 SEQ+Z79` DE 1050 of the **Anfrage** — the Produktpaket-ID it
     /// offers.
     ///
@@ -531,6 +572,8 @@ impl SupplierChangeState {
 // hot ingest path for no benefit: a command is constructed once, moved once and
 // dropped.
 pub enum SupplierChangeCommand {
+    /// Queue the 55038s owed by the confirmed Anmeldung.
+    SendAufhebungen,
     /// Inbound UTILMD accepted from the AS4 layer. Domain fields extracted and
     /// validation performed by the caller before constructing this command.
     ReceiveUtilmd {
@@ -546,6 +589,8 @@ pub enum SupplierChangeCommand {
         document_date: String,
         /// Process-specific date (e.g. Lieferbeginn-Datum, DTM 163), `YYYYMMDD`.
         process_date: String,
+        /// The original 55001 fixed supply term, when the LFN states one.
+        fixed_term: Option<mako_engine::lf_vorgang::FixedSupplyTerm>,
         /// Bilanzierungsgebiet EIC, from the UTILMD `SG10 CCI+Z20` — „Bilanzierungsgebiet,
         /// in dem die Marktlokation liegt" (MIG Strom Nr 00123). The value is DE 7037
         /// itself and the characteristic has no `CAV`.
@@ -664,10 +709,7 @@ pub enum SupplierChangeCommand {
     ///
     /// # Further messages the Bestätigung owes
     ///
-    /// `obligations` are outbox entries the caller co-persists atomically with
-    /// the `AntwortGesendet` event, when `accepted = true`. Each must be a
-    /// complete typed wire message: an MSCONS 13015 or an ORDERS 17134 is a
-    /// column of its own, with its own data, and is sent through its own door.
+    /// A confirmed Anmeldung freezes each displaced future assignment.
     SendAntwort {
         /// The NB's answer: the resolved EBD Antwortcode and its cluster.
         ///
@@ -677,10 +719,9 @@ pub enum SupplierChangeCommand {
         /// Lieferbeginn is `A51` / `A58` out of `E_0623`, the Ablehnung one of
         /// `E_0622`'s; Gas answers out of `G_0011` / `G_0012`.
         antwort: crate::LfAntwort,
-        /// Further outbox entries to co-persist atomically with the
-        /// `AntwortGesendet` event; empty when the answer owes none.
-        ///
-        /// Ignored when the answer is an Ablehnung.
+        /// The dated LFZ assignments identified by the NB on confirmation.
+        displacements: Option<mako_engine::lf_vorgang::DisplacedAssignments>,
+        /// Additional protocol messages committed with a positive decision.
         obligations: Vec<PendingOutbox>,
         /// **Fall b** — the Zuordnungsende the Altlieferant answered with, when
         /// it is *earlier* than the Zuordnungsbeginn this Bestätigung confirms
@@ -858,6 +899,13 @@ pub struct GpkeSupplierChangeWorkflow;
 /// The answer window is open while the NB still owes its UTILMD Bestätigung
 /// or Ablehnung (`Initiated`, `ValidationPassed`).
 fn window_open(label: &str, state: &SupplierChangeState) -> bool {
+    if label == AUFHEBUNG_LABEL {
+        return !matches!(state, SupplierChangeState::FristAbgelaufen { label: elapsed, .. } if elapsed == label)
+            && state
+                .initiated_data()
+                .and_then(|d| d.displacements.as_ref())
+                .is_some_and(|d| !d.assignments.is_empty());
+    }
     label == GPKE_PROCESS_RESPONSE_LABEL
         && matches!(
             state,
@@ -870,10 +918,9 @@ impl Workflow for GpkeSupplierChangeWorkflow {
     type Event = SupplierChangeEvent;
     type Command = SupplierChangeCommand;
 
-    const DEADLINE_LABELS: &'static [&'static str] = &[GPKE_PROCESS_RESPONSE_LABEL];
-    /// The answer is owed by the published Antwortfrist; the workflow builds
-    /// its own lapse notice, which supersedes the engine's.
-    const FRIST_LABELS: &'static [&'static str] = &[GPKE_PROCESS_RESPONSE_LABEL];
+    const DEADLINE_LABELS: &'static [&'static str] =
+        &[GPKE_PROCESS_RESPONSE_LABEL, AUFHEBUNG_LABEL];
+    const FRIST_LABELS: &'static [&'static str] = Self::DEADLINE_LABELS;
 
     /// Deadline compensation for GPKE regulatory timeouts.
     ///
@@ -904,22 +951,27 @@ impl Workflow for GpkeSupplierChangeWorkflow {
                 grid_operator,
                 document_date,
                 process_date,
+                fixed_term,
                 transaktionsgrund,
                 transaktionsgrund_ergaenzung,
+                tranchengroesse_prozent,
                 pruefidentifikator,
                 message_ref,
                 vorgangsnummer,
                 produktpaket_id,
                 ..
             } => SupplierChangeState::Initiated(InitiatedData {
+                displacements: None,
                 location_id: location_id.clone(),
                 new_supplier: new_supplier.clone(),
                 grid_operator: grid_operator.clone(),
                 document_date: document_date.clone(),
                 process_date: process_date.clone(),
+                fixed_term: fixed_term.clone(),
                 lfa_lieferende: None,
                 transaktionsgrund: transaktionsgrund.clone(),
                 transaktionsgrund_ergaenzung: transaktionsgrund_ergaenzung.clone(),
+                tranchengroesse_prozent: tranchengroesse_prozent.clone(),
                 pruefidentifikator: *pruefidentifikator,
                 vorgangsnummer: vorgangsnummer.clone(),
                 produktpaket_id: produktpaket_id.clone(),
@@ -934,7 +986,29 @@ impl Workflow for GpkeSupplierChangeWorkflow {
                     other => other, // defensive: no-op on unexpected state
                 }
             }
+            SupplierChangeEvent::AufhebungGesendet(sent) => {
+                let clear = |data: &mut InitiatedData| {
+                    if let Some(d) = data.displacements.as_mut() {
+                        d.assignments.retain(|assignment| assignment != sent);
+                    }
+                };
+                match state {
+                    SupplierChangeState::AntwortGesendet {
+                        mut data,
+                        response_pid,
+                    } => {
+                        clear(&mut data);
+                        SupplierChangeState::AntwortGesendet { data, response_pid }
+                    }
+                    SupplierChangeState::Active(mut data) => {
+                        clear(&mut data);
+                        SupplierChangeState::Active(data)
+                    }
+                    other => other,
+                }
+            }
             SupplierChangeEvent::AntwortGesendet {
+                displacements,
                 accepted,
                 response_pid,
                 lfa_lieferende,
@@ -944,6 +1018,7 @@ impl Workflow for GpkeSupplierChangeWorkflow {
                     match state {
                         SupplierChangeState::ValidationPassed(mut data) => {
                             data.lfa_lieferende.clone_from(lfa_lieferende);
+                            data.displacements.clone_from(displacements);
                             SupplierChangeState::AntwortGesendet {
                                 response_pid: *response_pid,
                                 data,
@@ -997,6 +1072,7 @@ impl Workflow for GpkeSupplierChangeWorkflow {
                 location_id,
                 document_date,
                 process_date,
+                fixed_term,
                 bilanzierungsgebiet,
                 bilanzkreis,
                 bilanzierungsmethode,
@@ -1033,14 +1109,29 @@ impl Workflow for GpkeSupplierChangeWorkflow {
                          routes to GpkeSperrungWorkflow.",
                     )));
                 }
+                if validation_passed && let Some(term) = &fixed_term {
+                    let fmt = time::macros::format_description!("[year][month][day]");
+                    let start = time::Date::parse(&process_date, fmt).ok();
+                    let end = time::Date::parse(&term.end, fmt).ok();
+                    if pid.as_u32() != 55_001
+                        || !matches!(term.reason.as_str(), "E01" | "E03")
+                        || start.zip(end).is_none_or(|(start, end)| start >= end)
+                    {
+                        return Err(WorkflowError::rejected(
+                            "the bounded 55001 requires a later exclusive end and an E01 or E03 reason",
+                        ));
+                    }
+                }
                 let mut events = vec![SupplierChangeEvent::Initiated {
                     location_id: location_id.clone(),
                     new_supplier: sender.clone(),
                     grid_operator: receiver.clone(),
                     document_date,
                     process_date: process_date.clone(),
+                    fixed_term: fixed_term.clone(),
                     transaktionsgrund: transaktionsgrund.clone(),
                     transaktionsgrund_ergaenzung: transaktionsgrund_ergaenzung.clone(),
+                    tranchengroesse_prozent: tranchengroesse_prozent.clone(),
                     message_ref: message_ref.clone(),
                     vorgangsnummer: vorgangsnummer.clone().unwrap_or_default(),
                     produktpaket_id: produktpaket_id.clone(),
@@ -1077,6 +1168,7 @@ impl Workflow for GpkeSupplierChangeWorkflow {
                                 "new_supplier":          sender.as_str(),
                                 "grid_operator":         receiver.as_str(),
                                 "process_date":          process_date,
+                                "fixed_term":            fixed_term,
                                 // bilanzierungsgebiet is consumed by processd NB check 4.
                                 // Populated by the makod adapter from `CCI+Z20`.
                                 "bilanzierungsgebiet":   bilanzierungsgebiet,
@@ -1155,6 +1247,7 @@ impl Workflow for GpkeSupplierChangeWorkflow {
             SupplierChangeCommand::SendAntwort {
                 antwort,
                 obligations,
+                displacements,
                 lfa_lieferende,
             } => {
                 let accepted = antwort.zustimmung;
@@ -1168,7 +1261,16 @@ impl Workflow for GpkeSupplierChangeWorkflow {
                     }
                 };
                 let response_pid = response_pid_for(data.pruefidentifikator.as_u32(), accepted);
+                if displacements.is_some()
+                    && !(accepted && matches!(data.pruefidentifikator.as_u32(), 55_001 | 55_077))
+                {
+                    return Err(WorkflowError::rejected(
+                        "only a confirmed Anmeldung can displace an LFZ",
+                    ));
+                }
                 let events = vec![SupplierChangeEvent::AntwortGesendet {
+                    displacements: displacements.clone(),
+                    tranche: antwort.tranche.clone(),
                     confirmation_digest: (accepted && obligations.is_empty())
                         .then(|| confirmation_digest(&antwort, lfa_lieferende.as_deref()))
                         .transpose()?,
@@ -1253,6 +1355,7 @@ impl Workflow for GpkeSupplierChangeWorkflow {
                     if lokationsdaten {
                         // `SG5 LOC+Z16` — the Marktlokation the NB confirms.
                         payload.malo = Some(data.location_id.as_str().to_owned());
+                        payload.fixed_term.clone_from(&data.fixed_term);
                         // `SG6 RFF+Z60` — which Produktpaket-ID the NB will
                         // implement.
                         // The NB names a package only when it is implementing
@@ -1273,6 +1376,59 @@ impl Workflow for GpkeSupplierChangeWorkflow {
                             .malo_msb
                             .as_ref()
                             .map(crate::ZugeordneterMsb::to_payload);
+                    }
+                    let needs_tranche = rpid.as_u32() == 55_078
+                        && matches!(
+                            data.transaktionsgrund_ergaenzung.as_deref(),
+                            Some("ZW1" | "ZW2")
+                        );
+                    match (needs_tranche, antwort.tranche.as_deref()) {
+                        (true, Some(assignment)) => {
+                            let original =
+                                if data.transaktionsgrund_ergaenzung.as_deref() == Some("ZW1") {
+                                    &assignment.tranche.tranche_id
+                                } else {
+                                    &assignment.parent
+                                };
+                            if original != &data.location_id
+                                || assignment.parent == assignment.tranche.tranche_id
+                            {
+                                return Err(WorkflowError::rejected(
+                                    "the confirmed Tranche does not belong to this application",
+                                ));
+                            }
+                            if data.transaktionsgrund_ergaenzung.as_deref() == Some("ZW2")
+                                && let Some(requested) = data.tranchengroesse_prozent.as_deref()
+                                && (assignment.tranche.basis != "ZD1"
+                                    || assignment
+                                        .tranche
+                                        .prozent
+                                        .as_deref()
+                                        .and_then(crate::neuanlage::percentage_hundredths)
+                                        != crate::neuanlage::percentage_hundredths(
+                                            &requested.replace(',', "."),
+                                        ))
+                            {
+                                return Err(WorkflowError::rejected(
+                                    "the new Tranche share differs from the Anmeldung",
+                                ));
+                            }
+                            let errors = assignment.tranche.maengel();
+                            if !errors.is_empty() {
+                                return Err(WorkflowError::rejected(errors.join(", ")));
+                            }
+                            payload.malo = Some(assignment.parent.as_str().to_owned());
+                            payload.stammdaten = assignment.tranche.stammdaten();
+                        }
+                        (true, None) => {
+                            return Err(WorkflowError::rejected(
+                                "55078 requires the allocated Tranche and its share",
+                            ));
+                        }
+                        (false, Some(_)) => {
+                            return Err(WorkflowError::rejected("this answer carries no Tranche"));
+                        }
+                        (false, None) => {}
                     }
                     outbox.push(PendingOutbox::typed(data.new_supplier.as_str(), &payload));
                     if ABMELDUNG_ANTWORT_PIDS.contains(&rpid.as_u32()) {
@@ -1308,6 +1464,17 @@ impl Workflow for GpkeSupplierChangeWorkflow {
                             "antwortcode":   antwort.antwort_code,
                             "codeliste":     antwort.ebd,
                         });
+                        if let Some(d) = &displacements {
+                            completed["displaced_assignments"] = serde_json::json!(d.assignments);
+                        }
+                        if let Some(assignment) = &antwort.tranche {
+                            completed["confirmed_tranche"] = serde_json::json!({
+                                "parent": assignment.parent.as_str(),
+                                "id": assignment.tranche.tranche_id.as_str(),
+                                "basis": assignment.tranche.basis,
+                                "percentage": assignment.tranche.prozent,
+                            });
+                        }
                         // Fall b, and only on a Bestätigung: an Ablehnung leaves
                         // the Altlieferant where it was, so no interval opens.
                         if accepted && let Some(ende) = lfa_lieferende.as_deref() {
@@ -1316,15 +1483,44 @@ impl Workflow for GpkeSupplierChangeWorkflow {
                         outbox.push(PendingOutbox::new("ProcessCompleted", "", completed));
                     }
                 }
-                // Co-persist caller-provided post-acceptance obligations
-                // atomically with the AntwortGesendet event.  Obligations are
-                // ignored when the process is rejected — the caller may safely
-                // pass a pre-computed slice regardless of acceptance outcome.
                 if accepted {
                     outbox.extend(obligations);
                 }
-
-                Ok(WorkflowOutput::with_outbox(events, outbox))
+                let deadlines = displacements
+                    .into_iter()
+                    .map(|d| mako_engine::workflow::PendingDeadline::new(AUFHEBUNG_LABEL, d.due_at))
+                    .collect();
+                Ok(WorkflowOutput::with_outbox_and_deadlines(
+                    events, outbox, deadlines,
+                ))
+            }
+            SupplierChangeCommand::SendAufhebungen => {
+                let data = state.initiated_data().ok_or_else(|| {
+                    WorkflowError::rejected("missing originating supplier confirmation")
+                })?;
+                let displaced = data.displacements.as_ref().ok_or_else(|| {
+                    WorkflowError::rejected("the confirmation has no displaced assignments")
+                })?;
+                let mut out = WorkflowOutput::events(Vec::new());
+                for d in &displaced.assignments {
+                    let msg = crate::zuordnungsmeldung::meldung_payload(
+                        crate::zuordnungsmeldung::Zuordnungsmeldung::Aufhebung,
+                        &data.grid_operator,
+                        &d.supplier,
+                        &d.location,
+                        d.tranche.then_some("Z21"),
+                        crate::zuordnungsmeldung::grund::AUFHEBUNG_FRUEHERE_ANMELDUNG,
+                        Some(&d.start),
+                        std::slice::from_ref(&data.new_supplier),
+                        None,
+                    );
+                    let index = out.events.len();
+                    out.events
+                        .push(SupplierChangeEvent::AufhebungGesendet(d.clone()));
+                    out.outbox
+                        .push(PendingOutbox::typed(d.supplier.as_str(), &msg).caused_by(index));
+                }
+                Ok(out)
             }
 
             SupplierChangeCommand::Activate => {
@@ -1345,6 +1541,11 @@ impl Workflow for GpkeSupplierChangeWorkflow {
                     return Ok(WorkflowOutput::events(vec![]));
                 }
 
+                if label.as_ref() == AUFHEBUNG_LABEL {
+                    return Ok(
+                        vec![SupplierChangeEvent::DeadlineExpired { deadline_id, label }].into(),
+                    );
+                }
                 // Compensation: enqueue an AntwortfristAbgelaufen outbox entry so the
                 // OutboxErpWorker notifies the ERP that the answer window
                 // published for this Prüfidentifikator lapsed unanswered
@@ -1503,7 +1704,8 @@ impl Projection for SupplierChangeProjection {
             SupplierChangeEvent::DeadlineExpired { .. } => {
                 record.status = "FristAbgelaufen";
             }
-            SupplierChangeEvent::VollzugsmeldungReceived { .. } => {
+            SupplierChangeEvent::AufhebungGesendet(_)
+            | SupplierChangeEvent::VollzugsmeldungReceived { .. } => {
                 // Informational — does not change the status label.
             }
         }
@@ -1552,6 +1754,8 @@ mod tests {
     #[test]
     fn verlauf_states_no_answer_where_none_was_queued() {
         let sent = SupplierChangeEvent::AntwortGesendet {
+            displacements: None,
+            tranche: None,
             confirmation_digest: None,
             response_pid: Some(Pruefidentifikator::new(55_002).unwrap()),
             accepted: true,
@@ -1567,6 +1771,8 @@ mod tests {
             })
         );
         let unsent = SupplierChangeEvent::AntwortGesendet {
+            displacements: None,
+            tranche: None,
             confirmation_digest: None,
             response_pid: None,
             accepted: true,
@@ -1582,7 +1788,9 @@ mod tests {
     fn the_malo_is_occupied_only_while_the_answer_is_owed() {
         use mako_engine::workflow::OccupiesBusinessKey as _;
         let data = InitiatedData {
+            displacements: None,
             lfa_lieferende: None,
+            fixed_term: None,
             location_id: MaLo::new("51238696012"),
             new_supplier: MarktpartnerCode::new("9900000000003"),
             grid_operator: MarktpartnerCode::new("9900357000004"),
@@ -1591,6 +1799,7 @@ mod tests {
             transaktionsgrund: None,
             pruefidentifikator: Pruefidentifikator::const_new(55_001),
             transaktionsgrund_ergaenzung: None,
+            tranchengroesse_prozent: None,
             produktpaket_id: None,
             vorgangsnummer: "V1".to_owned(),
             message_ref: MessageRef::new("M1"),
@@ -1636,6 +1845,7 @@ mod tests {
             receiver: MarktpartnerCode::new("9900357000004"),
             location_id: MaLo::new("51238696012"),
             document_date: "20261001".to_owned(),
+            fixed_term: None,
             process_date: "20261101".to_owned(),
             bilanzierungsgebiet: Some("11YB-TENNET----U".to_owned()),
             bilanzkreis: Some("11XBK-LF-------9".to_owned()),

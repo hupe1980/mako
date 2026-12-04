@@ -258,14 +258,11 @@ pub const MODULE_TABLE: &[ModuleRow] = &[
         ],
         build: || Box::new(mako_wim::WimModule),
     },
-    // GeliGasModule — GeLi Gas 3.0 44001–44024 (incl. the Stornierung it
-    //   shares with WiM Gas) + ORDERS Sperrung Gas 17115–17117 + PARTIN Gas
-    //   37008–37014 + INVOIC 31011 (AWH Rechnung). The gMSB receives one of
-    //   its ORDERS — the GNB's Anfrage Sperrung 17116 — and registers only
-    //   that (`GeliGasModule::register_pids_with_roles`).
+    // A Strom MSB needs only the GeLi Gas reply to its request for a Gas
+    // Messlokation (ORDERS AHB 1.1b ch. 4.1.1.2, p. 10).
     ModuleRow {
         name: "geli-gas",
-        rollen: &[Rolle::LfGas, Rolle::NbGas, Rolle::MsbGas],
+        rollen: &[Rolle::LfGas, Rolle::NbGas, Rolle::MsbGas, Rolle::MsbStrom],
         build: || Box::new(mako_geli_gas::GeliGasModule),
     },
     // GaBiGasModule — INVOIC 31007/31008/31010 + REMADV 33001 +
@@ -350,7 +347,18 @@ pub fn modules_for(rollen: &BTreeSet<Rolle>) -> Vec<Box<dyn mako_engine::builder
     MODULE_TABLE
         .iter()
         .filter(|row| row.rollen.iter().any(|r| rollen.contains(r)))
-        .map(ModuleRow::build)
+        .map(|row| {
+            if row.name == "geli-gas"
+                && ![Rolle::LfGas, Rolle::NbGas, Rolle::MsbGas]
+                    .iter()
+                    .any(|r| rollen.contains(r))
+            {
+                Box::new(mako_geli_gas::geschaeftsdatenanfrage::StromMsbReplies)
+                    as Box<dyn mako_engine::builder::EngineModule>
+            } else {
+                row.build()
+            }
+        })
         .collect()
 }
 
@@ -786,7 +794,7 @@ pub(crate) async fn spawn_workers(cfg: WorkersConfig) -> anyhow::Result<WorkerHa
                         .expect("CedarAuthorizer::unauthenticated is infallible"),
                 ),
                 max_body_bytes: 256 * 1024 * 1024, // 256 MiB — generous but finite
-                partner_store: None,
+                partner_store: Some(Arc::new(cfg.store.as_partner_store())),
                 tenant_id: cfg.tenant_id,
                 // The durable sink, not a log-only one: a self-addressed
                 // message that fails to route is as much a § 147 AO record as
@@ -1134,6 +1142,10 @@ mod tests {
             (
                 "EmobAbmeldungWorkflow::WORKFLOW_NAME",
                 mako_emob::EmobAbmeldungWorkflow::WORKFLOW_NAME,
+            ),
+            (
+                "mako_gpke::generation_assignment::WORKFLOW_NAME",
+                mako_gpke::generation_assignment::WORKFLOW_NAME,
             ),
             (
                 "mako_wim::esa_wertebestellung::WORKFLOW_NAME",

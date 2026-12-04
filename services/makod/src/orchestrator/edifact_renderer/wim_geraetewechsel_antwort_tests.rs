@@ -53,6 +53,7 @@ fn receive_orders(
     let out = W::handle(
         &GeraeteubernahmeState::New,
         GeraeteubernahmeCommand::ReceiveOrders {
+            content_digest: "test-order".into(),
             pid: Pruefidentifikator::new(pid).expect("pid"),
             sender: MarktpartnerCode::new(msbn),
             receiver: MarktpartnerCode::new(msba),
@@ -67,7 +68,7 @@ fn receive_orders(
                     geraetenummern: vec![DeviceId::new("1ESY1161234567")],
                 }
             },
-            document_date: "20261109".to_owned(),
+            document_date: Some("202611090900".into()),
             termin: Some(termin.to_owned()),
             message_ref: MessageRef::new("UNH-17009"),
             orders_nummer: ORDERS_NUMMER.to_owned(),
@@ -114,20 +115,35 @@ fn wire_under(
         pending.payload.clone(),
     );
     msg.format_version = format_version;
-    let rendered = super::render_to_wire_bytes(&msg, &registry).expect("the ORDRSP renders");
+    let rendered = super::render_to_wire_bytes(&msg, &registry).expect("the message renders");
     String::from_utf8(rendered.bytes).expect("utf-8")
 }
 
 /// The profile findings on `text`, judged on today's date as the gate does.
 fn findings(text: &str) -> Vec<String> {
     edi_energy::parse(text.as_bytes())
-        .expect("the ORDRSP parses")
+        .expect("the message parses")
         .validate_on_date(mako_fristen::heute())
         .expect("a profile is registered")
         .errors()
         .iter()
         .map(|e| e.message.to_string())
         .collect()
+}
+
+/// APERAK AHB 1.1 chapter 3, p. 26, names both the delivery and the business document.
+#[test]
+fn the_strom_acknowledgement_identifies_the_received_order() {
+    let (_, entries) = receive(Sparte::Strom, "20261201");
+    let ack = entries
+        .iter()
+        .find(|m| m.message_type.as_ref() == "APERAK")
+        .unwrap();
+    let text = wire(ack, Sparte::Strom);
+    assert!(text.contains("RFF+ACE:UNH-17009'"), "{text}");
+    assert!(text.contains("RFF+AGO:GWA-4711'"), "{text}");
+    assert!(text.contains("DTM+171:202611090900?+00:303'"), "{text}");
+    assert!(findings(&text).is_empty(), "{text}");
 }
 
 /// A Gerätewechseltermin inside the Mindestvorlaufzeit is answered with an
@@ -326,7 +342,7 @@ fn an_ordrsp_renders_in_the_release_of_its_process() {
     assert!(text.contains("UNH+"), "{text}");
     assert!(text.contains(":D:10A:UN:1.4b'"), "{text}");
     let found: Vec<String> = edi_energy::parse(text.as_bytes())
-        .expect("the ORDRSP parses")
+        .expect("the message parses")
         .validate_on_date(time::macros::date!(2026 - 09 - 15))
         .expect("a profile is registered")
         .errors()

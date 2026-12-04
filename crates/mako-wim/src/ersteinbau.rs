@@ -130,6 +130,88 @@ fn latest_information_day(umstellung: time::Date) -> Result<time::Date, Workflow
     })
 }
 
+/// Documented reason for shortening the advance notice (WiM Teil 1, 3.5.2 steps 1, 3 and 4, pp. 61–63).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShortNoticeReason {
+    /// A failed calibration sample obliges the operator to replace the device.
+    NegativeCalibrationSample,
+    /// The installed device is defective.
+    DeviceDefect,
+}
+
+/// The operator's evidence and case-specific dispatch cutoff for a shortened notice.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ShortNotice {
+    /// Published exception that applies to the installation.
+    pub reason: ShortNoticeReason,
+    /// Operator's field report or calibration record for this Messlokation.
+    pub evidence_ref: String,
+    /// Date the triggering defect or failed sample was recorded.
+    pub recorded_on: time::Date,
+    /// Operator's last permitted LF/NB notice day before the planned installation.
+    pub inform_by: time::Date,
+}
+
+impl ShortNotice {
+    /// Validate the evidence as of the original announcement.
+    ///
+    /// # Errors
+    /// Returns an error for an empty reference or a cutoff outside the available advance period.
+    #[must_use = "insufficient evidence holds the notice"]
+    pub fn validate(
+        &self,
+        sent_on: time::Date,
+        installation: time::Date,
+    ) -> Result<(), WorkflowError> {
+        if self.evidence_ref.trim().is_empty()
+            || self.evidence_ref.trim() != self.evidence_ref
+            || self.recorded_on > sent_on
+            || self.inform_by < sent_on
+            || self.inform_by >= installation
+        {
+            return Err(WorkflowError::rejected(
+                "short_notice requires a recorded field report and a dispatch cutoff between the sending day and the installation",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A gMSB field report documenting an unsuccessful visit and continued installation planning
+/// without a failure declaration to LF or NB (WiM Teil 1, Kap. 3.5.2 steps 3/4, 9/10, pp. 62–65).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ContinuedAttempt {
+    /// For wMSB installation, the addressed step-6 failure named in the wMSB's request to continue.
+    pub wmsb_request: Option<WmsbContinuation>,
+    /// Local field report documenting the unsuccessful attempt and the decision to continue.
+    pub field_report: String,
+    /// Date of the unsuccessful installation visit.
+    pub attempted_on: time::Date,
+    /// Revised installation start for the addressed LF/NB notices.
+    pub next_installation: time::Date,
+}
+
+/// A wMSB request to continue after its reported failure (WiM Teil 1, Kap. 3.5.2 steps 3/4, pp. 62–64).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct WmsbContinuation {
+    /// BGM/CNI of the addressed step-6 report.
+    pub failure_reference: IftstaReferenz,
+    /// Reference of the wMSB's affirmative request to continue.
+    pub request_ref: String,
+}
+
+/// The addressed step-6 receipt retained by the gMSB.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct WmsbFailure {
+    /// BGM/CNI of the received IFTSTA 21027.
+    pub reference: IftstaReferenz,
+    /// Published failure reason (IFTSTA AHB 2.1, Kap. 6.4, pp. 24–26).
+    pub reason: String,
+    /// Original Berlin receipt date.
+    pub received_on: time::Date,
+}
+
 /// End of the wMSB answer window, when the original receipt and deadline fit the Berlin calendar.
 #[must_use]
 pub fn antwort_deadline(receipt: time::OffsetDateTime) -> Option<time::OffsetDateTime> {
@@ -201,6 +283,12 @@ pub struct EmpfangeneInformation {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum ErsteinbauEvent {
+    /// The wMSB received the original gMSB request.
+    WmsbDeliveryConfirmed {
+        /// First evidenced physical receipt.
+        #[serde(with = "time::serde::rfc3339")]
+        received_at: time::OffsetDateTime,
+    },
     /// A Vorabinformation arrived — this party is the wMSB and owes an answer.
     VorabinformationEmpfangen {
         /// The Messlokation the gMSB wants to fit an iMS at.
@@ -221,6 +309,8 @@ pub enum ErsteinbauEvent {
     InformationEmpfangen(EmpfangeneInformation),
     /// A Vorabinformation went out — this party is the gMSB.
     VorabinformationGesendet {
+        /// Case evidence when the gMSB shortens the regular notice period.
+        short_notice: Option<ShortNotice>,
         /// The Messlokation.
         melo_id: MeLo,
         /// MP-ID of this party (the grundzuständiger MSB).
@@ -258,7 +348,19 @@ pub enum ErsteinbauEvent {
         message_ref: MessageRef,
     },
     /// The gMSB queued one 21029 per notice recipient in this transaction.
-    MarktpartnerinformationBeauftragt(Marktpartnerinformation),
+    MarktpartnerinformationBeauftragt {
+        /// Preflighted recipients and price reference.
+        information: Marktpartnerinformation,
+        /// Field report for a continued installation attempt.
+        continuation: Option<ContinuedAttempt>,
+    },
+    /// The gMSB received the wMSB’s addressed step-6 failure.
+    WmsbFailureReceived {
+        /// Accepted report and original receipt date.
+        failure: WmsbFailure,
+        /// Protocol receipt.
+        message_ref: MessageRef,
+    },
     /// The rollout failed on site (21027, Kap. 3.5.2 Nr. 6).
     ScheiternGemeldet {
         /// Human-readable reason, for the audit trail.
@@ -281,9 +383,11 @@ pub enum ErsteinbauEvent {
 impl EventPayload for ErsteinbauEvent {
     fn event_type(&self) -> &'static str {
         match self {
-            Self::MarktpartnerinformationBeauftragt(_) => {
+            Self::MarktpartnerinformationBeauftragt { .. } => {
                 "WimErsteinbauMarktpartnerinformationBeauftragt"
             }
+            Self::WmsbDeliveryConfirmed { .. } => "WimErsteinbauWmsbDeliveryConfirmed",
+            Self::WmsbFailureReceived { .. } => "WimErsteinbauWmsbFailureReceived",
             Self::ErneutEmpfangen { .. } => "WimErsteinbauErneutEmpfangen",
             Self::InformationEmpfangen(_) => "WimErsteinbauInformationEmpfangen",
             Self::VorabinformationEmpfangen { .. } => "WimErsteinbauVorabinformationEmpfangen",
@@ -313,6 +417,11 @@ impl EventPayload for ErsteinbauEvent {
             }),
             // The 21027 Scheitermeldung: `MeldeScheitern` always enqueues it
             // to the gMSB, so it leaves this party.
+            Self::WmsbFailureReceived { message_ref, .. } => Some(Verlauf {
+                richtung: Richtung::Eingang,
+                pid: Some(SCHEITERN_PID),
+                message_ref: Some(message_ref.as_str().to_owned()),
+            }),
             Self::ScheiternGemeldet { .. } => Some(Verlauf {
                 richtung: Richtung::Ausgang,
                 pid: None,
@@ -342,7 +451,8 @@ impl EventPayload for ErsteinbauEvent {
                 pid: Some(pruefidentifikator.as_u32()),
                 message_ref: Some(message_ref.as_str().to_owned()),
             }),
-            Self::MarktpartnerinformationBeauftragt(_)
+            Self::WmsbDeliveryConfirmed { .. }
+            | Self::MarktpartnerinformationBeauftragt { .. }
             | Self::Rejected { .. }
             | Self::DeadlineExpired { .. } => None,
         }
@@ -379,6 +489,15 @@ pub enum Seite {
 /// Business data carried from the first event onwards.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ErsteinbauData {
+    /// Confirmed receipt of this sender's announcement by its wMSB.
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub wmsb_received_at: Option<time::OffsetDateTime>,
+    /// wMSB failure received after its A02 decision.
+    pub wmsb_failure: Option<WmsbFailure>,
+    /// Original reason and cutoff for a shortened gMSB notice.
+    pub short_notice: Option<ShortNotice>,
+    /// Last continued installation reported to LF and NB.
+    pub continuation: Option<ContinuedAttempt>,
     /// Whether the gMSB has atomically queued the regular LF/NB notices.
     pub information_beauftragt: bool,
     /// Which side of the Vorgang this party is on.
@@ -397,6 +516,15 @@ pub struct ErsteinbauData {
     /// The received 21029's `BGM` and `CNI`, which the 21030/21031 name in
     /// `SG15 RFF+ACW` / `RFF+ADY` (IFTSTA AHB 2.1 Kap. 6.7, S. 33).
     pub vorabinformation: IftstaReferenz,
+}
+
+impl ErsteinbauData {
+    fn information_cutoff(&self) -> Result<time::Date, WorkflowError> {
+        match &self.short_notice {
+            Some(evidence) => Ok(evidence.inform_by),
+            None => latest_information_day(self.umstellungszeitpunkt),
+        }
+    }
 }
 
 /// State of an Ersteinbau process.
@@ -474,7 +602,7 @@ impl ErsteinbauState {
         !matches!(self, Self::Rejected { .. })
     }
 
-    /// Last regular LF/NB sending day for this Vorgang's recorded Umstellungszeitpunkt.
+    /// Last LF/NB sending day under this Vorgang's recorded notice conditions.
     ///
     /// # Errors
     /// Returns an error when no notice is pending or the cutoff is outside the calendar.
@@ -483,7 +611,83 @@ impl ErsteinbauState {
         let data = self.offen().pending_information().ok_or_else(|| {
             WorkflowError::invalid_state("pending market partner notices", self.label())
         })?;
-        latest_information_day(data.umstellungszeitpunkt)
+        data.information_cutoff()
+    }
+
+    /// Original announcement eligible to continue after the gMSB visit or an addressed wMSB failure.
+    #[must_use]
+    pub fn notified_installation(&self) -> Option<&ErsteinbauData> {
+        match self.offen() {
+            Self::Eigenausbau(data)
+                if data.seite == Seite::Gmsb
+                    && data.information_beauftragt
+                    && data.wmsb_failure.is_some() =>
+            {
+                Some(data)
+            }
+            Self::Zugestimmt(data) if data.seite == Seite::Gmsb && data.information_beauftragt => {
+                Some(data)
+            }
+            _ => None,
+        }
+    }
+
+    /// Validate the visit against the last announced installation and retain the original eight-week limit.
+    ///
+    /// # Errors
+    /// Returns an error for an unreported installation or an inconsistent field report.
+    #[must_use = "check the notice window before dispatch"]
+    pub fn continued_information_deadline(
+        &self,
+        evidence: &ContinuedAttempt,
+        sent_on: time::Date,
+    ) -> Result<time::Date, WorkflowError> {
+        let data = self
+            .notified_installation()
+            .ok_or_else(|| WorkflowError::invalid_state("notified installation", self.label()))?;
+        match (&data.wmsb_failure, &evidence.wmsb_request) {
+            (None, None) => {}
+            (Some(failure), Some(request))
+                if failure.reference == request.failure_reference
+                    && failure.received_on <= sent_on
+                    && evidence.attempted_on <= failure.received_on
+                    && !request.request_ref.trim().is_empty()
+                    && request.request_ref.trim() == request.request_ref
+                    && data
+                        .continuation
+                        .as_ref()
+                        .and_then(|last| last.wmsb_request.as_ref())
+                        .is_none_or(|last| last.failure_reference != request.failure_reference) => {
+            }
+            _ => {
+                return Err(WorkflowError::rejected(
+                    "the wMSB continuation request must name its recorded 21027",
+                ));
+            }
+        }
+        let planned = data
+            .continuation
+            .as_ref()
+            .map_or(data.umstellungszeitpunkt, |last| last.next_installation);
+        if evidence.field_report.trim().is_empty()
+            || evidence.field_report.trim() != evidence.field_report
+            || evidence.attempted_on < planned
+            || evidence.attempted_on > sent_on
+            || evidence.next_installation <= sent_on
+            || data
+                .continuation
+                .as_ref()
+                .is_some_and(|last| last.field_report == evidence.field_report)
+        {
+            return Err(WorkflowError::rejected(
+                "the continuation needs a new field report for an unsuccessful planned visit and a later installation date",
+            ));
+        }
+        data.umstellungszeitpunkt
+            .checked_add(time::Duration::weeks(8))
+            .ok_or_else(|| {
+                WorkflowError::rejected("continuation cutoff outside the supported calendar")
+            })
     }
 
     /// Stable label for the current variant.
@@ -549,6 +753,15 @@ impl mako_engine::workflow::OccupiesBusinessKey for ErsteinbauState {
 /// Commands for the Ersteinbau workflow.
 #[derive(Clone)]
 pub enum ErsteinbauCommand {
+    /// Record the verified delivery of the original request.
+    ConfirmWmsbDelivery {
+        /// Original announcement document number.
+        document: MessageRef,
+        /// Recipient named by the delivery evidence.
+        recipient: MarktpartnerCode,
+        /// First confirmed receipt.
+        received_at: time::OffsetDateTime,
+    },
     /// Inbound IFTSTA 21029 from the gMSB, addressed by the recipient MP-ID.
     ReceiveVorabinformation {
         /// Must be [`VORABINFORMATION_PID`].
@@ -579,6 +792,10 @@ pub enum ErsteinbauCommand {
     /// `mako_fristen::vorlauf::vorlauf("wim.vorabinformation-ersteinbau-ims")`;
     /// a workflow cannot know today's date.
     SendVorabinformation {
+        /// Berlin sending date captured at the command boundary.
+        sent_on: time::Date,
+        /// Case evidence when the gMSB shortens the regular notice period.
+        short_notice: Option<ShortNotice>,
         /// MP-ID of this party.
         gmsb: MarktpartnerCode,
         /// MP-ID of the wettbewerblicher MSB.
@@ -617,12 +834,27 @@ pub enum ErsteinbauCommand {
     },
     /// Queue the gMSB's LF and NB notices for the approved regular new start.
     InformiereMarktpartner {
+        /// Evidence for a subsequent installation attempt.
+        continuation: Option<ContinuedAttempt>,
         /// gMSB issuing the command.
         gmsb: MarktpartnerCode,
         /// Marktd's recipients and the operator's LF price reference.
         information: Marktpartnerinformation,
         /// Berlin date when the operator requests dispatch.
         versandtag: time::Date,
+    },
+    /// Receive the failure of the wMSB's announced Eigenausbau.
+    ReceiveWmsbFailure {
+        /// gMSB addressed by NAD+MR.
+        gmsb: MarktpartnerCode,
+        /// wMSB named by NAD+MS.
+        wmsb: MarktpartnerCode,
+        /// Messlokation named by LOC+172.
+        melo: MeLo,
+        /// Received BGM/CNI, reason and Berlin receipt day.
+        failure: WmsbFailure,
+        /// Protocol receipt.
+        message_ref: MessageRef,
     },
     /// The rollout failed on site — IFTSTA 21027 (Kap. 3.5.2 Nr. 6).
     MeldeScheitern {
@@ -682,7 +914,9 @@ fn antwort_pid(
 /// (`Angekuendigt`).
 fn window_open(label: &str, state: &ErsteinbauState) -> bool {
     match label {
-        ANTWORT_WINDOW_LABEL => matches!(state, ErsteinbauState::Angekuendigt(_)),
+        ANTWORT_WINDOW_LABEL => {
+            matches!(state, ErsteinbauState::Angekuendigt(data) if data.seite == Seite::Wmsb || data.wmsb_received_at.is_some())
+        }
         INFORMATION_WINDOW_LABEL => state.pending_information().is_some(),
         _ => false,
     }
@@ -695,6 +929,7 @@ impl Workflow for WimErsteinbauWorkflow {
 
     const DEADLINE_LABELS: &'static [&'static str] =
         &[ANTWORT_WINDOW_LABEL, INFORMATION_WINDOW_LABEL];
+    const FRIST_LABELS: &'static [&'static str] = Self::DEADLINE_LABELS;
 
     fn on_deadline(
         deadline: &mako_engine::deadline::Deadline,
@@ -707,6 +942,14 @@ impl Workflow for WimErsteinbauWorkflow {
     }
 
     fn apply(state: Self::State, event: &Self::Event) -> Self::State {
+        if matches!(event, ErsteinbauEvent::WmsbDeliveryConfirmed { .. })
+            && let ErsteinbauState::FristAbgelaufen { label, offen } = state
+        {
+            return ErsteinbauState::FristAbgelaufen {
+                label,
+                offen: Box::new(Self::apply(*offen, event)),
+            };
+        }
         // A lapsed window leaves the process waiting where it was; the next
         // event moves it on from there.
         let state = match state {
@@ -719,13 +962,27 @@ impl Workflow for WimErsteinbauWorkflow {
         };
         match event {
             ErsteinbauEvent::ErneutEmpfangen { .. } => state,
-            ErsteinbauEvent::MarktpartnerinformationBeauftragt(_) => {
+            ErsteinbauEvent::WmsbDeliveryConfirmed { received_at } => {
+                let mut state = state;
+                match &mut state {
+                    ErsteinbauState::Angekuendigt(data)
+                    | ErsteinbauState::Zugestimmt(data)
+                    | ErsteinbauState::Eigenausbau(data)
+                    | ErsteinbauState::Abgelehnt { daten: data, .. } => {
+                        data.wmsb_received_at = Some(*received_at);
+                    }
+                    _ => {}
+                }
+                state
+            }
+            ErsteinbauEvent::MarktpartnerinformationBeauftragt { continuation, .. } => {
                 let mut state = state;
                 match &mut state {
                     ErsteinbauState::Zugestimmt(d)
                     | ErsteinbauState::Eigenausbau(d)
                     | ErsteinbauState::Abgelehnt { daten: d, .. } => {
                         d.information_beauftragt = true;
+                        d.continuation.clone_from(continuation);
                     }
                     _ => {}
                 }
@@ -742,7 +999,11 @@ impl Workflow for WimErsteinbauWorkflow {
                 message_ref,
                 referenz,
             } => ErsteinbauState::Angekuendigt(ErsteinbauData {
+                wmsb_received_at: None,
                 information_beauftragt: false,
+                wmsb_failure: None,
+                continuation: None,
+                short_notice: None,
                 vorabinformation: referenz.clone(),
                 seite: Seite::Wmsb,
                 melo_id: melo_id.clone(),
@@ -752,13 +1013,18 @@ impl Workflow for WimErsteinbauWorkflow {
                 message_ref: message_ref.clone(),
             }),
             ErsteinbauEvent::VorabinformationGesendet {
+                short_notice,
                 melo_id,
                 wmsb,
                 umstellungszeitpunkt,
                 message_ref,
                 gmsb,
             } => ErsteinbauState::Angekuendigt(ErsteinbauData {
+                wmsb_received_at: None,
                 information_beauftragt: false,
+                wmsb_failure: None,
+                continuation: None,
+                short_notice: short_notice.clone(),
                 vorabinformation: IftstaReferenz {
                     dokumentennummer: message_ref.as_str().into(),
                     vorgangsnummer: "1".into(),
@@ -797,6 +1063,13 @@ impl Workflow for WimErsteinbauWorkflow {
                 }
                 other => other,
             },
+            ErsteinbauEvent::WmsbFailureReceived { failure, .. } => match state {
+                ErsteinbauState::Eigenausbau(mut data) => {
+                    data.wmsb_failure = Some(failure.clone());
+                    ErsteinbauState::Eigenausbau(data)
+                }
+                other => other,
+            },
             ErsteinbauEvent::ScheiternGemeldet { reason } => match state {
                 ErsteinbauState::Eigenausbau(daten) => ErsteinbauState::Gescheitert {
                     daten,
@@ -829,6 +1102,61 @@ impl Workflow for WimErsteinbauWorkflow {
         let lapsed = state;
         let state = state.offen();
         match command {
+            ErsteinbauCommand::ConfirmWmsbDelivery {
+                document,
+                recipient,
+                received_at,
+            } => {
+                let data = match state {
+                    ErsteinbauState::Angekuendigt(data)
+                    | ErsteinbauState::Zugestimmt(data)
+                    | ErsteinbauState::Eigenausbau(data)
+                    | ErsteinbauState::Abgelehnt { daten: data, .. } => data,
+                    _ => {
+                        return Err(WorkflowError::invalid_state(
+                            "addressed gMSB announcement",
+                            state.label(),
+                        ));
+                    }
+                };
+                if data.seite != Seite::Gmsb
+                    || data.wmsb != recipient
+                    || data.message_ref != document
+                {
+                    return Err(WorkflowError::rejected(
+                        "delivery does not identify this wMSB announcement",
+                    ));
+                }
+                if let Some(first) = data.wmsb_received_at {
+                    return if first == received_at {
+                        Ok(vec![].into())
+                    } else {
+                        Err(WorkflowError::rejected(
+                            "the wMSB receipt is already anchored",
+                        ))
+                    };
+                }
+                let deadlines = if matches!(state, ErsteinbauState::Angekuendigt(_)) {
+                    vec![mako_engine::workflow::PendingDeadline::new(
+                        ANTWORT_WINDOW_LABEL,
+                        antwort_deadline(received_at).ok_or_else(|| {
+                            WorkflowError::rejected("unsupported wMSB receipt date")
+                        })?,
+                    )]
+                } else {
+                    vec![]
+                };
+                let notice = PendingOutbox::new("ProcessDelivered", "", serde_json::json!({
+                    "pid": VORABINFORMATION_PID, "melo_id": data.melo_id, "own_mp_id": data.gmsb,
+                    "partner_mp_id": recipient, "empfaengerrolle": "MSB", "own_role": "MSB",
+                    "answer_context": "expected", "sparte": "STROM", "document_number": document,
+                })).caused_by(0);
+                Ok(WorkflowOutput::with_outbox_and_deadlines(
+                    vec![ErsteinbauEvent::WmsbDeliveryConfirmed { received_at }],
+                    vec![notice],
+                    deadlines,
+                ))
+            }
             ErsteinbauCommand::ReceiveVorabinformation {
                 pid,
                 gmsb,
@@ -939,6 +1267,8 @@ impl Workflow for WimErsteinbauWorkflow {
             }
 
             ErsteinbauCommand::SendVorabinformation {
+                short_notice,
+                sent_on,
                 gmsb,
                 wmsb,
                 melo_id,
@@ -952,6 +1282,9 @@ impl Workflow for WimErsteinbauWorkflow {
                     return Err(WorkflowError::rejected(
                         "the gMSB and wMSB need distinct MP-IDs",
                     ));
+                }
+                if let Some(evidence) = &short_notice {
+                    evidence.validate(sent_on, umstellungszeitpunkt)?;
                 }
                 let payload = IftstaPayload {
                     pid: VORABINFORMATION_PID,
@@ -969,6 +1302,7 @@ impl Workflow for WimErsteinbauWorkflow {
                 })).caused_by(0);
                 Ok(WorkflowOutput::with_outbox(
                     vec![ErsteinbauEvent::VorabinformationGesendet {
+                        short_notice,
                         melo_id,
                         gmsb,
                         wmsb: wmsb.clone(),
@@ -1095,7 +1429,7 @@ impl Workflow for WimErsteinbauWorkflow {
                     "antwortcode": code.code, "codeliste": ERSTEINBAU_EBD,
                 })).caused_by(0);
                 if antwort_code != "A01" {
-                    let due = latest_information_day(data.umstellungszeitpunkt)?;
+                    let due = data.information_cutoff()?;
                     return Ok(WorkflowOutput::with_outbox_and_deadline(
                         vec![event],
                         vec![answered],
@@ -1109,15 +1443,25 @@ impl Workflow for WimErsteinbauWorkflow {
             }
 
             ErsteinbauCommand::InformiereMarktpartner {
+                continuation,
                 gmsb,
                 information,
                 versandtag,
             } => {
-                let Some(data) = state.pending_information() else {
-                    return Err(WorkflowError::invalid_state(
-                        "pending market partner notices",
-                        state.label(),
-                    ));
+                let (data, cutoff, planned) = if let Some(evidence) = &continuation {
+                    let cutoff = state.continued_information_deadline(evidence, versandtag)?;
+                    let data = state
+                        .notified_installation()
+                        .ok_or_else(|| WorkflowError::rejected("no notified installation"))?;
+                    (data, cutoff, evidence.next_installation)
+                } else {
+                    let data = state.pending_information().ok_or_else(|| {
+                        WorkflowError::invalid_state(
+                            "pending market partner notices",
+                            state.label(),
+                        )
+                    })?;
+                    (data, data.information_cutoff()?, data.umstellungszeitpunkt)
                 };
                 if data.seite != Seite::Gmsb
                     || gmsb != data.gmsb
@@ -1127,7 +1471,6 @@ impl Workflow for WimErsteinbauWorkflow {
                         "the announcing gMSB and current LF are required",
                     ));
                 }
-                let cutoff = latest_information_day(data.umstellungszeitpunkt)?;
                 if versandtag > cutoff {
                     return Err(WorkflowError::rejected(format!(
                         "the LF/NB information for the recorded Umstellungszeitpunkt {} was due on {cutoff}",
@@ -1140,7 +1483,7 @@ impl Workflow for WimErsteinbauWorkflow {
                         sender: Some(gmsb.as_str().to_owned()),
                         receiver: Some(receiver.as_str().to_owned()),
                         melo: Some(data.melo_id.as_str().to_owned()),
-                        umstellungszeitpunkt: Some(edifact_date(data.umstellungszeitpunkt)),
+                        umstellungszeitpunkt: Some(edifact_date(planned)),
                         malo: lf.then(|| information.malo.as_str().to_owned()),
                         preisreferenz: lf.then(|| information.preisreferenz.clone()),
                         ..Default::default()
@@ -1153,14 +1496,61 @@ impl Workflow for WimErsteinbauWorkflow {
                 })).caused_by(0);
                 let outbox = std::iter::once(notice(&information.nb, false))
                     .chain(information.lieferanten.iter().map(|lf| notice(lf, true)))
-                    .chain(std::iter::once(completed))
+                    .chain(continuation.is_none().then_some(completed))
                     .collect();
                 Ok(WorkflowOutput::with_outbox(
-                    vec![ErsteinbauEvent::MarktpartnerinformationBeauftragt(
+                    vec![ErsteinbauEvent::MarktpartnerinformationBeauftragt {
                         information,
-                    )],
+                        continuation,
+                    }],
                     outbox,
                 ))
+            }
+
+            ErsteinbauCommand::ReceiveWmsbFailure {
+                gmsb,
+                wmsb,
+                melo,
+                failure,
+                message_ref,
+            } => {
+                let ErsteinbauState::Eigenausbau(data) = state else {
+                    return Err(WorkflowError::invalid_state(
+                        "A02 Eigenausbau",
+                        state.label(),
+                    ));
+                };
+                if data.seite != Seite::Gmsb
+                    || data.gmsb != gmsb
+                    || data.wmsb != wmsb
+                    || data.melo_id != melo
+                    || !SCHEITERN_GRUENDE.contains(&failure.reason.as_str())
+                    || failure.reference.dokumentennummer.is_empty()
+                    || failure.reference.vorgangsnummer.is_empty()
+                {
+                    return Err(WorkflowError::rejected(
+                        "the wMSB failure must address the gMSB and identify the original installation",
+                    ));
+                }
+                if let Some(recorded) = &data.wmsb_failure {
+                    if recorded.reference == failure.reference && recorded.reason == failure.reason
+                    {
+                        return Ok(vec![ErsteinbauEvent::ErneutEmpfangen {
+                            pruefidentifikator: Pruefidentifikator::new(SCHEITERN_PID)
+                                .map_err(WorkflowError::rejected)?,
+                            message_ref,
+                        }]
+                        .into());
+                    }
+                    return Err(WorkflowError::rejected(
+                        "a different wMSB failure is already recorded",
+                    ));
+                }
+                Ok(vec![ErsteinbauEvent::WmsbFailureReceived {
+                    failure,
+                    message_ref,
+                }]
+                .into())
             }
 
             ErsteinbauCommand::MeldeScheitern {
@@ -1293,8 +1683,10 @@ impl Projection for ErsteinbauProjection {
             .entry(envelope.stream_id.as_str().to_owned())
             .or_default();
         match event {
-            ErsteinbauEvent::ErneutEmpfangen { .. } => {}
-            ErsteinbauEvent::MarktpartnerinformationBeauftragt(_) => {
+            ErsteinbauEvent::WmsbDeliveryConfirmed { .. }
+            | ErsteinbauEvent::ErneutEmpfangen { .. }
+            | ErsteinbauEvent::WmsbFailureReceived { .. } => {}
+            ErsteinbauEvent::MarktpartnerinformationBeauftragt { .. } => {
                 record.information_beauftragt = true;
             }
             ErsteinbauEvent::InformationEmpfangen(EmpfangeneInformation { melo_id, .. }) => {
@@ -1567,6 +1959,8 @@ mod tests {
         let out = WimErsteinbauWorkflow::handle(
             &ErsteinbauState::New,
             ErsteinbauCommand::SendVorabinformation {
+                short_notice: None,
+                sent_on: time::macros::date!(2026 - 01 - 01),
                 gmsb: mp("9900000000001"),
                 wmsb: mp("9900000000003"),
                 melo_id: melo(),
@@ -1578,6 +1972,64 @@ mod tests {
         out.events
             .iter()
             .fold(ErsteinbauState::New, WimErsteinbauWorkflow::apply)
+    }
+
+    #[test]
+    fn shortened_advance_keeps_the_recorded_lf_nb_cutoff_after_the_wmsb_reply() {
+        use time::macros::date;
+        let sent_on = date!(2027 - 02 - 26);
+        let cutoff = date!(2027 - 03 - 03);
+        for reason in [
+            ShortNoticeReason::DeviceDefect,
+            ShortNoticeReason::NegativeCalibrationSample,
+        ] {
+            let open = WimErsteinbauWorkflow::handle(
+                &ErsteinbauState::New,
+                ErsteinbauCommand::SendVorabinformation {
+                    sent_on,
+                    short_notice: Some(ShortNotice {
+                        reason,
+                        evidence_ref: "report-17".into(),
+                        recorded_on: sent_on,
+                        inform_by: cutoff,
+                    }),
+                    gmsb: mp("9900000000001"),
+                    wmsb: mp("9900000000003"),
+                    melo_id: melo(),
+                    umstellungszeitpunkt: date!(2027 - 03 - 05),
+                    message_ref: MessageRef::new("OUT-1"),
+                },
+            )
+            .unwrap();
+            let open = open
+                .events
+                .iter()
+                .fold(ErsteinbauState::New, WimErsteinbauWorkflow::apply);
+            let accepted = WimErsteinbauWorkflow::handle(
+                &open,
+                ErsteinbauCommand::ReceiveAntwort {
+                    referenz: IftstaReferenz {
+                        dokumentennummer: "OUT-1".into(),
+                        vorgangsnummer: "1".into(),
+                    },
+                    wmsb: mp("9900000000003"),
+                    gmsb: mp("9900000000001"),
+                    pid: Pruefidentifikator::new(ZUSTIMMUNG_PID).unwrap(),
+                    antwort_code: "A03".into(),
+                    message_ref: MessageRef::new("ANSWER"),
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                mako_fristen::berlin_date(accepted.deadlines[0].due_at),
+                cutoff
+            );
+            let state = accepted
+                .events
+                .iter()
+                .fold(open, WimErsteinbauWorkflow::apply);
+            assert_eq!(state.information_deadline().unwrap(), cutoff);
+        }
     }
 
     #[test]
@@ -1619,6 +2071,7 @@ mod tests {
             assert_eq!(answer.deadlines.len(), usize::from(code != "A01"), "{code}");
             assert_eq!(window_open(INFORMATION_WINDOW_LABEL, &state), code != "A01");
             let send = ErsteinbauCommand::InformiereMarktpartner {
+                continuation: None,
                 gmsb: mp("9900000000001"),
                 versandtag: time::macros::date!(2026 - 09 - 01),
                 information: Marktpartnerinformation {

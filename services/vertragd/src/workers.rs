@@ -210,8 +210,13 @@ pub async fn preisanpassung(pool: &PgPool, cfg: &VertragdConfig) -> anyhow::Resu
                 "vertragd: die § 41 Abs. 5 Preisänderungsanzeige konnte nicht erstellt werden"
             );
             // committed apart: records a failed attempt; the notice stays owed.
-            if let Err(e) =
-                pg::produkte::record_notif_failure(pool, row.slice_id, &e.to_string()).await
+            if let Err(e) = pg::produkte::record_notif_failure(
+                pool,
+                row.slice_id,
+                row.notice_id,
+                &e.to_string(),
+            )
+            .await
             {
                 tracing::error!(slice_id = %row.slice_id, error = %e, "vertragd: could not record the failed notice attempt");
             }
@@ -220,25 +225,10 @@ pub async fn preisanpassung(pool: &PgPool, cfg: &VertragdConfig) -> anyhow::Resu
     Ok(())
 }
 
-/// Announce one scheduled price change, and record that it was announced.
+/// Commit one revision's operational notice and delivery flag together.
+/// A required letter is issued first with the revision's retry key. Without
+/// outputd the ERP composes the customer notice from the event.
 ///
-/// The order is the whole point. The document is issued first, and only then do
-/// the CloudEvent and the `preisanpassung_notif_sent` flag commit together — so
-/// the flag never claims a notice that does not exist. Re-running after a crash
-/// between the two re-issues the document, which `outputd` answers with the one
-/// it already recorded for this slice.
-///
-/// Where no `outputd` is configured the CloudEvent *is* the notice: it carries
-/// the Anlass, whatever Umfang was scheduled and the Sonderkündigungsrecht, an
-/// ERP composes the letter from its own price sheets, and the outbox guarantees
-/// delivery.
-///
-/// # Errors
-///
-/// Every reason the notice cannot be made valid on the channel this deployment
-/// uses — for a rendered document: no announced Umfang, no addressee, no
-/// configured declarant, a renderer that refused. The caller records it against
-/// the slice and the next run tries again.
 async fn kuendige_preisaenderung_an(
     pool: &PgPool,
     cfg: &VertragdConfig,
@@ -251,17 +241,6 @@ async fn kuendige_preisaenderung_an(
 
     let vorlauf_tage = (row.wirksam_ab - today).whole_days();
     let frist_gewahrt = regime.frist.gewahrt(today, row.wirksam_ab);
-    if !frist_gewahrt {
-        // The API refuses a Wirksamkeit this close, so reaching here means the
-        // slice was written around that guard. Say so loudly — a notice that is
-        // late is a breach, not a warning.
-        tracing::error!(
-            komp_id = %row.komp_id, vorlauf_tage, erforderlich = %regime.bezeichnung,
-            rechtsgrundlage = regime.rechtsgrundlage,
-            "vertragd: Preisänderungsanzeige verspätet — die gesetzliche Frist ist nicht gewahrt"
-        );
-    }
-
     // § 41 Abs. 5 Satz 3 EnWG: the notice states the Umfang of the change.
     // Whoever composes the notice owes that — which is this service where it
     // renders the document, and the ERP where the CloudEvent is the notice.
@@ -273,7 +252,24 @@ async fn kuendige_preisaenderung_an(
         .map_err(|e| anyhow::anyhow!("angekuendigte_preise sind keine Preiszeilen: {e}"))?
         .unwrap_or_default();
 
-    let document_id = match outputd {
+    let pass_through = crate::dokumente::pass_through(&positionen).map_err(anyhow::Error::msg)?;
+    if pass_through.is_empty() && !frist_gewahrt {
+        // The API refuses a Wirksamkeit this close, so reaching here means the
+        // slice was written around that guard. Say so loudly — a notice that is
+        // late is a breach, not a warning.
+        tracing::error!(
+            komp_id = %row.komp_id, vorlauf_tage, erforderlich = %regime.bezeichnung,
+            rechtsgrundlage = regime.rechtsgrundlage,
+            "vertragd: Preisänderungsanzeige verspätet — die gesetzliche Frist ist nicht gewahrt"
+        );
+    }
+
+    let mut tx = pool.begin().await?;
+    if !pg::produkte::claim_notice(&mut tx, row.notice_id, row.slice_id).await? {
+        return Ok(());
+    }
+
+    let document_id = match outputd.filter(|_| pass_through.is_empty()) {
         Some(client) => {
             // The lines are the page's content: a rendered notice that states
             // no Umfang is not a Preisänderungsanzeige, so nothing goes out and
@@ -287,18 +283,29 @@ async fn kuendige_preisaenderung_an(
                  Preisänderungsanzeige erstellen"
             );
             Some(
-                issue_preisanpassung_document(pool, cfg, client, row, regime, positionen.clone())
-                    .await?,
+                issue_preisanpassung_document(
+                    &mut tx,
+                    cfg,
+                    client,
+                    row,
+                    regime,
+                    positionen.clone(),
+                )
+                .await?,
             )
         }
         None => None,
     };
 
-    let mut tx = pool.begin().await?;
-    let ce = events::typed_event(
-        row.vertrag_id,
+    let owes_notice = pass_through.is_empty();
+    let ce = events::notice_event(
+        &mut tx,
         &cfg.tenant,
-        &events::PreisaenderungAnkuendigung {
+        row.vertrag_id,
+        row.wirksam_ab,
+        Some((&row.sparte, row.malo_id.as_deref())),
+        pass_through,
+        events::PreisaenderungAnkuendigung {
             vertrag_id: row.vertrag_id,
             customer_id: row.customer_id,
             komp_id: row.komp_id,
@@ -308,24 +315,39 @@ async fn kuendige_preisaenderung_an(
             new_product_code: row.neues_produkt.clone(),
             wirksamkeit: row.wirksam_ab.to_string(),
             vorlauf_tage,
-            erforderliche_frist: regime.bezeichnung.clone(),
-            fruehestens_wirksam: regime.fruehestens_wirksam(today).to_string(),
-            frist_gewahrt,
-            rechtsgrundlage: regime.rechtsgrundlage,
+            erforderliche_frist: if owes_notice {
+                regime.bezeichnung.clone()
+            } else {
+                "keine".into()
+            },
+            fruehestens_wirksam: if owes_notice {
+                regime.fruehestens_wirksam(today)
+            } else {
+                today
+            }
+            .to_string(),
+            frist_gewahrt: !owes_notice || frist_gewahrt,
+            rechtsgrundlage: if owes_notice {
+                regime.rechtsgrundlage
+            } else {
+                "§ 41 Abs. 6 EnWG"
+            },
             dokument_id: document_id,
             anlass: row.grund.clone(),
             umfang_vollstaendig: !positionen.is_empty(),
             umfang: positionen,
-            sonderkuendigungsrecht: events::Sonderkuendigungsrecht::zum(row.wirksam_ab),
+            sonderkuendigungsrecht: if owes_notice {
+                events::Sonderkuendigungsrecht::zum(row.wirksam_ab)
+            } else {
+                events::Sonderkuendigungsrecht::Keines { besteht: false }
+            },
         },
-    )?;
+    )
+    .await?;
     mako_service::outbox::enqueue(&mut tx, &ce).await?;
     if let Some(document_id) = document_id {
         pg::produkte::mark_dokument(&mut *tx, row.slice_id, document_id).await?;
     }
-    // Marked in the same transaction as the notice that has now been issued:
-    // the document exists, the event is in the outbox and will be delivered.
-    pg::produkte::mark_notif_sent(&mut *tx, row.slice_id).await?;
     tx.commit().await?;
 
     tracing::info!(
@@ -350,7 +372,7 @@ async fn kuendige_preisaenderung_an(
 /// Each says what is missing, because "the notice did not go out" has to be
 /// answerable without reading code.
 async fn issue_preisanpassung_document(
-    pool: &PgPool,
+    conn: &mut sqlx::PgConnection,
     cfg: &VertragdConfig,
     outputd: &crate::dokumente::OutputdClient,
     row: &pg::AnzupassenderPreis,
@@ -371,7 +393,7 @@ async fn issue_preisanpassung_document(
     };
     // The notice belongs to this contract's customer even if another supply
     // currently serves the same MaLo.
-    let Some(buyer) = pg::fetch_kunde(pool, row.customer_id, &cfg.tenant)
+    let Some(buyer) = pg::fetch_kunde(conn, row.customer_id, &cfg.tenant)
         .await?
         .map(pg::rechnungsempfaenger_of)
     else {
@@ -438,7 +460,7 @@ async fn issue_preisanpassung_document(
     let issued = outputd
         .issue_preisanpassung(
             &view,
-            &row.slice_id.to_string(),
+            &row.notice_id.to_string(),
             Some(malo_id),
             &channels,
             row.wirksam_ab,
@@ -466,10 +488,18 @@ pub async fn auto_renewal(pool: &PgPool, cfg: &VertragdConfig) -> anyhow::Result
             today,
         );
         let mut tx = pool.begin().await?;
-        let ce = events::typed_event(
-            row.id,
+        let effective = row
+            .vertragsende
+            .next_day()
+            .ok_or_else(|| anyhow::anyhow!("renewal date exceeds supported range"))?;
+        let ce = events::notice_event(
+            &mut tx,
             &cfg.tenant,
-            &events::AutoerneuerungAnkuendigung {
+            row.id,
+            effective,
+            None,
+            Vec::new(),
+            events::AutoerneuerungAnkuendigung {
                 vertrag_id: row.id,
                 vertrags_nr: row.vertrags_nr,
                 customer_id: row.customer_id,
@@ -486,7 +516,8 @@ pub async fn auto_renewal(pool: &PgPool, cfg: &VertragdConfig) -> anyhow::Result
                 },
                 kuendigungsfrist_monate: row.kuendigungsfrist_monate,
             },
-        )?;
+        )
+        .await?;
         mako_service::outbox::enqueue(&mut tx, &ce).await?;
         // The notice is due once per term, and the flag is what keeps a daily
         // run from re-deriving it: it commits with the notice it records.
@@ -527,10 +558,7 @@ pub async fn ablauf(pool: &PgPool, cfg: &VertragdConfig) -> anyhow::Result<()> {
     for supply in closed {
         let id = supply.id.to_string();
         let ce = events::typed_event(supply.id, &cfg.tenant, &events::SupplyEnded::new(supply)?)?
-            .extension("partitionkey", id)
-            .extension("dataclassification", "confidential")
-            .extension("dataregulation", "GDPR")
-            .extension("datacategory", "standard");
+            .with_partition_key(id);
         mako_service::outbox::enqueue(&mut tx, &ce).await?;
     }
     tx.commit().await?;
@@ -547,22 +575,34 @@ pub async fn ablauf(pool: &PgPool, cfg: &VertragdConfig) -> anyhow::Result<()> {
     tracing::info!(count = rows.len(), "vertragd: Ablauf-Ankündigungen");
     for row in &rows {
         let mut tx = pool.begin().await?;
-        let ce = events::typed_event(
-            row.id,
-            &cfg.tenant,
-            &events::AblaufAnkuendigung {
-                vertrag_id: row.id,
-                vertrags_nr: row.vertrags_nr.clone(),
-                customer_id: row.customer_id,
-                vertragsart: row.vertragsart.clone(),
-                vertragsende: row.vertragsende.map(|d| d.to_string()),
-                preisgarantie_bis: row.preisgarantie_bis.map(|d| d.to_string()),
-                faellig_am: row.faellig_am.to_string(),
-                auto_renewal: row.auto_renewal,
-                kundentyp: row.kundentyp.clone(),
-                standort_bezeichnung: row.standort_bezeichnung.clone(),
-            },
-        )?;
+        let fact = events::AblaufAnkuendigung {
+            vertrag_id: row.id,
+            vertrags_nr: row.vertrags_nr.clone(),
+            customer_id: row.customer_id,
+            vertragsart: row.vertragsart.clone(),
+            vertragsende: row.vertragsende.map(|d| d.to_string()),
+            preisgarantie_bis: row.preisgarantie_bis.map(|d| d.to_string()),
+            faellig_am: row.faellig_am.to_string(),
+            auto_renewal: row.auto_renewal,
+            kundentyp: row.kundentyp.clone(),
+            standort_bezeichnung: row.standort_bezeichnung.clone(),
+        };
+        let ce = if row.vertragsende == Some(row.faellig_am)
+            && (!row.auto_renewal || row.status == "GEKÜNDIGT")
+        {
+            events::notice_event(
+                &mut tx,
+                &cfg.tenant,
+                row.id,
+                row.faellig_am,
+                None,
+                Vec::new(),
+                fact,
+            )
+            .await?
+        } else {
+            events::typed_event(row.id, &cfg.tenant, &events::ExpiryNotice::Local(fact))?
+        };
         mako_service::outbox::enqueue(&mut tx, &ce).await?;
         pg::mark_ablauf_notified(&mut *tx, row.id, row.faellig_am).await?;
         tx.commit().await?;

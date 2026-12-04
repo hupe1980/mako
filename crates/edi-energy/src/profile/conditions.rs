@@ -335,15 +335,25 @@ impl Expr {
         &self,
         oracle: &mut dyn FnMut(&str) -> Result<Truth, EvalError>,
     ) -> Result<Truth, EvalError> {
-        match self {
-            Expr::Cond(c) => oracle(c),
+        self.eval_recording(&mut Vec::<()>::new(), &mut |id, _| oracle(id))
+    }
+
+    /// Keep causes only from branches whose unknown value survives the enclosing operator.
+    pub(super) fn eval_recording<T>(
+        &self,
+        causes: &mut Vec<T>,
+        oracle: &mut impl FnMut(&str, &mut Vec<T>) -> Result<Truth, EvalError>,
+    ) -> Result<Truth, EvalError> {
+        let start = causes.len();
+        let result = match self {
+            Expr::Cond(c) => oracle(c, causes),
             // Kap. 6.4.6: a Formatbedingung stands before the Voraussetzungen
             // it applies under, and contributes nothing to whether the place
             // is required — the same reading `∧` gives a neutral operand.
             Expr::Then(v) | Expr::And(v) => {
                 let mut vals = Vec::with_capacity(v.len());
                 for e in v {
-                    vals.push(e.eval(oracle)?);
+                    vals.push(e.eval_recording(causes, oracle)?);
                 }
                 Ok(if vals.contains(&Truth::False) {
                     Truth::False
@@ -356,7 +366,7 @@ impl Expr {
                 })
             }
             Expr::Or(v) => {
-                let vals = choice_values(v, oracle)?;
+                let vals = choice_values(v, causes, oracle)?;
                 Ok(if vals.is_empty() {
                     Truth::Neutral
                 } else if vals.contains(&Truth::True) {
@@ -371,7 +381,7 @@ impl Expr {
             // Aussage … darf erfüllt sein“ — two met operands settle it
             // whatever the rest is.
             Expr::Xor(v) => {
-                let vals = choice_values(v, oracle)?;
+                let vals = choice_values(v, causes, oracle)?;
                 if vals.is_empty() {
                     return Ok(Truth::Neutral);
                 }
@@ -386,7 +396,11 @@ impl Expr {
                     Truth::False
                 })
             }
+        };
+        if !matches!(result, Ok(Truth::Unknown)) {
+            causes.truncate(start);
         }
+        result
     }
 }
 
@@ -398,9 +412,10 @@ impl Expr {
 /// the Allgemeine Festlegungen give a reading — they join a Formatbedingung
 /// by juxtaposition and a Zeitpunktangabe by `∧`. An operand that gates
 /// nothing and stands among its own kind is the neutral element.
-fn choice_values(
+fn choice_values<T>(
     operands: &[Expr],
-    oracle: &mut dyn FnMut(&str) -> Result<Truth, EvalError>,
+    causes: &mut Vec<T>,
+    oracle: &mut impl FnMut(&str, &mut Vec<T>) -> Result<Truth, EvalError>,
 ) -> Result<Vec<Truth>, EvalError> {
     let kept: Vec<&Expr> = operands.iter().filter(|e| !e.is_hinweis()).collect();
     let gating = kept.iter().filter(|e| e.gates()).count();
@@ -409,7 +424,7 @@ fn choice_values(
     }
     let mut vals = Vec::with_capacity(kept.len());
     for e in kept {
-        let t = e.eval(oracle)?;
+        let t = e.eval_recording(causes, oracle)?;
         if t != Truth::Neutral {
             vals.push(t);
         }
@@ -957,6 +972,15 @@ fn first_group_segment(text: &str) -> Option<SegmentPattern> {
 /// A receiver-checkable Voraussetzung.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Voraussetzung {
+    /// PRICAT `[43]` and `[47]` require both a Z32 price sheet and the stated LIN DE7140 shape.
+    Z32ArticleShape {
+        /// Modern four-group Artikel-ID, or a historic thirteen-digit Artikelnummer.
+        modern: bool,
+    },
+    /// The product and property select a row requiring Wertedetails in the configuration list.
+    ProductValueRequired,
+    /// A named column in a release-bound list, read for the current segment.
+    InCodeList(super::CodeListColumn),
     /// UTILMD `[403]` and `[404]` compare a message party with the MSB assigned within a Vorgang.
     AssignedMsbDiffers {
         /// The NAD party, SEQ scope, CCI characteristic and CAV value named by the rule.
@@ -1044,13 +1068,15 @@ pub enum Voraussetzung {
     /// „Wenn MP-ID in SG2 NAD+MS mit Rolle MSB nicht vorhanden", „Wenn MP-ID in
     /// SG2 NAD+MR (Nachrichtenempfänger) in der Rolle LF/MSB" — the Marktrolle
     /// the sender's or receiver's MP-ID holds. The message does not carry it, so
-    /// it is decided from the caller's [`Parteirollen`] and stays unknown where
+    /// it is decided from the caller's [`PartnerContext`] and stays unknown where
     /// the caller does not know the role.
-    Rolle {
+    Partner {
         /// Whose MP-ID: `NAD+MS` or `NAD+MR`.
         partei: Partei,
         /// The roles named, any of which satisfies the Bedingung.
         rollen: Vec<String>,
+        /// Sector named by the condition.
+        sector: Option<Sparte>,
         /// „nicht vorhanden" / „nicht in der Rolle".
         negate: bool,
     },
@@ -1065,37 +1091,88 @@ pub enum Partei {
     Empfaenger,
 }
 
-/// The Marktrollen of a message's sender and receiver, as far as the caller
-/// knows them — the context a role Bedingung is decided from.
-///
-/// A role is the BDEW abbreviation an AHB prints (`LF`, `NB`, `MSB`, `ÜNB`,
-/// `ESA`, `BKV`, `BIKO`, `MGV`, `KN`); `None` leaves every Bedingung on that
-/// party undecided. Each MP-ID identifies one Marktrolle („Für jede Sparte …
-/// und jede Rolle hat ein Marktteilnehmer genau eine MP-ID", Identifikatoren
-/// AWH V1.2 Kap. 2.1), so one role per party is the whole fact.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Parteirollen {
-    /// The Nachrichtenabsender's role.
-    pub absender: Option<String>,
-    /// The Nachrichtenempfänger's role.
-    pub empfaenger: Option<String>,
+/// The two sectors distinguished by EDI@Energy market-party conditions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sparte {
+    /// Electricity.
+    Strom,
+    /// Gas.
+    Gas,
 }
 
-impl Parteirollen {
-    /// Neither role known.
+/// Independently known facts about one MP-ID.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartyFacts {
+    /// Market role in AHB spelling, e.g. `MSB`.
+    pub role: Option<String>,
+    /// Sector of this MP-ID.
+    pub sector: Option<Sparte>,
+}
+
+/// Capacity in which the sender offers this Strom metering service.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MsbCapacity {
+    /// Grundzuständiger Messstellenbetreiber.
+    Grundzustaendig,
+    /// Wettbewerblicher Messstellenbetreiber.
+    Wettbewerblich,
+}
+
+/// Facts about the MP-IDs in the message's NAD+MS and NAD+MR.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartnerContext {
+    /// NAD+MS.
+    pub sender: PartyFacts,
+    /// NAD+MR.
+    pub receiver: PartyFacts,
+    /// Document-specific capacity when separately established for the sender.
+    pub sender_msb_capacity: Option<MsbCapacity>,
+}
+
+impl PartnerContext {
+    /// Build a context when only the market roles are known.
     #[must_use]
-    pub fn unbekannt() -> Self {
-        Self::default()
+    pub fn from_roles(sender: Option<String>, receiver: Option<String>) -> Self {
+        Self {
+            sender: PartyFacts {
+                role: sender,
+                sector: None,
+            },
+            receiver: PartyFacts {
+                role: receiver,
+                sector: None,
+            },
+            sender_msb_capacity: None,
+        }
     }
 
-    /// The role of `partei`, normalised to the AHB's spelling.
-    #[must_use]
-    pub fn von(&self, partei: Partei) -> Option<String> {
-        match partei {
-            Partei::Absender => self.absender.as_deref(),
-            Partei::Empfaenger => self.empfaenger.as_deref(),
+    pub(super) fn party(&self, party: Partei) -> &PartyFacts {
+        match party {
+            Partei::Absender => &self.sender,
+            Partei::Empfaenger => &self.receiver,
         }
-        .map(normalise_rolle)
+    }
+}
+
+impl PartyFacts {
+    /// Three-valued conjunction: either known mismatch rules out the combination.
+    pub(super) fn matches(&self, roles: &[String], sector: Option<Sparte>) -> Option<bool> {
+        let role_matches = if roles.is_empty() {
+            Some(true)
+        } else {
+            self.role
+                .as_deref()
+                .map(|role| roles.contains(&normalise_rolle(role)))
+        };
+        let sector_matches = match sector {
+            None => Some(true),
+            Some(expected) => self.sector.map(|actual| actual == expected),
+        };
+        match (role_matches, sector_matches) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), Some(true)) => Some(true),
+            _ => None,
+        }
     }
 }
 
@@ -1107,46 +1184,64 @@ fn normalise_rolle(r: &str) -> String {
     }
 }
 
-/// Read a role Bedingung. `None` for one that qualifies the role further („…
-/// mit Rolle MSB in der Sparte Gas …") or names a party other than `NAD+MS` /
-/// `NAD+MR` — those stay unread.
-fn parse_rolle(t: &str) -> Option<Voraussetzung> {
-    let lower = t.to_lowercase();
-    if lower.contains("sparte") {
+/// Parse the entire party clause so a trailing qualification cannot disappear.
+fn parse_partner(text: &str) -> Option<Voraussetzung> {
+    let (when, clause) = text.trim_end_matches('.').split_once(' ')?;
+    if !when.eq_ignore_ascii_case("wenn") {
         return None;
     }
-    let partei = if t.contains("NAD+MS") {
-        Partei::Absender
-    } else if t.contains("NAD+MR") {
-        Partei::Empfaenger
+    let clause = clause.strip_prefix("MP-ID in ")?;
+    let (first, rest) = clause.split_once(' ')?;
+    let (nad, rest) = if let Some(group) = first.strip_prefix("SG") {
+        group.parse::<u16>().ok()?;
+        rest.split_once(' ')?
     } else {
-        return None;
+        (first, rest)
     };
-    let words: Vec<&str> = t.split_whitespace().collect();
-    let at = words.iter().position(|w| w.eq_ignore_ascii_case("rolle"))?;
+    let (partei, predicate) = match nad {
+        "NAD+MS" => (
+            Partei::Absender,
+            rest.strip_prefix("(Nachrichtenabsender) ")
+                .or_else(|| rest.strip_prefix("(Nachrichtensender) "))
+                .unwrap_or(rest),
+        ),
+        "NAD+MR" => (
+            Partei::Empfaenger,
+            rest.strip_prefix("(Nachrichtenempfänger) ").unwrap_or(rest),
+        ),
+        _ => return None,
+    };
+    let (role_list, sector, negate) = match predicate {
+        "aus Sparte Strom" => (None, Some(Sparte::Strom), false),
+        "aus Sparte Gas" => (None, Some(Sparte::Gas), false),
+        "mit Rolle MSB in der Sparte Gas nicht vorhanden" => (Some("MSB"), Some(Sparte::Gas), true),
+        _ => {
+            if let Some(roles) = predicate.strip_prefix("mit Rolle ") {
+                if let Some(roles) = roles.strip_suffix(" nicht vorhanden") {
+                    (Some(roles), None, true)
+                } else {
+                    (Some(roles.strip_suffix(" vorhanden")?), None, false)
+                }
+            } else if let Some(roles) = predicate.strip_prefix("nicht in der Rolle ") {
+                (Some(roles), None, true)
+            } else {
+                (Some(predicate.strip_prefix("in der Rolle ")?), None, false)
+            }
+        }
+    };
     let mut rollen = Vec::new();
-    for w in &words[at + 1..] {
-        let w = w.trim_end_matches(['.', ',', ';', ')']);
-        if matches!(w, "vorhanden" | "nicht") {
-            break;
-        }
-        if w == "oder" {
-            continue;
-        }
-        for r in w.split('/') {
-            if r.is_empty() || !r.chars().all(char::is_alphabetic) {
+    if let Some(list) = role_list {
+        for role in list.split(" oder ").flat_map(|part| part.split('/')) {
+            if role.is_empty() || !role.chars().all(char::is_uppercase) {
                 return None;
             }
-            rollen.push(normalise_rolle(r));
+            rollen.push(normalise_rolle(role));
         }
     }
-    if rollen.is_empty() {
-        return None;
-    }
-    let negate = lower.contains(" nicht vorhanden") || lower.contains(" nicht in der rolle ");
-    Some(Voraussetzung::Rolle {
+    Some(Voraussetzung::Partner {
         partei,
         rollen,
+        sector,
         negate,
     })
 }
@@ -1673,8 +1768,8 @@ fn parse_value_shape(words: &[&str]) -> Option<Voraussetzung> {
 
 /// Whether a Bedingung predicates the Marktrolle of an MP-ID („… mit Rolle
 /// MSB …", „… in der Rolle LF"). The role an MP-ID holds is not in the
-/// message, so such a Bedingung is read as [`Voraussetzung::Rolle`] and
-/// decided only from the caller's [`Parteirollen`].
+/// message, so such a Bedingung is read as [`Voraussetzung::Partner`] and
+/// decided only from the caller's [`PartnerContext`].
 #[must_use]
 pub fn predicates_a_role(text: &str) -> bool {
     let lower = text.to_lowercase();
@@ -1682,6 +1777,31 @@ pub fn predicates_a_role(text: &str) -> bool {
 }
 
 impl Voraussetzung {
+    fn z32_article_shape(tail: &str) -> Option<Self> {
+        let (shape, _) = tail.split_once(',')?;
+        Some(Self::Z32ArticleShape {
+            modern: match shape {
+                "n1-n2-n1-n3" => true,
+                "n13" => false,
+                _ => return None,
+            },
+        })
+    }
+
+    fn code_list_predicate(t: &str) -> Option<Self> {
+        if let Some(tail) = t.strip_prefix(r#"Wenn der Code im DE3207 in der "EDI@Energy Codeliste der europäischen Ländercodes" in der Spalte "PLZ vorhanden" ein "X" "#)
+            && matches!(tail, "aufgeführt ist" | "enthält")
+        {
+            return Some(Self::InCodeList(super::CodeListColumn::PostalCodePresent));
+        }
+        // UTILMD AHB Strom 2.1 ch. 8.2 p. 80 and 2.2 ch. 8.2 p. 72 print “m PIA+5”.
+        if t == "Wenn in derselben SG8 SEQ+Z79 m PIA+5 (Erforderliches Produkt) DE7140 ein Produkt- Code genannt ist, der in der Codeliste der Konfigurationen im Kapitel 6.1 \"Anmeldung einer Zuordnung des LFN (UTILMD)\" in der Spalte \"Wertedetails für Position\" die ggf. enthaltene Bedingung erfüllt ist"
+        {
+            return Some(Self::ProductValueRequired);
+        }
+        None
+    }
+
     /// Read the Voraussetzung shapes the AHBs use. `None` for anything else.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
@@ -1693,13 +1813,19 @@ impl Voraussetzung {
         if !lower.starts_with("wenn ") {
             return None;
         }
+        if let Some(tail) = t.strip_prefix("Wenn BGM DE1001 = Z32 und LIN DE7140 im Format ") {
+            return Self::z32_article_shape(tail);
+        }
+        if let Some(predicate) = Self::code_list_predicate(t) {
+            return Some(predicate);
+        }
         // „Wenn MP-ID in SG2 NAD+MS mit Rolle MSB nicht vorhanden" names the
         // Marktrolle the sender's MP-ID holds, not whether `NAD+MS` is there:
         // the segment is in every message, and the role is not on the wire.
         // Read as a presence test it decides the Bedingung the same way for
         // every sender — ORDERS 17004 then refuses a LF's `IMD++Z46`.
-        if predicates_a_role(t) {
-            return parse_rolle(t);
+        if predicates_a_role(t) || (lower.contains("mp-id") && lower.contains("sparte")) {
+            return parse_partner(t);
         }
         let words: Vec<&str> = t.split_whitespace().collect();
         // A comparison states its Voraussetzung without the word „vorhanden",

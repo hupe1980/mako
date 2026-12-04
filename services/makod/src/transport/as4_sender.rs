@@ -195,8 +195,11 @@ impl As4Sender for WebhookEdifactSender {
             }
 
             // Render domain-intent JSON to EDIFACT wire bytes.
-            let tracked = evidence.lieferbeginn_owner(&msg_owned)?;
-            if let Some((parent, 55_037)) = tracked {
+            let tracked = evidence.delivery_owner(&msg_owned)?;
+            if let Some((parent, 55_037)) = tracked
+                && msg_owned.workflow_name.as_ref()
+                    != mako_gpke::generation_assignment::WORKFLOW_NAME
+            {
                 evidence.require_signed_confirmation(parent).await?;
             }
             let edifact_str =
@@ -205,13 +208,13 @@ impl As4Sender for WebhookEdifactSender {
                         if tracked.is_some() && rendered.receiver_mp_id != msg_owned.recipient =>
                     {
                         return Err(EngineError::Serialization(
-                            "Lieferbeginn wire and outbox recipients differ".into(),
+                            "tracked wire and outbox recipients differ".into(),
                         ));
                     }
                     Ok(rendered) => String::from_utf8_lossy(&rendered.bytes).into_owned(),
                     Err(e) if tracked.is_some() => {
                         return Err(EngineError::Serialization(format!(
-                            "Lieferbeginn EDIFACT render failed: {e}"
+                            "tracked EDIFACT render failed: {e}"
                         )));
                     }
                     Err(ref e) if edifact_renderer::is_suppressed(e) => {
@@ -533,9 +536,11 @@ impl As4Sender for BdewAs4Sender {
             //
             // The registry is_own_mp_id check covers ALL own MP-IDs, so loopback works
             // even when NB and MSB have DIFFERENT MP-IDs on the same makod instance.
-            let tracked = evidence.lieferbeginn_owner(&msg_owned)?;
+            let tracked = evidence.delivery_owner(&msg_owned)?;
             let own_recipient = mp_id_registry.is_own_mp_id(recipient.as_ref());
             if let Some((parent, 55_037)) = tracked
+                && msg_owned.workflow_name.as_ref()
+                    != mako_gpke::generation_assignment::WORKFLOW_NAME
                 && !own_recipient
             {
                 evidence.require_signed_confirmation(parent).await?;
@@ -548,15 +553,23 @@ impl As4Sender for BdewAs4Sender {
                 _ => false,
             };
             if let Some((parent, pid)) = tracked
-                && let Some(committed) = evidence.lieferbeginn_leg(parent, pid).await?
+                && let Some(committed) = evidence
+                    .outbox_delivery_leg(&msg_owned, parent, pid)
+                    .await?
             {
                 if committed.outbox_id != msg_owned.message_id
                     || committed.cause_event_id != msg_owned.causation_event_id
                     || committed.recipient != recipient.as_ref()
                 {
                     return Err(EngineError::Serialization(
-                        "Lieferbeginn leg belongs to a different delivery".into(),
+                        "market receipt belongs to a different delivery".into(),
                     ));
+                }
+                if msg_owned.workflow_name.as_ref()
+                    == mako_gpke::generation_assignment::WORKFLOW_NAME
+                    || matches!(pid, 21_029 | 17_009 | 35_001 | 55_007)
+                {
+                    return evidence.apply_sender_receipt(&msg_owned, &committed).await;
                 }
                 if own_recipient && !signed_confirmation {
                     return Ok(());
@@ -628,11 +641,14 @@ impl As4Sender for BdewAs4Sender {
                         &loopback_state.platform,
                         &payload_bytes,
                         &mp_id_registry,
+                        Some((loopback_state, time::OffsetDateTime::now_utc())),
                         crate::edifact_renderer::outbound_profile_date(
                             &msg_owned,
                             mako_fristen::heute(),
                         ),
-                    ) {
+                    )
+                    .await
+                    {
                         return Err(EngineError::Serialization(gate_refusal(
                             "loopback gate",
                             &message_id_str,
@@ -641,57 +657,104 @@ impl As4Sender for BdewAs4Sender {
                         )));
                     }
 
-                    // Recipient MP-ID (UNB DE0010) → commodity-aware routing of
-                    // Sparte-split shared PIDs (INSRPT, WiM Gas device processes).
-                    let loopback_recipient = loopback_state
-                        .platform
-                        .parse_interchange_full(&payload_bytes[..])
-                        .map(|pi| pi.header.receiver_id.to_string())
-                        .unwrap_or_default();
+                    let received_at = time::OffsetDateTime::now_utc();
+                    let receipt = As4Evidence::local_receipt_key(msg_owned.message_id);
+                    // A self-addressed DVGW interchange loops back through the
+                    // DVGW parser, for the same reason the inbound paths sniff
+                    // first: these bytes ride `ORDERS`/`ORDRSP`, so the BDEW
+                    // parser would accept them and read a Prüfidentifikator from
+                    // the wrong catalogue.
+                    if let Some(report) = crate::dvgw_ingest::try_ingest(
+                        loopback_state.as_ref(),
+                        &payload_bytes,
+                        received_at,
+                        Some(&receipt),
+                    )
+                    .await
+                    {
+                        // A refusal without its dead letter keeps the outbox
+                        // entry, so the delivery is retried.
+                        if let Some(e) = report.unrecorded {
+                            return Err(EngineError::dead_letter(e));
+                        }
+                        if let (Some(service), Some(header)) =
+                            (&loopback_state.contrl_ack, &report.header)
+                        {
+                            service
+                                .emit_for_dvgw_interchange(header, &report, received_at, &receipt)
+                                .await?;
+                        }
+                        tracing::info!(
+                            message_id = %message_id_str,
+                            accepted   = report.accepted(),
+                            rejected   = report.rejected(),
+                            "loopback: DVGW interchange dispatched in-process",
+                        );
+                        return Ok(());
+                    }
 
+                    let mut interchange = loopback_state
+                        .platform
+                        .parse_interchange_full(&payload_bytes)
+                        .map_err(|e| EngineError::Serialization(e.to_string()))?;
+                    for member in &mut interchange.messages {
+                        loopback_state
+                            .bind_partner_facts(&mut member.message, received_at)
+                            .await;
+                    }
+                    let loopback_recipient = interchange.header.receiver_id.as_ref();
+                    if loopback_recipient != recipient.as_ref() {
+                        return Err(EngineError::Serialization(
+                            "local delivery recipient mismatch".into(),
+                        ));
+                    }
+                    if let Some(service) = &loopback_state.contrl_ack {
+                        let members: Vec<_> =
+                            interchange.messages.iter().map(|m| &m.message).collect();
+                        service
+                            .emit_for_interchange(
+                                &members,
+                                Some(&interchange.header),
+                                received_at,
+                                &receipt,
+                            )
+                            .await?;
+                    }
                     if let Some((parent, pid)) = tracked {
                         use edi_energy::EdiEnergyMessage as _;
                         // A local proof binds exactly one committed recipient message to the sender's entry.
-                        let mut members = loopback_state
-                            .platform
-                            .parse_interchange(&payload_bytes[..]);
-                        let parsed = members
-                            .next()
-                            .transpose()
-                            .map_err(|e| EngineError::Serialization(e.to_string()))?;
-                        let Some(parsed) = parsed.filter(|message| {
-                            loopback_recipient == recipient.as_ref()
-                                && crate::edifact_api::routing_pid(message)
-                                    .is_some_and(|wire_pid| wire_pid.as_u32() == pid)
-                        }) else {
+                        let [member] = interchange.messages.as_slice() else {
                             return Err(EngineError::Serialization(
-                                "local Lieferbeginn receipt PID or recipient mismatch".into(),
+                                "local delivery proof requires a single wire message".into(),
                             ));
                         };
-                        if members.next().is_some() {
+                        let parsed = &member.message;
+                        if crate::edifact_api::routing_pid(parsed)
+                            .is_none_or(|wire_pid| wire_pid.as_u32() != pid)
+                        {
                             return Err(EngineError::Serialization(
-                                "local Lieferbeginn proof requires a single wire message".into(),
+                                "local delivery receipt PID mismatch".into(),
                             ));
                         }
                         let workflow = loopback_state
-                            .resolve_workflow(pid, &loopback_recipient)
+                            .resolve_workflow(pid, loopback_recipient)
                             .ok_or_else(|| {
                                 EngineError::store(
-                                    "no recipient workflow for the local Lieferbeginn message",
+                                    "no recipient workflow for the local market message",
                                 )
                             })?;
-                        let dispatcher = loopback_state.dispatcher.as_ref().ok_or_else(|| {
-                            EngineError::store("no local Lieferbeginn dispatcher")
-                        })?;
-                        let key = As4Evidence::local_receipt_key(msg_owned.message_id);
+                        let dispatcher = loopback_state
+                            .dispatcher
+                            .as_ref()
+                            .ok_or_else(|| EngineError::store("no local market dispatcher"))?;
                         let reference = parsed.message_ref().to_owned();
                         dispatcher
                             .dispatch_with_receipt(
-                                &parsed,
+                                parsed,
                                 workflow,
                                 pid,
-                                time::OffsetDateTime::now_utc(),
-                                Some(crate::ingest_dispatcher::IngestReceipt::Local(&key)),
+                                received_at,
+                                Some(crate::ingest_dispatcher::IngestReceipt::Local(&receipt)),
                             )
                             .await?;
                         return evidence
@@ -705,63 +768,33 @@ impl As4Sender for BdewAs4Sender {
                             .await;
                     }
 
-                    // A self-addressed DVGW interchange loops back through the
-                    // DVGW parser, for the same reason the inbound paths sniff
-                    // first: these bytes ride `ORDERS`/`ORDRSP`, so the BDEW
-                    // parser would accept them and read a Prüfidentifikator from
-                    // the wrong catalogue.
-                    if let Some(report) =
-                        crate::dvgw_ingest::try_ingest(loopback_state.as_ref(), &payload_bytes)
-                            .await
-                    {
-                        // A refusal without its dead letter keeps the outbox
-                        // entry, so the delivery is retried.
-                        if let Some(e) = report.unrecorded {
-                            return Err(EngineError::dead_letter(e));
-                        }
-                        tracing::info!(
-                            message_id = %message_id_str,
-                            accepted   = report.accepted(),
-                            rejected   = report.rejected(),
-                            "loopback: DVGW interchange dispatched in-process",
-                        );
-                        return Ok(());
-                    }
-
-                    // Every message in the interchange is visited. The previous
-                    // version returned `Ok(())` at the *first* message whose PID
-                    // had no workflow, which acknowledged the outbox entry while
-                    // silently abandoning every message after it.
                     let mut dispatched = 0usize;
                     let mut unrouted_pids: Vec<u32> = Vec::new();
-                    // A loopback delivery is received when it is delivered:
-                    // the ÜZ of every message in it.
-                    let received_at = time::OffsetDateTime::now_utc();
-                    for parse_result in loopback_state
-                        .platform
-                        .parse_interchange(std::io::Cursor::new(&payload_bytes[..]))
-                    {
-                        // These are bytes *we* rendered and just validated, so a
-                        // message that will not parse back is an internal defect,
-                        // not counterparty input. Skipping it — as this loop used
-                        // to — dropped a regulated message on the floor.
-                        let parsed_msg = parse_result.map_err(|e| {
-                            EngineError::Serialization(format!(
-                                "loopback: self-rendered interchange contains an \
-                                 unparseable message for {message_id_str} \
-                                 ({message_type}): {e}"
-                            ))
-                        })?;
-
+                    for (index, member) in interchange.messages.into_iter().enumerate() {
+                        let parsed_msg = member.message;
+                        if loopback_state.contrl_ack.is_some()
+                            && crate::edifact_api::is_quittung(&parsed_msg)
+                        {
+                            dispatched += 1;
+                            continue;
+                        }
                         let pid_opt = crate::edifact_api::routing_pid(&parsed_msg)
                             .map(mako_engine::ids::Pid::as_u32);
                         let workflow_opt = pid_opt
-                            .and_then(|p| loopback_state.resolve_workflow(p, &loopback_recipient));
+                            .and_then(|p| loopback_state.resolve_workflow(p, loopback_recipient));
 
                         match (pid_opt, workflow_opt, loopback_state.dispatcher.as_deref()) {
                             (Some(pid_val), Some(wf_name), Some(dispatcher)) => {
                                 match dispatcher
-                                    .dispatch(&parsed_msg, wf_name, pid_val, received_at)
+                                    .dispatch_with_receipt(
+                                        &parsed_msg,
+                                        wf_name,
+                                        pid_val,
+                                        received_at,
+                                        Some(crate::ingest_dispatcher::IngestReceipt::Local(
+                                            &format!("{receipt}:{index}"),
+                                        )),
+                                    )
                                     .await
                                 {
                                     Ok(outcome) => {
@@ -939,8 +972,13 @@ impl As4Sender for BdewAs4Sender {
                 &platform,
                 &rendered.bytes,
                 &mp_id_registry,
+                loopback
+                    .as_deref()
+                    .map(|state| (state, time::OffsetDateTime::now_utc())),
                 crate::edifact_renderer::outbound_profile_date(&msg_owned, mako_fristen::heute()),
-            ) {
+            )
+            .await
+            {
                 return Err(EngineError::Serialization(gate_refusal(
                     "pre-send gate",
                     &message_id_str,
@@ -954,7 +992,7 @@ impl As4Sender for BdewAs4Sender {
             // `eb:From` MP-ID, and it is this MP-ID's certificate that does.
             if tracked.is_some() && rendered.receiver_mp_id.as_ref() != recipient.as_ref() {
                 return Err(EngineError::Serialization(
-                    "Lieferbeginn wire and outbox recipients differ".into(),
+                    "tracked wire and outbox recipients differ".into(),
                 ));
             }
             let Some(client) = clients.client(&rendered.sender_mp_id) else {

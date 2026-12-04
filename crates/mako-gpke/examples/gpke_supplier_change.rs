@@ -56,6 +56,7 @@ RFF+Z13:55001'\
 SEQ+Z79+1'\
 PIA+5+9991000002082:Z11'\
 CCI+Z66'\
+CAV+ZV4:::11XBK-EEG------Q'\
 SEQ+ZH0+1'\
 CCI+Z65+++Z01'\
 SEQ+Z01'\
@@ -64,8 +65,8 @@ SEQ+Z75'\
 CCI+Z61++ZF9'\
 CAV+ZU5'\
 NAD+Z09+++Mustermann:::::Z01'\
-NAD+Z04+++Mustermann:::::Z01+Musterstr. 1+Berlin+++DE'\
-UNT+23+MSG-001'\
+NAD+Z04+++Mustermann:::::Z01+Musterstr. 1+Berlin++10115+DE'\
+UNT+24+MSG-001'\
 UNZ+1+INTER-2024-001'";
 
 // ── Main ──────────────────────────────────────────────────────────────────────
@@ -214,6 +215,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 receiver: receiver.clone(),
                 location_id: location.clone(),
                 document_date: document_date.clone(),
+                fixed_term: None,
                 process_date: process_date.clone(),
                 message_ref: msg_ref.clone(),
                 validation_passed,
@@ -291,7 +293,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .run(
             SupplierChangeCommand::SendAntwort {
                 antwort: nb_antwort(true, None),
-                obligations: Vec::new(),
+                obligations: vec![],
+                displacements: None,
                 lfa_lieferende: None,
             },
             RunOptions::system().context(antwort_ctx),
@@ -403,6 +406,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 receiver: receiver.clone(),
                 location_id: location.clone(),
                 document_date: document_date.clone(),
+                fixed_term: None,
                 process_date: process_date.clone(),
                 message_ref: msg_ref.clone(),
                 validation_passed: true,

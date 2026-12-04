@@ -352,6 +352,17 @@ impl AnyMessage {
         }
     }
 
+    /// Attach the known facts of this message's NAD+MS and NAD+MR for validation.
+    pub fn set_partner_context(&mut self, partners: crate::profile::PartnerContext) {
+        #[cfg(any_message)]
+        if let Some(core) = self.message_core_mut() {
+            core.partners =
+                (partners != crate::profile::PartnerContext::default()).then(|| Box::new(partners));
+        }
+        #[cfg(not(any_message))]
+        let _ = partners;
+    }
+
     /// Record the interchange's decimal mark (`UNA` position 3).
     ///
     /// Applied after dispatch, as [`Self::set_reference_date`] is.
@@ -364,13 +375,21 @@ impl AnyMessage {
         let _ = mark;
     }
 
-    /// Record the date `validate()` resolves profiles against.
-    ///
-    /// Applied after dispatch rather than threaded through seventeen
-    /// `from_parts` signatures. This is what makes
-    /// [`ParseConfig::reference_date`](crate::ParseConfig::reference_date)
-    /// reach `validate()`.
-    pub(crate) fn set_reference_date(&mut self, date: time::Date) {
+    /// The caller's date for profile selection, if supplied.
+    #[must_use]
+    pub fn reference_date(&self) -> Option<time::Date> {
+        #[cfg(any_message)]
+        {
+            self.message_core().and_then(|core| core.reference_date)
+        }
+        #[cfg(not(any_message))]
+        {
+            None
+        }
+    }
+
+    /// Set the day on which this message is judged.
+    pub fn set_reference_date(&mut self, date: time::Date) {
         #[cfg(any_message)]
         if let Some(core) = self.message_core_mut() {
             core.reference_date = Some(date);
@@ -432,6 +451,24 @@ macro_rules! delegate_any {
     };
 }
 
+#[cfg(any_message)]
+impl AnyMessage {
+    pub(crate) fn validate_against_in(
+        &self,
+        release: &Release,
+        registry: &crate::ReleaseRegistry,
+    ) -> Result<EdiEnergyReport, Error> {
+        match self {
+            Self::Unknown {
+                message_type_code, ..
+            } => Err(Error::UnknownMessageType {
+                raw_code: crate::error::sanitize_code(message_type_code),
+            }),
+            _ => delegate_any!(self, message => message.validate_against_in(release, registry)),
+        }
+    }
+}
+
 // With `--no-default-features` all typed variants are removed and only
 // `Unknown` remains, making the `_ =>` delegation arms in each match
 // structurally unreachable.  The logic is correct; suppress the lint.
@@ -477,6 +514,20 @@ impl EdiEnergyMessage for AnyMessage {
         match self {
             AnyMessage::Unknown { message_ref, .. } => message_ref,
             _ => delegate_any!(self, m => m.message_ref()),
+        }
+    }
+
+    fn partner_context(&self) -> Option<&crate::profile::PartnerContext> {
+        match self {
+            AnyMessage::Unknown { .. } => None,
+            _ => delegate_any!(self, m => m.partner_context()),
+        }
+    }
+
+    fn validation_registry(&self) -> &crate::ReleaseRegistry {
+        match self {
+            AnyMessage::Unknown { .. } => crate::ReleaseRegistry::global(),
+            _ => delegate_any!(self, m => m.validation_registry()),
         }
     }
 
@@ -536,16 +587,19 @@ impl EdiEnergyMessage for AnyMessage {
         unused_variables,
         reason = "read only in some feature or target combinations"
     )]
-    fn validate_on_date_with_rollen(
+    fn validate_on_date_using(
         &self,
         reference_date: time::Date,
-        rollen: &crate::profile::Parteirollen,
+        partners: &crate::profile::PartnerContext,
+        registry: &crate::ReleaseRegistry,
     ) -> Result<EdiEnergyReport, Error> {
         match self {
             AnyMessage::Unknown {
                 message_type_code, ..
             } => Ok(unknown_type_report(message_type_code)),
-            _ => delegate_any!(self, m => m.validate_on_date_with_rollen(reference_date, rollen)),
+            _ => {
+                delegate_any!(self, m => m.validate_on_date_using(reference_date, partners, registry))
+            }
         }
     }
 }

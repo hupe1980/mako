@@ -126,51 +126,68 @@ async fn every_supplier_change_anfrage_pid_reaches_the_spawn_arm() {
     }
 }
 
-/// The Antwortfrist runs from the receipt instant the door recorded, not from
-/// when the message reaches its dispatch arm: GPKE Teil 1 Kap. 7
-/// „Fristenberechnung" (S. 27) counts from the ÜT, the „Tag des Empfangs der
-/// Übertragungsdatei". A 55001 received on Tuesday and dispatched months later keeps Tuesday's Frist —
-/// 11:00 Uhr des 1. WT nach dem ÜT — instead of one counted from the dispatch
-/// day.
+/// A Sunday 23:40 CEST receipt fixes both the 45-minute window and Monday's 11:00 answer.
+/// GPKE Teil 1 ch. 7 p. 27 and APERAK AHB 1.1 ch. 2.4.1 p. 24.
 #[tokio::test]
 async fn the_antwortfrist_runs_from_the_receipt_instant() {
-    use mako_engine::deadline::DeadlineStore as _;
+    use mako_engine::{
+        deadline::DeadlineStore as _, event_store::EventStore as _, ids::StreamId,
+        outbox::OutboxStore as _,
+    };
     let store = SlateDbStore::open_in_memory()
         .await
         .expect("in-memory store");
+    let tenant = TenantId::from_tenant(OWN_MP);
     let dispatcher = EdifactIngestDispatcher::new(
         Arc::new(store.clone()),
         store.as_snapshot_store(),
         100,
-        TenantId::from_tenant(OWN_MP),
+        tenant,
     );
     let edi = fixture(55001);
     let msg = edi_energy::parse(edi.as_bytes()).expect("fixture parses");
-    // Tue 2026-07-07 12:00 CEST.
-    let received_at = time::macros::datetime!(2026-07-07 10:00 UTC);
+    let received_at = time::macros::datetime!(2026-03-29 21:40 UTC);
     let outcome = dispatcher
         .dispatch(&msg, "gpke-supplier-change", 55001, received_at)
         .await
-        .expect("dispatch");
+        .unwrap();
+    let IngestOutcome::Spawned { process_id, .. } = outcome else {
+        panic!("the Anmeldung spawns: {outcome:?}")
+    };
+    let stream = StreamId::for_process(tenant, &process_id);
+    let due = store.as_deadline_store().for_stream(&stream).await.unwrap();
+    let events = store.load(&stream).await.unwrap();
+    for (label, expected) in [
+        (
+            mako_gpke::GPKE_PROCESS_RESPONSE_LABEL,
+            time::macros::datetime!(2026-03-30 09:00 UTC),
+        ),
+        (
+            mako_fristen::APERAK_STROM_WINDOW_LABEL,
+            time::macros::datetime!(2026-03-29 22:25 UTC),
+        ),
+    ] {
+        let deadline = due
+            .iter()
+            .find(|d| d.label() == label)
+            .expect("registered deadline");
+        assert_eq!(deadline.due_at(), expected);
+        let event = events
+            .iter()
+            .find(|e| {
+                e.deadlines
+                    .iter()
+                    .any(|d| d.id == deadline.deadline_id() && d.due_at == expected && !d.fired)
+            })
+            .expect("originating receipt event");
+        assert_eq!(event.received_at, Some(received_at));
+        assert!(event.timestamp > received_at);
+    }
+    let notifications = store.pending_now(10).await.unwrap();
+    assert!(!notifications.is_empty());
     assert!(
-        matches!(outcome, IngestOutcome::Spawned { .. }),
-        "the Anmeldung spawns: {outcome:?}"
-    );
-    let due = store
-        .as_deadline_store()
-        .due_now(100)
-        .await
-        .expect("read deadlines");
-    let frist = due
-        .deadlines
-        .iter()
-        .find(|d| d.label() == mako_gpke::GPKE_PROCESS_RESPONSE_LABEL)
-        .expect("the Antwortfrist is registered");
-    let expected = mako_fristen::antwort::antwort_deadline(55001, received_at)
-        .expect("55001 has a published Antwortfrist");
-    assert_eq!(
-        frist.due_at(),
-        expected,
-        "the Frist counts from the receipt instant"
+        notifications
+            .iter()
+            .all(|m| m.occurred_at == Some(received_at))
     );
 }

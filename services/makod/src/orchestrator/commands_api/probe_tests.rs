@@ -415,6 +415,7 @@ async fn seed_anmeldung(state: &CommandsApiState) -> ProcessId {
                 receiver: MarktpartnerCode::new(NB_MP_ID),
                 location_id: MaLo::new(MALO_ID),
                 document_date: "20260701".into(),
+                fixed_term: None,
                 process_date: "20261001".into(),
                 transaktionsgrund: None,
                 transaktionsgrund_ergaenzung: None,
@@ -455,7 +456,7 @@ async fn snapshot(state: &CommandsApiState) -> (usize, usize) {
 /// outbox as they were — the process stays answerable.
 #[tokio::test]
 async fn a_freigabe_answer_rehearses_on_its_process_and_writes_nothing() {
-    let state = nb_state().await;
+    let mut state = nb_state().await;
     seed_anmeldung(&state).await;
     let before = snapshot(&state).await;
 
@@ -463,6 +464,47 @@ async fn a_freigabe_answer_rehearses_on_its_process_and_writes_nothing() {
         "malo_id": MALO_ID, "antwort_code": "A51", "antwort_codeliste": "E_0623",
     });
     let rolle = zulassen(&state, "gpke.lieferbeginn.bestaetigen", None).expect("rehearsable");
+    let unavailable = rehearse(
+        &state,
+        "gpke.lieferbeginn.bestaetigen",
+        rolle.clone(),
+        &body,
+    )
+    .await
+    .expect("the rehearsal runs");
+    assert_eq!(unavailable.stufe, Some(Stufe::Tuer));
+    assert!(
+        unavailable
+            .grund
+            .as_deref()
+            .is_some_and(|s| s.contains("marktd_unavailable"))
+    );
+    assert_eq!(snapshot(&state).await, before);
+
+    let router = axum::Router::new().route(
+        "/api/v1/versorgung/{malo_id}",
+        axum::routing::get(
+            |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                assert_eq!(id, MALO_ID);
+                axum::Json(serde_json::json!({
+                    "malo_id": id, "nb_mp_id": NB_MP_ID, "lieferstatus": "Beliefert",
+                    "updated_at": "2026-07-01T00:00:00Z", "version": 1,
+                    "zuordnungen": [{
+                        "lf_mp_id": "9900001000002", "status": "Abgeloest", "prozent": "100",
+                        "zuordnungsbeginn": "2026-01-01", "zuordnungsende": "2026-10-01"
+                    }]
+                }))
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    state.marktd_client = Some(Arc::new(mako_markt::marktd_client::MarktdClient::new(
+        format!("http://{address}"),
+        secrecy::SecretString::from("test"),
+        reqwest::Client::new(),
+    )));
     let probe = rehearse(&state, "gpke.lieferbeginn.bestaetigen", rolle, &body)
         .await
         .expect("the rehearsal runs");
@@ -491,6 +533,7 @@ async fn a_freigabe_answer_rehearses_on_its_process_and_writes_nothing() {
     )
     .await
     .expect("the process is still answerable");
+    server.abort();
 }
 
 /// Every Freigabe answer, rehearsed where no process awaits it, is the

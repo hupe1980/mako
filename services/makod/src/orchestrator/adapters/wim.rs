@@ -2,6 +2,7 @@
 //!
 //! Split out of the flat `adapters` module; shared helpers live in `super`.
 
+use edifact::SegmentSliceExt as _;
 use mako_engine::types::Sparte;
 
 use super::*;
@@ -44,6 +45,7 @@ pub fn wim_invoic_registry() -> AdapterRegistry<WimInvoicWorkflow> {
                 .unwrap_or(msg.message_ref());
 
             Ok(InvoicCommand::ReceiveInvoic {
+                second_answer_due: None,
                 pid,
                 sender: MarktpartnerCode::new(
                     inv.sender()
@@ -80,6 +82,74 @@ pub fn wim_invoic_registry() -> AdapterRegistry<WimInvoicWorkflow> {
 
 // ── WiM billing — REMADV payment advice (PIDs 33001–33004) ────────────────────
 
+/// The original assignment (UTILMD AHB Strom 2.2 ch. 10.3 pp. 736–737, Gas 1.2 ch. 6.3 pp. 260–261).
+#[must_use = "only an unambiguous original instruction can establish the obligation"]
+pub(crate) fn commissioning_instruction(
+    msg: &AnyMessage,
+) -> Result<mako_wim::commissioning::Commitment, EngineError> {
+    let bad = || {
+        EngineError::Deserialization(
+            "the gMSB inquiry requires one addressed NB transaction, Messlokation and assignment end".into(),
+        )
+    };
+    let AnyMessage::Utilmd(u) = msg else {
+        return Err(bad());
+    };
+    let [tx] = u.transactions() else {
+        return Err(bad());
+    };
+    if tx.ide.qualifier != "24" {
+        return Err(bad());
+    }
+    let track = super::utilmd_sparte(u);
+    let (sector, qualifier) = match track {
+        mako_fristen::Sparte::Strom => (mako_engine::types::Sparte::Strom, "Z17"),
+        mako_fristen::Sparte::Gas => (mako_engine::types::Sparte::Gas, "172"),
+    };
+    if msg
+        .detect_pruefidentifikator()
+        .ok()
+        .and_then(|p| mako_wim::geraetewechsel::wim_sparte(p.as_u32()))
+        != Some(sector)
+    {
+        return Err(bad());
+    }
+    let (nb, gmsb) = super::message_parties(msg).ok_or_else(bad)?;
+    if nb == gmsb {
+        return Err(bad());
+    }
+    let mut melos = tx.locations.iter().filter(|loc| loc.qualifier == qualifier);
+    let melo = melos
+        .next()
+        .and_then(|loc| loc.location_id.as_deref())
+        .filter(|id| !id.is_empty() && melos.next().is_none())
+        .ok_or_else(bad)?;
+    let mut dates = tx.dtm.iter().filter(|d| d.qualifier == "76");
+    let d = dates
+        .next()
+        .filter(|d| {
+            d.format.as_deref() == Some("303")
+                && d.value_str().is_some_and(|v| v.ends_with("+00"))
+                && dates.next().is_none()
+        })
+        .ok_or_else(bad)?;
+    let instant = super::parse_dtm_datetime(d.value_str().ok_or_else(bad)?, d.format.as_deref())
+        .ok_or_else(bad)?;
+    let assignment_end = mako_fristen::tag_des_beginns(instant, track).map_err(|_| bad())?;
+    let transaction = tx
+        .vorgangsnummer()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(bad)?;
+    Ok(mako_wim::commissioning::Commitment {
+        sector,
+        nb: MarktpartnerCode::new(nb),
+        gmsb: MarktpartnerCode::new(gmsb),
+        melo: MeLo::new(melo),
+        transaction: transaction.to_owned(),
+        assignment_end,
+    })
+}
+
 /// Build an [`AdapterRegistry`] for REMADV 33001–33004 routed to
 /// [`WimInvoicWorkflow`] (MSB invoicer role).
 ///
@@ -111,7 +181,23 @@ pub fn wim_invoic_remadv_registry() -> AdapterRegistry<WimInvoicWorkflow> {
                 .and_then(convert_pid)?;
             Ok(InvoicCommand::ReceiveRemadv {
                 pid,
-                remadv_ref: MessageRef::new(msg.message_ref()),
+                remadv_ref: MessageRef::new(
+                    r.bgm()
+                        .and_then(|b| b.document_id.as_deref())
+                        .ok_or_else(|| {
+                            EngineError::Deserialization(
+                                "REMADV requires its BGM document ID".into(),
+                            )
+                        })?,
+                ),
+                recipient: MarktpartnerCode::new(
+                    r.receiver()
+                        .and_then(|n| n.party_id.as_deref())
+                        .unwrap_or(""),
+                ),
+                invoice_ref: MessageRef::new(
+                    crate::ingest_dispatcher::extract_invoice_ref_from_remadv(msg),
+                ),
                 sender: MarktpartnerCode::new(
                     r.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""),
                 ),
@@ -137,12 +223,25 @@ pub fn wim_invoic_comdis_registry() -> AdapterRegistry<WimInvoicWorkflow> {
             let msg = raw.downcast_ref::<AnyMessage>().ok_or_else(|| {
                 EngineError::Deserialization("expected AnyMessage for WiM COMDIS adapter".into())
             })?;
-            let AnyMessage::Comdis(_) = msg else {
+            let AnyMessage::Comdis(c) = msg else {
                 return Err(EngineError::Deserialization(
                     "WiM COMDIS adapter: expected COMDIS message (PID 29001)".into(),
                 ));
             };
             Ok(InvoicCommand::ReceiveComdis {
+                original: Some(mako_invoic::InvoiceParties {
+                    sender: MarktpartnerCode::new(
+                        c.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""),
+                    ),
+                    recipient: MarktpartnerCode::new(
+                        c.receiver()
+                            .and_then(|n| n.party_id.as_deref())
+                            .unwrap_or(""),
+                    ),
+                    invoice_ref: MessageRef::new(
+                        crate::ingest_dispatcher::extract_invoice_ref_from_comdis(msg),
+                    ),
+                }),
                 comdis_ref: MessageRef::new(msg.message_ref()),
             })
         },
@@ -157,7 +256,7 @@ pub(crate) fn announcement_location(receiver: &str, melo: &str) -> String {
     format!("ersteinbau-location:{receiver}:{melo}")
 }
 
-fn single_iftsta_segment<'a>(
+pub(super) fn single_iftsta_segment<'a>(
     msg: &'a edi_energy::messages::iftsta::IftstaMessage,
     tag: &str,
     qualifier: Option<&str>,
@@ -170,7 +269,17 @@ fn single_iftsta_segment<'a>(
     segments.next().is_none().then_some(one)
 }
 
-pub(crate) fn ersteinbau_parties(
+pub(crate) fn single_iftsta_location(
+    msg: &edi_energy::messages::iftsta::IftstaMessage,
+) -> Option<&str> {
+    let loc = single_iftsta_segment(msg, "LOC", None)?;
+    if loc.component_str(0, 0) != Some("172") {
+        return None;
+    }
+    loc.component_str(1, 0).filter(|id| !id.is_empty())
+}
+
+pub(crate) fn iftsta_parties(
     msg: &edi_energy::messages::iftsta::IftstaMessage,
 ) -> Option<(&str, &str)> {
     let party = |q| {
@@ -181,7 +290,7 @@ pub(crate) fn ersteinbau_parties(
     Some((party("MS")?, party("MR")?))
 }
 
-pub(crate) fn ersteinbau_answer_ref(
+pub(crate) fn iftsta_answer_ref(
     msg: &edi_energy::messages::iftsta::IftstaMessage,
 ) -> Option<mako_wim::geraetewechsel::IftstaReferenz> {
     let value = |q| {
@@ -192,6 +301,29 @@ pub(crate) fn ersteinbau_answer_ref(
     Some(mako_wim::geraetewechsel::IftstaReferenz {
         dokumentennummer: value("ACW")?.to_owned(),
         vorgangsnummer: value("ADY")?.to_owned(),
+    })
+}
+
+/// The addressed wMSB step-6 IFTSTA (WiM Teil 1, Kap. 3.5.2 Nr. 6, p. 63; IFTSTA AHB 2.1, Kap. 6.4).
+pub(crate) fn wmsb_failure(
+    msg: &edi_energy::messages::iftsta::IftstaMessage,
+    received_on: time::Date,
+) -> Option<mako_wim::ersteinbau::WmsbFailure> {
+    let reason = msg.unlisted_status_reason("Z15", "Z13")?;
+    if !mako_wim::ersteinbau::SCHEITERN_GRUENDE.contains(&reason) {
+        return None;
+    }
+    Some(mako_wim::ersteinbau::WmsbFailure {
+        reference: mako_wim::geraetewechsel::IftstaReferenz {
+            dokumentennummer: single_iftsta_segment(msg, "BGM", None)?
+                .component_str(1, 0)?
+                .to_owned(),
+            vorgangsnummer: single_iftsta_segment(msg, "CNI", None)?
+                .component_str(0, 0)?
+                .to_owned(),
+        },
+        reason: reason.into(),
+        received_on,
     })
 }
 
@@ -216,7 +348,7 @@ pub fn wim_ersteinbau_registry(
     let mut registry = AdapterRegistry::new();
     registry.register(FnAdapter::new(
         is_known_fv,
-        move |raw: &dyn Any, fv: &FormatVersion| {
+        move |raw: &dyn Any, _fv: &FormatVersion| {
             let msg = raw.downcast_ref::<AnyMessage>().ok_or_else(|| {
                 EngineError::Deserialization(
                     "expected AnyMessage for WiM Ersteinbau adapter".into(),
@@ -235,7 +367,7 @@ pub fn wim_ersteinbau_registry(
                     ))
                 })
                 .and_then(convert_pid)?;
-            let (sender, receiver) = ersteinbau_parties(i).ok_or_else(|| {
+            let (sender, receiver) = iftsta_parties(i).ok_or_else(|| {
                 EngineError::Deserialization("Ersteinbau requires one NAD+MS and one NAD+MR".into())
             })?;
             let sender = MarktpartnerCode::new(sender);
@@ -294,18 +426,9 @@ pub fn wim_ersteinbau_registry(
                         ));
                     }
                 };
-                let roles = edi_energy::profile::Parteirollen {
-                    absender: Some("MSB".into()),
-                    empfaenger: Some(rolle.into()),
-                };
-                let report = msg
-                    .validate_on_date_with_rollen(
-                        fv.date().ok_or_else(|| {
-                            EngineError::Deserialization("missing profile date".into())
-                        })?,
-                        &roles,
-                    )
-                    .map_err(|e| EngineError::Deserialization(e.to_string()))?;
+                let report = super::ahb_pruefung(msg).ok_or_else(|| {
+                    EngineError::Deserialization("Ersteinbau profile unavailable".into())
+                })?;
                 let validation_passed = report.is_valid();
                 let validation_errors = report.errors().iter().map(ToString::to_string).collect();
                 return Ok(ErsteinbauCommand::ReceiveVorabinformation {
@@ -384,18 +507,9 @@ pub fn wim_ersteinbau_registry(
                     ))
                 })?
                 .to_owned();
-            let roles = edi_energy::profile::Parteirollen {
-                absender: Some("MSB".into()),
-                empfaenger: Some("MSB".into()),
-            };
-            let report = msg
-                .validate_on_date_with_rollen(
-                    fv.date().ok_or_else(|| {
-                        EngineError::Deserialization("missing answer profile date".into())
-                    })?,
-                    &roles,
-                )
-                .map_err(|e| EngineError::Deserialization(e.to_string()))?;
+            let report = super::ahb_pruefung(msg).ok_or_else(|| {
+                EngineError::Deserialization("Ersteinbau answer profile unavailable".into())
+            })?;
             if !report.is_valid() {
                 return Err(EngineError::Deserialization(format!(
                     "invalid Ersteinbau answer: {:?}",
@@ -403,7 +517,7 @@ pub fn wim_ersteinbau_registry(
                 )));
             }
             Ok(ErsteinbauCommand::ReceiveAntwort {
-                referenz: ersteinbau_answer_ref(i).ok_or_else(|| {
+                referenz: iftsta_answer_ref(i).ok_or_else(|| {
                     EngineError::Deserialization(
                         "Ersteinbau answer requires one ACW and ADY reference".into(),
                     )
@@ -456,6 +570,26 @@ pub fn wim_registry(received_at: time::OffsetDateTime) -> AdapterRegistry<WimDev
             // validation flags above are meaningless here — the Bestätigung /
             // Ablehnung decision comes from the PID itself.
             if mako_wim::antwort_pid_meaning(pid.as_u32()).is_some() {
+                let confirmed_date = if matches!(pid.as_u32(), 55_043 | 44_043) {
+                    let mut dates = u.transactions().iter().flat_map(|t| &t.dtm).filter(|dtm| {
+                        dtm.qualifier == edi_energy::utilmd_codes::dtm::LEISTUNGSBEGINN_GEPLANT
+                    });
+                    let date = dates.next().filter(|dtm| {
+                        dtm.format.as_deref() == Some("303")
+                            && dtm.value.as_deref().is_some_and(|v| v.ends_with("+00"))
+                    });
+                    if date.is_none() || dates.next().is_some() {
+                        return Err(EngineError::Deserialization(
+                            "assignment confirmation requires one UTC DTM+76 in format 303".into(),
+                        ));
+                    }
+                    date
+                } else {
+                    super::sg4_dtm(
+                        u.transactions().first(),
+                        edi_energy::utilmd_codes::dtm::LEISTUNGSBEGINN_GEPLANT,
+                    )
+                };
                 return Ok(DeviceChangeCommand::ReceiveAntwort {
                     pid,
                     sender: MarktpartnerCode::new(
@@ -463,14 +597,8 @@ pub fn wim_registry(received_at: time::OffsetDateTime) -> AdapterRegistry<WimDev
                     ),
                     message_ref: MessageRef::new(msg.message_ref()),
                     reason: Some(validation_errors.join("; ")).filter(|s| !s.is_empty()),
-                    // `SG4 DTM` on an answer that moves the date — `Z01` on a
-                    // Bestätigung, `Z12` on a Kündigungsablehnung. It replaces
-                    // the requested Zuordnungsbeginn for everything downstream.
                     bestaetigter_termin: super::prozesstag(
-                        super::sg4_dtm(
-                            u.transactions().first(),
-                            edi_energy::utilmd_codes::dtm::LEISTUNGSBEGINN_GEPLANT,
-                        ),
+                        confirmed_date,
                         super::utilmd_sparte(u),
                     )?,
                 });
@@ -502,7 +630,11 @@ pub fn wim_registry(received_at: time::OffsetDateTime) -> AdapterRegistry<WimDev
             let melo_id = MeLo::new(
                 u.transactions()
                     .first()
-                    .and_then(|t| t.messlokation().or_else(|| t.marktlokation()))
+                    .and_then(|t| {
+                        t.messlokation()
+                            .or_else(|| t.meldepunkt())
+                            .or_else(|| t.marktlokation())
+                    })
                     .unwrap_or(""),
             );
             // RFF+MG identifies the meter. RFF+Z13 identifies the process.
@@ -657,9 +789,13 @@ pub fn wim_geraeteubernahme_registry(
                 .dtm()
                 .iter()
                 .find(|d| d.is_document_date())
-                .and_then(|d| d.value_str())
-                .unwrap_or("")
-                .to_owned();
+                .and_then(|d| super::parse_dtm_datetime(d.value_str()?, d.format.as_deref()))
+                .and_then(|at| {
+                    at.format(time::macros::format_description!(
+                        "[year][month][day][hour][minute]"
+                    ))
+                    .ok()
+                });
             let message_ref = MessageRef::new(msg.message_ref());
             // `BGM` DE 1004 — the ORDRSP names the ORDERS by it in `SG1 RFF+ON`
             // (ORDRSP AHB 1.1b Hinweise `[518]`, `[535]`). It is Muss in the
@@ -711,6 +847,7 @@ pub fn wim_geraeteubernahme_registry(
                 },
             )?;
             Ok(GeraeteubernahmeCommand::ReceiveOrders {
+                content_digest: super::msb_eingang::order_content_digest(o)?,
                 pid,
                 sender,
                 receiver,
@@ -947,9 +1084,7 @@ fn esa_freitext(msg: &AnyMessage, qualifier: &str) -> Option<String> {
 /// often it is replayed. Anchoring on arrival would hand a stale offer a fresh
 /// Bindungsfrist.
 fn extract_dauer(msg: &AnyMessage, qualifier: &str) -> Option<time::OffsetDateTime> {
-    let anchor = extract_dtm_date(msg, "137").map_or_else(time::OffsetDateTime::now_utc, |d| {
-        mako_fristen::berlin_midnight(d)
-    });
+    let anchor = mako_fristen::berlin_midnight(extract_dtm_date(msg, "137")?);
     msg.segments()
         .iter()
         .find(|s| s.tag == "DTM" && s.component_str(0, 0) == Some(qualifier))
@@ -1124,14 +1259,23 @@ pub fn wim_wertebestellung_registry(
                             "WiM Wertebestellung adapter: PID 35003 expects a REQOTE".into(),
                         ));
                     };
-                    // UC 4.1: the request names a MaLo-ID, a ZPB or a NeLo-ID
-                    // depending on the level it is addressed to.
-                    let lokations_id = r
-                        .segments()
-                        .iter()
-                        .find(|s| s.tag == "LOC" && s.element_str(0) == Some("172"))
-                        .and_then(|s| s.component_str(1, 0))
-                        .unwrap_or("")
+                    let (esa, msb, location) =
+                        crate::orchestrator::market_reference::esa_request_parties_location(msg)
+                            .ok_or_else(|| {
+                                EngineError::Deserialization(
+                                    "35003 requires NAD+MS/MR and a single NAD+DP LOC+172".into(),
+                                )
+                            })?;
+                    let lokations_id = location.to_owned();
+                    let document_number = r
+                        .bgm()
+                        .and_then(|b| b.document_id.as_deref())
+                        .filter(|v| !v.trim().is_empty())
+                        .ok_or_else(|| {
+                            EngineError::Deserialization(
+                                "35003 requires its BGM document number".into(),
+                            )
+                        })?
                         .to_owned();
                     // The Messprodukt itself says which level it is for, so
                     // the identifier length only has to disambiguate when the
@@ -1164,14 +1308,9 @@ pub fn wim_wertebestellung_registry(
                     });
                     Ok(WertebestellungCommand::ReceiveAnfrage {
                         pid,
-                        esa: MarktpartnerCode::new(
-                            r.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""),
-                        ),
-                        msb: MarktpartnerCode::new(
-                            r.receiver()
-                                .and_then(|n| n.party_id.as_deref())
-                                .unwrap_or(""),
-                        ),
+                        esa: MarktpartnerCode::new(esa),
+                        msb: MarktpartnerCode::new(msb),
+                        document_number,
                         ebene,
                         lokations_id,
                         gegenstand,
@@ -1279,9 +1418,44 @@ pub fn esa_wertebestellung_registry() -> AdapterRegistry<EsaWertebestellungWorkf
                     // A 15003 that prices nothing is the MSB declining, with
                     // its grounds in `FTX+ACB` — the only free text the
                     // message has.
+                    let (msb, esa, location) =
+                        crate::orchestrator::market_reference::esa_request_parties_location(msg)
+                            .ok_or_else(|| {
+                                EngineError::Deserialization(
+                                    "15003 requires NAD+MS/MR and a single NAD+DP LOC+172".into(),
+                                )
+                            })?;
+                    let document =
+                        crate::orchestrator::market_reference::header_order_reference(msg, "AAV")
+                            .ok_or_else(|| {
+                            EngineError::Deserialization(
+                                "15003 requires a single SG1 RFF+AAV".into(),
+                            )
+                        })?;
+                    let request = mako_wim::esa_wertebestellung::QuotedRequest {
+                        esa: MarktpartnerCode::new(esa),
+                        msb: MarktpartnerCode::new(msb),
+                        location: location.to_owned(),
+                        document: document.to_owned(),
+                    };
+                    let AnyMessage::Quotes(q) = msg else {
+                        return Err(EngineError::Deserialization("15003 requires QUOTES".into()));
+                    };
+                    let document_number = q
+                        .bgm()
+                        .and_then(|b| b.document_id.as_deref())
+                        .filter(|v| !v.trim().is_empty())
+                        .ok_or_else(|| {
+                            EngineError::Deserialization(
+                                "15003 requires its BGM document number".into(),
+                            )
+                        })?
+                        .to_owned();
                     let angebot = extract_angebot(msg);
                     if angebot.ist_leer() {
                         return Ok(EsaWertebestellungCommand::ReceiveAnfrageAblehnung {
+                            request,
+                            document_number,
                             message_ref,
                             reason: esa_freitext(msg, "ACB"),
                         });
@@ -1291,14 +1465,31 @@ pub fn esa_wertebestellung_registry() -> AdapterRegistry<EsaWertebestellungWorkf
                     // („Mögliche Werte: 1 bis n") and DE 2379 as `802` Monat /
                     // `803` Woche / `804` Tag. Read as `CCYYMMDD` it finds
                     // nothing in a conformant message.
-                    let bindungsfrist =
-                        extract_dauer(msg, "273").unwrap_or_else(time::OffsetDateTime::now_utc);
+                    let bindungsfrist = extract_dauer(msg, "273").ok_or_else(|| {
+                        EngineError::Deserialization(
+                            "15003 requires a dated DTM+137 and positive DTM+273 offer validity"
+                                .into(),
+                        )
+                    })?;
+                    let start = msg
+                        .segments()
+                        .iter()
+                        .find(|s| s.tag == "DTM" && s.component_str(0, 0) == Some("469"))
+                        .and_then(|s| {
+                            super::parse_dtm_datetime(s.component_str(0, 1)?, s.component_str(0, 2))
+                        })
+                        .ok_or_else(|| {
+                            EngineError::Deserialization(
+                                "15003 requires DTM+469 earliest delivery".into(),
+                            )
+                        })?;
                     Ok(EsaWertebestellungCommand::ReceiveAngebot {
+                        request,
+                        document_number,
                         message_ref,
                         bindungsfrist,
                         // `DTM+469` — the earliest start the MSB offers, Muss.
-                        fruehester_start: extract_dtm_date(msg, "469")
-                            .map(|d| d.midnight().assume_utc()),
+                        fruehester_start: Some(start),
                         angebot: Box::new(angebot),
                     })
                 }
@@ -1553,12 +1744,36 @@ pub fn wim_technik_aenderung_registry() -> AdapterRegistry<WimTechnikAenderungWo
                     .and_then(|s| s.component_str(0, 0))
                     .unwrap_or("")
                     .to_owned();
-                let ausfuehrungsdatum = o
-                    .segments()
-                    .iter()
-                    .find(|s| s.tag == "DTM" && s.component_str(0, 0) == Some("203"))
-                    .and_then(|s| s.component_str(0, 1))
-                    .map(str::to_owned);
+                let boundary = |qualifier| {
+                    let mut markers = o
+                        .segments()
+                        .iter()
+                        .filter(|s| s.tag == "DTM" && s.component_str(0, 0) == Some(qualifier));
+                    let dtm = markers.next()?;
+                    if markers.next().is_some() || dtm.component_str(0, 2) != Some("303") {
+                        return None;
+                    }
+                    let at = super::parse_dtm_datetime(dtm.component_str(0, 1)?, Some("303"))?;
+                    mako_fristen::tag_des_beginns(at, mako_fristen::Sparte::Strom).ok()
+                };
+                use mako_wim::technik_aenderung::{
+                    BGM_BESTELLUNG_NACH_ANGEBOT, BGM_DIREKTE_BEAUFTRAGUNG, ExecutionPeriod,
+                };
+                let requested_period = match beauftragung.as_str() {
+                    BGM_DIREKTE_BEAUFTRAGUNG => boundary("203").map(|day| ExecutionPeriod {
+                        first_day: day,
+                        last_day: day,
+                    }),
+                    // The last day inside the interval precedes its ending midnight (Allgemeine Festlegungen 6.1d, Kap. 3.1, pp. 28–31).
+                    BGM_BESTELLUNG_NACH_ANGEBOT => boundary("469")
+                        .zip(boundary("472").and_then(time::Date::previous_day))
+                        .filter(|(first, last)| first <= last)
+                        .map(|(first_day, last_day)| ExecutionPeriod {
+                            first_day,
+                            last_day,
+                        }),
+                    _ => None,
+                };
                 return Ok(TechnikAenderungCommand::ReceiveAuftrag {
                     orders_pid,
                     sender: mako_engine::types::MarktpartnerCode::new(kopf.sender),
@@ -1568,7 +1783,7 @@ pub fn wim_technik_aenderung_registry() -> AdapterRegistry<WimTechnikAenderungWo
                         empfaenger: kopf.empfaenger,
                         dokumentennummer: kopf.dokumentennummer,
                         beauftragung,
-                        ausfuehrungsdatum,
+                        requested_period,
                     },
                     validation_passed,
                     validation_errors,
@@ -1683,12 +1898,10 @@ pub fn wim_weiterverpflichtung_registry(
                         .unwrap_or(""),
                 ),
                 // The Messlokation is the `SG2 LOC+172` Meldepunkt (ORDERS AHB
-                // 1.1b Kap. 4.11, S. 81).
+                // 1.1b Kap. 4.11, S. 82, Hinweise [522] and [951]).
                 melo_id: MeLo::new(
                     o.segments()
-                        .iter()
-                        .find(|s| s.tag == "LOC")
-                        .and_then(|s| s.component_str(1, 0))
+                        .qualified_value("LOC", "172", 1, 0)
                         .unwrap_or(""),
                 ),
                 // `DTM+Z02` „Verschobener Abmeldetermin" — the date the NB

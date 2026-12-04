@@ -732,7 +732,7 @@ pub async fn post_compute(
     let ce = mako_service::CloudEvent::new(
         mako_service::source("netzbilanzd", &cfg.tenant),
         mako_events::netzbilanz::KOSTENBLATT_COMPUTED,
-        String::new(),
+        activation_id.to_string(),
         serde_json::json!({
             "record_id": record_id,
             "activation_id": activation_id,
@@ -748,8 +748,7 @@ pub async fn post_compute(
             // kWh alone cannot say so.
             "coverage_pct": coverage_pct.map(|p| p.to_string()),
         }),
-    )
-    .without_subject();
+    );
     mako_service::outbox::enqueue(&mut tx, &ce)
         .await
         .map_err(ApiError::from)?;

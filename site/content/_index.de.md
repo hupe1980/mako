@@ -5,7 +5,7 @@ template = "home.html"
 
 [extra]
 translated_from = "templates/index.html"
-source_sha256 = "98633f86517d5f36875c7b48230e432619e444559337c5928b9f9f1b096fdaca"
+source_sha256 = "1cfdf5befb36625745c9e990da16f7184bd35072e44baf0ca9370345369ec3b6"
 
 eyebrow = "Rust · MIT oder Apache-2.0 · BDEW EDI@Energy"
 hero_title = "Marktkommunikation und Abrechnung<br>für Strom und Gas."
@@ -51,7 +51,7 @@ abbr = "NB"
 name = "Netzbetreiber"
 text = """Beantwortet An- und Abmeldungen von Lieferanten nach den veröffentlichten \
 Entscheidungsbäumen, rechnet die Netznutzung (NNE) ab, rechnet Mehr-/Mindermengen ab, \
-meldet MaBiS-Summenzeitreihen und führt Sperraufträge aus."""
+meldet MaBiS-Summenzeitreihen und erfasst, ob der Außendienst einen Sperrauftrag ausgeführt hat."""
 path = "@/docs/services/processd.md"
 lang = "en"
 link = "processd · netzbilanzd →"
@@ -154,10 +154,7 @@ link = "Der Desk →"
 
 [[extra.cards]]
 title = "Aus Python testbar"
-text = """[makotest](@/docs/reference/makotest.md) bindet denselben Rust-Kern, den die \
-Plattform ausführt — BDEW-Prüfziffern, den Werktagskalender, die veröffentlichten \
-Antwortfristen, EDIFACT-Bau und AHB-Prüfung —, damit Test und Produktion sich nie darüber \
-uneinig sind, was „gültig“ heißt und wann eine Frist abläuft."""
+text = """Mit [makotest](@/docs/reference/makotest.md) nutzt du die Rust-Funktionen der Plattform für BDEW-Prüfziffern, Werktagskalender, Antwortfristen, EDIFACT-Erzeugung und AHB-Prüfung in Python."""
 path = "@/docs/reference/makotest.md"
 lang = "en"
 link = "makotest →"

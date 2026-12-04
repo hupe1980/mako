@@ -12,9 +12,11 @@ speaks no EDIFACT: Anmeldung and Kündigung reach the market through `processd`.
 | **Port** | 9780 (`deploy/ports.toml`) |
 | **Database** | PostgreSQL, `public` schema (`migrations/0001_schema.sql`) |
 | **MCP** | 22 tools, 4 prompts at `/mcp` |
-| **Emits** | `de.mako.vertrag.*` (contract lifecycle, Bestellung, Widerruf) through the transactional outbox, to every matching webhook endpoint |
+| **Emits** | `de.mako.vertrag.*` (contract lifecycle, Bestellung, Widerruf) and `de.mako.contract.party-erased` through the transactional outbox |
 | **Consumes** | `de.mako.engine.*` process outcomes at `POST /api/v1/events`; `de.mako.tarif.angebot.angenommen` at `POST /api/v1/webhooks/angebot` |
 | **Depends on** | processd, accountingd, edmd, outputd, productd |
+
+Subscribe by `dataschema`. Completed `order@1` items give the supply start for each point. `product-lifecycle@1` identifies the terminating party or a withdrawal. `product-notice@1` gives the effective day of a price change, term end or renewal.
 
 The customer record holds verified electricity reseller documents under `electricity_reseller_evidence`. Billing receives them with the invoice recipient for the supply period.
 

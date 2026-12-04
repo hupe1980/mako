@@ -161,24 +161,56 @@ where
         (a.pid, a.workflow_name)
     };
 
+    let issued_wim = if pid == 31009 {
+        use mako_invoic::{WimInvoiceTerms, WimPayer};
+        if answering_strom_msb(state)? != a.sender {
+            return Err(DispatchError::InvalidPayload(
+                "the invoice issuer must be the configured Strom MSB".into(),
+            ));
+        }
+        let payer_role: WimPayer =
+            serde_json::from_value(payload["payer_role"].clone()).map_err(|_| {
+                DispatchError::InvalidPayload("31009 requires payer_role NB, ESA or LF".into())
+            })?;
+        let kind = text("rechnungstyp");
+        if !matches!(
+            (payer_role, kind),
+            (WimPayer::Esa, Some("KON")) | (WimPayer::Nb | WimPayer::Lf, Some("MSB" | "TEC"))
+        ) {
+            return Err(DispatchError::InvalidPayload(
+                "payer_role does not match the billed Rechnungstyp".into(),
+            ));
+        }
+        let due_date = rechnung
+            .faelligkeitsdatum
+            .map(|t| t.date())
+            .ok_or_else(|| {
+                DispatchError::InvalidPayload("31009 requires the original Zahlungsziel".into())
+            })?;
+        let amount_due =
+            crate::orchestrator::invoic_ausgang::amount_due(&rechnung).ok_or_else(|| {
+                DispatchError::InvalidPayload("31009 requires the original payable amount".into())
+            })?;
+        let issued_dtm = rechnung
+            .rechnungsdatum
+            .map(crate::orchestrator::invoic_ausgang::dtm303)
+            .ok_or_else(|| {
+                DispatchError::InvalidPayload("31009 requires its original issue date".into())
+            })?;
+        Some(WimInvoiceTerms {
+            issued_dtm,
+            payer_role,
+            due_date,
+            amount_due,
+            technology_change: kind == Some("TEC"),
+        })
+    } else {
+        None
+    };
+
     let pid = mako_engine::types::Pruefidentifikator::new(pid).map_err(|e| {
         DispatchError::InvalidPayload(format!("{pid} is not a Prüfidentifikator: {e}"))
     })?;
-    let command = InvoicCommand::SendInvoic {
-        pid,
-        sender: mako_engine::types::MarktpartnerCode::new(a.sender),
-        recipient: mako_engine::types::MarktpartnerCode::new(a.recipient),
-        document_date: rechnung
-            .rechnungsdatum
-            .map(|t| {
-                let d = t.date();
-                format!("{:04}{:02}{:02}", d.year(), u8::from(d.month()), d.day())
-            })
-            .unwrap_or_default(),
-        invoice_ref: mako_engine::types::MessageRef::new(invoice_ref.clone()),
-        nachricht: built.nachricht,
-    };
-
     // Held across the lookup and the spawn: the ingest dispatcher spawns under
     // the same lock, so a concurrent command for the same invoice waits rather
     // than passing the lookup beside this one.
@@ -200,6 +232,59 @@ where
             invoice_ref,
         });
     }
+    if ist_storno && let Some(original) = rechnung.original_rechnungsnummer.as_deref() {
+        let original_key = crate::ingest_dispatcher::rechnungssteller_key(original);
+        match find_identity(state, &original_key, mako_wim::invoic::WORKFLOW_NAME).await {
+            Ok(id) => {
+                let process = mako_engine::process::Process::<WimInvoicWorkflow, _>::from_identity(
+                    Arc::clone(&state.store),
+                    id.clone(),
+                );
+                let current = process.state().await?;
+                if matches!(current.offen(), mako_invoic::InvoicState::Cancelled(_)) {
+                    return Err(DispatchError::InvalidPayload(
+                        "the original invoice is already cancelled".into(),
+                    ));
+                }
+                if matches!(current.offen(), mako_invoic::InvoicState::PaymentDisputed { data, .. } if data.issued_wim.is_some())
+                {
+                    if answering_strom_msb(state)? != a.sender {
+                        return Err(DispatchError::InvalidPayload(
+                            "the cancellation issuer must be the configured Strom MSB".into(),
+                        ));
+                    }
+                    let cancellation =
+                        mako_invoic::InvoiceCancellation::from_wire(built.nachricht, profile)
+                            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                    return dispatch_to_identity::<WimInvoicWorkflow, _>(
+                        state,
+                        id,
+                        &[&key],
+                        || InvoicCommand::CancelRefusedInvoice(cancellation),
+                    )
+                    .await;
+                }
+            }
+            Err(DispatchError::ProcessNotFound { .. }) => {}
+            Err(other) => return Err(other),
+        }
+    }
+    let command = InvoicCommand::SendInvoic {
+        pid,
+        sender: mako_engine::types::MarktpartnerCode::new(a.sender),
+        recipient: mako_engine::types::MarktpartnerCode::new(a.recipient),
+        document_date: rechnung
+            .rechnungsdatum
+            .map(|t| {
+                let d = t.date();
+                format!("{:04}{:02}{:02}", d.year(), u8::from(d.month()), d.day())
+            })
+            .unwrap_or_default(),
+        invoice_ref: mako_engine::types::MessageRef::new(invoice_ref.clone()),
+        issued_wim,
+        nachricht: built.nachricht,
+    };
+
     let workflow_id = WorkflowId::new(workflow_name, latest_format_version());
     let keys = [key.as_str()];
     let process_id = if ist_storno {

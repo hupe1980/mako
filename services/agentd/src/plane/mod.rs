@@ -21,6 +21,7 @@
 pub mod attest;
 pub mod beleg;
 pub mod calendar;
+pub mod delivery;
 pub mod einrichtung;
 pub mod eval;
 pub mod keys;

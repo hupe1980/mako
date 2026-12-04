@@ -7,8 +7,9 @@ Entscheidungsbaum of the Marktrolle that owes the answer and sends the answer to
 approval queue bounded by the business Frist where it does not. Beside the
 decisions it keeps the process read model (per-PID KPIs, the overdue list, the
 § 7a Abs. 5 EnWG Gleichbehandlung evidence) and, in an NB build, the
-Sperrauftrag queue that turns ORDERS 17115 / 17117 into field work and IFTSTA
-21039. The APERAK is `makod`'s, not this service's.
+Sperrauftrag queue that records field visits and reports their outcomes to `makod`.
+
+A joint 55036 stays in NB review. The Desk shows the dated shares, and the decision preview explains the approval hold.
 
 For IFTSTA 21029, the open-process list and process detail carry the addressed market reference and the party’s answer responsibility.
 
@@ -59,7 +60,7 @@ in the operator guide's [Routes and authorization](https://hupe1980.github.io/ma
 
 ## Approvals
 
-Freigaben shows the original Anmeldung, the evidence needed to decide it and any pending delivery. Approve a held Lieferbeginn once. processd retries unfinished commands after a restart. [Operator guide](../../site/content/docs/services/processd.md#approved-strom-notices)
+Freigaben shows the original Anmeldung, the evidence needed to decide it and any pending delivery. For a Tranche, it names the missing dated assignment, allocation or share. Approve a held Lieferbeginn once. processd retries unfinished commands after a restart. [Operator guide](../../site/content/docs/services/processd.md#approved-strom-notices)
 
 ## Isolated shadow review
 

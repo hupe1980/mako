@@ -300,7 +300,7 @@ fn rechnungstyp(t: NetznutzungRechnungstyp) -> Option<&'static str> {
 }
 
 /// An instant as `DTM` format `303`, `CCYYMMDDHHMMZZZ` in UTC (`[931]`).
-fn dtm303(at: OffsetDateTime) -> String {
+pub(super) fn dtm303(at: OffsetDateTime) -> String {
     let t = at.to_offset(time::UtcOffset::UTC);
     format!(
         "{:04}{:02}{:02}{:02}{:02}+00",
@@ -813,13 +813,7 @@ impl<'p> Seeder<'p> {
         // MIG 2.8e 00057: the fällige Betrag is the Rechnungsbetrag less every
         // Vorausbezahlter Betrag. Without prepayments the two coincide, so a
         // Rechnung that states no `zu_zahlen` has stated it through its gross.
-        let faellig = r.zu_zahlen.as_ref().and_then(|b| b.wert).or_else(|| {
-            r.vorauszahlungen
-                .as_ref()
-                .is_none_or(Vec::is_empty)
-                .then(|| r.gesamtbrutto.as_ref().and_then(|b| b.wert))
-                .flatten()
-        });
+        let faellig = amount_due(r);
         if let Some(faellig) = betrag(faellig) {
             self.seed("00057", &[("5004", &faellig)])?;
         }
@@ -898,6 +892,17 @@ impl<'p> Seeder<'p> {
 /// Nachkommastellen where `[930]` admits two is rounded by nobody.
 fn refuses(i: &edifact::ValidationIssue) -> bool {
     edi_energy::profile::validate::bars_sending(i)
+}
+
+/// Amount carried in the original invoice summary (MIG INVOIC 00057).
+pub(super) fn amount_due(r: &Rechnung) -> Option<Decimal> {
+    r.zu_zahlen.as_ref().and_then(|b| b.wert).or_else(|| {
+        r.vorauszahlungen
+            .as_ref()
+            .is_none_or(Vec::is_empty)
+            .then(|| r.gesamtbrutto.as_ref().and_then(|b| b.wert))
+            .flatten()
+    })
 }
 
 /// `CUX` states EUR; an amount in another currency is not this invoice's.

@@ -37,7 +37,14 @@
       "minimum": 0
     },
     "kuendigungsbestaetigung": {
-      "$ref": "#/$defs/Bestaetigung"
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Bestaetigung"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
@@ -49,8 +56,7 @@
     "grund",
     "frist",
     "rechtsgrundlage",
-    "mako_dispatched",
-    "kuendigungsbestaetigung"
+    "mako_dispatched"
   ],
   "$defs": {
     "Kuendigungsgrund": {
@@ -60,6 +66,11 @@
           "description": "Ordinary termination on the contractual notice period.",
           "type": "string",
           "const": "ORDENTLICH"
+        },
+        {
+          "description": "The incumbent supplier exercises its contractual ordinary termination right.",
+          "type": "string",
+          "const": "SUPPLIER_ORDINARY"
         },
         {
           "description": "§ 41 Abs. 5 Satz 4 EnWG / § 5 Abs. 3 GVV — the supplier changed prices or\nterms, so the customer terminates without notice, effective the day the\nchange would take effect.",
@@ -103,5 +114,5 @@
       ]
     }
   },
-  "$id": "https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.kuendigung.json"
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.kuendigung.json"
 }

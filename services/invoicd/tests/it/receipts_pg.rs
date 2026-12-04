@@ -634,3 +634,43 @@ async fn statements_land_on_a_held_receipt_only() {
         "a decided receipt takes no statement"
     );
 }
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn the_invoice_scrape_reads_its_tenant_and_fails_if_the_store_is_unavailable() {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt as _;
+
+    let (pool, _guard) = pool_or_skip!();
+    let mut cfg = super::startup::config().await;
+    cfg.identity.tenant = TENANT.to_owned();
+    let app = mako_service::build_for_test_on::<invoicd::server::Invoicd>(cfg, pool.clone())
+        .await
+        .expect("build invoice service");
+    let own = receipt(Uuid::new_v4());
+    let mut other = receipt(Uuid::new_v4());
+    other.tenant = "another-operator".to_owned();
+    for row in [own, other] {
+        upsert_receipt(&pool, &row).await.expect("persist receipt");
+    }
+    let scrape = || {
+        Request::get("/invoicd/metrics")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let response = app.clone().oneshot(scrape()).await.unwrap();
+    assert_eq!(response.status(), 200);
+    let bytes = axum::body::to_bytes(response.into_body(), 65536)
+        .await
+        .unwrap();
+    let text = std::str::from_utf8(&bytes).unwrap();
+    assert!(
+        text.lines()
+            .any(|line| line == r#"mako_invoice_receipts{service="invoicd"} 1"#),
+        "{text}"
+    );
+
+    pool.close().await;
+    let response = app.oneshot(scrape()).await.unwrap();
+    assert_eq!(response.status(), 500);
+}

@@ -539,6 +539,7 @@ fn participant_document(
             "interval_count":       community.allocation.len(),
             "allocated_kwh":        participant.allocated.to_string(),
             "total_production_kwh": community.allocation.totals().generation.to_string(),
+            "total_pool_kwh":       community.allocation.totals().pool.to_string(),
     }))
 }
 
@@ -673,6 +674,7 @@ fn community_document(
             "resolution":           community.plant.resolution().to_string(),
             "participant_count":    community.participants.len(),
             "total_production_kwh": totals.generation.to_string(),
+            "total_pool_kwh":       totals.pool.to_string(),
             // What the plant produced but nobody was allocated: it fed the grid.
             // § 42b Abs. 5 caps each tenant at their own consumption, so this is
             // a real remainder and not a rounding error.

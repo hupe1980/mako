@@ -164,6 +164,7 @@ pub async fn put_melo_msb(
     };
     info!(%melo_id, msb_mp_id = %body.msb_mp_id, %valid_from, "marktd: assigning MSB to MeLo");
     let details = crate::pg::MsbDetails {
+        source: None,
         rolle: body.msb_rolle,
         grundlage: body.grundlage,
         gmsb_mp_id: body.gmsb_mp_id.as_deref(),

@@ -197,6 +197,7 @@ fn the_supplier_change_workflow_enqueues_a_renderable_aperak() {
             receiver: MarktpartnerCode::new(NB),
             location_id: MaLo::new(MALO),
             document_date: "20260701".to_owned(),
+            fixed_term: None,
             process_date: "20261001".to_owned(),
             bilanzierungsgebiet: None,
             bilanzkreis: None,

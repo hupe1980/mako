@@ -5,9 +5,9 @@
     "role": "NB",
     "scope": "49b1c16fef32bbb880b4a665ecdefb7d7d6bd585276ac20399973f69bde8f3d5",
     "coverage": {
-      "journal": "b32dea0ca336a24a1e7af61b5fc31db08854fbf325282ea3d15f3dfbe66e46d5",
+      "journal": "ba50fe88f3edb13fd24c1a135a7f993085c8914a1ed749d7e914345093335cf4",
       "inventory": "2d25d6eaf1ab79d135d8fb196ae44b6f0dcbbc15402e3e133d727b62d12cadb0",
-      "observed": "f498b6f3ec3d60a29c8f3bb954873d94f1558a23e7c9eb3f7a5bc272c677f502"
+      "observed": "c0f53f96af2e8997799407d801ff170cf749cacefc38563bacb7171d97d1b3b0"
     },
     "directions": [
       "inbound",
@@ -20,7 +20,7 @@
       {
         "id": "b284f03e9a8ab8a01956cb1ab7be7245c1df9548b4e09636b5cf55d704f0e7a2",
         "batch_revision": "aee3d30407ccfb32dbb15266aaf45f0c534ab53070ff6124d195cca995fe4894",
-        "request_sha256": "40c56042a5047808293d7fc1e80c5442ee35b6592a9a2add46d4f65f566cef7c",
+        "request_sha256": "5028c326bdc4713e0726892fea0d57974520de91e013fb22c8bc8b9ef2b96d3b",
         "assessment": {
           "expected": {
             "pid": 55003,
@@ -32,7 +32,7 @@
             "tree": "E_0622",
             "code": "A07"
           },
-          "expected_fingerprint": "60684698ff419c18a89cfd38983ca54919c83d7ad984814bd5ba6a9d091c3e0f",
+          "expected_fingerprint": "7967c14795d2ecf3294a6325d7534ad7f9d7c0bb385f9f6bb8244bf4ea6cdfd5",
           "facts_fingerprint": "8d235645a01cce6395f41732d78c7ec91d047bca1a207370d50416ea7fc402a1",
           "answer_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "release": "S2.2",
@@ -51,13 +51,13 @@
       {
         "id": "6b7918f12e63d02969c5557def0ae180b4f7c0316ebc21322103d47cd9b14341",
         "batch_revision": "aee3d30407ccfb32dbb15266aaf45f0c534ab53070ff6124d195cca995fe4894",
-        "request_sha256": "1ad49d1ef60ad985e08e4c005b8077086ac0319761f8e2f4dcc7f232aa0135ac",
+        "request_sha256": "862f96391ebc93fea9ae2d4728dbc1d8466cbba9f49beafe2515a16458e8d8aa",
         "assessment": null
       }
     ]
   },
   "generation": 1,
-  "revision": "79bdfc2df05884b9637d11cb0e1fb5b580d51e63f0ed7e455b3448c4b030bb65",
+  "revision": "dda4ed5d078c7a243d7fe52bc12fc159cef079a8612fc53150639b6beb9f204c",
   "resolutions": [],
   "eligible": 2,
   "assessed": 1,

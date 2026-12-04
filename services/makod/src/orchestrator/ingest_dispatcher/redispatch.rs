@@ -28,7 +28,7 @@ impl EdifactIngestDispatcher {
             "redispatch-aktivierung" => match pid {
                 21037 | 21038 => {
                     let (sender, receiver, message_ref) = redispatch_envelope(msg);
-                    let key = redispatch_process_key(msg, &message_ref, &sender, pid);
+                    let key = redispatch_process_key(msg, &message_ref);
                     let cmd = mako_redispatch::aktivierung::AktivierungCommand::ReceiveIftsta {
                         pid,
                         sender,
@@ -49,7 +49,7 @@ impl EdifactIngestDispatcher {
                 13020 | 13021 | 13022 | 13023 | 13026 | 17209 | 17210 | 17211 | 19204 | 19301
                 | 19302 => {
                     let (sender, receiver, message_ref) = redispatch_envelope(msg);
-                    let key = redispatch_process_key(msg, &message_ref, &sender, pid);
+                    let key = redispatch_process_key(msg, &message_ref);
                     let cmd =
                         mako_redispatch::aktivierung::AktivierungCommand::ReceiveMarketMessage {
                             pid,

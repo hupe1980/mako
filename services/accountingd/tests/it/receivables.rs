@@ -10,7 +10,7 @@
 use accountingd::pg;
 use time::macros::date;
 
-use crate::db_scenarios::{TENANT, contains, seed_stufe3, setup, uniq};
+use crate::db_scenarios::{TENANT, contains, database_time, seed_stufe3, setup, uniq};
 
 /// Mahngebühren and Zahlungsfristen for the dunning runs under test: Stufe 1
 /// gives ten days, so a test can tell a configured period from any other.
@@ -109,6 +109,22 @@ async fn plan_for(pool: &sqlx::PgPool, malo: &str, total_ct: i64, due: &str) -> 
     .unwrap()
 }
 
+async fn receive_notice(pool: &sqlx::PgPool, case: uuid::Uuid, notice: uuid::Uuid) {
+    assert!(
+        pg::record_notice_delivery(
+            pool,
+            TENANT,
+            case,
+            notice,
+            database_time(pool).await,
+            "post",
+            &notice.to_string()
+        )
+        .await
+        .unwrap()
+    );
+}
+
 /// An account with an `ACTIVE` instalment plan is not walked toward
 /// disconnection: the customer is paying under an agreement, and escalating
 /// them would disconnect someone who is keeping it. A plan that is no longer
@@ -132,7 +148,11 @@ async fn an_active_payment_plan_keeps_the_account_out_of_the_sperr_sequence() {
         ),
         "an ACTIVE plan keeps the case out of the Androhung"
     );
-    pg::mark_sperrandrohung(&pool, case, TENANT).await.unwrap();
+    let warning = pg::mark_sperrandrohung(&pool, case, TENANT)
+        .await
+        .unwrap()
+        .unwrap();
+    receive_notice(&pool, case, warning).await;
     assert!(
         !contains(
             &pg::list_ankuendigung_candidates(&pool, TENANT, 0, 10_000)
@@ -142,9 +162,16 @@ async fn an_active_payment_plan_keeps_the_account_out_of_the_sperr_sequence() {
         ),
         "…out of the Ankündigung"
     );
-    pg::mark_sperrankuendigung(&pool, case, TENANT, date!(2026 - 01 - 08))
-        .await
-        .unwrap();
+    let announcement = pg::mark_sperrankuendigung(
+        &pool,
+        case,
+        TENANT,
+        mako_fristen::heute() + time::Duration::days(30),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    receive_notice(&pool, case, announcement).await;
     assert!(
         !contains(
             &pg::list_sperrauftrag_candidates(&pool, TENANT, 10_000)
@@ -267,10 +294,21 @@ async fn a_defaulted_abwendungsvereinbarung_reopens_the_sequence_by_itself() {
     };
     let malo = uniq("MALO");
     let case = seed_stufe3(&pool, &ledger, &malo, 15_000).await;
-    pg::mark_sperrandrohung(&pool, case, TENANT).await.unwrap();
-    pg::mark_sperrankuendigung(&pool, case, TENANT, date!(2026 - 01 - 08))
+    let warning = pg::mark_sperrandrohung(&pool, case, TENANT)
         .await
+        .unwrap()
         .unwrap();
+    receive_notice(&pool, case, warning).await;
+    let announcement = pg::mark_sperrankuendigung(
+        &pool,
+        case,
+        TENANT,
+        mako_fristen::heute() + time::Duration::days(30),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    receive_notice(&pool, case, announcement).await;
     let lock = pg::place_dunning_lock(
         &pool,
         case,

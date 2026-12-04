@@ -147,6 +147,20 @@ impl EdifactSerialize for ContrlMessage {
         self.core.emit_segments(emitter)
     }
 }
+impl ContrlMessage {
+    pub(crate) fn validate_against_in(
+        &self,
+        release: &Release,
+        registry: &crate::ReleaseRegistry,
+    ) -> Result<EdiEnergyReport, Error> {
+        self.core.validate_against_with_semantic_and_registry(
+            release,
+            Some(contrl_semantic_pack()),
+            registry,
+        )
+    }
+}
+
 impl EdiEnergyMessage for ContrlMessage {
     fn try_message_type(&self) -> Option<MessageType> {
         Some(self.core.message_type())
@@ -157,6 +171,16 @@ impl EdiEnergyMessage for ContrlMessage {
     fn message_ref(&self) -> &str {
         &self.core.message_ref
     }
+    fn partner_context(&self) -> Option<&crate::profile::PartnerContext> {
+        self.core.partners.as_deref()
+    }
+    fn validation_registry(&self) -> &crate::ReleaseRegistry {
+        self.core
+            .registry
+            .as_deref()
+            .unwrap_or_else(|| crate::ReleaseRegistry::global())
+    }
+
     fn decimal_mark(&self) -> char {
         self.core.decimal_mark
     }
@@ -168,13 +192,10 @@ impl EdiEnergyMessage for ContrlMessage {
         Err(Error::MissingPruefidentifikator)
     }
     fn validate(&self) -> Result<EdiEnergyReport, Error> {
-        let release = self.core.detect_release()?;
-        self.core
-            .validate_against_with_semantic(release, Some(contrl_semantic_pack()))
+        self.validate_against(self.core.detect_release()?)
     }
     fn validate_against(&self, release: &Release) -> Result<EdiEnergyReport, Error> {
-        self.core
-            .validate_against_with_semantic(release, Some(contrl_semantic_pack()))
+        self.validate_against_in(release, self.validation_registry())
     }
     fn serialize(&self) -> Result<Vec<u8>, Error> {
         self.core.serialize()
@@ -182,19 +203,20 @@ impl EdiEnergyMessage for ContrlMessage {
     fn segments(&self) -> &[edifact::OwnedSegment] {
         &self.core.segments
     }
-    fn validate_on_date_with_rollen(
+    fn validate_on_date_using(
         &self,
         reference_date: time::Date,
-        rollen: &crate::profile::Parteirollen,
+        partners: &crate::profile::PartnerContext,
+        registry: &crate::ReleaseRegistry,
     ) -> Result<EdiEnergyReport, Error> {
         let release = self.core.detect_release()?;
         self.core
             .validate_against_with_semantic_and_registry_on_date(
                 release,
                 Some(contrl_semantic_pack()),
-                crate::registry::ReleaseRegistry::global(),
+                registry,
                 Some(reference_date),
-                rollen,
+                partners,
             )
     }
 }

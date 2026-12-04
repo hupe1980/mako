@@ -47,6 +47,25 @@ pub trait OutboundPayload: Serialize + DeserializeOwned {
 /// Fehlerbeschreibung present.
 pub const APERAK_PID_FEHLER: u32 = 29001;
 
+/// A verified 55607 keeps all dated AHB groups supplied by the NB.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GenerationAssignmentPayload {
+    /// PID of both step 1 and step 3.
+    pub pid: u32,
+    /// NB.
+    pub sender: String,
+    /// LFN.
+    pub receiver: String,
+    /// SG4 IDE+24.
+    pub vorgangsnummer: String,
+    /// Profile-validated UNH–UNT.
+    pub nachricht: String,
+}
+impl OutboundPayload for GenerationAssignmentPayload {
+    const MESSAGE_TYPE: &'static str = "UTILMD";
+}
+
 /// APERAK Anwendungsfall **29002 Anerkennungsmeldung** — `BGM+312`, no `SG4`.
 pub const APERAK_PID_ANERKENNUNG: u32 = 29002;
 
@@ -225,12 +244,18 @@ pub struct UtilmdPayload {
     /// Process date, `YYYYMMDD` or `YYYY-MM-DD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process_date: Option<String>,
+    /// Exclusive SG4 DTM+93 and original end reason for a bounded supply application.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_term: Option<crate::lf_vorgang::FixedSupplyTerm>,
     /// Berlin receipt day of the LFN application on a 55010, in SG4 DTM+154.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uet_lieferanmeldung: Option<String>,
     /// Document date; absent means the date of dispatch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_date: Option<String>,
+    /// Original BGM DE 1004 when the workflow records its own document number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_number: Option<String>,
     /// Message reference; absent means derived from the causing event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_ref: Option<String>,
@@ -553,8 +578,9 @@ pub enum Tranchengroesse {
         /// Which Produkteigenschaft; absent means `prozent`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         art: Option<String>,
-        /// The value.
-        wert: String,
+        /// The percentage or TR-ID. An Aufteilungsfaktor carries only its property.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wert: Option<String>,
     },
 }
 
@@ -703,12 +729,58 @@ pub struct Kommunikationsweg {
 
 // ── ORDERS ────────────────────────────────────────────────────────────────────
 
+/// Commissioning facts for an LF's ORDERS 17115 or 17117 (ORDERS AHB 1.1b ch. 4.3, pp. 25–27).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SupplierInstruction {
+    /// The LF contact who can answer the NB's questions.
+    pub contact: crate::partner::ContactPerson,
+    /// The requested operation and its permitted execution time.
+    pub timing: SupplierOrderTiming,
+}
+
+/// A 17115 has one timing basis; a 17117 states the allowed working hours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub enum SupplierOrderTiming {
+    /// DTM+469, earliest time the NB may suspend supply.
+    EarliestStart(#[serde(with = "time::serde::rfc3339")] time::OffsetDateTime),
+    /// DTM+203, appointment set by the Gerichtsvollzieher.
+    CourtAppointment(#[serde(with = "time::serde::rfc3339")] time::OffsetDateTime),
+    /// IMD DE 7081, the permitted hours for restoring supply.
+    Restore(RestorationHours),
+}
+
+/// Working hours the LF authorizes for restoration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub enum RestorationHours {
+    /// Z53.
+    WorkingHours,
+    /// Z54.
+    IncludingOutsideWorkingHours,
+}
+
+impl SupplierOrderTiming {
+    /// PID for the commissioned operation.
+    #[must_use]
+    pub const fn pid(self) -> crate::types::Pruefidentifikator {
+        crate::types::Pruefidentifikator::const_new(match self {
+            Self::EarliestStart(_) | Self::CourtAppointment(_) => 17115,
+            Self::Restore(_) => 17117,
+        })
+    }
+}
+
 /// The payload of an `ORDERS` outbox entry — every field the ORDERS renderer
 /// reads. Which a column needs is the renderer's question; a Muss field the
 /// payload lacks is refused there, by name.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OrdersPayload {
+    /// Original gMSB Verpflichtung when this is its initiating equipment request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commissioning_process_id: Option<crate::ids::ProcessId>,
     /// Prüfidentifikator → `SG1 RFF+Z13`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
@@ -728,6 +800,9 @@ pub struct OrdersPayload {
     /// `BGM` DE 1004 — the Belegnummer the answer echoes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_id: Option<String>,
+    /// Commissioned LF operation, required on a Strom 17115 or 17117.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplier_instruction: Option<SupplierInstruction>,
     /// `SG2 LOC+172` Meldepunkt, opened by `NAD+DP`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
@@ -825,6 +900,12 @@ pub struct OrdersGeraet {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReqotePayload {
+    /// Original gMSB Verpflichtung when this is its initiating equipment request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commissioning_process_id: Option<crate::ids::ProcessId>,
+    /// Sector of the requested device takeover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sparte: Option<crate::types::Sparte>,
     /// Prüfidentifikator → `SG1 RFF+Z13`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
@@ -837,6 +918,9 @@ pub struct ReqotePayload {
     /// `UNH` DE 0062 source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_ref: Option<String>,
+    /// BGM DE 1004 document number for a quoted request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<String>,
     /// `LOC+172` Meldepunkt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
@@ -909,6 +993,9 @@ pub struct OrdchgPayload {
     /// `UNH` DE 0062 source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_ref: Option<String>,
+    /// BGM DE 1001 of the operation being cancelled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_code: Option<String>,
     /// The ESA reference, under the PID's own qualifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub korrelation_ref: Option<String>,
@@ -1239,6 +1326,24 @@ impl OutboundPayload for InvoicPayload {
     const MESSAGE_TYPE: &'static str = "INVOIC";
 }
 
+/// An issuer COMDIS validated before the outbox write.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent, deny_unknown_fields)]
+pub struct ComdisPayload(pub InvoicPayload);
+
+impl OutboundPayload for ComdisPayload {
+    const MESSAGE_TYPE: &'static str = "COMDIS";
+}
+
+/// An elected QUOTES market document and its validated envelope parties.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent, deny_unknown_fields)]
+pub struct BillingOfferPayload(pub InvoicPayload);
+
+impl OutboundPayload for BillingOfferPayload {
+    const MESSAGE_TYPE: &'static str = "QUOTES";
+}
+
 // ── REMADV ────────────────────────────────────────────────────────────────────
 
 /// The payload of a `REMADV` outbox entry.
@@ -1499,6 +1604,11 @@ pub fn undeclared_key(message_type: &str, payload: &serde_json::Value) -> Option
         text.contains("unknown field").then_some(text)
     }
     match message_type {
+        GenerationAssignmentPayload::MESSAGE_TYPE
+            if payload["pid"] == 55_607 && payload.get("nachricht").is_some() =>
+        {
+            refusal::<GenerationAssignmentPayload>(payload)
+        }
         UtilmdPayload::MESSAGE_TYPE => refusal::<UtilmdPayload>(payload),
         AperakPayload::MESSAGE_TYPE => refusal::<AperakPayload>(payload),
         MaloIdentifiedPayload::MESSAGE_TYPE => refusal::<MaloIdentifiedPayload>(payload),
@@ -1506,6 +1616,10 @@ pub fn undeclared_key(message_type: &str, payload: &serde_json::Value) -> Option
         ReqotePayload::MESSAGE_TYPE => refusal::<ReqotePayload>(payload),
         OrdchgPayload::MESSAGE_TYPE => refusal::<OrdchgPayload>(payload),
         OrdrspPayload::MESSAGE_TYPE => refusal::<OrdrspPayload>(payload),
+        BillingOfferPayload::MESSAGE_TYPE if payload.get("nachricht").is_some() => {
+            refusal::<BillingOfferPayload>(payload)
+        }
+        ComdisPayload::MESSAGE_TYPE => refusal::<ComdisPayload>(payload),
         QuotesPayload::MESSAGE_TYPE => refusal::<QuotesPayload>(payload),
         IftstaPayload::MESSAGE_TYPE => refusal::<IftstaPayload>(payload),
         InsrptPayload::MESSAGE_TYPE => refusal::<InsrptPayload>(payload),

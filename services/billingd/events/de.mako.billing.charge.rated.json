@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://hupe1980.github.io/mako/schemas/events/de.mako.billing.charge.rated.json",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.billing.charge.rated.json",
   "title": "rated-charge@1",
   "type": "object",
   "additionalProperties": false,

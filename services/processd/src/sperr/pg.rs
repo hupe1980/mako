@@ -1,18 +1,8 @@
 //! PostgreSQL persistence of the `sperr` module.
 //!
-//! ## The IFTSTA invariant
-//!
-//! A terminal order whose `iftsta_dispatched_at` is NULL is an order whose
-//! Lieferant has not been told the outcome — their `gpke-sperrung-lf` process
-//! cannot close, and GPKE gives them no way to find out but to ask.
-//!
-//! So the IFTSTA 21039 is owed, not attempted: [`report_outcome`] commits the
-//! terminal state together with a `mako_service::outbox` command to makod, keyed
-//! on the order ([`iftsta_key`]). The outbox worker delivers it under the shared
-//! retry and dead-letter policy and stamps `iftsta_dispatched_at` in the
-//! transaction that marks it delivered ([`record_iftsta_delivered`]). An order
-//! whose command was dead-lettered, or that is past its Frist, is announced once
-//! as `de.mako.sperr.iftsta.ausstehend` and left for a human.
+//! A market-linked field outcome and its command to makod commit together.
+//! The outbox records makod's acceptance in `iftsta_dispatched_at`. An
+//! operator-created order closes locally with `iftsta_ref = "local"`.
 
 use anyhow::Context as _;
 use mako_markt::makod_client::ForwardCommand;
@@ -348,7 +338,7 @@ pub struct SperrOrderRow {
     /// The Kap. 3.5.1.2 Nr. 1 deadline for the physical act.
     pub ausfuehrung_faellig_am: Option<Date>,
     pub status: OrderStatus,
-    /// How many Sperrversuche have been made — the Festlegung allows two.
+    /// Number of unsuccessful field visits for this order.
     pub sperrversuche: i32,
     #[serde(with = "time::serde::rfc3339::option")]
     pub letzter_versuch_am: Option<OffsetDateTime>,
@@ -460,8 +450,7 @@ pub struct SperrStats {
     /// Terminal orders whose IFTSTA 21039 is past its own Frist — 1 Werktag
     /// after completion (Kap. 3.5.1.2 Nr. 5).
     pub iftsta_ueberfaellig: i64,
-    /// Terminal orders whose IFTSTA 21039 has not been dispatched. The LF has
-    /// not learned the outcome and their process cannot close.
+    /// Completed market-linked orders whose field report still awaits makod.
     pub iftsta_outstanding: i64,
     /// …of which have a dead-lettered IFTSTA command and need a human.
     pub iftsta_stuck: i64,
@@ -649,14 +638,7 @@ pub enum Outcome<'a> {
         reason: &'a str,
         /// `SG15 STS DE9013` from the EBD "gescheitert" cluster.
         pruefschritt_code: Option<&'a str>,
-        /// `true` when no further attempt will be made — a court injunction, a
-        /// glaubhaft gemachter Verhinderungsgrund, or the second of the two
-        /// Sperrversuche the Festlegung allows.
-        ///
-        /// `false` records the attempt and leaves the order `pending`: GPKE
-        /// Teil 2 Kap. 3.5.1.2 Nr. 5 gives the NB **two** Sperrversuche within one
-        /// Sperrauftrag, and reporting `Z13 gescheitert` after the first ends a
-        /// process that still owes a second visit.
+        /// A legal or factual impediment ends the order before another visit.
         endgueltig: bool,
         /// Whom the visit is put down to, where the report says.
         responsible: Option<Responsible>,
@@ -676,6 +658,8 @@ impl Outcome<'_> {
 /// What [`report_outcome`] recorded.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Reported {
+    /// A terminal market-linked outcome requires its matching Prüfschritt.
+    InvalidStatusCode,
     /// The order moved to its terminal state. `iftsta_queued` says the IFTSTA
     /// 21039 command committed with it; `false` is an operator-created order,
     /// which has no Lieferant waiting and is closed locally.
@@ -709,17 +693,7 @@ pub struct Betroffen {
     pub external_ref: Option<String>,
 }
 
-/// Record a field outcome and report it to the Lieferant with IFTSTA 21039.
-///
-/// The order is **claimed** — a single guarded `UPDATE … WHERE status =
-/// 'pending'` — so a concurrent execute and fail cannot both pass, and the LF
-/// never receives an Ausführungs- *and* a Fehlmeldung for one order.
-///
-/// The claim, the IFTSTA 21039 command and the `ausgefuehrt`/`fehlgeschlagen`
-/// event commit in one transaction (a Sperrversuch commits with its
-/// `versuch.gescheitert`): the field
-/// team's report never waits on makod, and the Auftragsstatus it owes the
-/// Lieferant cannot be lost behind it. The outbox worker delivers the command.
+/// Claim a pending work order and commit its field outcome, event and command to makod atomically.
 ///
 /// # Errors
 ///
@@ -764,8 +738,8 @@ pub async fn report_outcome(
                   responsible = $5,
                   updated_at = now()
               WHERE id = $1 AND tenant = $2 AND status = 'pending'
-                AND sperrversuche + 1 < $4
-              RETURNING sperrversuche, malo_id, lf_mp_id, external_ref",
+                AND (order_type = 'entsperrung' OR sperrversuche + 1 < $4)
+              RETURNING sperrversuche, order_type, malo_id, lf_mp_id, external_ref",
         )
         .bind(id)
         .bind(tenant)
@@ -791,6 +765,7 @@ pub async fn report_outcome(
                     reason,
                     *responsible,
                     sperrversuche,
+                    row.try_get("order_type")?,
                 ),
             )
             .await
@@ -804,18 +779,15 @@ pub async fn report_outcome(
 
     // The IFTSTA Frist runs from the day the Sperrauftrag was completed, which
     // for a success is the Fertigstellungsdatum and otherwise today.
-    let abschluss = executed_at
-        .unwrap_or_else(OffsetDateTime::now_utc)
-        .to_offset(time::UtcOffset::UTC)
-        .date();
+    let abschluss = mako_fristen::berlin_date(executed_at.unwrap_or_else(OffsetDateTime::now_utc));
 
     let mut tx = pool.begin().await?;
     let claimed = sqlx::query(
         r"UPDATE sperr_orders
           SET status = $3, executed_at = $4, execution_note = $5, fail_reason = $6,
               pruefschritt_code = $7, iftsta_faellig_am = $8,
-              sperrversuche = LEAST(sperrversuche + $9, $10),
-              responsible = COALESCE($11, responsible),
+              sperrversuche = sperrversuche + $9,
+              responsible = COALESCE($10, responsible),
               updated_at = now()
           WHERE id = $1 AND tenant = $2 AND status = 'pending'
           RETURNING malo_id, lf_mp_id, order_type, process_id, external_ref",
@@ -829,7 +801,6 @@ pub async fn report_outcome(
     .bind(code)
     .bind(iftsta_faellig_am(abschluss))
     .bind(i32::from(matches!(outcome, Outcome::Failed { .. })))
-    .bind(MAX_SPERRVERSUCHE)
     .bind(match outcome {
         Outcome::Failed { responsible, .. } => *responsible,
         Outcome::Executed { .. } => None,
@@ -856,6 +827,24 @@ pub async fn report_outcome(
         reason: reason.map(str::to_owned),
         pruefschritt_code: code.map(str::to_owned),
     };
+    if order.process_id.is_some() {
+        let table = match order.order_type {
+            OrderType::Sperrung => "E_0472",
+            OrderType::Entsperrung => "E_0499",
+        };
+        if !code.is_some_and(|code| {
+            mako_gpke::sperrung_lf::ExecutionStatus::from_sts(
+                order.order_type.iftsta_qualifier(),
+                status.iftsta_code().unwrap_or_default(),
+                code,
+                table,
+            )
+            .is_some()
+        }) {
+            tx.rollback().await?;
+            return Ok(Reported::InvalidStatusCode);
+        }
+    }
     let queued = match iftsta_command(&order)? {
         Some(command) => {
             mako_service::outbox::enqueue_command(&mut tx, &command)
@@ -1041,10 +1030,7 @@ pub fn iftsta_command(
     }))
 }
 
-/// Stamp an order's IFTSTA 21039 as dispatched, on the transaction that marks
-/// its outbox command delivered. `delivered` is what the worker hands its
-/// follow-up: the command's key and makod's answer, whose `process_id` is
-/// recorded as `iftsta_ref`. A delivery of anything else is ignored.
+/// Record makod's acceptance of a field report in the command-delivery transaction.
 ///
 /// # Errors
 ///

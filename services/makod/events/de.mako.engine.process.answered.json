@@ -46,5 +46,5 @@
     "antwortcode",
     "codeliste"
   ],
-  "$id": "https://hupe1980.github.io/mako/schemas/events/de.mako.engine.process.answered.json"
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.engine.process.answered.json"
 }

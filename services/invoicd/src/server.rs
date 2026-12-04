@@ -220,13 +220,9 @@ pub fn router(state: HandlerState, subs: &Subscriptions) -> Router {
 /// `GET /invoicd/metrics` — receipt counts, disputes, overdue answers, and the
 /// two queues an operator has to watch.
 ///
-/// **Every gauge is tenant-scoped.** Three of them were not: the totals counted
-/// every tenant in the database, so a shared deployment published one
-/// operator's invoice volume on another's dashboard, and any single-tenant
-/// alert threshold was meaningless.
-///
-/// Unauthenticated by design — restrict network access at the ingress.
-async fn metrics(State(state): State<HandlerState>) -> Response {
+/// Each scrape reads the configured tenant. A failed query fails the scrape
+/// so monitoring cannot report an empty queue on a database outage.
+async fn metrics(State(state): State<HandlerState>) -> ApiResult<Response> {
     let pool = &state.pool;
     let tenant = &state.tenant;
 
@@ -235,9 +231,8 @@ async fn metrics(State(state): State<HandlerState>) -> Response {
             .bind(tenant)
             .fetch_one(pool)
             .await
-            .unwrap_or(0)
     };
-    let (total, disputes, overdue, dead_letters) = tokio::join!(
+    let (total, disputes, overdue, dead_letters) = tokio::try_join!(
         scalar("SELECT COUNT(*) FROM invoic_receipts WHERE tenant = $1"),
         scalar("SELECT COUNT(*) FROM invoic_receipts WHERE tenant = $1 AND outcome = 'Dispute'"),
         scalar(
@@ -245,33 +240,34 @@ async fn metrics(State(state): State<HandlerState>) -> Response {
              AND pay_by < now() + INTERVAL '3 days' AND dispatched_at IS NULL"
         ),
         scalar("SELECT COUNT(*) FROM invoic_dlq WHERE tenant = $1 AND resolved_at IS NULL"),
-    );
+    )
+    .context("read invoice metrics")?;
 
     let mut out = String::with_capacity(1024);
     for (name, help, value) in [
         (
-            "invoicd_receipts_total",
+            "mako_invoice_receipts",
             "INVOIC receipts persisted (§ 147 AO / GoBD).",
             total,
         ),
         (
-            "invoicd_disputes_total",
+            "mako_invoice_disputes",
             "Receipts with a Dispute outcome.",
             disputes,
         ),
         (
-            "invoicd_overdue_remadv_total",
+            "mako_invoice_remadv_due",
             "Receipts within 3 days of the Zahlungsziel whose answer never went out.",
             overdue,
         ),
         (
-            "invoicd_dlq_open_total",
+            "mako_invoice_dlq_open",
             "INVOICs that could not become receipts. Non-zero is an unprocessed Buchungsbeleg.",
             dead_letters,
         ),
     ] {
         out.push_str(&format!(
-            "# HELP {name} {help}\n# TYPE {name} gauge\n{name} {value}\n"
+            "# HELP {name} {help}\n# TYPE {name} gauge\n{name}{{service=\"invoicd\"}} {value}\n"
         ));
     }
 
@@ -281,20 +277,20 @@ async fn metrics(State(state): State<HandlerState>) -> Response {
     .bind(tenant)
     .fetch_all(pool)
     .await
-    .unwrap_or_default();
+    .context("read invoice outcomes")?;
     if !by_pid.is_empty() {
         out.push_str(
-            "# HELP invoicd_receipts_by_pid_outcome Receipts by PID and outcome.\n\
-             # TYPE invoicd_receipts_by_pid_outcome gauge\n",
+            "# HELP mako_invoice_receipts_by_pid_outcome Receipts by PID and outcome.\n\
+             # TYPE mako_invoice_receipts_by_pid_outcome gauge\n",
         );
         for (pid, outcome, count) in by_pid {
             out.push_str(&format!(
-                "invoicd_receipts_by_pid_outcome{{pid=\"{pid}\",outcome=\"{outcome}\"}} {count}\n"
+                "mako_invoice_receipts_by_pid_outcome{{service=\"invoicd\",pid=\"{pid}\",outcome=\"{outcome}\"}} {count}\n"
             ));
         }
     }
 
-    (
+    Ok((
         StatusCode::OK,
         [(
             axum::http::header::CONTENT_TYPE,
@@ -302,7 +298,7 @@ async fn metrics(State(state): State<HandlerState>) -> Response {
         )],
         out,
     )
-        .into_response()
+        .into_response())
 }
 
 // ── Reads ─────────────────────────────────────────────────────────────────────

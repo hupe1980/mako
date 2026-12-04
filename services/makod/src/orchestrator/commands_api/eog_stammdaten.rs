@@ -217,10 +217,7 @@ fn edifact_findings(
         pending,
         format_version,
         mako_fristen::heute(),
-        &edi_energy::profile::Parteirollen {
-            absender,
-            empfaenger: None,
-        },
+        &edi_energy::profile::PartnerContext::from_roles(absender, None),
     )
 }
 
@@ -229,7 +226,7 @@ pub(super) fn edifact_findings_for_roles(
     pending: &PendingOutbox,
     format_version: &mako_engine::version::FormatVersion,
     date: time::Date,
-    rollen: &edi_energy::profile::Parteirollen,
+    rollen: &edi_energy::profile::PartnerContext,
 ) -> Result<Vec<String>, String> {
     use edi_energy::EdiEnergyMessage as _;
     use mako_engine::ids::{ConversationId, CorrelationId, EventId, ProcessId, StreamId};
@@ -251,7 +248,7 @@ pub(super) fn edifact_findings_for_roles(
         .map_err(|e| e.to_string())?;
     let parsed = edi_energy::parse(&rendered.bytes).map_err(|e| e.to_string())?;
     let report = parsed
-        .validate_on_date_with_rollen(
+        .validate_on_date_with_partners(
             crate::edifact_renderer::outbound_profile_date(&msg, date),
             rollen,
         )

@@ -303,7 +303,7 @@ function Entscheidungsleiste({ processId }: { processId: string }) {
       </section>
       {offen && !drift && (
         <Entscheiden
-          key={offen}
+          key={`${f.id}-${offen}`}
           f={f}
           sofort={offen === "uebernommen"}
           onDone={() => {
@@ -367,6 +367,10 @@ export function ProzessAkte({
   const alle = history.data?.eintraege ?? [];
   const eintraege = alle.filter((e) => bis === null || e.sequence <= bis);
   const vorabinformation = eintraege.find((entry) => entry.vorabinformation)?.vorabinformation;
+  const marketReference =
+    eintraege.find((entry) => entry.market_reference)?.market_reference ??
+    (bis === null ? p?.market_reference : undefined);
+
   const naechste = offeneFristen(process.deadlines)[0];
   // The Gegenpartei's record is processd's, by MP-ID and the role it held;
   // linked only where processd lists exactly one such role for the MP-ID.
@@ -534,8 +538,8 @@ export function ProzessAkte({
                   <MarketReferenceFields reference={vorabinformation.market_reference} />
                 </>
               )}
-              {!vorabinformation && bis === null && p?.market_reference && (
-                <MarketReferenceFields reference={p.market_reference} />
+              {!vorabinformation && marketReference && (
+                <MarketReferenceFields reference={marketReference} />
               )}
               {p?.deadline_at && (
                 <Angabe name={k.antwortfrist}>

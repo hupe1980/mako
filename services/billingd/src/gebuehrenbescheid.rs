@@ -39,10 +39,6 @@ pub struct Belege {
     pub gebuehr: Option<Invoice>,
 }
 
-fn gehoert_zur_gebuehr(p: &BillingPosition) -> bool {
-    p.is_out_of_scope() || (p.category == PositionCategory::Info && p.has_tag("abwasser"))
-}
-
 fn bepreist(p: &BillingPosition) -> bool {
     !matches!(
         p.category,
@@ -56,14 +52,14 @@ const GEMISCHT: &str = "GEBUEHR_UND_ENTGELT_AUF_EINEM_BELEG";
 
 /// Split a billed period into its supply invoice and its Gebührenbescheid.
 ///
-/// An invoice with no out-of-scope position comes back unchanged as the supply
+/// An invoice without a public-law charge comes back unchanged as the supply
 /// invoice. The Abschläge the period settles stay on the supply invoice.
 #[must_use]
 pub fn trennen(invoice: Invoice) -> Belege {
     if !invoice
         .positions
         .iter()
-        .any(BillingPosition::is_out_of_scope)
+        .any(|p| p.is_public_law_fee() && bepreist(p))
     {
         return Belege {
             lieferung: Some(invoice),
@@ -74,7 +70,7 @@ pub fn trennen(invoice: Invoice) -> Belege {
         .positions
         .iter()
         .cloned()
-        .partition(gehoert_zur_gebuehr);
+        .partition(BillingPosition::is_public_law_fee);
     let warnings: Vec<_> = invoice
         .warnings
         .iter()
@@ -379,6 +375,48 @@ mod tests {
                 .chain(&gebuehr.warnings)
                 .any(|w| w.code == GEMISCHT),
             "the split settles the mixed-document warning"
+        );
+    }
+
+    #[test]
+    fn a_supplier_fee_stays_on_the_commercial_invoice() {
+        let fee = BillingPosition::debit(
+            "Mahngebühr",
+            dec!(1),
+            "Stück",
+            dec!(2.50),
+            PositionCategory::Fee,
+        )
+        .unwrap()
+        .with_out_of_scope();
+        let ctx = gemischt().context;
+        let commercial = trennen(Invoice::from_positions(
+            ctx.clone(),
+            vec![fee.clone()],
+            vec![],
+        ));
+        assert!(commercial.gebuehr.is_none());
+        let ordinary = commercial.lieferung.unwrap();
+        assert_eq!(ordinary.brutto_eur, dec!(2.50));
+
+        let mut mixed = gemischt();
+        mixed.positions.push(fee);
+        let split = trennen(Invoice::from_positions(ctx, mixed.positions, vec![]));
+        let supply = split.lieferung.unwrap();
+        assert!(
+            supply
+                .positions
+                .iter()
+                .any(|p| p.description == "Mahngebühr")
+        );
+        assert!(crate::einvoice::build(&supply, &cfg(true)).is_err());
+        assert!(
+            split
+                .gebuehr
+                .unwrap()
+                .positions
+                .iter()
+                .all(BillingPosition::is_public_law_fee)
         );
     }
 

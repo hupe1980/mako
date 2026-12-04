@@ -85,10 +85,7 @@ pub enum OrderStatus {
 impl OrderStatus {
     /// The IFTSTA `SG15 STS DE4405` status code, where the outcome has one.
     ///
-    /// A cancelled order has none — it never reached the field, so there is no
-    /// Auftragsstatus to report. (`Z32 abgelehnt` is a *refusal of the order*
-    /// and belongs on the ORDRSP 19117 the workflow sends before execution, not
-    /// on an execution report.)
+    /// Only completed visits have a field outcome.
     #[must_use]
     pub const fn iftsta_code(self) -> Option<&'static str> {
         match self {
@@ -98,7 +95,7 @@ impl OrderStatus {
         }
     }
 
-    /// Whether the order still needs an IFTSTA 21039 sent to the Lieferant.
+    /// Whether the order has a terminal field outcome to report.
     #[must_use]
     pub const fn needs_iftsta(self) -> bool {
         matches!(self, Self::Executed | Self::Failed)

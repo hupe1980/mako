@@ -175,7 +175,7 @@ pub struct SubmitCommandParams {
     ///
     /// Supply the same value on a retry and the recorded response is replayed
     /// instead of the command running twice; the record lives for 24 hours.
-    /// Reusing one key for a different command or payload is refused. When
+    /// Reusing one key for a different command, role, actor or payload is refused. When
     /// omitted a random UUID is echoed back and no replay record is kept.
     pub idempotency_key: Option<String>,
 }
@@ -344,6 +344,9 @@ pub struct ProcessHistory {
     pub process_id: String,
     /// The workflow running the process.
     pub workflow_name: String,
+    /// Format version governing this process.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format_version: Option<String>,
     /// The Marktrolle the process acts in (`NB`, `LF`, `MSB`, …), where its
     /// spawn recorded one.
     pub rolle: Option<String>,
@@ -424,6 +427,20 @@ impl VorabinformationRef {
     }
 }
 
+/// A registered or fired deadline retained with its originating event.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct HistoryDeadline {
+    /// Identifier shared by registration and firing.
+    pub id: String,
+    /// The rule chosen by this workflow.
+    pub label: String,
+    /// The due instant fixed at registration.
+    #[schemars(extend("format" = "date-time"))]
+    pub due_at: String,
+    /// Whether this event records the deadline being acted on.
+    pub fired: bool,
+}
+
 /// One recorded event. `richtung`, `pid` and `message_ref` are present when the
 /// event is a market message, as its workflow states it — never derived from
 /// `event_type`, which is an identifier.
@@ -434,6 +451,16 @@ pub struct HistoryEntry {
     /// When the event was recorded, RFC 3339 in UTC.
     #[schemars(extend("format" = "date-time"))]
     pub recorded_at: Option<String>,
+    /// Time of the underlying transport receipt.
+    #[schemars(extend("format" = "date-time"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub received_at: Option<String>,
+    /// Tenant-scoped AS4, REST or hosted receipt reference.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt_key: Option<String>,
+    /// Deadlines registered or acted on with this event.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deadlines: Vec<HistoryDeadline>,
     /// The workflow's name for the event.
     pub event_type: String,
     /// `eingang` or `ausgang` for a market message.
@@ -442,6 +469,9 @@ pub struct HistoryEntry {
     pub pid: Option<u32>,
     /// The message reference recorded by the workflow.
     pub message_ref: Option<String>,
+    /// Original market document, transaction when present, and addressed parties.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub market_reference: Option<mako_service::market_reference::MarketReference>,
     /// Received 21029 identification from the original addressed announcement.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vorabinformation: Option<VorabinformationRef>,
@@ -486,12 +516,29 @@ fn history(process_id: &str, events: &[mako_engine::envelope::EventEnvelope]) ->
             .first()
             .map(|e| e.workflow_id.name.as_ref().to_owned())
             .unwrap_or_default(),
+        format_version: events
+            .first()
+            .map(|e| e.workflow_id.format_version.to_string()),
         rolle: None,
         eintraege: events
             .iter()
             .map(|e| HistoryEntry {
                 sequence: e.sequence_number,
                 recorded_at: e.timestamp.format(&Rfc3339).ok(),
+                received_at: e.received_at.and_then(|at| at.format(&Rfc3339).ok()),
+                receipt_key: e.receipt_key.as_deref().map(str::to_owned),
+                deadlines: e
+                    .deadlines
+                    .iter()
+                    .filter_map(|d| {
+                        Some(HistoryDeadline {
+                            id: d.id.to_string(),
+                            label: d.label.to_string(),
+                            due_at: d.due_at.format(&Rfc3339).ok()?,
+                            fired: d.fired,
+                        })
+                    })
+                    .collect(),
                 event_type: e.event_type.to_string(),
                 richtung: e.verlauf.as_ref().map(|v| {
                     match v.richtung {
@@ -502,6 +549,7 @@ fn history(process_id: &str, events: &[mako_engine::envelope::EventEnvelope]) ->
                 }),
                 pid: e.verlauf.as_ref().and_then(|v| v.pid),
                 message_ref: e.verlauf.as_ref().and_then(|v| v.message_ref.clone()),
+                market_reference: crate::orchestrator::market_reference::received_order_event(e),
                 vorabinformation: VorabinformationRef::announcement(e),
                 antwortcode: e.antwort.as_ref().map(|a| a.code.clone()),
                 codeliste: e.antwort.as_ref().and_then(|a| a.codeliste.clone()),
@@ -928,8 +976,16 @@ impl MakodMcpHandler {
         let akteur = mako_engine::envelope::Akteur::Person {
             principal: identity.name.to_string(),
         };
-        let fingerprint =
-            crate::commands_api::idempotency::fingerprint(&cmd_lower, &akteur, &p.payload);
+        let _guard = match p.idempotency_key.as_deref() {
+            Some(key) => Some(crate::commands_api::idempotency::lock(&tenant, key).await),
+            None => None,
+        };
+        let fingerprint = crate::commands_api::idempotency::fingerprint(
+            &cmd_lower,
+            &effective_role,
+            &akteur,
+            &p.payload,
+        );
         if let Some(key) = p.idempotency_key.as_deref() {
             use crate::commands_api::idempotency::{Lookup, lookup};
             match lookup(&self.state.commands.store, &tenant, key, &fingerprint).await {
@@ -940,7 +996,7 @@ impl MakodMcpHandler {
                 }
                 Ok(Lookup::Conflict) => {
                     return Err(McpError::invalid_request(
-                        "idempotency_key_reuse: this key was already used for a                          different command or payload"
+                        "idempotency_key_reuse: this key was already used for a different command, role, actor or payload"
                             .to_owned(),
                         None,
                     ));
@@ -2516,15 +2572,8 @@ fn next_steps_hint(command: &str) -> String {
                     with the process (GeLi Gas 3.0 Kap. 4.2)."
                 .to_owned();
         }
-        "geli.gas.sperrung.bestaetigen" | "gpke.sperrung.bestaetigen" => {
-            return "Execution reported. IFTSTA 21039 is queued to the Lieferant \
-                    (GPKE Teil 2 Kap. 3.5)."
-                .to_owned();
-        }
-        "gpke.sperrung.fehlgeschlagen" => {
-            return "Non-execution reported with reason. IFTSTA 21039 is queued to the \
-                    Lieferant so it does not wait out the answer window (GPKE Teil 2)."
-                .to_owned();
+        "gpke.sperrung.bestaetigen" | "gpke.sperrung.fehlgeschlagen" => {
+            return "The NB recorded the field report on the addressed supplier order.".to_owned();
         }
         "gpke.sperrung.beauftragen" => (
             "Sperrauftrag sent to the NB. After its answer the NB executes within the \
@@ -2572,16 +2621,19 @@ pub(crate) fn dispatch_error_to_string(e: crate::commands_api::DispatchError) ->
             )
         }
         DispatchError::InsufficientLeadTime {
+            field,
             earliest_possible,
             source,
         } => {
             format!(
-                "insufficient_lead_time: The earliest Umstellungszeitpunkt is {earliest_possible} ({source})."
+                "insufficient_lead_time: The earliest date for {field} is {earliest_possible} ({source})."
             )
         }
         DispatchError::NoticeWindowClosed { latest_send } => {
             format!("notice_window_closed: The last regular LF/NB sending day for this approved changeover was {latest_send}.")
         }
+        DispatchError::SuspensionOutcome { code, detail } => format!("{code}: {detail}"),
+        DispatchError::JointTrancheInformationUnresolved => format!("tranche_information_unresolved: {}", crate::commands_api::JOINT_TRANCHE_INFORMATION),
         DispatchError::ConfirmationReceiptPending => {
             "confirmation_receipt_pending: the originating confirmation awaits its positive AS4 receipt".into()
         }
@@ -2624,6 +2676,8 @@ pub(crate) fn dispatch_error_to_string(e: crate::commands_api::DispatchError) ->
             format!("not_implemented: Command '{cmd}' is registered but not yet dispatchable.")
         }
         DispatchError::EdiUnzulaessig(msg) => format!("edi_unzulaessig: {msg}"),
+        DispatchError::EsaStopPending => "esa_stop_pending: Retry the withdrawal for the outstanding orders.".into(),
+        DispatchError::EsaConsentDenied(reason) => format!("esa_consent_denied: {reason}"),
         DispatchError::MarktdUnavailable(_) => "marktd_unavailable: marktd, which holds what \
              this command needs, did not answer — retry."
             .to_owned(),
@@ -2941,15 +2995,19 @@ mod tool_inventory_tests {
             new_supplier: MarktpartnerCode::new("9900000000001"),
             grid_operator: MarktpartnerCode::new("9900357000004"),
             document_date: "20261104".to_owned(),
+            fixed_term: None,
             process_date: "20261201".to_owned(),
             transaktionsgrund: None,
             transaktionsgrund_ergaenzung: None,
+            tranchengroesse_prozent: None,
             message_ref: MessageRef::new("UTILMD-1"),
             vorgangsnummer: String::new(),
             produktpaket_id: None,
             pruefidentifikator: Pruefidentifikator::const_new(55_001),
         };
         let answered = SupplierChangeEvent::AntwortGesendet {
+            displacements: None,
+            tranche: None,
             confirmation_digest: None,
             lfa_lieferende: None,
             response_pid: Some(Pruefidentifikator::const_new(55_002)),
@@ -2957,7 +3015,7 @@ mod tool_inventory_tests {
             reason: None,
         };
         let stream = StreamId::for_process(tenant, &process);
-        let events = [
+        let mut events = [
             ctx.new_event(&initiated, mako_engine::envelope::Akteur::System)
                 .expect("event"),
             ctx.new_event(&answered, mako_engine::envelope::Akteur::System)
@@ -2968,6 +3026,17 @@ mod tool_inventory_tests {
             )
             .expect("event"),
         ];
+        let received = time::macros::datetime!(2026-03-29 21:40 UTC);
+        let id = mako_engine::ids::DeadlineId::new();
+        let registration = mako_engine::envelope::DeadlineRecord {
+            id,
+            label: mako_fristen::APERAK_STROM_WINDOW_LABEL.into(),
+            due_at: mako_fristen::aperak_strom_due_at(received),
+            fired: false,
+        };
+        events[0].deadlines.push(registration);
+        events[0].received_at = Some(received);
+        events[0].receipt_key = Some("rest:history:0".into());
         store
             .append(AppendBatch::new(&stream, ExpectedVersion::Any, &events))
             .await
@@ -2978,6 +3047,25 @@ mod tool_inventory_tests {
             &store.load(&stream).await.expect("load"),
         );
         assert_eq!(h.workflow_name, "gpke-supplier-change");
+        assert_eq!(h.format_version.as_deref(), Some("FV2026-04-01"));
+        assert_eq!(
+            h.eintraege[0].receipt_key.as_deref(),
+            Some("rest:history:0")
+        );
+        assert_eq!(
+            h.eintraege[0].received_at.as_deref(),
+            Some("2026-03-29T21:40:00Z")
+        );
+        let [window] = h.eintraege[0].deadlines.as_slice() else {
+            panic!("one delivery window")
+        };
+        assert_eq!(window.id, id.to_string());
+        assert_eq!(window.due_at, "2026-03-29T22:25:00Z");
+        assert!(!window.fired);
+        assert_ne!(h.eintraege[0].received_at, h.eintraege[0].recorded_at);
+        assert!(h.eintraege[1].receipt_key.is_none());
+        let view = serde_json::to_value(&h).unwrap();
+        assert!(view["eintraege"][0].get("payload").is_none());
         let marks: Vec<(Option<&str>, Option<u32>)> = h
             .eintraege
             .iter()
@@ -3103,10 +3191,61 @@ mod tool_inventory_tests {
         assert_eq!(row.message_ref.as_deref(), Some("UNH-456"));
         let identity = row.vorabinformation.as_ref().unwrap();
         assert_eq!(identity.market_reference.document, "BGM-123");
-        assert_eq!(identity.market_reference.transaction, "CNI-789");
+        assert_eq!(
+            identity.market_reference.transaction.as_deref(),
+            Some("CNI-789")
+        );
         assert_eq!(identity.market_reference.sender.id, "9900000000003");
         assert_eq!(identity.market_reference.receiver.id, "9900000000001");
         assert_eq!(identity.melo_id, "DE0000000001234567890000000000001");
+    }
+
+    #[test]
+    fn blocking_order_history_separates_the_address_from_the_delivery() {
+        use mako_engine::envelope::{Akteur, EventEnvelope, NewEvent};
+        use mako_engine::ids::{ConversationId, CorrelationId, ProcessId, StreamId, TenantId};
+        use mako_engine::types::{MaLo, MarktpartnerCode, MessageRef, Pruefidentifikator};
+        use mako_engine::version::WorkflowId;
+        use mako_engine::workflow::EventPayload as _;
+        use mako_gpke::sperrung_msb::{AnfrageSperrung, SperrungMsbEvent, WORKFLOW_NAME};
+        let tenant = TenantId::new();
+        let process = ProcessId::new();
+        let receipt = SperrungMsbEvent::AnfrageEingegangen {
+            pid: Pruefidentifikator::new(17116).unwrap(),
+            anfrage: AnfrageSperrung {
+                content_digest: "digest".into(),
+                netzbetreiber: MarktpartnerCode::new("9900357000004"),
+                msb: MarktpartnerCode::new("9900357000028"),
+                malo: MaLo::new("51238696012"),
+                dokumentennummer: "BG-123".into(),
+                message_ref: MessageRef::new("UNH-456"),
+            },
+        };
+        let row = EventEnvelope::from_new(
+            NewEvent::new(
+                CorrelationId::new(),
+                None,
+                ConversationId::new(),
+                process,
+                tenant,
+                WorkflowId::new(WORKFLOW_NAME, "FV2026-10-01"),
+                receipt.event_type(),
+                1,
+                serde_json::to_value(&receipt).unwrap(),
+                Akteur::System,
+            )
+            .with_verlauf(receipt.verlauf().unwrap()),
+            StreamId::for_process(tenant, &process),
+            1,
+            time::OffsetDateTime::UNIX_EPOCH,
+        );
+        let view = super::history(&process.to_string(), &[row]);
+        let entry = &view.eintraege[0];
+        let reference = entry.market_reference.as_ref().unwrap();
+        assert_eq!(entry.message_ref.as_deref(), Some("UNH-456"));
+        assert_eq!(reference.document, "BG-123");
+        assert_eq!(reference.transaction, None);
+        assert!(reference.is_valid());
     }
 
     /// Each entry names its actor's class — the Verlauf labels who acted —

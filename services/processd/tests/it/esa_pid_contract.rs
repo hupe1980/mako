@@ -118,6 +118,7 @@ fn the_msb_workflow_emits_what_this_module_parses() {
                 abonnement: mako_wim::esa::Abonnement::StartAbo,
                 smgw: None,
             }),
+            document_number: String::from("REQ-1"),
             message_ref: MessageRef::new("REQ-1"),
             quittung: Zustellquittung::positive(time::macros::datetime!(2026-03-02 09:00 UTC)),
             consent_block: None,

@@ -327,7 +327,7 @@ fn befund(
                 .collect()
         })
         .unwrap_or_default();
-    json!({
+    let mut finding = json!({
         "schwere": schwere,
         "herkunft": herkunft,
         "text": issue.message,
@@ -336,7 +336,18 @@ fn befund(
         "start": span.map(|s| offsets.at(s.start)),
         "end": span.map(|s| offsets.at(s.end)),
         "bedingungen": bedingungen,
-    })
+    });
+    let causes = edi_energy::profile::validate::condition_causes(issue);
+    if !causes.is_empty() {
+        finding["condition_causes"] = json!(causes);
+        if let Some(n) = issue
+            .context_get("parent_repetition")
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            finding["parent_repetition"] = json!(n);
+        }
+    }
+    finding
 }
 
 /// The layer a rule comes from, as the page names it.

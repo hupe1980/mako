@@ -33,8 +33,7 @@ pub enum EntscheidungsUrteil {
 /// Entscheidungsbaum where the refusal is about a code.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct EntscheidungsGrund {
-    /// `not_pending`, `unknown_command`, `answer_frozen`, `missing_fields`,
-    /// `wrong_tree`, `code_outside_tree`, `fact_not_taken` or `invalid_fact`.
+    /// Stable machine-readable reason for the refused decision.
     pub code: String,
     /// The refusal the decision route answers with.
     pub text: String,
@@ -69,6 +68,7 @@ pub struct EntscheidungsProbe {
 #[must_use]
 pub fn refusal_code(refusal: &DecisionRefusal) -> &'static str {
     match refusal {
+        DecisionRefusal::TrancheInformationUnresolved => "tranche_information_unresolved",
         DecisionRefusal::UnknownCommand(_) => "unknown_command",
         DecisionRefusal::AnswerFrozen => "answer_frozen",
         DecisionRefusal::Missing { .. } => "missing_fields",
@@ -108,20 +108,25 @@ pub fn rehearse(
         });
         return probe;
     }
-    let (command, frozen) = if freigeben {
-        (
-            entry.approve_command.as_deref(),
-            entry.answer_payload.as_ref(),
-        )
-    } else {
-        (
-            entry.reject_command.as_deref(),
-            entry.reject_payload.as_ref(),
-        )
+    let command = match entry.decision_command(freigeben) {
+        Ok(Some(command)) => command,
+        Ok(None) => {
+            probe.urteil = EntscheidungsUrteil::OhneNachricht;
+            return probe;
+        }
+        Err(refusal) => {
+            probe.grund = Some(EntscheidungsGrund {
+                code: refusal_code(&refusal).to_owned(),
+                text: refusal.to_string(),
+                ebd: None,
+            });
+            return probe;
+        }
     };
-    let Some(command) = command else {
-        probe.urteil = EntscheidungsUrteil::OhneNachricht;
-        return probe;
+    let frozen = if freigeben {
+        entry.answer_payload.as_ref()
+    } else {
+        entry.reject_payload.as_ref()
     };
     probe.command = Some(command.to_owned());
     match decision_body(entry, command, frozen, operator)
@@ -240,6 +245,20 @@ pub struct RehearseDecisionParams {
     /// The Entscheidungsbaum the code is stated from, where the caller names
     /// one; it must be the entry's.
     pub antwort_tree: Option<String>,
+    /// Optional note accompanying the decision.
+    pub bemerkung: Option<String>,
+    /// Bilanzkreis of a held E/G confirmation.
+    pub bilanzkreis: Option<String>,
+    /// E/G supply classification.
+    pub versorgungsart: Option<String>,
+    /// E/G billing interval in months.
+    pub abrechnungsintervall_monate: Option<u8>,
+    /// E/G EnFG basis.
+    pub enfg: Option<String>,
+    /// Complete Messlokation master data for a 55169/44169 assignment confirmation.
+    #[serde(default)]
+    #[schemars(with = "Option<std::collections::BTreeMap<String, serde_json::Value>>")]
+    pub stammdaten: Option<mako_engine::payload::Stammdaten>,
 }
 
 #[rmcp::tool_router(router = decision_probe_tool_router, vis = "pub(crate)")]
@@ -281,6 +300,12 @@ impl crate::mcp_server::ProcessdMcpHandler {
         let operator = OperatorAnswer {
             antwort_code: p.antwort_code,
             antwort_tree: p.antwort_tree,
+            bemerkung: p.bemerkung,
+            bilanzkreis: p.bilanzkreis,
+            versorgungsart: p.versorgungsart,
+            abrechnungsintervall_monate: p.abrechnungsintervall_monate,
+            enfg: p.enfg,
+            stammdaten: p.stammdaten,
             ..OperatorAnswer::default()
         };
         serde_json::to_value(rehearse(&entry, p.freigeben, &operator))
@@ -395,6 +420,39 @@ mod tests {
         let p = rehearse(&ohne, true, &OperatorAnswer::default());
         assert_eq!(p.urteil, EntscheidungsUrteil::OhneNachricht);
         assert!(p.command.is_none());
+    }
+
+    #[test]
+    fn held_joint_information_refuses_approval_with_or_without_a_stored_command() {
+        let mut entry = escalated();
+        entry.tranche_review = Some(crate::freigabe::TrancheReview {
+            application_reference: Some("APP-1".into()),
+            effective_date: "2026-12-01".into(),
+            assignments: Vec::new(),
+        });
+        for command in [entry.approve_command.clone(), None] {
+            entry.approve_command = command;
+            let preview = rehearse(&entry, true, &OperatorAnswer::default());
+            assert_eq!(preview.urteil, EntscheidungsUrteil::Abgelehnt);
+            assert_eq!(
+                preview.grund.unwrap().code,
+                "tranche_information_unresolved"
+            );
+            assert!(
+                preview.payload.is_none()
+                    && preview.command.is_none()
+                    && preview.body_sha256.is_none()
+            );
+            let view = crate::freigabe::Freigabe::from_entry(&entry);
+            assert!(!view.kann_freigeben && view.kann_ablehnen);
+            let correction =
+                crate::klaerfall::korrektur(&["operator_decision".into()], Some(&entry)).unwrap();
+            assert_eq!(
+                correction.erlaubt,
+                vec![entry.reject_command.clone().unwrap()]
+            );
+            assert!(view.codes_freigeben.is_none() && entry.proposal_sha256().is_none());
+        }
     }
 
     /// An approval of a stale rendering is refused 412; the body it was

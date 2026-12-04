@@ -329,6 +329,10 @@ impl Element {
     /// that DE 1131 names.
     const CODE_DES_PRUEFSCHRITTS: &'static str = "Code des Prüfschritts";
 
+    pub(super) fn uses_decision_code(&self) -> bool {
+        self.note == Self::CODE_DES_PRUEFSCHRITTS
+    }
+
     /// Whether a value outside [`Self::codes`] breaks the MIG.
     ///
     /// Not for a „Code des Prüfschritts": its code is one of the Codeliste
@@ -337,7 +341,7 @@ impl Element {
     /// the 21011 carries `S_0057`'s `Z66` (EBD 4.3 Kap. 8.2.2.1).
     #[must_use]
     pub fn is_closed_code_list(&self) -> bool {
-        self.is_code_list() && self.note != Self::CODE_DES_PRUEFSCHRITTS
+        self.is_code_list() && !self.uses_decision_code()
     }
 }
 

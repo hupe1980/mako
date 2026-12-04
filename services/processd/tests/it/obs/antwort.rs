@@ -16,28 +16,11 @@ use time::format_description::well_known::Rfc3339;
 use time::macros::datetime;
 use uuid::Uuid;
 
-type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
+#[path = "../../../../../crates/mako-service/tests/it/support/mod.rs"]
+mod postgres_fixture;
 
-async fn pg_pool() -> (sqlx::PgPool, PgContainer) {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .expect("test PostgreSQL is available");
-    let port = container
-        .get_host_port_ipv4(5432)
-        .await
-        .expect("PostgreSQL port");
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(4)
-        .connect(&url)
-        .await
-        .expect("test PostgreSQL is available");
+async fn pg_pool() -> postgres_fixture::Database {
+    let (pool, container) = postgres_fixture::postgres(4).await;
     processd::pg::MIGRATOR
         .run(&pool)
         .await
@@ -295,6 +278,7 @@ async fn a_wim_19016_e17_reaches_the_read_model_with_its_wording() {
     let out = WimGeraeteubernahmeWorkflow::handle(
         &GeraeteubernahmeState::default(),
         GeraeteubernahmeCommand::ReceiveOrders {
+            content_digest: "test-order".into(),
             pid: Pruefidentifikator::new(17_009).unwrap(),
             sender: MarktpartnerCode::new("9900000000001"),
             receiver: MarktpartnerCode::new(TENANT),
@@ -302,7 +286,7 @@ async fn a_wim_19016_e17_reaches_the_read_model_with_its_wording() {
                 melo_id: Some(MeLo::new("DE0000000001234567890000000000001")),
                 geraetenummern: vec![DeviceId::new("1ESY1161234567")],
             },
-            document_date: "20260302".to_owned(),
+            document_date: Some("202611090900".into()),
             termin: Some("20260304".to_owned()),
             message_ref: MessageRef::new("ORD-1"),
             orders_nummer: "ORD-DOC-1".to_owned(),
@@ -355,6 +339,7 @@ async fn the_nbs_55003_reaches_the_read_model_with_its_wording() {
             receiver: MarktpartnerCode::new(TENANT),
             location_id: MaLo::new("51238696012"),
             document_date: "20261020".to_owned(),
+            fixed_term: None,
             process_date: "20261201".to_owned(),
             bilanzierungsgebiet: None,
             bilanzkreis: None,
@@ -383,6 +368,7 @@ async fn the_nbs_55003_reaches_the_read_model_with_its_wording() {
         SupplierChangeCommand::SendAntwort {
             antwort: LfAntwort::ablehnung("A02", "E_0622"),
             obligations: vec![],
+            displacements: None,
             lfa_lieferende: None,
         },
     )
@@ -455,6 +441,8 @@ fn announcement(own: &str, outgoing: bool, process: Uuid, at: OffsetDateTime) ->
     let message_ref = MessageRef::new("MSG-21029");
     let command = if outgoing {
         ErsteinbauCommand::SendVorabinformation {
+            short_notice: None,
+            sent_on: time::macros::date!(2026 - 01 - 01),
             gmsb: own_party,
             wmsb: peer,
             melo_id,
@@ -699,6 +687,30 @@ async fn db_scenarios_ersteinbau_distinguishes_both_sides_notices_and_unknown_co
         assert_eq!(entry["kategorie"], "eingang_unbestaetigt");
     }
 
+    // The local send and the market receipt have different Berlin dates.
+    let process = Uuid::new_v4();
+    let started = announcement("MSB", true, process, receipt);
+    let mut delivered = started.clone();
+    let physical = datetime!(2026-07-07 22:30 UTC);
+    delivered["id"] = Uuid::new_v4().to_string().into();
+    delivered["type"] = mako_events::mako::PROCESS_DELIVERED.into();
+    delivered["time"] = "2026-07-07T22:30:00Z".into();
+    for ce in [&delivered, &started, &delivered] {
+        deliver(&app, ce).await;
+    }
+    let row = state(&pool)
+        .repo
+        .get(process, &tenant)
+        .await
+        .unwrap()
+        .unwrap();
+    let expected = mako_wim::ersteinbau::antwort_deadline(physical).unwrap();
+    assert_eq!(
+        row.deadline_at.unwrap().unix_timestamp(),
+        expected.unix_timestamp()
+    );
+    assert!(row.answered_at.is_none());
+
     // A completion can be delivered before the initiation. Only the original
     // receipt dates the wMSB's window; replay cannot reopen the work item.
     let process = Uuid::new_v4();
@@ -835,4 +847,159 @@ async fn a_process_keeps_its_first_addressed_market_reference() {
         reference
     );
     assert_eq!(stored.deadline_at, first.deadline_at);
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn an_addressed_blocking_order_shows_its_own_answer_and_deadline() {
+    let (pool, _pg) = pg_pool().await;
+    let obs = state(&pool);
+    let at = datetime!(2026-10-02 09:00 UTC);
+    let reference = serde_json::json!({"document":"ORDER-42","sender":{"id":"9900357000004","role":"NB"},
+        "receiver":{"id":"9900357000028","role":"MSB"}, "direction":"inbound", "pruefidentifikator":"17116"});
+    for (workflow, sector, has_deadline) in [
+        ("gpke-sperrung-msb", "STROM", true),
+        ("geli-gas-sperrung-msb", "GAS", false),
+    ] {
+        let process = Uuid::new_v4();
+        let data = serde_json::json!({"market_reference":reference, "answer_context":"owed", "sparte":sector});
+        for (kind, time) in [
+            (mako_events::mako::PROCESS_INITIATED, at),
+            (
+                mako_events::mako::PROCESS_COMPLETED,
+                at + time::Duration::days(1),
+            ),
+        ] {
+            let mut ce = event(kind, process, 17116, time, data.clone());
+            ce["marktrole"] = "MSB".into();
+            ce["makoworkflow"] = workflow.into();
+            project(&obs, &ce).await.unwrap();
+            let stored = obs.repo.get(process, TENANT).await.unwrap().unwrap();
+            assert_eq!(
+                serde_json::to_value(stored.market_reference).unwrap(),
+                reference
+            );
+            assert_eq!(
+                stored.answer_context,
+                Some(processd::obs::domain::AnswerContext::Owed)
+            );
+            assert_eq!(
+                stored.deadline_at.map(|d| d.unix_timestamp_nanos() / 1_000),
+                has_deadline.then(|| mako_fristen::antwort::antwort_deadline(17116, at)
+                    .unwrap()
+                    .unix_timestamp_nanos()
+                    / 1_000)
+            );
+            assert_eq!(
+                stored.state.is_terminal(),
+                kind == mako_events::mako::PROCESS_COMPLETED
+            );
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn modell_2_views_identify_two_originals_on_one_location_and_the_party_owing_each_answer() {
+    use mako_service::oidc::demo;
+    let (pool, _pg) = pg_pool().await;
+    let cfg = toml::from_str(include_str!("../../../../../deploy/demo/processd.toml")).unwrap();
+    let app = mako_service::build_for_test_on::<processd::Processd>(cfg, pool)
+        .await
+        .unwrap();
+    let endpoint = mako_service::mcp::conformance::Endpoint::serve(app.clone(), "/mcp").await;
+    let token = demo::mint(demo::persona("admin").unwrap());
+    let at = datetime!(2026-10-02 09:00 UTC);
+    let sender = "9900357000004";
+    let receiver = "9900357000028";
+    let cases = [
+        (
+            Uuid::new_v4(),
+            "REQUEST-1",
+            "inbound",
+            "owed",
+            receiver,
+            sender,
+        ),
+        (
+            Uuid::new_v4(),
+            "REQUEST-2",
+            "outbound",
+            "expected",
+            sender,
+            receiver,
+        ),
+    ];
+    for (kind, when) in [
+        (mako_events::mako::PROCESS_INITIATED, at),
+        (
+            mako_events::mako::PROCESS_COMPLETED,
+            at + time::Duration::days(1),
+        ),
+    ] {
+        let initiated = kind == mako_events::mako::PROCESS_INITIATED;
+        for (process, transaction, direction, context, own, partner) in cases {
+            let reference = serde_json::json!({"document":"REGISTRATION","transaction":transaction,
+                "sender":{"id":sender,"role":"NB"}, "receiver":{"id":receiver,"role":"NB"},
+                "direction":direction, "pruefidentifikator":"55238"});
+            let mut data = serde_json::json!({"market_reference":reference,"malo_id":"51238696012",
+                "own_mp_id":own,"partner_mp_id":partner,"answer_context":context,"own_role":"NB","sparte":"STROM"});
+            if !initiated {
+                data["outcome"] = "rejected".into();
+                data["antwortcode"] = "A01".into();
+                data["codeliste"] = "E_0510".into();
+            }
+            let mut ce = event(kind, process, 55238, when, data);
+            ce["marktrole"] = "NB".into();
+            ce["makoworkflow"] = "emob-anmeldung".into();
+            deliver(&app, &ce).await;
+            let row = mcp_read(
+                &endpoint,
+                &token,
+                "get_process",
+                serde_json::json!({"process_id":process}),
+            )
+            .await;
+            assert_eq!(row["market_reference"], reference);
+            assert_eq!(row["answer_context"], context);
+            assert_eq!(
+                row["state"],
+                if initiated { "initiated" } else { "rejected" }
+            );
+            if context == "owed" {
+                let deadline = mako_fristen::antwort::antwort_deadline(55238, at).unwrap();
+                let actual =
+                    OffsetDateTime::parse(row["deadline_at"].as_str().unwrap(), &Rfc3339).unwrap();
+                assert_eq!(actual.unix_timestamp(), deadline.unix_timestamp());
+            } else {
+                assert!(row["deadline_at"].is_null());
+            }
+            if !initiated {
+                assert_eq!(row["answered_at"], when.format(&Rfc3339).unwrap());
+                assert_eq!(
+                    processd::klaerfall::signal_of(&ce).is_some(),
+                    context == "expected"
+                );
+            }
+        }
+        let open = mcp_read(
+            &endpoint,
+            &token,
+            "list_open_processes",
+            serde_json::json!({"malos":["51238696012"]}),
+        )
+        .await;
+        let entries = open["prozesse"].as_array().unwrap();
+        assert_eq!(entries.len(), if initiated { 2 } else { 0 });
+        if initiated {
+            for (process, transaction, _, context, _, _) in cases {
+                let row = entries
+                    .iter()
+                    .find(|row| row["process_id"] == process.to_string())
+                    .unwrap();
+                assert_eq!(row["market_reference"]["transaction"], transaction);
+                assert_eq!(row["answer_context"], context);
+            }
+        }
+    }
 }

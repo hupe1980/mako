@@ -3,7 +3,7 @@
   "client_reference": "sha256:6788488b48a30c0026447d4c7daeee0337ed9e8f158321eb1b7487529a62d7a2",
   "source_reference": "konto-4711",
   "product": "MAHNGEBUEHR",
-  "section": "energy.public-fee",
+  "section": "fees",
   "service_period": {
     "from": "2026-07-01",
     "to": "2026-07-31",
@@ -52,7 +52,8 @@
     "scale": 2
   },
   "tax_exemption": {
-    "code": "VATEX-EU-O"
+    "code": "VATEX-EU-O",
+    "text": "Nicht umsatzsteuerbar"
   },
-  "rating_evidence_digest": "sha256:f0677f4573a8770e04b48eebef65725bb20b1d6797c60010cc379b3bbb6fe136"
+  "rating_evidence_digest": "sha256:5d7f00b4808a4be5945f7abb1d88fd2f7c4e6845cdb8c6202a1ab8c484fdfd6a"
 }

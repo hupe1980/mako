@@ -14,7 +14,10 @@ ledger, committed with the business change that causes it; it prices nothing.
 | **MCP** | 20 tools, 1 prompt at `/mcp` |
 | **Emits** | `de.mako.accounting.*` (`payment.imported`, `mahnung.issued`, `sperrauftrag`, `sepa.collection-rejected`, …) to the ERP webhook |
 | **Consumes** | `de.mako.billing.rechnung.erstellt`, `de.mako.eeg.verguetung.berechnet`, `de.mako.eeg.marktpraemie.berechnet` at `POST /webhook` |
-| **Depends on** | `makod` (ORDERS 17115/17117), `outputd` (Mahnung), `vertragd` (Mahnung recipient) |
+| **Depends on** | `makod` (17115 suspension, 39000 cancellation, 17117 restoration), `outputd` (Mahnung), `vertragd` (Mahnung recipient) |
+
+Payment and refund webhooks carry a `document_path`; a tenant SEPA operator
+fetches the bank XML from accountingd with `manage-sepa`.
 
 ## Run
 
@@ -84,3 +87,5 @@ accountingd has no `[policy]` reading.
 The [operator guide](https://hupe1980.github.io/mako/docs/services/accountingd/)
 covers the ledger model, SEPA, dunning, the events and the full configuration
 reference.
+
+The Sperr-Sequenz uses the delivery provider’s receipts for the warning and postal announcement. When the grounds lapse, the LF cancels its addressed order. Confirmed physical interruption qualifies the supply point for restoration.

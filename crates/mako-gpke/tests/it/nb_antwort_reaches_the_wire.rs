@@ -42,6 +42,7 @@ fn answer_with(
         receiver: MarktpartnerCode::new(NB),
         location_id: MaLo::new(MALO),
         document_date: "20260820".to_owned(),
+        fixed_term: None,
         process_date: "20260901".to_owned(),
         bilanzierungsgebiet: None,
         bilanzkreis: None,
@@ -70,6 +71,7 @@ fn answer_with(
         SupplierChangeCommand::SendAntwort {
             antwort,
             obligations: vec![],
+            displacements: None,
             lfa_lieferende: lfa_lieferende.map(ToOwned::to_owned),
         },
     )

@@ -55,6 +55,9 @@ pub const WORKFLOW_NAME: &str = "gpke-sperrung-msb";
 /// ORDERS 17116 „Anfrage Sperrung", NB → MSB (ORDERS AHB 1.1b Kap. 4.3, S. 25).
 pub const ANFRAGE_PID: u32 = 17_116;
 
+/// NB → MSB cancellation (ORDCHG AHB 1.1 ch. 3.1, pp. 6–7).
+pub const CANCELLATION_PID: u32 = 39_001;
+
 /// ORDRSP 19118 „Bestätigung Anfrage Sperrung", MSB → NB.
 pub const BESTAETIGUNG_PID: u32 = 19_118;
 
@@ -79,6 +82,8 @@ pub fn antwortfrist(eingang: time::OffsetDateTime) -> Option<time::OffsetDateTim
 /// The Anfrage as the MSB received it.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AnfrageSperrung {
+    /// Digest of the original ORDERS business segments.
+    pub content_digest: String,
     /// The NB asking — `NAD+MS`.
     pub netzbetreiber: MarktpartnerCode,
     /// The MSB asked — `NAD+MR`; the answer's sender.
@@ -90,6 +95,21 @@ pub struct AnfrageSperrung {
     pub dokumentennummer: String,
     /// Interchange reference of the inbound ORDERS.
     pub message_ref: MessageRef,
+}
+
+impl AnfrageSperrung {
+    fn notification(&self, kind: &'static str) -> PendingOutbox {
+        PendingOutbox::new(
+            kind,
+            "",
+            serde_json::json!({
+                "pid": ANFRAGE_PID, "malo_id": self.malo, "sparte": "STROM",
+                "own_mp_id": self.msb, "own_role": "MSB", "partner_mp_id": self.netzbetreiber,
+                "order_reference": self.dokumentennummer, "answer_context": "owed"
+            }),
+        )
+        .caused_by(0)
+    }
 }
 
 /// The MSB's answer as sent.
@@ -175,6 +195,16 @@ pub enum SperrungMsbEvent {
         /// The Anfrage.
         anfrage: AnfrageSperrung,
     },
+    /// The NB forwarded the cancellation of its original 17116.
+    CancellationReceived {
+        /// UNH reference of the inbound 39001.
+        message_ref: MessageRef,
+    },
+    /// An identical order delivered with its own transport reference.
+    Redelivered {
+        /// UNH reference of the delivery being acknowledged.
+        message_ref: MessageRef,
+    },
     /// The ORDERS failed its AHB check.
     AnfrageUngueltig {
         /// The findings.
@@ -201,6 +231,8 @@ pub enum SperrungMsbEvent {
 impl EventPayload for SperrungMsbEvent {
     fn event_type(&self) -> &'static str {
         match self {
+            Self::CancellationReceived { .. } => "SperrungMsbCancellationReceived",
+            Self::Redelivered { .. } => "SperrungMsbRedelivered",
             Self::AnfrageEingegangen { .. } => "SperrungMsbAnfrageEingegangen",
             Self::AnfrageUngueltig { .. } => "SperrungMsbAnfrageUngueltig",
             Self::AntwortGesendet { .. } => "SperrungMsbAntwortGesendet",
@@ -210,6 +242,16 @@ impl EventPayload for SperrungMsbEvent {
 
     fn verlauf(&self) -> Option<Verlauf> {
         match self {
+            Self::CancellationReceived { message_ref } => Some(Verlauf {
+                richtung: Richtung::Eingang,
+                pid: Some(CANCELLATION_PID),
+                message_ref: Some(message_ref.as_str().to_owned()),
+            }),
+            Self::Redelivered { message_ref } => Some(Verlauf {
+                richtung: Richtung::Eingang,
+                pid: Some(ANFRAGE_PID),
+                message_ref: Some(message_ref.as_str().to_owned()),
+            }),
             Self::AnfrageEingegangen { pid, anfrage } => Some(Verlauf {
                 richtung: Richtung::Eingang,
                 pid: Some(pid.as_u32()),
@@ -250,6 +292,8 @@ pub enum SperrungMsbState {
     New,
     /// The Anfrage is open; the MSB owes its answer.
     Offen(AnfrageSperrung),
+    /// The NB withdrew the order naming this original 17116.
+    Cancelled(AnfrageSperrung),
     /// The Anfrage failed its AHB check.
     Ungueltig {
         /// The findings.
@@ -271,6 +315,7 @@ impl SperrungMsbState {
     #[must_use]
     pub const fn label(&self) -> &'static str {
         match self {
+            Self::Cancelled(_) => "Cancelled",
             Self::New => "New",
             Self::Offen(_) => "Offen",
             Self::Ungueltig { .. } => "Ungueltig",
@@ -284,7 +329,10 @@ impl SperrungMsbState {
     pub const fn is_terminal(&self) -> bool {
         matches!(
             self,
-            Self::Ungueltig { .. } | Self::ZustimmungFingiert(_) | Self::Beantwortet { .. }
+            Self::Cancelled(_)
+                | Self::Ungueltig { .. }
+                | Self::ZustimmungFingiert(_)
+                | Self::Beantwortet { .. }
         )
     }
 }
@@ -300,6 +348,11 @@ impl mako_engine::workflow::OccupiesBusinessKey for SperrungMsbState {
 /// Commands of the MSB-side Anfrage Sperrung.
 #[derive(Debug, Clone)]
 pub enum SperrungMsbCommand {
+    /// Forwarded cancellation that names this original 17116.
+    ReceiveCancellation {
+        /// UNH reference of the inbound 39001.
+        message_ref: MessageRef,
+    },
     /// Inbound ORDERS 17116.
     ReceiveAnfrage {
         /// Prüfidentifikator read from `SG1 RFF+Z13`.
@@ -359,6 +412,13 @@ impl Workflow for GpkeSperrungMsbWorkflow {
 
     fn apply(state: Self::State, event: &Self::Event) -> Self::State {
         match event {
+            SperrungMsbEvent::CancellationReceived { .. } => match state {
+                SperrungMsbState::Offen(order)
+                | SperrungMsbState::Beantwortet { anfrage: order, .. }
+                | SperrungMsbState::ZustimmungFingiert(order) => SperrungMsbState::Cancelled(order),
+                other => other,
+            },
+            SperrungMsbEvent::Redelivered { .. } => state,
             SperrungMsbEvent::AnfrageEingegangen { anfrage, .. } => {
                 SperrungMsbState::Offen(anfrage.clone())
             }
@@ -384,12 +444,48 @@ impl Workflow for GpkeSperrungMsbWorkflow {
         command: Self::Command,
     ) -> Result<WorkflowOutput<Self::Event>, WorkflowError> {
         match command {
+            SperrungMsbCommand::ReceiveCancellation { message_ref } => {
+                let notification = match state {
+                    SperrungMsbState::Offen(order) => Some(order.notification("ProcessCompleted")),
+                    SperrungMsbState::Beantwortet { .. }
+                    | SperrungMsbState::Cancelled(_)
+                    | SperrungMsbState::ZustimmungFingiert(_) => None,
+                    _ => {
+                        return Err(WorkflowError::invalid_state(
+                            "received 17116",
+                            state.label(),
+                        ));
+                    }
+                };
+                Ok(WorkflowOutput::with_outbox(
+                    vec![SperrungMsbEvent::CancellationReceived { message_ref }],
+                    notification.into_iter().collect(),
+                ))
+            }
             SperrungMsbCommand::ReceiveAnfrage {
                 pid,
                 anfrage,
                 validation_passed,
                 validation_errors,
             } => {
+                let previous = match state {
+                    SperrungMsbState::Offen(original)
+                    | SperrungMsbState::Cancelled(original)
+                    | SperrungMsbState::Beantwortet {
+                        anfrage: original, ..
+                    }
+                    | SperrungMsbState::ZustimmungFingiert(original) => Some(original),
+                    _ => None,
+                };
+                if validation_passed
+                    && pid.as_u32() == ANFRAGE_PID
+                    && previous.is_some_and(|p| p.content_digest == anfrage.content_digest)
+                {
+                    return Ok(vec![SperrungMsbEvent::Redelivered {
+                        message_ref: anfrage.message_ref,
+                    }]
+                    .into());
+                }
                 if !matches!(state, SperrungMsbState::New) {
                     return Err(WorkflowError::invalid_state("New", state.label()));
                 }
@@ -398,13 +494,18 @@ impl Workflow for GpkeSperrungMsbWorkflow {
                         "expected the Anfrage Sperrung {ANFRAGE_PID}, got {pid}"
                     )));
                 }
+                let notification =
+                    validation_passed.then(|| anfrage.notification("ProcessInitiated"));
                 let mut events = vec![SperrungMsbEvent::AnfrageEingegangen { pid, anfrage }];
                 if !validation_passed {
                     events.push(SperrungMsbEvent::AnfrageUngueltig {
                         reason: validation_errors.join("; "),
                     });
                 }
-                Ok(events.into())
+                Ok(WorkflowOutput::with_outbox(
+                    events,
+                    notification.into_iter().collect(),
+                ))
             }
             SperrungMsbCommand::SendAntwort {
                 antwortcode,
@@ -424,6 +525,7 @@ impl Workflow for GpkeSperrungMsbWorkflow {
                 };
                 let outbox = vec![
                     antwort_outbox(anfrage, &antwort, codeliste, freitext.as_deref()).caused_by(0),
+                    anfrage.notification("ProcessCompleted"),
                 ];
                 Ok(WorkflowOutput::with_outbox(
                     vec![SperrungMsbEvent::AntwortGesendet {
@@ -437,7 +539,13 @@ impl Workflow for GpkeSperrungMsbWorkflow {
                 if !window_open(&label, state) {
                     return Ok(WorkflowOutput::events(vec![]));
                 }
-                Ok(vec![SperrungMsbEvent::ZustimmungFingiert { deadline_id, label }].into())
+                let SperrungMsbState::Offen(order) = state else {
+                    unreachable!("only an open request has a deadline")
+                };
+                Ok(WorkflowOutput::with_outbox(
+                    vec![SperrungMsbEvent::ZustimmungFingiert { deadline_id, label }],
+                    vec![order.notification("ProcessCompleted")],
+                ))
             }
         }
     }
@@ -451,6 +559,7 @@ mod tests {
         SperrungMsbCommand::ReceiveAnfrage {
             pid: Pruefidentifikator::new(ANFRAGE_PID).expect("five digits"),
             anfrage: AnfrageSperrung {
+                content_digest: "test-order".into(),
                 netzbetreiber: MarktpartnerCode::new("9900357000004"),
                 msb: MarktpartnerCode::new("9900555000005"),
                 malo: MaLo::new("51238696012"),
@@ -543,7 +652,7 @@ mod tests {
     fn a_zustimmung_is_answered_with_19118_and_ends_the_process() {
         let offen = run(SperrungMsbState::New, anfrage());
         let out = GpkeSperrungMsbWorkflow::handle(&offen, antwort("A05", None)).expect("accepted");
-        assert_eq!(out.outbox.len(), 1);
+        assert_eq!(out.outbox.len(), 2);
         let p = &out.outbox[0].payload;
         assert_eq!(&*out.outbox[0].message_type, "ORDRSP");
         assert_eq!(p["pid"], 19_118);

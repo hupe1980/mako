@@ -240,6 +240,75 @@ async fn an_inbound_anfrage_sperrung_opens_the_msbs_process_with_its_three_werkt
     );
 }
 
+#[tokio::test]
+async fn a_new_unh_on_one_blocking_order_keeps_its_first_answer_window() {
+    let (store, dispatcher) = store_and_dispatcher().await;
+    let wire = set_element(&skeleton(17_116), "LOC+172+", MALO);
+    let prefix = |tag: &str| {
+        let start = wire.find(tag).unwrap();
+        let element = wire[start + tag.len()..].find('+').unwrap();
+        &wire[start..start + tag.len() + element + 1]
+    };
+    let delivery = |document: &str, unh: &str| {
+        let order = set_element(&wire, prefix("BGM+"), document);
+        let order = set_element(&order, "UNH+", unh);
+        parse(&set_element(&order, prefix("UNT+"), unh))
+    };
+    let first = time::macros::datetime!(2026-10-02 09:00 UTC);
+    let later = first + time::Duration::days(5);
+    for (doc, unh, at, spawned) in [
+        ("ORDER-A", "1", first, true),
+        ("ORDER-B", "2", later, true),
+        ("ORDER-A", "3", later, false),
+    ] {
+        let message = delivery(doc, unh);
+        let outcome = dispatcher
+            .dispatch(&message, SPERRUNG_MSB_WORKFLOW_NAME, 17_116, at)
+            .await
+            .unwrap();
+        assert_eq!(
+            matches!(outcome, IngestOutcome::Spawned { .. }),
+            spawned,
+            "{outcome:?}"
+        );
+        if !spawned {
+            assert!(matches!(outcome, IngestOutcome::Dispatched { .. }));
+        }
+    }
+    use mako_engine::outbox::OutboxStore as _;
+    let pending = store.pending_now(100).await.unwrap();
+    assert_eq!(
+        pending
+            .iter()
+            .filter(|m| m.message_type.as_ref() == "ProcessInitiated")
+            .count(),
+        2
+    );
+    assert_eq!(
+        pending
+            .iter()
+            .filter(|m| m.message_type.as_ref() == "APERAK" && m.payload["orig_message_ref"] == "3")
+            .count(),
+        1
+    );
+    let wrong = set_element(&wire, prefix("BGM+"), "ORDER-A");
+    let wrong = set_element(&wrong, "LOC+172+", "51238696781");
+    assert!(
+        dispatcher
+            .dispatch(&parse(&wrong), SPERRUNG_MSB_WORKFLOW_NAME, 17_116, later)
+            .await
+            .is_err()
+    );
+    let ids = processes_on(&store, MALO, SPERRUNG_MSB_WORKFLOW_NAME).await;
+    assert_eq!(ids.len(), 2);
+    let mut due = deadlines_labelled(&store, mako_gpke::sperrung_msb::ANTWORT_WINDOW_LABEL).await;
+    due.sort();
+    assert_eq!(
+        due,
+        [first, later].map(|at| mako_gpke::sperrung_msb::antwortfrist(at).unwrap())
+    );
+}
+
 // ── Datenabruf 17102 / 17004 / 17113 ─────────────────────────────────────────
 
 #[tokio::test]
@@ -462,6 +531,27 @@ async fn an_inbound_technikaenderung_auftrag_opens_the_msbs_process_with_its_ten
                 .expect("17011 has a published Antwortfrist")
         ],
         "10 WT — WiM Teil 1 Kap. 3.3.1.2 Nr. 2"
+    );
+}
+
+#[tokio::test]
+async fn weiterverpflichtung_uses_the_meldepunkt_for_the_msbs_answer_window() {
+    let (store, dispatcher) = store_and_dispatcher().await;
+    let msg = parse(&set_element(&skeleton(17_002), "LOC+172+", MELO));
+    let received_at = time::macros::datetime!(2026-10-02 09:00 UTC);
+    let workflow = mako_wim::WEITERVERPFLICHTUNG_WORKFLOW_NAME;
+    let outcome = dispatcher
+        .dispatch(&msg, workflow, 17_002, received_at)
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome, IngestOutcome::Spawned { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(processes_on(&store, MELO, workflow).await.len(), 1);
+    assert_eq!(
+        deadlines_labelled(&store, mako_wim::WEITERVERPFLICHTUNG_ANTWORT_WINDOW_LABEL).await,
+        vec![mako_fristen::antwort::antwort_deadline(17_002, received_at).unwrap()]
     );
 }
 

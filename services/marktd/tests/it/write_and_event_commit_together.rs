@@ -10,40 +10,24 @@
 //! The inbound CloudEvent ingest has the converse shape: its idempotency marker
 //! must not commit without the Stammdatenänderung it reports, or makod's
 //! redelivery is deduplicated away and the change is never applied.
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
-
 use marktd::daemon::Marktd;
 use sqlx::PgPool;
 
 /// The demo configuration's tenant — the isolation key the router writes under.
-const TENANT: &str = "stadtwerke-musterstadt";
+pub(super) const TENANT: &str = "stadtwerke-musterstadt";
 /// The Stadtwerk's Netzbetreiber, under its own MP-ID.
 const NB: &str = "9900357000004";
 
-struct Harness {
-    pool: PgPool,
+pub(super) struct Harness {
+    pub(super) pool: PgPool,
     base: String,
     http: reqwest::Client,
     _pg: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
 }
 
-async fn harness() -> Harness {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let pg = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .expect("start postgres");
-    let port = pg.get_host_port_ipv4(5432).await.expect("port");
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    let pool = PgPool::connect(&url).await.expect("connect");
-    let mut cfg = super::router_builds::load("../../deploy/demo/marktd.toml");
-    cfg.database.url = url;
+pub(super) async fn harness() -> Harness {
+    let (pool, pg) = crate::postgres_fixture::postgres(4).await;
+    let cfg = super::router_builds::load("../../deploy/demo/marktd.toml");
     let app = mako_service::build_for_test_on::<Marktd>(cfg, pool.clone())
         .await
         .expect("the router builds on the database");
@@ -85,7 +69,7 @@ impl Harness {
             .flatten()
     }
 
-    async fn ingest(&self, event: &serde_json::Value) -> reqwest::Response {
+    pub(super) async fn ingest(&self, event: &serde_json::Value) -> reqwest::Response {
         self.ingest_signed(event, event["id"].as_str().unwrap())
             .await
     }
@@ -263,6 +247,88 @@ async fn a_partner_put_rolls_back_without_its_event() {
 
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_partner_read_exposes_the_dated_sector_used_by_validation() {
+    let h = harness().await;
+    let url = format!("{}/api/v1/partners/{NB}", h.base);
+    let response = h
+        .http
+        .put(&url)
+        .json(&serde_json::json!({"marktrolle": "NB", "sparte": "STROM"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        response.status().is_success(),
+        "{}",
+        response.text().await.unwrap()
+    );
+    let partner = h
+        .http
+        .get(url)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    assert_eq!(partner["mp_id"], NB);
+    assert_eq!(partner["marktrolle"], "NB");
+    assert_eq!(partner["sparte"], "STROM");
+    let at = partner["updated_at"].as_str().expect("recorded instant");
+    time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn registering_a_supplier_queues_only_outstanding_current_price_sheets_of_this_tenant() {
+    let h = harness().await;
+    h.sql_tenant(
+        "INSERT INTO pricat_versions (tenant, nb_mp_id, valid_from, data, dispatch_done_at)
+         VALUES ($1, '9900357000004', '2026-01-01', '{}', now()),
+                ($1, '9900357000004', '2026-10-01', '{}', now()),
+                ($1, '9900001000002', '2026-10-01', '{}', now()),
+                ($1, '9900001000003', '2026-10-01', '{}', now()),
+                ('other', '9900357000004', '2026-10-01', '{}', now())",
+    )
+    .await;
+    h.sql("INSERT INTO pricat_dispatch_log (pricat_version_id, tenant, nb_mp_id, lf_mp_id)
+           SELECT id, tenant, nb_mp_id, '9911111111111' FROM pricat_versions WHERE nb_mp_id = '9900001000003'").await;
+    let url = format!("{}/api/v1/partners/9911111111111", h.base);
+    let put = || {
+        h.http
+            .put(&url)
+            .json(&serde_json::json!({"marktrolle": "LF"}))
+            .send()
+    };
+    let (a, b) = tokio::join!(put(), put());
+    let mut versions = Vec::new();
+    for response in [a, b] {
+        let body = response
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
+        versions.push(body["version"].as_i64().unwrap());
+    }
+    versions.sort_unstable();
+    assert_eq!(versions, [1, 2]);
+    let queued: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT tenant, nb_mp_id, valid_from::text FROM pricat_versions
+         WHERE dispatch_queued_at IS NOT NULL AND dispatch_done_at IS NULL ORDER BY nb_mp_id",
+    )
+    .fetch_all(&h.pool)
+    .await
+    .unwrap();
+    let row = |nb: &str| (TENANT.to_owned(), nb.to_owned(), "2026-10-01".to_owned());
+    assert_eq!(queued, [row("9900001000002"), row(NB)]);
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn an_nb_contract_put_rolls_back_without_its_event() {
     let h = harness().await;
     h.sql("INSERT INTO malo (malo_id, sparte, data) VALUES ('51238696012', 'STROM', '{}')")
@@ -407,7 +473,7 @@ async fn an_anmeldung_uses_the_process_subject_across_signed_deliveries() {
         "specversion": "1.0", "id": "application-1", "source": "/makod/test",
         "time": "2026-11-10T08:00:00Z", "type": mako_events::mako::PROCESS_INITIATED,
         "makopid": 55_001, "data": {"malo_id": "51238696012", "new_supplier": "9911111111111",
-        "grid_operator": NB, "process_date": "20261201"}
+        "grid_operator": NB, "process_date": "20261201", "fixed_term": {"end": "20270101", "reason": "E03"}}
     });
     for subject in [serde_json::Value::Null, serde_json::json!("unknown")] {
         event["subject"] = subject;
@@ -420,6 +486,25 @@ async fn an_anmeldung_uses_the_process_subject_across_signed_deliveries() {
     }
     event["subject"] = serde_json::json!(origin);
     assert_eq!(h.ingest(&event).await.status(), 202);
+    let original = event.clone();
+    let mut conflicting = event.clone();
+    conflicting["id"] = serde_json::json!("application-1-changed-receipt");
+    conflicting["time"] = serde_json::json!("2026-11-10T09:00:00Z");
+    let response = h.ingest(&conflicting).await;
+    assert_eq!(response.status(), 409);
+    assert_eq!(
+        response.json::<serde_json::Value>().await.unwrap()["code"],
+        "application_receipt_conflict"
+    );
+    let supply = marktd::pg::PgVersorgungsStatusRepository::new(h.pool.clone())
+        .find(&"51238696012".parse().unwrap(), TENANT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        supply.zuordnungen[0].received_at,
+        Some(time::macros::datetime!(2026-11-10 08:00 UTC))
+    );
     event["type"] = serde_json::json!(mako_events::mako::PROCESS_COMPLETED);
     event["makopid"] = serde_json::json!(55_002);
     event["id"] = serde_json::json!("confirmation-1");
@@ -437,5 +522,206 @@ async fn an_anmeldung_uses_the_process_subject_across_signed_deliveries() {
         h.scalar("SELECT status FROM lf_zuordnung").await.as_deref(),
         Some("Aktiv")
     );
+    let mut replay = original;
+    replay["id"] = serde_json::json!("another-delivery-of-the-application");
+    assert_eq!(h.ingest(&replay).await.status(), 202);
+    assert_eq!(
+        h.scalar("SELECT count(*)::text FROM lf_zuordnung")
+            .await
+            .as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        h.scalar("SELECT zuordnungsende::text FROM lf_zuordnung")
+            .await
+            .as_deref(),
+        Some("2026-12-31")
+    );
     assert_eq!(h.events(mako_events::markt::VERSORGUNG_CHANGED).await, 2);
+    let unmeasured = uuid::Uuid::new_v4();
+    let mut application = serde_json::json!({
+        "specversion":"1.0", "id":"unmeasured-1", "source":"/makod/test", "subject":unmeasured,
+        "time":"2026-11-11T08:00:00Z", "type":mako_events::mako::PROCESS_INITIATED, "makopid":55_077,
+        "data":{"malo_id":"51238696012","new_supplier":"9911111111111","grid_operator":NB,
+                "process_date":"20261205","transaktionsgrund_ergaenzung":"ZW2"}
+    });
+    let parent = "51238696012".parse().unwrap();
+    let supply = marktd::pg::PgVersorgungsStatusRepository::new(h.pool.clone());
+    assert_eq!(h.ingest(&application).await.status(), 202);
+    let at = supply.find(&parent, TENANT).await.unwrap().unwrap();
+    assert_eq!(at.zuordnungen.len(), 1);
+    assert_eq!(at.unmeasured_applications.len(), 1);
+    assert_eq!(at.unmeasured_applications[0].process_id, unmeasured);
+    assert_eq!(
+        at.unmeasured_applications[0].received_at,
+        time::macros::datetime!(2026-11-11 08:00 UTC)
+    );
+    application["type"] = serde_json::json!(mako_events::mako::PROCESS_COMPLETED);
+    application["id"] = serde_json::json!("unmeasured-declined");
+    application["makopid"] = serde_json::json!(55_080);
+    assert_eq!(h.ingest(&application).await.status(), 202);
+    assert!(
+        supply
+            .find(&parent, TENANT)
+            .await
+            .unwrap()
+            .unwrap()
+            .unmeasured_applications
+            .is_empty()
+    );
+}
+
+/// fristen-and-deadlines/SR-026 — the receipt and recipient are bound to the dated Tranche.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn the_signed_existing_tranche_switch_projects_only_its_dated_parent() {
+    let h = harness().await;
+    let tranche = "10001234558";
+    let malo = "51238696012";
+    let origin = uuid::Uuid::new_v4();
+    h.sql_tenant("INSERT INTO versorgungsstatus (tenant,malo_id,nb_mp_id,lieferstatus) VALUES ($1,'51238696012','9900357000004','Beliefert')").await;
+    h.sql_tenant("INSERT INTO lf_zuordnung (tenant,malo_id,tranche_id,lf_mp_id,prozent,status,zuordnungsbeginn) VALUES ($1,'51238696012','10001234558','9900000000001',37.5,'Aktiv','2026-10-01')").await;
+    let dated = |date| {
+        h.http.get(format!(
+            "{}/api/v1/versorgung/{tranche}?tranche_on={date}",
+            h.base
+        ))
+    };
+    assert_eq!(dated("2026-09-30").send().await.unwrap().status(), 404);
+    let mut event = serde_json::json!({
+        "specversion":"1.0", "id":"existing-tranche", "source":"/makod/test", "subject":origin,
+        "time":"2026-11-10T08:00:00Z", "type":mako_events::mako::PROCESS_INITIATED, "makopid":55_077,
+        "data":{"malo_id":tranche, "transaktionsgrund_ergaenzung":"ZW1", "new_supplier":"9900000000003","grid_operator":NB,"process_date":"20261201"}
+    });
+    assert_eq!(h.ingest(&event).await.status(), 202);
+    let supply: serde_json::Value = dated("2026-12-01")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(supply["malo_id"], malo);
+    let pending = supply["zuordnungen"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|z| z["process_id"] == origin.to_string())
+        .unwrap();
+    assert_eq!(pending["tranche_id"], tranche);
+    assert_eq!(
+        pending["prozent"]
+            .as_str()
+            .unwrap()
+            .parse::<rust_decimal::Decimal>()
+            .unwrap(),
+        rust_decimal::Decimal::new(375, 1)
+    );
+    assert!(pending["received_at"].is_string());
+    event["type"] = serde_json::json!(mako_events::mako::PROCESS_COMPLETED);
+    event["makopid"] = serde_json::json!(55_078);
+    event["id"] = serde_json::json!("tranche-confirmation");
+    event["data"]["confirmed_tranche"] =
+        serde_json::json!({"parent":malo,"id":tranche,"basis":"ZD1","percentage":"38.5"});
+    assert_eq!(h.ingest(&event).await.status(), 500);
+    event["data"]["confirmed_tranche"]["percentage"] = serde_json::json!("37.5");
+    assert_eq!(h.ingest(&event).await.status(), 202);
+    for (date, holder) in [
+        ("2026-11-30", "9900000000001"),
+        ("2026-12-01", "9900000000003"),
+    ] {
+        let supply: mako_markt::repository::VersorgungsStatusRecord = dated(date)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let on = time::Date::parse(
+            date,
+            time::macros::format_description!("[year]-[month]-[day]"),
+        )
+        .unwrap();
+        assert_eq!(
+            supply.named_tranche_on(tranche, on).unwrap().lf_mp_id,
+            holder
+        );
+    }
+    assert_eq!(
+        h.scalar("SELECT count(*)::text FROM versorgungsstatus")
+            .await
+            .as_deref(),
+        Some("1")
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_bounded_anmeldung_cancels_only_its_confirmed_future_assignments() {
+    let h = harness().await;
+    h.sql_tenant("INSERT INTO versorgungsstatus (tenant,malo_id,nb_mp_id,lieferstatus) VALUES ($1,'51238696012','9900357000004','Beliefert')").await;
+    h.sql_tenant("INSERT INTO lf_zuordnung (tenant,malo_id,lf_mp_id,prozent,status,zuordnungsbeginn,zuordnungsende)
+        VALUES ($1,'51238696012','9900000000001',100,'Abgeloest','2026-12-10','2026-12-31'),
+               ($1,'51238696012','9900000000003',100,'Aktiv','2027-01-01',NULL),
+               ($1,'51238696012','9911111111111',100,'Angekuendigt','2026-12-15',NULL)").await;
+    let origin = uuid::Uuid::new_v4();
+    let mut event = serde_json::json!({"specversion":"1.0", "id":"bounded-in","source":"/makod/test","subject":origin,
+        "type":mako_events::mako::PROCESS_INITIATED, "time":"2026-11-10T08:00:00Z","makopid":55_001,
+        "data":{"malo_id":"51238696012","new_supplier":"9900357000004","grid_operator":NB,"process_date":"20261201","fixed_term":{"end":"20270101","reason":"E03"}}});
+    assert_eq!(h.ingest(&event).await.status(), 202);
+    let malo = "51238696012".parse().unwrap();
+    let repo = marktd::pg::PgVersorgungsStatusRepository::new(h.pool.clone());
+    let supply = repo.find(&malo, TENANT).await.unwrap().unwrap();
+    let earlier = time::macros::date!(2026 - 12 - 01);
+    let end = time::macros::date!(2027 - 01 - 01);
+    let owed: Vec<_> = supply
+        .displaced_after(earlier, Some(end), None)
+        .map(|d| d.lf_mp_id.as_str())
+        .collect();
+    assert_eq!(owed, ["9900000000001"]);
+    event["type"] = serde_json::json!(mako_events::mako::PROCESS_COMPLETED);
+    event["id"] = serde_json::json!("bounded-confirmed");
+    event["makopid"] = serde_json::json!(55_002);
+    event["data"]["displaced_assignments"] = serde_json::json!([{"supplier":"9900000000003","location":"51238696012","tranche":false,"start":"2027-01-01"}]);
+    assert_eq!(h.ingest(&event).await.status(), 500);
+    event["data"]["displaced_assignments"] = serde_json::json!([{"supplier":"9900000000001","location":"51238696012","tranche":false,"start":"2026-12-10"}]);
+    assert_eq!(h.ingest(&event).await.status(), 202);
+    let supply = repo.find(&malo, TENANT).await.unwrap().unwrap();
+    assert_eq!(
+        supply
+            .single_assignment_on(time::macros::date!(2026 - 12 - 15))
+            .unwrap()
+            .lf_mp_id,
+        "9900357000004"
+    );
+    assert_eq!(
+        supply.single_assignment_on(end).unwrap().lf_mp_id,
+        "9900000000003"
+    );
+    assert_eq!(supply.angekuendigte().count(), 1);
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn each_source_can_publish_its_own_event_id_once() {
+    let h = harness().await;
+    let mut event = serde_json::json!({
+        "specversion": "1.0", "id": "delivery-1", "source": "/makod/first",
+        "type": "de.mako.test.notice", "time":"2026-12-01T12:00:00Z", "data": {}
+    });
+    for source in [
+        "/makod/first",
+        "/makod/second",
+        "/makod/first",
+        "/makod/second",
+    ] {
+        event["source"] = serde_json::json!(source);
+        let response = h.ingest(&event).await;
+        assert_eq!(response.status(), 202, "{}", response.text().await.unwrap());
+    }
+    assert_eq!(h.events("de.mako.test.notice").await, 2);
 }

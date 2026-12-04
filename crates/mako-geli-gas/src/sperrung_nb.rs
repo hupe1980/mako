@@ -71,11 +71,8 @@ pub const WORKFLOW_NAME: &str = "geli-gas-sperrung-nb";
 /// the forwarded Anfrage Sperrung with this workflow.
 pub const SPERRUNG_PIDS: &[u32] = &[17115, 17116, 17117];
 
-/// ORDCHG Prüfidentifikatoren for Stornierung of a Gas-Sperr-/Entsperrauftrag.
-///
-/// - 39000: Stornierung Sperr-/Entsperrauftrag (LF → GNB) — LF cancels a pending order.
-/// - 39001: Weiterleitung der Stornierung (GNB → gMSB) — GNB forwards LF's cancellation.
-pub const ORDCHG_STORNIERUNG_PIDS: &[u32] = &[39000, 39001];
+/// LF → NB cancellation (ORDCHG AHB 1.1 ch. 3.1, pp. 6–7).
+pub const ORDCHG_STORNIERUNG_PIDS: &[u32] = &[39000];
 
 /// ORDRSP Prüfidentifikatoren received by GNB from gMSB after Anfrage Sperrung (17116).
 ///
@@ -106,6 +103,12 @@ pub const ANTWORT_WINDOW_LABEL: &str = "geli-gas-sperrung-nb-antwort";
 pub enum GasSperrungNbEvent {
     /// ORDERS Gas-Sperrauftrag/Entsperrauftrag (17115/17116/17117) received from LF.
     AnweisungErhalten {
+        /// BGM DE 1004 of the original ORDERS.
+        document_number: String,
+        /// Digest of the original ORDERS business segments.
+        content_digest: String,
+        /// NB named by NAD+MR.
+        receiver: MarktpartnerCode,
         /// Marktlokation EIC code (gas supply point).
         location_id: MaLo,
         /// GLN of the sending LF.
@@ -116,6 +119,13 @@ pub enum GasSperrungNbEvent {
         message_ref: MessageRef,
         /// BDEW Prüfidentifikator (17115, 17116, or 17117).
         pruefidentifikator: Pruefidentifikator,
+    },
+    /// An identical original arrived with another transport reference.
+    Redelivered {
+        /// PID and UNH of the delivery.
+        pruefidentifikator: Pruefidentifikator,
+        /// UNH DE 0062.
+        message_ref: MessageRef,
     },
     /// EDIFACT message passed profile validation.
     ValidationPassed {
@@ -167,6 +177,7 @@ pub enum GasSperrungNbEvent {
 impl EventPayload for GasSperrungNbEvent {
     fn event_type(&self) -> &'static str {
         match self {
+            Self::Redelivered { .. } => "GasSperrungNbRedelivered",
             Self::AnweisungErhalten { .. } => "GasSperrungNbAnweisungErhalten",
             Self::ValidationPassed { .. } => "GasSperrungNbValidationPassed",
             Self::AusfuehrungBestaetigt { .. } => "GasSperrungNbAusfuehrungBestaetigt",
@@ -187,6 +198,10 @@ impl EventPayload for GasSperrungNbEvent {
                 pruefidentifikator,
                 message_ref,
                 ..
+            }
+            | Self::Redelivered {
+                pruefidentifikator,
+                message_ref,
             }
             | Self::StornierungErhalten {
                 pruefidentifikator,
@@ -219,6 +234,12 @@ impl EventPayload for GasSperrungNbEvent {
 /// Business data captured when the GNB receives an Anweisung Sperrung.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct GasSperrungNbData {
+    /// BGM DE 1004 of the original ORDERS.
+    pub document_number: String,
+    /// Digest of the original ORDERS business segments.
+    pub content_digest: String,
+    /// NB named by NAD+MR.
+    pub receiver: MarktpartnerCode,
     /// EIC/MaLo of the gas supply location.
     pub location_id: MaLo,
     /// GLN of the issuing LF.
@@ -257,6 +278,8 @@ pub enum GasSperrungNbState {
     Storniert(GasSperrungNbData),
     /// Process rejected (terminal failure).
     Rejected {
+        /// The declined or unsuccessful original remains addressable.
+        order: GasSperrungNbData,
         /// Human-readable rejection reason.
         reason: String,
     },
@@ -317,7 +340,8 @@ impl GasSperrungNbState {
             | Self::ValidationPassed(d)
             | Self::Ausgefuehrt(d)
             | Self::Storniert(d) => Some(d),
-            Self::New | Self::Rejected { .. } => None,
+            Self::Rejected { order, .. } => Some(order),
+            Self::New => None,
         }
     }
 }
@@ -329,6 +353,10 @@ impl GasSperrungNbState {
 pub enum GasSperrungNbCommand {
     /// Inbound ORDERS 17115/17116/17117 received from LF.
     ReceiveSperrung {
+        /// BGM DE 1004 of the original ORDERS.
+        document_number: String,
+        /// Digest of the original ORDERS business segments.
+        content_digest: String,
         /// Prüfidentifikator of the inbound ORDERS (17115, 17116, or 17117).
         pid: Pruefidentifikator,
         /// GLN of the LF sending the Sperrungsanweisung.
@@ -430,17 +458,28 @@ impl Workflow for GeliGasSperrungNbWorkflow {
         // A lapsed window leaves the process waiting where it was; the next
         // event moves it on from there.
         let state = match state {
-            GasSperrungNbState::FristAbgelaufen { offen, .. } => *offen,
+            GasSperrungNbState::FristAbgelaufen { offen, .. }
+                if !matches!(event, GasSperrungNbEvent::Redelivered { .. }) =>
+            {
+                *offen
+            }
             other => other,
         };
         match event {
+            GasSperrungNbEvent::Redelivered { .. } => state,
             GasSperrungNbEvent::AnweisungErhalten {
+                document_number,
+                content_digest,
+                receiver,
                 location_id,
                 sender,
                 document_date,
                 pruefidentifikator,
                 ..
             } => GasSperrungNbState::AnweisungErhalten(GasSperrungNbData {
+                document_number: document_number.clone(),
+                content_digest: content_digest.clone(),
+                receiver: receiver.clone(),
                 location_id: location_id.clone(),
                 sender: sender.clone(),
                 document_date: document_date.clone(),
@@ -455,25 +494,24 @@ impl Workflow for GeliGasSperrungNbWorkflow {
             GasSperrungNbEvent::AusfuehrungBestaetigt {
                 durchgefuehrt,
                 reason,
-            } => {
-                if *durchgefuehrt {
-                    match state {
-                        GasSperrungNbState::ValidationPassed(data) => {
-                            GasSperrungNbState::Ausgefuehrt(data)
-                        }
-                        other => other,
-                    }
-                } else {
-                    let msg = reason
-                        .as_deref()
-                        .unwrap_or("Gas-Sperrung konnte nicht durchgeführt werden");
-                    GasSperrungNbState::Rejected {
-                        reason: msg.to_owned(),
-                    }
+            } => match state {
+                GasSperrungNbState::ValidationPassed(order) if *durchgefuehrt => {
+                    GasSperrungNbState::Ausgefuehrt(order)
                 }
-            }
-            GasSperrungNbEvent::Rejected { reason } => GasSperrungNbState::Rejected {
-                reason: reason.clone(),
+                GasSperrungNbState::ValidationPassed(order) => GasSperrungNbState::Rejected {
+                    order,
+                    reason: reason
+                        .clone()
+                        .unwrap_or_else(|| "field execution failed".to_owned()),
+                },
+                other => other,
+            },
+            GasSperrungNbEvent::Rejected { reason } => match state {
+                GasSperrungNbState::AnweisungErhalten(order) => GasSperrungNbState::Rejected {
+                    order,
+                    reason: reason.clone(),
+                },
+                other => other,
             },
             GasSperrungNbEvent::StornierungErhalten { .. } => match state {
                 GasSperrungNbState::AnweisungErhalten(data)
@@ -507,6 +545,8 @@ impl Workflow for GeliGasSperrungNbWorkflow {
         let state = state.offen();
         match command {
             GasSperrungNbCommand::ReceiveSperrung {
+                document_number,
+                content_digest,
                 pid,
                 sender,
                 receiver,
@@ -516,6 +556,22 @@ impl Workflow for GeliGasSperrungNbWorkflow {
                 validation_passed,
                 validation_errors,
             } => {
+                if validation_passed
+                    && state.sperrung_data().is_some_and(|o| {
+                        o.content_digest == content_digest
+                            && o.document_number == document_number
+                            && o.sender == sender
+                            && o.receiver == receiver
+                            && o.pruefidentifikator == pid
+                            && o.location_id == location_id
+                    })
+                {
+                    return Ok(vec![GasSperrungNbEvent::Redelivered {
+                        pruefidentifikator: pid,
+                        message_ref,
+                    }]
+                    .into());
+                }
                 if !matches!(state, GasSperrungNbState::New) {
                     return Err(WorkflowError::invalid_state("New", state.label()));
                 }
@@ -529,6 +585,9 @@ impl Workflow for GeliGasSperrungNbWorkflow {
                 let receiver_gln = receiver.clone();
 
                 let mut events = vec![GasSperrungNbEvent::AnweisungErhalten {
+                    document_number,
+                    content_digest,
+                    receiver,
                     location_id,
                     sender,
                     document_date,
@@ -593,7 +652,7 @@ impl Workflow for GeliGasSperrungNbWorkflow {
             } => {
                 if !ORDCHG_STORNIERUNG_PIDS.contains(&pid.as_u32()) {
                     return Err(WorkflowError::rejected(format!(
-                        "expected a Gas-Stornierung PID (39000 or 39001), got {pid}",
+                        "expected a Gas-Stornierung PID (39000), got {pid}",
                     )));
                 }
                 if state.is_terminal() {
@@ -658,6 +717,8 @@ mod tests {
     fn receive_sperrauftrag_validation_passed() {
         let state = GasSperrungNbState::New;
         let cmd = GasSperrungNbCommand::ReceiveSperrung {
+            document_number: "ORD-1".into(),
+            content_digest: "digest".into(),
             pid: pid(17115),
             sender: mp_id("9900000000001"),
             receiver: mp_id("9900357000004"),
@@ -684,6 +745,8 @@ mod tests {
     fn receive_entsperrauftrag_validation_failed() {
         let state = GasSperrungNbState::New;
         let cmd = GasSperrungNbCommand::ReceiveSperrung {
+            document_number: "ORD-1".into(),
+            content_digest: "digest".into(),
             pid: pid(17117),
             sender: mp_id("9900000000001"),
             receiver: mp_id("9900357000004"),
@@ -706,6 +769,9 @@ mod tests {
     #[test]
     fn stornierung_accepted_when_pending() {
         let data = GasSperrungNbData {
+            document_number: "ORD-1".into(),
+            content_digest: "digest".into(),
+            receiver: MarktpartnerCode::new("9900357000004"),
             location_id: malo("DE0000000000000000000000000000001"),
             sender: mp_id("9900000000001"),
             document_date: "20260101".into(),
@@ -727,6 +793,9 @@ mod tests {
     #[test]
     fn timeout_on_active_state_emits_deadline_expired() {
         let data = GasSperrungNbData {
+            document_number: "ORD-1".into(),
+            content_digest: "digest".into(),
+            receiver: MarktpartnerCode::new("9900357000004"),
             location_id: malo("DE0000000000000000000000000000001"),
             sender: mp_id("9900000000001"),
             document_date: "20260101".into(),
@@ -747,6 +816,9 @@ mod tests {
     #[test]
     fn apply_state_machine_transitions() {
         let data = GasSperrungNbData {
+            document_number: "ORD-1".into(),
+            content_digest: "digest".into(),
+            receiver: MarktpartnerCode::new("9900357000004"),
             location_id: malo("DE0000000000000000000000000000001"),
             sender: mp_id("9900000000001"),
             document_date: "20260101".into(),
@@ -778,6 +850,8 @@ mod tests {
         let out = GeliGasSperrungNbWorkflow::handle(
             &GasSperrungNbState::New,
             GasSperrungNbCommand::ReceiveSperrung {
+                document_number: "ORD-1".into(),
+                content_digest: "digest".into(),
                 pid: pid(17115),
                 sender: mp_id("9900000000001"),
                 receiver: mp_id("9900357000004"),

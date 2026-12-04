@@ -471,23 +471,15 @@ impl Daemon for Agentd {
         if let Some(url) = cfg.audit_webhook_url.as_deref() {
             crate::plane::sweep::spawn_delivery(
                 std::sync::Arc::new(agentplane::push::DeliveryWorker::new(
-                    journal_for_delivery,
+                    Arc::clone(&journal_for_delivery),
                     push_store_for_delivery,
                     std::sync::Arc::new(agentplane::push::PushSender::for_operator_destinations(
                         &destinations,
                     )),
-                    std::sync::Arc::new(
-                        agentplane::push::RunCompleted::new(mako_service::source(
-                            "agentd",
-                            &cfg.tenant,
-                        ))
-                        .event_type(mako_events::agent::DECISION_MADE)
-                        // The `tenantid` extension every mako receiver binds on
-                        // — including this service's own `POST /webhook`. Without
-                        // it two operators' completions are indistinguishable
-                        // envelopes on one ERP bus.
-                        .for_tenant(cfg.tenant.clone()),
-                    ),
+                    std::sync::Arc::new(crate::plane::delivery::DecisionProjection::new(
+                        &cfg.tenant,
+                        journal_for_delivery,
+                    )),
                 )),
                 std::time::Duration::from_secs(cfg.sweep_interval_secs),
                 ctx.shutdown.clone(),

@@ -41,10 +41,8 @@ const DOCKER_BUILDS: &[&str] = &["docker/build-push-action", "docker/bake-action
 
 /// Commands that compile the **whole** workspace.
 ///
-/// `cargo publish` walks 24 crates; `just ci` is the whole gate. Everything
-/// else is recognised by scope rather than by name — see [`builds_workspace`] —
-/// because what decides the footprint is `--workspace` / `--all-features`, not
-/// which cargo subcommand carries it.
+/// The release publishes each library in dependency order. [`builds_workspace`]
+/// recognises other builds by their workspace and feature flags.
 const WHOLE_WORKSPACE: &[&str] = &["cargo publish", "just ci", "maturin build"];
 
 /// Does this line compile the whole workspace?

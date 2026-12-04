@@ -185,7 +185,8 @@ fn every_authenticated_handler_authorizes() {
         // The body runs to the next top-level `pub async fn`, or to EOF.
         let tail = &HANDLERS[start + 1..];
         let end = tail.find("\npub async fn ").map_or(tail.len(), |i| i + 1);
-        if !tail[..end].contains("cedar.check(") {
+        let body: String = tail[..end].split_ascii_whitespace().collect();
+        if !body.contains("cedar.check(") {
             offenders.push(name);
         }
     }
@@ -480,8 +481,20 @@ fn a_non_advisory_principal_keeps_its_permits() {
         tenant: "9900357000004".to_owned(),
         roles: vec!["LF".to_owned()],
     };
+    let delivery = mako_service::cedar::CedarPrincipal {
+        sub: "notice-delivery".into(),
+        tenant: lf.tenant.clone(),
+        roles: vec![],
+    };
+    assert!(
+        enforcer
+            .check(&lf, "confirm-notice-delivery", &lf.tenant)
+            .is_err()
+    );
     for action in actions_used_in_code() {
-        let (who, principal) = if action == "sync-verbraucher" {
+        let (who, principal) = if action == "confirm-notice-delivery" {
+            ("notice-delivery", &delivery)
+        } else if action == "sync-verbraucher" {
             ("vertragd", &vertragd)
         } else if NB_ACTIONS.contains(&action.as_str()) {
             ("NB", &nb)

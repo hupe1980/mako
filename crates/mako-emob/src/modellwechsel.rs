@@ -81,6 +81,14 @@ pub const ABMELDUNG_WINDOW_LABEL: &str = "emob-abmeldung-antwort";
 /// `mako_pruefung::emob` produces it; this crate only carries it to the wire.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmobAntwort {
+    /// First receipt of the market reply, used to assess the LF's answer window.
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub received_at: Option<time::OffsetDateTime>,
+    /// SG8 blocks from the VNB's metering records on a 55239 confirmation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metering_blocks: Vec<mako_engine::payload::StammdatenBlock>,
+    /// Digest of the received business message, excluding its transport references.
+    pub received_digest: Option<String>,
     /// `SG4 STS+E01` DE 9013 — the Antwortcode (`A01`, `A02`, `A99`).
     pub antwort_code: String,
     /// `SG4 STS+E01` DE 1131 — the tree that produced it.
@@ -108,6 +116,9 @@ impl EmobAntwort {
     #[must_use]
     pub fn zustimmung(code: impl Into<String>, tree: impl Into<String>) -> Self {
         Self {
+            received_at: None,
+            metering_blocks: Vec::new(),
+            received_digest: None,
             antwort_code: code.into(),
             codeliste: tree.into(),
             zustimmung: true,
@@ -120,6 +131,9 @@ impl EmobAntwort {
     #[must_use]
     pub fn ablehnung(code: impl Into<String>, tree: impl Into<String>) -> Self {
         Self {
+            received_at: None,
+            metering_blocks: Vec::new(),
+            received_digest: None,
             antwort_code: code.into(),
             codeliste: tree.into(),
             zustimmung: false,
@@ -226,6 +240,10 @@ pub const ABMELDUNG: LegWire = LegWire {
 /// What one leg of a Modellwechsel is about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Modellwechseldaten {
+    /// LPB balancing area on a sent registration (UTILMD AHB Strom 2.2, p. 807).
+    pub balancing_area: Option<mako_mabis::BilanzierungsgebietId>,
+    /// NGZ metering point on deregistration (UTILMD AHB Strom 2.2, p. 815).
+    pub ngz: Option<mako_mabis::MabisZaehlpunktId>,
     /// The physical Marktlokation, `SG5 LOC+Z16`.
     pub malo: MaLo,
     /// Who sent the request.
@@ -240,7 +258,37 @@ pub struct Modellwechseldaten {
     ///
     /// Kept because the answer must echo it in `SG4 RFF+TN`; it is never
     /// reused as the answer's own `IDE+24`, which has to stay globally unique.
-    pub vorgangsnummer: Option<String>,
+    pub vorgangsnummer: String,
+    /// Original BGM DE 1004.
+    pub document_number: String,
+    /// Received message content excluding delivery references.
+    pub received_digest: Option<String>,
+}
+
+impl Modellwechseldaten {
+    fn notification(&self, direction: Richtung, answer: Option<&EmobAntwort>) -> PendingOutbox {
+        let (own, partner, context) = match direction {
+            Richtung::Eingang => (&self.receiver, &self.sender, "owed"),
+            Richtung::Ausgang => (&self.sender, &self.receiver, "expected"),
+        };
+        let mut data = serde_json::json!({
+            "pid": self.pruefidentifikator.as_u32(), "sparte": "STROM", "malo_id": self.malo,
+            "own_mp_id": own, "partner_mp_id": partner, "answer_context": context,
+            "document_number": self.document_number, "vorgangsnummer": self.vorgangsnummer,
+        });
+        let kind = if let Some(answer) = answer {
+            data["outcome"] = if answer.zustimmung {
+                "accepted"
+            } else {
+                "rejected"
+            }
+            .into();
+            "ProcessCompleted"
+        } else {
+            "ProcessInitiated"
+        };
+        PendingOutbox::new(kind, "", data).caused_by(0)
+    }
 }
 
 /// State of one leg.
@@ -287,6 +335,8 @@ pub enum ModellwechselState {
     },
     /// Terminal — refused before it began.
     Rejected {
+        /// The refused original remains addressable on redelivery.
+        data: Box<Modellwechseldaten>,
         /// Why.
         grund: String,
     },
@@ -308,9 +358,6 @@ impl ModellwechselState {
     }
 
     /// `true` when nothing more will happen on this process.
-    ///
-    /// Read by `makod` before resuming: a second Anmeldung on the same
-    /// Marktlokation must spawn rather than reopen a settled one.
     #[must_use]
     pub const fn ist_terminal(&self) -> bool {
         matches!(
@@ -324,9 +371,11 @@ impl ModellwechselState {
     pub fn daten(&self) -> Option<&Modellwechseldaten> {
         match self {
             Self::Gesendet(d) | Self::Erhalten(d) => Some(d),
-            Self::Beantwortet { data, .. } | Self::AntwortErhalten { data, .. } => Some(data),
+            Self::Beantwortet { data, .. }
+            | Self::AntwortErhalten { data, .. }
+            | Self::Rejected { data, .. } => Some(data),
             Self::FristAbgelaufen { offen, .. } => offen.daten(),
-            Self::New | Self::Rejected { .. } => None,
+            Self::New => None,
         }
     }
 
@@ -358,13 +407,26 @@ pub enum ModellwechselEvent {
     },
     /// We put the answer on the wire.
     AntwortGesendet {
+        /// PID of the answer.
+        pid: Pruefidentifikator,
         /// What we answered.
         antwort: Box<EmobAntwort>,
     },
     /// The answer arrived.
     AntwortErhalten {
+        /// PID of the answer.
+        pid: Pruefidentifikator,
+        /// UNH of the first answer.
+        message_ref: MessageRef,
         /// What came back.
         antwort: Box<EmobAntwort>,
+    },
+    /// A further delivery of the identical business message.
+    Redelivered {
+        /// PID of the received message.
+        pid: Pruefidentifikator,
+        /// UNH of this delivery.
+        message_ref: MessageRef,
     },
     /// The answer window lapsed.
     FristAbgelaufen {
@@ -387,12 +449,10 @@ impl EventPayload for ModellwechselEvent {
             Self::AntwortErhalten { .. } => "EmobAntwortErhalten",
             Self::FristAbgelaufen { .. } => "EmobFristAbgelaufen",
             Self::Abgewiesen { .. } => "EmobAbgewiesen",
+            Self::Redelivered { .. } => "EmobRedelivered",
         }
     }
 
-    /// The request carries its own Prüfidentifikator; the answer variants
-    /// carry none, so their `pid` stays `None` rather than being derived from
-    /// the leg.
     fn verlauf(&self) -> Option<Verlauf> {
         match self {
             Self::AnfrageGesendet { data } => Some(Verlauf {
@@ -405,15 +465,18 @@ impl EventPayload for ModellwechselEvent {
                 pid: Some(data.pruefidentifikator.as_u32()),
                 message_ref: Some(message_ref.as_str().to_owned()),
             }),
-            Self::AntwortGesendet { .. } => Some(Verlauf {
+            Self::AntwortGesendet { pid, .. } => Some(Verlauf {
                 richtung: Richtung::Ausgang,
-                pid: None,
+                pid: Some(pid.as_u32()),
                 message_ref: None,
             }),
-            Self::AntwortErhalten { .. } => Some(Verlauf {
+            Self::AntwortErhalten {
+                pid, message_ref, ..
+            }
+            | Self::Redelivered { pid, message_ref } => Some(Verlauf {
                 richtung: Richtung::Eingang,
-                pid: None,
-                message_ref: None,
+                pid: Some(pid.as_u32()),
+                message_ref: Some(message_ref.as_str().to_owned()),
             }),
             Self::FristAbgelaufen { .. } | Self::Abgewiesen { .. } => None,
         }
@@ -423,7 +486,7 @@ impl EventPayload for ModellwechselEvent {
     /// produced it.
     fn antwort(&self) -> Option<Antwortcode> {
         match self {
-            Self::AntwortGesendet { antwort } | Self::AntwortErhalten { antwort } => {
+            Self::AntwortGesendet { antwort, .. } | Self::AntwortErhalten { antwort, .. } => {
                 Some(Antwortcode::new(
                     antwort.antwort_code.clone(),
                     Some(antwort.codeliste.clone()),
@@ -460,6 +523,8 @@ pub enum ModellwechselCommand {
     },
     /// The answer arrived.
     ReceiveAntwort {
+        /// UNH of this delivery.
+        message_ref: MessageRef,
         /// What came back.
         antwort: Box<EmobAntwort>,
     },
@@ -479,23 +544,25 @@ impl CommandPayload for ModellwechselCommand {}
 fn apply(state: ModellwechselState, event: &ModellwechselEvent) -> ModellwechselState {
     // A lapsed window leaves the process waiting where it was; the next
     // event moves it on from there.
-    let state = match state {
-        ModellwechselState::FristAbgelaufen { offen, .. } => *offen,
-        other => other,
+    let state = match (state, event) {
+        (state, ModellwechselEvent::Redelivered { .. }) => state,
+        (ModellwechselState::FristAbgelaufen { offen, .. }, _) => *offen,
+        (other, _) => other,
     };
     match event {
+        ModellwechselEvent::Redelivered { .. } => state,
         ModellwechselEvent::AnfrageGesendet { data } => ModellwechselState::Gesendet(data.clone()),
         ModellwechselEvent::AnfrageErhalten { data, .. } => {
             ModellwechselState::Erhalten(data.clone())
         }
-        ModellwechselEvent::AntwortGesendet { antwort } => match state {
+        ModellwechselEvent::AntwortGesendet { antwort, .. } => match state {
             ModellwechselState::Erhalten(data) => ModellwechselState::Beantwortet {
                 data,
                 antwort: antwort.clone(),
             },
             other => other,
         },
-        ModellwechselEvent::AntwortErhalten { antwort } => match state {
+        ModellwechselEvent::AntwortErhalten { antwort, .. } => match state {
             ModellwechselState::Gesendet(data) => ModellwechselState::AntwortErhalten {
                 data,
                 antwort: antwort.clone(),
@@ -511,8 +578,12 @@ fn apply(state: ModellwechselState, event: &ModellwechselEvent) -> Modellwechsel
             }
             other => other,
         },
-        ModellwechselEvent::Abgewiesen { grund } => ModellwechselState::Rejected {
-            grund: grund.clone(),
+        ModellwechselEvent::Abgewiesen { grund } => match state {
+            ModellwechselState::Erhalten(data) => ModellwechselState::Rejected {
+                data,
+                grund: grund.clone(),
+            },
+            other => other,
         },
     }
 }
@@ -527,6 +598,7 @@ fn leg_payload(leg: LegWire, data: &Modellwechseldaten, pid: u32) -> UtilmdPaylo
         malo: Some(data.malo.as_str().to_owned()),
         process_date: Some(data.process_date.clone()),
         document_code: Some(leg.bgm.to_owned()),
+        transaktionsgrund: Some("E03".into()),
         dtm_qualifier: Some(leg.dtm.to_owned()),
         ..Default::default()
     };
@@ -543,7 +615,34 @@ fn anfrage_outbox(leg: LegWire, data: &Modellwechseldaten) -> PendingOutbox {
     let payload = UtilmdPayload {
         sender: data.sender.as_str().to_owned(),
         receiver: Some(data.receiver.as_str().to_owned()),
-        vorgangsnummer: data.vorgangsnummer.clone(),
+        mabis_zaehlpunkt: data.ngz.as_ref().map(ToString::to_string),
+        stammdaten: mako_engine::payload::Stammdaten {
+            bloecke: data
+                .balancing_area
+                .as_ref()
+                .map(|area| {
+                    use mako_engine::payload::{StammdatenBlock, StammdatenSegment};
+                    StammdatenBlock {
+                        seq: "Z01".into(),
+                        zeitraum_id: None,
+                        segmente: vec![
+                            StammdatenSegment {
+                                tag: "RFF".into(),
+                                elemente: vec![vec!["Z18".into(), data.malo.as_str().into()]],
+                            },
+                            StammdatenSegment {
+                                tag: "CCI".into(),
+                                elemente: vec![vec!["Z20".into()], vec![], vec![area.to_string()]],
+                            },
+                        ],
+                    }
+                })
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        },
+        document_number: Some(data.document_number.clone()),
+        vorgangsnummer: Some(data.vorgangsnummer.clone()),
         ..leg_payload(leg, data, leg.anfrage_pid)
     };
     PendingOutbox::typed(data.receiver.as_str(), &payload)
@@ -553,18 +652,89 @@ fn anfrage_outbox(leg: LegWire, data: &Modellwechseldaten) -> PendingOutbox {
 ///
 /// The parties swap: the request's receiver is the answer's sender.
 fn antwort_outbox(leg: LegWire, data: &Modellwechseldaten, antwort: &EmobAntwort) -> PendingOutbox {
-    let payload = UtilmdPayload {
+    let mut payload = UtilmdPayload {
         sender: data.receiver.as_str().to_owned(),
         receiver: Some(data.sender.as_str().to_owned()),
         antwort_code: Some(antwort.antwort_code.clone()),
         // DE 1131. The one payload key for it — see the renderer's field table.
         antwort_codeliste: Some(antwort.codeliste.clone()),
         bemerkung: antwort.bemerkung.clone(),
-        mabis_zaehlpunkt: antwort.zp_ngz.clone(),
-        referenz_vorgangsnummer: data.vorgangsnummer.clone(),
+        mabis_zaehlpunkt: antwort.zp_ngz.clone().or_else(|| {
+            if antwort.zustimmung {
+                data.ngz.as_ref().map(ToString::to_string)
+            } else {
+                None
+            }
+        }),
+        stammdaten: mako_engine::payload::Stammdaten {
+            bloecke: antwort.metering_blocks.clone(),
+            ..Default::default()
+        },
+        referenz_vorgangsnummer: Some(data.vorgangsnummer.clone()),
         ..leg_payload(leg, data, leg.antwort_pid)
     };
+    if !antwort.zustimmung {
+        // Only a confirmation restates the effective date and locations (AHB Strom 2.2 ch. 11, [56]).
+        payload.malo = None;
+        payload.mabis_zaehlpunkt = None;
+        payload.process_date = None;
+        payload.bilanzierungsbeginn = None;
+        payload.bilanzierungsende = None;
+    }
     PendingOutbox::typed(data.sender.as_str(), &payload)
+}
+
+fn receive_request(
+    state: &ModellwechselState,
+    leg: LegWire,
+    data: Box<Modellwechseldaten>,
+    message_ref: MessageRef,
+    validation_passed: bool,
+    validation_errors: &[String],
+) -> Result<WorkflowOutput<ModellwechselEvent>, WorkflowError> {
+    match state {
+        ModellwechselState::New => {}
+        ModellwechselState::Erhalten(first)
+        | ModellwechselState::Beantwortet { data: first, .. }
+        | ModellwechselState::Rejected { data: first, .. }
+            if **first == *data =>
+        {
+            return Ok(vec![ModellwechselEvent::Redelivered {
+                pid: data.pruefidentifikator,
+                message_ref,
+            }]
+            .into());
+        }
+        ModellwechselState::Erhalten(_)
+        | ModellwechselState::Beantwortet { .. }
+        | ModellwechselState::Rejected { .. } => {
+            return Err(WorkflowError::rejected(format!(
+                "different content for the same {} request",
+                leg.anfrage_pid
+            )));
+        }
+        other => return Err(WorkflowError::invalid_state("New", other.label())),
+    }
+    if data.pruefidentifikator.as_u32() != leg.anfrage_pid {
+        return Err(WorkflowError::rejected(format!(
+            "expected the {} Anfrage, got {}",
+            leg.anfrage_pid, data.pruefidentifikator
+        )));
+    }
+    if validation_passed {
+        let notice = data.notification(Richtung::Eingang, None);
+        Ok(WorkflowOutput::with_outbox(
+            vec![ModellwechselEvent::AnfrageErhalten { data, message_ref }],
+            vec![notice],
+        ))
+    } else {
+        let grund = validation_errors.join("; ");
+        Ok(vec![
+            ModellwechselEvent::AnfrageErhalten { data, message_ref },
+            ModellwechselEvent::Abgewiesen { grund },
+        ]
+        .into())
+    }
 }
 
 fn handle(
@@ -581,7 +751,10 @@ fn handle(
             if !matches!(state, ModellwechselState::New) {
                 return Err(WorkflowError::invalid_state("New", state.label()));
             }
-            let outbox = vec![anfrage_outbox(leg, &data).caused_by(0)];
+            let outbox = vec![
+                anfrage_outbox(leg, &data).caused_by(0),
+                data.notification(Richtung::Ausgang, None),
+            ];
             Ok(WorkflowOutput::with_outbox(
                 vec![ModellwechselEvent::AnfrageGesendet { data }],
                 outbox,
@@ -593,42 +766,14 @@ fn handle(
             message_ref,
             validation_passed,
             validation_errors,
-        } => {
-            match state {
-                ModellwechselState::New => {}
-                // The counterparty sent the same Anfrage again while our answer
-                // is still owed: the answer to the first covers it.
-                ModellwechselState::Erhalten(first) if **first == *data => {
-                    return Ok(vec![].into());
-                }
-                // A different Anfrage on a leg whose answer is still owed is
-                // refused by name, so it reaches an operator instead of being
-                // folded into the first.
-                ModellwechselState::Erhalten(_) => {
-                    return Err(WorkflowError::rejected(format!(
-                        "a second {} Anfrage with different content while the first is unanswered",
-                        leg.anfrage_pid
-                    )));
-                }
-                other => return Err(WorkflowError::invalid_state("New", other.label())),
-            }
-            if data.pruefidentifikator.as_u32() != leg.anfrage_pid {
-                return Err(WorkflowError::rejected(format!(
-                    "expected the {} Anfrage, got {}",
-                    leg.anfrage_pid, data.pruefidentifikator
-                )));
-            }
-            if validation_passed {
-                Ok(vec![ModellwechselEvent::AnfrageErhalten { data, message_ref }].into())
-            } else {
-                let grund = validation_errors.join("; ");
-                Ok(vec![
-                    ModellwechselEvent::AnfrageErhalten { data, message_ref },
-                    ModellwechselEvent::Abgewiesen { grund },
-                ]
-                .into())
-            }
-        }
+        } => receive_request(
+            state,
+            leg,
+            data,
+            message_ref,
+            validation_passed,
+            &validation_errors,
+        ),
 
         ModellwechselCommand::SendAntwort { antwort } => {
             let ModellwechselState::Erhalten(data) = state else {
@@ -643,19 +788,51 @@ fn handle(
                     "A99 must carry the FTX+ACB Erläuterung its EBD requires".to_owned(),
                 ));
             }
-            let outbox = vec![antwort_outbox(leg, data, &antwort).caused_by(0)];
+            let outbox = vec![
+                antwort_outbox(leg, data, &antwort).caused_by(0),
+                data.notification(Richtung::Eingang, Some(&antwort)),
+            ];
             Ok(WorkflowOutput::with_outbox(
-                vec![ModellwechselEvent::AntwortGesendet { antwort }],
+                vec![ModellwechselEvent::AntwortGesendet {
+                    pid: Pruefidentifikator::const_new(leg.antwort_pid),
+                    antwort,
+                }],
                 outbox,
             ))
         }
 
-        ModellwechselCommand::ReceiveAntwort { antwort } => match state {
-            ModellwechselState::Gesendet(_) => {
-                Ok(vec![ModellwechselEvent::AntwortErhalten { antwort }].into())
+        ModellwechselCommand::ReceiveAntwort {
+            message_ref,
+            antwort,
+        } => match state {
+            ModellwechselState::Gesendet(data) => {
+                let notice = data.notification(Richtung::Ausgang, Some(&antwort));
+                Ok(WorkflowOutput::with_outbox(
+                    vec![ModellwechselEvent::AntwortErhalten {
+                        pid: Pruefidentifikator::const_new(leg.antwort_pid),
+                        antwort,
+                        message_ref,
+                    }],
+                    vec![notice],
+                ))
             }
             // A duplicate answer is not an error; the first one settled it.
-            ModellwechselState::AntwortErhalten { .. } => Ok(vec![].into()),
+            ModellwechselState::AntwortErhalten { antwort: first, .. }
+                if first == &antwort
+                    || first
+                        .received_digest
+                        .as_ref()
+                        .is_some_and(|digest| Some(digest) == antwort.received_digest.as_ref()) =>
+            {
+                Ok(vec![ModellwechselEvent::Redelivered {
+                    pid: Pruefidentifikator::const_new(leg.antwort_pid),
+                    message_ref,
+                }]
+                .into())
+            }
+            ModellwechselState::AntwortErhalten { .. } => Err(WorkflowError::rejected(
+                "conflicting answer to the same Modell-2 request".to_owned(),
+            )),
             other => Err(WorkflowError::invalid_state("Gesendet", other.label())),
         },
 
@@ -836,12 +1013,16 @@ mod tests {
 
     fn daten(pid: u32) -> Modellwechseldaten {
         Modellwechseldaten {
+            balancing_area: None,
+            ngz: None,
             malo: MaLo::new("51238696012"),
             sender: MarktpartnerCode::new("9900123456789"),
             receiver: MarktpartnerCode::new("9900987654321"),
             process_date: "20270101".to_owned(),
             pruefidentifikator: Pruefidentifikator::const_new(pid),
-            vorgangsnummer: Some("LPB-0001".to_owned()),
+            vorgangsnummer: "LPB-0001".to_owned(),
+            document_number: "DOC-0001".into(),
+            received_digest: None,
         }
     }
 
@@ -864,6 +1045,8 @@ mod tests {
     fn an_answer_states_its_code_and_tree_and_a_request_states_none() {
         assert_eq!(
             ModellwechselEvent::AntwortErhalten {
+                pid: Pruefidentifikator::const_new(55239),
+                message_ref: MessageRef::new("ANSWER"),
                 antwort: Box::new(EmobAntwort::ablehnung("A01", "E_0510")),
             }
             .antwort(),
@@ -905,12 +1088,13 @@ mod tests {
         );
         assert_eq!(
             ModellwechselEvent::AntwortGesendet {
+                pid: Pruefidentifikator::const_new(55241),
                 antwort: Box::new(EmobAntwort::zustimmung("A01", "E_0511")),
             }
             .verlauf(),
             Some(Verlauf {
                 richtung: Richtung::Ausgang,
-                pid: None,
+                pid: Some(55241),
                 message_ref: None,
             })
         );
@@ -924,20 +1108,31 @@ mod tests {
     }
 
     #[test]
-    fn a_repeated_identical_anfrage_on_an_open_leg_is_a_duplicate() {
-        let state = erhalten(ANMELDUNG);
-        let out = handle(
-            &state,
-            ModellwechselCommand::ReceiveAnfrage {
-                data: Box::new(daten(ANMELDUNG.anfrage_pid)),
-                message_ref: MessageRef::new("MSG2"),
-                validation_passed: true,
-                validation_errors: Vec::new(),
-            },
-            ANMELDUNG,
-        )
-        .expect("a repeat is not an error");
-        assert!(out.events.is_empty(), "{:?}", out.events);
+    fn redelivery_preserves_the_open_or_lapsed_answer_window() {
+        let open = erhalten(ANMELDUNG);
+        let lapsed = ModellwechselState::FristAbgelaufen {
+            label: ANMELDUNG.window_label.into(),
+            offen: Box::new(open.clone()),
+        };
+        for state in [open, lapsed] {
+            let out = handle(
+                &state,
+                ModellwechselCommand::ReceiveAnfrage {
+                    data: Box::new(daten(ANMELDUNG.anfrage_pid)),
+                    message_ref: MessageRef::new("MSG2"),
+                    validation_passed: true,
+                    validation_errors: Vec::new(),
+                },
+                ANMELDUNG,
+            )
+            .unwrap();
+            assert!(
+                matches!(&out.events[..], [ModellwechselEvent::Redelivered { pid, message_ref }]
+                if pid.as_u32() == 55238 && message_ref.as_str() == "MSG2")
+            );
+            assert!(out.outbox.is_empty());
+            assert_eq!(apply(state.clone(), &out.events[0]), state);
+        }
     }
 
     #[test]
@@ -1213,6 +1408,7 @@ mod tests {
         let got = handle(
             &state,
             ModellwechselCommand::ReceiveAntwort {
+                message_ref: MessageRef::new("ANSWER"),
                 antwort: Box::new(EmobAntwort::zustimmung("A02", "E_0510")),
             },
             ANMELDUNG,

@@ -5,9 +5,11 @@
 The GeLi Gas processes of the German gas market — Lieferantenwechsel,
 Stornierung, Stammdatenänderung, Geschäftsdatenanfrage, Messdaten, PARTIN Gas
 and the Gas Sperrprozesse with their INVOIC 31011 — as pure `mako-engine`
-workflows routed by Prüfidentifikator, for the GNB, LF and gMSB roles.
+workflows routed by Prüfidentifikator for the GNB, LF and MSB roles.
 `GeliGasModule` registers 14 workflows. The crate does no I/O and parses no
 EDIFACT; the host (`makod`) builds each command at the transport boundary.
+A Strom MSB uses `geschaeftsdatenanfrage::StromMsbReplies` for Gas
+Messlokation requests (ORDERS AHB 1.1b ch. 4.1.1.2, p. 10).
 
 ## Example
 
@@ -43,18 +45,18 @@ assert!(ctx.registered_workflows().contains(&mako_geli_gas::lieferbeginn::WORKFL
 | Rechnung sonstige Leistung | `sperrprozesse-invoic` | INVOIC 31011, GNB → LF |
 | Kommunikationsdaten | `partin` | PARTIN 37008–37014 |
 
-Three clocks apply, and none of them is ten Werktage:
+Message acknowledgements and business answers have separate deadlines.
 
 | Clock | Window | Source |
 |---|---|---|
 | CONTRL | 6 Stunden | CONTRL AHB 1.0 Kap. 1.2 |
 | APERAK | nächster Werktag 12 Uhr (Folgeprozess), 3 Werktage (Initialprozess) — Verarbeitbarkeitsfehlermeldung only | APERAK AHB 1.1 Kap. 2.3.1 |
-| Business answer | 4 / 3 / 2 Werktage per Prüfidentifikator | GeLi Gas 3.0 Kap. 3.1–3.3 |
+| Lieferantenwechsel answer | 4 / 3 / 2 Werktage per Prüfidentifikator | GeLi Gas 3.0 Kap. 3.1–3.3 |
+| Geschäftsdatenanfrage answer | within 10 Werktage of receipt | GeLi Gas 3.0 Kap. 4.4, S. 14 |
 
-The ten Werktage are the supplier's Vorlauffrist („mindestens 10 Werktage vor
-Aufnahme der Belieferung", GeLi Gas 3.0 Kap. 3.2.3), not the GNB's answer
-window. GeLi Gas 3.0 holds no Sperrprozess: those follow the BDEW AWH
-„Unterbrechung / Wiederherstellung der Anschlussnutzung" and are hosted here.
+For a Lieferantenwechsel, the supplier registers the Marktlokation at least 10
+Werktage before supply starts (GeLi Gas 3.0 Kap. 3.2.3, S. 8). The Gas Sperrprozesse follow the BDEW AWH „Unterbrechung /
+Wiederherstellung der Anschlussnutzung".
 
 ## Sources
 

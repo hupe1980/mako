@@ -98,6 +98,10 @@ pub struct Zuordnung {
     #[schemars(extend("format" = "date"))]
     #[schema(format = Date)]
     pub zuordnungsende: Option<String>,
+    /// Signed receipt time of the originating Strom Anmeldung.
+    #[schemars(extend("format" = "date-time"))]
+    #[schema(format = DateTime)]
+    pub received_at: Option<String>,
     /// The process that wrote this assignment.
     pub process_id: Option<String>,
 }
@@ -111,7 +115,28 @@ impl From<LfZuordnung> for Zuordnung {
             status: z.status.into(),
             zuordnungsbeginn: z.zuordnungsbeginn.map(|d| d.to_string()),
             zuordnungsende: z.zuordnungsende.map(|d| d.to_string()),
+            received_at: z.received_at.map(rfc3339),
             process_id: z.process_id.map(|u| u.to_string()),
+        }
+    }
+}
+
+/// Original supplier application awaiting its Tranchengröße.
+#[derive(Debug, Clone, Serialize, JsonSchema, ToSchema)]
+pub struct UnmeasuredApplication {
+    pub process_id: String,
+    pub lf_mp_id: String,
+    #[schemars(extend("format" = "date-time"))]
+    #[schema(format = DateTime)]
+    pub received_at: String,
+}
+
+impl From<mako_markt::repository::ApplicationReceipt> for UnmeasuredApplication {
+    fn from(r: mako_markt::repository::ApplicationReceipt) -> Self {
+        Self {
+            process_id: r.process_id.to_string(),
+            lf_mp_id: r.lf_mp_id,
+            received_at: rfc3339(r.received_at),
         }
     }
 }
@@ -124,6 +149,8 @@ pub struct VersorgungsStatusResponse {
     /// Every Lieferant holding a share of this Marktlokation — the authoritative
     /// answer to „who supplies it". A tranchierte Marktlokation carries several.
     pub zuordnungen: Vec<Zuordnung>,
+    /// Signed Anmeldungen awaiting their Tranchengröße.
+    pub unmeasured_applications: Vec<UnmeasuredApplication>,
     /// The single active Lieferant, when there is exactly one.
     ///
     /// Derived from `zuordnungen` and **absent on a tranchierte
@@ -172,6 +199,11 @@ impl VersorgungsStatusResponse {
                 .and_then(|z| z.zuordnungsbeginn)
                 .map(|d| d.to_string()),
             zuordnungen: r.zuordnungen.into_iter().map(Zuordnung::from).collect(),
+            unmeasured_applications: r
+                .unmeasured_applications
+                .into_iter()
+                .map(Into::into)
+                .collect(),
             lieferende: r.lieferende.map(|d| d.to_string()),
             msb_mp_id: r.msb_mp_id,
             nb_mp_id: r.nb_mp_id,
@@ -191,6 +223,8 @@ pub struct VersorgungsStatusHistoryResponse {
     pub lieferstatus: Lieferstatus,
     /// The assignment list as it stood at `valid_from`.
     pub zuordnungen: Vec<Zuordnung>,
+    /// Signed Anmeldungen awaiting their Tranchengröße.
+    pub unmeasured_applications: Vec<UnmeasuredApplication>,
     #[schemars(extend("format" = "date"))]
     #[schema(format = Date)]
     pub lieferende: Option<String>,
@@ -211,6 +245,11 @@ impl From<VersorgungsStatusHistoryRecord> for VersorgungsStatusHistoryResponse {
             malo_id: r.malo_id.as_ref().to_owned(),
             lieferstatus: r.lieferstatus.into(),
             zuordnungen: r.zuordnungen.into_iter().map(Zuordnung::from).collect(),
+            unmeasured_applications: r
+                .unmeasured_applications
+                .into_iter()
+                .map(Into::into)
+                .collect(),
             lieferende: r.lieferende.map(|d| d.to_string()),
             msb_mp_id: r.msb_mp_id,
             nb_mp_id: r.nb_mp_id,

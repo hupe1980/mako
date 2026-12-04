@@ -1,11 +1,4 @@
-//! The Fristen worker: the day an order becomes due, the IFTSTA 21039
-//! escalation and the execution-window sweep.
-//!
-//! The IFTSTA itself is an outbox command committed with the order's outcome
-//! and delivered by the outbox worker ([`crate::sperr::iftsta_worker`]). What
-//! this worker adds is the alarm: an order whose command was dead-lettered, or
-//! that is past the Frist undelivered, is announced once as
-//! `de.mako.sperr.iftsta.ausstehend`.
+//! Announce due orders, overdue field work and field reports still awaiting makod.
 
 use std::time::Duration;
 
@@ -77,9 +70,7 @@ async fn escalate_stuck(pool: &PgPool, tenant: &str) -> anyhow::Result<bool> {
         tracing::error!(
             order_id = %order.id, malo_id = %order.malo_id,
             last_error = %order.last_error, attempts = order.attempts,
-            "processd sperr: IFTSTA 21039 has not been dispatched (dead-lettered, or past the \
-             1. WT nach Abschluss it was due) — the Lieferant has not been told the outcome \
-             and their process cannot close",
+            "processd sperr: field report is dead-lettered or past its Frist awaiting makod",
         );
     }
     Ok(!stuck.is_empty())

@@ -182,19 +182,15 @@ pub struct VersuchGescheitert {
     pub responsible: Option<Responsible>,
     /// The attempts made so far.
     pub sperrversuche: i32,
-    /// The attempts the Festlegung still allows.
-    pub verbleibend: i32,
+    /// Remaining suspension attempts. Restoration can take further visits as necessary.
+    pub verbleibend: Option<i32>,
 }
 
 impl EventPayload for VersuchGescheitert {
     const TYPE: &'static str = mako_events::sperr::VERSUCH_GESCHEITERT;
 }
 
-/// A Sperrversuch that did not succeed and left the order in the queue —
-/// enqueued by [`crate::sperr::pg::report_outcome`] with the attempt.
-///
-/// Not `FEHLGESCHLAGEN`: nothing has been reported to the Lieferant, because
-/// GPKE Teil 2 Kap. 3.5.1.2 Nr. 5 still owes them a second visit.
+/// Report a failed visit that leaves the order open.
 #[must_use]
 pub fn versuch_gescheitert(
     tenant: &str,
@@ -203,6 +199,7 @@ pub fn versuch_gescheitert(
     reason: &str,
     responsible: Option<Responsible>,
     sperrversuche: i32,
+    order_type: OrderType,
 ) -> CloudEvent {
     typed(
         tenant,
@@ -214,7 +211,8 @@ pub fn versuch_gescheitert(
             grund: reason.to_owned(),
             responsible,
             sperrversuche,
-            verbleibend: crate::sperr::pg::MAX_SPERRVERSUCHE - sperrversuche,
+            verbleibend: (order_type == OrderType::Sperrung)
+                .then_some(crate::sperr::pg::MAX_SPERRVERSUCHE - sperrversuche),
         },
     )
 }
@@ -292,8 +290,7 @@ pub struct Ausgefuehrt {
     pub status: OrderStatus,
     /// `SG15 STS DE4405` — `Z14` erfolgreich.
     pub iftsta_code: Option<String>,
-    /// Whether the IFTSTA 21039 committed with the outcome; `false` for an
-    /// order an operator created by hand, which owes none.
+    /// Whether the outcome queued a field report to the original process in makod.
     pub iftsta_queued: bool,
     pub detail: AusfuehrungDetail,
 }
@@ -322,8 +319,7 @@ pub struct Fehlgeschlagen {
     pub status: OrderStatus,
     /// `SG15 STS DE4405` — `Z13` gescheitert.
     pub iftsta_code: Option<String>,
-    /// Whether the IFTSTA 21039 committed with the outcome; `false` for an
-    /// order an operator created by hand, which owes none.
+    /// Whether the outcome queued a field report to the original process in makod.
     pub iftsta_queued: bool,
     pub detail: FehlschlagDetail,
 }
@@ -510,10 +506,7 @@ impl EventPayload for IftstaAusstehend {
     const TYPE: &'static str = mako_events::sperr::IFTSTA_AUSSTEHEND;
 }
 
-/// An IFTSTA 21039 was dead-lettered, or is past its Frist undelivered.
-///
-/// The one state in this service that needs a human: the Lieferant has not been
-/// told the outcome, and their `gpke-sperrung-lf` process cannot close.
+/// Announce a field report that is dead-lettered or past its Frist awaiting makod.
 ///
 /// # Errors
 ///
@@ -534,9 +527,7 @@ pub async fn iftsta_ausstehend(
             attempts: order.attempts,
             max_attempts: i32::from(mako_service::outbox::OutboxConfig::default().max_attempts),
             last_error: order.last_error.clone(),
-            impact: "the Lieferant has not received the Auftragsstatus; their \
-                     gpke-sperrung-lf process cannot reach a terminal state"
-                .to_owned(),
+            impact: "makod has not accepted the field report for the original order".to_owned(),
         },
     );
     mako_service::outbox::enqueue(tx, &ce).await

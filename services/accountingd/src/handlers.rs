@@ -11,9 +11,8 @@
 //!
 //! ## Security model
 //!
-//! - **Inbound webhook** (`POST /webhook`): HMAC-SHA256 verified when `erp_hmac_secret`
-//!   is set. Uses `mako_service::webhook::hmac_hex` with `sha256=` prefix.
-//!   Dev mode (no secret): accepts all but emits `WARN`.
+//! - **Inbound webhook** (`POST /webhook`): Standard Webhooks verification with
+//!   the configured `erp_hmac_secret`.
 //! - **REST endpoints**: OIDC JWT via the `Claims` extractor, then a Cedar
 //!   check. Dev mode: synthetic claims.
 //! - **MCP tools**: protected by `McpAuth` (API-key bearer or OIDC).
@@ -2953,6 +2952,69 @@ pub async fn resolve_dunning(
         Err(e) => ApiError::internal(e).into_response(),
     }
 }
+/// Delivery confirmed by the service that delivered the named customer notice.
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoticeDelivery {
+    #[serde(with = "time::serde::rfc3339")]
+    pub delivered_at: OffsetDateTime,
+    pub channel: NoticeChannel,
+    pub receipt: String,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeChannel {
+    Post,
+    Electronic,
+}
+
+#[utoipa::path(put, path = "/api/v1/dunning/{id}/notices/{notice_id}/delivery", tag="dunning",
+    params(("id" = Uuid, Path), ("notice_id" = Uuid, Path)), request_body=NoticeDelivery,
+    responses((status=204, description="Receipt recorded"), (status=403, description="Delivery service required", body=ApiError),
+        (status=409, description="Receipt does not match the issued notice", body=ApiError), (status=422, description="Missing receipt", body=ApiError)))]
+pub async fn confirm_notice_delivery(
+    claims: Claims,
+    Extension(cedar): Extension<Arc<CedarEnforcer>>,
+    Extension(pool): Extension<PgPool>,
+    Extension(cfg): Extension<Arc<AccountingdConfig>>,
+    Path((case_id, notice)): Path<(Uuid, Uuid)>,
+    Json(body): Json<NoticeDelivery>,
+) -> impl IntoResponse {
+    if let Err(e) = cedar.check(&claims.principal(), "confirm-notice-delivery", &cfg.tenant) {
+        return ApiError::forbidden(e.to_string()).into_response();
+    }
+    let receipt = body.receipt.trim();
+    if receipt.is_empty() || receipt.chars().count() > 256 {
+        return ApiError::unprocessable("receipt must identify the provider's delivery evidence")
+            .with_code("invalid_notice_receipt")
+            .into_response();
+    }
+    let channel = match body.channel {
+        NoticeChannel::Post => "post",
+        NoticeChannel::Electronic => "electronic",
+    };
+    match crate::pg::record_notice_delivery(
+        &pool,
+        &cfg.tenant,
+        case_id,
+        notice,
+        body.delivered_at,
+        channel,
+        receipt,
+    )
+    .await
+    {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => ApiError::conflict(
+            "notice identity, delivery time, channel or receipt conflicts with the issued notice",
+        )
+        .with_code("notice_receipt_conflict")
+        .into_response(),
+        Err(e) => internal(e),
+    }
+}
+
 /// `POST /api/v1/dunning/{id}/abwendung/angebot` — § 41g Abs. 1 S. 2 EnWG.
 ///
 /// Records that the Grundversorger's **offer** went out, and emits
@@ -4708,7 +4770,7 @@ pub async fn settle_jahresabschluss(
     };
 
     // Record the run so a re-call is a no-op (audit + idempotency guard).
-    if let Err(e) = record_jahresabschluss(
+    let run_id = match record_jahresabschluss(
         &mut *tx,
         &cfg.tenant,
         malo_id,
@@ -4722,12 +4784,35 @@ pub async fn settle_jahresabschluss(
         settlement_ct - rechnung_sum,
         settlement_ct,
         settlement_entry_id,
+        refund_pain001.as_deref(),
     )
     .await
     {
-        tracing::error!(malo_id, error = %e, "accountingd: record_jahresabschluss failed");
-        return Err(SettleError(ApiError::internal(e)));
-    }
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            tx.rollback()
+                .await
+                .map_err(|e| SettleError(ApiError::internal(e)))?;
+            let settled = crate::pg::jahresabschluss_already_settled(
+                pool,
+                &cfg.tenant,
+                malo_id,
+                billing_year_i16,
+            )
+            .await
+            .map_err(|e| SettleError(ApiError::internal(e)))?
+            .ok_or_else(|| {
+                SettleError(ApiError::internal(anyhow::anyhow!(
+                    "settlement disappeared after concurrent commit"
+                )))
+            })?;
+            return Ok(serde_json::json!({
+                "malo_id": malo_id, "year": year, "settlement_ct": settled,
+                "settlement_eur": format_ct_as_eur(settled), "committed": true, "already_settled": true,
+            }));
+        }
+        Err(e) => return Err(SettleError(ApiError::internal(e))),
+    };
 
     // 4. Update monthly Abschlag (§40 Abs. 1 EnWG: Abschlag must match actual consumption).
     if new_abschlag_ct != acct.abschlag_ct
@@ -4758,23 +4843,21 @@ pub async fn settle_jahresabschluss(
 
     // 5. Enqueue the refund CloudEvent for the ERP/bank (persist-before-dispatch);
     //    the outbox worker signs and delivers it after commit.
-    if let Some(ref xml) = refund_pain001
-        && cfg.erp_webhook_url.is_some()
-    {
+    if refund_pain001.is_some() && cfg.erp_webhook_url.is_some() {
         let refund_ct = -settlement_ct;
         let ce = mako_service::CloudEvent::new(
             mako_service::source("accountingd", &cfg.tenant),
             mako_events::accounting::ERSTATTUNG_FAELLIG,
-            "",
+            malo_id,
             serde_json::json!({
                 "malo_id": malo_id,
                 "year": year,
                 "refund_ct": refund_ct,
-                "pain001_xml": xml,
+                "document_path": format!("/api/v1/sepa/documents/pain001/{run_id}"),
             }),
         )
         .with_id(format!("{ce_id}:refund"))
-        .without_subject();
+        .extension("correlationid", ce_id.clone());
         if let Err(e) = mako_service::outbox::enqueue(&mut tx, &ce).await {
             tracing::error!(malo_id, error = %e, "accountingd: outbox enqueue (erstattung) failed");
             return Err(SettleError(ApiError::internal(e)));
@@ -7497,6 +7580,61 @@ pub async fn import_camt029(
         })),
     )
         .into_response()
+}
+
+/// Bank documents available to the tenant's SEPA operator.
+#[derive(serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SepaFormat {
+    /// Credit transfer for an annual refund.
+    Pain001,
+    /// Direct debit collection run.
+    Pain008,
+}
+
+/// Fetch the exact bank instruction named by a payment or refund event.
+#[utoipa::path(
+    get, path = "/api/v1/sepa/documents/{format}/{id}", tag = "sepa",
+    params(("format" = SepaFormat, Path), ("id" = uuid::Uuid, Path)),
+    responses(
+        (status = 200, description = "Issued bank instruction", content_type = "application/xml", body = String),
+        (status = 403, description = "Cedar `manage-sepa` refused", body = ApiError),
+        (status = 404, description = "Document unavailable", body = ApiError),
+    )
+)]
+pub async fn get_sepa_document(
+    claims: Claims,
+    Extension(cedar): Extension<Arc<CedarEnforcer>>,
+    Extension(pool): Extension<PgPool>,
+    Extension(cfg): Extension<Arc<AccountingdConfig>>,
+    Path((format, id)): Path<(SepaFormat, uuid::Uuid)>,
+) -> mako_service::ApiResult<impl IntoResponse> {
+    cedar
+        .check(&claims.principal(), "manage-sepa", &cfg.tenant)
+        .map_err(|e| ApiError::forbidden(e.to_string()))?;
+    let query = match format {
+        SepaFormat::Pain001 => {
+            "SELECT refund_pain001_xml FROM jahresabschluss_runs WHERE tenant = $1 AND id = $2 AND refund_pain001_xml IS NOT NULL"
+        }
+        SepaFormat::Pain008 => {
+            "SELECT pain008_xml FROM sepa_collection_runs WHERE tenant = $1 AND run_id = $2"
+        }
+    };
+    let xml: String = sqlx::query_scalar(query)
+        .bind(&cfg.tenant)
+        .bind(id)
+        .fetch_optional(&pool)
+        .await?
+        .ok_or_else(|| {
+            ApiError::not_found("bank document unavailable").with_code("sepa_document_not_found")
+        })?;
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "application/xml"),
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+        ],
+        xml,
+    ))
 }
 
 /// `GET /api/v1/sepa/collections/{run_id}/entries` — what a collection run

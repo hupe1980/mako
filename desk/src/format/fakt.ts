@@ -11,6 +11,19 @@ export interface FaktKoerper {
   versorgungsart?: string;
   abrechnungsintervall_monate?: number;
   enfg?: string;
+  stammdaten?: Record<string, unknown>;
+}
+
+/** Read a master-data export without changing its market content. */
+export function readMasterData(text: string): Record<string, unknown> | null {
+  try {
+    const data: unknown = JSON.parse(text);
+    return data && typeof data === "object" && !Array.isArray(data) && Object.keys(data).length
+      ? (data as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The body fields of the facts filled in for `fakten`; a fact left empty is left out. */
@@ -24,6 +37,10 @@ export function faktKoerper(fakten: Fakt[], werte: Record<string, string>): Fakt
     else if (fakt.feld === "abrechnungsintervall_monate")
       k.abrechnungsintervall_monate = Number(wert);
     else if (fakt.feld === "enfg") k.enfg = wert;
+    else if (fakt.feld === "stammdaten") {
+      const data = readMasterData(wert);
+      if (data) k.stammdaten = data;
+    }
   }
   return k;
 }

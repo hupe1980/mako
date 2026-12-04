@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FormulaRevision",
+  "description": "The dated formula computed by edmd and transmitted to the assigned MSBs.",
+  "type": "object",
+  "properties": {
+    "virtual_malo_id": {
+      "type": "string"
+    },
+    "gueltig_ab": {
+      "type": "string",
+      "format": "date"
+    },
+    "gueltig_bis": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date"
+    },
+    "status": {
+      "type": "string"
+    },
+    "ergebnis_schritt": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "bestandteile": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Bestandteil"
+      }
+    }
+  },
+  "required": [
+    "virtual_malo_id",
+    "gueltig_ab",
+    "status",
+    "ergebnis_schritt",
+    "bestandteile"
+  ],
+  "$defs": {
+    "Bestandteil": {
+      "description": "One `SEQ+Z37` Bestandteil eines Rechenschritts, in the UTILTS terms a\nBerechnungsformel (Prüfidentifikator 25001) travels in — the shape makod\nrenders.",
+      "type": "object",
+      "properties": {
+        "schritt": {
+          "description": "`SEQ+Z37` DE 1050 — the Rechenschrittidentifikator.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "operator": {
+          "description": "`CAV` under `CCI+++Z86` — `Z69` … `Z83`.",
+          "type": "string"
+        },
+        "messlokation": {
+          "description": "`RFF+Z19` — the Messlokation it reads.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "schritt_ref": {
+          "description": "`RFF+Z23` — the Rechenschritt it reads.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "richtung": {
+          "description": "`CAV` under `CCI+++Z87` — `Z71` Verbrauch, `Z72` Erzeugung.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verlust_trafo": {
+          "description": "`CCI+++Z16` Verlustfaktor Trafo.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verlust_leitung": {
+          "description": "`CCI+++ZB2` Verlustfaktor Leitung.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "aufteilung": {
+          "description": "`CCI+++ZG6` Aufteilungsfaktor Energiemenge.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "schritt",
+        "operator"
+      ]
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.messwert.formula.changed.json"
+}

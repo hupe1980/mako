@@ -124,7 +124,7 @@ base_url  = "http://makod:8080"   # required
 api_key   = "env:MAKOD_API_KEY"   # required
 
 [webhook]
-inbound_path   = "/api/v1/mako/events"        # default; must match makod's [erp] webhook_url
+inbound_path   = "/api/v1/events"             # demo; must match makod's [erp] webhook_url
 inbound_secret = "env:MAKOD_WEBHOOK_SECRET"   # required unless allow_insecure_no_auth
 
 [subscriptions]
@@ -290,7 +290,7 @@ is a `422` naming the stage in `code`:
 | `GET` | `/api/v1/melos/{melo_id}` | `read-melo` | Typed `Messlokation` |
 | `GET` | `/api/v1/melos/{melo_id}/standorteigenschaften` | `read-melo` | BO4E `Standorteigenschaften` |
 | `PUT` | `/api/v1/partners/{mp_id}` | `write-partner` | Upsert a Marktpartner — see [Trading partners](#trading-partners) |
-| `GET` | `/api/v1/partners/{mp_id}` · `/api/v1/partners` | `read-partner` | One partner; list by `?marktrolle=`, `?sparte=`, `?name=` |
+| `GET` | `/api/v1/partners/{mp_id}` · `/api/v1/partners` | `read-partner` | Tenant’s partner record with role, sector and recording time. Filter the list by `?marktrolle=`, `?sparte=`, `?name=` |
 | `GET` | `/api/v1/partners/{mp_id}/as4-address` | `read-partner` | AS4 endpoint and certificate |
 | `GET` | `/api/v1/partners/{mp_id}/marktteilnehmer` | `read-partner` | BO4E `Marktteilnehmer` view |
 | `GET/PUT` | `/api/v1/mmma-preise/gas/{year}/{month}` | `read-mmma-preis` / `write-mmma-preis` | Gas MMM prices (THE) |
@@ -312,7 +312,7 @@ is a `422` naming the stage in `code`:
 | `GET/PUT` | `/api/v1/grundversorger/{nb_mp_id}` | `read-grundversorger` / `write-grundversorger` | §36 Abs. 2 EnWG Feststellung (`?sparte=STROM\|GAS`); optional `default_bilanzkreis` for an EoG ohne Antwort |
 | `POST` | `/api/v1/esa/einwilligungen` | `write-einwilligung` | Grant an ESA consent (§49 Abs. 2 Nr. 9 MsbG); emits `de.mako.markt.einwilligung.erteilt` |
 | `GET` | `/api/v1/esa/einwilligungen` · `/{id}` | `read-einwilligung` | List active consents (`?esa_mp_id=`); one consent |
-| `DELETE` | `/api/v1/esa/einwilligungen/{id}` | `write-einwilligung` | Revoke (GDPR Art. 7(3)); commits `de.mako.markt.einwilligung.widerrufen` and one ORDERS 17008 Abbestellung command per covered location with the revocation |
+| `DELETE` | `/api/v1/esa/einwilligungen/{id}` | `write-einwilligung` | Revoke (GDPR Art. 7(3)); commits `de.mako.markt.einwilligung.widerrufen` and one stop command per location that loses coverage with the revocation |
 | `PUT` | `/api/v1/esa/preise/{msb_mp_id}/{esa_mp_id}` | `write-einwilligung` | Prices of an accepted QUOTES 15003, filed by makod on the ORDRSP 19011 |
 | `GET` | `/api/v1/esa/preise/{msb_mp_id}/{esa_mp_id}?at=` | `read-einwilligung` | Prices in force; invoicd's basis for an ESA INVOIC 31009 (an ESA has no Preisblatt) |
 | `PUT/GET` | `/api/v1/esa/framework/{msb_mp_id}/{esa_mp_id}` | `write-einwilligung` / `read-einwilligung` | Framework agreement and AS4 certificate state |
@@ -414,7 +414,7 @@ is a `422` naming the stage in `code`:
 ### The end of a consent
 
 `E_0256` Prüfschritt 8 code `A08` covers a consent „widerrufen **oder ihre
-Gültigkeit ist abgelaufen**", and both owe the ORDERS 17008 Abbestellung.
+Gültigkeit ist abgelaufen**", and both trigger withdrawal.
 `DELETE` covers the Widerruf; an **hourly sweep** closes every consent past its
 `valid_to` (one at a time, `FOR UPDATE SKIP LOCKED`); a grant for the same ESA
 and Anschlussnutzer replaces the active consent.
@@ -423,8 +423,9 @@ Every ending commits, in the transaction that sets `revoked_at`, its
 `de.mako.markt.einwilligung.widerrufen` event and one `esa.abbestellung.beauftragen`
 command per location in `event_outbox`. A worker delivers the commands to makod
 (`POST /api/v1/commands`, keyed `esa-abbestellung:{consent}:{location}`) with
-retry and a dead-letter budget, so a makod outage delays the 17008 and never
-loses it; a `404` or `409` — nothing left to stop — discharges the command. A
+retry and a dead-letter budget. A `404` settles a location with no outstanding
+order. A `503 esa_stop_pending` keeps the withdrawal retryable. Makod sends
+ORDERS 17008 for recurring deliveries and ORDCHG 39002 for one-shot orders. A
 failure before the commit leaves the consent open for a retry. The event's
 `grund` is `einwilligung_widerrufen`, `einwilligung_abgelaufen` or
 `einwilligung_ersetzt`; a replacement abbestellt only the locations the new
@@ -505,35 +506,13 @@ what was transmitted. Only the Netznutzung sheet has a PRICAT.
 
 A `PUT /api/v1/preisblaetter/{nb_mp_id}` writes, in **one transaction**, the
 sheet, a snapshot keyed on `(nb_mp_id, tenant, valid_from)`, and the
-`de.mako.markt.pricat.published` outbox row. A background task then dispatches
-PRICAT 27003 to every active LF via makod and logs each NB × LF attempt in
-`pricat_dispatch_log`.
+`de.mako.markt.pricat.published` outbox row. Subscribers receive the publication through the outbox.
 
-```mermaid
-sequenceDiagram
-    participant ERP
-    participant marktd
-    participant makod
-    ERP->>marktd: PUT /api/v1/preisblaetter/{nb_mp_id}
-    marktd->>marktd: preisblaetter + pricat_versions + outbox (one tx)
-    marktd-->>ERP: 204 No Content
-    Note over marktd: background task
-    loop per active LF partner
-        marktd->>makod: POST /api/v1/commands dispatch-pricat-27003
-        marktd->>marktd: pricat_dispatch_log
-    end
-```
-
-| State | Meaning |
-|---|---|
-| `pending` | Stored; no dispatch started |
-| `queued` | Picked up by the dispatch task |
-| `done` | Every active LF reached |
-| `error` | Last attempt failed; retried on the next poll |
-
-Registering a partner with `marktrolle = "LF"` re-queues the latest PRICAT for
-it. `POST /api/v1/pricat/{nb_mp_id}/dispatch` re-queues manually — after an AS4
-outage, for instance.
+Registering an LF queues the latest completed sheet for each NB in the tenant
+when the dispatch log has no successful delivery to that LF. The partner, event
+and queue change commit together. To queue a sheet again, call
+`POST /api/v1/pricat/{nb_mp_id}/dispatch`. A `queued` state records the request.
+The dispatch log records delivery outcomes by version and supplier.
 
 ### PreisblattMessung
 
@@ -1022,7 +1001,7 @@ VersorgungsStatusRecord
 
 Use `zuordnungen` when a scalar supplier is null. Several pending Anmeldungen can name the same LF and Tranche. An unmatched decision leaves the supply status, version and event stream unchanged.
 
-For 55077, ZW0 replaces the active shares with a whole assignment. ZW2 projects the exact percentage in `tranchengroesse_prozent`. An unresolved share, including a ZW1 transfer without a dated percentage, stays in the forwarded Anmeldung for NB review. It creates no supplier assignment.
+For 55077, ZW0 assigns the whole MaLo. ZW1 transfers the named Tranche on its existing parent at its confirmed percentage. `GET /api/v1/versorgung/{tranche_id}?tranche_on=YYYY-MM-DD` resolves that parent and returns its assignments. ZW2 records the requested percentage. Assign the new Tranche ID to the pending row for the originating process and supplier. marktd promotes that row only when the 55078 confirms the allocated ID and percentage. An unmeasured share goes to NB review. A bounded 55001 records the last supplied day before its exclusive DTM+93 end.
 
 ```mermaid
 stateDiagram-v2
@@ -1452,7 +1431,7 @@ Source: `urn:mako:marktd:tenant:{tenant}`.
 | `de.mako.markt.msb-rahmenvertrag.updated` | contract id | MSB-Rahmenvertrag upsert (`sparte` in `data`) | ERP |
 | `de.mako.markt.netzzugang.antrag.updated` | request id | §20b request upserted or advanced | `makod`, ERP |
 | `de.mako.markt.einwilligung.erteilt` | consent id | Consent granted | `makod`, ERP |
-| `de.mako.markt.einwilligung.widerrufen` | consent id | Revoked, expired or replaced (`grund`); the 17008 travels as its own outbox command | ERP |
+| `de.mako.markt.einwilligung.widerrufen` | consent id | Revoked, expired or replaced (`grund`); each affected location has its own stop command | ERP |
 | `de.mako.markt.versorgung.changed` | `malo_id` | Every supply transition and the REST upsert | `vertragd`, `billingd`, ERP |
 | `de.mako.markt.versorgung.gap-detected` | `malo_id` | Uncovered interval (§38 EnWG) | `processd` |
 | `de.mako.markt.versorgung.eog-begonnen` | `malo_id` | 55013/44013 completed | `processd`, ERP |
@@ -1501,11 +1480,11 @@ To receive makod's events, point makod at the inbound path:
 ```toml
 # makod.toml
 [erp]
-webhook_url    = "http://marktd:8180/api/v1/mako/events"
+webhook_url    = "http://marktd:8180/api/v1/events"
 webhook_secret = "shared-hmac-secret"
 ```
 
-Inbound delivery is idempotent on `event_id`.
+Within a tenant, marktd deduplicates on the authenticated makod peer, CloudEvents `source` and `id`. Unsigned demo traffic has its own sender identity.
 
 ---
 
@@ -1556,6 +1535,16 @@ the principal is then checked against the single Cedar action `use-mcp`.
 | `relation "malo" does not exist` | Migrations did not run — check the database URL |
 
 ---
+
+### NB formula obligations
+
+Configure `[webhook] edmd_formula_secret` to receive signed electricity formula
+revisions from edmd at `POST /webhooks/edmd/formulas`. A formula revision owes
+every formula to every dated MSB in the Lokationsbündel. A change to the
+bundle structure also triggers delivery for its affected components. A new MSB assignment
+owes the bundle's formulas to that MSB. Each obligation freezes its revision,
+recipient and originating time for makod. `GET /api/v1/formula-obligations/{id}`
+requires `read-utilmd-stammdaten` (WiM Strom Teil 2 Kap. 2.3.2 Nr. 1, p. 18).
 
 ## See also
 

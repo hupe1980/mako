@@ -33,8 +33,16 @@ export function FreigabeVorschau({ probe }: { probe: Entscheidungsprobe }) {
         className={`m-0 text-body ${probe.urteil === "abgelehnt" ? "text-critical" : "text-text"}`}
       >
         {eintrag(k.urteil, probe.urteil)}
-        {probe.grund && <> — {probe.grund.text}</>}
+        {probe.grund && t.codes[probe.grund.code] && <> — {t.codes[probe.grund.code]}</>}
       </p>
+      {probe.grund && (
+        <details>
+          <summary className="cursor-default text-caption">{t.refusal.details}</summary>
+          <span lang="en" className="text-callout">
+            {probe.grund.text}
+          </span>
+        </details>
+      )}
       {nachricht.data?.nachrichten.map((n, i) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: one rehearsal's messages, in makod's order
         <QuickLook key={i} nachricht={n} />

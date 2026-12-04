@@ -133,6 +133,21 @@ class TestValidate:
         assert code == 1
         assert "no AHB rules were applied" in out
 
+    def test_the_json_report_names_an_unresolved_registration_condition(self, capsys):
+        registration = (
+            Path(__file__).resolve().parents[2]
+            / "crates/edi-energy/tests/fixtures/utilmd/valid"
+            / "beispiel_55001_lieferbeginn.edi"
+        )
+        code, payload = run_json(
+            capsys, "validate", str(registration), "--on", "2026-10-01"
+        )
+        assert code == 0
+        assert any(
+            f["severity"] == "info" and "unreadable" in f.get("condition_causes", {})
+            for f in payload["messages"][0]["findings"]
+        )
+
     def test_the_json_report_carries_the_findings(self, capsys, tmp_path):
         path = tmp_path / "bad.edi"
         path.write_bytes(utilmd_interchange(lokation="NOTAMELO"))

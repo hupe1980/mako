@@ -19,7 +19,7 @@ disagree about a deadline:
 
 | Family | Shape | Examples |
 |---|---|---|
-| GPKE Strom | wall-clock time on the *n*-th Werktag after the ÜT | 11:00 (55001, 55077), 06:00 (55004), 05:00 (55007), 09:00 (55010), 15:00 **am ÜT** (55013, 55607) |
+| GPKE Strom | wall-clock time on the *n*-th Werktag after the ÜT | 11:00 (55001, 55077), 06:00 (55004), 05:00 (55007), 09:00 (55010), 15:00 for 55013/55607 on the ÜT for a future Zuordnungsbeginn, otherwise on the next WT |
 | WiM Strom | Werktage per PID | 3 (55039) / 5 (55042) / 7 (55051) / 1 (55168) |
 | WiM Gas | the same four windows on the Gas twins | 3 (44039) / 5 (44042) / 7 (44051) / 1 (44168) |
 | GeLi Gas | Ablauf des *n*-ten Werktags | 4 (44001), 3 (44004/44007/44010/44016), 2 (44013) |

@@ -55,15 +55,15 @@
   ],
   "$defs": {
     "Initiator": {
-      "description": "Who brought a product slice about.\n\n§ 41 Abs. 5 Satz 1 EnWG obliges a supplier who reserved the right to change\nthe contract unilaterally to give notice of the *beabsichtigte Ausübung*\nof that right, and Satz 4 gives the customer a termination right *\"Übt der\nEnergielieferant ein Recht zur Änderung der Preise … aus\"*. Both hang on the\nsupplier exercising a right — a tariff the customer asked for is an agreed\nchange, owes no announcement, and carries no Sonderkündigungsrecht.",
+      "description": "The party that changes the tariff.",
       "oneOf": [
         {
-          "description": "The supplier changes the price; § 41 Abs. 5 EnWG applies in full.",
+          "description": "The supplier exercises its price-change right.",
           "type": "string",
           "const": "LIEFERANT"
         },
         {
-          "description": "The customer asked for this tariff; the change is confirmed, not\nannounced.",
+          "description": "The customer chooses the tariff.",
           "type": "string",
           "const": "KUNDE"
         }
@@ -111,5 +111,5 @@
       ]
     }
   },
-  "$id": "https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.tarifwechsel-geplant.json"
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.tarifwechsel-geplant.json"
 }

@@ -217,6 +217,6 @@
       ]
     }
   },
-  "$id": "https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.ersatzversorgung.begonnen.json",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.ersatzversorgung.begonnen.json",
   "x-dataschema": "urn:open-utility-stack:product-lifecycle:1"
 }

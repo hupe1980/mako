@@ -597,6 +597,9 @@ mod tests {
             verlauf: None,
             antwort: None,
             akteur: crate::envelope::Akteur::System,
+            received_at: None,
+            receipt_key: None,
+            deadlines: Vec::new(),
             intern: false,
         }
     }

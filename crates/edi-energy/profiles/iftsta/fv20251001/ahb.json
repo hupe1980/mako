@@ -20502,7 +20502,7 @@
     "48": "Es sind nur Codes aus dem EBD-Cluster \"Zustimmung\" möglich.",
     "49": "Wenn STS+Z25+Z30 vorhanden, dann sind nur Codes aus dem EBD-Cluster \"Zustimmung\" möglich.",
     "492": "wenn MP-ID in NAD+MR aus Sparte Strom",
-    "493": "wenn MP-ID in NAD+MR aus Sparte",
+    "493": "wenn MP-ID in NAD+MR aus Sparte Gas",
     "494": "Das hier genannte Datum muss der Zeitpunkt sein, zu dem das Dokument erstellt wurde, oder ein Zeitpunkt, der davor liegt",
     "495": "Der Zeitpunkt muss ≤ dem Wert im DE2380 des DTM+137 sein",
     "496": "Der Zeitpunkt muss > dem Wert im DE2380 des DTM+137 sein",

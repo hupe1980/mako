@@ -60,18 +60,6 @@ const RECORD_ONLY: &[(&str, &str)] = &[
 /// list: it only shrinks.
 const OHNE_KOMMANDO: &[(&str, &str)] = &[
     (
-        "emob-abmeldung",
-        "`ModellwechselCommand::SendAntwort` has no door",
-    ),
-    (
-        "emob-anmeldung",
-        "`ModellwechselCommand::SendAntwort` has no door",
-    ),
-    (
-        "emob-zuordnungsende",
-        "`ModellwechselCommand::SendAntwort` has no door",
-    ),
-    (
         "geli-gas-sperrung-lf",
         "the LF's Gas Sperrauftrag and its Stornierung have no door",
     ),

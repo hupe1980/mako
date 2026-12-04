@@ -69,7 +69,7 @@ SEQ+Z75'\
 CCI+Z61++ZF9'\
 CAV+ZU5'\
 NAD+Z09+++Mustermann:::::Z01'\
-NAD+Z04+++Mustermann:::::Z01+Musterstr. 1+Berlin+++DE'\
+NAD+Z04+++Mustermann:::::Z01+Musterstr. 1+Berlin++10115+DE'\
 UNT+24+MSG-001'\
 UNZ+1+INTER-2026-001'";
 

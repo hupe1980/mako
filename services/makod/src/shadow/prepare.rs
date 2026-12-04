@@ -63,7 +63,10 @@ struct Fingerprints {
 
 impl Packet {
     #[must_use = "a refused occurrence cannot be imported"]
-    fn validate(&self, parties: &MpIdRegistry) -> Result<(edi_energy::AnyMessage, OffsetDateTime)> {
+    async fn validate(
+        &self,
+        parties: &MpIdRegistry,
+    ) -> Result<(edi_energy::AnyMessage, OffsetDateTime)> {
         ensure!(
             self.version == 1 && self.nb == parties.primary_mp_id(),
             "unsupported version or NB"
@@ -122,8 +125,10 @@ impl Packet {
             &platform,
             &bytes,
             parties,
+            None,
             mako_fristen::berlin_date(received),
         )
+        .await
         .map_err(|_| anyhow::anyhow!("input profile refused"))?;
         let message = interchange.messages.remove(0).message;
         let edi_energy::AnyMessage::Utilmd(ref utilmd) = message else {
@@ -198,7 +203,7 @@ pub(super) async fn prepare(
     ensure!(input.len() <= MAX_PACKET, "packet exceeds 2 MiB");
     let packet: Packet = serde_json::from_slice(&input)?;
     ensure!(packet.scope == scope, "packet belongs to another scope");
-    let (message, received) = packet.validate(&parties)?;
+    let (message, received) = packet.validate(&parties).await?;
     let canonical = serde_json::to_vec(&packet)?;
     let digest = Sha256::digest(&canonical);
     if path.try_exists()? {

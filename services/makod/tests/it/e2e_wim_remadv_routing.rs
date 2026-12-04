@@ -43,13 +43,14 @@ RFF+Z13:33001'\
 NAD+MS+4012345000023::293'\
 CTA+IC+:Abrechnungsstelle'\
 COM+030 12345678:TE'\
+NAD+MR+9900357000004::293'\
 CUX+2:EUR:9'\
 DOC+380+REF001'\
 MOA+9:100.00:EUR'\
 UNS+D'\
 MOA+9:100.00:EUR'\
 AJT+Z01'\
-UNT+14+1'\
+UNT+15+1'\
 UNZ+1+1'";
 
 /// Build an in-memory dispatcher for the own-party tenant.
@@ -82,8 +83,15 @@ async fn spawn_wim_invoic(store: &SlateDbStore, tenant: TenantId, invoice_ref: &
         .run(
             InvoicCommand::SendInvoic {
                 pid: Pruefidentifikator::new(31009).unwrap(),
-                sender: MarktpartnerCode::new("4012345000023"), // MSB invoicer
-                recipient: MarktpartnerCode::new(OWN_MP),       // NB/LF/ESA payer
+                sender: MarktpartnerCode::new(OWN_MP),
+                recipient: MarktpartnerCode::new("4012345000023"),
+                issued_wim: Some(mako_invoic::WimInvoiceTerms {
+                    issued_dtm: "202606010000+00".into(),
+                    payer_role: mako_invoic::WimPayer::Nb,
+                    technology_change: false,
+                    due_date: time::macros::date!(2025 - 02 - 01),
+                    amount_due: 100.into(),
+                }),
                 document_date: "20250101".into(),
                 invoice_ref: MessageRef::new(invoice_ref),
                 nachricht: "UNH+1+INVOIC:D:06A:UN:2.8e'UNT+2+1'".to_owned(),

@@ -31,7 +31,7 @@
 //! sent, and the ESA goes on receiving Typ-2 Messwerte with no lawful basis
 //! (Art. 6 Abs. 1 lit. a DSGVO). So the row, its event and one
 //! `mako_service::outbox` command per covered location commit together, and
-//! the command worker delivers the 17008 to makod with retry and a
+//! the command worker submits the withdrawal to makod with retry and a
 //! dead-letter budget. A makod outage delays the stop; it never loses it.
 
 use std::sync::Arc;
@@ -74,11 +74,9 @@ pub const MAKOD_UPSTREAM: &str = "makod";
 /// the shape its own Abo mode admits. Naming one here would stop one and leave
 /// the rest delivering.
 ///
-/// A redelivered Abbestellung sends no second 17008: makod resolves the command
-/// against the ESA subscriptions still running at the location, so once the
-/// first one went out either none is left to address (`404`) or the process
-/// has moved past `Beliefert` and `EsaWertebestellungWorkflow` refuses
-/// `SendAbbestellung` (`409`). Both are the command's settled statuses.
+/// Makod accepts a withdrawal once all required stops are queued. An order
+/// awaiting confirmation keeps the withdrawal retryable. A 404 settles a
+/// location with no outstanding order.
 ///
 /// # Errors
 ///
@@ -133,7 +131,7 @@ pub async fn end_consent(
                 // One obligation per (consent, location): a Widerruf racing the
                 // sweep enqueues it once.
                 key: format!("esa-abbestellung:{}:{location_id}", rec.id),
-                settled_statuses: vec![404, 409],
+                settled_statuses: vec![404],
             },
         )
         .await?;

@@ -90,7 +90,7 @@ pub struct Unset;
 
 // ── Shared helpers (pub(super) for child modules) ─────────────────────────────
 
-#[cfg(any_builder)]
+#[cfg(text_builder)]
 pub(super) fn bytes_to_segments(bytes: &[u8]) -> Result<Vec<edifact::OwnedSegment>, crate::Error> {
     edifact::from_reader(bytes)
         .collect::<Result<_, _>>()
@@ -203,7 +203,7 @@ macro_rules! emit_seg {
     }};
 }
 
-#[cfg(any_builder)]
+#[cfg(text_builder)]
 macro_rules! emit_comp {
     ($writer:expr, $tag:expr, $([$($comp:expr),* $(,)?]),+ $(,)?) => {{
         let elements: &[&[&str]] = &[$(&[$($comp),*]),+];
@@ -313,7 +313,7 @@ pub(crate) fn agency_for(
 ///
 /// # Errors
 /// Returns a serialization error when neither format admits the value.
-#[cfg(any(feature = "reqote", feature = "quotes"))]
+#[cfg(any(feature = "reqote", feature = "quotes", feature = "comdis"))]
 #[must_use = "an invalid contact cannot be sent"]
 pub fn contact_channel(value: &str) -> Result<&'static str, crate::Error> {
     use crate::profile::formatbedingung::{FormatVerdict, evaluate};
@@ -355,7 +355,7 @@ pub use aperak::{AperakBuilder, CODES_REQUIRING_ORTSANGABE, requires_ortsangabe}
 #[cfg(feature = "contrl")]
 mod contrl;
 #[cfg(feature = "contrl")]
-pub use contrl::ContrlBuilder;
+pub use contrl::{ContrlBuilder, contrl_syntax_error};
 
 #[cfg(feature = "iftsta")]
 mod iftsta;
@@ -400,12 +400,12 @@ pub use ordrsp::OrdrespBuilder;
 #[cfg(feature = "quotes")]
 mod quotes;
 #[cfg(feature = "quotes")]
-pub use quotes::{DauerEinheit, QuotesBuilder};
+pub use quotes::{BillingOffer, DauerEinheit, QuotesBuilder};
 
 #[cfg(feature = "comdis")]
 mod comdis;
 #[cfg(feature = "comdis")]
-pub use comdis::ComdisBuilder;
+pub use comdis::{ComdisBuilder, InvoiceCorrectness, ValidatedInvoiceCorrectness};
 
 #[cfg(feature = "pricat")]
 mod pricat;

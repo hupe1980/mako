@@ -28,6 +28,7 @@ export type AccountingdStatus1 = "open" | "paid" | "cancelled";
  */
 export type AccountingdEinwandArt =
   "forderung_bestritten" | "preiserhoehung_bestritten" | "schlichtung" | "ratenzahlung_nicht_faellig";
+export type AccountingdNoticeChannel = "post" | "electronic";
 /**
  * The Netzbetreiber's claim a plant operator's EEG claim was set off against.
  *
@@ -39,6 +40,10 @@ export type AccountingdGegenforderung = "EEG_52_PFLICHTZAHLUNG" | "ENFG_UMLAGE" 
  * The import door it arrived through.
  */
 export type AccountingdQuelle = "flat" | "camt052" | "camt053" | "camt054";
+/**
+ * Bank documents available to the tenant's SEPA operator.
+ */
+export type AccountingdSepaFormat = "pain001" | "pain008";
 export type BillingdResellerParty = "issuer" | "recipient";
 export type BillingdResellerEvidenceReason = "missing" | "expired" | "outside_validity";
 /**
@@ -303,6 +308,19 @@ export type VertragdSect14AModul = "MODUL_1" | "MODUL_2" | "MODUL_3";
  */
 export type VertragdKanal = "WEBSITE" | "PORTAL_PARTNER" | "PORTAL";
 /**
+ * Why — it decides the notice period. See [`domain::Kuendigungsgrund`].
+ */
+export type VertragdKuendigungsgrund =
+  "ORDENTLICH" | "SUPPLIER_ORDINARY" | "PREISANPASSUNG" | "UMZUG" | "LIEFERANTENWECHSEL";
+/**
+ * The party initiating the change.
+ */
+export type VertragdInitiator = "LIEFERANT" | "KUNDE";
+/**
+ * Set only when this entire line is the unchanged statutory adjustment.
+ */
+export type VertragdPassThrough = "vat-rate" | "aggregate-relief";
+/**
  * `config` or `api`.
  */
 export type VertragdOwner = "config" | "api";
@@ -378,7 +396,7 @@ export type InvoicdDeliveryStatus2 = "pending" | "delivered" | "dead_lettered";
  */
 export type InvoicdOwner2 = "config" | "api";
 /**
- * How a Lieferbeginn message reached its recipient.
+ * How a market message reached its recipient.
  */
 export type MakodDeliveryKind1 = "signed_as4" | "local";
 export type MakodMessageStatus1 =
@@ -455,9 +473,23 @@ export type VertragdDeliveryStatus1 = "pending" | "delivered" | "dead_lettered";
  */
 export type VertragdDeliveryStatus2 = "pending" | "delivered" | "dead_lettered";
 /**
+ * The party that changes the tariff.
+ */
+export type VertragdInitiator1 = "LIEFERANT" | "KUNDE";
+/**
+ * Why a contract is being terminated. The reason, not the contract, decides
+ * the notice period — a Sonderkündigung overrides whatever the contract says.
+ */
+export type VertragdKuendigungsgrund1 =
+  "ORDENTLICH" | "SUPPLIER_ORDINARY" | "PREISANPASSUNG" | "UMZUG" | "LIEFERANTENWECHSEL";
+/**
  * Who owns an endpoint.
  */
 export type VertragdOwner2 = "config" | "api";
+/**
+ * Operator-confirmed, unchanged pass-through under § 41 Abs. 6 EnWG.
+ */
+export type VertragdPassThrough1 = "vat-rate" | "aggregate-relief";
 
 export interface Api {
   paths: {
@@ -1964,6 +1996,52 @@ export interface Api {
         };
       };
     };
+    "/svc/accountingd/api/v1/dunning/{id}/notices/{notice_id}/delivery": {
+      put: {
+        parameters: {
+          path: {
+            id: string;
+            notice_id: string;
+          };
+        };
+        requestBody: {
+          content: {
+            "application/json": AccountingdNoticeDelivery;
+          };
+        };
+        responses: {
+          204: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": AccountingdApiError;
+            };
+          };
+          409: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": AccountingdApiError;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": AccountingdApiError;
+            };
+          };
+        };
+      };
+    };
     "/svc/accountingd/api/v1/dunning/{id}/resolve": {
       post: {
         parameters: {
@@ -2929,6 +3007,39 @@ export interface Api {
             };
           };
           403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": AccountingdApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/accountingd/api/v1/sepa/documents/{format}/{id}": {
+      get: {
+        parameters: {
+          path: {
+            format: AccountingdSepaFormat;
+            id: string;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": AccountingdApiError;
+            };
+          };
+          404: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -12691,6 +12802,27 @@ export interface Api {
         };
       };
     };
+    "/svc/marktd/api/v1/formula-obligations/{id}": {
+      get: {
+        parameters: {
+          path: {
+            id: string;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
+          404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+          };
+        };
+      };
+    };
     "/svc/marktd/api/v1/geraete/{geraet_id}": {
       put: {
         parameters: {
@@ -16037,6 +16169,7 @@ export interface Api {
           };
           query?: {
             at?: string | null;
+            tranche_on?: string | null;
           };
         };
         responses: {
@@ -20802,9 +20935,9 @@ export interface Api {
             id: string;
           };
         };
-        requestBody: {
+        requestBody?: {
           content: {
-            "application/json": unknown;
+            "application/json": null | ProcessdOperatorAnswer;
           };
         };
         responses: {
@@ -20876,9 +21009,9 @@ export interface Api {
             id: string;
           };
         };
-        requestBody: {
+        requestBody?: {
           content: {
-            "application/json": unknown;
+            "application/json": null | ProcessdOperatorAnswer;
           };
         };
         responses: {
@@ -23987,9 +24120,9 @@ export interface Api {
             id: string;
           };
         };
-        requestBody: {
+        requestBody?: {
           content: {
-            "application/json": unknown;
+            "application/json": null | VertragdAnonymizeRequest;
           };
         };
         responses: {
@@ -24018,6 +24151,14 @@ export interface Api {
             };
           };
           404: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": VertragdApiError;
+            };
+          };
+          409: {
             headers: {
               [k: string]: unknown | undefined;
             };
@@ -25212,7 +25353,7 @@ export interface Api {
         };
         requestBody: {
           content: {
-            "application/json": unknown;
+            "application/json": VertragdKuendigungInput;
           };
         };
         responses: {
@@ -25742,7 +25883,7 @@ export interface Api {
         };
         requestBody: {
           content: {
-            "application/json": unknown;
+            "application/json": VertragdKuendigungInput;
           };
         };
         responses: {
@@ -25990,7 +26131,7 @@ export interface Api {
         };
         requestBody: {
           content: {
-            "application/json": unknown;
+            "application/json": VertragdTarifwechselInput;
           };
         };
         responses: {
@@ -26551,6 +26692,8 @@ export interface Api {
       "accountingd.LockGrund": AccountingdLockGrund;
       "accountingd.Mahnfaelle": AccountingdMahnfaelle;
       "accountingd.Mahnfall": AccountingdMahnfall;
+      "accountingd.NoticeChannel": AccountingdNoticeChannel;
+      "accountingd.NoticeDelivery": AccountingdNoticeDelivery;
       "accountingd.PaidRequest": AccountingdPaidRequest;
       "accountingd.Pain002StatusUpdate": AccountingdPain002StatusUpdate;
       "accountingd.PaymentMatchParams": AccountingdPaymentMatchParams;
@@ -26562,6 +26705,7 @@ export interface Api {
       "accountingd.RueckzahlungRequest": AccountingdRueckzahlungRequest;
       "accountingd.RunEegPayoutsRequest": AccountingdRunEegPayoutsRequest;
       "accountingd.Saldostatus": AccountingdSaldostatus1;
+      "accountingd.SepaFormat": AccountingdSepaFormat;
       "accountingd.SetVerbraucherRequest": AccountingdSetVerbraucherRequest;
       "accountingd.Status": AccountingdStatus;
       "accountingd.UeberfaelligeKonten": AccountingdUeberfaelligeKonten;
@@ -26697,13 +26841,13 @@ export interface Api {
       "makod.CommandAccepted": MakodCommandAccepted;
       "makod.DeleteResponse": MakodDeleteResponse;
       "makod.DeliveryKind": MakodDeliveryKind1;
+      "makod.DeliveryLeg": MakodDeliveryLeg2;
       "makod.ErpCommand": MakodErpCommand;
       "makod.HealthResponse": MakodHealthResponse;
       "makod.Impact": MakodImpact;
       "makod.ImpactRow": MakodImpactRow;
       "makod.ImportResponse": MakodImportResponse;
       "makod.IngestResponse": MakodIngestResponse;
-      "makod.LieferbeginnLeg": MakodLieferbeginnLeg2;
       "makod.LieferbeginnReceipts": MakodLieferbeginnReceipts;
       "makod.ListResponse": MakodListResponse;
       "makod.MessageResult": MakodMessageResult;
@@ -26783,6 +26927,7 @@ export interface Api {
       "marktd.TestDelivery": MarktdTestDelivery;
       "marktd.TotalEstimate": MarktdTotalEstimate3;
       "marktd.TrancheUpsertRequest": MarktdTrancheUpsertRequest;
+      "marktd.UnmeasuredApplication": MarktdUnmeasuredApplication;
       "marktd.UpsertGeraetRequest": MarktdUpsertGeraetRequest;
       "marktd.UpsertSrRequest": MarktdUpsertSrRequest;
       "marktd.UpsertTrRequest": MarktdUpsertTrRequest;
@@ -26847,6 +26992,7 @@ export interface Api {
       "processd.KuendigungRequest": ProcessdKuendigungRequest;
       "processd.NeuanlageIdentifikationRequest": ProcessdNeuanlageIdentifikationRequest;
       "processd.Occurrence": ProcessdOccurrence;
+      "processd.OperatorAnswer": ProcessdOperatorAnswer;
       "processd.Owner": ProcessdOwner2;
       "processd.Page_Delivery": ProcessdPageDelivery;
       "processd.Page_Endpoint": ProcessdPageEndpoint;
@@ -26888,6 +27034,7 @@ export interface Api {
       "vertragd.AngebotRef": VertragdAngebotRef1;
       "vertragd.AngezeigteInformationen": VertragdAngezeigteInformationen1;
       "vertragd.AnmeldeAngaben": VertragdAnmeldeAngaben1;
+      "vertragd.AnonymizeRequest": VertragdAnonymizeRequest;
       "vertragd.ApiError": VertragdApiError;
       "vertragd.BestellKunde": VertragdBestellKunde1;
       "vertragd.BestellungInput": VertragdBestellungInput;
@@ -26900,13 +27047,18 @@ export interface Api {
       "vertragd.EndpointCreate": VertragdEndpointCreate;
       "vertragd.EndpointCreated": VertragdEndpointCreated;
       "vertragd.EndpointUpdate": VertragdEndpointUpdate;
+      "vertragd.Initiator": VertragdInitiator1;
       "vertragd.Kanal": VertragdKanal;
       "vertragd.KuendigungBeimVorversorger": VertragdKuendigungBeimVorversorger1;
+      "vertragd.KuendigungInput": VertragdKuendigungInput;
+      "vertragd.Kuendigungsgrund": VertragdKuendigungsgrund1;
       "vertragd.Lieferbeginnanlass": VertragdLieferbeginnanlass;
       "vertragd.Owner": VertragdOwner2;
       "vertragd.Page_Delivery": VertragdPageDelivery;
       "vertragd.Page_Endpoint": VertragdPageEndpoint;
       "vertragd.Page_Value": VertragdPageValue;
+      "vertragd.PassThrough": VertragdPassThrough1;
+      "vertragd.PreisPosition": VertragdPreisPosition;
       "vertragd.ReplayWindow": VertragdReplayWindow;
       "vertragd.Replayed": VertragdReplayed;
       "vertragd.RotateSecret": VertragdRotateSecret;
@@ -26914,6 +27066,7 @@ export interface Api {
       "vertragd.Sect14aIntake": VertragdSect14AIntake1;
       "vertragd.Sect14aModul": VertragdSect14AModul;
       "vertragd.SupplyItem": VertragdSupplyItem;
+      "vertragd.TarifwechselInput": VertragdTarifwechselInput;
       "vertragd.TestDelivery": VertragdTestDelivery;
       "vertragd.TotalEstimate": VertragdTotalEstimate3;
       "vertragd.Verlangen": VertragdVerlangen1;
@@ -27356,7 +27509,11 @@ export interface AccountingdMahnfall {
    */
   issued_at: Instant;
   /**
-   * The CloudEvent id of the Sperrauftrag a Mahnstufe 3 raised, if any.
+   * Receipt still required for this open case.
+   */
+  pending_evidence?: string | null;
+  /**
+   * Makod process ID of the accepted suspension order.
    */
   sperrauftrag_ce_id?: string | null;
   /**
@@ -27403,6 +27560,14 @@ export interface AccountingdEinwandRequest {
    */
   ledger_entry_id?: string | null;
   note?: string | null;
+}
+/**
+ * Delivery confirmed by the service that delivered the named customer notice.
+ */
+export interface AccountingdNoticeDelivery {
+  channel: AccountingdNoticeChannel;
+  delivered_at: Instant;
+  receipt: string;
 }
 /**
  * A recorded Aufrechnung, as the operator declares it.
@@ -31018,13 +31183,13 @@ export interface MakodProbeSegment {
   text: string;
 }
 export interface MakodLieferbeginnReceipts {
-  confirmation?: null | MakodLieferbeginnLeg;
-  supplier_notice?: null | MakodLieferbeginnLeg1;
+  confirmation?: null | MakodDeliveryLeg;
+  supplier_notice?: null | MakodDeliveryLeg1;
 }
 /**
  * The applicant's receipt for 55002 or 55078.
  */
-export interface MakodLieferbeginnLeg {
+export interface MakodDeliveryLeg {
   /**
    * Sender event committed in the same transaction as the outbox entry.
    */
@@ -31047,7 +31212,7 @@ export interface MakodLieferbeginnLeg {
    */
   receipt_id?: string | null;
   /**
-   * Signed signal timestamp or the local recipient event’s commit timestamp.
+   * Signed signal timestamp or the local recipient’s physical receipt instant.
    */
   received_at: Instant;
   /**
@@ -31058,7 +31223,7 @@ export interface MakodLieferbeginnLeg {
 /**
  * The incumbent's receipt for 55037.
  */
-export interface MakodLieferbeginnLeg1 {
+export interface MakodDeliveryLeg1 {
   /**
    * Sender event committed in the same transaction as the outbox entry.
    */
@@ -31081,7 +31246,7 @@ export interface MakodLieferbeginnLeg1 {
    */
   receipt_id?: string | null;
   /**
-   * Signed signal timestamp or the local recipient event’s commit timestamp.
+   * Signed signal timestamp or the local recipient’s physical receipt instant.
    */
   received_at: Instant;
   /**
@@ -32193,6 +32358,10 @@ export interface MarktdVersorgungsStatusResponse {
   msb_mp_id?: string | null;
   nb_mp_id: string;
   /**
+   * Signed Anmeldungen awaiting their Tranchengröße.
+   */
+  unmeasured_applications: MarktdUnmeasuredApplication[];
+  /**
    * When this state was written (RFC 3339) — for a state read `at` a date,
    * when that historic state became active.
    */
@@ -32206,6 +32375,14 @@ export interface MarktdVersorgungsStatusResponse {
    * answer to „who supplies it". A tranchierte Marktlokation carries several.
    */
   zuordnungen: MarktdZuordnung[];
+}
+/**
+ * Original supplier application awaiting its Tranchengröße.
+ */
+export interface MarktdUnmeasuredApplication {
+  lf_mp_id: string;
+  process_id: string;
+  received_at: Instant;
 }
 /**
  * One Lieferant's share of a Marktlokation.
@@ -32223,6 +32400,10 @@ export interface MarktdZuordnung {
    * The share in percent — `100` for an untranchierte Marktlokation.
    */
   prozent: Decimal;
+  /**
+   * Signed receipt time of the originating Strom Anmeldung.
+   */
+  received_at?: Instant | null;
   status: MarktdZuordnungsstatus;
   /**
    * Tranchen-ID of a tranchierte Marktlokation.
@@ -32292,6 +32473,10 @@ export interface MarktdVersorgungsStatusHistoryResponse {
   malo_id: string;
   msb_mp_id?: string | null;
   nb_mp_id: string;
+  /**
+   * Signed Anmeldungen awaiting their Tranchengröße.
+   */
+  unmeasured_applications: MarktdUnmeasuredApplication[];
   /**
    * The instant this state became active (RFC 3339).
    */
@@ -33562,6 +33747,59 @@ export interface ProcessdNeuanlageIdentifikationRequest {
    */
   malo_id: string;
 }
+/**
+ * The answer an operator states on approve or reject.
+ *
+ * Every field is optional because a held Accept carries its answer already;
+ * an escalated decision does not, and is refused without the ones its command
+ * needs.
+ */
+export interface ProcessdOperatorAnswer {
+  /**
+   * `SG6 DTM+Z20` on a Gas 44014 — 1, 3, 6 or 12.
+   */
+  abrechnungsintervall_monate?: number | null;
+  /**
+   * The EBD Antwortcode (`SG4 STS+E01` / `AJT`).
+   */
+  antwort_code?: string | null;
+  /**
+   * The Codeliste DE 1131 written on the wire, where the MIG carries one.
+   */
+  antwort_codeliste?: string | null;
+  /**
+   * The Entscheidungsbaum the code is resolved in (`E_0622`, …).
+   */
+  antwort_tree?: string | null;
+  /**
+   * `FTX+ACB` Erläuterung.
+   */
+  bemerkung?: string | null;
+  /**
+   * The Bilanzkreis an E/G Zustimmung names, where the entry's own facts
+   * did not resolve one.
+   */
+  bilanzkreis?: string | null;
+  /**
+   * The `body_sha256` of the body the person was shown
+   * (`rehearse_decision`); the decision is refused 412 when the body it
+   * would dispatch is another. Never part of the dispatched body.
+   */
+  body_sha256?: string | null;
+  /**
+   * The Grundlage nach EnFG on a Strom 55014 — `ZG0`, `ZG1` or
+   * `ZF9+<Grund der Privilegierung>` ([`enfg_werte`]).
+   */
+  enfg?: string | null;
+  /**
+   * Complete Messlokation master data for a 55169/44169 assignment confirmation.
+   */
+  stammdaten?: {} | null;
+  /**
+   * `SG10 CCI+Z36` on a Strom 55014 — `ZC9`, `ZD0` or `ZE3`.
+   */
+  versorgungsart?: string | null;
+}
 export interface ProcessdReviewResult {
   assessed: number;
   can_resolve: boolean;
@@ -33642,18 +33880,15 @@ export interface ProcessdResolve {
 }
 export interface ProcessdExecuteRequest {
   /**
-   * `DTM+293 Fertigstellungsdatum` (RFC 3339). Defaults to now.
+   * Actual completion instant, in RFC 3339.
    */
-  executed_at?: string | null;
+  executed_at: string;
   /**
-   * `SG25 FTX+ACB` — the field reference the LF sees.
+   * Optional note from the field team.
    */
   note?: string | null;
   /**
-   * `SG15 STS DE9013` — the EBD Prüfschritt code for the "erfolgreich"
-   * cluster. The AHB makes it a **Muss**, so an IFTSTA built without one is
-   * invalid; it is optional here only because an operator-created order has
-   * no market correspondent to send an IFTSTA to.
+   * EBD Prüfschritt of a terminal market-linked report.
    */
   pruefschritt_code?: string | null;
 }
@@ -33666,14 +33901,7 @@ export interface ProcessdExternalRefRequest {
 }
 export interface ProcessdFailRequest {
   /**
-   * `true` when no further Sperrversuch will be made — a court injunction, a
-   * glaubhaft gemachter Verhinderungsgrund (Kap. 3.5.1.2 Nr. 5), or simply the
-   * field team calling it off.
-   *
-   * Defaults to `false`: GPKE Teil 2 Kap. 3.5.1.2 Nr. 5 gives the NB **two**
-   * Sperrversuche within one Sperrauftrag, so an ordinary "nobody home"
-   * report records the attempt and leaves the order in the queue. The second
-   * failure closes it regardless of this flag.
+   * A legal or factual impediment ends the order. Other failed restoration visits keep it open.
    */
   endgueltig?: boolean;
   /**
@@ -34867,6 +35095,81 @@ export interface VertragdTotalEstimate {
   count: number;
 }
 /**
+ * Body of the erasure request.
+ */
+export interface VertragdAnonymizeRequest {
+  /**
+   * Erase although contracts are still running. Only for the cases where
+   * Art. 17 applies regardless (e.g. Abs. 1 lit. d, unlawful processing).
+   */
+  force?: boolean;
+  /**
+   * Why — recorded in the audit log, and required with `force`.
+   */
+  request_reason?: string | null;
+}
+/**
+ * Terminate a contract.
+ */
+export interface VertragdKuendigungInput {
+  bemerkung?: string | null;
+  /**
+   * When the customer's notice arrived. Defaults to today; an operator
+   * entering a letter that arrived last week must be able to say so,
+   * because the notice period runs from receipt, not from data entry.
+   */
+  eingang?: BusinessDate | null;
+  grund?: VertragdKuendigungsgrund;
+  /**
+   * The day supply ends.
+   */
+  lieferende: BusinessDate;
+  /**
+   * For a § 41 Abs. 5 Satz 4 Sonderkündigung: the day the announced price
+   * change takes effect. The termination ends the contract exactly then.
+   */
+  preisanpassung_wirksam_zum?: BusinessDate | null;
+}
+/**
+ * Change the product of one component.
+ */
+export interface VertragdTarifwechselInput {
+  grund?: string | null;
+  initiator: VertragdInitiator;
+  /**
+   * UUID of the Vertragskomponente to be re-tariffed.
+   */
+  komp_id: string;
+  /**
+   * New product code in `productd`.
+   */
+  new_product_code: string;
+  /**
+   * Operator override: bypass the `preisgarantie_bis` contract lock.
+   * Only for operators with a documented price-lock waiver; every use is
+   * logged to `preisgarantie_override_log`.
+   */
+  override_preisgarantie?: boolean;
+  /**
+   * Price changes as announced (§ 41 Abs. 5 Satz 3 EnWG). Required for a rendered notice.
+   */
+  preise?: VertragdPreisPosition[];
+  /**
+   * When the new tariff takes effect.
+   */
+  wirksamkeit: BusinessDate;
+}
+/**
+ * One price line as it changes.
+ */
+export interface VertragdPreisPosition {
+  bezeichnung: string;
+  bisher: string;
+  einheit: string;
+  neu: string;
+  pass_through?: null | VertragdPassThrough;
+}
+/**
  * How many deliveries a replay queued.
  */
 export interface VertragdReplayed {
@@ -35556,9 +35859,9 @@ export interface InvoicdTotalEstimate3 {
   count: number;
 }
 /**
- * First evidenced delivery of one message belonging to the originating Anmeldung.
+ * First evidenced delivery of a message from the originating process.
  */
-export interface MakodLieferbeginnLeg2 {
+export interface MakodDeliveryLeg2 {
   /**
    * Sender event committed in the same transaction as the outbox entry.
    */
@@ -35581,7 +35884,7 @@ export interface MakodLieferbeginnLeg2 {
    */
   receipt_id?: string | null;
   /**
-   * Signed signal timestamp or the local recipient event’s commit timestamp.
+   * Signed signal timestamp or the local recipient’s physical receipt instant.
    */
   received_at: Instant;
   /**

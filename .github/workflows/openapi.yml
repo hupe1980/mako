@@ -31,3 +31,9 @@ jobs:
           options=()
           if [[ "$BREAKING" == true ]]; then options+=(--breaking-api); fi
           python3 .github/scripts/check-openapi-breaks.py "$BASE" --oasdiff "$RUNNER_TEMP/oasdiff" "${options[@]}"
+      - name: Report cumulative changes since the last release
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          release=$(git describe --tags --first-parent --abbrev=0 --match 'v[0-9]*' "$BASE")
+          python3 .github/scripts/check-openapi-breaks.py "$release" --report-only --oasdiff "$RUNNER_TEMP/oasdiff"

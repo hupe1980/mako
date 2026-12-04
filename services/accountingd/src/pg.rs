@@ -471,12 +471,13 @@ pub async fn record_jahresabschluss(
     sum_abschlage_ct: i64,
     zahlbetrag_ct: i64,
     ledger_entry_id: Option<Uuid>,
-) -> anyhow::Result<()> {
-    sqlx::query(
+    refund_pain001_xml: Option<&str>,
+) -> anyhow::Result<Option<Uuid>> {
+    sqlx::query_scalar(
         "INSERT INTO jahresabschluss_runs
-             (tenant, malo_id, billing_year, annual_bill_ct, sum_abschlage_ct, zahlbetrag_ct, ledger_entry_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         ON CONFLICT (tenant, malo_id, billing_year) DO NOTHING",
+             (tenant, malo_id, billing_year, annual_bill_ct, sum_abschlage_ct, zahlbetrag_ct, ledger_entry_id, refund_pain001_xml)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (tenant, malo_id, billing_year) DO NOTHING RETURNING id",
     )
     .bind(tenant)
     .bind(malo_id)
@@ -485,10 +486,10 @@ pub async fn record_jahresabschluss(
     .bind(sum_abschlage_ct)
     .bind(zahlbetrag_ct)
     .bind(ledger_entry_id)
-    .execute(executor)
+    .bind(refund_pain001_xml)
+    .fetch_optional(executor)
     .await
-    .context("record_jahresabschluss")?;
-    Ok(())
+    .context("record_jahresabschluss")
 }
 
 /// A pain.008 for this collection date has already gone to the bank.
@@ -2014,6 +2015,7 @@ pub struct DunningCaseRow {
     #[serde(with = "time::serde::rfc3339::option")]
     pub resolved_at: Option<OffsetDateTime>,
     pub sperrauftrag_ce_id: Option<String>,
+    pub pending_evidence: Option<String>,
 }
 
 /// Open a dunning case at `stufe` on `account_id`.
@@ -2079,9 +2081,21 @@ pub async fn list_open_dunning(
     limit: i64,
 ) -> anyhow::Result<Vec<DunningCaseRow>> {
     sqlx::query_as::<_, DunningCaseRow>(
-        r"SELECT * FROM dunning_cases
-          WHERE tenant = $1 AND resolved_at IS NULL
-          ORDER BY issued_at DESC
+        r"SELECT dc.*,
+            CASE
+                WHEN dc.entsperrauftrag_ce_id IS NOT NULL OR dc.suspension_not_executed_at IS NOT NULL THEN NULL
+                WHEN dc.restoration_request IS NOT NULL THEN 'restoration_order_receipt'
+                WHEN dc.execution_confirmed_at IS NOT NULL THEN 'restoration_instruction'
+                WHEN dc.stand_down_at IS NOT NULL THEN 'addressed_suspension_outcome'
+                WHEN dc.suspension_request IS NOT NULL AND dc.sperrauftrag_ce_id IS NULL THEN 'suspension_order_receipt'
+                WHEN dc.sperrankuendigung_at IS NOT NULL AND announcement.delivered_at IS NULL THEN 'postal_announcement_delivery_receipt'
+                WHEN dc.sperrandrohung_at IS NOT NULL AND warning.delivered_at IS NULL THEN 'warning_delivery_receipt'
+            END AS pending_evidence
+          FROM dunning_cases dc
+          LEFT JOIN dunning_notices warning ON warning.tenant=dc.tenant AND warning.case_id=dc.id AND warning.kind='warning' AND warning.queued_at=dc.sperrandrohung_at
+          LEFT JOIN dunning_notices announcement ON announcement.tenant=dc.tenant AND announcement.case_id=dc.id AND announcement.kind='announcement' AND announcement.queued_at=dc.sperrankuendigung_at
+          WHERE dc.tenant=$1 AND dc.resolved_at IS NULL
+          ORDER BY dc.issued_at DESC
           LIMIT $2",
     )
     .bind(tenant)
@@ -2857,8 +2871,8 @@ const ABS3_GATES: &str = r"
             AND a.verzug_ct >= $2
             AND a.verzug_ct >= (
                   CASE
-                    WHEN a.abschlag_ct > 0 THEN 2 * a.abschlag_ct
-                    ELSE (SELECT jr.annual_bill_ct / 6
+                    WHEN a.abschlag_ct > 0 THEN 2::numeric * a.abschlag_ct
+                    ELSE (SELECT jr.annual_bill_ct::numeric / 6
                           FROM jahresabschluss_runs jr
                           WHERE jr.tenant = a.tenant AND jr.malo_id = a.malo_id
                           ORDER BY jr.billing_year DESC
@@ -2881,15 +2895,17 @@ const PHASE_1_ANDROHUNG: &str = "AND dc.sperrandrohung_at IS NULL";
 
 /// Phase 2 — the Androhung's 4-Wochen-Frist has elapsed and no Ankündigung has
 /// gone out. `$3` is the Frist in calendar days.
-const PHASE_2_ANKUENDIGUNG: &str = "AND dc.sperrandrohung_at IS NOT NULL \
-     AND dc.sperrankuendigung_at IS NULL \
-     AND dc.sperrandrohung_at + make_interval(days => $3::int) <= now()";
+const PHASE_2_ANKUENDIGUNG: &str = "AND dc.sperrankuendigung_at IS NULL AND dc.stand_down_at IS NULL
+    AND EXISTS (SELECT 1 FROM dunning_notices n WHERE n.case_id = dc.id AND n.tenant = dc.tenant
+        AND n.kind = 'warning' AND n.queued_at = dc.sperrandrohung_at
+        AND (n.delivered_at AT TIME ZONE 'Europe/Berlin') + make_interval(days => $3::bigint::int) <= (now() AT TIME ZONE 'Europe/Berlin'))";
 
-/// Phase 3 — the announced date has arrived and no order has been placed.
-const PHASE_3_SPERRAUFTRAG: &str = "AND dc.sperrankuendigung_at IS NOT NULL \
-     AND dc.sperrauftrag_ce_id IS NULL \
-     AND dc.geplantes_sperrdatum IS NOT NULL \
-     AND dc.geplantes_sperrdatum <= heute()";
+/// Send in time for the NB's own lead time, after the dated announcement reaches the customer.
+const PHASE_3_SPERRAUFTRAG: &str = "AND dc.sperrauftrag_ce_id IS NULL AND dc.stand_down_at IS NULL
+    AND dc.geplantes_sperrdatum IS NOT NULL
+    AND EXISTS (SELECT 1 FROM dunning_notices n WHERE n.case_id = dc.id AND n.tenant = dc.tenant
+        AND n.kind = 'announcement' AND n.queued_at = dc.sperrankuendigung_at
+        AND n.delivered_at IS NOT NULL AND n.channel = 'post')";
 
 /// Run one phase's candidate query.
 ///
@@ -2905,7 +2921,7 @@ async fn phase_candidates(
     let sql = format!(
         r"SELECT dc.id, a.malo_id, a.mp_id, a.verzug_ct AS amount_due_ct
           FROM dunning_cases dc
-          JOIN accounts a ON a.account_id = dc.account_id
+          JOIN accounts a ON a.account_id = dc.account_id AND a.tenant=dc.tenant
           WHERE dc.tenant = $1
             AND dc.stufe = 3
             AND dc.resolved_at IS NULL
@@ -2938,17 +2954,20 @@ pub async fn mark_sperrandrohung(
     exec: impl sqlx::PgExecutor<'_>,
     case_id: Uuid,
     tenant: &str,
-) -> anyhow::Result<()> {
-    sqlx::query(
-        "UPDATE dunning_cases SET sperrandrohung_at = now() \
-         WHERE id = $1 AND tenant = $2 AND sperrandrohung_at IS NULL",
+) -> anyhow::Result<Option<Uuid>> {
+    sqlx::query_scalar(
+        "WITH issued AS (
+            UPDATE dunning_cases SET sperrandrohung_at = now()
+            WHERE id=$1 AND tenant=$2 AND resolved_at IS NULL AND sperrandrohung_at IS NULL
+            RETURNING id, tenant, sperrandrohung_at
+         ) INSERT INTO dunning_notices(case_id, tenant, kind, queued_at)
+           SELECT id, tenant, 'warning', sperrandrohung_at FROM issued RETURNING notice_id",
     )
     .bind(case_id)
     .bind(tenant)
-    .execute(exec)
+    .fetch_optional(exec)
     .await
-    .context("mark_sperrandrohung")?;
-    Ok(())
+    .context("queue disconnection warning")
 }
 
 /// **Phase 2 (§41f Abs. 5 EnWG) — Sperrankündigung candidates.**
@@ -2980,84 +2999,114 @@ pub async fn mark_sperrankuendigung(
     exec: impl sqlx::PgExecutor<'_>,
     case_id: Uuid,
     tenant: &str,
-    geplantes_sperrdatum: time::Date,
-) -> anyhow::Result<()> {
-    sqlx::query(
-        "UPDATE dunning_cases SET sperrankuendigung_at = now(), geplantes_sperrdatum = $3 \
-         WHERE id = $1 AND tenant = $2 AND sperrankuendigung_at IS NULL",
+    planned: time::Date,
+) -> anyhow::Result<Option<Uuid>> {
+    sqlx::query_scalar(
+        "WITH issued AS (
+            UPDATE dunning_cases SET sperrankuendigung_at=now(), geplantes_sperrdatum=$3
+            WHERE id=$1 AND tenant=$2 AND resolved_at IS NULL AND sperrankuendigung_at IS NULL
+            RETURNING id, tenant, sperrankuendigung_at
+         ) INSERT INTO dunning_notices(case_id, tenant, kind, queued_at)
+           SELECT id, tenant, 'announcement', sperrankuendigung_at FROM issued RETURNING notice_id",
     )
     .bind(case_id)
     .bind(tenant)
-    .bind(geplantes_sperrdatum)
-    .execute(exec)
+    .bind(planned)
+    .fetch_optional(exec)
     .await
-    .context("mark_sperrankuendigung")?;
-    Ok(())
+    .context("queue dated disconnection announcement")
 }
 
-/// **Phase 3 — Sperrauftrag candidates.**
-///
-/// The announced disconnection date (`geplantes_sperrdatum`, = Ankündigung +
-/// 8 Werktage per §41f Abs. 5) has arrived, the case is still unresolved and
-/// un-halted, and no Sperrauftrag has been handed on yet.
+/// Accept repeat evidence only when the timestamp, channel and receipt agree.
+pub async fn record_notice_delivery(
+    pool: &PgPool,
+    tenant: &str,
+    case_id: Uuid,
+    notice: Uuid,
+    delivered: time::OffsetDateTime,
+    channel: &str,
+    receipt: &str,
+) -> anyhow::Result<bool> {
+    let count = sqlx::query(
+        "UPDATE dunning_notices SET delivered_at=$4, channel=$5, receipt=$6
+        WHERE tenant=$1 AND case_id=$2 AND notice_id=$3 AND queued_at <= $4 AND $4 <= now()
+          AND (kind <> 'announcement' OR $5='post')
+          AND (receipt IS NULL OR (delivered_at=$4 AND channel=$5 AND receipt=$6))",
+    )
+    .bind(tenant)
+    .bind(case_id)
+    .bind(notice)
+    .bind(delivered)
+    .bind(channel)
+    .bind(receipt)
+    .execute(pool)
+    .await;
+    match count {
+        Ok(result) => Ok(result.rows_affected() == 1),
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// A delivered postal announcement identifies the earliest physical interruption.
 pub async fn list_sperrauftrag_candidates(
     pool: &PgPool,
     tenant: &str,
     threshold_ct: i64,
 ) -> anyhow::Result<Vec<SperrCandidate>> {
-    // The last gate before a physical disconnection, and the one that matters
-    // most: eight Werktage stand between the Ankündigung and this step, which is
-    // exactly the window the announcement gives the customer to pay.
     phase_candidates(pool, tenant, threshold_ct, PHASE_3_SPERRAUFTRAG, &[]).await
 }
 
-/// **Phase 4 (§ 41f Abs. 7 EnWG) — Entsperrauftrag candidates.**
-///
-/// A disconnection was ordered and the grounds for it are gone: the case is
-/// resolved (its receivable was settled — see [`settle_paid_dunning_cases`]), or
-/// it was halted by an Abwendungsvereinbarung or a Schutzbedürftigkeit finding,
-/// and no Entsperrauftrag has been issued yet.
-///
-/// § 41f Abs. 7 makes the restoration *unverzüglich* and does not condition it on
-/// the customer asking, which is why this is a sweep and not an endpoint. The
-/// statute also conditions it on the reconnection costs having been reimbursed;
-/// that Nebenforderung is tracked as an ordinary receivable and deliberately does
-/// **not** hold the reconnection back here — leaving a household disconnected over
-/// an unpaid Entsperrpauschale is the disproportionality § 41f Abs. 1 S. 2 bars.
-///
-/// The fourth tuple element is always `0`: there is no arrears amount to report
-/// for a case that is being reconnected.
-///
-/// # Errors
-///
-/// Propagates database errors.
+/// Recheck the live supply debt and the current postal receipt under the dispatch lock.
+pub async fn lock_suspension(
+    conn: &mut sqlx::PgConnection,
+    tenant: &str,
+    threshold: i64,
+    case: Uuid,
+) -> anyhow::Result<
+    Option<(
+        time::Date,
+        time::OffsetDateTime,
+        i64,
+        Option<serde_json::Value>,
+    )>,
+> {
+    let sql = format!("SELECT dc.geplantes_sperrdatum,n.delivered_at,a.verzug_ct,dc.suspension_request
+        FROM dunning_cases dc JOIN accounts a ON a.account_id=dc.account_id AND a.tenant=dc.tenant
+        JOIN dunning_notices n ON n.case_id=dc.id AND n.tenant=dc.tenant AND n.kind='announcement'
+            AND n.queued_at=dc.sperrankuendigung_at AND n.channel='post' AND n.delivered_at IS NOT NULL
+        WHERE dc.tenant=$1 AND dc.id=$3 AND dc.resolved_at IS NULL AND dc.stufe=3
+            AND dc.stand_down_at IS NULL AND dc.sperrauftrag_ce_id IS NULL AND dc.geplantes_sperrdatum IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM dunning_cases other WHERE other.tenant=dc.tenant AND other.account_id=dc.account_id
+                AND other.id<>dc.id AND (other.suspension_request IS NOT NULL OR other.sperrauftrag_ce_id IS NOT NULL)
+                AND other.suspension_not_executed_at IS NULL AND other.entsperrauftrag_ce_id IS NULL)
+            AND NOT EXISTS (SELECT 1 FROM eeg_belege b WHERE b.tenant=a.tenant AND b.account_id=a.account_id)
+            {ABS3_GATES} FOR UPDATE OF dc,a");
+    Ok(sqlx::query_as(mako_service::sql::dynamic(sql))
+        .bind(tenant)
+        .bind(threshold)
+        .bind(case)
+        .fetch_optional(conn)
+        .await?)
+}
+
+/// An order or uncertain dispatch whose current grounds no longer justify interruption.
 pub async fn list_entsperrauftrag_candidates(
     pool: &PgPool,
     tenant: &str,
+    threshold: i64,
 ) -> anyhow::Result<Vec<SperrCandidate>> {
-    let rows = sqlx::query(
-        r"SELECT dc.id, a.malo_id, a.mp_id, 0::BIGINT AS amount_due_ct
-          FROM dunning_cases dc
-          JOIN accounts a ON a.account_id = dc.account_id
-          WHERE dc.tenant = $1
-            AND dc.sperrauftrag_ce_id IS NOT NULL
-            AND dc.entsperrauftrag_ce_id IS NULL
-            -- The grounds are gone when the supply debt is settled *or* an
-            -- active lock now bars the interruption — an Abwendungsvereinbarung
-            -- accepted after the order went out, or a Schutzbedürftigkeit found
-            -- since. Either way § 41f Abs. 7 owes the reconnection.
-            AND (dc.resolved_at IS NOT NULL
-                 OR EXISTS (
-                      SELECT 1 FROM dunning_locks dl
-                      WHERE dl.account_id = a.account_id
-                        AND dl.aufgehoben_at IS NULL
-                        AND dl.valid_from <= heute()
-                        AND (dl.valid_to IS NULL OR dl.valid_to >= heute())))",
-    )
-    .bind(tenant)
-    .fetch_all(pool)
-    .await
-    .context("list_entsperrauftrag_candidates")?;
+    let sql = format!("SELECT dc.id, a.malo_id, a.mp_id, 0::BIGINT AS amount_due_ct
+          FROM dunning_cases dc JOIN accounts a ON a.account_id=dc.account_id AND a.tenant=dc.tenant
+          WHERE dc.tenant=$1 AND (dc.sperrauftrag_ce_id IS NOT NULL OR dc.suspension_request IS NOT NULL)
+            AND dc.entsperrauftrag_ce_id IS NULL AND dc.suspension_not_executed_at IS NULL
+            AND (dc.stand_down_at IS NOT NULL OR NOT EXISTS (
+                 SELECT 1 WHERE dc.resolved_at IS NULL {ABS3_GATES}))");
+    let rows = sqlx::query(mako_service::sql::dynamic(sql))
+        .bind(tenant)
+        .bind(threshold)
+        .fetch_all(pool)
+        .await?;
     Ok(to_sperr_candidates(rows))
 }
 
@@ -3412,7 +3461,7 @@ pub async fn clear_ankuendigung(
 ) -> anyhow::Result<u64> {
     Ok(sqlx::query(
         "UPDATE dunning_cases \
-         SET sperrankuendigung_at = NULL, geplantes_sperrdatum = NULL \
+         SET stand_down_at=CASE WHEN suspension_request IS NOT NULL OR sperrauftrag_ce_id IS NOT NULL THEN COALESCE(stand_down_at,now()) ELSE stand_down_at END, sperrankuendigung_at = NULL, geplantes_sperrdatum = NULL \
          WHERE account_id = $1 AND tenant = $2 AND resolved_at IS NULL",
     )
     .bind(account_id)

@@ -339,7 +339,7 @@ fn the_record_signer_and_the_claim_signer_are_one_identity() {
 #[tokio::test]
 async fn a_failed_runs_delivery_carries_the_reason_it_failed() {
     use agentplane::journal::RecordKind;
-    use agentplane::push::{Projection as _, RunCompleted};
+    use agentplane::push::Projection as _;
 
     // The event is missing a required deterministic field, so the coded skill
     // fails with a reason rather than an empty conclusion.
@@ -363,12 +363,20 @@ async fn a_failed_runs_delivery_carries_the_reason_it_failed() {
         .find(|r| matches!(r.kind(), RecordKind::RunConcluded { .. }))
         .expect("a concluded run seals");
 
-    let projection =
-        RunCompleted::new("urn:mako:test:agentd").event_type("de.mako.agent.decision.made");
+    let projection = agentd::plane::delivery::DecisionProjection::new(
+        "evidence",
+        plane.runtime().journal().clone(),
+    );
     let messages = projection
         .messages(&sealed)
         .await
         .expect("the seal projects to a delivery");
+    let envelope = &messages[0].payload;
+    assert_eq!(envelope["partitionkey"], decision.run_id);
+    assert_eq!(envelope["authtype"], "service_account");
+    assert_eq!(envelope["authid"], AGENT);
+    assert_eq!(envelope["dataregulation"], "GDPR");
+    assert!(envelope["correlationid"].is_string());
     let data = &messages
         .first()
         .expect("one message per sealed run")
@@ -396,7 +404,7 @@ async fn a_failed_runs_delivery_carries_the_reason_it_failed() {
 #[tokio::test]
 async fn a_successful_runs_delivery_carries_no_reason_field() {
     use agentplane::journal::RecordKind;
-    use agentplane::push::{Projection as _, RunCompleted};
+    use agentplane::push::Projection as _;
 
     let provider = FakeProvider::new();
     script(&provider);
@@ -414,8 +422,10 @@ async fn a_successful_runs_delivery_carries_no_reason_field() {
         .find(|r| matches!(r.kind(), RecordKind::RunConcluded { .. }))
         .expect("a concluded run seals");
 
-    let projection =
-        RunCompleted::new("urn:mako:test:agentd").event_type("de.mako.agent.decision.made");
+    let projection = agentd::plane::delivery::DecisionProjection::new(
+        "evidence",
+        plane.runtime().journal().clone(),
+    );
     let messages = projection.messages(&sealed).await.expect("projects");
     let data = &messages.first().expect("one message").payload["data"];
 
@@ -437,7 +447,7 @@ async fn a_successful_runs_delivery_carries_no_reason_field() {
 #[tokio::test]
 async fn a_delivery_carries_the_conclusion_and_not_the_answer() {
     use agentplane::journal::RecordKind;
-    use agentplane::push::{Projection as _, RunCompleted};
+    use agentplane::push::Projection as _;
 
     let provider = FakeProvider::new();
     script(&provider);
@@ -453,8 +463,10 @@ async fn a_delivery_carries_the_conclusion_and_not_the_answer() {
         .find(|r| matches!(r.kind(), RecordKind::RunConcluded { .. }))
         .expect("seals");
 
-    let projection =
-        RunCompleted::new("urn:mako:test:agentd").event_type("de.mako.agent.decision.made");
+    let projection = agentd::plane::delivery::DecisionProjection::new(
+        "evidence",
+        plane.runtime().journal().clone(),
+    );
     let body = projection.messages(&sealed).await.expect("projects")[0]
         .payload
         .to_string();

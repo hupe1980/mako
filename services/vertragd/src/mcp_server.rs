@@ -1067,7 +1067,7 @@ impl VertragdMcpHandler {
                  Use `get_customer_portfolio` — active contracts must end before erasure.\n\
                  If AKTIV contracts exist: coordinate Kündigung first (§ 20 Abs. 1 StromGVV / GasGVV notice).\n\n\
                  **Step 4 — Anonymize PII**\n\
-                 `POST /api/v1/kunden/{id}/anonymize` with `requested_by = operator_sub`\n\
+                 `POST /api/v1/kunden/{id}/anonymize` with the authenticated operator token\n\
                  This pseudonymizes: geschaeftspartner, person, zahlungsinformation, umsatzsteuer_id, oidc_sub, email.\n\
                  Contract records are RETAINED (§ 147 AO legal basis, up to 8 years).\n\n\
                  **Step 5 — Verify the anonymization_log entry**\n\

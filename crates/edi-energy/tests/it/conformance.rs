@@ -462,7 +462,7 @@ fn a_partin_tax_reference_uses_its_own_partys_country() {
         ("AT", "FC", false),
     ] {
         let wire = fixture
-            .replacen("Berlin+++DE", &format!("Berlin+++{country}"), 1)
+            .replacen("Berlin++10115+DE", &format!("Berlin+++{country}"), 1)
             .replace("RFF+VA:", &format!("RFF+{code}:"));
         let message = Platform::with_all_profiles()
             .parse(wire.as_bytes())

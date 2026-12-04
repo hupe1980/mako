@@ -518,12 +518,13 @@ impl MdmdMcpHandler {
             ),
         >(
             r"SELECT mp_id, display_name, makoadresse, geschaeftspartner
-              FROM partners
+              FROM partners WHERE tenant = $3
               ORDER BY mp_id
               LIMIT $1 OFFSET $2",
         )
         .bind(limit)
         .bind(offset)
+        .bind(&self.state.tenant)
         .fetch_all(&self.state.pool)
         .await
         .map_err(|e| McpError::internal_error(e.to_string(), None))?;
@@ -1295,10 +1296,11 @@ Use after a tariff change to verify the new PRICAT was dispatched to all LF coun
         let rows = sqlx::query_as::<_, (String, Option<String>, serde_json::Value)>(
             r"SELECT mp_id, display_name, geschaeftspartner
               FROM partners
-              WHERE mp_id = ANY($1)
+              WHERE mp_id = ANY($1) AND tenant = $2
               ORDER BY mp_id",
         )
         .bind(&p.mp_ids)
+        .bind(&self.state.tenant)
         .fetch_all(&self.state.pool)
         .await
         .map_err(|e| McpError::internal_error(e.to_string(), None))?;
@@ -1340,10 +1342,13 @@ Use after a tariff change to verify the new PRICAT was dispatched to all LF coun
                 p.mp_id
             ))]));
         };
-        match crate::pg::PgPartnerRepository::new(self.state.pool.clone())
-            .find(&mp_id)
-            .await
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?
+        match crate::pg::PgPartnerRepository::new(
+            self.state.pool.clone(),
+            self.state.tenant.clone(),
+        )
+        .find(&mp_id)
+        .await
+        .map_err(|e| McpError::internal_error(e.to_string(), None))?
         {
             Some(partner) => ContentBlock::json(
                 serde_json::to_value(&partner)
@@ -1694,6 +1699,7 @@ mod contract_tests {
             status: crate::reads::Zuordnungsstatus::Aktiv,
             zuordnungsbeginn: Some("2026-01-01".into()),
             zuordnungsende: None,
+            received_at: None,
             process_id: Some("0195f3c4-7a1e-7c3e-9d1f-2b3c4d5e6f70".into()),
         }
     }
@@ -1704,6 +1710,7 @@ mod contract_tests {
     async fn get_versorgung_at_is_typed_and_shared_with_rest() {
         use mako_service::mcp::conformance::{assert_rest_twin, assert_structured_output};
         let sample = crate::reads::VersorgungsStatusResponse {
+            unmeasured_applications: vec![],
             malo_id: "51238696012".into(),
             lieferstatus: crate::reads::Lieferstatus::Ersatzversorgung,
             zuordnungen: vec![zuordnung()],
@@ -1738,6 +1745,7 @@ mod contract_tests {
         use mako_service::mcp::conformance::{assert_rest_twin, assert_structured_output};
         let sample = crate::reads::VersorgungsStatusHistorie {
             items: vec![crate::reads::VersorgungsStatusHistoryResponse {
+                unmeasured_applications: vec![],
                 id: 7,
                 malo_id: "51238696012".into(),
                 lieferstatus: crate::reads::Lieferstatus::Beliefert,

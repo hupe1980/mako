@@ -19,9 +19,10 @@ use edifact::{Segment, ValidationIssue, ValidationSeverity};
 
 use super::Profile;
 use super::conditions::{
-    ConditionKind, EvalError, Expr, ExprError, Paket, Parteirollen, Scope, Status, Truth,
+    ConditionKind, EvalError, Expr, ExprError, Paket, PartnerContext, Scope, Status, Truth,
     Voraussetzung,
 };
+use super::configuration::ValueDetail;
 use super::formatbedingung;
 use super::model::{Anwendungsfall, Element, ElementRule, SegmentNode};
 use super::structure::{InstanceId, Kind, NodeId, Resolution, Structure};
@@ -58,8 +59,7 @@ pub const AHB_UNKNOWN_PID: &str = "AHB-UNKNOWN-PID";
 
 /// Run every MIG and AHB check. `segments` is the message from `UNH` to `UNT`.
 ///
-/// A Bedingung on the Marktrolle of the sender or receiver stays undecided;
-/// [`validate_with_rollen`] decides it where the caller knows the role. A
+/// Use [`validate_with_partners`] to supply party roles and sectors. A
 /// number is read under `.`, the default service string advice's decimal mark.
 #[must_use]
 pub fn validate(
@@ -67,21 +67,42 @@ pub fn validate(
     segments: &[Segment<'_>],
     pid: Option<u32>,
 ) -> Vec<ValidationIssue> {
-    validate_with_rollen(profile, segments, pid, &Parteirollen::unbekannt(), '.')
+    validate_with_partners(profile, segments, pid, &PartnerContext::default(), '.')
 }
 
-/// [`validate`], with the Marktrollen of sender and receiver as far as the
-/// caller knows them — what a Bedingung like „Wenn MP-ID in SG2 NAD+MS mit
-/// Rolle MSB nicht vorhanden" is decided from — and with the decimal mark the
-/// interchange's `UNA` declares, under which every numeric Formatbedingung
-/// reads its value (Allgemeine Festlegungen 6.1d Kap. 2.18).
+/// Validate with party facts and the decimal mark declared in UNA.
 #[must_use]
-pub fn validate_with_rollen(
+pub fn validate_with_partners(
     profile: &Profile,
     segments: &[Segment<'_>],
     pid: Option<u32>,
-    rollen: &Parteirollen,
+    partners: &PartnerContext,
     decimal_mark: char,
+) -> Vec<ValidationIssue> {
+    validate_using(
+        profile,
+        segments,
+        pid,
+        Inputs {
+            partners,
+            lists: super::CodeListRegistry::published(),
+            decimal_mark,
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Inputs<'a> {
+    pub(crate) partners: &'a PartnerContext,
+    pub(crate) lists: &'a super::CodeListRegistry,
+    pub(crate) decimal_mark: char,
+}
+
+pub(crate) fn validate_using(
+    profile: &Profile,
+    segments: &[Segment<'_>],
+    pid: Option<u32>,
+    inputs: Inputs<'_>,
 ) -> Vec<ValidationIssue> {
     let structure = &profile.structure;
     let res = structure.resolve(segments);
@@ -94,7 +115,7 @@ pub fn validate_with_rollen(
     mig_checks(structure, &res, segments, af, &mut issues);
     match selected {
         Selected::Some(af) => {
-            ahb_checks(profile, af, &res, segments, rollen, decimal_mark, &mut issues);
+            ahb_checks(profile, af, &res, segments, inputs, &mut issues);
         }
         Selected::UnknownPid(p) => issues.push(
             ValidationIssue::new(
@@ -107,8 +128,8 @@ pub fn validate_with_rollen(
             .with_rule_id(AHB_UNKNOWN_PID)
             .with_context_entry("pid", p.to_string()),
         ),
-        Selected::None => match best_fit(profile, &res, segments, rollen, decimal_mark) {
-            Some(af) => ahb_checks(profile, af, &res, segments, rollen, decimal_mark, &mut issues),
+        Selected::None => match best_fit(profile, &res, segments, inputs) {
+            Some(af) => ahb_checks(profile, af, &res, segments, inputs, &mut issues),
             None => issues.push(
                 ValidationIssue::new(
                     ValidationSeverity::Warning,
@@ -218,13 +239,12 @@ fn by_bgm<'p>(profile: &'p Profile, segments: &[Segment<'_>]) -> Selected<'p> {
 /// For a message type whose columns carry neither a Prüfidentifikator nor
 /// a `BGM` (CONTRL: Empfangsbestätigung, Syntaxfehler in der Übertragung,
 /// Syntaxfehler in der Nachricht), the column the message fits best — the
-/// one with the fewest findings; the first on a tie.
+/// first column with the fewest AHB errors. Informational findings do not break a tie.
 fn best_fit<'p>(
     profile: &'p Profile,
     res: &Resolution,
     segments: &[Segment<'_>],
-    rollen: &Parteirollen,
-    decimal_mark: char,
+    inputs: Inputs<'_>,
 ) -> Option<&'p Anwendungsfall> {
     if !profile.mig.pid_exempt && profile.ahb.anwendungsfaelle.iter().any(|a| a.pid.is_some()) {
         return None;
@@ -235,7 +255,7 @@ fn best_fit<'p>(
         .iter()
         .map(|af| {
             let mut found = Vec::new();
-            ahb_checks(profile, af, res, segments, rollen, decimal_mark, &mut found);
+            ahb_checks(profile, af, res, segments, inputs, &mut found);
             (
                 found
                     .iter()
@@ -407,7 +427,10 @@ fn anchored(mut v: Voraussetzung, layouts: &[super::model::SegmentNode]) -> Vora
         | Voraussetzung::Count { pattern, .. } => {
             *pattern = pattern.anchored(layouts);
         }
-        Voraussetzung::Rolle { .. } => {}
+        Voraussetzung::Partner { .. }
+        | Voraussetzung::Z32ArticleShape { .. }
+        | Voraussetzung::InCodeList(_)
+        | Voraussetzung::ProductValueRequired => {}
     }
     v
 }
@@ -700,10 +723,114 @@ pub enum Requirement {
     Forbidden,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum UnknownKind {
+    Unreadable,
+    MissingContext,
+    MissingCodeList,
+    MissingCodeListRow,
+    Undetermined,
+}
+
+impl UnknownKind {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Unreadable => "unreadable",
+            Self::MissingContext => "missing_context",
+            Self::MissingCodeList => "missing_code_list",
+            Self::MissingCodeListRow => "missing_code_list_row",
+            Self::Undetermined => "undetermined",
+        }
+    }
+
+    fn record(self, condition: &str, causes: &mut Vec<(Self, String)>) -> Truth {
+        causes.push((self, condition.to_owned()));
+        Truth::Unknown
+    }
+}
+
+type Causes = Vec<(UnknownKind, String)>;
+
+fn record_eval_error(error: &EvalError, causes: &mut Causes) -> Truth {
+    let source = match error {
+        EvalError::PaketExpression(id, _) | EvalError::PaketCycle(id) => id.as_str(),
+        EvalError::ChoiceOverNeutral => "",
+    };
+    UnknownKind::Unreadable.record(source, causes)
+}
+
+/// The unresolved prerequisites of an AHB finding, grouped by the reason they could not decide the place.
+#[must_use]
+pub fn condition_causes(
+    issue: &ValidationIssue,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    [
+        UnknownKind::Unreadable,
+        UnknownKind::MissingContext,
+        UnknownKind::MissingCodeList,
+        UnknownKind::MissingCodeListRow,
+        UnknownKind::Undetermined,
+    ]
+    .into_iter()
+    .filter_map(|kind| {
+        let ids = issue.context_get(kind.code())?;
+        Some((
+            kind.code().to_owned(),
+            ids.split(',')
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        ))
+    })
+    .collect()
+}
+
+fn condition_advisory(
+    mut causes: Causes,
+    rule: impl FnOnce() -> String,
+) -> Option<ValidationIssue> {
+    if causes.is_empty() {
+        return None;
+    }
+    causes.sort_unstable();
+    causes.dedup();
+    let mut issue = ValidationIssue::new(ValidationSeverity::Info, "")
+        .with_rule_id(format!("{}-CONDITION-UNKNOWN", rule()));
+    let mut explanations = Vec::new();
+    for group in causes.chunk_by(|a, b| a.0 == b.0) {
+        let kind = group[0].0;
+        let label = match kind {
+            UnknownKind::Unreadable => "AHB condition could not be read",
+            UnknownKind::MissingContext => "required party evidence unavailable",
+            UnknownKind::MissingCodeList => "required code-list edition unavailable",
+            UnknownKind::MissingCodeListRow => {
+                "no reviewed row for this code in the applicable list"
+            }
+            UnknownKind::Undetermined => "message does not determine the condition",
+        };
+        let ids: Vec<_> = group
+            .iter()
+            .map(|(_, id)| id.as_str())
+            .filter(|id| !id.is_empty())
+            .collect();
+        issue = issue.with_context_entry(kind.code(), ids.join(","));
+        explanations.push(if ids.is_empty() {
+            label.to_owned()
+        } else {
+            format!("{label} [{}]", ids.join("], ["))
+        });
+    }
+    issue.message = explanations.join("; ");
+    Some(issue)
+}
+
 struct Ctx<'a, 'd> {
     structure: &'a Structure,
     res: &'a Resolution,
     segments: &'a [Segment<'d>],
+    ahb: &'a super::model::AhbProfile,
+    lists: &'a super::CodeListRegistry,
+    configuration_list: Option<(super::configuration::ConfigurationList, u32)>,
     article_format: Option<super::article::PricatLineFormat>,
     conditions: &'a std::collections::BTreeMap<String, String>,
     /// The Paketvoraussetzung of every Paket the AHB's Paketübersicht lists,
@@ -713,8 +840,8 @@ struct Ctx<'a, 'd> {
     /// Paketvoraussetzung that leads back to its own Paket is refused instead
     /// of expanded forever.
     expanding: std::cell::RefCell<Vec<String>>,
-    /// The Marktrollen of sender and receiver, as far as the caller knows.
-    rollen: &'a Parteirollen,
+    /// The caller’s sender and recipient facts.
+    partners: &'a PartnerContext,
     /// The decimal mark the interchange's `UNA` declares.
     decimal_mark: char,
 }
@@ -726,8 +853,7 @@ impl<'a, 'd> Ctx<'a, 'd> {
         segments: &'a [Segment<'d>],
         ahb: &'a super::model::AhbProfile,
         pid: Option<u32>,
-        rollen: &'a Parteirollen,
-        decimal_mark: char,
+        inputs: Inputs<'a>,
     ) -> Self {
         // Allgemeine Festlegungen 6.1d Kap. 6.9.1: „Ein Paket ohne
         // Paketvoraussetzung ist immer zu nutzen, soweit das Segment, dem das
@@ -749,47 +875,204 @@ impl<'a, 'd> Ctx<'a, 'd> {
             structure,
             res,
             segments,
+            ahb,
+            lists: inputs.lists,
+            configuration_list: super::configuration::ConfigurationList::for_profile(ahb).zip(pid),
             article_format: super::article::PricatLineFormat::select(ahb, pid, segments),
             conditions: &ahb.conditions,
             packages,
             expanding: std::cell::RefCell::new(Vec::new()),
-            rollen,
-            decimal_mark,
+            partners: inputs.partners,
+            decimal_mark: inputs.decimal_mark,
         }
     }
 
+    fn metering_article_issue(
+        &self,
+        value: &str,
+        causes: &mut Causes,
+        rule: impl FnOnce() -> String,
+    ) -> Option<ValidationIssue> {
+        match self
+            .article_format?
+            .metering_membership(value, self.lists, self.partners)
+        {
+            Ok(Some(reason)) => Some(
+                ValidationIssue::new(
+                    ValidationSeverity::Error,
+                    format!("PRICAT [45]: article {value:?} {reason}"),
+                )
+                .with_context_entry("condition", "45")
+                .with_rule_id(rule()),
+            ),
+            Err(kind) => {
+                causes.push((kind, "45".into()));
+                None
+            }
+            Ok(None) => None,
+        }
+    }
+
+    fn code_list_membership(
+        &self,
+        instance: InstanceId,
+        column: super::CodeListColumn,
+    ) -> Result<bool, UnknownKind> {
+        let edition = column
+            .edition(self.ahb)
+            .ok_or(UnknownKind::MissingCodeList)?;
+        if !self.lists.contains(edition) {
+            return Err(UnknownKind::MissingCodeList);
+        }
+        let owner = &self.res.instances[instance];
+        let index = owner.first;
+        let seg = self
+            .segments
+            .get(index)
+            .filter(|seg| seg.tag == "NAD")
+            .ok_or(UnknownKind::Undetermined)?;
+        let assigned = self.res.assigned[index]
+            .filter(|a| a.instance == instance)
+            .ok_or(UnknownKind::Undetermined)?;
+        let layout = self
+            .structure
+            .layout(assigned.node)
+            .ok_or(UnknownKind::Undetermined)?;
+        let (ei, ci, _) = layout.locate("3207", 0).ok_or(UnknownKind::Undetermined)?;
+        let element = seg.elements.get(ei).ok_or(UnknownKind::Undetermined)?;
+        if !element.repeats.is_empty()
+            || element
+                .components
+                .iter()
+                .skip(1)
+                .any(|(s, _)| !s.is_empty())
+        {
+            return Err(UnknownKind::Undetermined);
+        }
+        let code = seg
+            .component_str(ei, ci)
+            .filter(|v| !v.is_empty())
+            .ok_or(UnknownKind::Undetermined)?;
+        column.contains(code).ok_or(UnknownKind::MissingCodeListRow)
+    }
+
+    fn product_value_detail(&self, instance: InstanceId) -> Result<ValueDetail, UnknownKind> {
+        use crate::utilmd_codes::produkt;
+        let (list, pid) = self
+            .configuration_list
+            .ok_or(UnknownKind::MissingCodeList)?;
+        if !self.lists.contains(list.edition()) {
+            return Err(UnknownKind::MissingCodeList);
+        }
+        let group = self
+            .res
+            .enclosing(self.structure, instance, "SG8")
+            .ok_or(UnknownKind::Undetermined)?;
+        let sg8 = &self.res.instances[group];
+        let parts = &self.segments[sg8.first..sg8.last];
+        if !parts
+            .first()
+            .is_some_and(|s| s.is("SEQ", produkt::SEQ_PRODUKTPAKET))
+        {
+            return Err(UnknownKind::Undetermined);
+        }
+        let mut products = parts
+            .iter()
+            .filter(|s| s.is("PIA", produkt::PIA_ERFORDERLICHES_PRODUKT));
+        let product = products.next().ok_or(UnknownKind::Undetermined)?;
+        if products.next().is_some()
+            || product
+                .elements
+                .iter()
+                .skip(2)
+                .any(|e| e.get_component(0).is_some_and(|id| !id.is_empty()))
+            || product
+                .elements
+                .get(1)
+                .is_some_and(|e| !e.repeats.is_empty())
+            || product.component_str(1, 1) != Some(produkt::PIA_TYP_PRODUKT)
+        {
+            return Err(UnknownKind::Undetermined);
+        }
+        let code = product
+            .component_str(1, 0)
+            .filter(|s| !s.is_empty())
+            .ok_or(UnknownKind::Undetermined)?;
+        let property = if code == produkt::TRANCHENGROESSE {
+            let group = self
+                .res
+                .enclosing(self.structure, instance, "SG10")
+                .ok_or(UnknownKind::Undetermined)?;
+            let sg10 = &self.res.instances[group];
+            let mut properties = self.segments[sg10.first..sg10.last]
+                .iter()
+                .filter(|s| s.is("CAV", produkt::CAV_EIGENSCHAFT));
+            let cav = properties.next().ok_or(UnknownKind::Undetermined)?;
+            if properties.next().is_some()
+                || !cav.elements[0].repeats.is_empty()
+                || cav.component_str(0, 4).is_some_and(|id| !id.is_empty())
+            {
+                return Err(UnknownKind::Undetermined);
+            }
+            let property = cav
+                .component_str(0, 3)
+                .filter(|s| !s.is_empty())
+                .ok_or(UnknownKind::Undetermined)?;
+            Some(property)
+        } else {
+            None
+        };
+        list.value_detail(code, property, pid)
+            .ok_or(UnknownKind::MissingCodeListRow)
+    }
+
     /// Evaluate `expr` for a row evaluated inside `instance`.
-    fn eval(&self, expr: &Expr, instance: InstanceId) -> Result<Truth, EvalError> {
-        expr.eval(&mut |id| self.truth(id, instance))
+    fn eval(
+        &self,
+        expr: &Expr,
+        instance: InstanceId,
+        causes: &mut Causes,
+    ) -> Result<Truth, EvalError> {
+        expr.eval_recording(causes, &mut |id, causes| self.truth(id, instance, causes))
     }
 
     /// The truth of a status expression, or `Unknown` when it does not
     /// evaluate — an expression the Allgemeine Festlegungen do not admit is
     /// never a ground for rejection.
-    fn truth_of(&self, status: &Status, instance: InstanceId) -> Truth {
-        match status.expr.as_ref().map(|e| self.eval(e, instance)) {
+    fn truth_of(&self, status: &Status, instance: InstanceId, causes: &mut Causes) -> Truth {
+        let start = causes.len();
+        match status.expr.as_ref().map(|e| self.eval(e, instance, causes)) {
             None => Truth::True,
             Some(Ok(t)) => t,
-            Some(Err(_)) => Truth::Unknown,
+            Some(Err(error)) => {
+                causes.truncate(start);
+                record_eval_error(&error, causes)
+            }
         }
     }
 
     /// Whether the Paketvoraussetzung of `id` holds — the Paket is to be used
     /// at all (Kap. 6.9.1).
-    fn paket_applies(&self, id: &str, instance: InstanceId) -> Truth {
-        match self.paket_truth(id, instance) {
-            Ok(t) => t,
-            Err(_) => Truth::Unknown,
-        }
+    fn paket_applies(&self, id: &str, instance: InstanceId, causes: &mut Causes) -> Truth {
+        self.paket_truth(id, instance, causes)
+            .unwrap_or_else(|error| {
+                causes.clear();
+                record_eval_error(&error, causes)
+            })
     }
 
     /// Expand a Paket citation into its Paketvoraussetzung and evaluate that.
-    fn paket_truth(&self, cited: &str, instance: InstanceId) -> Result<Truth, EvalError> {
+    fn paket_truth(
+        &self,
+        cited: &str,
+        instance: InstanceId,
+        causes: &mut Causes,
+    ) -> Result<Truth, EvalError> {
         let Some(paket) = Paket::parse(cited) else {
-            return Ok(Truth::Unknown);
+            return Ok(UnknownKind::Unreadable.record(cited, causes));
         };
         let Some(entry) = self.packages.get(paket.id.as_str()) else {
-            return Ok(Truth::Unknown);
+            return Ok(UnknownKind::Unreadable.record(cited, causes));
         };
         let expr = match entry {
             Ok(None) => return Ok(Truth::True),
@@ -800,7 +1083,7 @@ impl<'a, 'd> Ctx<'a, 'd> {
             return Err(EvalError::PaketCycle(paket.id));
         }
         self.expanding.borrow_mut().push(paket.id);
-        let out = self.eval(expr, instance);
+        let out = self.eval(expr, instance, causes);
         self.expanding.borrow_mut().pop();
         out
     }
@@ -873,7 +1156,7 @@ impl<'a, 'd> Ctx<'a, 'd> {
     /// The value of a „für jede …" Wiederholbarkeit `id` inside `instance`:
     /// whether the segment it is owed per occurs (its pattern anchored in the
     /// MIG).
-    fn pro_segment_truth(&self, id: &str, instance: InstanceId) -> Truth {
+    fn pro_segment_truth(&self, id: &str, instance: InstanceId, causes: &mut Causes) -> Truth {
         let Some(text) = self.conditions.get(id) else {
             return Truth::Neutral;
         };
@@ -891,13 +1174,19 @@ impl<'a, 'd> Ctx<'a, 'd> {
         // Wiederholbarkeit says *how often*, never *whether it is
         // allowed*, and the AHB's own 55002 Beispiel carries the
         // `SEQ+ZF3` block with no `LOC+Z17` above it.
-        if found { Truth::True } else { Truth::Unknown }
+        if found {
+            Truth::True
+        } else {
+            UnknownKind::Undetermined.record(id, causes)
+        }
     }
 
     fn assigned_msb_differs(
         &self,
         instance: InstanceId,
         path: &[super::conditions::SegmentPattern; 4],
+        id: &str,
+        causes: &mut Causes,
     ) -> Truth {
         let [party, sequence, characteristic, value] = path;
         let Some(mp_id) = self
@@ -907,7 +1196,7 @@ impl<'a, 'd> Ctx<'a, 'd> {
             .and_then(|s| s.component_str(1, 0))
             .filter(|id| !id.is_empty())
         else {
-            return Truth::Unknown;
+            return UnknownKind::Undetermined.record(id, causes);
         };
         // UTILMD MIG Strom S2.2, Segmentlayout 00120, p. 155: CAV DE1131 carries the MP-ID.
         let mut in_sequence = false;
@@ -985,14 +1274,29 @@ impl<'a, 'd> Ctx<'a, 'd> {
         }
     }
 
+    fn scope_range(&self, instance: InstanceId, scope: &Scope) -> std::ops::Range<usize> {
+        match scope {
+            Scope::Message => 0..self.segments.len(),
+            Scope::Group(g) => match self.res.enclosing(self.structure, instance, g) {
+                Some(i) => self.res.instances[i].first..self.res.instances[i].last,
+                None => 0..self.segments.len(),
+            },
+        }
+    }
+
     /// The value of Bedingung `id` for a row evaluated inside `instance`.
     ///
     /// Every segment pattern of a Voraussetzung is first anchored in the MIG
     /// ([`super::conditions::SegmentPattern::anchored`]).
-    fn truth(&self, id: &str, instance: InstanceId) -> Result<Truth, EvalError> {
+    fn truth(
+        &self,
+        id: &str,
+        instance: InstanceId,
+        causes: &mut Causes,
+    ) -> Result<Truth, EvalError> {
         match ConditionKind::of(id) {
-            ConditionKind::Voraussetzung => {}
-            ConditionKind::Paket => return self.paket_truth(id, instance),
+            ConditionKind::Voraussetzung => Ok(self.prerequisite_truth(id, instance, causes)),
+            ConditionKind::Paket => self.paket_truth(id, instance, causes),
             // A Wiederholbarkeit is normally not a Voraussetzung — it says how
             // often a place repeats, not whether it applies. The exception is
             // the „für jede X" family, where the count is *per occurrence of
@@ -1000,34 +1304,39 @@ impl<'a, 'd> Ctx<'a, 'd> {
             // times, so a `Muss [2284]` on a Vorgang with no `LOC+Z17` is
             // satisfied by absence. Treating it as unconditional rejected
             // every GPKE answer mako sends.
-            ConditionKind::Wiederholbarkeit => return Ok(self.pro_segment_truth(id, instance)),
-            _ => return Ok(Truth::Neutral),
+            ConditionKind::Wiederholbarkeit => Ok(self.pro_segment_truth(id, instance, causes)),
+            _ => Ok(Truth::Neutral),
         }
+    }
+
+    fn prerequisite_truth(&self, id: &str, instance: InstanceId, causes: &mut Causes) -> Truth {
         let Some(text) = self.conditions.get(id) else {
-            return Ok(Truth::Unknown);
+            return UnknownKind::Unreadable.record(id, causes);
         };
         // A numbered Bedingung that states a constraint rather than a
         // precondition („Innerhalb eines SG4 IDE müssen alle DE1131 … den
         // identischen Wert enthalten") does not gate the place.
         if !super::conditions::is_precondition(text) {
-            return Ok(Truth::Neutral);
+            return Truth::Neutral;
         }
         let Some(v) = Voraussetzung::parse(text).map(|v| anchored(v, &self.structure.layouts))
         else {
-            return Ok(Truth::Unknown);
+            return UnknownKind::Unreadable.record(id, causes);
         };
-        let range = |scope: &Scope| -> std::ops::Range<usize> {
-            match scope {
-                Scope::Message => 0..self.segments.len(),
-                Scope::Group(g) => match self.res.enclosing(self.structure, instance, g) {
-                    Some(i) => self.res.instances[i].first..self.res.instances[i].last,
-                    None => 0..self.segments.len(),
-                },
+        match v {
+            Voraussetzung::Z32ArticleShape { modern } => {
+                super::article::z32_article_shape(self.segments, modern)
+                    .map_or_else(|| UnknownKind::Undetermined.record(id, causes), Truth::from)
             }
-        };
-        Ok(match v {
+            Voraussetzung::InCodeList(column) => self
+                .code_list_membership(instance, column)
+                .map_or_else(|kind| kind.record(id, causes), Truth::from),
+            Voraussetzung::ProductValueRequired => self.product_value_detail(instance).map_or_else(
+                |kind| kind.record(id, causes),
+                |detail| Truth::from(matches!(detail, ValueDetail::Required(_))),
+            ),
             Voraussetzung::AssignedMsbDiffers { path } => {
-                self.assigned_msb_differs(instance, &path)
+                self.assigned_msb_differs(instance, &path, id, causes)
             }
             Voraussetzung::Present {
                 scope,
@@ -1040,7 +1349,7 @@ impl<'a, 'd> Ctx<'a, 'd> {
                     &scope,
                     &patterns,
                     alternatives,
-                    range(&scope),
+                    self.scope_range(instance, &scope),
                 );
                 Truth::from(found != negate)
             }
@@ -1050,13 +1359,16 @@ impl<'a, 'd> Ctx<'a, 'd> {
                 de,
                 shape,
                 negate,
-            } => Truth::from(self.carries_shape(range(&scope), &pattern, &de, &shape) != negate),
+            } => Truth::from(
+                self.carries_shape(self.scope_range(instance, &scope), &pattern, &de, &shape)
+                    != negate,
+            ),
             Voraussetzung::Count {
                 scope,
                 pattern,
                 more_than,
             } => {
-                let n = self.segments[range(&scope)]
+                let n = self.segments[self.scope_range(instance, &scope)]
                     .iter()
                     .filter(|s| pattern.matches(s))
                     .count();
@@ -1070,7 +1382,7 @@ impl<'a, 'd> Ctx<'a, 'd> {
                 negate,
                 suffix,
             } => {
-                let within = range(&scope);
+                let within = self.scope_range(instance, &scope);
                 // A role-qualified group leader selects the party before its country is tested.
                 // PARTIN AHB 1.0f, ch. 3, pp. 4–5 (packages 2P and 3P).
                 if let Scope::Group(group) = &scope
@@ -1086,24 +1398,30 @@ impl<'a, 'd> Ctx<'a, 'd> {
                     )
                 }
             }
-            Voraussetzung::Rolle {
+            Voraussetzung::Partner {
                 partei,
-                rollen,
+                rollen: roles,
+                sector,
                 negate,
-            } => match self.rollen.von(partei) {
-                Some(rolle) => Truth::from(rollen.contains(&rolle) != negate),
-                None => Truth::Unknown,
+            } => match self.partners.party(partei).matches(&roles, sector) {
+                Some(matches) => Truth::from(matches != negate),
+                None => UnknownKind::MissingContext.record(id, causes),
             },
-        })
+        }
     }
 
-    fn requirement(&self, statuses: &[String], instance: InstanceId) -> Requirement {
+    fn requirement(
+        &self,
+        statuses: &[String],
+        instance: InstanceId,
+        causes: &mut Causes,
+    ) -> Requirement {
         let mut required = false;
         let mut permitted = false;
         let mut decided = false;
         for text in statuses {
             let Some(status) = Status::parse(text) else {
-                // An unreadable status: never a ground for rejection.
+                UnknownKind::Unreadable.record("", causes);
                 permitted = true;
                 continue;
             };
@@ -1111,7 +1429,7 @@ impl<'a, 'd> Ctx<'a, 'd> {
                 permitted = true;
                 continue;
             }
-            match self.truth_of(&status, instance) {
+            match self.truth_of(&status, instance, causes) {
                 Truth::True | Truth::Neutral => {
                     required = true;
                     permitted = true;
@@ -1122,6 +1440,7 @@ impl<'a, 'd> Ctx<'a, 'd> {
             }
         }
         if required {
+            causes.clear();
             Requirement::Required
         } else if permitted || !decided {
             Requirement::Optional
@@ -1146,20 +1465,11 @@ fn ahb_checks(
     af: &Anwendungsfall,
     res: &Resolution,
     segments: &[Segment<'_>],
-    rollen: &Parteirollen,
-    decimal_mark: char,
+    inputs: Inputs<'_>,
     issues: &mut Vec<ValidationIssue>,
 ) {
     let structure = &profile.structure;
-    let ctx = Ctx::new(
-        structure,
-        res,
-        segments,
-        &profile.ahb,
-        af.pid,
-        rollen,
-        decimal_mark,
-    );
+    let ctx = Ctx::new(structure, res, segments, &profile.ahb, af.pid, inputs);
     let pid = column_key(profile, af);
     let tag_issue = |issue: ValidationIssue| issue.with_context_entry("pid", pid.clone());
 
@@ -1169,7 +1479,9 @@ fn ahb_checks(
         let repetition = *ordinal;
         *ordinal += 1;
         let at_parent = |issue: ValidationIssue| {
-            if repetition == 0 {
+            if repetition == 0
+                && (inst.node.is_none() || issue.severity != ValidationSeverity::Info)
+            {
                 issue
             } else {
                 issue.with_context_entry("parent_repetition", repetition.to_string())
@@ -1202,7 +1514,19 @@ fn ahb_checks(
                                 )));
                             }
                         }
-                        Some(statuses) => match ctx.requirement(statuses, inst_id) {
+                        Some(statuses) => {
+                            let mut causes = Vec::new();
+                            let requirement = ctx.requirement(statuses, inst_id, &mut causes);
+                            if let Some(issue) =
+                                condition_advisory(causes, || format!("AHB-{pid}-{nr}-{tag}"))
+                            {
+                                issues.push(at_parent(tag_issue(
+                                    issue
+                                        .with_segment(tag.clone())
+                                        .with_context_entry("nr", nr.clone()),
+                                )));
+                            }
+                            match requirement {
                             Requirement::Required if count == 0 => issues.push(at_parent(tag_issue(
                                 ValidationIssue::new(
                                     ValidationSeverity::Error,
@@ -1232,7 +1556,8 @@ fn ahb_checks(
                                 .with_context_entry("nr", nr.clone()),
                             ))),
                             _ => {}
-                        },
+                        }
+                        }
                     }
                 }
                 Kind::Group { group } => {
@@ -1247,7 +1572,18 @@ fn ahb_checks(
                         .group_status(group, trigger_nr)
                         .or_else(|| af.segment_status(trigger_nr));
                     let Some(statuses) = statuses else { continue };
-                    match ctx.requirement(statuses, inst_id) {
+                    let mut causes = Vec::new();
+                    let requirement = ctx.requirement(statuses, inst_id, &mut causes);
+                    if let Some(issue) =
+                        condition_advisory(causes, || format!("AHB-{pid}-{group}-{trigger_nr}"))
+                    {
+                        issues.push(at_parent(tag_issue(
+                            issue
+                                .with_segment_group(group.clone())
+                                .with_context_entry("nr", trigger_nr.to_owned()),
+                        )));
+                    }
+                    match requirement {
                         Requirement::Required if count == 0 => issues.push(at_parent(tag_issue(
                             ValidationIssue::new(
                                 ValidationSeverity::Error,
@@ -1339,38 +1675,82 @@ fn paket_checks(
         let here: Vec<usize> = span
             .filter(|&i| ctx.res.assigned[i].is_some_and(|a| a.node == node))
             .collect();
-        for rule in af.element_rules(&layout.nr) {
-            let Some((ei, ci, el)) = layout.locate(&rule.de, rule.occurrence) else {
+        check_package_bounds(ctx, af, pid, layout, &here, instance, scope, issues);
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a package count is bound to the same resolved place and instance as the element rule"
+)]
+fn check_package_bounds(
+    ctx: &Ctx<'_, '_>,
+    af: &Anwendungsfall,
+    pid: &str,
+    layout: &SegmentNode,
+    here: &[usize],
+    instance: InstanceId,
+    scope: InstanceId,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    for rule in af.element_rules(&layout.nr) {
+        let Some((ei, ci, el)) = layout.locate(&rule.de, rule.occurrence) else {
+            continue;
+        };
+        let at = |issue: ValidationIssue| {
+            issue
+                .with_context_entry("pid", pid.to_owned())
+                .with_context_entry("nr", layout.nr.clone())
+                .with_context_entry("de", el.id.clone())
+                .with_segment(layout.tag.clone())
+                .with_segment_position(here[0] + 1)
+                .with_element_index(ei)
+                .with_component_index(ci)
+        };
+        for op in &rule.operands {
+            let (Some(code), Some(status)) = (&op.code, Status::parse(&op.operand)) else {
                 continue;
             };
-            for op in &rule.operands {
-                let (Some(code), Some(status)) = (&op.code, Status::parse(&op.operand)) else {
+            let Some(expr) = &status.expr else { continue };
+            let mut operand_causes = Vec::new();
+            let truth = ctx.truth_of(&status, instance, &mut operand_causes);
+            let count = here
+                .iter()
+                .filter(|&&i| ctx.segments[i].component_str(ei, ci) == Some(code.as_str()))
+                .count();
+            for paket in expr.pakete() {
+                let below_min = count < paket.min && status.kind.is_receiver_checkable();
+                let above_max = paket.max.is_some_and(|max| count > max);
+                if !above_max && !below_min {
                     continue;
-                };
-                let Some(expr) = &status.expr else { continue };
-                let truth = ctx.truth_of(&status, instance);
-                let count = here
-                    .iter()
-                    .filter(|&&i| ctx.segments[i].component_str(ei, ci) == Some(code.as_str()))
-                    .count();
-                for paket in expr.pakete() {
-                    if ctx.paket_applies(&paket.id, instance) != Truth::True {
-                        continue;
-                    }
-                    let at = |issue: ValidationIssue| {
-                        issue
-                            .with_context_entry("pid", pid.to_owned())
-                            .with_context_entry("nr", layout.nr.clone())
-                            .with_context_entry("de", el.id.clone())
-                            .with_segment(layout.tag.clone())
-                            .with_element_index(ei)
-                            .with_component_index(ci)
-                    };
-                    let where_ = in_group(ctx.structure, ctx.res.instances[scope].node);
-                    if let Some(max) = paket.max
-                        && count > max
-                    {
-                        issues.push(at(ValidationIssue::new(
+                }
+                let mut unresolved = Vec::new();
+                let mut package_causes = Vec::new();
+                let applies = ctx.paket_applies(&paket.id, instance, &mut package_causes);
+                if applies != Truth::False && below_min && truth == Truth::Unknown {
+                    unresolved.extend_from_slice(&operand_causes);
+                }
+                if applies == Truth::Unknown && (above_max || (below_min && truth != Truth::False))
+                {
+                    unresolved.extend(package_causes);
+                }
+                if let Some(issue) = condition_advisory(unresolved, || {
+                    let bound = if below_min { "MIN" } else { "MAX" };
+                    format!(
+                        "AHB-{pid}-{}-{}-{}-PAKET-{}-{code}-{bound}",
+                        layout.nr, layout.tag, el.id, paket.id
+                    )
+                }) {
+                    issues.push(at(issue));
+                }
+                if applies != Truth::True {
+                    continue;
+                }
+                let where_ = in_group(ctx.structure, ctx.res.instances[scope].node);
+                if let Some(max) = paket.max
+                    && count > max
+                {
+                    issues.push(at(ValidationIssue::new(
                             ValidationSeverity::Error,
                             format!(
                                 "{} (Nr {}): DE {} „{}“ carries {code:?} {count} times{where_}; Paket {} of {pid} allows {max}",
@@ -1381,15 +1761,12 @@ fn paket_checks(
                             "AHB-{pid}-{}-{}-{}-PAKET-MAX",
                             layout.nr, layout.tag, el.id
                         ))));
-                    }
-                    // The minimum binds only where the operand itself does:
-                    // a Soll- or Kann-Operand is the sender's call (Kap. 6.5),
-                    // and one whose Voraussetzung fails states nothing.
-                    if count < paket.min
-                        && status.kind.is_receiver_checkable()
-                        && matches!(truth, Truth::True | Truth::Neutral)
-                    {
-                        issues.push(at(ValidationIssue::new(
+                }
+                // The minimum binds only where the operand itself does:
+                // a Soll- or Kann-Operand is the sender's call (Kap. 6.5),
+                // and one whose Voraussetzung fails states nothing.
+                if below_min && matches!(truth, Truth::True | Truth::Neutral) {
+                    issues.push(at(ValidationIssue::new(
                             ValidationSeverity::Error,
                             format!(
                                 "{} (Nr {}): DE {} „{}“ carries {code:?} {count} times{where_}; Paket {} of {pid} asks for {} — AHB operand {}",
@@ -1400,7 +1777,6 @@ fn paket_checks(
                             "AHB-{pid}-{}-{}-{}-PAKET-MIN",
                             layout.nr, layout.tag, el.id
                         ))));
-                    }
                 }
             }
         }
@@ -1456,11 +1832,19 @@ fn element_rules(
         };
         ruled.insert((ei, ci));
         let value = seg.component_str(ei, ci).unwrap_or("");
+        let mut causes = Vec::new();
         let (required, mut admitted, mut coded) =
             match (tag.as_str(), rule.de.as_str(), ctx.article_format) {
                 ("LIN", "7140", Some(_)) => (true, Vec::new(), false),
                 ("LIN", "7143", Some(format)) => (true, vec![format.qualifier().into()], true),
-                _ => operands(ctx, rule, instance),
+                _ => operands(
+                    ctx,
+                    rule,
+                    instance,
+                    el.uses_decision_code(),
+                    value,
+                    &mut causes,
+                ),
             };
         // An operand on the element rather than on its codes (`X` beside
         // `UNH` DE 0065) admits what the MIG's code list admits.
@@ -1481,6 +1865,28 @@ fn element_rules(
                 .with_element_index(ei)
                 .with_component_index(ci)
         };
+        if tag == "LIN"
+            && el.id == "7140"
+            && let Some(issue) = ctx.metering_article_issue(value, &mut causes, || {
+                format!("AHB-{pid}-{nr}-LIN-7140-CODE")
+            })
+        {
+            issues.push(at(issue));
+        }
+        let violations = format_violations(
+            ctx,
+            rule,
+            instance,
+            value,
+            positions.current(tag, &rule.de),
+            seg,
+            &mut causes,
+        );
+        if let Some(issue) =
+            condition_advisory(causes, || format!("AHB-{pid}-{nr}-{tag}-{}", el.id))
+        {
+            issues.push(at(issue));
+        }
         if value.is_empty() {
             if required {
                 issues.push(at(ValidationIssue::new(
@@ -1496,8 +1902,7 @@ fn element_rules(
             }
             continue;
         }
-        let ordinal = positions.current(tag, &rule.de);
-        for (cond, why) in format_violations(ctx, rule, instance, value, ordinal, seg) {
+        for (cond, why) in violations {
             issues.push(at(ValidationIssue::new(
                 ValidationSeverity::Warning,
                 format!(
@@ -1521,7 +1926,19 @@ fn element_rules(
         }
     }
     admit_composite_repetitions(af, layout, &mut ruled);
-    // A data element the column does not list is not to be used.
+    unlisted_elements(pid, layout, seg, index, &ruled, issues);
+}
+
+fn unlisted_elements(
+    pid: &str,
+    layout: &SegmentNode,
+    seg: &Segment<'_>,
+    index: usize,
+    ruled: &HashSet<(usize, usize)>,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let nr = &layout.nr;
+    let tag = &layout.tag;
     for (ei, ci, el) in layout.leaves() {
         if ruled.contains(&(ei, ci)) || el.status == "N" {
             continue;
@@ -1586,20 +2003,30 @@ fn operands(
     ctx: &Ctx<'_, '_>,
     rule: &ElementRule,
     instance: InstanceId,
+    decision_code: bool,
+    value: &str,
+    causes: &mut Causes,
 ) -> (bool, Vec<String>, bool) {
     let mut required = false;
     let mut admitted: Vec<String> = Vec::new();
     let mut coded = false;
+    let mut external_code = false;
+    let mut value_decided = false;
+    let mut uncoded_decided = false;
     for op in &rule.operands {
+        let relevant = value.is_empty() || op.code.as_deref().is_none_or(|c| c == value);
+        let start = causes.len();
         let Some(status) = Status::parse(&op.operand) else {
-            // Unreadable: admit, never require.
+            if relevant {
+                UnknownKind::Unreadable.record("", causes);
+            }
             if let Some(c) = &op.code {
                 coded = true;
                 admitted.push(c.clone());
             }
             continue;
         };
-        let truth = ctx.truth_of(&status, instance);
+        let truth = ctx.truth_of(&status, instance, causes);
         // A Qualifier/Code in a Paket states how often it is to be repeated in
         // its Paketmerkmal (Allgemeine Festlegungen 6.1d Kap. 6.9.2), which
         // `paket_checks` counts; `X [1P0..1]` admits the code without asking
@@ -1610,24 +2037,31 @@ fn operands(
             && status.kind.is_receiver_checkable()
             && matches!(truth, Truth::True | Truth::Neutral);
         let this_admitted = !(status.kind.is_receiver_checkable() && truth == Truth::False);
-        match &op.code {
-            Some(c) => {
-                coded = true;
-                if this_admitted {
-                    admitted.push(c.clone());
-                }
-                if this_required {
-                    required = true;
-                }
+        if !relevant || !status.kind.is_receiver_checkable() || (value.is_empty() && by_paket) {
+            causes.truncate(start);
+        }
+        if this_admitted && (truth != Truth::Unknown || !status.kind.is_receiver_checkable()) {
+            value_decided |= op.code.as_deref() == Some(value);
+            uncoded_decided |= op.code.is_none();
+        }
+        required |= this_required;
+        if let Some(code) = &op.code {
+            coded = true;
+            if this_admitted {
+                admitted.push(code.clone());
             }
-            None => {
-                if this_required {
-                    required = true;
-                }
-            }
+        } else {
+            // An unqualified Prüfschritt operand refers to the EBD named by this
+            // message (IFTSTA AHB 2.1, Kap. 6.4, p. 26, [103]/[153]).
+            external_code |= decision_code && this_required;
         }
     }
-    (required, admitted, coded)
+    if (value.is_empty() && required)
+        || (!value.is_empty() && (value_decided || external_code || (!coded && uncoded_decided)))
+    {
+        causes.clear();
+    }
+    (required, admitted, coded && !external_code)
 }
 
 /// The Formatbedingungen a place's column attaches to `value`, and how the
@@ -1643,8 +2077,12 @@ fn format_violations(
     value: &str,
     ordinal: Option<usize>,
     seg: &Segment<'_>,
+    causes: &mut Causes,
 ) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
+    if value.is_empty() {
+        return out;
+    }
     for op in &rule.operands {
         let Some(status) = Status::parse(&op.operand) else {
             continue;
@@ -1655,7 +2093,9 @@ fn format_violations(
         // A column whose Voraussetzung the message does not meet says nothing
         // about the value, and a `Soll`/`Kann` place is not the receiver's to
         // refuse.
-        if !status.kind.is_receiver_checkable() || ctx.truth_of(&status, instance) == Truth::False {
+        if !status.kind.is_receiver_checkable()
+            || ctx.truth_of(&status, instance, &mut Vec::new()) == Truth::False
+        {
             continue;
         }
         // A coded operand speaks for its own code: `X [950]` beside `Z16` is
@@ -1663,12 +2103,34 @@ fn format_violations(
         if op.code.as_deref().is_some_and(|c| c != value) {
             continue;
         }
+        if ctx.configuration_list.is_some()
+            && seg.is("CAV", "ZV4")
+            && rule.de == "7110"
+            && matches!(expr, Expr::Cond(id) if id == "40")
+        {
+            match ctx.product_value_detail(instance) {
+                Ok(ValueDetail::Required(ids)) => {
+                    for id in ids {
+                        if let formatbedingung::FormatVerdict::Violated(why) =
+                            formatbedingung::evaluate(id, value, ctx.decimal_mark)
+                        {
+                            out.push(((*id).to_owned(), why));
+                        }
+                    }
+                }
+                Ok(ValueDetail::NoValue) => {}
+                Err(kind) => causes.push((kind, "40".to_owned())),
+            }
+        }
         if let Some(format) = ctx.article_format
             && seg.tag == "LIN"
             && rule.de == "7140"
             && expr.cited().contains(&"941")
         {
-            out.extend(format.violation(value));
+            match format.violation(value, ctx.lists) {
+                Ok(violation) => out.extend(violation),
+                Err(condition) => causes.push((UnknownKind::MissingCodeList, condition.to_owned())),
+            }
             continue;
         }
         // REQOTE AHB 1.2 ch. 4.3: DE3155 selects which address rule applies
@@ -1849,7 +2311,10 @@ mod tests {
         // The cycle leaves both Pakete undecided, which never rejects: the
         // code that is there stays admitted and the one that is not is not
         // demanded.
-        assert!(cav_findings(&p, ONE_CAV).is_empty());
+        assert_eq!(
+            cav_findings(&p, ONE_CAV),
+            ["AHB-11111-00004-CAV-7111-CONDITION-UNKNOWN"]
+        );
     }
 
     #[test]

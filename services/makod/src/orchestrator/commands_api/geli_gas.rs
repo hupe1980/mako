@@ -459,6 +459,19 @@ async fn dispatch_geli_beendigung_zuordnung_anfragen(
         ))
     })?;
     let anmeldedatum = super::eog_stammdaten::stichtag(&body.process_date)?;
+    super::inquiry_origin(
+        state,
+        super::InquiryOrigin {
+            process_id: &body.anmeldung_process_id,
+            location: malo_id.as_str(),
+            new_supplier: &body.lfn_mp_id,
+            transaction: &body.anmeldung_vorgangsnummer,
+            requested_start: anmeldedatum,
+            received_at: eingang,
+        },
+        true,
+    )
+    .await?;
     let process_date = anmeldedatum
         .format(time::macros::format_description!("[year][month][day]"))
         .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
@@ -543,33 +556,16 @@ async fn dispatch_geli_beendigung_zuordnung_anfragen(
             .map(|due_at| (mako_geli_gas::LIEFERBEGINN_RESPONSE_WINDOW_LABEL, due_at))
             .into_iter()
             .collect();
-    // The Meldepflichten of SD Lieferbeginn the Anfrage shares its condition
-    // with, on the windows the catalogue states for the Anmeldung 44001. Only
-    // the Information runs from the Eingang; the Beendigung's day is the
-    // Bestätigung's, and the Aufhebung to a LFZ is left undecided by name.
-    for m in mako_fristen::meldung::meldepflichten_for(44_001) {
-        if mako_fristen::meldung::nicht_entschieden(
-            m,
-            44_001,
-            44_038,
-            "whether a LFZ is displaced is no fact this Anfrage or processd's decision holds",
-        ) {
-            continue;
-        }
-        if m.anchor != mako_fristen::meldung::MeldungAnchor::Eingang {
-            continue;
-        }
-        if let Some(label) = lieferbeginn::meldepflicht_label(m.pid) {
-            deadlines.push((
-                label,
-                m.due_at(
-                    eingang,
-                    anmeldedatum,
-                    mako_fristen::HolidayCalendar::BdewMaKo,
-                ),
-            ));
-        }
-    }
+    let information = mako_fristen::meldung::meldepflicht(44_001, 44_036)
+        .ok_or_else(|| DispatchError::InvalidPayload("missing Gas information deadline".into()))?;
+    deadlines.push((
+        lieferbeginn::MELDEPFLICHT_INFORMATION_LABEL,
+        information.due_at(
+            eingang,
+            anmeldedatum,
+            mako_fristen::HolidayCalendar::BdewMaKo,
+        ),
+    ));
 
     let workflow_id = WorkflowId::new(mako_geli_gas::WORKFLOW_NAME, latest_format_version());
     let process_id = spawn_process::<GeliGasSupplierChangeWorkflow>(
@@ -661,8 +657,7 @@ fn confirmed_end(
             "lfa_lieferende differs from the effective end of the released Gas inquiry".into(),
         ));
     }
-    let row = mako_fristen::meldung::meldepflichten_for(44_001)
-        .find(|m| m.pid == mako_geli_gas::lieferbeginn::BEENDIGUNG_PID)
+    let row = mako_fristen::meldung::meldepflicht(44_001, 44_037)
         .ok_or_else(|| DispatchError::InvalidPayload("missing 44037 dispatch window".into()))?;
     Ok(mako_geli_gas::lieferbeginn::BestaetigteBeendigung {
         lfa: inquiry.receiver.clone(),
@@ -1155,8 +1150,13 @@ pub(super) async fn dispatch_geli_gas_antwort(
         .transpose()?;
     let mut stammdaten = mako_engine::payload::Stammdaten::default();
     let mut bilanzierungsbeginn = None;
+    let mut future = Vec::new();
     if confirmation {
-        if let Some(committed) = &data.beendigung {
+        if matches!(
+            current.offen(),
+            mako_geli_gas::GasSupplierChangeState::AntwortGesendet { .. }
+                | mako_geli_gas::GasSupplierChangeState::Active(_)
+        ) {
             use mako_engine::event_store::EventStore as _;
             let stream = mako_engine::ids::StreamId::for_process(state.tenant_id, &parent_id);
             let events = state.store.load(&stream).await?;
@@ -1181,7 +1181,13 @@ pub(super) async fn dispatch_geli_gas_antwort(
                     ..
                 }) if code == antwort_code && tree == antwort_ebd && reason == bemerkung
             );
-            if matches && proposed.is_none_or(|d| committed["process_date"] == d.to_string()) {
+            if matches
+                && proposed.is_none_or(|d| {
+                    data.beendigung
+                        .as_ref()
+                        .is_some_and(|committed| committed["process_date"] == d.to_string())
+                })
+            {
                 return Ok(DispatchOutcome::Dispatched {
                     process_id: parent_id,
                 });
@@ -1194,13 +1200,36 @@ pub(super) async fn dispatch_geli_gas_antwort(
             data.vorgang.gas_anmeldung.as_deref().ok_or_else(|| {
                 DispatchError::InvalidPayload("missing LF facts from 44001".into())
             })?;
-        if original.befristet {
-            return Err(DispatchError::InvalidPayload(
-                "a fixed-term Gas confirmation requires the contractual and balancing end dates"
-                    .into(),
-            ));
-        }
         let start = super::eog_stammdaten::stichtag(&data.process_date)?;
+        let exclusive_end = original
+            .fixed_term
+            .as_ref()
+            .map(|t| super::eog_stammdaten::stichtag(&t.end))
+            .transpose()?;
+        if let Some(end) = exclusive_end {
+            let last = end
+                .previous_day()
+                .filter(|day| *day >= start)
+                .ok_or_else(|| {
+                    DispatchError::InvalidPayload(
+                        "the Gas supply term must end after it starts".into(),
+                    )
+                })?;
+            let end_data = super::eog_stammdaten::lesen(state, malo_id.as_str(), last).await?;
+            if end_data.malo_id != malo_id.as_str()
+                || end_data.stichtag != last
+                || end_data
+                    .bilanzierung
+                    .as_ref()
+                    .and_then(|b| b.prognosegrundlage)
+                    != Some(rubo4e::current::Prognosegrundlage::Werte)
+            {
+                return Err(DispatchError::InvalidPayload(
+                    "the Gas balancing end requires hourly balancing on the final supplied day"
+                        .into(),
+                ));
+            }
+        }
         let record = super::eog_stammdaten::lesen(state, malo_id.as_str(), start).await?;
         stammdaten = super::eog_stammdaten::gas_44002(
             &record,
@@ -1209,6 +1238,20 @@ pub(super) async fn dispatch_geli_gas_antwort(
             &identity.workflow_id.format_version,
         )?;
         // Hourly balancing starts on the Netznutzungsbeginn (AWH GeLi Gas 1.2, chapter 5.2, p. 121).
+        future = super::displaced_suppliers(
+            state,
+            malo_id.as_str(),
+            data.receiver.as_str(),
+            None,
+            start,
+            exclusive_end,
+        )
+        .await?;
+        if future.iter().any(|d| d.tranche) {
+            return Err(DispatchError::InvalidPayload(
+                "a displaced Gas assignment must name the Marktlokation".into(),
+            ));
+        }
         bilanzierungsbeginn = Some(start);
     }
     let inquiry = if confirmation {
@@ -1240,6 +1283,23 @@ pub(super) async fn dispatch_geli_gas_antwort(
                 }
                 None => None,
             };
+            let displacements = if future.is_empty() {
+                None
+            } else {
+                let sent = time::OffsetDateTime::now_utc();
+                let rule =
+                    mako_fristen::meldung::meldepflicht(44_001, 44_038).ok_or_else(|| {
+                        DispatchError::InvalidPayload("missing 44038 dispatch window".into())
+                    })?;
+                Some(mako_engine::lf_vorgang::DisplacedAssignments {
+                    assignments: future,
+                    due_at: rule.due_at(
+                        sent,
+                        mako_fristen::berlin_date(sent),
+                        mako_fristen::HolidayCalendar::BdewMaKo,
+                    ),
+                })
+            };
             let cmd = GasSupplierChangeCommand::SendAntwort {
                 bilanzierungsbeginn,
                 beendigung,
@@ -1248,6 +1308,7 @@ pub(super) async fn dispatch_geli_gas_antwort(
                 antwort_ebd: Some(antwort_ebd),
                 bemerkung,
                 obligations: vec![],
+                displacements,
                 stammdaten,
             };
             if confirmation {
@@ -1561,6 +1622,7 @@ pub(super) async fn dispatch_geli_eog_antwort(
                 antwort_ebd: Some(ebd.to_owned()),
                 bemerkung,
                 obligations: vec![],
+                displacements: None,
                 stammdaten,
             };
             let out = GeliGasSupplierChangeWorkflow::handle(current, cmd.clone())
@@ -1664,6 +1726,7 @@ async fn answer_gas_supplier_change(
             antwort_ebd: antwort_ebd.clone(),
             bemerkung: reason.clone(),
             obligations: vec![],
+            displacements: None,
             stammdaten: mako_engine::payload::Stammdaten::default(),
         }
     })
@@ -1740,6 +1803,27 @@ pub(super) fn cmd_geli_zuordnung_aufheben<'a>(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
 > {
+    if p.get("anmeldung_process_id").is_some() {
+        return Box::pin(async move {
+            use mako_engine::workflow::Workflow as _;
+            let (malo, id) = super::displacement_origin(p)?;
+            let identity =
+                find_correlated_identity(s, malo.as_str(), mako_geli_gas::WORKFLOW_NAME, Some(id))
+                    .await?;
+            dispatch_to_identity_in_version::<GeliGasSupplierChangeWorkflow, _>(
+                s,
+                identity,
+                |current, fv| {
+                    let cmd = GasSupplierChangeCommand::SendAufhebungen;
+                    let output = GeliGasSupplierChangeWorkflow::handle(current, cmd.clone())
+                        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+                    super::eog_stammdaten::refuse_what_the_gate_refuses(s, fv, &output.outbox)?;
+                    Ok(cmd)
+                },
+            )
+            .await
+        });
+    }
     Box::pin(dispatch_geli_zuordnungsmeldung(
         s,
         p,
@@ -1762,6 +1846,13 @@ async fn dispatch_geli_zuordnungsmeldung(
     let receiver = require_payload_str(payload, "empfaenger_mp_id")?;
     let transaktionsgrund = require_payload_str(payload, "transaktionsgrund")?;
 
+    if meldung == mako_geli_gas::zuordnungsmeldung::Zuordnungsmeldung::Aufhebung
+        && transaktionsgrund == "ZH0"
+    {
+        return Err(DispatchError::InvalidPayload(
+            "a Lieferbeginn 44038 (ZH0) requires its originating anmeldung_process_id".into(),
+        ));
+    }
     let domain_cmd = mako_geli_gas::zuordnungsmeldung::ZuordnungsmeldungCommand::Senden {
         meldung,
         sender: MarktpartnerCode::new(state.own_mp_id(&["GNB"], "")?),

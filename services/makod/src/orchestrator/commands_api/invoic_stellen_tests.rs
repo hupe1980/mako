@@ -41,7 +41,7 @@ async fn marktd() -> MarktdClient {
     )
 }
 
-async fn nb_state() -> CommandsApiState {
+pub(super) async fn nb_state() -> CommandsApiState {
     let store = mako_engine::store_slatedb::SlateDbStore::open_in_memory()
         .await
         .expect("open in-memory SlateDB");
@@ -429,4 +429,185 @@ async fn an_invoice_to_the_own_lf_opens_the_payers_process_beside_the_invoicers(
     assert_eq!(steller_side.len(), 1);
     assert_eq!(steller_side[0].process_id, steller);
     assert_eq!(steller_side[0].rolle.as_deref(), Some("NB"));
+}
+
+async fn refused_invoice() -> (CommandsApiState, rubo4e::current::Rechnung) {
+    use mako_engine::{
+        process::RunOptions,
+        types::{MarktpartnerCode, MessageRef, Pruefidentifikator},
+    };
+    let mut state = nb_state().await;
+    state.parties = Arc::new(
+        crate::party_registry::MpIdRegistry::from_config(&[crate::core::config::PartyConfig {
+            mp_id: NB.into(),
+            roles: vec!["MSB".into()],
+            primary: true,
+            agency: None,
+            as4: None,
+        }])
+        .unwrap(),
+    );
+    let mut invoice = crate::orchestrator::invoic_ausgang::fixtures::msb_rechnung();
+    invoice.faelligkeitsdatum = Some(mako_fristen::berlin_midnight(
+        mako_fristen::heute() + time::Duration::days(30),
+    ));
+    let mut command = payload(&invoice);
+    command.as_object_mut().unwrap().remove("preise_mp_id");
+    command
+        .as_object_mut()
+        .unwrap()
+        .remove("zugehoeriges_dokument");
+    command["payer_role"] = "NB".into();
+    command["rechnungstyp"] = "MSB".into();
+    let issue = dispatch_command(
+        &state,
+        mako_engine::envelope::Akteur::System,
+        "wim.msb-rechnung.stellen",
+        &command,
+    )
+    .await;
+    assert!(
+        matches!(issue, Ok(DispatchOutcome::Spawned { .. })),
+        "{issue:?}"
+    );
+    let invoice_ref = invoice.rechnungsnummer.clone().unwrap();
+    let key = crate::ingest_dispatcher::rechnungssteller_key(&invoice_ref);
+    let id = find_identity(&state, &key, mako_wim::invoic::WORKFLOW_NAME)
+        .await
+        .unwrap();
+    let process = mako_engine::process::Process::<WimInvoicWorkflow, _>::from_identity(
+        Arc::clone(&state.store),
+        id,
+    );
+    process
+        .run(
+            InvoicCommand::ReceiveRemadv {
+                pid: Pruefidentifikator::new(33003).unwrap(),
+                remadv_ref: MessageRef::new("REM-1"),
+                invoice_ref: MessageRef::new(invoice_ref.as_str()),
+                sender: MarktpartnerCode::new(LF),
+                recipient: MarktpartnerCode::new(NB),
+            },
+            RunOptions::system(),
+        )
+        .await
+        .unwrap();
+    (state, invoice)
+}
+
+/// fristen-and-deadlines/SR-032 — the deadline is discharged by the original issuer's validated COMDIS.
+#[tokio::test]
+async fn correctness_notice_uses_the_retained_invoice_and_refuses_invalid_input() {
+    let (state, invoice) = refused_invoice().await;
+    let invoice_ref = invoice.rechnungsnummer.unwrap();
+    let mut request = serde_json::json!({"invoice_ref": invoice_ref, "reason":"The agreed price applies.", "contact":"Messwesen", "contact_comm":"invalid"});
+    let name = "wim.mitteilung-rechnung-korrekt";
+    assert!(
+        dispatch_command(
+            &state,
+            mako_engine::envelope::Akteur::System,
+            name,
+            &request
+        )
+        .await
+        .is_err()
+    );
+    assert!(outbox(&state, "COMDIS").await.is_empty());
+    request["contact_comm"] = "messwesen@example.org".into();
+    let answer = dispatch_command(
+        &state,
+        mako_engine::envelope::Akteur::System,
+        name,
+        &request,
+    )
+    .await;
+    assert!(
+        matches!(answer, Ok(DispatchOutcome::Dispatched { .. })),
+        "{answer:?}"
+    );
+    let entries = outbox(&state, "COMDIS").await;
+    assert_eq!(entries.len(), 1);
+    let wire = wire_valid(&entries[0]);
+    for segment in [
+        "RFF+Z13:29001'",
+        "DOC+380+MSB-2026-0001'",
+        "MOA+9:3.69'",
+        "AJT+A99+E_0567'",
+        "FTX+ACB+++The agreed price applies.'",
+    ] {
+        assert!(wire.contains(segment), "{segment}: {wire}");
+    }
+    assert!(
+        dispatch_command(
+            &state,
+            mako_engine::envelope::Akteur::System,
+            name,
+            &request
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(outbox(&state, "COMDIS").await.len(), 1);
+}
+
+/// A validated reversal closes the original deadline in the same write as its 31004.
+#[tokio::test]
+async fn accepting_a_refusal_sends_one_cancellation_and_discharges_the_original() {
+    let (state, original) = refused_invoice().await;
+    let mut reversal = stornorechnung(&original);
+    let cancel = |r: &rubo4e::current::Rechnung| {
+        let mut p = payload(r);
+        p.as_object_mut().unwrap().remove("preise_mp_id");
+        p.as_object_mut().unwrap().remove("zugehoeriges_dokument");
+        p["original_rechnungsdatum"] = original
+            .rechnungsdatum
+            .unwrap()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap()
+            .into();
+        p["payer_role"] = "NB".into();
+        p["rechnungstyp"] = "MSB".into();
+        p
+    };
+    let dispatch = async |p: serde_json::Value| {
+        dispatch_command(
+            &state,
+            mako_engine::envelope::Akteur::System,
+            "wim.msb-rechnung.stellen",
+            &p,
+        )
+        .await
+    };
+    let mut wrong_date = cancel(&reversal);
+    wrong_date["original_rechnungsdatum"] = "2020-01-01T00:00:00Z".into();
+    assert!(dispatch(wrong_date).await.is_err());
+    let amount = reversal.zu_zahlen.clone();
+    reversal.zu_zahlen = original.zu_zahlen.clone();
+    assert!(dispatch(cancel(&reversal)).await.is_err());
+    reversal.zu_zahlen = amount;
+    let outcome = dispatch(cancel(&reversal)).await;
+    assert!(
+        matches!(outcome, Ok(DispatchOutcome::Dispatched { .. })),
+        "{outcome:?}"
+    );
+    assert!(dispatch(cancel(&reversal)).await.is_err());
+    let original_key = crate::ingest_dispatcher::rechnungssteller_key(
+        original.rechnungsnummer.as_deref().unwrap(),
+    );
+    let id = find_identity(&state, &original_key, mako_wim::invoic::WORKFLOW_NAME)
+        .await
+        .unwrap();
+    let process = mako_engine::process::Process::<WimInvoicWorkflow, _>::from_identity(
+        Arc::clone(&state.store),
+        id,
+    );
+    assert_eq!(process.state().await.unwrap().label(), "Cancelled");
+    assert!(outbox(&state, "COMDIS").await.is_empty());
+    let messages = outbox(&state, "INVOIC").await;
+    assert_eq!(messages.len(), 2);
+    assert!(
+        messages
+            .iter()
+            .any(|entry| wire_valid(entry).contains("RFF+OI:MSB-2026-0001'"))
+    );
 }

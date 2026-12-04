@@ -43,6 +43,10 @@ const RAW_STS_READERS: &[(&str, &str)] = &[
         "IFTSTA 21029–21031, AHB 2.1 Kap. 6.7: the single iMS SG15 group has C601 Z19 and a leg-specific C555",
     ),
     (
+        "suspension_status_report",
+        "IFTSTA 21039, AHB 2.1 ch. 7.2, pp. 45–47: the single CNI/SG15 report binds C601 Z37/Z38, C555 execution status and C556 EBD decision",
+    ),
+    (
         "iftsta_datenstatus",
         "IFTSTA `STS+Z04+A03:E_0026` — the IFTSTA MIG's Datenstatus rides C555 itself",
     ),

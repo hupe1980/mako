@@ -23,7 +23,16 @@ async fn state_for(own: &str, roles: &[&str]) -> CommandsApiState {
     CommandsApiState {
         tenant_id: TenantId::from_tenant(own),
         tenant: "stadtwerke-test".to_owned(),
-        parties: crate::party_registry::MpIdRegistry::single(own),
+        parties: Arc::new(
+            crate::party_registry::MpIdRegistry::from_config(&[crate::config::PartyConfig {
+                mp_id: own.to_owned(),
+                roles: vec![roles[0].to_owned()],
+                primary: true,
+                agency: None,
+                as4: None,
+            }])
+            .unwrap(),
+        ),
         configured_marktrollen: roles.iter().map(|r| (*r).to_owned()).collect(),
         max_body_bytes: 1_048_576,
         snapshot_interval: 100,
@@ -75,6 +84,10 @@ where
 // ── Anfrage Sperrung Strom (17116 → 19118 / 19119) ────────────────────────────
 
 async fn seed_anfrage_sperrung_strom(state: &CommandsApiState) {
+    seed_blocking_order(state, "SPERR-4711").await;
+}
+
+async fn seed_blocking_order(state: &CommandsApiState, document: &str) {
     use mako_gpke::sperrung_msb::{
         AnfrageSperrung, GpkeSperrungMsbWorkflow, SperrungMsbCommand, WORKFLOW_NAME,
     };
@@ -84,10 +97,11 @@ async fn seed_anfrage_sperrung_strom(state: &CommandsApiState) {
         SperrungMsbCommand::ReceiveAnfrage {
             pid: Pruefidentifikator::const_new(17116),
             anfrage: AnfrageSperrung {
+                content_digest: "test-order".into(),
                 netzbetreiber: MarktpartnerCode::new(NB_MP_ID),
                 msb: MarktpartnerCode::new(MSB_MP_ID),
                 malo: MaLo::new(MALO_ID),
-                dokumentennummer: "SPERR-4711".to_owned(),
+                dokumentennummer: document.to_owned(),
                 message_ref: MessageRef::new("UNH-17116"),
             },
             validation_passed: true,
@@ -127,6 +141,72 @@ async fn the_msb_answers_an_anfrage_sperrung_with_19118() {
     .await
     .expect("the process");
     assert!(current.is_terminal(), "{current:?}");
+}
+
+#[tokio::test]
+async fn a_blocking_answer_selects_one_open_addressed_order() {
+    let state = state_for(MSB_MP_ID, &["MSB"]).await;
+    let key = mako_markt::commands::GPKE_ANFRAGE_SPERRUNG_BEANTWORTEN;
+    let answer = |reference: Option<serde_json::Value>| {
+        let mut body = serde_json::json!({"malo_id":MALO_ID, "antwortcode":"A05"});
+        if let Some(reference) = reference {
+            body["market_reference"] = reference;
+        }
+        body
+    };
+    let send = async |body: serde_json::Value| {
+        dispatch_command(&state, mako_engine::envelope::Akteur::System, key, &body).await
+    };
+    assert!(
+        matches!(send(answer(None)).await, Err(DispatchError::MarketReferenceMismatch { ambiguous:false, candidates }) if candidates.is_empty())
+    );
+    seed_blocking_order(&state, "DOC-A").await;
+    seed_blocking_order(&state, "DOC-B").await;
+    let Err(DispatchError::MarketReferenceMismatch {
+        ambiguous: true,
+        candidates,
+    }) = send(answer(None)).await
+    else {
+        panic!("two open orders must be disambiguated")
+    };
+    assert_eq!(candidates.len(), 2);
+    let selected = candidates
+        .into_iter()
+        .find(|r| r.document == "DOC-B")
+        .unwrap();
+    let wire = serde_json::to_value(&selected).unwrap();
+    assert!(wire.get("transaction").is_none());
+    for (field, wrong) in [
+        ("/receiver/id", NB_MP_ID),
+        ("/sender/id", MSB_MP_ID),
+        ("/direction", "outbound"),
+        ("/document", "UNKNOWN"),
+    ] {
+        let mut wrong_ref = wire.clone();
+        *wrong_ref.pointer_mut(field).unwrap() = wrong.into();
+        assert!(matches!(
+            send(answer(Some(wrong_ref))).await,
+            Err(DispatchError::MarketReferenceMismatch {
+                ambiguous: false,
+                ..
+            })
+        ));
+    }
+    assert!(outbox(&state, "ORDRSP").await.is_empty());
+    send(answer(Some(wire.clone()))).await.unwrap();
+    assert_eq!(
+        outbox(&state, "ORDRSP").await[0].1["order_reference"],
+        "DOC-B"
+    );
+    assert!(matches!(
+        send(answer(Some(wire))).await,
+        Err(DispatchError::MarketReferenceMismatch {
+            ambiguous: false,
+            ..
+        })
+    ));
+    send(answer(None)).await.unwrap();
+    assert_eq!(outbox(&state, "ORDRSP").await.len(), 2);
 }
 
 /// An Ablehnung rides 19119 with the problem named; without it the door
@@ -187,13 +267,14 @@ async fn the_gmsb_answers_an_anfrage_sperrung_out_of_e_1001() {
     use mako_geli_gas::sperrung_msb::{
         AnfrageSperrungGas, GeliGasSperrungMsbWorkflow, SperrungMsbGasCommand, WORKFLOW_NAME,
     };
-    let state = state_for(GMSB_MP_ID, &["MSB"]).await;
+    let state = state_for(GMSB_MP_ID, &["GMSB"]).await;
     seed::<GeliGasSperrungMsbWorkflow>(
         &state,
         WORKFLOW_NAME,
         SperrungMsbGasCommand::ReceiveAnfrage {
             pid: Pruefidentifikator::const_new(17116),
             anfrage: AnfrageSperrungGas {
+                content_digest: "test-order".into(),
                 netzbetreiber: MarktpartnerCode::new(GNB_MP_ID),
                 msb: MarktpartnerCode::new(GMSB_MP_ID),
                 malo: MaLo::new(MALO_ID),
@@ -246,7 +327,10 @@ async fn seed_technik_auftrag(state: &CommandsApiState) {
                 empfaenger: MSB_MP_ID.to_owned(),
                 dokumentennummer: "TECH-4711".to_owned(),
                 beauftragung: BGM_DIREKTE_BEAUFTRAGUNG.to_owned(),
-                ausfuehrungsdatum: Some("202612312300".to_owned()),
+                requested_period: Some(mako_wim::technik_aenderung::ExecutionPeriod {
+                    first_day: time::macros::date!(2027 - 01 - 01),
+                    last_day: time::macros::date!(2027 - 01 - 01),
+                }),
             },
             validation_passed: true,
             validation_errors: vec![],
@@ -269,10 +353,9 @@ fn technik_antwort(besteller: &str, code: &str) -> serde_json::Value {
     })
 }
 
-/// An answered `AuftragEingegangen` reaches its end state: the MSB's 19005
-/// out of `E_0249` passes its profile and closes the process.
+/// fristen-and-deadlines/SR-033: the MSB settles the confirmed visit only after the addressed IFTSTA passes its profile.
 #[tokio::test]
-async fn an_answered_technik_auftrag_reaches_its_end_state() {
+async fn the_confirmed_technik_auftrag_remains_open_until_the_field_report() {
     let state = state_for(MSB_MP_ID, &["MSB"]).await;
     seed_technik_auftrag(&state).await;
     dispatch_command(
@@ -295,7 +378,32 @@ async fn an_answered_technik_auftrag_reaches_its_end_state() {
     )
     .await
     .expect("the process");
-    assert!(current.is_terminal(), "{current:?}");
+    assert!(!current.is_terminal(), "{current:?}");
+    let recorded_on = time::macros::date!(2027 - 01 - 08);
+    async fn send(
+        state: &CommandsApiState,
+        report: &serde_json::Value,
+        recorded_on: time::Date,
+    ) -> Result<super::DispatchOutcome, super::DispatchError> {
+        super::als(
+            mako_engine::envelope::Akteur::System,
+            super::msb_antworten::dispatch_wim_execution(state, report, recorded_on),
+        )
+        .await
+    }
+    let mut report = serde_json::json!({"absender_mp_id": NB_MP_ID, "dokumentennummer": "TECH-4711",
+        "field_report":"visit-6", "visit_on":"2027-01-01", "outcome":"SONSTIGES"});
+    assert!(send(&state, &report, recorded_on).await.is_err());
+    assert!(outbox(&state, "IFTSTA").await.is_empty());
+    report["detail"] = "Access restricted to an unsafe installation area".into();
+    send(&state, &report, recorded_on).await.unwrap();
+    let messages = outbox(&state, "IFTSTA").await;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].0, NB_MP_ID);
+    assert_eq!(messages[0].1["pid"], 21027);
+    assert_eq!(messages[0].1["antwort_codeliste"], "E_0286");
+    assert_eq!(messages[0].1["antwort_code"], "A99");
+    assert!(send(&state, &report, recorded_on).await.is_err());
 }
 
 /// The Frist Ablehnung `A01` of `E_0249` rides 19006; a code of the LF's tree
@@ -582,6 +690,7 @@ async fn seed_konfiguration_auftrag(state: &CommandsApiState, pid: u32, bgm: &st
         KonfigurationAenderungCommand::ReceiveAuftrag {
             pid: Pruefidentifikator::new(pid).expect("pid"),
             auftrag: EingangAuftrag {
+                assigned_supplier: None,
                 absender: MarktpartnerCode::new(NB_MP_ID),
                 empfaenger: MarktpartnerCode::new(MSB_MP_ID),
                 lokation: Some(MELO_ID.to_owned()),
@@ -784,6 +893,52 @@ fn skeleton_answering(pid: u32, sender: &str, receiver: &str, order_ref: &str) -
     format!("{}{order_ref}{}", &wire[..at], &wire[end..])
 }
 
+fn msbn_order_key(msba: &str, pid: u32, document: &str) -> String {
+    use mako_service::market_reference::Direction;
+
+    crate::orchestrator::market_reference::order(
+        Direction::Outbound,
+        (NB_MP_ID, "MSB"),
+        (msba, "MSB"),
+        document,
+        pid,
+    )
+    .key("")
+}
+
+async fn send_msbn_order(
+    state: &CommandsApiState,
+    pid: u32,
+    msba: &str,
+    document: &str,
+) -> Result<DispatchOutcome, DispatchError> {
+    use mako_markt::commands::{
+        WIM_GERAETEUEBERNAHME_BESTELLEN, WIM_GERAETEWECHSELABSICHT_ANZEIGEN,
+    };
+    let (command, mut body) = match pid {
+        17009 => (
+            WIM_GERAETEWECHSELABSICHT_ANZEIGEN,
+            serde_json::json!({
+                "melo_id": MELO_ID, "geraetewechseltermin": "2026-12-01",
+                "umfang": "Z58", "geraete": [{ "geraeteart": "ZD4", "geraetenummern": ["1ESY1161234567"] }],
+            }),
+        ),
+        17001 => (
+            WIM_GERAETEUEBERNAHME_BESTELLEN,
+            serde_json::json!({
+                "angebotsnummer": "QUO-1", "ausfuehrungsdatum": "2026-12-01",
+                "ansprechpartner": { "name": "Technik", "kommunikation": [{ "art": "telefon", "adresse": "+4922112345" }] },
+                "positionen": ["1"],
+            }),
+        ),
+        _ => panic!("unsupported test order {pid}"),
+    };
+    body["dokumentennummer"] = document.into();
+    body["msba_mp_id"] = msba.into();
+    body["sparte"] = "strom".into();
+    dispatch_command(state, mako_engine::envelope::Akteur::System, command, &body).await
+}
+
 /// The MSBN's Gerätewechselabsicht leaves an ORDERS 17009 that passes its
 /// profile, and the MSBA's 19016 echoing its `BGM` DE 1004 resumes the
 /// process and ends it Abgelehnt.
@@ -794,22 +949,9 @@ async fn the_msbn_sends_a_17009_and_a_19016_ends_it_abgelehnt() {
         MsbnState, WORKFLOW_NAME, WimGeraeteubernahmeMsbnWorkflow,
     };
     let state = state_for(NB_MP_ID, &["MSB"]).await;
-    dispatch_command(
-        &state,
-        mako_engine::envelope::Akteur::System,
-        mako_markt::commands::WIM_GERAETEWECHSELABSICHT_ANZEIGEN,
-        &serde_json::json!({
-            "msba_mp_id": MSB_MP_ID,
-            "melo_id": MELO_ID,
-            "geraetewechseltermin": "2026-12-01",
-            "umfang": "Z58",
-            "geraete": [{ "geraeteart": "ZD4", "geraetenummern": ["1ESY1161234567"] }],
-            "sparte": "strom",
-            "dokumentennummer": "GWA-4711",
-        }),
-    )
-    .await
-    .expect("the 17009 is sent");
+    send_msbn_order(&state, 17009, MSB_MP_ID, "GWA-4711")
+        .await
+        .expect("the 17009 is sent");
     let orders = outbox(&state, "ORDERS").await;
     assert_eq!(orders.len(), 1);
     assert_eq!(orders[0].1["pid"], 17_009);
@@ -831,10 +973,13 @@ async fn the_msbn_sends_a_17009_and_a_19016_ends_it_abgelehnt() {
         matches!(outcome, IngestOutcome::Dispatched { .. }),
         "{outcome:?}"
     );
-    let current =
-        current_state::<WimGeraeteubernahmeMsbnWorkflow>(&state, "GWA-4711", WORKFLOW_NAME)
-            .await
-            .expect("the process");
+    let current = current_state::<WimGeraeteubernahmeMsbnWorkflow>(
+        &state,
+        &msbn_order_key(MSB_MP_ID, 17009, "GWA-4711"),
+        WORKFLOW_NAME,
+    )
+    .await
+    .expect("the process");
     assert!(
         matches!(current, MsbnState::Abgelehnt { .. }),
         "{current:?}"
@@ -849,25 +994,9 @@ async fn the_msbn_orders_with_17001_and_a_19001_confirms_it() {
         MsbnState, WORKFLOW_NAME, WimGeraeteubernahmeMsbnWorkflow,
     };
     let state = state_for(NB_MP_ID, &["MSB"]).await;
-    dispatch_command(
-        &state,
-        mako_engine::envelope::Akteur::System,
-        mako_markt::commands::WIM_GERAETEUEBERNAHME_BESTELLEN,
-        &serde_json::json!({
-            "msba_mp_id": MSB_MP_ID,
-            "angebotsnummer": "QUO-1",
-            "ausfuehrungsdatum": "2026-12-01",
-            "ansprechpartner": {
-                "name": "Technik",
-                "kommunikation": [{ "art": "telefon", "adresse": "+4922112345" }],
-            },
-            "positionen": ["1"],
-            "sparte": "strom",
-            "dokumentennummer": "GUE-4711",
-        }),
-    )
-    .await
-    .expect("the 17001 is sent");
+    send_msbn_order(&state, 17001, MSB_MP_ID, "GUE-4711")
+        .await
+        .expect("the 17001 is sent");
     let msg =
         edi_energy::parse(skeleton_answering(19_001, MSB_MP_ID, NB_MP_ID, "GUE-4711").as_bytes())
             .expect("parses");
@@ -880,14 +1009,167 @@ async fn the_msbn_orders_with_17001_and_a_19001_confirms_it() {
     .dispatch(&msg, WORKFLOW_NAME, 19_001, time::OffsetDateTime::now_utc())
     .await
     .expect("dispatch");
-    let current =
-        current_state::<WimGeraeteubernahmeMsbnWorkflow>(&state, "GUE-4711", WORKFLOW_NAME)
-            .await
-            .expect("the process");
+    let current = current_state::<WimGeraeteubernahmeMsbnWorkflow>(
+        &state,
+        &msbn_order_key(MSB_MP_ID, 17001, "GUE-4711"),
+        WORKFLOW_NAME,
+    )
+    .await
+    .expect("the process");
     assert!(
         matches!(current, MsbnState::Bestaetigt { .. }),
         "{current:?}"
     );
+}
+
+/// ORDRSP AHB 1.1b chapters 4.9.2 and 4.10, pp. 43–48, identify the
+/// original by the header ON, both market parties and the order it answers.
+#[tokio::test]
+async fn the_msbn_matches_each_reply_to_the_order_it_sent_to_that_msba() {
+    use crate::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};
+    use edi_energy::EdiEnergyMessage as _;
+    use mako_wim::geraeteubernahme_msbn::WORKFLOW_NAME;
+
+    let state = state_for(NB_MP_ID, &["MSB"]).await;
+    let dispatcher = EdifactIngestDispatcher::new(
+        Arc::clone(&state.store),
+        state.snapshot_store.clone(),
+        100,
+        state.tenant_id,
+    );
+    let other = "9900777000002";
+    let document = "ORD-73";
+    let reply = |pid: u32, wire: String| {
+        let dispatcher = &dispatcher;
+        async move {
+            let msg = edi_energy::parse(wire.as_bytes()).expect("parses ORDRSP");
+            dispatcher
+                .dispatch(&msg, WORKFLOW_NAME, pid, time::OffsetDateTime::now_utc())
+                .await
+        }
+    };
+    let mut ids = Vec::new();
+    for (pid, msba) in [(17009, MSB_MP_ID), (17009, other), (17001, MSB_MP_ID)] {
+        let DispatchOutcome::Spawned { process_id } = send_msbn_order(&state, pid, msba, document)
+            .await
+            .expect("independent order")
+        else {
+            panic!("expected a new order")
+        };
+        ids.push(process_id);
+    }
+
+    let mut transport_ids = std::collections::BTreeSet::new();
+    for msg in state.store.pending_now(10).await.unwrap() {
+        let wire =
+            crate::orchestrator::edifact_renderer::render_to_wire_bytes(&msg, &state.parties)
+                .unwrap();
+        let edi_energy::AnyMessage::Orders(order) = edi_energy::parse(&wire.bytes).unwrap() else {
+            panic!("expected ORDERS")
+        };
+        assert_eq!(order.bgm().unwrap().document_id.as_deref(), Some(document));
+        assert!(transport_ids.insert(order.message_ref().to_owned()));
+    }
+    assert_eq!(transport_ids.len(), 3);
+
+    for (sender, receiver, original) in [
+        ("9900999000001", NB_MP_ID, document),
+        (MSB_MP_ID, other, document),
+        (MSB_MP_ID, NB_MP_ID, "ORD-74"),
+    ] {
+        let outcome = reply(19015, skeleton_answering(19015, sender, receiver, original))
+            .await
+            .expect("unmatched reply");
+        assert!(
+            matches!(
+                outcome,
+                IngestOutcome::Skipped {
+                    reason: "process_not_found",
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+    }
+    let valid = skeleton_answering(19015, MSB_MP_ID, NB_MP_ID, document);
+    for invalid in [
+        valid.replacen("RFF+ON:", "RFF+ACW:", 1),
+        valid.replacen("RFF+ON:", "RFF+ON:ORD-74'RFF+ON:", 1),
+    ] {
+        let msg = edi_energy::parse(invalid.as_bytes()).expect("parses ORDRSP");
+        let err = crate::orchestrator::adapters::wim_geraeteubernahme_msbn_registry()
+            .dispatch(&msg, &crate::ingest_dispatcher::detect_format_version(&msg))
+            .expect_err("requires one header ON");
+        assert!(err.to_string().contains("one SG1 RFF+ON"), "{err}");
+        let outcome = reply(19015, invalid).await;
+        assert!(
+            matches!(
+                outcome,
+                Err(_)
+                    | Ok(IngestOutcome::Skipped {
+                        reason: crate::ingest_dispatcher::SKIP_REFUSED_AT_DOOR,
+                        ..
+                    })
+            ),
+            "{outcome:?}"
+        );
+    }
+    for (pid, msba, expected) in [
+        (19015, other, ids[1]),
+        (19002, MSB_MP_ID, ids[2]),
+        (19016, MSB_MP_ID, ids[0]),
+    ] {
+        let wire = skeleton_answering(pid, msba, NB_MP_ID, document);
+        let outcome = reply(pid, wire.clone()).await.expect("addressed reply");
+        assert!(
+            matches!(outcome, IngestOutcome::Dispatched { process_id, .. } if process_id == expected),
+            "{outcome:?}"
+        );
+        use mako_engine::event_store::EventStore as _;
+        let history = state
+            .store
+            .load(&mako_engine::ids::StreamId::for_process(
+                state.tenant_id,
+                &expected,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(history.len(), 2);
+        let reference = crate::orchestrator::market_reference::received_order_event(&history[0])
+            .expect("sent order");
+        assert_eq!(reference.document, document);
+        assert_eq!(reference.receiver.id, msba);
+        assert_eq!(
+            reference.pruefidentifikator.as_deref(),
+            Some(if pid == 19002 { "17001" } else { "17009" })
+        );
+        assert_eq!(
+            crate::orchestrator::market_reference::received_order_event(&history[1]),
+            Some(reference)
+        );
+        let raw = edi_energy::parse(wire.as_bytes()).unwrap();
+        let trailer = wire.split('\'').find(|s| s.starts_with("UNT+")).unwrap();
+        let count = trailer.split('+').nth(1).unwrap();
+        let retry = wire
+            .replace(&format!("UNH+{}+", raw.message_ref()), "UNH+RETRY+")
+            .replace(trailer, &format!("UNT+{count}+RETRY"));
+        let outcome = reply(pid, retry).await.unwrap();
+        assert!(
+            matches!(outcome, IngestOutcome::Dispatched { process_id, .. } if process_id == expected),
+            "{outcome:?}"
+        );
+        let bgm = wire.split('\'').find(|s| s.starts_with("BGM+")).unwrap();
+        let mut elements: Vec<_> = bgm.split('+').collect();
+        elements[2] = "ANOTHER-ANSWER";
+        let err = reply(pid, wire.replacen(bgm, &elements.join("+"), 1))
+            .await
+            .expect_err("conflicting answer");
+        assert!(err.to_string().contains("different answer"), "{err}");
+    }
+    assert!(matches!(
+        send_msbn_order(&state, 17009, MSB_MP_ID, document).await,
+        Err(DispatchError::DuplicateProcess { .. })
+    ));
 }
 
 /// Render an outbox payload as the outbox worker does and hold it to the

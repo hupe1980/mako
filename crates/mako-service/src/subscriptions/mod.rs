@@ -10,8 +10,7 @@
 //!
 //! Delivery is [Standard Webhooks]: `webhook-id` the CloudEvent `id` (the key a
 //! receiver deduplicates on), a per-attempt `webhook-timestamp`, and one `v1,`
-//! signature per active secret. Deliveries of one ordering key (the event's
-//! `subject` unless the emitter named another, `outbox::enqueue_ordered`)
+//! signature per active secret. Deliveries with the same `partitionkey`
 //! reach an endpoint in commit order; other keys never wait. A `410 Gone`
 //! deactivates the endpoint. An endpoint registered through the API must be
 //! `https` and must not reach a loopback, private or link-local address —

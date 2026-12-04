@@ -66,9 +66,8 @@ async fn emit_obs_event(
     let source = mako_service::source("processd", &rt.tenant);
     let ce = match subject {
         Some(s) => mako_service::CloudEvent::new(source, ce_type, s, data),
-        None => {
-            mako_service::CloudEvent::new(source, ce_type, String::new(), data).without_subject()
-        }
+        None => mako_service::CloudEvent::new_subjectless(source, ce_type, data)
+            .with_partition_key(&rt.tenant),
     };
     // durable: re-derived until delivered — a deadline alert is stamped only
     // after delivery and the parity alert is recomputed every sweep.

@@ -322,6 +322,8 @@ async fn lf_timeout_is_a_frist_breach() {
 
 fn receive_sperrung_cmd(validation_passed: bool) -> GasSperrungNbCommand {
     GasSperrungNbCommand::ReceiveSperrung {
+        document_number: "ORD-1".into(),
+        content_digest: "digest".into(),
         pid: pid(17115),
         sender: MarktpartnerCode::new("4012345000023"),
         receiver: lf_gnb(),
@@ -521,6 +523,8 @@ async fn nb_domain_data_preserved_in_validation_passed() {
 
     p.run(
         GasSperrungNbCommand::ReceiveSperrung {
+            document_number: "ORD-1".into(),
+            content_digest: "digest".into(),
             pid: pid(17115),
             sender: sender.clone(),
             receiver: lf_gnb(),

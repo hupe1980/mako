@@ -4751,7 +4751,7 @@
     "11": "Wenn in diesem STS DE4405 = Z10",
     "12": "Wenn eine Störung festgestellt wurde, die durch den MSB behoben wurde.",
     "13": "Wenn DE2379 = 303",
-    "14": "Nur MP-ID aus Sparte",
+    "14": "Nur MP-ID aus Sparte Strom",
     "2": "Wenn SG7 STS+Z06+Z10+ZC1 vorhanden.",
     "3": "Wenn vorhanden.",
     "4": "Wenn MP-ID in SG2 NAD+MR in der Rolle NB",

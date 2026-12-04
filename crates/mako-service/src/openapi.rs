@@ -206,7 +206,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("openapi.json");
         let doc = document();
-        let mut text = serde_json::to_string_pretty(&doc).unwrap();
+        let mut text = serde_json::to_string_pretty(&serde_json::to_value(&doc).unwrap()).unwrap();
         text.push('\n');
         std::fs::write(&path, &text).unwrap();
         assert_committed(&doc, &path);

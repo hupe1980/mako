@@ -261,10 +261,12 @@ theme = "nord"
 internal_level = "error"
 external_level = "warn"
 # The demo listens on the reader's machine. check-links resolves published schema URLs against the local build inputs.
-skip_prefixes = ["http://localhost:5173", "http://localhost:8000", "https://hupe1980.github.io/mako/schemas/events/"]
+skip_prefixes = ["http://localhost:5173", "http://localhost:8000", "https://hupe1980.github.io/mako/schemas/events/v1/"]
 # PDF viewers resolve page fragments. The checker still verifies the documents' URLs.
 skip_anchor_prefixes = [
+    "https://www.bdew.de/media/documents/AWH-WiM-Gas_Version_2.0_20250804_final_1_dh7KDjj.pdf",
     "https://www.bdew-mako.de/api/downloadFile/",
+    "https://www.bdew-mako.de/pdf/BDEW_VKU_GEODE_FNBGas_AWH_GeLiGas_V1_2_20260326.pdf",
     "https://www.bundesnetzagentur.de/DE/Allgemeines/Presse/Amtsblatt/Einzeldownloads/Amtsblatt_26_19.pdf",
     "https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_GPKE_Teil2_Lesefassung.pdf",
     "https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_WiM_Teil1_Lesefassung_korr.pdf",

@@ -2058,19 +2058,19 @@ fn an_aufteilungsfaktor_is_not_a_percentage() {
 
     let faktor = Tranchengroesse {
         eigenschaft: Some(produkt::TRANCHE_AUFTEILUNGSFAKTOR.to_owned()),
-        wert: "40".to_owned(),
+        wert: None,
     };
     assert_eq!(faktor.prozent_wert(), None);
 
     let ohne = Tranchengroesse {
         eigenschaft: None,
-        wert: "40".to_owned(),
+        wert: Some("40".to_owned()),
     };
     assert_eq!(ohne.prozent_wert(), None);
 
     let prozent = Tranchengroesse {
         eigenschaft: Some(produkt::TRANCHE_PROZENTUALE_AUFTEILUNG.to_owned()),
-        wert: "40".to_owned(),
+        wert: Some("40".to_owned()),
     };
     assert_eq!(prozent.prozent_wert(), Some("40"));
 }

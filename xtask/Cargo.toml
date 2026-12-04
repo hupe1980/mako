@@ -10,6 +10,7 @@ hex.workspace = true
 mako-fristen = { workspace = true }
 # `check-referenzreihen` reads the Referenzreihen catalogue itself, so the guard
 # and the readers cannot disagree about what a series is.
+mako-events = { workspace = true }
 mako-markt = { workspace = true }
 # `setup` folds the daemons' `--check-config --json` reports with the very
 # checklist makod serves, so the terminal and the Desk cannot disagree.
@@ -23,6 +24,7 @@ serde_json = { workspace = true }
 toml = "0.8"
 # The MIG/AHB table readers match rows reconstructed from Poppler word coordinates.
 regex       = "1"
+syn = { version = "2", features = ["full", "visit"] }
 roxmltree   = "0.21"
 time        = { workspace = true }
 zip         = { version = "9", default-features = false, features = ["deflate"] }

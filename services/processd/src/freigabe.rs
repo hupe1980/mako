@@ -66,6 +66,30 @@ pub enum PendingDelivery {
     SupplierNotice,
 }
 
+/// The dated evidence for the GPKE Geschäftsvorfall 3 Information.
+#[derive(Debug, Clone, serde::Deserialize, Serialize, JsonSchema)]
+pub struct TrancheReview {
+    /// SG4 IDE+24 on the originating Anmeldung.
+    pub application_reference: Option<String>,
+    /// Requested Zuordnungsbeginn (German civil date).
+    #[schemars(extend("format" = "date"))]
+    pub effective_date: String,
+    /// Every confirmed appointment effective on that date.
+    pub assignments: Vec<TrancheShare>,
+}
+
+/// One supplier's specific effective assignment on the generating MaLo.
+#[derive(Debug, Clone, serde::Deserialize, Serialize, JsonSchema)]
+pub struct TrancheShare {
+    /// Incumbent supplier's market-partner ID.
+    pub supplier_id: String,
+    /// Named Tranche, when recorded by the NB.
+    pub tranche_id: Option<String>,
+    /// Exact percentage assigned on the requested date.
+    #[schemars(extend("format" = "decimal"))]
+    pub percentage: String,
+}
+
 /// One approval-queue entry, as a person deciding it sees it.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct Freigabe {
@@ -81,6 +105,9 @@ pub struct Freigabe {
     pub marktrolle: Option<String>,
     /// Why the entry needs a person, with the Antwortfrist it runs against.
     pub grund: String,
+    /// Original application and NB roster requiring manual market clarification.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tranche_review: Option<TrancheReview>,
     /// Held answer or escalation.
     pub art: FreigabeArt,
     /// The frozen answer of a held entry.
@@ -136,13 +163,11 @@ pub struct Freigabe {
 /// A fact a decision states beside its code, under the body key `feld`.
 #[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
 pub struct Fakt {
-    /// The decision body's key: `bilanzkreis`, `versorgungsart`,
-    /// `abrechnungsintervall_monate` or `enfg`.
+    /// The key of the field the decision body requires.
     pub feld: String,
     /// What it is, with the segment it rides.
     pub bezeichnung: String,
-    /// The values the segment admits; empty where the value is free text (a
-    /// Bilanzkreis is the LF's own code).
+    /// Allowed choices, empty for an operator-supplied value.
     pub werte: Vec<FaktWert>,
 }
 
@@ -155,10 +180,19 @@ pub struct FaktWert {
 }
 
 /// The facts `command` still needs over `frozen`, described for the view.
-fn fakten(command: Option<&str>, frozen: Option<&serde_json::Value>) -> Vec<Fakt> {
+fn fakten(pid: i32, command: Option<&str>, frozen: Option<&serde_json::Value>) -> Vec<Fakt> {
     let Some(command) = command else {
         return Vec::new();
     };
+    if crate::pg::approval::requires_assignment_data(pid, command)
+        && !frozen.is_some_and(|body| body["stammdaten"].is_object())
+    {
+        return vec![Fakt {
+            feld: "stammdaten".into(),
+            bezeichnung: "Stammdaten der Messlokation".into(),
+            werte: vec![],
+        }];
+    }
     fehlende_fakten(command, frozen)
         .into_iter()
         .map(|feld| {
@@ -324,6 +358,7 @@ impl Freigabe {
     pub fn from_entry(entry: &ApprovalQueueEntry) -> Self {
         let art = Self::art_von(entry);
         let antwort = Self::held_answer(entry);
+        let approve_command = entry.decision_command(true).ok().flatten();
         Self {
             id: entry.id.to_string(),
             process_id: entry.process_id.to_string(),
@@ -331,11 +366,10 @@ impl Freigabe {
             malo_id: entry.malo_id.clone(),
             marktrolle: entry.marktrolle.clone(),
             grund: entry.reason.clone(),
+            tranche_review: entry.tranche_review.clone(),
             art,
             antwort,
-            codes_freigeben: entry
-                .approve_command
-                .as_ref()
+            codes_freigeben: approve_command
                 .and_then(|_| erwarteter_code(entry, true))
                 .and_then(|(tree, cluster)| auswahl(tree, cluster)),
             codes_ablehnen: entry
@@ -343,15 +377,13 @@ impl Freigabe {
                 .as_ref()
                 .and_then(|_| erwarteter_code(entry, false))
                 .and_then(|(tree, cluster)| auswahl(tree, cluster)),
-            fakten_freigeben: fakten(
-                entry.approve_command.as_deref(),
-                entry.answer_payload.as_ref(),
-            ),
+            fakten_freigeben: fakten(entry.pid, approve_command, entry.answer_payload.as_ref()),
             fakten_ablehnen: fakten(
+                entry.pid,
                 entry.reject_command.as_deref(),
                 entry.reject_payload.as_ref(),
             ),
-            kann_freigeben: entry.approve_command.is_some(),
+            kann_freigeben: approve_command.is_some(),
             kann_ablehnen: entry.reject_command.is_some(),
             pending_delivery: entry.dispatch_due_at.map(|_| {
                 if entry.confirmation_accepted_at.is_none() {

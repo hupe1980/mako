@@ -49,6 +49,14 @@ const NOT_QUEUED: &[(&str, &str)] = &[
         "a Meldepflicht: queued only as a follow-up with its body frozen",
     ),
     (
+        "GPKE_ZUORDNUNG_AUFHEBEN",
+        "sent automatically for the LFZs frozen on a confirmed Strom Anmeldung",
+    ),
+    (
+        "GELI_ZUORDNUNG_AUFHEBEN",
+        "sent automatically for the LFZs frozen on a confirmed Gas Anmeldung",
+    ),
+    (
         "GELI_ZUORDNUNG_INFORMIEREN",
         "a Meldepflicht: queued only as a follow-up with its body frozen",
     ),
@@ -167,9 +175,10 @@ fn constants_in(src: &str, prefix: &str, mask: &[bool]) -> Vec<(String, usize)> 
         .filter_map(|(at, _)| {
             let name: String = src[at + prefix.len()..]
                 .chars()
-                .take_while(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == '_')
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                 .collect();
-            (!name.is_empty()).then_some((name, at))
+            (!name.is_empty() && !name.bytes().any(|b| b.is_ascii_lowercase()))
+                .then_some((name, at))
         })
         .collect()
 }
@@ -198,6 +207,7 @@ pub const ANSWER_CONTRACTS: &[(&str, &[Pflichtfeld])] = {
     #[test]
     fn a_queued_command_without_a_contract_is_found() {
         let src = r#"
+use mako_markt::commands::AntwortMesslokation;
 fn enqueue() {
     let e = ApprovalQueueEntry::pending(a, b, c, d, e, f)
         .with_commands(

@@ -93,6 +93,8 @@ pub enum ErpEventType {
     AntwortfristAbgelaufen,
     /// A CONTRL syntax acknowledgement was received.
     ContrlReceived,
+    /// The addressed recipient's delivery evidence establishes the physical receipt time.
+    ProcessDelivered,
     /// A business answer arrived and follow-up work remains.
     ProcessAnswered,
     /// The process reached its terminal success state
@@ -168,6 +170,7 @@ impl ErpEventType {
             Self::AperakRejected { .. } => "aperak_rejected",
             Self::AntwortfristAbgelaufen => "antwortfrist_abgelaufen",
             Self::ContrlReceived => "contrl_received",
+            Self::ProcessDelivered => "process_delivered",
             Self::ProcessAnswered => "process_answered",
             Self::ProcessCompleted => "process_completed",
             Self::MaloIdentified => "malo_identified",

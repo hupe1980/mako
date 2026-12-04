@@ -10,7 +10,7 @@
     "license": {
       "name": "MIT OR Apache-2.0"
     },
-    "version": "0.49.0"
+    "version": "0.50.0"
   },
   "paths": {
     "/admin/malo/stats": {
@@ -449,13 +449,13 @@
             "description": "The incumbent notice awaits a verified confirmation receipt"
           },
           "422": {
-            "description": "Unknown command, missing marktrolle, missing or reused Idempotency-Key, or an invalid payload"
+            "description": "Unknown command, invalid command envelope or payload, or ESA consent denied"
           },
           "501": {
             "description": "Command registered but not dispatchable in this release"
           },
           "503": {
-            "description": "The idempotency record could not be read; retry"
+            "description": "Required market data or the idempotency record is unavailable, or an ESA withdrawal is pending"
           }
         },
         "security": [
@@ -1011,11 +1011,66 @@
       },
       "DeliveryKind": {
         "type": "string",
-        "description": "How a Lieferbeginn message reached its recipient.",
+        "description": "How a market message reached its recipient.",
         "enum": [
           "signed_as4",
           "local"
         ]
+      },
+      "DeliveryLeg": {
+        "type": "object",
+        "description": "First evidenced delivery of a message from the originating process.",
+        "required": [
+          "kind",
+          "pid",
+          "recipient",
+          "outbox_id",
+          "cause_event_id",
+          "message_id",
+          "received_at"
+        ],
+        "properties": {
+          "cause_event_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Sender event committed in the same transaction as the outbox entry."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DeliveryKind",
+            "description": "Source of the delivery evidence."
+          },
+          "message_id": {
+            "type": "string",
+            "description": "AS4 UserMessage ID or the local UNH message reference."
+          },
+          "outbox_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Sender’s durable outbox entry."
+          },
+          "pid": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Prüfidentifikator carried by the delivered message.",
+            "minimum": 0
+          },
+          "receipt_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Signed AS4 SignalMessage ID."
+          },
+          "received_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Signed signal timestamp or the local recipient’s physical receipt instant."
+          },
+          "recipient": {
+            "type": "string",
+            "description": "Receiving market participant."
+          }
+        }
       },
       "ErpCommand": {
         "type": "object",
@@ -1321,61 +1376,6 @@
           }
         }
       },
-      "LieferbeginnLeg": {
-        "type": "object",
-        "description": "First evidenced delivery of one message belonging to the originating Anmeldung.",
-        "required": [
-          "kind",
-          "pid",
-          "recipient",
-          "outbox_id",
-          "cause_event_id",
-          "message_id",
-          "received_at"
-        ],
-        "properties": {
-          "cause_event_id": {
-            "type": "string",
-            "format": "uuid",
-            "description": "Sender event committed in the same transaction as the outbox entry."
-          },
-          "kind": {
-            "$ref": "#/components/schemas/DeliveryKind",
-            "description": "Source of the delivery evidence."
-          },
-          "message_id": {
-            "type": "string",
-            "description": "AS4 UserMessage ID or the local UNH message reference."
-          },
-          "outbox_id": {
-            "type": "string",
-            "format": "uuid",
-            "description": "Sender’s durable outbox entry."
-          },
-          "pid": {
-            "type": "integer",
-            "format": "int32",
-            "description": "Prüfidentifikator carried by the delivered message.",
-            "minimum": 0
-          },
-          "receipt_id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Signed AS4 SignalMessage ID."
-          },
-          "received_at": {
-            "type": "string",
-            "format": "date-time",
-            "description": "Signed signal timestamp or the local recipient event’s commit timestamp."
-          },
-          "recipient": {
-            "type": "string",
-            "description": "Receiving market participant."
-          }
-        }
-      },
       "LieferbeginnReceipts": {
         "type": "object",
         "properties": {
@@ -1385,7 +1385,7 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/LieferbeginnLeg",
+                "$ref": "#/components/schemas/DeliveryLeg",
                 "description": "The applicant's receipt for 55002 or 55078."
               }
             ]
@@ -1396,7 +1396,7 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/LieferbeginnLeg",
+                "$ref": "#/components/schemas/DeliveryLeg",
                 "description": "The incumbent's receipt for 55037."
               }
             ]

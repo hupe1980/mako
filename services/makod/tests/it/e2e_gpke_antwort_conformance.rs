@@ -139,7 +139,110 @@ fn render_and_validate(payload: serde_json::Value) -> String {
     wire
 }
 
-/// 55002 — Bestätigung Anmeldung verbrauchende MaLo, the NB STP demo's output.
+/// UTILMD AHB Strom 2.2, chap. 8.2, pp. 65–66.
+#[test]
+fn a_bounded_confirmation_restates_both_the_end_and_its_reason() {
+    let mut payload = antwort_payload(55_002, true);
+    payload["fixed_term"] = serde_json::json!({"end":"20261101","reason":"E03"});
+    let wire = render_and_validate(payload);
+    assert!(wire.contains("DTM+93:202610312300?+00:303"), "{wire}");
+    assert!(wire.contains("STS+7++E01+ZW7+E03"), "{wire}");
+}
+
+/// UTILMD AHB Strom 2.2, chap. 8.3, pp. 84, 86, 92–93.
+#[test]
+fn the_dated_tranche_confirmation_renders_the_parent_id_and_exact_share() {
+    use mako_engine::{
+        types::{MaLo, MarktpartnerCode, MessageRef, Pruefidentifikator},
+        workflow::Workflow,
+    };
+    use mako_gpke::{
+        GpkeSupplierChangeWorkflow, SupplierChangeCommand, SupplierChangeEvent, SupplierChangeState,
+    };
+    let tranche_id = "10001234558";
+    for case in ["ZW1", "ZW2"] {
+        let state = [
+            SupplierChangeEvent::Initiated {
+                location_id: MaLo::new(if case == "ZW1" { tranche_id } else { MALO }),
+                new_supplier: MarktpartnerCode::new(LFN),
+                grid_operator: MarktpartnerCode::new(NB),
+                document_date: "20261001".into(),
+                fixed_term: None,
+                process_date: "20261101".into(),
+                transaktionsgrund: Some("E03".into()),
+                transaktionsgrund_ergaenzung: Some(case.into()),
+                tranchengroesse_prozent: (case == "ZW2").then(|| "37.50".into()),
+                message_ref: MessageRef::new("MSG1"),
+                vorgangsnummer: "VORGANG1".into(),
+                produktpaket_id: Some("1".into()),
+                pruefidentifikator: Pruefidentifikator::const_new(55_077),
+            },
+            SupplierChangeEvent::ValidationPassed {
+                message_ref: MessageRef::new("MSG1"),
+            },
+        ]
+        .iter()
+        .fold(
+            SupplierChangeState::default(),
+            GpkeSupplierChangeWorkflow::apply,
+        );
+        let send = |antwort| {
+            GpkeSupplierChangeWorkflow::handle(
+                &state,
+                SupplierChangeCommand::SendAntwort {
+                    antwort,
+                    obligations: vec![],
+                    displacements: None,
+                    lfa_lieferende: None,
+                },
+            )
+        };
+        let mut answer = mako_gpke::LfAntwort::zustimmung("A58", "E_0623").with_messlokation(
+            MELO,
+            mako_gpke::ZugeordneterMsb {
+                mp_id: MSB.into(),
+                rolle: "Z39".into(),
+                grundlage: "Z19".into(),
+                gmsb_mp_id: MSB.into(),
+            },
+        );
+        assert!(send(answer.clone()).is_err());
+        answer.tranche = Some(Box::new(mako_gpke::wechselprozesse::ConfirmedTranche {
+            parent: MaLo::new(MALO),
+            tranche: mako_gpke::NeuanlageTranche {
+                tranche_id: MaLo::new(tranche_id),
+                basis: "ZD1".into(),
+                prozent: Some("37.5".into()),
+            },
+        }));
+        if case == "ZW2" {
+            let mut changed = answer.clone();
+            changed.tranche.as_mut().unwrap().tranche.prozent = Some("38".into());
+            assert!(send(changed).is_err());
+        }
+        let output = send(answer).unwrap();
+        let payload = output
+            .outbox
+            .iter()
+            .find(|msg| msg.message_type.as_ref() == "UTILMD")
+            .unwrap();
+        let wire = render_and_validate(payload.payload.clone());
+        for segment in [
+            format!("LOC+Z16+{MALO}"),
+            format!("LOC+Z21+{tranche_id}"),
+            "SEQ+Z15".into(),
+            "CCI+Z37++ZD1".into(),
+        ] {
+            assert!(wire.contains(&segment), "{segment}: {wire}");
+        }
+        assert!(
+            wire.contains("QTY+11:37.5:P1") || wire.contains("QTY+11:37,5:P1"),
+            "{wire}"
+        );
+    }
+}
+
+/// 55002 — Bestätigung Anmeldung verbrauchende MaLo.
 #[test]
 fn bestaetigung_anmeldung_passes_the_ahb() {
     let wire = render_and_validate(antwort_payload(55002, true));

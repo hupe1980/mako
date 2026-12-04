@@ -1,9 +1,7 @@
 //! Turning an inbound `de.mako.engine.process.initiated` into a work order.
 //!
-//! `makod` spawns the NB-role `gpke-sperrung` workflow when an ORDERS 17115 or
-//! 17117 arrives over AS4, and announces it as `de.mako.engine.process.initiated` with
-//! the Prüfidentifikator in the `makopid` CloudEvents extension. This module
-//! maps that announcement onto a row the field team can work from.
+//! A qualified 17115/17117 announcement supplies the original process UUID,
+//! MaLo, ordering LF and execution instructions for the field team.
 
 use crate::sperr::model::{Arbeitszeit, OrderType};
 use crate::sperr::pg::{CreateOrderRequest, Treffpunkt};
@@ -54,25 +52,40 @@ fn parse_order(
         .and_then(|s| uuid::Uuid::parse_str(s).ok())
         .ok_or("the market order requires its process UUID as subject")?;
 
+    let ausfuehrung_am = date_at(data, "ausfuehrung_am")?;
+    let fruehestens_am = date_at(data, "fruehestens_am")?;
+    let arbeitszeit = match data
+        .get("arbeitszeit")
+        .filter(|v| !v.is_null())
+        .map(serde_json::Value::as_str)
+    {
+        Some(Some("Z53" | "innerhalb")) => Some(Arbeitszeit::Innerhalb),
+        Some(Some("Z54" | "auch_ausserhalb")) => Some(Arbeitszeit::AuchAusserhalb),
+        Some(_) => return Err("invalid arbeitszeit on market order"),
+        None => None,
+    };
+    match order_type {
+        OrderType::Sperrung
+            if (ausfuehrung_am.is_some() == fruehestens_am.is_some()) || arbeitszeit.is_some() =>
+        {
+            return Err("17115 requires exactly one execution date");
+        }
+        OrderType::Entsperrung
+            if ausfuehrung_am.is_some() || fruehestens_am.is_some() || arbeitszeit.is_none() =>
+        {
+            return Err("17117 requires restoration hours");
+        }
+        _ => {}
+    }
     let treffpunkt = data.get("treffpunkt");
     Ok(CreateOrderRequest {
         malo_id,
         lf_mp_id,
         order_type,
         process_id: Some(process_id.to_string()),
-        // DTM+203 / DTM+469. Kept apart rather than folded into one
-        // `planned_date`: "carry this out on the 3rd" and "carry this out as
-        // soon as you can, but not before the 3rd" are different instructions,
-        // and only the first is a date the field team must hit.
-        ausfuehrung_am: date_at(data, "ausfuehrung_am")?,
-        fruehestens_am: date_at(data, "fruehestens_am")?,
-        arbeitszeit: match str_at(data, "arbeitszeit").as_deref() {
-            // IMD 7081 — accepted as the EDIFACT code or the domain spelling,
-            // because the adapter may surface either.
-            Some("Z53" | "innerhalb") => Some(Arbeitszeit::Innerhalb),
-            Some("Z54" | "auch_ausserhalb") => Some(Arbeitszeit::AuchAusserhalb),
-            _ => None,
-        },
+        ausfuehrung_am,
+        fruehestens_am,
+        arbeitszeit,
         treffpunkt: treffpunkt.map_or_else(Treffpunkt::default, |t| Treffpunkt {
             hinweis: str_at(t, "hinweis"),
             strasse: str_at(t, "strasse"),
@@ -171,6 +184,29 @@ mod tests {
                 .expect("valid order");
         assert_eq!(req.order_type, OrderType::Entsperrung);
         assert_eq!(req.arbeitszeit, Some(Arbeitszeit::AuchAusserhalb));
+    }
+
+    #[test]
+    fn market_work_requires_the_timing_for_its_operation() {
+        for (pid, data) in [
+            (17115, serde_json::json!({})),
+            (
+                17115,
+                serde_json::json!({"ausfuehrung_am":"2026-09-01","fruehestens_am":"2026-09-02"}),
+            ),
+            (17117, serde_json::json!({})),
+            (17117, serde_json::json!({"arbeitszeit":"typo"})),
+            (
+                17117,
+                serde_json::json!({"arbeitszeit":"Z53","ausfuehrung_am":"2026-09-01"}),
+            ),
+        ] {
+            assert!(
+                order_from_process_initiated(&ce(pid, data))
+                    .unwrap()
+                    .is_err()
+            );
+        }
     }
 
     #[test]

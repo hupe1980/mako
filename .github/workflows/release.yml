@@ -1191,15 +1191,14 @@ jobs:
                       /usr/share/dotnet /opt/ghc /usr/local/share/powershell
           df -h /
 
-      # The test exits non-zero over budget; its output is kept either way,
-      # and the pack check refuses an over-budget figure.
+      # Both the totals and the named condition inventory must pass.
       - name: Fidelity, measured
         run: |
           mkdir -p evidence
           cargo test -p edi-energy --test it -- --nocapture --test-threads=1 \
             extraction_fidelity::condition_damage_stays_within_budget \
             extraction_fidelity::the_silent_permit_is_measured_per_pruefidentifikator \
-            > evidence/fidelity.log 2>&1 || true
+            > evidence/fidelity.log 2>&1 || { cat evidence/fidelity.log; exit 1; }
           grep -E 'distinct conditions|unreadable Voraussetzung' evidence/fidelity.log || true
 
       # Every operator policy setting with its default and the source of each

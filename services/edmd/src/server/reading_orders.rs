@@ -972,6 +972,7 @@ async fn emit_typed_tx<P: mako_service::EventPayload>(
 #[cfg(test)]
 pub(crate) fn event_schemas() -> Vec<(&'static str, serde_json::Value)> {
     vec![
+        mako_service::cloudevent::event_schema::<super::virtual_meter::FormulaRevision>(),
         mako_service::cloudevent::event_schema::<ReadingOrderCreated>(),
         mako_service::cloudevent::event_schema::<ReadingOrderCompleted>(),
         mako_service::cloudevent::event_schema::<ReadingOrderFailed>(),

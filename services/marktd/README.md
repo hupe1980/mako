@@ -16,6 +16,10 @@ records `makod`'s process events and fans them out; `processd` decides.
 | **Consumes** | `de.mako.engine.*` from `makod` at `[webhook] inbound_path` (HMAC) |
 | **Depends on** | makod |
 
+A signed Anmeldung retains its original receipt time. The supply view lists unresolved applications in `unmeasured_applications` until the NB assigns a share or decides the application.
+
+marktd matches signed edmd formula revisions and new MeLo/MSB assignments to the dated Lokationsbündel. Each owed formula and recipient is recorded for makod.
+
 ## Run
 
 ```bash
@@ -25,9 +29,11 @@ MARKTD_CONFIG=deploy/demo/marktd.toml cargo run -p marktd -- --check-config
 
 ## API
 
+`GET /api/v1/partners/{mp_id}` returns the tenant’s registered role, sector and recording time used for market-message validation. Registering an LF also queues the latest outstanding price sheet for each NB in the tenant.
+
 | Route | Purpose |
 |---|---|
-| `/api/v1/malos/{id}`, `/api/v1/versorgung/{malo_id}` | Marktlokation and its supply status (`?at=YYYY-MM-DD`) |
+| `/api/v1/malos/{id}`, `/api/v1/versorgung/{malo_id}` | Supply status on `?at=YYYY-MM-DD`; a Tranche’s dated parent on `?tranche_on=YYYY-MM-DD` |
 | `/api/v1/melos/{id}`, `/zaehler/{zaehler_id}`, `/geraete/{geraet_id}` | Messlokation and devices |
 | `/api/v1/partners`, `/nb-contracts`, `/msb-rahmenvertraege` | Counterparties and contracts |
 | `GET /api/v1/zuordnungsermaechtigungen/{lf_mp_id}` | Zuordnungsermächtigungen naming the LF (from UTILMD 55071/55072) |

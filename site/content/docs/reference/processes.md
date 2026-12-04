@@ -58,6 +58,7 @@ per PID). Saturdays, Sundays and public holidays are not Werktage; 24.12. and
 | **GPKE Abmeldung LF** | ⚡ | `mako-gpke` `gpke-lf-abmeldung` | UTILMD 55007 → 55008/55009; the NB's 55007 `BGM+Z90` (Nr. 3) resumes it by `RFF+TN` and ends it | 05:00 Uhr des 1. WT nach dem ÜT | BK6-24-174 Teil 2 Kap. 2.5.2.2 |
 | **GPKE Lieferende von NB an LF** (NB side) | ⚡ | `mako-gpke` `gpke-nb-lieferende` | UTILMD 55007 → 55008/55009; on silence 55007 `BGM+Z90`; on a Stilllegung 55611 to MSB/MSBZ and 55038 to the LFZ with the ending, 07:00 Uhr des 1. WT | LF's answer 05:00, Beendigung 05:00–06:00 Uhr des 1. WT nach dem ÜT | BK6-24-174 GPKE Teil 2 Kap. 2.5.2.2 Nr. 1–3, S. 60–62 |
 | **GPKE Ankündigung Zuordnung LF** | ⚡ | `mako-gpke` `gpke-ankuendigung-zuordnung-lf` | UTILMD 55607 → 55608/55609 | **15:00 Uhr am ÜT** (Zuordnungsbeginn in der Zukunft), sonst 15:00 Uhr des 1. WT | BK6-24-174 Teil 2 Kap. 2.4.2 |
+| **GPKE generation assignment (NB)** | ⚡ | `mako-gpke` `gpke-generation-assignment` | 55607 → 55608/55609. On silence, the NB sends 55607 `Z89`. Each confirmed incumbent Tranche receives 55037 after assignment | LF answer 15:00, assignment on silence by 16:00, notices by 17:00 on the applicable Werktag | GPKE Teil 2, chapters 2.4.2.3–5, pp. 44–53 |
 | **GPKE Sperrung/Entsperrung (NB)** | ⚡ | `mako-gpke` `gpke-sperrung` | ORDERS 17115/17117 → ORDRSP 19116/19117 | ORDRSP 1. WT nach dem ÜT · Ausführung 6 WT · IFTSTA 1 WT nach Abschluss | BK6-24-174 Teil 2 Kap. 3.5 |
 | **GPKE Sperrung/Entsperrung (LF-Sicht)** | ⚡ | `mako-gpke` `gpke-sperrung-lf` | ORDERS 17115/17117 (out) · ORDCHG 39000 (out) · ORDRSP 19116/19117 · 19128/19129 · IFTSTA 21039 | Vorlauf 6 WT (nicht termingebunden) / 12 WT (termingebunden) | BK6-24-174 Teil 2 Kap. 3.5 |
 | **GPKE Abrechnung (INVOIC)** | ⚡ | `mako-gpke` `gpke-abrechnung` | INVOIC 31001/31002/31005/31006; REMADV; COMDIS | zum Zahlungsziel (`SG8 DTM+265`) | BK6-24-174 Teil 2 Kap. 3.3 |
@@ -78,8 +79,9 @@ per PID). Saturdays, Sundays and public holidays are not Werktage; 24.12. and
 | **GPKE Zuordnungs-Meldungen** | ⚡ | `mako-gpke` `gpke-zuordnungsmeldung` | UTILMD 55036/55037/55038 | — Meldepflicht, **keine Antwortnachricht** (Sendefrist in `mako_fristen::meldung`) | BK6-24-174 Teil 2 |
 | **PARTIN Strom Kommunikationsdaten** | ⚡ | `mako-gpke` `gpke-partin` | PARTIN 37000–37006 | — | PARTIN AHB 1.0f |
 | **WiM MSB-Wechsel** | ⚡ 🔥 | `mako-wim` `wim-device-change` | UTILMD 55039/55042/55051/55168 resp. 44039/44042/44051/44168 (out+in) und ihre Antworten | 3/5/7/1 WT — see below | BK6-24-174 · AWH WiM Gas 2.0 |
+| **Verpflichtung des gMSB** | ⚡ 🔥 | `mako-wim` `wim-gmsb-commissioning` | 55168/44168 Aufforderung → 17009 or 35001 to the incumbent MSB | Fourth WT before the confirmed assignment end | WiM Strom Teil 1 ch. 2.5.2 pp. 38–39 · AWH WiM Gas 2.0 ch. 3.8.2 pp. 39–40 |
 | **WiM Geräteübernahme** | ⚡ 🔥 | `mako-wim` `wim-geraeteubernahme` (MSBA) · `wim-geraeteubernahme-msbn` (MSBN) | ORDERS 17001 · 17009 · ORDRSP 19001/19002 · 19015/19016 | 4 WT Angebot · 2 WT Bestellung · Gerätewechseltermin frühestens am 4. WT, Antwort 2 WT davor | BK6-24-174 Kap. 3.1.2 / 3.2.2 |
-| **WiM Abrechnung** | ⚡ 🔥 | `mako-wim` `wim-invoic` | INVOIC 31009 · 31003 · 31004 · REMADV 33001–33004 · COMDIS 29001 | zum Zahlungsziel; NB bei 31009: 4. WT davor | BK6-24-174 Kap. 3.6.3.8 / 3.7 / 6 |
+| **WiM Abrechnung** | ⚡ 🔥 | `mako-wim` `wim-invoic` | INVOIC 31009 · 31003 · 31004 · REMADV 33001–33004 · COMDIS 29001 | Zahlungsziel; NB iMS and ESA 31009 first REMADV: 4 WT before, MSB COMDIS: 2 WT before | WiM Teil 1 Kap. 3.6.3.8 / 3.7 / 6; Teil 2 Kap. 4.5.2 |
 | **WiM Rechnungsabwicklung MSB über LF** | ⚡ | `mako-wim` `wim-rechnungsabwicklung` | REQOTE 35002 → QUOTES 15002 · ORDERS 17005/17006 · ORDRSP 19009/19010 | 5 WT Angebot · **8 WT** Antwort/Beendigung | BK6-24-174 Kap. 3.6.3.4–3.6.3.7 |
 | **WiM Weiterverpflichtung** | ⚡🔥 | `mako-wim` `wim-weiterverpflichtung` | ORDERS 17002 → ORDRSP 19003/19004 | **1 WT** (MSBA antwortet) | BK6-24-174 |
 | **WiM INSRPT Störungsbehebung** | ⚡ 🔥 | `mako-wim` `wim-insrpt` | INSRPT 23001 · 23003/23004 · 23005 · 23008 · 23009 · 23011/23012 | 3/1 WT je Messtechnik · Ergebnisbericht 7/4/2 WT · Weiterleitung 1 WT | BK6-24-174 Anlage 2b Kap. 1.2 |
@@ -453,9 +455,14 @@ by the LF for UTILTS; the NB expects acknowledgement via CONTRL at transport lev
 
 | PID | Description | Sender → Empfänger |
 |---|---|---|
-| 25001 | Berechnungsformel | NB → LF |
+| 25001 | Berechnungsformel | NB → MSB or LF |
 | 25004 | Übermittlung Übersicht Zählzeitdefinitionen | NB/MSB → LF |
-| 25005–25010 | Weitere UTILTS-Varianten (Messwertparameter, etc.) | NB/MSB → LF |
+| 25005–25009 | Weitere UTILTS-Varianten (Messwertparameter, etc.) | NB/MSB → LF |
+| 25010 | Antwort auf Berechnungsformel | MSB → NB |
+
+The NB sends each MSB its formula via `gpke-berechnungsformel`. Its three-Werktag
+sender window starts at the assignment or known change. The MSB has five Werktage
+from transmission to answer (WiM Strom Teil 2 Kap. 2.3.2, steps 1–2, p. 18).
 
 The NB distributes Berechnungsformeln and Zählzeitdefinitionen to the
 connected suppliers, who store them for billing and pass them to the ERP.
@@ -541,7 +548,8 @@ process.
 | Kündigung MSB (neuer MSB initiiert) | MSBN → MSBA | **55039** · **44039** | 55040 · 44040 | 55041 · 44041 | **3 WT** | `mako-wim` ✅ |
 | Anmeldung MSB beim NB | MSBN → NB | **55042** · **44042** | 55043 · 44043 | 55044 · 44044 | **5 WT** | `mako-wim` ✅ |
 | Ende MSB (alter MSB → NB) | MSBA → NB | **55051** · **44051** | 55052 · 44052 | 55053 · 44053 | **7 WT** | `mako-wim` ✅ |
-| Verpflichtungsanfrage / Aufforderung | NB → gMSB | **55168** · **44168** | 55169 · 44169 | 55170 · 44170 | **1 WT** | `mako-wim` ✅ |
+| Verpflichtungsanfrage | NB → gMSB | **55168** · **44168** | 55169 · 44169 | 55170 · 44170 | **1 WT** | `mako-wim` ✅ |
+| Aufforderung zur Übernahme, BGM Z40 | NB → gMSB | **55168** · **44168** | Equipment change (17009) or takeover request (35001) | — | Fourth WT before the assignment end (WiM Teil 1 ch. 2.5.2, pp. 38–39; AWH WiM Gas 2.0 ch. 3.8.2, pp. 39–40) | `mako-wim` ✅ |
 
 The Gas Ablehnung der Verpflichtungsanfrage is **44170** (PID-Übersicht 4.0
 Lesefassung Stand 12.08.2026, Tabelle 1 Lfd. Nr. 39260, S. 76).
@@ -607,12 +615,17 @@ its code and, beside `Z07`, the Eigentümer.
 | WiM-Rechnung | MSB → NB / MSBN | INVOIC **31003** | Dienstleistungen im Messwesen (temporäre Fortführung, Geräteübernahme, Zwischen-/Kontrollablesung), beide Sparten | `mako-wim` ✅ |
 | Stornorechnung | wie die Ursprungsrechnung | INVOIC **31004** | Sparte-neutraler Storno | `mako-wim` ✅ |
 
-Die Antwort (REMADV 33001–33004) ist **zum Zahlungsziel** der Rechnung fällig
-(`SG8 DTM+265`), mit einer Ausnahme: den NB trifft bei der 31009 „Messstellen&shy;betrieb
-mit iMS gegenüber dem NB" der **4. WT vor** dem Zahlungsziel (Kap. 6.2 Nr. 2).
-Die COMDIS 29001, mit der der MSB eine abgelehnte Rechnung als korrekt bestätigt,
-ist bis zum **2. WT vor** dem Zahlungsziel fällig. Das Zahlungsziel selbst darf
-10 WT nach Empfang der Rechnung nicht unterschreiten.
+The Zahlungsziel must be at least ten Werktage after receipt of these
+31009 invoices (WiM Strom Teil 1 Kap. 6.2 Nr. 1, p. 88 and Teil 2 Kap. 4.5.2
+Nr. 1, p. 79). The NB's first REMADV for iMS Messstellenbetrieb and the ESA's first REMADV
+for its ordered service are due four Werktage before the invoice's Zahlungsziel.
+If the payer refuses, the MSB can answer with COMDIS 29001 by the second
+Werktag before that same date. The payer's second answer is due on the
+Zahlungsziel (WiM Teil 1 Kap. 6.2 Nr. 2–4, pp. 88–90 and Teil 2 Kap. 4.5.2
+Nr. 2–4, pp. 78–80). An issuer accepting the refusal sends a 31004 reversal
+referring to the original. This closes the notice window. The corrected invoice
+has its own Rechnungsnummer (WiM Teil 1 Kap. 6.2 Nr. 5, p. 90 and Teil 2
+Kap. 4.5.2 Nr. 5, p. 80).
 
 ### Rechnungsabwicklung MSB über LF
 

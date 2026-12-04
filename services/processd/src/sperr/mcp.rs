@@ -19,7 +19,7 @@
 //!
 //! | Prompt | Description |
 //! |---|---|
-//! | `execute-sperrung` | Confirming a field execution and its IFTSTA 21039 |
+//! | `execute-sperrung` | Recording a field execution and tracking its report to makod |
 //! | `iftsta-sweep`     | Finding and clearing outstanding Auftragsstatus messages |
 //!
 //! ## Deadlines
@@ -115,7 +115,7 @@ impl ProcessdMcpHandler {
     }
 
     #[tool(
-        description = "Get a single Sperrung/Entsperrung order by UUID. Returns execution timestamps, iftsta_ref (makod command ID), iftsta_dispatched_at, and associated ORDERS process_id.",
+        description = "Get a single Sperrung/Entsperrung order by UUID. Returns execution timestamps, iftsta_ref (makod process ID or local closure), iftsta_dispatched_at, and associated ORDERS process_id.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_sperr_order(
@@ -139,7 +139,7 @@ impl ProcessdMcpHandler {
     }
 
     #[tool(
-        description = "Aggregate counters: pending/executed/failed/cancelled; overdue_pending (past the date the Lieferant asked for) and frist_ueberschritten (past the 6-Werktage window of GPKE Teil 2 Kap. 3.5.1.2 Nr. 1 — the regulatory one); iftsta_outstanding (terminal orders whose IFTSTA 21039 has not reached the Lieferant, so their gpke-sperrung-lf process cannot close), iftsta_ueberfaellig (of those, past the 1-Werktag window after completion) and iftsta_stuck (its outbox command was dead-lettered, needs a human).",
+        description = "Aggregate counters: pending/executed/failed/cancelled; overdue_pending (past the date the Lieferant asked for) and frist_ueberschritten (past the 6-Werktage window of GPKE Teil 2 Kap. 3.5.1.2 Nr. 1 — the regulatory one); iftsta_outstanding (terminal orders awaiting command acceptance by makod), iftsta_ueberfaellig (of those, past the 1-Werktag window after completion) and iftsta_stuck (its outbox command was dead-lettered, needs a human).",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_sperr_stats(&self) -> Result<CallToolResult, McpError> {
@@ -162,14 +162,11 @@ impl ProcessdMcpHandler {
                     // command was dead-lettered.
                     "iftsta_ok": s.iftsta_stuck == 0,
                     "note": if s.iftsta_stuck > 0 {
-                        "ACTION REQUIRED: iftsta_stuck orders' IFTSTA commands were dead-lettered. \
-                         The Lieferant has not been told the outcome. Check whether the \
-                         makod gpke-sperrung process for each exists and is in \
-                         ValidationPassed."
+                        "Field reports are dead-lettered. Check each recorded process ID and the last error from makod."
                     } else if s.iftsta_outstanding > 0 {
-                        "IFTSTA dispatches in flight; the outbox is still delivering them."
+                        "Field reports await makod."
                     } else {
-                        "Every terminal order has been reported to its Lieferant."
+                        "No field reports await makod."
                     },
                 },
             }))
@@ -244,7 +241,7 @@ impl ProcessdMcpHandler {
 impl ProcessdMcpHandler {
     #[prompt(
         name = "execute-sperrung",
-        description = "Confirm a field execution and check that its IFTSTA 21039 went out"
+        description = "Record a field execution and check that makod accepted its report"
     )]
     async fn execute_sperrung_prompt(&self) -> Vec<PromptMessage> {
         vec![
@@ -254,69 +251,24 @@ impl ProcessdMcpHandler {
             ),
             PromptMessage::new_text(
                 Role::Assistant,
-                "**Confirming a Sperr-/Entsperrauftrag**\n\n\
-                 1. `list_due_orders` — find the order. Match `malo_id` and the \
-                    Treffpunkt against the field report.\n\
-                 2. `PUT /api/v1/sperr-orders/{id}/execute` with:\n\
-                    - `executed_at` — the actual execution time (RFC 3339). This \
-                      becomes `DTM+293 Fertigstellungsdatum`, which the AHB requires \
-                      to be at or before the message date, so a future value is \
-                      refused.\n\
-                    - `pruefschritt_code` — the EBD Prüfschritt code from the \
-                      \"erfolgreich\" cluster. `SG15 STS DE9013` is a **Muss**.\n\
-                    - `note` — the field reference, e.g. TW-2026-0714-001.\n\
-                 3. The response tells you what happened:\n\
-                    - `204` — recorded, and IFTSTA 21039 is with makod.\n\
-                    - `202` — recorded, but the dispatch failed. The order is in the \
-                      retry queue; the Lieferant does **not** know yet.\n\
-                 4. `get_sperr_order({id})` — `iftsta_dispatched_at` is set once the \
-                    Auftragsstatus is out.\n\n\
-                 **If it could not be carried out**, use `.../fail` with a `reason` \
-                 and a Prüfschritt code from the \"gescheitert\" cluster. That is not \
-                 an error path to avoid: the IFTSTA reports `Z13 gescheitert` and is \
-                 how the Lieferant learns *why* instead of waiting on a process that \
-                 never closes.",
+                "Find the order with `list_due_orders` and match its MaLo and Treffpunkt. Record a completed visit at `PUT /api/v1/sperr-orders/{id}/execute` with its actual RFC 3339 time, the matching EBD code and any field note. Use `/fail` for an unsuccessful visit and supply the reason. A 204 closes an operator-created order locally. A 202 body identifies a queued report, another attempt or a conflict after withdrawal. `get_sperr_order` shows when makod accepts a queued report.",
             ),
         ]
     }
 
     #[prompt(
         name = "iftsta-sweep",
-        description = "Find and clear Auftragsstatus messages that never reached the Lieferant"
+        description = "Find field reports awaiting delivery to makod"
     )]
     async fn iftsta_sweep_prompt(&self) -> Vec<PromptMessage> {
         vec![
             PromptMessage::new_text(
                 Role::User,
-                "Check whether every executed order has been reported to its Lieferant.",
+                "Check whether makod accepted each terminal field report.",
             ),
             PromptMessage::new_text(
                 Role::Assistant,
-                "**IFTSTA 21039 sweep**\n\n\
-                 **Step 1 — `get_sperr_stats`**\n\
-                 - `iftsta_stuck = 0`: nothing to do. Any `iftsta_outstanding` are \
-                   dispatches in flight; the outbox is delivering them.\n\
-                 - `iftsta_stuck > 0`: those orders' IFTSTA commands were dead-lettered. Each \
-                   one is a Lieferant who does not know what happened to their \
-                   Sperrauftrag, and a `gpke-sperrung-lf` process that cannot close.\n\n\
-                 **Step 2 — diagnose, do not re-run**\n\
-                 `list_sperr_orders(status=\"executed\")` and read `iftsta_last_error` \
-                 on the affected orders. A dispatch that failed eight times is almost \
-                 never transport: the usual cause is that the makod `gpke-sperrung` \
-                 process for that MaLo does not exist, or is not in `ValidationPassed` \
-                 — its `BestaetigueSperrung` command refuses any other state.\n\n\
-                 Check in makod whether the inbound ORDERS 17115/17117 spawned a \
-                 process for this MaLo at all. If it did not, the order reached this \
-                 queue by another route and there is no market correspondent to \
-                 report to.\n\n\
-                 **Step 3 — after the cause is fixed**\n\
-                 Requeue the order's dead-lettered command (`processd-sperr-iftsta-<id>` \
-                 in `event_outbox`) and the outbox worker delivers it again under the \
-                 same idempotency key.\n\n\
-                 **Do not** re-run `PUT .../execute`. The order is already terminal \
-                 and that route claims on `status = 'pending'`, so it returns 404 and \
-                 dispatches nothing.\n\n\
-                 **Output**: { outstanding: N, stuck: N, causes: [...], status: ok|action_required }",
+                "Use `get_sperr_stats` to count outstanding or dead-lettered field reports to makod. Read `iftsta_last_error` and the original process ID from `list_sperr_orders` or `get_sperr_order`. Check the addressed NB process and requeue the dead letter with its original idempotency key after resolving the cause.",
             ),
         ]
     }
@@ -329,11 +281,7 @@ pub(crate) fn instructions() -> &'static str {
              Read-only: creating, executing and cancelling orders are REST \
              operations, because each has a physical or market effect.\n\n\
              ## What this queue does\n\
-             An ORDERS 17115 (Sperrauftrag) or 17117 (Entsperrauftrag) from a \
-             Lieferant becomes a job for the field team; the outcome goes back as \
-             IFTSTA 21039 (Auftragsstatus Sperren `STS+Z37` / Entsperren `STS+Z38`, \
-             `Z14 erfolgreich` or `Z13 gescheitert`). Without that message the LF's \
-             gpke-sperrung-lf process never terminates.\n\n\
+             Work orders record a Sperrung or Entsperrung. A market-linked field report is queued to makod. Its dispatch timestamp records command acceptance.\n\n\
              ## Tools (4)\n\
              - `list_sperr_orders(status, malo_id, due, limit)` — the queue\n\
              - `get_sperr_order(id)` — one order, with ORDERS provenance and IFTSTA state\n\
@@ -348,6 +296,6 @@ pub(crate) fn instructions() -> &'static str {
              **6 Werktagen nach dem frühestmöglichen Sperrtermin**, then reports \
              via IFTSTA **am 1. Werktag nach Abschluss**. The Sperrtermin itself \
              comes from the Lieferant's DTM+203 Ausführungsdatum (fixed) or \
-             DTM+469 frühestes Startdatum (earliest), and each Auftrag allows \
-             **two Sperrversuche**."
+             DTM+469 frühestes Startdatum (earliest). A Sperrauftrag allows at most two attempts. \
+             An Entsperrauftrag remains open for further visits as necessary."
 }

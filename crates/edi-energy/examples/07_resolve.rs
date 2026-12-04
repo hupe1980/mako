@@ -192,7 +192,11 @@ fn skeleton_sweep() -> Result<(), Box<dyn std::error::Error>> {
             let pid = af
                 .pid
                 .and_then(|p| edi_energy::Pruefidentifikator::new(p).ok());
-            let issues = profile.validate(&segs, pid);
+            let issues: Vec<_> = profile
+                .validate(&segs, pid)
+                .into_iter()
+                .filter(|i| i.severity != edifact::ValidationSeverity::Info)
+                .collect();
             checked += 1;
             let entry = by_type.entry(key.clone()).or_insert((0, 0));
             entry.0 += 1;

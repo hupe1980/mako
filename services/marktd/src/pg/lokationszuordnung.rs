@@ -112,6 +112,13 @@ impl PgLokationszuordnungRepository {
             .get("lokationsbuendelcode")
             .and_then(|v| v.as_str())
             .map(ToOwned::to_owned);
+        let mut tx = self.pool.begin().await.map_err(super::write_error)?;
+        super::formula::lock(&mut tx, tenant)
+            .await
+            .map_err(super::write_error)?;
+        let same:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lokationszuordnungen WHERE tenant=$1 AND von_id=$2 AND nach_id=$3 AND valid_from IS NOT DISTINCT FROM $4
+            AND valid_to IS NOT DISTINCT FROM $5 AND von_typ=$6 AND nach_typ=$7 AND lokationsbuendelcode IS NOT DISTINCT FROM $8)")
+            .bind(tenant).bind(von_id).bind(nach_id).bind(valid_from).bind(valid_to).bind(von_typ).bind(nach_typ).bind(&lokationsbuendelcode).fetch_one(&mut *tx).await.map_err(super::write_error)?;
         let id = if valid_from.is_none() {
             sqlx::query_scalar::<_, String>(
                 r"INSERT INTO lokationszuordnungen
@@ -135,7 +142,7 @@ impl PgLokationszuordnungRepository {
             .bind(valid_to)
             .bind(&lokationsbuendelcode)
             .bind(&data)
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *tx)
             .await
             .map_err(|e| MdmError::Internal(e.to_string()))?
         } else {
@@ -162,11 +169,18 @@ impl PgLokationszuordnungRepository {
             .bind(valid_to)
             .bind(&lokationsbuendelcode)
             .bind(&data)
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *tx)
             .await
             .map_err(|e| MdmError::Internal(e.to_string()))?
         };
 
+        if !same {
+            let at = valid_from.unwrap_or_else(mako_fristen::heute);
+            super::formula::topology_changed(&mut tx, tenant, &[von_id, nach_id], at)
+                .await
+                .map_err(super::write_error)?;
+        }
+        tx.commit().await.map_err(super::write_error)?;
         id.parse::<Uuid>()
             .map_err(|e| MdmError::Internal(e.to_string()))
     }
@@ -267,16 +281,31 @@ impl PgLokationszuordnungRepository {
         von_id: &str,
         nach_id: &str,
     ) -> Result<bool, MdmError> {
+        let mut tx = self.pool.begin().await.map_err(super::write_error)?;
+        super::formula::lock(&mut tx, tenant)
+            .await
+            .map_err(super::write_error)?;
         let rows_affected = sqlx::query(
             "DELETE FROM lokationszuordnungen WHERE tenant = $1 AND von_id = $2 AND nach_id = $3",
         )
         .bind(tenant)
         .bind(von_id)
         .bind(nach_id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| MdmError::Internal(e.to_string()))?
         .rows_affected();
+        if rows_affected > 0 {
+            super::formula::topology_changed(
+                &mut tx,
+                tenant,
+                &[von_id, nach_id],
+                mako_fristen::heute(),
+            )
+            .await
+            .map_err(super::write_error)?;
+        }
+        tx.commit().await.map_err(super::write_error)?;
         Ok(rows_affected > 0)
     }
 

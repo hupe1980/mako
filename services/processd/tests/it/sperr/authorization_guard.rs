@@ -129,7 +129,8 @@ fn every_handler_authenticates_and_authorizes() {
             .expect("handler found by the parser must be findable");
         let tail = &HANDLERS[start + 1..];
         let end = tail.find("\npub async fn ").map_or(tail.len(), |i| i + 1);
-        if !tail[..end].contains("cedar\n") && !tail[..end].contains("cedar.check(") {
+        let body: String = tail[..end].split_ascii_whitespace().collect();
+        if !body.contains("cedar.check(") {
             offenders.push(format!("{name}: authenticates but never authorizes"));
         }
     }

@@ -69,6 +69,7 @@ pub async fn mark_overdue_confirmations(
             }),
         )
         .without_subject()
+        .with_partition_key(tenant)
         .extension("tenantid", tenant.to_owned());
         crate::outbox::emit_tx(&mut tx, &event).await?;
     }

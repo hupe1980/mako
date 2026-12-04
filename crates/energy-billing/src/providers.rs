@@ -2236,7 +2236,7 @@ impl BillingProvider for WaterProvider {
                 .with_tag("abwasser");
                 pos.applicable_tax_rate = Some(abwasser_rate);
                 if public_law {
-                    pos = pos.with_out_of_scope();
+                    pos = pos.with_public_law_fee();
                 }
                 pos.trace.formula = format!(
                     "({} m³ Frischwasser − {} m³ Absetzungen) × {} EUR/m³",
@@ -2258,6 +2258,9 @@ impl BillingProvider for WaterProvider {
                 .with_tag("wasser")
                 .with_tag("abwasser");
                 pos.applicable_tax_rate = Some(Decimal::ZERO);
+                if public_law {
+                    pos = pos.with_public_law_fee();
+                }
                 positions.push(pos);
             }
         }
@@ -2279,7 +2282,7 @@ impl BillingProvider for WaterProvider {
             .with_tag("abwasser");
             pos.applicable_tax_rate = Some(abwasser_rate);
             if public_law {
-                pos = pos.with_out_of_scope();
+                pos = pos.with_public_law_fee();
             }
             pos.trace.formula =
                 format!("{flaeche} m² versiegelte Fläche × {nsw} EUR/m²/a × {months}/12 Monate");

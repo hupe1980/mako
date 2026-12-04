@@ -130,6 +130,9 @@ pub trait InvoicFamily: Send + Sync + 'static {
     /// recipient must settle or dispute before it fires.
     const DEADLINE_LABEL: &'static str;
 
+    /// All deadline labels owned by this family.
+    const DEADLINE_LABELS: &'static [&'static str] = &[Self::DEADLINE_LABEL];
+
     /// INVOIC Prüfidentifikatoren this family accepts, inbound and outbound.
     const INVOIC_PIDS: &'static [u32];
 
@@ -159,9 +162,179 @@ pub trait InvoicFamily: Send + Sync + 'static {
 
 // ── Data carried through the process ──────────────────────────────────────────
 
+/// Issuer response to a refused WiM MSB-Rechnung.
+pub const COMDIS_WINDOW_LABEL: &str = "wim-mitteilung-rechnung-korrekt";
+
+/// The payer's second REMADV following the MSB's COMDIS (WiM Teil 1 Kap. 6.2 Nr. 4, pp. 89–90;
+/// WiM Teil 2 Kap. 4.5.2 Nr. 4, p. 79).
+pub const SECOND_REMADV_LABEL: &str = "wim-second-remadv";
+
+/// Invoice reference and market participants carried in the COMDIS.
+#[derive(Clone, Debug)]
+pub struct InvoiceParties {
+    /// Original invoicer.
+    pub sender: MarktpartnerCode,
+    /// Original payer.
+    pub recipient: MarktpartnerCode,
+    /// BGM of the originally refused INVOIC.
+    pub invoice_ref: MessageRef,
+}
+
+/// The billed party named by the MSB settlement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum WimPayer {
+    /// Netzbetreiber, WiM Teil 1 Kap. 6.2.
+    Nb,
+    /// Energieserviceanbieter, WiM Teil 2 Kap. 4.5.2.
+    Esa,
+    /// Lieferant, WiM Teil 1 Kap. 3.6.3.8.2.
+    Lf,
+}
+
+/// Terms printed on the issued MSB-Rechnung (31009).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct WimInvoiceTerms {
+    /// Original DTM+137 value, repeated by the cancellation in DTM+171.
+    pub issued_dtm: String,
+    /// Role under which the payer is billed.
+    pub payer_role: WimPayer,
+    /// Zahlungsziel from SG8 DTM+265.
+    pub due_date: time::Date,
+    /// An invoice for a change of technology follows the AWH rather than WiM Kap. 6.
+    pub technology_change: bool,
+    /// Original EUR amount from MOA+9.
+    pub amount_due: rust_decimal::Decimal,
+}
+
+/// A complete 31004 and the original invoice facts its wire actually names.
+#[derive(Clone)]
+pub struct InvoiceCancellation {
+    original: MessageRef,
+    reference: MessageRef,
+    original_date: String,
+    amount: rust_decimal::Decimal,
+    message: mako_engine::payload::InvoicPayload,
+}
+
+impl InvoiceCancellation {
+    /// Validate one outbound Stornorechnung and read its correlation facts from the same message.
+    ///
+    /// # Errors
+    /// An incomplete, ambiguous or nonconforming cancellation cannot close an invoice.
+    #[must_use = "only a valid cancellation can be sent"]
+    pub fn from_wire(wire: String, profile: &edi_energy::Profile) -> Result<Self, WorkflowError> {
+        let invalid =
+            || WorkflowError::rejected("the cancellation must be one validated INVOIC 31004");
+        let segments = edifact::from_bytes(wire.as_bytes())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| invalid())?;
+        if profile.message_type() != edi_energy::MessageType::Invoic
+            || segments.first().is_none_or(|s| {
+                s.tag != "UNH"
+                    || s.component_str(1, 0) != Some("INVOIC")
+                    || s.component_str(1, 4) != Some(profile.release().as_str())
+            })
+            || segments.last().is_none_or(|s| s.tag != "UNT")
+            || segments
+                .iter()
+                .filter(|s| matches!(s.tag.as_ref(), "UNH" | "UNT" | "UNB" | "UNZ"))
+                .count()
+                != 2
+            || profile
+                .validate(&segments, edi_energy::Pruefidentifikator::new(31004).ok())
+                .iter()
+                .any(edi_energy::profile::validate::bars_sending)
+        {
+            return Err(invalid());
+        }
+        let field = |tag: &str, qualifier: &str, element: usize, component: usize| {
+            let mut matching = segments
+                .iter()
+                .filter(|s| s.tag == tag && s.component_str(0, 0) == Some(qualifier));
+            let value = matching
+                .next()?
+                .component_str(element, component)?
+                .to_owned();
+            (matching.next().is_none() && !value.is_empty()).then_some(value)
+        };
+        if field("RFF", "Z13", 0, 1).as_deref() != Some("31004") {
+            return Err(invalid());
+        }
+        let reference = field("BGM", "457", 1, 0).ok_or_else(invalid)?;
+        let original = field("RFF", "OI", 0, 1).ok_or_else(invalid)?;
+        let original_date = field("DTM", "171", 0, 1).ok_or_else(invalid)?;
+        let amount = field("MOA", "9", 0, 1)
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(invalid)?;
+        let sender = field("NAD", "MS", 1, 0).ok_or_else(invalid)?;
+        let receiver = field("NAD", "MR", 1, 0).ok_or_else(invalid)?;
+        if reference == original {
+            return Err(invalid());
+        }
+        drop(segments);
+        Ok(Self {
+            original: MessageRef::new(original),
+            reference: MessageRef::new(reference),
+            original_date,
+            amount,
+            message: mako_engine::payload::InvoicPayload {
+                sender,
+                receiver,
+                nachricht: wire,
+            },
+        })
+    }
+}
+
+impl WimInvoiceTerms {
+    /// The payer role and its correctness-notice EBD for the issued charge.
+    #[must_use]
+    pub fn correctness_tree(&self) -> Option<(&'static str, &'static str)> {
+        if self.technology_change {
+            return None;
+        }
+        match self.payer_role {
+            WimPayer::Nb => Some(("NB", mako_pruefung::codes::EBD_MSB_NICHT_ZAHLUNGSAVIS_NB)),
+            WimPayer::Esa => Some(("ESA", mako_pruefung::codes::EBD_ESA_NICHT_ZAHLUNGSAVIS)),
+            WimPayer::Lf => None,
+        }
+    }
+
+    fn correctness_due(&self) -> Result<Option<time::Date>, WorkflowError> {
+        use mako_fristen::vorlauf::{VorlaufShape, esa_comdis_spaetester_uet, vorlauf};
+        if self.technology_change {
+            return Ok(None);
+        }
+        let cal = mako_fristen::HolidayCalendar::BdewMaKo;
+        let due = match self.payer_role {
+            WimPayer::Lf => return Ok(None),
+            WimPayer::Esa => esa_comdis_spaetester_uet(self.due_date, cal),
+            WimPayer::Nb => {
+                vorlauf("wim.mitteilung-rechnung-korrekt").and_then(|row| match row.shape {
+                    VorlaufShape::LatestWerktageBefore(wt) => {
+                        mako_fristen::checked_sub_werktage(self.due_date, wt, cal)
+                    }
+                    _ => None,
+                })
+            }
+        };
+        due.map(Some)
+            .ok_or_else(|| WorkflowError::rejected("the COMDIS cutoff is outside the calendar"))
+    }
+}
+
 /// The invoice facts a billing stream carries from receipt to settlement.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct InvoicData {
+    /// Original Berlin Zahlungsziel for the NB or ESA payer's second REMADV.
+    pub second_answer_due: Option<time::Date>,
+    /// The payer has already answered the MSB's COMDIS.
+    #[serde(default)]
+    pub second_answered: bool,
+    /// Terms of an issued 31009, used when the payer refuses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issued_wim: Option<WimInvoiceTerms>,
     /// BDEW Prüfidentifikator of the invoice.
     pub pruefidentifikator: Pruefidentifikator,
     /// MP-ID of the invoice sender (the issuer).
@@ -284,6 +457,19 @@ pub enum InvoicState {
         data: InvoicData,
         /// The REMADV PID that refused it.
         remadv_pid: Pruefidentifikator,
+        /// Payer's document ID, used to distinguish retransmission from a second answer.
+        remadv_ref: MessageRef,
+        /// Last Berlin business date for an issuer correctness notice.
+        comdis_due: Option<time::Date>,
+    },
+    /// The issuer accepted the refusal and issued the Stornorechnung.
+    Cancelled(InvoicData),
+    /// The issuer sent its COMDIS and awaits the payer's second answer.
+    CorrectnessNoticeSent {
+        /// Original invoice.
+        data: InvoicData,
+        /// BGM document ID of the refusal this notice addresses.
+        refusal_ref: MessageRef,
     },
     /// COMDIS 29001 received — the invoicer refused our REMADV (payer role).
     ComdisRejected(InvoicData),
@@ -308,6 +494,7 @@ impl InvoicState {
     pub fn label(&self) -> &'static str {
         match self {
             Self::New => "New",
+            Self::Cancelled(_) => "Cancelled",
             Self::InvoicReceived(_) => "InvoicReceived",
             Self::ValidationPassed(_) => "ValidationPassed",
             Self::Settled(_) => "Settled",
@@ -317,6 +504,7 @@ impl InvoicState {
             Self::PaymentConfirmed(_) => "PaymentConfirmed",
             Self::PaymentDisputed { .. } => "PaymentDisputed",
             Self::ComdisRejected(_) => "ComdisRejected",
+            Self::CorrectnessNoticeSent { .. } => "CorrectnessNoticeSent",
             Self::FristAbgelaufen { .. } => "FristAbgelaufen",
         }
     }
@@ -338,8 +526,10 @@ impl InvoicState {
             Self::InvoicReceived(d)
             | Self::ValidationPassed(d)
             | Self::Settled(d)
+            | Self::Cancelled(d)
             | Self::InvoicSent(d)
             | Self::PaymentConfirmed(d)
+            | Self::CorrectnessNoticeSent { data: d, .. }
             | Self::ComdisRejected(d) => Some(d),
             Self::Disputed { data, .. } | Self::PaymentDisputed { data, .. } => Some(data),
             Self::New | Self::Rejected { .. } => None,
@@ -356,8 +546,15 @@ impl InvoicState {
                 | Self::Disputed { .. }
                 | Self::Rejected { .. }
                 | Self::PaymentConfirmed(_)
-                | Self::PaymentDisputed { .. }
-                | Self::ComdisRejected(_)
+                | Self::PaymentDisputed {
+                    comdis_due: None,
+                    ..
+                }
+                | Self::Cancelled(_)
+                | Self::ComdisRejected(InvoicData {
+                    second_answer_due: None,
+                    ..
+                })
         )
     }
 }
@@ -370,6 +567,8 @@ impl InvoicState {
 pub enum InvoicEvent {
     /// An inbound INVOIC was received and its domain fields extracted.
     InvoicReceived {
+        /// The date the eligible payer's second REMADV is due.
+        second_answer_due: Option<time::Date>,
         /// Invoice reference from UNH/BGM.
         invoice_ref: MessageRef,
         /// MP-ID of the issuer.
@@ -436,6 +635,18 @@ pub enum InvoicEvent {
         document_date: String,
         /// Invoice reference — the REMADV correlation key.
         invoice_ref: MessageRef,
+        /// Issued 31009 terms.
+        issued_wim: Option<WimInvoiceTerms>,
+    },
+    /// The issuer enqueued the Stornorechnung for the refused invoice.
+    InvoiceCancelled {
+        /// The Stornorechnung’s own Rechnungsnummer.
+        invoice_ref: MessageRef,
+    },
+    /// The issuer enqueued its COMDIS 29001.
+    CorrectnessNoticeSent {
+        /// COMDIS document reference.
+        message_ref: MessageRef,
     },
     /// A REMADV answered the outbound invoice.
     RemadvReceived {
@@ -447,6 +658,8 @@ pub enum InvoicEvent {
         sender: MarktpartnerCode,
         /// `true` only for PID 33001 — see [`REMADV_PIDS`].
         is_confirmed: bool,
+        /// Date of the issuer response, only on the first eligible refusal.
+        comdis_due: Option<time::Date>,
     },
     /// A COMDIS 29001 refused our REMADV (payer role).
     ComdisAbLehnungReceived {
@@ -466,6 +679,8 @@ impl EventPayload for InvoicEvent {
             Self::DeadlineExpired { .. } => "InvoicDeadlineExpired",
             Self::InvoicSent { .. } => "InvoicSent",
             Self::RemadvReceived { .. } => "RemadvReceived",
+            Self::InvoiceCancelled { .. } => "InvoiceCancelled",
+            Self::CorrectnessNoticeSent { .. } => "CorrectnessNoticeSent",
             Self::ComdisAbLehnungReceived { .. } => "ComdisAblehnungReceived",
         }
     }
@@ -499,6 +714,16 @@ impl EventPayload for InvoicEvent {
                 pid: Some(pid.as_u32()),
                 message_ref: Some(remadv_ref.as_str().to_owned()),
             }),
+            Self::InvoiceCancelled { invoice_ref } => Some(Verlauf {
+                richtung: Richtung::Ausgang,
+                pid: Some(31004),
+                message_ref: Some(invoice_ref.to_string()),
+            }),
+            Self::CorrectnessNoticeSent { message_ref } => Some(Verlauf {
+                richtung: Richtung::Ausgang,
+                pid: Some(COMDIS_ABLEHNUNG_PID.as_u32()),
+                message_ref: Some(message_ref.as_str().to_owned()),
+            }),
             Self::ComdisAbLehnungReceived { comdis_ref } => Some(Verlauf {
                 richtung: Richtung::Eingang,
                 pid: None,
@@ -530,6 +755,8 @@ pub enum InvoicCommand {
     /// constructing this command: pass `validation_passed: false` with
     /// `validation_errors` populated and the workflow rejects the process.
     ReceiveInvoic {
+        /// Original Zahlungsziel where the receiver owes a second REMADV after COMDIS.
+        second_answer_due: Option<time::Date>,
         /// BDEW Prüfidentifikator — must be one of [`InvoicFamily::INVOIC_PIDS`].
         pid: Pruefidentifikator,
         /// MP-ID of the issuer.
@@ -570,6 +797,8 @@ pub enum InvoicCommand {
         document_date: String,
         /// Invoice reference — the REMADV correlation key.
         invoice_ref: MessageRef,
+        /// Required original billing terms for 31009.
+        issued_wim: Option<WimInvoiceTerms>,
         /// The message, `UNH` … `UNT` as EDIFACT text, built and validated
         /// before the command. The renderer only wraps it in the interchange.
         nachricht: String,
@@ -582,9 +811,24 @@ pub enum InvoicCommand {
         remadv_ref: MessageRef,
         /// MP-ID of the payer that sent it.
         sender: MarktpartnerCode,
+        /// Invoicer named in NAD+MR.
+        recipient: MarktpartnerCode,
+        /// Invoice named in SG5 DOC DE1004.
+        invoice_ref: MessageRef,
+    },
+    /// Accept the payer’s refusal by sending the validated 31004 for this invoice.
+    CancelRefusedInvoice(InvoiceCancellation),
+    /// Transmit the validated issuer notice before its deadline.
+    SendCorrectnessNotice {
+        /// Notice built and validated by the issuing transport boundary.
+        notice: edi_energy::builders::ValidatedInvoiceCorrectness,
+        /// Dispatch instant captured by that boundary.
+        sent_at: time::OffsetDateTime,
     },
     /// **Payer role:** an inbound COMDIS 29001 refused our REMADV.
     ReceiveComdis {
+        /// WiM DOC and NAD participants, read from the incoming message.
+        original: Option<InvoiceParties>,
         /// EDIFACT message reference of the COMDIS.
         comdis_ref: MessageRef,
     },
@@ -630,15 +874,23 @@ impl CommandPayload for InvoicCommand {}
 /// The INVOIC settle/dispute workflow for one [`InvoicFamily`].
 pub struct InvoicWorkflow<F: InvoicFamily>(PhantomData<fn() -> F>);
 
-/// The one guard a fired deadline passes: the family's settlement window is
-/// open while the invoice is in hand and unanswered (`InvoicReceived`,
-/// `ValidationPassed`).
+/// An unanswered payer window or an eligible issuer refusal can lapse once.
 fn window_open<F: InvoicFamily>(label: &str, state: &InvoicState) -> bool {
-    label == F::DEADLINE_LABEL
-        && matches!(
-            state,
-            InvoicState::InvoicReceived(_) | InvoicState::ValidationPassed(_)
-        )
+    (label == SECOND_REMADV_LABEL
+        && matches!(state, InvoicState::ComdisRejected(data) if data.second_answer_due.is_some()))
+        || (label == COMDIS_WINDOW_LABEL
+            && matches!(
+                state,
+                InvoicState::PaymentDisputed {
+                    comdis_due: Some(_),
+                    ..
+                }
+            ))
+        || label == F::DEADLINE_LABEL
+            && matches!(
+                state,
+                InvoicState::InvoicReceived(_) | InvoicState::ValidationPassed(_)
+            )
 }
 
 impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
@@ -646,7 +898,8 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
     type Event = InvoicEvent;
     type Command = InvoicCommand;
 
-    const DEADLINE_LABELS: &'static [&'static str] = &[F::DEADLINE_LABEL];
+    const DEADLINE_LABELS: &'static [&'static str] = F::DEADLINE_LABELS;
+    const FRIST_LABELS: &'static [&'static str] = F::DEADLINE_LABELS;
 
     /// Deadline compensation for the settlement window.
     ///
@@ -679,7 +932,11 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
                 rechnung,
                 bestellung_ref,
                 rechnungstyp,
+                second_answer_due,
             } => InvoicState::InvoicReceived(InvoicData {
+                issued_wim: None,
+                second_answer_due: *second_answer_due,
+                second_answered: false,
                 pruefidentifikator: *pruefidentifikator,
                 sender: sender.clone(),
                 recipient: recipient.clone(),
@@ -699,7 +956,10 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
                 // The **second round**. WiM Teil 2 Kap. 4.5.2 Nr. 4 has the
                 // payer answer again after the issuer's COMDIS, and this time
                 // conceding: the invoice stands and is paid.
-                InvoicState::ComdisRejected(data) => InvoicState::Settled(data),
+                InvoicState::ComdisRejected(mut data) => {
+                    data.second_answered = true;
+                    InvoicState::Settled(data)
+                }
                 InvoicState::ValidationPassed(data) => InvoicState::Settled(data),
                 other => other,
             },
@@ -709,10 +969,13 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
                 // konnte nicht alle Einwände entkräften". A third round is not
                 // published: „kommt es zu einer erneuten Ablehnung durch den
                 // MSB, ist eine bilaterale Klärung notwendig".
-                InvoicState::ComdisRejected(data) => InvoicState::Disputed {
-                    data,
-                    reason: reason.clone(),
-                },
+                InvoicState::ComdisRejected(mut data) => {
+                    data.second_answered = true;
+                    InvoicState::Disputed {
+                        data,
+                        reason: reason.clone(),
+                    }
+                }
                 InvoicState::ValidationPassed(data) => InvoicState::Disputed {
                     data,
                     reason: reason.clone(),
@@ -727,12 +990,10 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
             // A deadline that fires after the process already answered changes
             // nothing — the answer was given in time.
             InvoicEvent::DeadlineExpired { label, .. } => match state {
-                InvoicState::InvoicReceived(_) | InvoicState::ValidationPassed(_) => {
-                    InvoicState::FristAbgelaufen {
-                        label: label.to_string(),
-                        offen: Box::new(state),
-                    }
-                }
+                _ if window_open::<F>(label, &state) => InvoicState::FristAbgelaufen {
+                    label: label.to_string(),
+                    offen: Box::new(state),
+                },
                 other => other,
             },
 
@@ -742,7 +1003,11 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
                 recipient,
                 document_date,
                 invoice_ref,
+                issued_wim,
             } => InvoicState::InvoicSent(InvoicData {
+                issued_wim: issued_wim.clone(),
+                second_answer_due: None,
+                second_answered: false,
                 pruefidentifikator: *pruefidentifikator,
                 sender: sender.clone(),
                 recipient: recipient.clone(),
@@ -756,14 +1021,20 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
             }),
 
             InvoicEvent::RemadvReceived {
-                pid, is_confirmed, ..
+                pid,
+                is_confirmed,
+                comdis_due,
+                remadv_ref,
+                ..
             } => match state {
-                InvoicState::InvoicSent(data) => {
+                InvoicState::InvoicSent(data) | InvoicState::CorrectnessNoticeSent { data, .. } => {
                     if *is_confirmed {
                         InvoicState::PaymentConfirmed(data)
                     } else {
                         InvoicState::PaymentDisputed {
                             remadv_pid: *pid,
+                            remadv_ref: remadv_ref.clone(),
+                            comdis_due: *comdis_due,
                             data,
                         }
                     }
@@ -771,6 +1042,19 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
                 other => other,
             },
 
+            InvoicEvent::InvoiceCancelled { .. } => match state {
+                InvoicState::PaymentDisputed { data, .. } => InvoicState::Cancelled(data),
+                other => other,
+            },
+            InvoicEvent::CorrectnessNoticeSent { .. } => match state {
+                InvoicState::PaymentDisputed {
+                    data, remadv_ref, ..
+                } => InvoicState::CorrectnessNoticeSent {
+                    data,
+                    refusal_ref: remadv_ref,
+                },
+                other => other,
+            },
             // Accepted in exactly the states `handle` admits — see the guard
             // there for why those and no others.
             InvoicEvent::ComdisAbLehnungReceived { .. } => match state {
@@ -786,8 +1070,7 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
         state: &Self::State,
         command: Self::Command,
     ) -> Result<WorkflowOutput<Self::Event>, WorkflowError> {
-        // A lapsed window changes nothing about what the process accepts; only
-        // the timeout itself asks about the lapse.
+        // A late payer answer remains actionable; an issuer notice has a binding cutoff.
         let lapsed = state;
         let state = state.offen();
         match command {
@@ -802,6 +1085,7 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
                 rechnung,
                 bestellung_ref,
                 rechnungstyp,
+                second_answer_due,
             } => {
                 if !matches!(state, InvoicState::New) {
                     return Err(WorkflowError::invalid_state("New", state.label()));
@@ -814,6 +1098,7 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
                     )));
                 }
                 let mut events = vec![InvoicEvent::InvoicReceived {
+                    second_answer_due,
                     invoice_ref: invoice_ref.clone(),
                     sender: sender.clone(),
                     recipient: recipient.clone(),
@@ -935,6 +1220,7 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
                 recipient,
                 document_date,
                 invoice_ref,
+                issued_wim,
                 nachricht,
             } => {
                 if !F::SENDS_INVOIC {
@@ -952,6 +1238,11 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
                         F::WORKFLOW_NAME,
                         F::pid_hint(),
                     )));
+                }
+                if (pid.as_u32() == 31009) != issued_wim.is_some() {
+                    return Err(WorkflowError::rejected(
+                        "only PID 31009 requires original WiM billing terms",
+                    ));
                 }
                 // An INVOIC that is not a message cannot be sent, and recording
                 // it as sent would leave a process waiting for a REMADV to an
@@ -982,6 +1273,7 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
                         recipient,
                         document_date,
                         invoice_ref,
+                        issued_wim,
                     }],
                     outbox,
                 ))
@@ -991,6 +1283,8 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
                 pid,
                 remadv_ref,
                 sender,
+                recipient,
+                invoice_ref,
             } => {
                 if !F::SENDS_INVOIC {
                     return Err(WorkflowError::rejected(format!(
@@ -998,27 +1292,142 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
                         F::WORKFLOW_NAME,
                     )));
                 }
-                if !matches!(state, InvoicState::InvoicSent(_)) {
-                    return Err(WorkflowError::invalid_state("InvoicSent", state.label()));
+                let (data, first, previous_ref) = match state {
+                    InvoicState::InvoicSent(data) => (data, true, None),
+                    InvoicState::CorrectnessNoticeSent { data, refusal_ref } => {
+                        (data, false, Some(refusal_ref))
+                    }
+                    _ => {
+                        return Err(WorkflowError::invalid_state(
+                            "InvoicSent|CorrectnessNoticeSent",
+                            state.label(),
+                        ));
+                    }
+                };
+                if data.sender != recipient
+                    || data.recipient != sender
+                    || data.invoice_ref != invoice_ref
+                {
+                    return Err(WorkflowError::rejected(
+                        "REMADV parties or DOC do not match the issued invoice",
+                    ));
                 }
                 if !REMADV_PIDS.contains(&pid.as_u32()) {
                     return Err(WorkflowError::rejected(format!(
                         "expected a REMADV PID (33001–33004), got {pid}",
                     )));
                 }
+                if previous_ref == Some(&remadv_ref) {
+                    return Err(WorkflowError::rejected(
+                        "the second REMADV repeats the first refusal document ID",
+                    ));
+                }
                 // REMADV AHB 1.0a Kap. 3 — settlement is „ganz oder gar nicht".
                 // Only 33001 confirms; 33002/33003/33004 are all Abweisungen.
                 let is_confirmed = remadv_confirms(pid);
-                Ok(vec![InvoicEvent::RemadvReceived {
+                let due = if first
+                    && !is_confirmed
+                    && let Some(terms) = &data.issued_wim
+                {
+                    terms.correctness_due()?
+                } else {
+                    None
+                };
+                let mut out = WorkflowOutput::events(vec![InvoicEvent::RemadvReceived {
                     pid,
                     remadv_ref,
                     sender,
                     is_confirmed,
-                }]
-                .into())
+                    comdis_due: due,
+                }]);
+                if let Some(due) = due {
+                    out.deadlines
+                        .push(mako_engine::workflow::PendingDeadline::new(
+                            COMDIS_WINDOW_LABEL,
+                            mako_fristen::end_of_day_berlin(due),
+                        ));
+                }
+                Ok(out)
+            }
+            InvoicCommand::CancelRefusedInvoice(cancellation) => {
+                let InvoicState::PaymentDisputed { data, .. } = state else {
+                    return Err(WorkflowError::invalid_state(
+                        "PaymentDisputed",
+                        state.label(),
+                    ));
+                };
+                if !data.issued_wim.as_ref().is_some_and(|terms| {
+                    terms.amount_due == -cancellation.amount
+                        && terms.issued_dtm == cancellation.original_date
+                }) || data.invoice_ref != cancellation.original
+                    || data.sender.as_str() != cancellation.message.sender
+                    || data.recipient.as_str() != cancellation.message.receiver
+                {
+                    return Err(WorkflowError::rejected(
+                        "the cancellation must reverse the dated original invoice for the same payer",
+                    ));
+                }
+                Ok(WorkflowOutput::with_outbox(
+                    vec![InvoicEvent::InvoiceCancelled {
+                        invoice_ref: cancellation.reference,
+                    }],
+                    vec![
+                        PendingOutbox::typed(data.recipient.as_str(), &cancellation.message)
+                            .caused_by(0),
+                    ],
+                ))
+            }
+            InvoicCommand::SendCorrectnessNotice { notice, sent_at } => {
+                let InvoicState::PaymentDisputed {
+                    data,
+                    comdis_due: Some(due),
+                    ..
+                } = lapsed
+                else {
+                    return Err(WorkflowError::invalid_state(
+                        "PaymentDisputed with an open COMDIS window",
+                        lapsed.label(),
+                    ));
+                };
+                let matches_invoice = data.issued_wim.as_ref().is_some_and(|terms| {
+                    terms.correctness_tree().is_some_and(|(_, tree)| {
+                        notice.answers(
+                            data.sender.as_str(),
+                            data.recipient.as_str(),
+                            data.invoice_ref.as_str(),
+                            &terms.amount_due.normalize().to_string(),
+                            tree,
+                        )
+                    })
+                });
+                if !matches_invoice {
+                    return Err(WorkflowError::rejected(
+                        "the validated COMDIS does not answer this invoice",
+                    ));
+                }
+                if sent_at > mako_fristen::end_of_day_berlin(*due) {
+                    return Err(WorkflowError::rejected(
+                        "the issuer COMDIS deadline has passed",
+                    ));
+                }
+                let (document_id, nachricht) = notice.into_document();
+                let message_ref = MessageRef::new(document_id);
+                let payload =
+                    mako_engine::payload::ComdisPayload(mako_engine::payload::InvoicPayload {
+                        sender: data.sender.to_string(),
+                        receiver: data.recipient.to_string(),
+                        nachricht,
+                    });
+                Ok(WorkflowOutput::with_outbox(
+                    vec![InvoicEvent::CorrectnessNoticeSent { message_ref }],
+                    vec![PendingOutbox::typed(data.recipient.as_str(), &payload).caused_by(0)],
+                ))
             }
 
-            InvoicCommand::ReceiveComdis { comdis_ref } => {
+            InvoicCommand::ReceiveComdis {
+                comdis_ref,
+                original,
+            } => {
                 if !F::ANSWERS_COMDIS {
                     return Err(WorkflowError::rejected(format!(
                         "{} does not exchange COMDIS 29001",
@@ -1054,6 +1463,26 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
                 // `ProcessInitiated` for this process, naming PID 29001, the
                 // invoice the COMDIS answers and the COMDIS itself.
                 let data = state.data();
+                if let Some(parties) = &original
+                    && !data.is_some_and(|d| {
+                        d.sender == parties.sender
+                            && d.recipient == parties.recipient
+                            && d.invoice_ref == parties.invoice_ref
+                    })
+                {
+                    return Err(WorkflowError::rejected(
+                        "the COMDIS parties or DOC do not match the invoice",
+                    ));
+                }
+                let second_due = data.and_then(|d| d.second_answer_due);
+                if second_due.is_some()
+                    && (original.is_none()
+                        || !matches!(state, InvoicState::Disputed { data, .. } if !data.second_answered))
+                {
+                    return Err(WorkflowError::rejected(
+                        "the second REMADV requires the original unanswered payer refusal",
+                    ));
+                }
                 let outbox = vec![
                     PendingOutbox::new(
                         "ProcessInitiated",
@@ -1068,10 +1497,18 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
                     )
                     .caused_by(0),
                 ];
-                Ok(WorkflowOutput::with_outbox(
+                let mut out = WorkflowOutput::with_outbox(
                     vec![InvoicEvent::ComdisAbLehnungReceived { comdis_ref }],
                     outbox,
-                ))
+                );
+                if let Some(due) = second_due {
+                    out.deadlines
+                        .push(mako_engine::workflow::PendingDeadline::new(
+                            SECOND_REMADV_LABEL,
+                            mako_fristen::end_of_day_berlin(due),
+                        ));
+                }
+                Ok(out)
             }
         }
     }
@@ -1314,6 +1751,8 @@ impl Projection for InvoicProjection {
                     "PaymentDisputed"
                 };
             }
+            InvoicEvent::InvoiceCancelled { .. } => record.status = "Cancelled",
+            InvoicEvent::CorrectnessNoticeSent { .. } => record.status = "CorrectnessNoticeSent",
             InvoicEvent::ComdisAbLehnungReceived { .. } => record.status = "ComdisRejected",
         }
     }
@@ -1335,6 +1774,7 @@ mod tests {
     fn verlauf_states_the_messages_and_nothing_else() {
         assert_eq!(
             InvoicEvent::RemadvReceived {
+                comdis_due: None,
                 pid: Pruefidentifikator::const_new(33001),
                 remadv_ref: MessageRef::new("REM-1"),
                 sender: MarktpartnerCode::new("9900987654321"),
@@ -1349,6 +1789,7 @@ mod tests {
         );
         assert_eq!(
             InvoicEvent::InvoicSent {
+                issued_wim: None,
                 pruefidentifikator: Pruefidentifikator::const_new(31009),
                 sender: MarktpartnerCode::new("9900123456789"),
                 recipient: MarktpartnerCode::new("9900987654321"),

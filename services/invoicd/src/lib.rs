@@ -27,7 +27,7 @@
 //! an invoice that is not in the audit trail.
 //!
 //! **Nothing is dropped.** An event that cannot become a receipt goes to
-//! `invoic_dlq` with the reason, and `invoicd_dlq_open_total` counts them.
+//! `invoic_dlq` with the reason, and `mako_invoice_dlq_open` counts them.
 //!
 //! # Modules
 //!

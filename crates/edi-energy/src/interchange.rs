@@ -51,29 +51,22 @@ impl InterchangeHeader {
         self.transmission_datetime.map(time::OffsetDateTime::date)
     }
 
-    /// Convert from the `edifact::InterchangeEnvelope` produced by
-    /// [`edifact::validate_envelope`] into edi-energy's typed header.
-    ///
-    /// Used to attach envelope metadata to [`EdiEnergyReport`] so a single
-    /// report carries both the interchange routing data (sender/receiver/control
-    /// reference) and the validation findings.
-    #[cfg(any_message)]
-    #[must_use]
-    pub(crate) fn from_edifact_envelope(env: edifact::InterchangeEnvelope) -> Self {
-        let h = env.header;
-        // A two-digit year is 20YY, which BDEW interchanges have used since
-        // 2000 — the reading `parse_unb_datetime` applies on the UNB path.
-        let year = match h.prepared.year() {
-            edifact::Year::TwoDigit(yy) => Some(2000 + i32::from(yy)),
-            edifact::Year::Full(yyyy) => Some(i32::from(yyyy)),
-            _ => None,
-        };
-        let transmission_datetime = year
-            .zip(time::Month::try_from(h.prepared.month()).ok())
-            .and_then(|(year, m)| time::Date::from_calendar_date(year, m, h.prepared.day()).ok())
-            .and_then(|d| d.with_hms(h.prepared.hour(), h.prepared.minute(), 0).ok())
-            .map(time::PrimitiveDateTime::assume_utc);
-
+    pub(crate) fn from_edifact_header(h: edifact::InterchangeHeader) -> Self {
+        // BDEW's modern two-digit business years use the 21st century; syntax 4 carries its own century.
+        let transmission_datetime = h.prepared.with_century(20).ok().and_then(|prepared| {
+            let edifact::Year::Full(year) = prepared.year() else {
+                return None;
+            };
+            time::Date::from_calendar_date(
+                i32::from(year),
+                prepared.month().try_into().ok()?,
+                prepared.day(),
+            )
+            .ok()?
+            .with_hms(prepared.hour(), prepared.minute(), 0)
+            .ok()
+            .map(time::PrimitiveDateTime::assume_utc)
+        });
         Self {
             sender_id: h.sender.id.into_boxed_str(),
             sender_qualifier: h.sender.qualifier.unwrap_or_default().into_boxed_str(),

@@ -124,6 +124,10 @@ export interface MakodTools {
        */
       workflow_name: string;
       /**
+       * Format version governing this process.
+       */
+      format_version?: string | null;
+      /**
        * The Marktrolle the process acts in (`NB`, `LF`, `MSB`, …), where its
        * spawn recorded one.
        */
@@ -715,6 +719,18 @@ export interface HistoryEntry {
    */
   recorded_at: Instant | null;
   /**
+   * Time of the underlying transport receipt.
+   */
+  received_at?: Instant | null;
+  /**
+   * Tenant-scoped AS4, REST or hosted receipt reference.
+   */
+  receipt_key?: string | null;
+  /**
+   * Deadlines registered or acted on with this event.
+   */
+  deadlines?: HistoryDeadline[];
+  /**
    * The workflow's name for the event.
    */
   event_type: string;
@@ -730,6 +746,10 @@ export interface HistoryEntry {
    * The message reference recorded by the workflow.
    */
   message_ref: string | null;
+  /**
+   * Original market document, transaction when present, and addressed parties.
+   */
+  market_reference?: MarketReference | null;
   /**
    * Received 21029 identification from the original addressed announcement.
    */
@@ -762,17 +782,28 @@ export interface HistoryEntry {
   intern: boolean;
 }
 /**
- * The addressed 21029 that a wMSB decision references.
+ * A registered or fired deadline retained with its originating event.
  */
-export interface VorabinformationRef {
+export interface HistoryDeadline {
   /**
-   * Messlokation from LOC.
+   * Identifier shared by registration and firing.
    */
-  melo_id: string;
-  market_reference: MarketReference;
+  id: string;
+  /**
+   * The rule chosen by this workflow.
+   */
+  label: string;
+  /**
+   * The due instant fixed at registration.
+   */
+  due_at: Instant;
+  /**
+   * Whether this event records the deadline being acted on.
+   */
+  fired: boolean;
 }
 /**
- * Original market transaction addressed to this party.
+ * The document, transaction and addressed parties of the original message.
  */
 export interface MarketReference {
   /**
@@ -780,9 +811,9 @@ export interface MarketReference {
    */
   document: string;
   /**
-   * Transaction number from CNI or IDE.
+   * Original CNI or IDE, absent for a single-transaction ORDERS or ORDRSP.
    */
-  transaction: string;
+  transaction?: string;
   sender: MarketParty;
   receiver: MarketParty1;
   /**
@@ -792,7 +823,7 @@ export interface MarketReference {
   /**
    * Prüfidentifikator when the message carries one.
    */
-  pruefidentifikator?: string | null;
+  pruefidentifikator?: string;
 }
 /**
  * Party sending the original.
@@ -819,6 +850,39 @@ export interface MarketParty1 {
    * Market role on the original message.
    */
   role: string;
+}
+/**
+ * The addressed 21029 that a wMSB decision references.
+ */
+export interface VorabinformationRef {
+  /**
+   * Messlokation from LOC.
+   */
+  melo_id: string;
+  market_reference: MarketReference1;
+}
+/**
+ * The document, transaction and addressed parties of the original message.
+ */
+export interface MarketReference1 {
+  /**
+   * BGM document number.
+   */
+  document: string;
+  /**
+   * Original CNI or IDE, absent for a single-transaction ORDERS or ORDRSP.
+   */
+  transaction?: string;
+  sender: MarketParty;
+  receiver: MarketParty1;
+  /**
+   * Direction of the original from this deployment.
+   */
+  direction: "inbound" | "outbound";
+  /**
+   * Prüfidentifikator when the message carries one.
+   */
+  pruefidentifikator?: string;
 }
 /**
  * One message that permanently failed.
@@ -939,4 +1003,4 @@ export interface ProbeBefund {
 export const makodUntyped = ["get_format_impact","get_format_version_coverage","get_health","get_malo","get_outbox_status","get_partner","get_policy","list_active_processes","list_commands","list_overdue_deadlines","list_partners","submit_command"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const makodOberflaeche: Record<string, string> = {"einrichtung_checkliste":"b587961a","einrichtung_vorschlag":"63bcbeed","get_process":"b5de52f7","get_process_history":"8be38c34","list_dead_letters":"cd716fbd","rehearse_command":"5f4a513c"};
+export const makodOberflaeche: Record<string, string> = {"einrichtung_checkliste":"b587961a","einrichtung_vorschlag":"63bcbeed","get_process":"b5de52f7","get_process_history":"a27c7c33","list_dead_letters":"cd716fbd","rehearse_command":"5f4a513c"};

@@ -1,35 +1,6 @@
-//! GPKE Sperrung / Entsperrung workflow — NB-role inbound (ORDERS PIDs 17115–17117).
-//!
-//! When `makod` operates as the **Netzbetreiber (NB)**, the grid operator receives
-//! Sperrauftrag / Anfrage Sperrung / Entsperrauftrag from the Lieferant (LF) or
-//! passes an Anfrage Sperrung to the MSB:
-//!
-//! | PID   | Process name (AWH)                        | Direction     |
-//! |-------|-------------------------------------------|---------------|
-//! | 17115 | Sperrauftrag                              | LF → NB       |
-//! | 17116 | Anfrage Sperrung (NB asks MSB)            | NB → MSB      |
-//! | 17117 | Entsperrauftrag                           | LF → NB       |
-//! | 39000 | Stornierung Sperr-/Entsperrauftrag        | LF → NB       |
-//!
-//! The NB dispatches ORDRSP 19116 (Bestätigung) or 19117 (Ablehnung) back to the LF
-//! via the outbox. When NB forwards an Anfrage Sperrung (17116) to the MSB, the MSB
-//! responds with ORDRSP 19118 (Bestätigung) or 19119 (Ablehnung). The NB never
-//! receives a 17116: the MSB that does runs [`crate::sperrung_msb`].
-//!
-//! For the **LF-side** workflow (LF initiates Sperrung and awaits NB's ORDRSP),
-//! see [`crate::sperrung_lf`].
-//!
-//! # Regulatory basis
-//!
-//! - **BDEW GPKE** — Geschäftsprozesse zur Kundenbelieferung mit Elektrizität
-//! - **BK6-24-174 GPKE Teil 2 Kap. 3.5** — the only source that quantifies these
-//!   windows. The ORDERS and ORDRSP AHBs state no deadline for 17115 / 17116 /
-//!   17117 at all, and the Gas twins are governed by the BDEW AWH
-//!   „Unterbrechung / Wiederherstellung der Anschlussnutzung" (EBD `E_1000` /
-//!   `E_1004`, against Strom's `E_0470` / `E_0497`).
-//! - **APERAK AHB 1.1 Kap. 2.4.1** — 45 Minuten for an ORDERS (Sonntag 12:00 on a Saturday). A
-//!   separate clock from the business answer below.
-//! - **IFTSTA 21039** — Auftragsstatus dispatched by NB after execution (outbound)
+//! The NB receives addressed 17115/17117 orders and their 39000 cancellations.
+//! Field-service commands record the physical outcome on the original process.
+//! The MSB receives 17116 in [`crate::sperrung_msb`]. See GPKE Teil 2 ch. 3.5, pp. 103–113.
 
 use mako_engine::envelope::{Richtung, Verlauf};
 use mako_engine::types::Pruefidentifikator;
@@ -57,14 +28,8 @@ pub const WORKFLOW_NAME: &str = "gpke-sperrung";
 /// the MSB receives it, in [`crate::sperrung_msb`].
 pub const SPERRUNG_PIDS: &[u32] = &[17115, 17117];
 
-/// ORDCHG Prüfidentifikatoren for Stornierung of a Sperr-/Entsperrauftrag.
-///
-/// - 39000: Stornierung Sperr-/Entsperrauftrag (LF → NB) — LF cancels a pending order.
-/// - 39001: Weiterleitung der Stornierung (NB → MSB) — NB forwards LF's cancellation to MSB.
-///
-/// The NB responds with ORDRSP 19128 (Bestätigung) or 19129 (Ablehnung) via outbox.
-/// When MSB receives 39001, it processes the cancellation forwarded by NB.
-pub const ORDCHG_STORNIERUNG_PIDS: &[u32] = &[39000, 39001];
+/// LF → NB cancellation (ORDCHG AHB 1.1 ch. 3.1, pp. 6–7).
+pub const ORDCHG_STORNIERUNG_PIDS: &[u32] = &[39000];
 
 /// ORDRSP Prüfidentifikatoren received by NB from MSB after an Anfrage Sperrung (17116).
 ///
@@ -92,22 +57,76 @@ pub const SPERRUNG_WINDOW_LABEL: &str = "gpke-sperrung-window";
 
 // ── Domain events ─────────────────────────────────────────────────────────────
 
+/// Field evidence from the NB for the original supplier order.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum FieldOutcome {
+    /// The field team completed the physical operation.
+    Executed {
+        /// Actual completion time from the field team.
+        #[serde(with = "time::serde::rfc3339")]
+        completed_at: time::OffsetDateTime,
+        /// EBD Prüfschritt for this operation.
+        code: String,
+        /// Field team note.
+        note: Option<String>,
+    },
+    /// The field team reports a definitive failure.
+    Failed {
+        /// EBD Prüfschritt for this operation.
+        code: String,
+        /// Reason reported by the field team.
+        reason: String,
+    },
+}
+
+impl FieldOutcome {
+    /// Whether this report belongs to the EBD cluster for the named order PID.
+    #[must_use]
+    pub fn applies_to(&self, pid: u32) -> bool {
+        let (operation, table) = match pid {
+            17115 => ("Z37", "E_0472"),
+            17117 => ("Z38", "E_0499"),
+            _ => return false,
+        };
+        let (status, code) = match self {
+            Self::Executed { code, .. } => ("Z14", code),
+            Self::Failed { code, reason } if !reason.trim().is_empty() => ("Z13", code),
+            Self::Failed { .. } => return false,
+        };
+        crate::sperrung_lf::ExecutionStatus::from_sts(operation, status, code, table).is_some()
+    }
+}
+
 /// Events emitted by the GPKE Sperrung workflow.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum SperrungEvent {
     /// ORDERS Sperrung/Entsperrauftrag (17115/17117) received from the LF.
     AnweisungErhalten {
-        /// Marktlokation EIC code.
+        /// BGM DE 1004 of the original ORDERS.
+        document_number: String,
+        /// Digest of the original ORDERS business segments.
+        content_digest: String,
+        /// NB named by NAD+MR.
+        receiver: MarktpartnerCode,
+        /// MaLo-ID from LOC+172.
         location_id: MaLo,
-        /// GLN of the sending NB.
+        /// Sending LF from NAD+MS.
         sender: MarktpartnerCode,
-        /// EDIFACT document date (YYYYMMDD).
+        /// Original DTM+137 value.
         document_date: String,
         /// EDIFACT message reference.
         message_ref: MessageRef,
         /// BDEW Prüfidentifikator (17115 or 17117).
         pruefidentifikator: Pruefidentifikator,
+    },
+    /// An identical original arrived with another transport reference.
+    Redelivered {
+        /// PID and UNH of the delivery.
+        pruefidentifikator: Pruefidentifikator,
+        /// UNH DE 0062.
+        message_ref: MessageRef,
     },
     /// EDIFACT message passed profile validation.
     ValidationPassed {
@@ -116,10 +135,8 @@ pub enum SperrungEvent {
     },
     /// Sperrung/Entsperrung was executed and the outcome confirmed.
     AusfuehrungBestaetigt {
-        /// `true` = Sperrung executed; `false` = could not be carried out.
-        durchgefuehrt: bool,
-        /// Optional reason for non-execution.
-        reason: Option<String>,
+        /// Operator-supplied physical evidence.
+        outcome: FieldOutcome,
     },
     /// ORDCHG 39000 (Stornierung Sperr-/Entsperrauftrag) received from LF.
     ///
@@ -128,7 +145,7 @@ pub enum SperrungEvent {
     StornierungErhalten {
         /// BDEW Prüfidentifikator of the ORDCHG (always 39000).
         pruefidentifikator: Pruefidentifikator,
-        /// GLN of the LF sending the Stornierung.
+        /// MP-ID of the LF sending the Stornierung.
         sender: MarktpartnerCode,
         /// EDIFACT message reference of the ORDCHG.
         message_ref: MessageRef,
@@ -162,6 +179,7 @@ pub enum SperrungEvent {
 impl EventPayload for SperrungEvent {
     fn event_type(&self) -> &'static str {
         match self {
+            Self::Redelivered { .. } => "SperrungRedelivered",
             Self::AnweisungErhalten { .. } => "SperrungAnweisungErhalten",
             Self::ValidationPassed { .. } => "SperrungValidationPassed",
             Self::AusfuehrungBestaetigt { .. } => "SperrungAusfuehrungBestaetigt",
@@ -181,6 +199,10 @@ impl EventPayload for SperrungEvent {
                 pruefidentifikator,
                 message_ref,
                 ..
+            }
+            | Self::Redelivered {
+                pruefidentifikator,
+                message_ref,
             }
             | Self::StornierungErhalten {
                 pruefidentifikator,
@@ -211,9 +233,15 @@ impl EventPayload for SperrungEvent {
 /// Business data set when the Anweisung Sperrung is received.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SperrungData {
+    /// BGM DE 1004 of the original ORDERS.
+    pub document_number: String,
+    /// Digest of the original ORDERS business segments.
+    pub content_digest: String,
+    /// NB named by NAD+MR.
+    pub receiver: MarktpartnerCode,
     /// EIC/MaLo supply location code.
     pub location_id: MaLo,
-    /// GLN of the issuing NB.
+    /// Sending LF from NAD+MS.
     pub sender: MarktpartnerCode,
     /// EDIFACT document date from the UTILMD.
     pub document_date: String,
@@ -247,6 +275,8 @@ pub enum SperrungState {
     Storniert(SperrungData),
     /// Process rejected (terminal failure).
     Rejected {
+        /// The declined or unsuccessful original remains addressable.
+        order: SperrungData,
         /// Human-readable rejection reason.
         reason: String,
     },
@@ -307,7 +337,8 @@ impl SperrungState {
             | Self::ValidationPassed(d)
             | Self::Ausgefuehrt(d)
             | Self::Storniert(d) => Some(d),
-            Self::New | Self::Rejected { .. } => None,
+            Self::Rejected { order, .. } => Some(order),
+            Self::New => None,
         }
     }
 }
@@ -320,33 +351,31 @@ pub enum SperrungCommand {
     /// Inbound ORDERS 17115/17117 received from LF. Domain fields extracted and
     /// validation performed by the caller before constructing this command.
     ReceiveSperrung {
+        /// BGM DE 1004 of the original ORDERS.
+        document_number: String,
+        /// Digest of the original ORDERS business segments.
+        content_digest: String,
         /// Prüfidentifikator of the inbound ORDERS (17115 or 17117).
         pid: Pruefidentifikator,
-        /// GLN of the LF sending the Sperrungsanweisung.
+        /// MP-ID of the ordering LF.
         sender: MarktpartnerCode,
-        /// GLN of the receiving NB (our own party code).
+        /// MP-ID of the receiving NB.
         receiver: MarktpartnerCode,
-        /// EIC/MaLo of the supply location to be locked/unlocked.
+        /// MaLo of the supply point.
         location_id: MaLo,
-        /// Document date from the UTILMD.
+        /// Document date from the ORDERS.
         document_date: String,
-        /// Message reference of the inbound UTILMD.
+        /// Message reference of the inbound ORDERS.
         message_ref: MessageRef,
         /// `true` if `msg.validate()` returned a report with no errors.
         validation_passed: bool,
         /// Human-readable validation issue strings for the `Rejected` event.
         validation_errors: Vec<String>,
     },
-    /// Confirm that the Sperrung/Entsperrung was (or could not be) executed.
-    ///
-    /// Set `durchgefuehrt = true` when disconnection/reconnection succeeded.
-    /// Set `durchgefuehrt = false` and populate `reason` when it could not be
-    /// carried out (e.g. meter access denied, safety block).
-    BestaetigueSperrung {
-        /// `true` if the Sperrung/Entsperrung was executed successfully.
-        durchgefuehrt: bool,
-        /// Optional reason when `durchgefuehrt = false`.
-        reason: Option<String>,
+    /// Record the physical outcome on the original supplier order.
+    RecordFieldOutcome {
+        /// Operator-supplied physical evidence.
+        outcome: FieldOutcome,
     },
     /// Inbound ORDCHG 39000 (Stornierung Sperr-/Entsperrauftrag) received from LF.
     ///
@@ -355,7 +384,7 @@ pub enum SperrungCommand {
     ReceiveStornierung {
         /// Prüfidentifikator (always 39000).
         pid: Pruefidentifikator,
-        /// GLN of the LF sending the Stornierung.
+        /// MP-ID of the LF sending the Stornierung.
         sender: MarktpartnerCode,
         /// Message reference of the inbound ORDCHG.
         message_ref: MessageRef,
@@ -432,17 +461,28 @@ impl Workflow for GpkeSperrungWorkflow {
         // A lapsed window leaves the process waiting where it was; the next
         // event moves it on from there.
         let state = match state {
-            SperrungState::FristAbgelaufen { offen, .. } => *offen,
+            SperrungState::FristAbgelaufen { offen, .. }
+                if !matches!(event, SperrungEvent::Redelivered { .. }) =>
+            {
+                *offen
+            }
             other => other,
         };
         match event {
+            SperrungEvent::Redelivered { .. } => state,
             SperrungEvent::AnweisungErhalten {
+                document_number,
+                content_digest,
+                receiver,
                 location_id,
                 sender,
                 document_date,
                 pruefidentifikator,
                 ..
             } => SperrungState::AnweisungErhalten(SperrungData {
+                document_number: document_number.clone(),
+                content_digest: content_digest.clone(),
+                receiver: receiver.clone(),
                 location_id: location_id.clone(),
                 sender: sender.clone(),
                 document_date: document_date.clone(),
@@ -452,26 +492,24 @@ impl Workflow for GpkeSperrungWorkflow {
                 SperrungState::AnweisungErhalten(data) => SperrungState::ValidationPassed(data),
                 other => other,
             },
-            SperrungEvent::AusfuehrungBestaetigt {
-                durchgefuehrt,
-                reason,
-            } => {
-                if *durchgefuehrt {
-                    match state {
-                        SperrungState::ValidationPassed(data) => SperrungState::Ausgefuehrt(data),
-                        other => other,
-                    }
-                } else {
-                    let msg = reason
-                        .as_deref()
-                        .unwrap_or("Sperrung konnte nicht durchgeführt werden");
+            SperrungEvent::AusfuehrungBestaetigt { outcome } => match (state, outcome) {
+                (SperrungState::ValidationPassed(order), FieldOutcome::Executed { .. }) => {
+                    SperrungState::Ausgefuehrt(order)
+                }
+                (SperrungState::ValidationPassed(order), FieldOutcome::Failed { reason, .. }) => {
                     SperrungState::Rejected {
-                        reason: msg.to_owned(),
+                        order,
+                        reason: reason.clone(),
                     }
                 }
-            }
-            SperrungEvent::Rejected { reason } => SperrungState::Rejected {
-                reason: reason.clone(),
+                (other, _) => other,
+            },
+            SperrungEvent::Rejected { reason } => match state {
+                SperrungState::AnweisungErhalten(order) => SperrungState::Rejected {
+                    order,
+                    reason: reason.clone(),
+                },
+                other => other,
             },
             SperrungEvent::StornierungErhalten { .. } => match state {
                 SperrungState::AnweisungErhalten(data) | SperrungState::ValidationPassed(data) => {
@@ -507,6 +545,8 @@ impl Workflow for GpkeSperrungWorkflow {
         let state = state.offen();
         match command {
             SperrungCommand::ReceiveSperrung {
+                document_number,
+                content_digest,
                 pid,
                 sender,
                 receiver,
@@ -516,6 +556,22 @@ impl Workflow for GpkeSperrungWorkflow {
                 validation_passed,
                 validation_errors,
             } => {
+                if validation_passed
+                    && state.sperrung_data().is_some_and(|o| {
+                        o.content_digest == content_digest
+                            && o.document_number == document_number
+                            && o.sender == sender
+                            && o.receiver == receiver
+                            && o.pruefidentifikator == pid
+                            && o.location_id == location_id
+                    })
+                {
+                    return Ok(vec![SperrungEvent::Redelivered {
+                        pruefidentifikator: pid,
+                        message_ref,
+                    }]
+                    .into());
+                }
                 if !matches!(state, SperrungState::New) {
                     return Err(WorkflowError::invalid_state("New", state.label()));
                 }
@@ -529,6 +585,9 @@ impl Workflow for GpkeSperrungWorkflow {
                 let receiver_gln = receiver.clone();
 
                 let mut events = vec![SperrungEvent::AnweisungErhalten {
+                    document_number,
+                    content_digest,
+                    receiver,
                     location_id,
                     sender,
                     document_date,
@@ -571,21 +630,19 @@ impl Workflow for GpkeSperrungWorkflow {
                 }
             }
 
-            SperrungCommand::BestaetigueSperrung {
-                durchgefuehrt,
-                reason,
-            } => {
-                if !matches!(state, SperrungState::ValidationPassed(_)) {
+            SperrungCommand::RecordFieldOutcome { outcome } => {
+                let SperrungState::ValidationPassed(order) = state else {
                     return Err(WorkflowError::invalid_state(
                         "ValidationPassed",
                         state.label(),
                     ));
+                };
+                if !outcome.applies_to(order.pruefidentifikator.as_u32()) {
+                    return Err(WorkflowError::rejected(
+                        "field outcome does not match the order and EBD",
+                    ));
                 }
-                Ok(vec![SperrungEvent::AusfuehrungBestaetigt {
-                    durchgefuehrt,
-                    reason,
-                }]
-                .into())
+                Ok(vec![SperrungEvent::AusfuehrungBestaetigt { outcome }].into())
             }
 
             SperrungCommand::TimeoutExpired { deadline_id, label } => {
@@ -602,7 +659,7 @@ impl Workflow for GpkeSperrungWorkflow {
             } => {
                 if !ORDCHG_STORNIERUNG_PIDS.contains(&pid.as_u32()) {
                     return Err(WorkflowError::rejected(format!(
-                        "expected a Stornierung PID (39000 or 39001), got {pid}",
+                        "expected a Stornierung PID (39000), got {pid}",
                     )));
                 }
                 // Stornierung is only valid when a Sperrauftrag is pending.
@@ -655,6 +712,8 @@ mod tests {
         GpkeSperrungWorkflow::handle(
             &SperrungState::New,
             SperrungCommand::ReceiveSperrung {
+                document_number: "ORD-1".into(),
+                content_digest: "digest".into(),
                 pid: Pruefidentifikator::new(17_115).unwrap(),
                 sender: MarktpartnerCode::new("9900357000004"),
                 receiver: MarktpartnerCode::new("9900000000001"),
@@ -703,8 +762,11 @@ mod tests {
         );
         assert_eq!(
             SperrungEvent::AusfuehrungBestaetigt {
-                durchgefuehrt: true,
-                reason: None,
+                outcome: FieldOutcome::Executed {
+                    completed_at: time::OffsetDateTime::UNIX_EPOCH,
+                    code: "A07".into(),
+                    note: None
+                },
             }
             .verlauf(),
             None

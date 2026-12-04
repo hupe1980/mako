@@ -154,6 +154,7 @@ async fn cross_fv_antwort_accepted_on_fv_start_process() {
             antwort_ebd: None,
             bemerkung: None,
             obligations: vec![],
+            displacements: None,
             stammdaten: mako_engine::payload::Stammdaten::default(),
         },
         RunOptions::system(),

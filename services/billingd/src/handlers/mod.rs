@@ -85,10 +85,7 @@ fn build_vpp_settlement(
     };
     let rated =
         energy_billing::RatedPeriod::from_priced_positions(tenant, product, ctx, positions)?;
-    let charges = rated
-        .charges()
-        .map(crate::rating::document)
-        .collect::<anyhow::Result<Vec<_>>>()?;
+    let charges = crate::rating::documents(&rated)?;
     let invoice = rated.into_invoice()?;
     let mut rechnung = invoice.to_rechnung();
     if !extra_attrs.is_empty() {
@@ -413,10 +410,7 @@ pub(crate) async fn issue_record(
         )
         .with_dataschema("urn:open-utility-stack:rated-charge:1")
         .extension("tenantid", cfg.tenant.clone())
-        .extension("dataclassification", "confidential")
-        .extension("dataregulation", "GDPR")
-        .extension("datacategory", "standard")
-        .extension("partitionkey", source)
+        .with_partition_key(source)
         .extension("correlationid", record_id.to_string())
         .extension("causationid", ce.id.clone());
         mako_service::outbox::enqueue(&mut *tx, &event).await?;

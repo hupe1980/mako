@@ -10,10 +10,12 @@ impl order::CheckoutFact for WiderrufEingegangen {
     }
 }
 
+/// The order is withdrawn before supply starts.
 #[derive(Serialize, schemars::JsonSchema)]
 #[serde(transparent)]
 pub(super) struct Cancelled(WiderrufEingegangen);
 
+/// Supply has started and continues until the recorded end date.
 #[derive(Serialize, schemars::JsonSchema)]
 #[serde(transparent)]
 pub(super) struct Ending(WiderrufEingegangen);
@@ -26,11 +28,19 @@ impl EventPayload for Ending {
 }
 impl LifecycleFact for Cancelled {
     const STATE: &'static str = "cancelled";
-    const WITHDRAWN: bool = true;
+    fn reason(&self) -> Option<ProductReason> {
+        Some(ProductReason {
+            code: ReasonCode::Withdrawn,
+        })
+    }
 }
 impl LifecycleFact for Ending {
     const STATE: &'static str = "pendingTerminate";
-    const WITHDRAWN: bool = true;
+    fn reason(&self) -> Option<ProductReason> {
+        Some(ProductReason {
+            code: ReasonCode::Withdrawn,
+        })
+    }
 }
 
 #[derive(Serialize, schemars::JsonSchema)]

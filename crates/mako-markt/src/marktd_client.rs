@@ -302,6 +302,20 @@ pub struct EsaProduktAngebot {
     pub im_katalog: bool,
 }
 
+/// Dated market-party facts returned by marktd for AHB validation.
+#[derive(Debug, serde::Deserialize)]
+pub struct PartnerValidationFacts {
+    /// MP-ID named by the response.
+    pub mp_id: rubo4e::identifiers::MarktpartnerId,
+    /// Registered market role.
+    pub marktrolle: Option<rubo4e::current::Marktrolle>,
+    /// Registered sector.
+    pub sparte: Option<crate::domain::Sparte>,
+    /// Time marktd recorded this version.
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: time::OffsetDateTime,
+}
+
 /// The EDI agreement marktd records for one Marktpartner — what an outbound
 /// INVOIC to it rests on (`mako_fristen::e_rechnung::EdiFall`).
 ///
@@ -385,10 +399,29 @@ impl MarktdClient {
         &self,
         malo_id: &str,
     ) -> Result<Option<VersorgungsStatusRecord>, MarktdClientError> {
-        let url = format!("{}/api/v1/versorgung/{}", self.base_url, malo_id);
-        let resp = self
-            .client
-            .get(&url)
+        self.read_supply(malo_id, None).await
+    }
+
+    /// The parent supply record for a confirmed Tranche on its assignment date.
+    pub async fn get_versorgung_for_tranche(
+        &self,
+        tranche: &str,
+        on: time::Date,
+    ) -> Result<Option<VersorgungsStatusRecord>, MarktdClientError> {
+        self.read_supply(tranche, Some(on)).await
+    }
+
+    async fn read_supply(
+        &self,
+        location: &str,
+        tranche_on: Option<time::Date>,
+    ) -> Result<Option<VersorgungsStatusRecord>, MarktdClientError> {
+        let url = format!("{}/api/v1/versorgung/{}", self.base_url, location);
+        let mut request = self.client.get(&url);
+        if let Some(day) = tranche_on {
+            request = request.query(&[("tranche_on", day.to_string())]);
+        }
+        let resp = request
             .bearer_auth(self.api_key.expose_secret())
             .send()
             .await?;
@@ -588,6 +621,28 @@ impl MarktdClient {
             .await
             .map(|b| b.geschaeftspartner)
             .map_err(|e| MarktdClientError::Deserialization(e.to_string()))
+    }
+
+    /// Immutable snapshot of an NB formula transmission, including its original knowledge time.
+    ///
+    /// # Errors
+    /// Returns transport or record decoding failures.
+    #[must_use = "missing origin evidence stops the sender window"]
+    pub async fn formula_obligation(
+        &self,
+        id: uuid::Uuid,
+    ) -> Result<Option<serde_json::Value>, MarktdClientError> {
+        let response = self
+            .client
+            .get(format!("{}/api/v1/formula-obligations/{id}", self.base_url))
+            .bearer_auth(self.api_key.expose_secret())
+            .send()
+            .await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        response.error_for_status_ref()?;
+        Ok(Some(response.json().await?))
     }
 
     /// `GET /api/v1/melos/{melo_id}/msb?at=YYYY-MM-DD` — resolve the
@@ -979,61 +1034,6 @@ impl MarktdClient {
         Ok(Some(true))
     }
 
-    /// The Messlokationen behind `malo_id` on `at`, each with the MSB that
-    /// operates it — what a GPKE **Bestätigung Anmeldung** has to state.
-    ///
-    /// UTILMD AHB Strom makes `SG5 LOC+Z17` and the `SG8 SEQ+Z98`/`SEQ+ZF3`
-    /// Datenblöcke Muss on 55002/55078, and the Bestätigung is where the LFN
-    /// learns who meters the point it is about to supply — it has no other
-    /// source. The facts live here, in the NB's own Lokationszuordnung, so the
-    /// answering service reads them rather than asking the ERP to repeat them.
-    ///
-    /// An empty result is not an error: a **pauschale** Marktlokation has no
-    /// Messlokation, and the answer then says `ZW6` rather than `ZW7`. A
-    /// Messlokation whose MSB assignment does not cover `at` is skipped for the
-    /// same reason — an answer may not name a Messlokation it cannot attribute.
-    ///
-    /// # Errors
-    ///
-    /// [`MarktdClientError::Http`] on network or HTTP failure. A transport
-    /// error must not read as „pauschale Marktlokation".
-    pub async fn buendel_messlokationen_mit_msb(
-        &self,
-        malo_id: &str,
-        at: time::Date,
-    ) -> Result<Vec<(String, String)>, MarktdClientError> {
-        #[derive(serde::Deserialize)]
-        struct Buendel {
-            #[serde(default)]
-            messlokationen: Vec<String>,
-        }
-        let url = format!("{}/api/v1/malos/{malo_id}/buendel", self.base_url);
-        let resp = self
-            .client
-            .get(&url)
-            .query(&[("at", at.to_string())])
-            .bearer_auth(self.api_key.expose_secret())
-            .send()
-            .await?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(Vec::new());
-        }
-        resp.error_for_status_ref()
-            .map_err(|e| MarktdClientError::Http(e.to_string()))?;
-        let buendel: Buendel = resp
-            .json()
-            .await
-            .map_err(|e| MarktdClientError::Deserialization(e.to_string()))?;
-
-        let mut out = Vec::with_capacity(buendel.messlokationen.len());
-        for melo in buendel.messlokationen {
-            if let Some(msb) = self.get_melo_msb_at(&melo, at).await? {
-                out.push((melo, msb));
-            }
-        }
-        Ok(out)
-    }
-
     /// `PUT /api/v1/netzzugang/antraege` — upsert a §20b
     /// Netzzugangsplattform request in the marktd registry.
     ///
@@ -1364,6 +1364,31 @@ impl MarktdClient {
         &self,
         mp_id: &str,
     ) -> Result<Option<PartnerEdi>, MarktdClientError> {
+        self.read_partner(mp_id).await
+    }
+
+    /// The registered partner and the time its master data was written.
+    ///
+    /// # Errors
+    /// Returns an error when the request fails or marktd answers for a different MP-ID.
+    #[must_use = "the directory lookup result must be handled"]
+    pub async fn get_partner_validation_facts(
+        &self,
+        id: &rubo4e::identifiers::MarktpartnerId,
+    ) -> Result<Option<PartnerValidationFacts>, MarktdClientError> {
+        let record: Option<PartnerValidationFacts> = self.read_partner(id).await?;
+        if record.as_ref().is_some_and(|p| &p.mp_id != id) {
+            return Err(MarktdClientError::Deserialization(
+                "partner identity mismatch".into(),
+            ));
+        }
+        Ok(record)
+    }
+
+    async fn read_partner<T: serde::de::DeserializeOwned>(
+        &self,
+        mp_id: &str,
+    ) -> Result<Option<T>, MarktdClientError> {
         let url = format!("{}/api/v1/partners/{}", self.base_url, mp_id);
         let resp = self
             .client
@@ -1376,10 +1401,10 @@ impl MarktdClient {
             return Ok(None);
         }
         if !status.is_success() {
-            warn!(mp_id, %status, "get_partner_edi: HTTP error");
+            warn!(mp_id, %status, "partner lookup failed");
             return Err(MarktdClientError::Http(format!("HTTP {}", status.as_u16())));
         }
-        resp.json::<PartnerEdi>()
+        resp.json::<T>()
             .await
             .map(Some)
             .map_err(|e| MarktdClientError::Deserialization(e.to_string()))
@@ -2524,6 +2549,50 @@ mod tests {
 
     fn client_for(base: &str) -> MarktdClient {
         MarktdClient::new(base, SecretString::from("test-key"), reqwest::Client::new())
+    }
+
+    #[tokio::test]
+    async fn validation_facts_require_the_requested_mp_id_and_a_recording_time() {
+        let id = "9900357000004".parse().unwrap();
+        let data = serde_json::json!({"mp_id": "9900357000004", "marktrolle":"MSB", "sparte":"GAS", "updated_at":"2026-11-16T17:03:54Z"});
+        let base = one_shot_json(data.clone()).await;
+        let facts = client_for(&base)
+            .get_partner_validation_facts(&id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(facts.sparte, Some(crate::domain::Sparte::Gas));
+        assert_eq!(facts.marktrolle, Some(rubo4e::current::Marktrolle::Msb));
+        for key in ["updated_at", "mp_id"] {
+            let mut invalid = data.clone();
+            if key == "mp_id" {
+                invalid[key] = "9900000000001".into();
+            } else {
+                invalid.as_object_mut().unwrap().remove(key);
+            }
+            let base = one_shot_json(invalid).await;
+            assert!(
+                client_for(&base)
+                    .get_partner_validation_facts(&id)
+                    .await
+                    .is_err()
+            );
+        }
+        let base = one_shot_server("404 Not Found").await;
+        assert!(
+            client_for(&base)
+                .get_partner_validation_facts(&id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let base = one_shot_server("503 Service Unavailable").await;
+        assert!(
+            client_for(&base)
+                .get_partner_validation_facts(&id)
+                .await
+                .is_err()
+        );
     }
 
     /// A 404 means the partner is genuinely unregistered.

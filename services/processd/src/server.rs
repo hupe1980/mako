@@ -1937,11 +1937,10 @@ pub(crate) mod rest {
         // enqueue time, so a stored `None` means "this decision has no market
         // message" — never "derive one from the PID here". A guess would answer
         // the wrong process, to the wrong counterparty, with a valid message.
-        let stored = if approve {
-            entry.approve_command.as_deref()
-        } else {
-            entry.reject_command.as_deref()
-        };
+        let stored = entry.decision_command(approve).map_err(|refusal| {
+            ApiError::precondition_failed(refusal.to_string())
+                .with_code(crate::entscheidungsprobe::refusal_code(&refusal))
+        })?;
         let Some(command) = stored else {
             if queue
                 .claim(id, &state.tenant, target, decided_by, None)
@@ -2101,11 +2100,8 @@ pub(crate) mod rest {
 
     /// Approve an approval-queue entry: claim it, then dispatch its command.
     ///
-    /// A held Accept is dispatched with the answer frozen when it was queued;
-    /// an escalated entry needs the operator's answer in the body
-    /// (`OperatorAnswer`: `antwort_code`, `antwort_tree`, `antwort_codeliste`,
-    /// `bemerkung`) and is refused with `422` without the fields its command
-    /// needs.
+    /// A held answer uses its frozen facts. Supply the missing fields listed on an
+    /// escalation. A gMSB confirmation also requires the assigned Messlokation master data.
     ///
     /// `expires_at` carries the *business* answer Frist of the queued process,
     /// read from `mako_fristen::antwort`, less an hour of headroom. Operators
@@ -2115,7 +2111,7 @@ pub(crate) mod rest {
         path = "/api/v1/queue/{id}/approve",
         tag = "queue",
         params(("id" = String, Path, description = "The approval-queue entry id (UUID)")),
-        request_body = serde_json::Value,
+        request_body = Option<crate::pg::approval::OperatorAnswer>,
         responses(
             (status = 202, description = "Approval persisted, delivery of the confirmation or dependent notice is pending"),
             (status = 204, description = "Claimed and dispatched"),
@@ -2164,7 +2160,7 @@ pub(crate) mod rest {
         path = "/api/v1/queue/{id}/reject",
         tag = "queue",
         params(("id" = String, Path, description = "The approval-queue entry id (UUID)")),
-        request_body = serde_json::Value,
+        request_body = Option<crate::pg::approval::OperatorAnswer>,
         responses(
             (status = 204, description = "Claimed and its refusal dispatched"),
             (status = 403, description = "Cedar `decide-queue` refused", body = ApiError),

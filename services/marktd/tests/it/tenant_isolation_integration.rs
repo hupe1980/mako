@@ -287,3 +287,38 @@ async fn a_season_window_is_scoped_through_its_register() {
         .expect_err("no such register");
     assert!(matches!(err, MdmError::NotFound { .. }), "got: {err}");
 }
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn every_mcp_partner_read_uses_the_deployment_tenant() {
+    use mako_service::{mcp::conformance::Endpoint, oidc::demo};
+    use serde_json::json;
+
+    let (pool, _pg) = crate::postgres_fixture::postgres(4).await;
+    let cfg = super::router_builds::load("../../deploy/demo/marktd.toml");
+    let tenant = cfg.markt.tenant.clone();
+    let app = mako_service::build_for_test_on::<marktd::daemon::Marktd>(cfg, pool.clone())
+        .await
+        .unwrap();
+    let mp_id = "9900357000004";
+    sqlx::query("INSERT INTO partners (tenant, mp_id, display_name) VALUES ($1, $2, 'Local name'), ('other', $2, 'Foreign name')")
+        .bind(tenant).bind(mp_id).execute(&pool).await.unwrap();
+    let endpoint = Endpoint::serve(app, "/mcp").await;
+    let token = format!("Bearer {}", demo::mint(demo::persona("nb").unwrap()));
+    for (name, arguments) in [
+        ("list_partners", json!({})),
+        ("get_partner", json!({"mp_id":mp_id})),
+        ("partner_namen", json!({"mp_ids":[mp_id]})),
+    ] {
+        let reply = endpoint.post(
+            &[("MCP-Protocol-Version", "2025-11-25"), ("Authorization", &token)],
+            &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}),
+        ).await;
+        assert!(reply.body.contains("Local name"), "{name}: {}", reply.body);
+        assert!(
+            !reply.body.contains("Foreign name"),
+            "{name}: {}",
+            reply.body
+        );
+    }
+}

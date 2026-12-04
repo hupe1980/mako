@@ -228,6 +228,12 @@ impl RatedPeriod {
         Ok(self)
     }
 
+    /// Contract under which the period was rated, when the source identifies one.
+    #[must_use]
+    pub fn contract_id(&self) -> Option<&str> {
+        self.ctx.contract_id.as_deref()
+    }
+
     /// Iterate over billable charges in source order.
     pub fn charges(&self) -> impl Iterator<Item = &RatedCharge> {
         self.lines.iter().filter_map(|line| match line {

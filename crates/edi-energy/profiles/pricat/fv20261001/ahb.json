@@ -1982,7 +1982,7 @@
     "10": "Wenn eine weitere SG36 vorhanden ist, bei der sich der Inhalt von LIN DE7140 von LIN DE7140 dieser SG36 nur in der Ziffer nach dem letzten \"-\" unterscheidet und die Ziffer dort größer ist als in dieser SG36 (also eine Artikel-ID zur selben Gruppenartikel-ID vorhanden ist)",
     "12": "je UNB ist nur eine Nachricht mit BGM+Z04 in der Übertragungsdatei erlaubt (nur eine Nachricht je Übertragungsdatei)",
     "14": "je UNB ist maximal je Code aus DE1001 eine Nachricht in der Übertragungsdatei erlaubt",
-    "19": "Nur MP-ID aus Sparte",
+    "19": "Nur MP-ID aus Sparte Strom",
     "2": "Wenn in dieser SG36 LIN in DE7140 9990001000813 vorhanden",
     "22": "Wenn die Artikel-ID aus dieser SG36 LIN DE7140 in der EDI@Energy Codeliste der Artikelnummern und Artikel-ID in der Spalte \"PRICAT Preisangabe\" ein X hat",
     "24": "Wenn in dieser SG36 Wert von LIN DE7140 im Format n1-n2-n1-n8-n2-n1",

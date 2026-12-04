@@ -3,6 +3,7 @@ import { useRolle } from "../app/rollen";
 import type { CodeAuswahl, Freigabe } from "../data/gen/processd";
 import { call, type ToolOutput } from "../data/mcp";
 import { proben } from "../data/probe";
+import { faktKoerper } from "../format/fakt";
 
 export type Entscheidungsprobe = ToolOutput<"processd", "rehearse_decision">;
 
@@ -16,14 +17,23 @@ export function useEntscheidungsprobe(
   gewaehlt: "freigeben" | "ablehnen" | null,
   code: string | null,
   codes: CodeAuswahl | null,
+  values: Record<string, string>,
+  note: string,
 ) {
   const { rolle } = useRolle();
   const bereit = gewaehlt !== null && (!codes || code !== null);
+  const facts = faktKoerper(
+    gewaehlt === "freigeben" ? f.fakten_freigeben : f.fakten_ablehnen,
+    values,
+  );
+  const bemerkung = note.trim() || undefined;
   return useQuery({
-    queryKey: [rolle, "processd", "rehearse_decision", f.id, gewaehlt, code],
+    queryKey: [rolle, "processd", "rehearse_decision", f.id, gewaehlt, code, facts, bemerkung],
     queryFn: () =>
       call("processd", "rehearse_decision", {
         id: f.id,
+        ...facts,
+        ...(bemerkung && { bemerkung }),
         freigeben: gewaehlt === "freigeben",
         ...(codes && code ? { antwort_code: code, antwort_tree: codes.ebd } : {}),
       }),
@@ -43,6 +53,9 @@ export function useDarstellbar(
 ): "ja" | "nein" | "offen" {
   const { rolle } = useRolle();
   const freigeben = vorschlag?.aktion === "freigeben";
+  const allowed = freigeben
+    ? f?.kann_freigeben
+    : vorschlag?.aktion === "ablehnen" && f?.kann_ablehnen;
   const codes = freigeben ? (f?.codes_freigeben ?? null) : (f?.codes_ablehnen ?? null);
   const probe = useQuery({
     queryKey: [
@@ -61,17 +74,16 @@ export function useDarstellbar(
           ? { antwort_code: vorschlag.antwortcode, antwort_tree: codes.ebd }
           : {}),
       }),
-    enabled:
-      vorschlag !== null && (vorschlag.aktion === "freigeben" || vorschlag.aktion === "ablehnen"),
+    enabled: Boolean(allowed),
   });
   const p = probe.data;
   const nachricht = useQuery({
     queryKey: [rolle, "makod", "probe", p?.command, p?.body_sha256],
     queryFn: () => proben(p?.command ?? "", p?.payload ?? {}, p?.marktrolle ?? undefined),
-    enabled: p?.urteil === "besteht" && Boolean(p.command),
+    enabled: Boolean(allowed) && p?.urteil === "besteht" && Boolean(p.command),
     retry: false,
   });
-  if (!vorschlag || !f) return "nein";
+  if (!allowed) return "nein";
   if (probe.isError || p?.urteil === "abgelehnt") return "nein";
   if (p?.urteil === "ohne_nachricht") return "ja";
   if (nachricht.isError) return "nein";

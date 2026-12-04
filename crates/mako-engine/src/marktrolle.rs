@@ -286,19 +286,27 @@ impl Marktrolle {
     /// Returns `None` for unrecognised codes (37007 is a gap in the AHB).
     #[must_use]
     pub fn from_partin_pid(pid: u32) -> Option<Self> {
-        match pid {
-            37000 => Some(Self::Lf),
-            37001 => Some(Self::Nb),
-            37002 | 37010 | 37013 | 37014 => Some(Self::Msb),
-            37003 => Some(Self::Bkv),
-            37004 => Some(Self::Biko),
-            37005 => Some(Self::Uenb),
-            37006 => Some(Self::Esa),
-            37008 => Some(Self::Lfg),
-            37009 | 37012 => Some(Self::Gnb),
-            37011 => Some(Self::Mgv),
-            _ => None,
-        }
+        Self::partin_sender(pid).map(|(role, _)| role)
+    }
+
+    /// The sender named by PARTIN AHB 1.1, ch. 5–7, pp. 11, 31, 43, 51, 68 and 77.
+    #[must_use]
+    pub fn partin_sender(pid: u32) -> Option<(Self, crate::types::Sparte)> {
+        use crate::types::Sparte::{Gas, Strom};
+        Some(match pid {
+            37000 => (Self::Lf, Strom),
+            37001 => (Self::Nb, Strom),
+            37002 | 37014 => (Self::Msb, Strom),
+            37003 => (Self::Bkv, Strom),
+            37004 => (Self::Biko, Strom),
+            37005 => (Self::Uenb, Strom),
+            37006 => (Self::Esa, Strom),
+            37008 => (Self::Lfg, Gas),
+            37009 | 37012 => (Self::Gnb, Gas),
+            37010 | 37013 => (Self::Msb, Gas),
+            37011 => (Self::Mgv, Gas),
+            _ => return None,
+        })
     }
 }
 
@@ -616,6 +624,8 @@ mod licensing_tests {
 
     #[test]
     fn from_partin_pid_covers_all_partin_pids() {
+        use crate::types::Sparte::{Gas, Strom};
+
         for pid in [
             37000u32, 37001, 37002, 37003, 37004, 37005, 37006, 37008, 37009, 37010, 37011, 37012,
             37013, 37014,
@@ -630,6 +640,18 @@ mod licensing_tests {
         assert_eq!(Marktrolle::from_partin_pid(37009), Some(Marktrolle::Gnb));
         assert_eq!(Marktrolle::from_partin_pid(37011), Some(Marktrolle::Mgv));
         assert_eq!(Marktrolle::from_partin_pid(37014), Some(Marktrolle::Msb));
+        assert_eq!(
+            Marktrolle::partin_sender(37012),
+            Some((Marktrolle::Gnb, Gas))
+        );
+        assert_eq!(
+            Marktrolle::partin_sender(37013),
+            Some((Marktrolle::Msb, Gas))
+        );
+        assert_eq!(
+            Marktrolle::partin_sender(37014),
+            Some((Marktrolle::Msb, Strom))
+        );
         // PID 37007 is not in the AHB (gap)
         assert_eq!(Marktrolle::from_partin_pid(37007), None);
         assert_eq!(Marktrolle::from_partin_pid(0), None);

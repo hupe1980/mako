@@ -51,9 +51,7 @@
 //!
 //! The window is **15:00 Uhr am Übertragungstag** when the Zuordnungsbeginn is
 //! in the future, and 15:00 Uhr des 1. WT nach dem ÜT when it is not;
-//! [`mako_fristen::antwort`] publishes the tighter of the two for PID 55607,
-//! because a queue sized by the looser one reports a lapsed Frist as still
-//! running.
+//! the original 55607 receipt and its DTM+92 select the branch.
 //!
 //! [`mako_pruefung::lf::zuordnung`]: https://docs.rs/mako-pruefung
 //!
@@ -79,22 +77,14 @@ use mako_engine::{
 
 // ── PID set ───────────────────────────────────────────────────────────────────
 
-/// Inbound PID for Ankündigung Zuordnung LF handled by
-/// [`GpkeAnkuendigungZuordnungLfWorkflow`].
-///
-/// Response PIDs (55608/55609) are derived internally and never routed as
-/// inbound.
+/// The LF receives 55607 and answers it with 55608 or 55609.
 pub const ANKUENDIGUNG_ZUORDNUNG_PIDS: &[u32] = &[55607];
 
 /// Stable workflow name for process routing.
 pub const WORKFLOW_NAME: &str = "gpke-ankuendigung-zuordnung-lf";
 
-/// Deadline label for the **business answer window** — 15:00 Uhr am ÜT
-/// (GPKE Teil 2 Kap. 2.4.2.2 Nr. 2), resolved by [`mako_fristen::antwort`].
-///
-/// Distinct from the APERAK clock, which is 45 minutes and belongs to `makod`'s
-/// outbox. Missing this one is not a lapsed obligation: the NB then assigns the
-/// supplier without an answer (Prozessschritt 3).
+/// The 15:00 answer window selected by the original receipt and DTM+92,
+/// GPKE Teil 2 chapters 2.4.2.2–5, step 2, pp. 42–52.
 pub const ANKUENDIGUNG_ZUORDNUNG_ANTWORT_WINDOW_LABEL: &str =
     "gpke-ankuendigung-zuordnung-lf-antwortfrist";
 
@@ -116,6 +106,11 @@ pub enum AnkuendigungZuordnungLfEvent {
         document_date: String,
         /// Announced assignment date (`YYYYMMDD`).
         process_date: String,
+        /// DTM+93 and its STS+7 end reason for a bounded assignment.
+        fixed_term: Option<mako_engine::lf_vorgang::FixedSupplyTerm>,
+        /// 15:00 cutoff selected from the actual receipt and the announced start.
+        #[serde(default, with = "time::serde::rfc3339::option")]
+        answer_due: Option<time::OffsetDateTime>,
         /// EDIFACT message reference.
         message_ref: MessageRef,
         /// BDEW Prüfidentifikator (55607).
@@ -144,6 +139,15 @@ pub enum AnkuendigungZuordnungLfEvent {
         /// The answer as sent, kept for the audit trail.
         antwort: crate::lf_antwort::LfAntwort,
     },
+    /// The NB's step-3 assignment reached the LFN.
+    AssignmentReceived {
+        /// Reference of the BGM+Z89 message.
+        message_ref: MessageRef,
+        /// Announcing NB.
+        sender: MarktpartnerCode,
+        /// Addressed LFN.
+        receiver: MarktpartnerCode,
+    },
     /// Supply location assignment acknowledged — process complete.
     Zugeordnet,
     /// Process rejected due to validation failure or deadline expiry.
@@ -166,6 +170,7 @@ impl EventPayload for AnkuendigungZuordnungLfEvent {
             Self::AnkuendigungErhalten { .. } => "AnkuendigungZuordnungLfAnkuendigungErhalten",
             Self::ValidationPassed { .. } => "AnkuendigungZuordnungLfValidationPassed",
             Self::AntwortGesendet { .. } => "AnkuendigungZuordnungLfAntwortGesendet",
+            Self::AssignmentReceived { .. } => "GenerationSupplierAssignmentReceived",
             Self::Zugeordnet => "AnkuendigungZuordnungLfZugeordnet",
             Self::Rejected { .. } => "AnkuendigungZuordnungLfRejected",
             Self::DeadlineExpired { .. } => "AnkuendigungZuordnungLfDeadlineExpired",
@@ -187,6 +192,11 @@ impl EventPayload for AnkuendigungZuordnungLfEvent {
                 richtung: Richtung::Ausgang,
                 pid: Some(response_pid.as_u32()),
                 message_ref: None,
+            }),
+            Self::AssignmentReceived { message_ref, .. } => Some(Verlauf {
+                richtung: Richtung::Eingang,
+                pid: Some(55_607),
+                message_ref: Some(message_ref.as_str().to_owned()),
             }),
             Self::Zugeordnet | Self::DeadlineExpired { .. } => None,
             // `ValidationPassed` is emitted only beside the APERAK 312
@@ -224,6 +234,11 @@ pub struct AnkuendigungZuordnungLfData {
     pub document_date: String,
     /// Announced assignment date (`YYYYMMDD`).
     pub process_date: String,
+    /// Original end and reason restated on a 55608.
+    pub fixed_term: Option<mako_engine::lf_vorgang::FixedSupplyTerm>,
+    /// Original answer cutoff, also the earliest step-3 receipt.
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub answer_due: Option<time::OffsetDateTime>,
     /// BDEW Prüfidentifikator (55607).
     pub pruefidentifikator: Pruefidentifikator,
     /// `SG4 IDE+24` DE 7402 of the **request**.
@@ -363,6 +378,10 @@ pub enum AnkuendigungZuordnungLfCommand {
         document_date: String,
         /// Announced assignment date (`YYYYMMDD`).
         process_date: String,
+        /// DTM+93 and its STS+7 end reason for a bounded assignment.
+        fixed_term: Option<mako_engine::lf_vorgang::FixedSupplyTerm>,
+        /// 15:00 cutoff selected from the actual receipt and the announced start.
+        answer_due: Option<time::OffsetDateTime>,
         /// EDIFACT message reference.
         message_ref: MessageRef,
         /// The `SG4` facts the trees branch on, forwarded to `processd` on
@@ -373,10 +392,24 @@ pub enum AnkuendigungZuordnungLfCommand {
         /// Validation error strings.
         validation_errors: Vec<String>,
     },
+    /// A step-3 BGM+Z89 correlated to the original announcement, UTILMD AHB Strom 2.2 pp. 145, 151.
+    ReceiveAssignment {
+        /// Original announcement's IDE+24.
+        original: MessageRef,
+        /// The received step-3 message.
+        message_ref: MessageRef,
+        /// Date restated in the assignment.
+        start: String,
+        /// End and reason restated in the assignment.
+        fixed_term: Option<mako_engine::lf_vorgang::FixedSupplyTerm>,
+        /// Actual transmission receipt for the subsequent assignment.
+        received_at: time::OffsetDateTime,
+        /// Case restated in the assignment.
+        case: String,
+    },
     /// Send the outbound UTILMD response (55608 = Bestätigung, 55609 = Ablehnung).
     ///
-    /// Due by **15:00 Uhr am ÜT** (GPKE Teil 2 Kap. 2.4.2.2 Nr. 2), resolved by
-    /// `mako_fristen::antwort` from trigger PID 55607.
+    /// Due at 15:00 on the day selected by the original receipt and Zuordnungsbeginn.
     SendAntwort {
         /// The resolved answer: Antwortcode, its EBD, and the Cluster that
         /// selects the response PID.
@@ -401,8 +434,7 @@ impl CommandPayload for AnkuendigungZuordnungLfCommand {}
 ///
 /// The NB sends a UTILMD 55607 "Ankündigung Zuordnung LF" to the new Lieferant
 /// (LFN) after a Lieferantenwechsel or Neuanlage has been processed. The LFN
-/// must respond inside the window `mako_fristen::antwort` resolves for the
-/// inbound PID.
+/// answers by the deadline determined by its actual receipt and the Zuordnungsbeginn.
 ///
 /// Spawn via [`mako_engine::process::Process`]:
 /// ```rust,ignore
@@ -457,6 +489,8 @@ impl Workflow for GpkeAnkuendigungZuordnungLfWorkflow {
                 receiver,
                 document_date,
                 process_date,
+                fixed_term,
+                answer_due,
                 pruefidentifikator,
                 vorgangsnummer,
                 transaktionsgrund,
@@ -468,6 +502,8 @@ impl Workflow for GpkeAnkuendigungZuordnungLfWorkflow {
                 receiver: receiver.clone(),
                 document_date: document_date.clone(),
                 process_date: process_date.clone(),
+                fixed_term: fixed_term.clone(),
+                answer_due: *answer_due,
                 pruefidentifikator: *pruefidentifikator,
                 vorgangsnummer: vorgangsnummer.clone(),
                 transaktionsgrund: transaktionsgrund.clone(),
@@ -500,6 +536,12 @@ impl Workflow for GpkeAnkuendigungZuordnungLfWorkflow {
                     }
                 }
             }
+            AnkuendigungZuordnungLfEvent::AssignmentReceived { .. } => match state {
+                AnkuendigungZuordnungLfState::ValidationPassed(data) => {
+                    AnkuendigungZuordnungLfState::Zugeordnet(data)
+                }
+                other => other,
+            },
             AnkuendigungZuordnungLfEvent::Zugeordnet => match state {
                 AnkuendigungZuordnungLfState::AntwortGesendet { data, .. } => {
                     AnkuendigungZuordnungLfState::Zugeordnet(data)
@@ -540,6 +582,8 @@ impl Workflow for GpkeAnkuendigungZuordnungLfWorkflow {
                 location_id,
                 document_date,
                 process_date,
+                fixed_term,
+                answer_due,
                 message_ref,
                 vorgang,
                 validation_passed,
@@ -565,6 +609,8 @@ impl Workflow for GpkeAnkuendigungZuordnungLfWorkflow {
                     receiver,
                     document_date,
                     process_date,
+                    fixed_term,
+                    answer_due,
                     message_ref: message_ref.clone(),
                     pruefidentifikator: pid,
                     vorgangsnummer: vorgang.vorgangsnummer.clone(),
@@ -621,6 +667,44 @@ impl Workflow for GpkeAnkuendigungZuordnungLfWorkflow {
                 }
             }
 
+            AnkuendigungZuordnungLfCommand::ReceiveAssignment {
+                original,
+                message_ref,
+                start,
+                fixed_term,
+                received_at,
+                case,
+            } => {
+                let AnkuendigungZuordnungLfState::ValidationPassed(data) = state else {
+                    return Err(WorkflowError::invalid_state(
+                        "ValidationPassed",
+                        state.label(),
+                    ));
+                };
+                if data.vorgangsnummer.as_deref() != Some(original.as_str())
+                    || data.process_date != start
+                    || data.fixed_term != fixed_term
+                    || data.answer_due.is_none_or(|due| received_at < due)
+                    || data.transaktionsgrund_ergaenzung.as_deref() != Some(case.as_str())
+                {
+                    return Err(WorkflowError::rejected(
+                        "the assignment does not match the announced date, reference and case",
+                    ));
+                }
+                let ack = PendingOutbox::aperak_anerkennung(
+                    data.receiver.as_str(),
+                    data.sender.as_str(),
+                    message_ref.as_str(),
+                );
+                Ok(WorkflowOutput::with_outbox(
+                    vec![AnkuendigungZuordnungLfEvent::AssignmentReceived {
+                        message_ref,
+                        sender: data.sender.clone(),
+                        receiver: data.receiver.clone(),
+                    }],
+                    vec![ack],
+                ))
+            }
             AnkuendigungZuordnungLfCommand::SendAntwort { antwort } => {
                 let data = match state {
                     AnkuendigungZuordnungLfState::ValidationPassed(d) => d,
@@ -655,6 +739,9 @@ impl Workflow for GpkeAnkuendigungZuordnungLfWorkflow {
                 // the Vorgang is identified by `SG6 RFF+TN`, not by a Lokation.
                 if let Some(p) = answer.payload.as_object_mut() {
                     p.remove("malo");
+                    if accepted && let Some(term) = &data.fixed_term {
+                        p.insert("fixed_term".to_owned(), serde_json::json!(term));
+                    }
                 }
                 // `SG4 STS+7` — the request's Transaktionsgrund and Ergänzung,
                 // Muss on both answer columns.
@@ -732,6 +819,8 @@ mod tests {
             location_id: malo("51238696781"),
             document_date: "20251001".to_owned(),
             process_date: "20260101".to_owned(),
+            fixed_term: None,
+            answer_due: None,
             message_ref: mref("ZUORD-001"),
             vorgang: Box::new(crate::LfVorgangsdaten::default()),
             validation_passed: ok,
@@ -946,6 +1035,8 @@ mod tests {
             location_id: malo("51238696781"),
             document_date: "20251001".to_owned(),
             process_date: "20260101".to_owned(),
+            fixed_term: None,
+            answer_due: None,
             message_ref: mref("WRONG-001"),
             vorgang: Box::new(crate::LfVorgangsdaten::default()),
             validation_passed: true,
@@ -1015,6 +1106,8 @@ mod tests {
             receiver: mcod("4012345000023"),
             document_date: "20251001".to_owned(),
             process_date: "20260101".to_owned(),
+            fixed_term: None,
+            answer_due: None,
             pruefidentifikator: pid(55607),
             vorgangsnummer: Some("NNV1234".to_owned()),
             transaktionsgrund: None,
@@ -1091,6 +1184,8 @@ mod tests {
             receiver: mcod("4012345000023"),
             document_date: "20251001".to_owned(),
             process_date: "20260101".to_owned(),
+            fixed_term: None,
+            answer_due: None,
             pruefidentifikator: pid(55607),
             vorgangsnummer: Some("NNV1234".to_owned()),
             transaktionsgrund: None,

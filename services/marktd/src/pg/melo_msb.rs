@@ -13,6 +13,8 @@ use time::Date;
 /// `SG10 CAV+Z91` / `CAV+ZF0` it carries. `None` is a fact nobody stated.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MsbDetails<'a> {
+    /// Signed market event that recorded the assignment. A direct registry write anchors at commit preparation.
+    pub source: Option<(uuid::Uuid, time::OffsetDateTime)>,
     /// Which kind of MSB it is.
     pub rolle: Option<MsbRolle>,
     /// On which footing it operates the Messstelle.
@@ -63,6 +65,19 @@ impl PgMeloMsbRepository {
         valid_from: Date,
         details: MsbDetails<'_>,
     ) -> Result<(), MdmError> {
+        super::formula::lock(conn, tenant)
+            .await
+            .map_err(super::write_error)?;
+        let previous: Option<String> = sqlx::query_scalar(
+            "SELECT msb_mp_id FROM melo_msb_zuordnungen WHERE tenant=$1 AND melo_id=$2
+            AND valid_from <= $3 AND (valid_to IS NULL OR $3 < valid_to)",
+        )
+        .bind(tenant)
+        .bind(melo_id)
+        .bind(valid_from)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(super::write_error)?;
         // Close the currently-open assignment at the new start date. Guarded on
         // `valid_from < $new` so a same-day overwrite (handled by the upsert
         // below) does not create a zero-length closed row.
@@ -126,6 +141,25 @@ impl PgMeloMsbRepository {
         .await
         .map_err(super::write_error)?;
 
+        if previous.as_deref() != Some(msb_mp_id) {
+            let (id, known_at) = details
+                .source
+                .unwrap_or_else(|| (uuid::Uuid::new_v4(), time::OffsetDateTime::now_utc()));
+            super::formula::record(
+                conn,
+                tenant,
+                super::formula::Origin {
+                    id,
+                    location: melo_id,
+                    kind: "msb_assignment",
+                    assigned_msb: Some(msb_mp_id),
+                    roster_date: valid_from,
+                    known_at,
+                },
+            )
+            .await
+            .map_err(super::write_error)?;
+        }
         Ok(())
     }
 }

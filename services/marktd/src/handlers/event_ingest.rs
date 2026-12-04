@@ -1,5 +1,5 @@
 //! Receives makod CloudEvents, verifies the configured signature and records
-//! the event ID, market updates and subscriber publication in one transaction.
+//! the delivery identity, market updates and subscriber publication in one transaction.
 //! Duplicate deliveries return 202.
 
 use crate::state::AppState;
@@ -52,6 +52,22 @@ fn invoice_identity(event: &InboundMakoEvent, signature_verified: bool) -> Resul
     Ok(())
 }
 
+fn assigns_msb(event: &InboundMakoEvent) -> bool {
+    event.ce_type == mako_events::mako::PROCESS_COMPLETED
+        && (event.extensions.makopid == Some(ZUORDNUNG_ERFOLG_PID)
+            || (event.data["objekt"] == "MESSLOKATION"
+                && event.data["stammdaten_patch"]["zugeordneter_msb"].is_string()))
+}
+fn assignment_origin(event: &InboundMakoEvent) -> (uuid::Uuid, time::OffsetDateTime) {
+    let id = uuid::Uuid::parse_str(&event.id).unwrap_or_else(|_| {
+        uuid::Uuid::new_v5(
+            &uuid::Uuid::NAMESPACE_URL,
+            format!("{}/{}", event.source, event.id).as_bytes(),
+        )
+    });
+    (id, event.time)
+}
+
 /// Accept a makod notification on the configured inbound webhook.
 ///
 /// Request body: CloudEvents 1.0 JSON (`application/cloudevents+json`).
@@ -78,6 +94,7 @@ pub async fn ingest_event(
         warn!("event_ingest: no inbound secret configured — accepting unverified (dev mode)");
     }
 
+    let signature_verified = secret.0.is_some() && signed_id.is_some();
     let event: InboundMakoEvent = match serde_json::from_slice(&body) {
         Ok(e) => e,
         Err(err) => {
@@ -92,8 +109,44 @@ pub async fn ingest_event(
             .with_code("webhook_id_mismatch")
             .into_response();
     }
-    if let Err(error) = invoice_identity(&event, signed_id.is_some()) {
+    if !crate::events::accepts_handling(&event) {
+        return ApiError::unprocessable("unknown or incomplete event handling metadata")
+            .with_code("event_handling_invalid")
+            .into_response();
+    }
+    if let Err(error) = invoice_identity(&event, signature_verified) {
         return error.into_response();
+    }
+    if event.ce_type == mako_events::mako::PROCESS_INITIATED
+        && (matches!(event.extensions.makopid, Some(55_168 | 44_168))
+            || matches!(event.data["pid"].as_u64(), Some(55_168 | 44_168)))
+    {
+        if !signature_verified {
+            return ApiError::unauthorized("the gMSB inquiry requires a signed makod receipt")
+                .with_code("assignment_receipt_unverified")
+                .into_response();
+        }
+        if event.extensions.makopid.map(u64::from) != event.data["pid"].as_u64()
+            || event.extensions.makoworkflow.as_deref() != Some("wim-device-change")
+            || crate::events::process_id(&event).is_none()
+        {
+            return ApiError::unprocessable("invalid gMSB inquiry identity")
+                .with_code("assignment_receipt_invalid")
+                .into_response();
+        }
+    }
+    if !signature_verified && event.data.get("displaced_assignments").is_some() {
+        return ApiError::unauthorized(
+            "an LFZ cancellation requires the signed originating confirmation",
+        )
+        .into_response();
+    }
+    if !signature_verified && assigns_msb(&event) {
+        return ApiError::unauthorized(
+            "an MSB assignment requires an authenticated makod delivery",
+        )
+        .with_code("assignment_receipt_unverified")
+        .into_response();
     }
     let process_id_for_vs = crate::events::process_id(&event);
     let assignment_event =
@@ -134,22 +187,92 @@ pub async fn ingest_event(
         }
     };
 
-    match sqlx::query("INSERT INTO processed_events (event_id) VALUES ($1)")
-        .bind(&event.id)
-        .execute(&mut *tx)
-        .await
+    // This endpoint has one configured peer. Its credential establishes sender
+    // identity independently of the CloudEvent's source and survives key rotation.
+    let sender = if signature_verified {
+        "makod"
+    } else {
+        "unsigned"
+    };
+    match sqlx::query(
+        "INSERT INTO processed_events (tenant, sender, source, event_id) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (tenant, sender, source, event_id) DO NOTHING",
+    )
+    .bind(&state.tenant)
+    .bind(sender)
+    .bind(&event.source)
+    .bind(&event.id)
+    .execute(&mut *tx)
+    .await
     {
-        Ok(_) => {}
-        Err(sqlx::Error::Database(db)) if db.is_unique_violation() => {
-            debug!(event_id = %event.id, "event_ingest: duplicate, skipping");
+        Ok(result) if result.rows_affected() == 0 => {
+            debug!(event_id = %event.id, source = %event.source, "event_ingest: duplicate, skipping");
             return StatusCode::ACCEPTED.into_response();
         }
+        Ok(_) => {}
         Err(e) => {
             return ApiError::internal(anyhow::Error::from(e).context(format!(
                 "event_ingest: idempotency insert for event {}",
                 event.id
             )))
             .into_response();
+        }
+    }
+
+    if signature_verified
+        && event.ce_type == mako_events::mako::PROCESS_INITIATED
+        && event
+            .extensions
+            .makopid
+            .is_some_and(|pid| matches!(pid, 55_001 | 55_077))
+        && let (Some(process), Some(location), Some(supplier)) = (
+            process_id_for_vs,
+            event.data["malo_id"].as_str(),
+            event.data["new_supplier"].as_str(),
+        )
+    {
+        let pid = event.extensions.makopid.map(i64::from);
+        let saved = sqlx::query(
+            "INSERT INTO anmeldung_receipt (tenant, process_id, malo_id, lf_mp_id, received_at, application_hash)
+             VALUES ($1, $2, $3, $4, $5, sha256(convert_to(jsonb_build_array($6::bigint, $7::jsonb)::text, 'UTF8')))
+             ON CONFLICT (tenant, process_id) DO NOTHING",
+        ).bind(&state.tenant).bind(process).bind(location).bind(supplier).bind(event.time)
+            .bind(pid).bind(&event.data).execute(&mut *tx).await;
+        match saved {
+            Ok(row) if row.rows_affected() == 0 => {
+                let identical = sqlx::query_scalar::<_, bool>(
+                    "SELECT received_at = $3 AND application_hash = sha256(convert_to(jsonb_build_array($4::bigint, $5::jsonb)::text, 'UTF8'))
+                     FROM anmeldung_receipt WHERE tenant = $1 AND process_id = $2",
+                ).bind(&state.tenant).bind(process).bind(event.time).bind(pid).bind(&event.data)
+                    .fetch_one(&mut *tx).await;
+                return match identical {
+                    Ok(true) => StatusCode::ACCEPTED.into_response(),
+                    Ok(false) => ApiError::conflict(
+                        "the originating supplier application has different receipt evidence",
+                    )
+                    .with_code("application_receipt_conflict")
+                    .into_response(),
+                    Err(e) => ApiError::internal(e).into_response(),
+                };
+            }
+            Err(e) => return ApiError::internal(e).into_response(),
+            Ok(_) => {}
+        }
+    }
+
+    let mut resolved_receipt = false;
+    if signature_verified
+        && event.ce_type == mako_events::mako::PROCESS_COMPLETED
+        && matches!(
+            event.extensions.makopid,
+            Some(55_002 | 55_003 | 55_078 | 55_080)
+        )
+    {
+        match sqlx::query("UPDATE anmeldung_receipt SET resolved = true WHERE tenant = $1 AND process_id = $2 AND malo_id = $3 AND lf_mp_id = $4 AND NOT resolved")
+            .bind(&state.tenant).bind(process_id_for_vs).bind(event.data["malo_id"].as_str())
+            .bind(event.data["new_supplier"].as_str()).execute(&mut *tx).await {
+            Ok(row) => resolved_receipt = row.rows_affected() != 0,
+            Err(e) => return ApiError::internal(e).into_response()
         }
     }
 
@@ -162,6 +285,7 @@ pub async fn ingest_event(
         &event.ce_type,
         pid_for_vs,
         &event.data,
+        assignment_origin(&event),
     )
     .await
     {
@@ -187,7 +311,7 @@ pub async fn ingest_event(
         .into_response();
     }
 
-    let derived = match derive_supply_state(
+    let mut derived = match derive_supply_state(
         &mut tx,
         &state.tenant,
         &event.ce_type,
@@ -207,6 +331,23 @@ pub async fn ingest_event(
         }
     };
 
+    if signature_verified
+        && derived.is_empty()
+        && (resolved_receipt
+            || event.ce_type == mako_events::mako::PROCESS_INITIATED && pid_for_vs == Some(55_077))
+        && let (Some(process), Some(location)) = (process_id_for_vs, event.data["malo_id"].as_str())
+        && let Ok(malo) = location.parse()
+        && let Err(e) = crate::pg::PgVersorgungsStatusRepository::snapshot_unmeasured(
+            &mut tx,
+            &state.tenant,
+            &malo,
+            process,
+        )
+        .await
+    {
+        return ApiError::internal(e).into_response();
+    }
+
     // GPKE Teil 4 / GeLi Gas Stammdatenänderung apply — object-generic, on the
     // same transaction. The workflow tags the ProcessCompleted with the
     // `objekt` marker; it is routed to the matching typed-column patch.
@@ -225,14 +366,13 @@ pub async fn ingest_event(
             .get("objekt")
             .and_then(|v| v.as_str())
             .unwrap_or("MARKTLOKATION");
-        let aenderungsdatum = event.data.get("aenderungsdatum").and_then(|v| v.as_str());
         match apply_object_stammdaten(
             &mut tx,
             &state.tenant,
             objekt,
             object_id,
             pid,
-            aenderungsdatum,
+            &event,
             patch_val,
         )
         .await
@@ -248,9 +388,17 @@ pub async fn ingest_event(
     }
 
     let markt_event = crate::events::forward(event, &state.tenant);
+    for evt in derived.iter_mut().chain(&mut stammdaten_events) {
+        evt.extensions
+            .correlationid
+            .clone_from(&markt_event.extensions.correlationid);
+        evt.extensions
+            .causationid
+            .clone_from(&markt_event.extensions.causationid);
+    }
     for evt in std::iter::once(&markt_event)
-        .chain(derived.iter())
-        .chain(stammdaten_events.iter())
+        .chain(&derived)
+        .chain(&stammdaten_events)
     {
         if let Err(e) = crate::outbox::enqueue(&mut tx, evt).await {
             return ApiError::internal(anyhow::Error::from(e).context(format!(
@@ -311,6 +459,7 @@ pub async fn derive_msb_zuordnung(
     ce_type: &str,
     pid: Option<u32>,
     data: &serde_json::Value,
+    origin: (uuid::Uuid, time::OffsetDateTime),
 ) -> Result<(), mako_markt::error::MdmError> {
     if ce_type != mako_events::mako::PROCESS_COMPLETED || pid != Some(ZUORDNUNG_ERFOLG_PID) {
         return Ok(());
@@ -367,7 +516,10 @@ pub async fn derive_msb_zuordnung(
         melo_id,
         msb_mp_id,
         valid_from,
-        crate::pg::MsbDetails::default(),
+        crate::pg::MsbDetails {
+            source: Some(origin),
+            ..Default::default()
+        },
     )
     .await
 }
@@ -591,8 +743,31 @@ pub async fn derive_supply_state(
     let (Some(pid), Some(malo_str)) = (pid, data.get("malo_id").and_then(|v| v.as_str())) else {
         return Ok(Vec::new());
     };
-    // Non-MaLo objects (MeLo, NeLo, Tranche) carry no supply state.
-    let Ok(malo_id) = malo_str.parse::<mako_markt::domain::MaloId>() else {
+    let existing_tranche =
+        is_initiated && pid == 55_077 && data["transaktionsgrund_ergaenzung"] == "ZW1";
+    let resolved_tranche = if existing_tranche
+        && let Some(day) = data["process_date"].as_str().and_then(parse_civil_date)
+    {
+        Vs::tranche_assignment_on(conn, tenant, malo_str, day).await?
+    } else {
+        None
+    };
+    if existing_tranche && resolved_tranche.is_none() {
+        return Ok(Vec::new());
+    }
+    let confirmed_parent: Option<String> = if is_completed && matches!(pid, 55_078 | 55_080) {
+        sqlx::query_scalar("SELECT malo_id FROM lf_zuordnung WHERE tenant = $1 AND process_id = $2 AND tranche_id = $3 AND lf_mp_id = $4")
+            .bind(tenant).bind(process_id).bind(malo_str).bind(data["new_supplier"].as_str()).fetch_optional(&mut *conn).await
+            .map_err(|e| mako_markt::error::MdmError::Internal(e.to_string()))?
+    } else {
+        None
+    };
+    let location = resolved_tranche
+        .as_ref()
+        .map(|(parent, _)| parent.as_str())
+        .or(confirmed_parent.as_deref())
+        .unwrap_or(malo_str);
+    let Ok(malo_id) = location.parse::<mako_markt::domain::MaloId>() else {
         return Ok(Vec::new());
     };
     // The Netzbetreiber the supply record names: the event's, else the one
@@ -640,6 +815,7 @@ pub async fn derive_supply_state(
                 .and_then(|v| v.as_str())
             {
                 Some("ZW0") => Some(Decimal::ONE_HUNDRED),
+                Some("ZW1") => resolved_tranche.as_ref().map(|(_, share)| *share),
                 Some("ZW2") => data
                     .get("tranchengroesse_prozent")
                     .and_then(serde_json::Value::as_str)
@@ -651,6 +827,9 @@ pub async fn derive_supply_state(
             Some(Decimal::ONE_HUNDRED)
         };
         if share.is_none() {
+            sqlx::query("UPDATE anmeldung_receipt SET unmeasured = true WHERE tenant = $1 AND process_id = $2 AND malo_id = $3 AND lf_mp_id = $4")
+                .bind(tenant).bind(process_id).bind(malo_str).bind(lf_mp_id_next).execute(&mut *conn).await
+                .map_err(|e| mako_markt::error::MdmError::Internal(e.to_string()))?;
             warn!(pid, ?process_id, malo_id = %malo_str, "Anmeldung has no resolved percentage for supply projection");
         }
         if let (Some(lf_mp_id_next), Some(nb_mp_id), Some(prozent)) =
@@ -660,13 +839,38 @@ pub async fn derive_supply_state(
                 .get("process_date")
                 .and_then(|v| v.as_str())
                 .and_then(parse_civil_date);
-            let tranche_id = data.get("tranche_id").and_then(|v| v.as_str());
+            let last_day = data
+                .get("fixed_term")
+                .filter(|term| !term.is_null())
+                .map(|term| {
+                    let end = term["end"].as_str().and_then(parse_civil_date);
+                    if !matches!(pid, 44_001 | 55_001)
+                        || !matches!(term["reason"].as_str(), Some("E01" | "E03"))
+                    {
+                        return Err(mako_markt::error::MdmError::Unprocessable {
+                            reason: "invalid fixed supply term".into(),
+                        });
+                    }
+                    end.zip(lf_next_lieferbeginn)
+                        .filter(|(end, start)| end > start)
+                        .and_then(|(end, _)| end.previous_day())
+                        .ok_or_else(|| mako_markt::error::MdmError::Unprocessable {
+                            reason: "the fixed supply term must end after its start".into(),
+                        })
+                })
+                .transpose()?;
+            let tranche_id = if existing_tranche {
+                Some(malo_str)
+            } else {
+                data.get("tranche_id").and_then(|v| v.as_str())
+            };
             transitioned = Vs::announce_lf_next_tx(
                 conn,
                 &malo_id,
                 tenant,
                 lf_mp_id_next,
                 lf_next_lieferbeginn,
+                last_day,
                 prozent,
                 tranche_id,
                 nb_mp_id,
@@ -684,12 +888,46 @@ pub async fn derive_supply_state(
             .await?;
     } else if is_completed && ANMELDUNG_BESTAETIGT_PIDS.contains(&pid) {
         let confirmed = data.get("new_supplier").and_then(|v| v.as_str());
+        if pid == 55_078 || data.get("confirmed_tranche").is_some() {
+            let mismatch = || mako_markt::error::MdmError::Unprocessable {
+                reason: "the confirmed Tranche differs from the original pending assignment".into(),
+            };
+            let facts = if let Some(tranche) = data.get("confirmed_tranche") {
+                if pid != 55_078
+                    || tranche["basis"] != "ZD1"
+                    || tranche["parent"].as_str() != Some(location)
+                {
+                    return Err(mismatch());
+                }
+                let percentage = tranche["percentage"]
+                    .as_str()
+                    .and_then(edi_energy::utilmd_codes::prozent_hundertstel)
+                    .map(|p| Decimal::new(i64::from(p), 2))
+                    .ok_or_else(mismatch)?;
+                Some((tranche["id"].as_str().ok_or_else(mismatch)?, percentage))
+            } else {
+                None
+            };
+            if !Vs::verify_tranche_tx(conn, &malo_id, tenant, process_id, confirmed, facts).await? {
+                return Err(mismatch());
+            }
+        }
         let fall_b = data
             .get("lfa_lieferende")
             .and_then(|v| v.as_str())
             .and_then(parse_civil_date);
-        transitioned =
-            Vs::confirm_supply_tx(conn, &malo_id, tenant, confirmed, process_id, fall_b).await?;
+        let displaced: Vec<crate::pg::versorgung::DisplacedSupplier> = data
+            .get("displaced_assignments")
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()
+            .map_err(|e| mako_markt::error::MdmError::Unprocessable {
+                reason: e.to_string(),
+            })?
+            .unwrap_or_default();
+        transitioned = Vs::confirm_supply_tx(
+            conn, &malo_id, tenant, confirmed, process_id, fall_b, &displaced,
+        )
+        .await?;
         if !transitioned {
             debug!(malo_id = %malo_str, pid, ?process_id, "no pending assignment for this confirmation");
             return Ok(events);
@@ -917,7 +1155,7 @@ pub async fn derive_supply_state(
     }
 
     if transitioned {
-        events.push(versorgung_changed(conn, tenant, &malo_id, malo_str, sparte, pid).await?);
+        events.push(versorgung_changed(conn, tenant, &malo_id, location, sparte, pid).await?);
     }
 
     Ok(events)
@@ -1070,7 +1308,7 @@ async fn apply_object_stammdaten(
     objekt: &str,
     object_id: &str,
     pid: u32,
-    aenderungsdatum: Option<&str>,
+    market_event: &InboundMakoEvent,
     patch_val: &serde_json::Value,
 ) -> Result<Vec<MarktEvent>, mako_markt::error::MdmError> {
     use crate::pg::{
@@ -1083,6 +1321,10 @@ async fn apply_object_stammdaten(
         TrancheStammdatenPatch,
     };
 
+    let aenderungsdatum = market_event
+        .data
+        .get("aenderungsdatum")
+        .and_then(serde_json::Value::as_str);
     let event = |ce_type: &'static str, is_malo: bool| {
         crate::events::markt_event(
             tenant,
@@ -1153,7 +1395,10 @@ async fn apply_object_stammdaten(
                     object_id,
                     msb,
                     valid_from,
-                    MsbDetails::default(),
+                    MsbDetails {
+                        source: Some(assignment_origin(market_event)),
+                        ..Default::default()
+                    },
                 )
                 .await?;
                 out.push(event(mako_events::markt::STAMMDATEN_GEAENDERT, false));

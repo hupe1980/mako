@@ -1108,6 +1108,13 @@ pub struct LfZuordnung {
     /// Zuordnungsende, once one is agreed.
     #[serde(default, with = "date_iso::opt")]
     pub zuordnungsende: Option<Date>,
+    /// Signed occurrence time of the Strom Anmeldung, when available.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub received_at: Option<time::OffsetDateTime>,
     /// `process_id` of the process that wrote this assignment.
     pub process_id: Option<Uuid>,
 }
@@ -1123,9 +1130,22 @@ impl LfZuordnung {
             status,
             zuordnungsbeginn: None,
             zuordnungsende: None,
+            received_at: None,
             process_id: None,
         }
     }
+}
+
+/// A signed Anmeldung whose Tranchengröße is still unresolved.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApplicationReceipt {
+    /// Originating makod process.
+    pub process_id: Uuid,
+    /// Applicant's market-partner ID.
+    pub lf_mp_id: String,
+    /// Original signed occurrence time.
+    #[serde(with = "time::serde::rfc3339")]
+    pub received_at: time::OffsetDateTime,
 }
 
 /// Per-MaLo supply state record persisted in `marktd`.
@@ -1146,6 +1166,9 @@ pub struct VersorgungsStatusRecord {
     /// one-supplier case back out of it.
     #[serde(default)]
     pub zuordnungen: Vec<LfZuordnung>,
+    /// Original pending Anmeldungen for which no supply share can be established.
+    #[serde(default)]
+    pub unmeasured_applications: Vec<ApplicationReceipt>,
     /// Agreed Lieferende date (set when termination is initiated).
     #[serde(default, with = "date_iso::opt")]
     pub lieferende: Option<Date>,
@@ -1194,6 +1217,65 @@ impl VersorgungsStatusRecord {
     pub fn aktive_am(&self, day: Date) -> impl Iterator<Item = &LfZuordnung> {
         self.bestaetigte_ab(day)
             .filter(move |z| z.zuordnungsbeginn.is_none_or(|start| start <= day))
+    }
+
+    /// Confirmed starts overtaken on this MaLo or named Tranche, before any exclusive LFN end.
+    ///
+    /// GPKE Teil 2 chapter 2.1.2 step 13, p. 24; AWH GeLi Gas 1.2 chapters 2.2.1, p. 28 and 2.5.2 step 7, p. 45.
+    pub fn displaced_after<'a>(
+        &'a self,
+        start: Date,
+        exclusive_end: Option<Date>,
+        tranche: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a LfZuordnung> {
+        self.zuordnungen.iter().filter(move |z| {
+            z.status != ZuordnungsStatus::Angekuendigt
+                && tranche.is_none_or(|id| z.tranche_id.as_deref() == Some(id))
+                && z.zuordnungsbeginn.is_some_and(|future| {
+                    start < future && exclusive_end.is_none_or(|end| future < end)
+                })
+        })
+    }
+
+    /// The one dated percentage assignment for a named Tranche (UTILMD AHB Strom 2.2, chap. 8.3, pp. 92–93).
+    #[must_use]
+    pub fn named_tranche_on(&self, tranche: &str, day: Date) -> Option<&LfZuordnung> {
+        let mut matching = self
+            .aktive_am(day)
+            .filter(|z| z.tranche_id.as_deref() == Some(tranche) && z.zuordnungsbeginn.is_some());
+        let z = matching.next()?;
+        (matching.next().is_none()
+            && self.malo_id.as_ref() != tranche
+            && z.prozent > Decimal::ZERO
+            && z.prozent < Decimal::ONE_HUNDRED
+            && z.prozent.normalize().scale() <= 2)
+            .then_some(z)
+    }
+
+    /// The allocated new Tranche of this application on its requested date.
+    #[must_use]
+    pub fn assigned_new_tranche(
+        &self,
+        process: Uuid,
+        supplier: &str,
+        day: Date,
+        share: Decimal,
+    ) -> Option<&str> {
+        let mut matching = self.zuordnungen.iter().filter(|z| {
+            z.process_id == Some(process)
+                && z.lf_mp_id == supplier
+                && z.zuordnungsbeginn == Some(day)
+        });
+        let z = matching.next()?;
+        let id = z.tranche_id.as_deref()?;
+        (matching.next().is_none()
+            && z.prozent == share
+            && share > Decimal::ZERO
+            && share < Decimal::ONE_HUNDRED
+            && share.normalize().scale() <= 2
+            && self.malo_id.as_ref() != id
+            && id.parse::<MaloId>().is_ok())
+        .then_some(id)
     }
 
     /// Confirmations with no recorded displacement.
@@ -1306,6 +1388,9 @@ pub struct VersorgungsStatusHistoryRecord {
     /// validity would be a second temporal model for the same fact.
     #[serde(default)]
     pub zuordnungen: Vec<LfZuordnung>,
+    /// Original pending Anmeldungen for which no supply share can be established.
+    #[serde(default)]
+    pub unmeasured_applications: Vec<ApplicationReceipt>,
     /// Agreed Lieferende date at this snapshot, if one was set.
     #[serde(default, with = "date_iso::opt")]
     pub lieferende: Option<Date>,
@@ -3854,15 +3939,38 @@ mod wire_format_guard {
             if !trimmed.starts_with("pub ") || !trimmed.contains("time::OffsetDateTime") {
                 continue;
             }
-            // Walk back over doc comments and attributes to find a serde one.
-            let annotated = lines[..i]
-                .iter()
-                .rev()
-                .take_while(|l| {
-                    let t = l.trim();
-                    t.starts_with('#') || t.starts_with("///") || t.starts_with("//")
-                })
-                .any(|l| l.contains("time::serde::rfc3339"));
+            let adapter = if trimmed.contains("Option<") {
+                r#"with = "time::serde::rfc3339::option""#
+            } else {
+                r#"with = "time::serde::rfc3339""#
+            };
+            let mut attributes = &lines[..i];
+            let mut annotated = false;
+            while let Some((line, before)) = attributes.split_last() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with("//") {
+                    attributes = before;
+                    continue;
+                }
+                if !line.ends_with(']') {
+                    break;
+                }
+                let Some(start) = attributes
+                    .iter()
+                    .rposition(|line| line.trim_start().starts_with("#["))
+                else {
+                    break;
+                };
+                if attributes[start].trim_start().starts_with("#[serde(")
+                    && attributes[start..]
+                        .iter()
+                        .any(|line| line.contains(adapter))
+                {
+                    annotated = true;
+                    break;
+                }
+                attributes = &attributes[..start];
+            }
             if !annotated {
                 offenders.push(format!("line {}: {trimmed}", i + 1));
             }

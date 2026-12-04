@@ -559,3 +559,159 @@ impl QuotesBuilder<Set, Set> {
         ))
     }
 }
+
+/// An unsolicited 15002 market document validated for the elected MSB, LF and `MaLo`.
+#[derive(Debug, Clone)]
+pub struct BillingOffer {
+    sender: String,
+    receiver: String,
+    location: String,
+    document_id: String,
+    wire: String,
+}
+
+impl BillingOffer {
+    /// Validate one QUOTES message against its active profile and addressed assignment.
+    ///
+    /// # Errors
+    /// Returns an error for a different transaction, release, addressee, or invalid AHB column.
+    #[must_use = "only a validated offer may be dispatched"]
+    pub fn parse(
+        wire: &str,
+        profile: &crate::Profile,
+        sender: &str,
+        receiver: &str,
+        location: &str,
+    ) -> Result<Self, crate::Error> {
+        use crate::EdiEnergyMessage as _;
+        let invalid = || {
+            crate::Error::Serialize(
+                "expected a single unsolicited QUOTES 15002 for the assigned MSB, LF and `MaLo`"
+                    .into(),
+            )
+        };
+        let crate::AnyMessage::Quotes(offer) = crate::parse(wire.as_bytes())? else {
+            return Err(invalid());
+        };
+        let segments = edifact::from_bytes(wire.as_bytes()).collect::<Result<Vec<_>, _>>()?;
+        let mut frames = segments
+            .iter()
+            .filter(|s| matches!(s.tag.as_ref(), "UNA" | "UNB" | "UNH" | "UNT" | "UNZ"));
+        if frames.next().map(|s| s.tag.as_ref()) != Some("UNH")
+            || frames.next().map(|s| s.tag.as_ref()) != Some("UNT")
+            || frames.next().is_some()
+            || segments.first().map(|s| s.tag.as_ref()) != Some("UNH")
+            || segments.last().map(|s| s.tag.as_ref()) != Some("UNT")
+            || offer.detect_pruefidentifikator()?.as_u32() != 15002
+            || profile.message_type() != crate::MessageType::Quotes
+            || segments[0].component_str(1, 4) != Some(profile.release().as_str())
+            || segments
+                .iter()
+                .any(|s| s.tag == "RFF" && s.component_str(0, 0) == Some("AAV"))
+        {
+            return Err(invalid());
+        }
+        let trailer = segments.last().ok_or_else(invalid)?;
+        if trailer
+            .component_str(0, 0)
+            .and_then(|n| n.parse::<usize>().ok())
+            != Some(segments.len())
+            || trailer.component_str(1, 0) != segments[0].component_str(0, 0)
+        {
+            return Err(invalid());
+        }
+        let one = |tag: &str, qualifier: &str, expected: &str| {
+            let mut matching = segments
+                .iter()
+                .filter(|s| s.tag == tag && s.component_str(0, 0) == Some(qualifier));
+            matching.next().and_then(|s| s.component_str(1, 0)) == Some(expected)
+                && matching.next().is_none()
+        };
+        if !one("NAD", "MS", sender) || !one("NAD", "MR", receiver) || !one("LOC", "172", location)
+        {
+            return Err(invalid());
+        }
+        let document_id = segments
+            .iter()
+            .find(|s| s.tag == "BGM" && s.component_str(0, 0) == Some("Z29"))
+            .and_then(|s| s.component_str(1, 0))
+            .filter(|s| !s.is_empty())
+            .ok_or_else(invalid)?;
+        let roles =
+            crate::profile::PartnerContext::from_roles(Some("MSB".into()), Some("LF".into()));
+        let failures: Vec<_> = profile
+            .validate_with_partners(
+                &segments,
+                crate::Pruefidentifikator::new(15002).ok(),
+                &roles,
+                '.',
+            )
+            .into_iter()
+            .filter(crate::profile::validate::bars_sending)
+            .map(|finding| finding.message)
+            .collect();
+        if !failures.is_empty() {
+            return Err(crate::Error::Serialize(failures.join(", ")));
+        }
+        Ok(Self {
+            sender: sender.into(),
+            receiver: receiver.into(),
+            location: location.into(),
+            document_id: document_id.into(),
+            wire: wire.into(),
+        })
+    }
+
+    /// The named parties and `MaLo` must belong to the same election.
+    #[must_use]
+    pub fn addresses(&self, msb: &str, lf: &str, malo: &str) -> bool {
+        self.sender == msb && self.receiver == lf && self.location == malo
+    }
+
+    /// BGM document identifier of the approved offer.
+    #[must_use]
+    pub fn document_id(&self) -> &str {
+        &self.document_id
+    }
+
+    /// The validated UNH through UNT message.
+    #[must_use]
+    pub fn into_wire(self) -> String {
+        self.wire
+    }
+}
+
+#[cfg(test)]
+mod billing_offer_tests {
+    use super::*;
+    const WIRE: &str = "UNH+Q1+QUOTES:D:10A:UN:1.3c'BGM+Z29+OFFER1'DTM+137:202610011200?+00:303'DTM+203:202610312300?+00:303'IMD++Z33'RFF+Z13:15002'NAD+MS+4012345000023::9'CTA+IC+:Service'COM+service@example.org:EM'NAD+MR+9900357000004::293'NAD+DP'LOC+172+51238696012'LIN+1++4-02-0-001:Z09'PRI+CAL::::1:H87'UNS+S'UNT+16+Q1'";
+
+    #[test]
+    fn unsolicited_billing_offer_binds_the_original_parties_and_location() {
+        let profile = crate::ReleaseRegistry::global()
+            .profile_for_date_and_track(
+                crate::MessageType::Quotes,
+                time::macros::date!(2026 - 10 - 01),
+                crate::ReleaseTrack::Short,
+            )
+            .unwrap();
+        let parse = |s: &str| {
+            BillingOffer::parse(s, profile, "4012345000023", "9900357000004", "51238696012")
+        };
+        let offer = parse(WIRE).unwrap();
+        assert_eq!(offer.document_id(), "OFFER1");
+        assert!(offer.addresses("4012345000023", "9900357000004", "51238696012"));
+        assert!(!offer.addresses("9900357000004", "4012345000023", "51238696012"));
+        for invalid in [
+            WIRE.replace("UNT+16+Q1", "UNT+17+Q1"),
+            WIRE.replace("UNT+16+Q1", "UNT+16+Q2"),
+            WIRE.replace("15002", "15001"),
+            WIRE.replace("1.3c", "1.3b"),
+            WIRE.replace("NAD+MR+9900357000004", "NAD+MR+4012345000023"),
+            WIRE.replace("RFF+Z13", "RFF+AAV:OTHER'RFF+Z13"),
+            format!("{WIRE}{WIRE}"),
+        ] {
+            assert!(parse(&invalid).is_err());
+        }
+    }
+}

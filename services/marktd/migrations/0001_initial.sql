@@ -452,6 +452,21 @@ CREATE INDEX versorgungsstatus_eog
 --
 -- A displaced assignment keeps its inclusive effective end and its originating process.
 
+-- The signed event time orders competing Anmeldungen independently of projection delivery.
+CREATE TABLE anmeldung_receipt (
+    tenant TEXT NOT NULL,
+    process_id UUID NOT NULL,
+    malo_id TEXT NOT NULL,
+    lf_mp_id TEXT NOT NULL,
+    received_at TIMESTAMPTZ NOT NULL,
+    application_hash BYTEA NOT NULL,
+    unmeasured BOOLEAN NOT NULL DEFAULT false,
+    resolved BOOLEAN NOT NULL DEFAULT false,
+    PRIMARY KEY (tenant, process_id)
+);
+
+CREATE INDEX anmeldung_receipt_open ON anmeldung_receipt (tenant, malo_id) WHERE unmeasured AND NOT resolved;
+
 CREATE TABLE lf_zuordnung (
     id                BIGSERIAL   PRIMARY KEY,
     malo_id           TEXT        NOT NULL,
@@ -495,7 +510,7 @@ CREATE UNIQUE INDEX lf_zuordnung_pending ON lf_zuordnung
 -- A named Tranche has one confirmed holder on any one day. A supplier
 -- can hold it again in a disjoint interval.
 ALTER TABLE lf_zuordnung ADD CONSTRAINT lf_zuordnung_tranche_interval
-    EXCLUDE USING gist (tenant WITH =, malo_id WITH =, tranche_id WITH =,
+    EXCLUDE USING gist (tenant WITH =, tranche_id WITH =,
         daterange(zuordnungsbeginn, zuordnungsende, '[]') WITH &&)
     WHERE (status <> 'Angekuendigt' AND tranche_id IS NOT NULL);
 -- A newly formed percentage share may have no assigned Tranchen-ID yet.
@@ -833,11 +848,7 @@ CREATE INDEX preisblaetter_hw_gin ON preisblaetter_hardware USING GIN (data json
 -- pricat_dispatch_log: one row per NB × LF pair per version — audit trail of
 --   every PRICAT 27003 outbound dispatch.
 --
--- Dispatch pipeline:
---   1. PUT /api/v1/preisblaetter/{nb_mp_id} → writes preisblaetter + pricat_versions
---   2. Background task dispatches PRICAT 27003 per active LF GLN via MakodClient
---   3. On de.mako.markt.partner.activated { role: "LF" }, latest pricat_version for
---      the NB is dispatched to the new partner only.
+-- Registering a supplier queues the tenant's latest outstanding sheet for each NB.
 
 -- ── PRICAT 27003 dispatch ledger ──────────────────────────────────────────────
 --
@@ -938,7 +949,8 @@ CREATE INDEX process_correlation_running
 -- ── Trading partners ──────────────────────────────────────────────────────────
 
 CREATE TABLE partners (
-    mp_id          TEXT        PRIMARY KEY,           -- 13-digit BDEW/DVGW/GS1 MP-ID
+    tenant         TEXT        NOT NULL,
+    mp_id          TEXT        NOT NULL,           -- 13-digit BDEW/DVGW/GS1 MP-ID
     display_name   TEXT,
     -- BO4E Marktrolle and Rollencodetyp wire values. Both are served verbatim
     -- from GET /partners/{id}/marktteilnehmer, so the column is constrained and
@@ -970,7 +982,8 @@ CREATE TABLE partners (
     edi_zustimmung   BOOLEAN,
     edi_extrahierbar BOOLEAN,
     version        BIGINT      NOT NULL DEFAULT 1,
-    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant, mp_id)
 );
 
 CREATE INDEX partners_rollencodetyp ON partners (rollencodetyp) WHERE rollencodetyp IS NOT NULL;
@@ -984,8 +997,12 @@ CREATE INDEX partners_gp_gin       ON partners USING GIN (geschaeftspartner json
 -- Purge entries older than 7 days via a scheduled DELETE in background worker.
 
 CREATE TABLE processed_events (
-    event_id     TEXT        PRIMARY KEY,           -- CloudEvents "id" (UUID v4)
-    processed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    tenant       TEXT        NOT NULL,
+    sender       TEXT        NOT NULL,
+    source       TEXT        NOT NULL,
+    event_id     TEXT        NOT NULL,
+    processed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant, sender, source, event_id)
 );
 
 CREATE INDEX processed_events_processed_at
@@ -1017,6 +1034,7 @@ CREATE TABLE versorgungsstatus_history (
     -- state of the Marktlokation at an instant, and reassembling that from
     -- per-assignment validity would be a second temporal model for one fact.
     zuordnungen      JSONB       NOT NULL DEFAULT '[]'::jsonb,
+    unmeasured_applications JSONB NOT NULL DEFAULT '[]'::jsonb,
     lieferende       DATE,
     msb_mp_id          TEXT,
     nb_mp_id           TEXT        NOT NULL,
@@ -2008,4 +2026,25 @@ CREATE TABLE zuordnungsermaechtigungen (
         zeitreihentyp       WITH =,
         daterange(valid_from, valid_to, '[)') WITH &&
     )
+);
+
+-- WiM Teil 2 Kap. 2.3.2, p. 18. An origin freezes the formula and each owed recipient.
+CREATE TABLE formula_revisions (
+    tenant TEXT NOT NULL, revision_id UUID NOT NULL, location_id TEXT NOT NULL,
+    known_at TIMESTAMPTZ NOT NULL, valid_from DATE NOT NULL, valid_to DATE,
+    formula JSONB NOT NULL, PRIMARY KEY (tenant, revision_id)
+);
+CREATE INDEX formula_revisions_location ON formula_revisions (tenant, location_id, known_at DESC);
+CREATE TABLE formula_origins (
+    tenant TEXT NOT NULL, origin_id UUID NOT NULL, origin TEXT NOT NULL CHECK (origin IN ('msb_assignment','formula_change','bundle_change')),
+    location_id TEXT NOT NULL, known_at TIMESTAMPTZ NOT NULL, roster_date DATE NOT NULL,
+    assigned_msb TEXT, bundle TEXT[] NOT NULL, recipients TEXT[] NOT NULL, PRIMARY KEY (tenant, origin_id),
+    CHECK ((origin = 'msb_assignment') = (assigned_msb IS NOT NULL))
+);
+CREATE TABLE formula_obligations (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(), tenant TEXT NOT NULL,
+    origin_id UUID NOT NULL, revision_id UUID NOT NULL, msb_mp_id TEXT NOT NULL,
+    UNIQUE (tenant, origin_id, revision_id, msb_mp_id),
+    FOREIGN KEY (tenant, origin_id) REFERENCES formula_origins(tenant, origin_id),
+    FOREIGN KEY (tenant, revision_id) REFERENCES formula_revisions(tenant, revision_id)
 );

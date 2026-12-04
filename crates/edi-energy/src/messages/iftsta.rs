@@ -82,6 +82,23 @@ impl IftstaMessage {
         &self.dtm
     }
 
+    /// SG15 STS C556 DE 9013 for one matching category/status with no Codeliste (IFTSTA AHB 2.1 ch. 6.4, pp. 25–26).
+    #[must_use]
+    pub fn unlisted_status_reason(&self, category: &str, status: &str) -> Option<&str> {
+        let mut reports = self.segments().iter().filter(|s| s.tag == "STS");
+        let report = reports.next()?;
+        if reports.next().is_some()
+            || report.component_str(0, 0) != Some(category)
+            || report.component_str(1, 0) != Some(status)
+            || report.component_str(2, 1).is_some_and(|s| !s.is_empty())
+        {
+            return None;
+        }
+        report
+            .component_str(2, 0)
+            .filter(|reason| !reason.is_empty())
+    }
+
     /// NAD+MS — message sender.  Returns `None` when absent or malformed.
     #[must_use]
     pub fn sender(&self) -> Option<&Nad> {

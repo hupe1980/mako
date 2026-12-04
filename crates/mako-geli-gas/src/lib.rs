@@ -267,65 +267,37 @@ pub use zuordnungsmeldung::{
 /// | `Msb`/`Nmsb` alone | nothing — neither side of the exchange | — |
 pub struct GeliGasModule;
 
-impl mako_engine::builder::EngineModule for GeliGasModule {
-    fn name(&self) -> &'static str {
-        "geli-gas"
-    }
-
-    fn drivers(&self) -> Vec<mako_engine::driver::WorkflowDriver> {
-        use mako_engine::driver::WorkflowDriver;
-        // Each workflow by type, under its module's own name constant.
-        vec![
-            WorkflowDriver::of::<lieferbeginn::GeliGasSupplierChangeWorkflow>(
-                lieferbeginn::WORKFLOW_NAME,
-            ),
-            // LFN-side Anmeldung: sends 44001/44004, awaits the GNB's answer
-            // within the window the outbound PID publishes (4 WT for a 44001).
-            WorkflowDriver::of::<lf_anmeldung::GeliGasLfAnmeldungWorkflow>(
-                lf_anmeldung::WORKFLOW_NAME,
-            ),
-            // GNB-side: receives 44022 from LFN/LFA, sends 44023/44024 response.
-            // Registered when Nb-only (no Msb/Nmsb). For all() and gMSB, `WimModule` owns these.
-            WorkflowDriver::of::<stornierung::GeliGasStornierungWorkflow>(
-                stornierung::WORKFLOW_NAME,
-            ),
-            // LF-side: LFN/LFA sends 44022 outbound, receives 44023/44024 inbound.
-            // Registered when Lf-only (no Msb/Nmsb). Outbound 44022 is ERP-initiated.
-            WorkflowDriver::of::<lf_stornierung::GeliGasLfStornierungWorkflow>(
-                lf_stornierung::WORKFLOW_NAME,
-            ),
-            WorkflowDriver::of::<mscons::GeliGasMsconsWorkflow>(mscons::WORKFLOW_NAME),
-            WorkflowDriver::of::<datenabruf::GeliGasDatenabrufWorkflow>(datenabruf::WORKFLOW_NAME),
-            WorkflowDriver::of::<sperrung_lf::GeliGasSperrungLfWorkflow>(
-                sperrung_lf::WORKFLOW_NAME,
-            ),
-            WorkflowDriver::of::<sperrung_nb::GeliGasSperrungNbWorkflow>(
-                sperrung_nb::WORKFLOW_NAME,
-            ),
-            // gMSB side: receives the GNB's Anfrage Sperrung 17116, answers
-            // 19118 / 19119 out of `E_1001`.
-            WorkflowDriver::of::<sperrung_msb::GeliGasSperrungMsbWorkflow>(
-                sperrung_msb::WORKFLOW_NAME,
-            ),
-            WorkflowDriver::of::<stammdatenaenderung::GeliGasStammdatenaenderungWorkflow>(
-                stammdatenaenderung::WORKFLOW_NAME,
-            ),
-            WorkflowDriver::of::<partin::GeliGasPartinWorkflow>(partin::WORKFLOW_NAME),
-            // Geschäftsdatenanfrage Gas: ORDERS 17101 / 17126 → UTILMD 44035 /
-            // 44060 or ORDRSP 19101, both sides.
-            WorkflowDriver::of::<geschaeftsdatenanfrage::GeliGasGeschaeftsdatenanfrageWorkflow>(
+impl GeliGasModule {
+    fn register_gda(
+        router: &mut mako_engine::pid_router::PidRouter,
+        roles: &mako_engine::marktrolle::DeploymentRoles,
+    ) {
+        use mako_engine::marktrolle::Marktrolle;
+        // ORDERS AHB 1.1b ch. 4.1.1.2, pp. 10–11; UTILMD Gas AHB 1.2 ch. 5.13 and 5.14, pp. 216 and 231.
+        if roles.contains(Marktrolle::Nb) {
+            for &pid in geschaeftsdatenanfrage::ANFRAGE_PIDS {
+                router.register(pid, geschaeftsdatenanfrage::WORKFLOW_NAME);
+            }
+        }
+        let msb = [Marktrolle::Msb, Marktrolle::Nmsb, Marktrolle::Amsb]
+            .iter()
+            .any(|r| roles.contains(*r));
+        if msb {
+            router.register(44_060, geschaeftsdatenanfrage::WORKFLOW_NAME);
+        }
+        if roles.contains(Marktrolle::Lf) {
+            router.register(44_035, geschaeftsdatenanfrage::WORKFLOW_NAME);
+        }
+        if msb || roles.contains(Marktrolle::Lf) {
+            router.register_with_sparte(
+                geschaeftsdatenanfrage::ABLEHNUNG_PID,
+                mako_engine::types::Sparte::Gas,
                 geschaeftsdatenanfrage::WORKFLOW_NAME,
-            ),
-            // PID 31011 — Rechnung sonstige Leistung / AWH Sperrprozesse Gas (VNB → LFN/LFA).
-            // GeLi Gas (BK7-24-01-009) billing for disconnection services; NOT GaBi Gas.
-            WorkflowDriver::of::<invoic::GeliGasSperrprozesseInvoicWorkflow>(invoic::WORKFLOW_NAME),
-            WorkflowDriver::of::<zuordnungsmeldung::GeliGasZuordnungsmeldungWorkflow>(
-                zuordnungsmeldung::WORKFLOW_NAME,
-            ),
-        ]
+            );
+        }
     }
 
-    fn register_pids(&self, router: &mut mako_engine::pid_router::PidRouter) {
+    fn register_core(router: &mut mako_engine::pid_router::PidRouter) {
         // GeLi Gas Lieferantenwechsel Gas (BDEW GeLi Gas AHB — UTILMD G profiles)
         // PIDs 44001–44021 → supplier-change workflow, but for the six answers
         // only a GNB receives (`GNB_ANTWORT_PIDS`): those are registered by
@@ -337,19 +309,6 @@ impl mako_engine::builder::EngineModule for GeliGasModule {
         }
         // PIDs 44022–44024: role-conditional — NOT registered here.
         // See register_pids_with_roles() for the Nb-role guard.
-
-        // Geschäftsdatenanfrage Gas (BK7-24-01-009 Anlage Kap. 4.4): the
-        // Anfragen 17101 / 17126 open the NB's side, the UTILMD answers
-        // 44035 / 44060 resume the Anfragender's. The ORDRSP 19101 Ablehnung is
-        // GPKE's PID too, so it is registered for the Sparte Gas only.
-        for &pid in geschaeftsdatenanfrage::GDA_PIDS {
-            router.register(pid, geschaeftsdatenanfrage::WORKFLOW_NAME);
-        }
-        router.register_with_sparte(
-            geschaeftsdatenanfrage::ABLEHNUNG_PID,
-            mako_engine::types::Sparte::Gas,
-            geschaeftsdatenanfrage::WORKFLOW_NAME,
-        );
 
         // PIDs 44036/44037/44038 (Informationsmeldungen, NB→LFN/LFA/LFZ) —
         // AWH GeLi Gas V1.2 Kap. 2.5.2 SD Lieferbeginn Nr. 2 / 6 / 7. One-way:
@@ -423,7 +382,7 @@ impl mako_engine::builder::EngineModule for GeliGasModule {
         }
 
         // Gas Sperrung / Entsperrung (GNB-side / NB-role) — inbound ORDERS 17115/17117
-        // from LF, plus ORDCHG 39000/39001 (Stornierung) and ORDRSP 19118/19119 from gMSB.
+        // from LF, plus ORDCHG 39000 (Stornierung) and ORDRSP 19118/19119 from gMSB.
         // PIDs 17115/17116/17117 are shared with GPKE Sperrung Strom (NB-role) and
         // resolve by the recipient's Sparte (registered Gas-qualified above).
         // Regulatory basis: BK7-24-01-009 (AWH Sperrprozesse Gas).
@@ -452,6 +411,70 @@ impl mako_engine::builder::EngineModule for GeliGasModule {
             invoic::SPERRPROZESSE_INVOIC_PID.as_u32(),
             invoic::WORKFLOW_NAME,
         );
+    }
+}
+
+impl mako_engine::builder::EngineModule for GeliGasModule {
+    fn name(&self) -> &'static str {
+        "geli-gas"
+    }
+
+    fn drivers(&self) -> Vec<mako_engine::driver::WorkflowDriver> {
+        use mako_engine::driver::WorkflowDriver;
+        // Each workflow by type, under its module's own name constant.
+        vec![
+            WorkflowDriver::of::<lieferbeginn::GeliGasSupplierChangeWorkflow>(
+                lieferbeginn::WORKFLOW_NAME,
+            ),
+            // LFN-side Anmeldung: sends 44001/44004, awaits the GNB's answer
+            // within the window the outbound PID publishes (4 WT for a 44001).
+            WorkflowDriver::of::<lf_anmeldung::GeliGasLfAnmeldungWorkflow>(
+                lf_anmeldung::WORKFLOW_NAME,
+            ),
+            // GNB-side: receives 44022 from LFN/LFA, sends 44023/44024 response.
+            // Registered when Nb-only (no Msb/Nmsb). For all() and gMSB, `WimModule` owns these.
+            WorkflowDriver::of::<stornierung::GeliGasStornierungWorkflow>(
+                stornierung::WORKFLOW_NAME,
+            ),
+            // LF-side: LFN/LFA sends 44022 outbound, receives 44023/44024 inbound.
+            // Registered when Lf-only (no Msb/Nmsb). Outbound 44022 is ERP-initiated.
+            WorkflowDriver::of::<lf_stornierung::GeliGasLfStornierungWorkflow>(
+                lf_stornierung::WORKFLOW_NAME,
+            ),
+            WorkflowDriver::of::<mscons::GeliGasMsconsWorkflow>(mscons::WORKFLOW_NAME),
+            WorkflowDriver::of::<datenabruf::GeliGasDatenabrufWorkflow>(datenabruf::WORKFLOW_NAME),
+            WorkflowDriver::of::<sperrung_lf::GeliGasSperrungLfWorkflow>(
+                sperrung_lf::WORKFLOW_NAME,
+            ),
+            WorkflowDriver::of::<sperrung_nb::GeliGasSperrungNbWorkflow>(
+                sperrung_nb::WORKFLOW_NAME,
+            ),
+            // gMSB side: receives the GNB's Anfrage Sperrung 17116, answers
+            // 19118 / 19119 out of `E_1001`.
+            WorkflowDriver::of::<sperrung_msb::GeliGasSperrungMsbWorkflow>(
+                sperrung_msb::WORKFLOW_NAME,
+            ),
+            WorkflowDriver::of::<stammdatenaenderung::GeliGasStammdatenaenderungWorkflow>(
+                stammdatenaenderung::WORKFLOW_NAME,
+            ),
+            WorkflowDriver::of::<partin::GeliGasPartinWorkflow>(partin::WORKFLOW_NAME),
+            // Geschäftsdatenanfrage Gas: ORDERS 17101 / 17126 → UTILMD 44035 /
+            // 44060 or ORDRSP 19101, both sides.
+            WorkflowDriver::of::<geschaeftsdatenanfrage::GeliGasGeschaeftsdatenanfrageWorkflow>(
+                geschaeftsdatenanfrage::WORKFLOW_NAME,
+            ),
+            // PID 31011 — Rechnung sonstige Leistung / AWH Sperrprozesse Gas (VNB → LFN/LFA).
+            // GeLi Gas (BK7-24-01-009) billing for disconnection services; NOT GaBi Gas.
+            WorkflowDriver::of::<invoic::GeliGasSperrprozesseInvoicWorkflow>(invoic::WORKFLOW_NAME),
+            WorkflowDriver::of::<zuordnungsmeldung::GeliGasZuordnungsmeldungWorkflow>(
+                zuordnungsmeldung::WORKFLOW_NAME,
+            ),
+        ]
+    }
+
+    fn register_pids(&self, router: &mut mako_engine::pid_router::PidRouter) {
+        Self::register_core(router);
+        Self::register_gda(router, &mako_engine::marktrolle::DeploymentRoles::all());
     }
 
     fn profile_requirements(&self) -> &'static [mako_engine::profile::ProfileRequirement] {
@@ -491,6 +514,7 @@ impl mako_engine::builder::EngineModule for GeliGasModule {
     ) {
         use mako_engine::marktrolle::Marktrolle;
 
+        Self::register_gda(router, roles);
         // The gMSB receives one ORDERS of this module: the GNB's Anfrage
         // Sperrung 17116 (Anwendungsübersicht 4.0 lfd. Nr. 12530, NB an MSB),
         // Sparte-qualified because GPKE carries the same PID for its MSB.
@@ -499,12 +523,14 @@ impl mako_engine::builder::EngineModule for GeliGasModule {
             || roles.contains(Marktrolle::Nmsb)
             || roles.contains(Marktrolle::Amsb)
         {
-            router.register(sperrung_msb::ANFRAGE_PID, sperrung_msb::WORKFLOW_NAME);
-            router.register_with_sparte(
-                sperrung_msb::ANFRAGE_PID,
-                mako_engine::types::Sparte::Gas,
-                sperrung_msb::WORKFLOW_NAME.to_owned(),
-            );
+            for pid in [sperrung_msb::ANFRAGE_PID, sperrung_msb::CANCELLATION_PID] {
+                router.register(pid, sperrung_msb::WORKFLOW_NAME);
+                router.register_with_sparte(
+                    pid,
+                    mako_engine::types::Sparte::Gas,
+                    sperrung_msb::WORKFLOW_NAME.to_owned(),
+                );
+            }
         }
         // Everything else is the GNB's and the LF's: a deployment that is only
         // a gMSB registers none of it, so a GeLi Gas message misaddressed to it
@@ -522,8 +548,7 @@ impl mako_engine::builder::EngineModule for GeliGasModule {
         }
 
         // Register all unconditional GeLi Gas PIDs first.
-        self.register_pids(router);
-
+        Self::register_core(router);
         // PIDs 44022–44024: Stornierung — GeLi Gas context (LFN/LFA cancels supply change).
         //
         // Routing decision:

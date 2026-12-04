@@ -1,17 +1,4 @@
-//! A settled process must not block its business key on the ingest path.
-//!
-//! The ingest dispatcher must not decide resume-vs-spawn on the mere *presence*
-//! of a correlation-index entry. That index is append-only — `register_correlated`
-//! writes on spawn and nothing removes the entry when the process ends — so the
-//! second Sperrauftrag for a MaLo would be fed into the *finished* process. Every
-//! initiating command rejects outside its initial state (`ReceiveSperrung`
-//! requires `New`), so the dispatch would fail with `invalid_state` and no
-//! process could ever spawn for that MaLo again.
-//!
-//! The commands-API duplicate guard holds the same rule (see
-//! `e2e_anmeldung_after_rejection`) on the other side of the same index: the
-//! matched process is rehydrated and asked whether it still occupies the key,
-//! and a finished one has its entry retired.
+//! Distinct addressed orders at one MaLo have independent lifecycles.
 
 use mako_engine::process::RunOptions;
 use std::sync::Arc;
@@ -122,9 +109,12 @@ async fn a_settled_process_does_not_block_the_malo_on_the_ingest_path() {
     if !process.state().await.expect("state replay").is_terminal() {
         process
             .run(
-                SperrungCommand::BestaetigueSperrung {
-                    durchgefuehrt: true,
-                    reason: None,
+                SperrungCommand::RecordFieldOutcome {
+                    outcome: mako_gpke::sperrung::FieldOutcome::Executed {
+                        completed_at: time::macros::datetime!(2026-10-02 12:00 UTC),
+                        code: "A07".into(),
+                        note: None,
+                    },
                 },
                 RunOptions::system(),
             )
@@ -153,96 +143,35 @@ async fn a_settled_process_does_not_block_the_malo_on_the_ingest_path() {
         "the second Sperrauftrag must not reuse the settled process"
     );
 
-    // The prune is load-bearing: `resume_by_key` takes the first indexed match,
-    // so the settled process must be gone before the replacement is registered
-    // or every ORDRSP/ORDCHG answer would still land on the dead one.
-    assert_eq!(
-        indexed(&store, tenant).await,
-        vec![second],
-        "only the live Sperrung may remain indexed under the MaLo"
-    );
+    let ids = indexed(&store, tenant).await;
+    assert_eq!(ids.len(), 2);
+    assert!(ids.contains(&first) && ids.contains(&second));
 }
 
-/// The other half of the guard: a process that is still running keeps its key.
-///
-/// Two live Sperrung processes on one MaLo is the outcome the market cannot
-/// untangle, so a repeat Sperrauftrag must still land on the existing process —
-/// which decides for itself whether the command is legal — and the correlation
-/// entry must survive.
-///
-/// The live process is seeded directly: the wire fixture does not satisfy the
-/// full ORDERS 1.4b profile, so ingesting it lands in `Rejected` (terminal).
 #[tokio::test]
-async fn a_running_process_still_owns_the_malo() {
-    use mako_engine::{
-        ids::ProcessIdentity,
-        types::{MaLo, MarktpartnerCode, MessageRef, Pruefidentifikator},
-        version::WorkflowId,
-    };
-
-    let store = Arc::new(
-        SlateDbStore::open_in_memory()
-            .await
-            .expect("in-memory store"),
-    );
+async fn the_same_original_is_acknowledged_on_its_own_stream() {
+    let store = Arc::new(SlateDbStore::open_in_memory().await.unwrap());
     let tenant = TenantId::from_tenant(NB_MP_ID);
     let dispatcher =
         EdifactIngestDispatcher::new(Arc::clone(&store), store.as_snapshot_store(), 100, tenant);
-
-    let live = Process::<GpkeSperrungWorkflow, Arc<SlateDbStore>>::new(
-        Arc::clone(&store),
-        tenant,
-        WorkflowId::new("gpke-sperrung", "FV2025-10-01"),
-    );
-    live.run(
-        SperrungCommand::ReceiveSperrung {
-            pid: Pruefidentifikator::new(17115).expect("valid PID"),
-            sender: MarktpartnerCode::new(LF_MP_ID),
-            receiver: MarktpartnerCode::new(NB_MP_ID),
-            location_id: MaLo::new(MALO),
-            document_date: "20250115".to_owned(),
-            message_ref: MessageRef::new("SPERR-000"),
-            validation_passed: true,
-            validation_errors: Vec::new(),
-        },
-        RunOptions::system(),
-    )
-    .await
-    .expect("the Sperrauftrag is a legal transition from New");
-    let live_id = live.process_id();
-    store
-        .as_process_registry()
-        .register_correlated(
-            tenant,
-            MALO,
-            live_id,
-            ProcessIdentity::new(
-                live_id,
-                tenant,
-                WorkflowId::new("gpke-sperrung", "FV2025-10-01"),
-            ),
-        )
-        .await
-        .expect("register the live process under the MaLo");
-    assert!(!state_of(&store, tenant, live_id).await.is_terminal());
-
-    let wire = orders_17115("SPERR-002");
-    let msg = edi_energy::parse(wire.as_bytes()).expect("fixture parses");
-    let repeat = dispatcher
-        .dispatch(
-            &msg,
-            "gpke-sperrung",
-            17115,
-            time::OffsetDateTime::now_utc(),
-        )
-        .await;
+    let IngestOutcome::Spawned { process_id, .. } = ingest(&dispatcher, "SPERR-001").await else {
+        panic!("original order")
+    };
     assert!(
-        repeat.is_err() || matches!(repeat, Ok(IngestOutcome::Dispatched { .. })),
-        "a repeat Sperrauftrag must reach the running process, not spawn a second one: {repeat:?}"
+        matches!(ingest(&dispatcher,"SPERR-001").await, IngestOutcome::Dispatched {process_id: id,..} if id == process_id)
     );
-    assert_eq!(
-        indexed(&store, tenant).await,
-        vec![live_id],
-        "the running process must keep its correlation entry"
+    let wire = orders_17115("SPERR-001").replace("DTM+137:2026", "DTM+137:2025");
+    let changed = edi_energy::parse(wire.as_bytes()).unwrap();
+    assert!(
+        dispatcher
+            .dispatch(
+                &changed,
+                "gpke-sperrung",
+                17115,
+                time::OffsetDateTime::now_utc()
+            )
+            .await
+            .is_err()
     );
+    assert_eq!(indexed(&store, tenant).await, vec![process_id]);
 }

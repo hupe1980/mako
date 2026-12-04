@@ -1,17 +1,4 @@
-//! NZR-EMob / Modell 2 adapters — UTILMD 55238–55243.
-//!
-//! Split out of the flat `adapters` module. One registry per direction, shared
-//! by all three legs: the request adapter builds
-//! [`ModellwechselCommand::ReceiveAnfrage`], the answer adapter
-//! [`ModellwechselCommand::ReceiveAntwort`]. Which leg a message belongs to is
-//! the router's decision, not the adapter's — the adapter only reads the wire.
-//!
-//! # The date qualifier follows the leg
-//!
-//! An Anmeldung names a Vertrags**beginn** (`DTM+92`) and everything that ends
-//! something a Vertrags**ende** (`DTM+93`). Reading the wrong one yields an
-//! empty process date, which the workflow then puts on the answer, so both are
-//! tried in the order the leg's AHB column fixes.
+//! UTILMD 55238–55243, BDEW UTILMD AHB Strom 2.2, chapter 11, pp. 804–816.
 
 use std::any::Any;
 
@@ -43,7 +30,11 @@ fn daten(msg: &AnyMessage) -> Result<Modellwechseldaten, EngineError> {
         .and_then(convert_pid)?;
 
     let tx = u.transactions();
-    let vorgang = tx.first();
+    let [transaction] = tx else {
+        return Err(EngineError::Deserialization(
+            "Modell 2 requires one SG4 transaction".into(),
+        ));
+    };
 
     // `DTM+92` on the Anmeldung pair, `DTM+93` on the four that end something
     // (UTILMD AHB Strom 2.2 Kap. 11). `DTM+158`/`DTM+159` carry the same value
@@ -55,17 +46,26 @@ fn daten(msg: &AnyMessage) -> Result<Modellwechseldaten, EngineError> {
         _ => [dtm::ENDE_ZUM, dtm::BILANZIERUNGSENDE],
     };
     let process_date = super::prozesstag(
-        qualifiers.iter().find_map(|q| super::sg4_dtm(vorgang, q)),
+        qualifiers
+            .iter()
+            .find_map(|q| super::sg4_dtm(Some(transaction), q)),
         super::utilmd_sparte(u),
     )?
     .unwrap_or_default();
 
+    let ngz = transaction
+        .location(edi_energy::Lokationstyp::MabisZaehlpunkt)
+        .map(mako_mabis::MabisZaehlpunktId::new)
+        .transpose()
+        .map_err(|e| EngineError::Deserialization(e.to_string()))?;
     Ok(Modellwechseldaten {
+        balancing_area: None,
+        ngz,
         // `SG5 LOC+Z16` explicitly. Modell 2 is Strom-only and the 55239
         // carries a `Z15` in the same SG5, so the „first Lokation of any type"
         // reading is one wire-order change away from keying the process on a
         // Zählpunktbezeichnung.
-        malo: MaLo::new(vorgang.and_then(|t| t.marktlokation()).unwrap_or("")),
+        malo: MaLo::new(transaction.marktlokation().unwrap_or("")),
         sender: MarktpartnerCode::new(u.sender().and_then(|n| n.party_id.as_deref()).unwrap_or("")),
         receiver: MarktpartnerCode::new(
             u.receiver()
@@ -76,9 +76,15 @@ fn daten(msg: &AnyMessage) -> Result<Modellwechseldaten, EngineError> {
         pruefidentifikator: pid,
         // `SG4 IDE+24` DE 7402. The answer has to echo it in `SG4 RFF+TN`, and
         // it is the only thing that ties the two messages together.
-        vorgangsnummer: vorgang
-            .and_then(|t| t.vorgangsnummer())
-            .map(ToOwned::to_owned),
+        document_number: u
+            .bgm()
+            .and_then(|b| b.document_id.clone())
+            .ok_or_else(|| EngineError::Deserialization("Modell 2 requires BGM DE1004".into()))?,
+        vorgangsnummer: transaction
+            .vorgangsnummer()
+            .ok_or_else(|| EngineError::Deserialization("Modell 2 requires SG4 IDE DE7402".into()))?
+            .to_owned(),
+        received_digest: Some(super::message_content_digest(u.assoc_code(), u.segments())?),
     })
 }
 
@@ -106,70 +112,108 @@ where
     registry
 }
 
-/// Build the answer-side registry for one leg.
-///
-/// `tree` is the Entscheidungsbaum the Cluster is resolved against. It cannot
-/// be derived from the code: `A01` is an **Ablehnung** in `E_0510` and a
-/// **Zustimmung** in `E_0511` and `E_0512`, so a `zustimmung` read from the
-/// code alone would invert two of the three legs.
-fn antwort_registry<W>(tree: &'static str) -> AdapterRegistry<W>
+/// Resolve STS+E01 against the codelists published for this leg (UTILMD AHB Strom 2.2 ch. 11).
+pub(crate) fn resolve_answer(
+    request_pid: u32,
+    tree: &str,
+    code: &str,
+    remark: Option<String>,
+    ngz: Option<String>,
+) -> Result<EmobAntwort, String> {
+    let agreement = mako_pruefung::emob::antwort_pid(request_pid)
+        .filter(|(_, trees)| trees.contains(&tree))
+        .and_then(|_| mako_pruefung::emob::codes::lookup(tree, code))
+        .and_then(|entry| entry.ist_zustimmung())
+        .ok_or_else(|| format!("invalid STS+E01 {code}:{tree} for request {request_pid}"))?;
+    let answer = EmobAntwort {
+        received_at: None,
+        metering_blocks: Vec::new(),
+        received_digest: None,
+        antwort_code: code.to_owned(),
+        codeliste: tree.to_owned(),
+        zustimmung: agreement,
+        bemerkung: remark,
+        zp_ngz: ngz,
+    };
+    if answer.fehlende_bemerkung() {
+        return Err("A99 requires an explanation in FTX+ACB".into());
+    }
+    if request_pid == 55238
+        && agreement
+        && answer
+            .zp_ngz
+            .as_deref()
+            .is_none_or(|id| id.trim().is_empty())
+    {
+        return Err("a 55239 confirmation requires the NGZ metering point in LOC+Z15".into());
+    }
+    if let Some(id) = &answer.zp_ngz {
+        mako_mabis::MabisZaehlpunktId::new(id).map_err(|e| e.to_string())?;
+    }
+    Ok(answer)
+}
+
+fn antwort_registry<W>(request_pid: u32) -> AdapterRegistry<W>
 where
     W: Workflow<Command = ModellwechselCommand> + 'static,
 {
     let mut registry = AdapterRegistry::new();
-    registry.register(FnAdapter::new(
-        is_known_fv,
-        move |raw: &dyn Any, _fv: &FormatVersion| {
-            let msg = raw.downcast_ref::<AnyMessage>().ok_or_else(|| {
-                EngineError::Deserialization(
-                    "expected AnyMessage for the Modell-2 answer adapter".into(),
-                )
-            })?;
-            let AnyMessage::Utilmd(u) = msg else {
-                return Err(EngineError::Deserialization(
-                    "Modell-2 answer adapter: expected UTILMD message".into(),
-                ));
-            };
-            let tx = u.transactions();
-            let vorgang = tx.first();
-            let code = vorgang
-                .and_then(|t| t.antwort())
-                .map(|a| a.code.clone())
-                .ok_or_else(|| {
-                    EngineError::Deserialization(format!(
-                        "the Modell-2 answer carries no SG4 STS+E01 — the AHB marks it Muss \
-                         and {tree}'s Cluster is what decides the outcome"
-                    ))
-                })?;
-            let zustimmung = mako_pruefung::codes::lookup(tree, &code)
-                .is_some_and(|c| c.cluster == mako_pruefung::codes::Cluster::Zustimmung);
-
-            let mut antwort = EmobAntwort {
-                antwort_code: code,
-                codeliste: tree.to_owned(),
-                zustimmung,
-                bemerkung: vorgang.and_then(|t| {
-                    t.ftx
-                        .iter()
-                        .find(|f| f.qualifier == "ACB")
-                        .and_then(|f| f.text.clone())
-                }),
-                zp_ngz: None,
-            };
-            // `SG5 LOC+Z15` — the ZPB des ZP der NGZ the 55239 Bestätigung
-            // names beside the MaLo (AHB Bedingung `[663]`). Without it the LPB
-            // cannot subscribe to the Netzgangzeitreihe it just won.
-            if let Some(zp) =
-                vorgang.and_then(|t| t.location(edi_energy::Lokationstyp::MabisZaehlpunkt))
-            {
-                antwort.zp_ngz = Some(zp.to_owned());
-            }
-
-            Ok(ModellwechselCommand::ReceiveAntwort {
-                antwort: Box::new(antwort),
-            })
-        },
-    ));
+    registry.register(FnAdapter::new(is_known_fv, move |raw: &dyn Any, _| {
+        let Some(AnyMessage::Utilmd(msg)) = raw.downcast_ref::<AnyMessage>() else {
+            return Err(EngineError::Deserialization(
+                "Modell 2 requires UTILMD".into(),
+            ));
+        };
+        let [transaction] = msg.transactions() else {
+            return Err(EngineError::Deserialization(
+                "Modell 2 requires one SG4".into(),
+            ));
+        };
+        if transaction
+            .sts
+            .iter()
+            .filter(|s| s.category.as_deref() == Some("E01"))
+            .count()
+            != 1
+        {
+            return Err(EngineError::Deserialization(
+                "Modell 2 requires one unambiguous STS+E01 decision".into(),
+            ));
+        }
+        let status = transaction
+            .antwort()
+            .ok_or_else(|| EngineError::Deserialization("missing STS+E01".into()))?;
+        let mut answer = resolve_answer(
+            request_pid,
+            status.codeliste.as_deref().unwrap_or(""),
+            &status.code,
+            transaction
+                .ftx
+                .iter()
+                .find(|f| f.qualifier == "ACB")
+                .and_then(|f| f.text.clone()),
+            transaction
+                .location(edi_energy::Lokationstyp::MabisZaehlpunkt)
+                .map(str::to_owned),
+        )
+        .map_err(EngineError::Deserialization)?;
+        if answer.zustimmung
+            && (transaction.marktlokation().is_none()
+                || (request_pid == 55242 && answer.zp_ngz.is_none()))
+        {
+            return Err(EngineError::Deserialization(
+                "Modell 2 confirmation is missing its location".into(),
+            ));
+        }
+        answer.received_digest = Some(super::message_content_digest(
+            msg.assoc_code(),
+            msg.segments(),
+        )?);
+        Ok(ModellwechselCommand::ReceiveAntwort {
+            message_ref: MessageRef::new(msg.message_ref()),
+            antwort: Box::new(answer),
+        })
+    }));
     registry
 }
 
@@ -180,12 +224,9 @@ pub fn emob_anmeldung_registry() -> AdapterRegistry<EmobAnmeldungWorkflow> {
 }
 
 /// UTILMD 55239 — the VNB's answer, inbound at the LPB.
-///
-/// Resolved against `E_0510`. `E_0513` shares the PID and publishes only
-/// `A99`, which is an Ablehnung in both, so the Cluster is the same either way.
 #[must_use]
 pub fn emob_anmeldung_antwort_registry() -> AdapterRegistry<EmobAnmeldungWorkflow> {
-    antwort_registry(mako_pruefung::emob::EBD_ANMELDUNG)
+    antwort_registry(55238)
 }
 
 /// UTILMD 55240 — Beendigung der Zuordnung, inbound at the LF.
@@ -197,7 +238,7 @@ pub fn emob_zuordnungsende_registry() -> AdapterRegistry<EmobZuordnungsendeWorkf
 /// UTILMD 55241 — the LF's answer, inbound at the VNB. Resolved against `E_0511`.
 #[must_use]
 pub fn emob_zuordnungsende_antwort_registry() -> AdapterRegistry<EmobZuordnungsendeWorkflow> {
-    antwort_registry(mako_pruefung::emob::EBD_BEENDIGUNG)
+    antwort_registry(55240)
 }
 
 /// UTILMD 55242 — Abmeldung aus dem Modell 2, inbound at the VNB.
@@ -209,5 +250,5 @@ pub fn emob_abmeldung_registry() -> AdapterRegistry<EmobAbmeldungWorkflow> {
 /// UTILMD 55243 — the VNB's answer, inbound at the LPB. Resolved against `E_0512`.
 #[must_use]
 pub fn emob_abmeldung_antwort_registry() -> AdapterRegistry<EmobAbmeldungWorkflow> {
-    antwort_registry(mako_pruefung::emob::EBD_ABMELDUNG)
+    antwort_registry(55242)
 }

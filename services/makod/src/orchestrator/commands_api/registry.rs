@@ -26,6 +26,93 @@ use super::*;
 // - BDEW MABIS AHB (BK6-24-174)
 
 pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
+    CommandDescriptor {
+        name: mako_markt::commands::EMOB_REGISTRATION_REQUEST,
+        permitted_roles: &[Marktrolle::Nb],
+        primary_pid: pid(55238),
+        workflow: Some("emob-anmeldung"),
+        dispatch: |s, p| {
+            Box::pin(emob::request::<mako_emob::EmobAnmeldungWorkflow>(
+                s,
+                p,
+                mako_emob::modellwechsel::ANMELDUNG,
+                mako_emob::EmobAnmeldungWorkflow::WORKFLOW_NAME,
+            ))
+        },
+    },
+    CommandDescriptor {
+        name: mako_markt::commands::EMOB_REGISTRATION_ANSWER,
+        permitted_roles: &[Marktrolle::Nb],
+        primary_pid: pid(55239),
+        workflow: Some("emob-anmeldung"),
+        dispatch: |s, p| {
+            Box::pin(emob::answer::<mako_emob::EmobAnmeldungWorkflow>(
+                s,
+                p,
+                mako_emob::modellwechsel::ANMELDUNG,
+                mako_emob::EmobAnmeldungWorkflow::WORKFLOW_NAME,
+                mako_fristen::heute(),
+            ))
+        },
+    },
+    CommandDescriptor {
+        name: mako_markt::commands::EMOB_ASSIGNMENT_END_REQUEST,
+        permitted_roles: &[Marktrolle::Nb],
+        primary_pid: pid(55240),
+        workflow: Some("emob-zuordnungsende"),
+        dispatch: |s, p| {
+            Box::pin(emob::request::<mako_emob::EmobZuordnungsendeWorkflow>(
+                s,
+                p,
+                mako_emob::modellwechsel::ZUORDNUNGSENDE,
+                mako_emob::EmobZuordnungsendeWorkflow::WORKFLOW_NAME,
+            ))
+        },
+    },
+    CommandDescriptor {
+        name: mako_markt::commands::EMOB_ASSIGNMENT_END_ANSWER,
+        permitted_roles: &[Marktrolle::Lf],
+        primary_pid: pid(55241),
+        workflow: Some("emob-zuordnungsende"),
+        dispatch: |s, p| {
+            Box::pin(emob::answer::<mako_emob::EmobZuordnungsendeWorkflow>(
+                s,
+                p,
+                mako_emob::modellwechsel::ZUORDNUNGSENDE,
+                mako_emob::EmobZuordnungsendeWorkflow::WORKFLOW_NAME,
+                mako_fristen::heute(),
+            ))
+        },
+    },
+    CommandDescriptor {
+        name: mako_markt::commands::EMOB_DEREGISTRATION_REQUEST,
+        permitted_roles: &[Marktrolle::Nb],
+        primary_pid: pid(55242),
+        workflow: Some("emob-abmeldung"),
+        dispatch: |s, p| {
+            Box::pin(emob::request::<mako_emob::EmobAbmeldungWorkflow>(
+                s,
+                p,
+                mako_emob::modellwechsel::ABMELDUNG,
+                mako_emob::EmobAbmeldungWorkflow::WORKFLOW_NAME,
+            ))
+        },
+    },
+    CommandDescriptor {
+        name: mako_markt::commands::EMOB_DEREGISTRATION_ANSWER,
+        permitted_roles: &[Marktrolle::Nb],
+        primary_pid: pid(55243),
+        workflow: Some("emob-abmeldung"),
+        dispatch: |s, p| {
+            Box::pin(emob::answer::<mako_emob::EmobAbmeldungWorkflow>(
+                s,
+                p,
+                mako_emob::modellwechsel::ABMELDUNG,
+                mako_emob::EmobAbmeldungWorkflow::WORKFLOW_NAME,
+                mako_fristen::heute(),
+            ))
+        },
+    },
     // ── GPKE Lieferbeginn (electricity) ───────────────────────────────────────
     CommandDescriptor {
         name: "gpke.lieferbeginn.anmelden",
@@ -266,6 +353,20 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
     // (GPKE Teil 2 Kap. 2.4.2, Herstellung einer 100% LF-Zuordnung); the LF
     // answers inside 55607's published Antwortfrist.
     CommandDescriptor {
+        name: "gpke.generation-assignment.announce",
+        permitted_roles: &[Marktrolle::Nb],
+        primary_pid: pid(55607),
+        workflow: Some(mako_gpke::generation_assignment::WORKFLOW_NAME),
+        dispatch: |s, p| Box::pin(generation_assignment::open(s, p)),
+    },
+    CommandDescriptor {
+        name: "gpke.generation-assignment.assign-on-silence",
+        permitted_roles: &[Marktrolle::Nb],
+        primary_pid: pid(55607),
+        workflow: Some(mako_gpke::generation_assignment::WORKFLOW_NAME),
+        dispatch: |s, p| Box::pin(generation_assignment::silence(s, p)),
+    },
+    CommandDescriptor {
         name: "gpke.zuordnung-lf.bestaetigen",
         permitted_roles: &[Marktrolle::Lf],
         primary_pid: pid(55608),
@@ -298,9 +399,9 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
     //     gpke.entsperrung.beauftragen → 17117 Entsperrauftrag
     //     gpke.sperrung.stornieren     → ORDCHG 39000
     //
-    //   NB side (`gpke-sperrung`):     NB receives the order and reports execution.
-    //     gpke.sperrung.bestaetigen    → executed      → IFTSTA 21039
-    //     gpke.sperrung.fehlgeschlagen → not executed  → IFTSTA 21039 + reason
+    //   NB side (`gpke-sperrung`):     NB receives the order and records the field report.
+    //     gpke.sperrung.bestaetigen    → executed
+    //     gpke.sperrung.fehlgeschlagen → failed with a reason
     //
     // `processd` calls the NB-side pair after field-service confirmation
     // (GPKE Teil 2 Kap. 3.5, BK6-24-174 Anlage 1b).
@@ -319,7 +420,7 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
         dispatch: cmd_gpke_entsperrung_beauftragen,
     },
     CommandDescriptor {
-        name: "gpke.sperrung.stornieren",
+        name: mako_markt::commands::GPKE_SPERRUNG_STORNIEREN,
         permitted_roles: &[Marktrolle::Lf],
         primary_pid: pid(39000),
         workflow: Some("gpke-sperrung-lf"),
@@ -458,6 +559,13 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
     // formula edmd computes the Lokation with; the MSB answers by the 5. WT,
     // silence is Zustimmung.
     CommandDescriptor {
+        name: mako_markt::commands::GPKE_BERECHNUNGSFORMEL_ERFASSEN,
+        permitted_roles: &[Marktrolle::Nb],
+        primary_pid: None,
+        workflow: Some("gpke-berechnungsformel"),
+        dispatch: cmd_formula_record,
+    },
+    CommandDescriptor {
         name: "gpke.berechnungsformel.senden",
         permitted_roles: &[Marktrolle::Nb],
         primary_pid: pid(25001),
@@ -561,6 +669,13 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
         primary_pid: pid(31009),
         workflow: Some("wim-invoic"),
         dispatch: cmd_wim_msb_rechnung_stellen,
+    },
+    CommandDescriptor {
+        name: "wim.mitteilung-rechnung-korrekt",
+        permitted_roles: &[Marktrolle::Msb],
+        primary_pid: pid(29001),
+        workflow: Some("wim-invoic"),
+        dispatch: cmd_wim_correctness_notice,
     },
     // ── GeLi Gas Lieferbeginn (gas) — LFG side (BK7-24-01-009) ───────────────
     CommandDescriptor {
@@ -1066,6 +1181,13 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
         workflow: Some("wim-technik-aenderung"),
         dispatch: cmd_wim_technik_aenderung_beantworten,
     },
+    CommandDescriptor {
+        name: "wim.technik-aenderung.ausfuehrung-melden",
+        permitted_roles: &[Marktrolle::Msb],
+        primary_pid: pid(21027),
+        workflow: Some("wim-technik-aenderung"),
+        dispatch: cmd_wim_technik_execution,
+    },
     // ── WiM Geräteübernahme — MSBN side (ORDERS 17009 / 17001) ────────────
     // The MSBN's ORDERS, keyed on its BGM DE 1004, which the MSBA's ORDRSP
     // 19015/19016 resp. 19001/19002 echoes in SG1 RFF+ON.
@@ -1121,6 +1243,20 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
     // ── WiM Preisanfrage (REQOTE 35001/35002/35004/35005 → QUOTES 15001/15002/15004/15005) ────────────
     // aMSB answers an inbound REQOTE with the QUOTES Angebot. `processd`
     // auto-dispatches this when a current PreisblattMessung exists.
+    CommandDescriptor {
+        name: "wim.billing-offer.elect",
+        permitted_roles: &[Marktrolle::Msb],
+        primary_pid: pid(15002),
+        workflow: Some("wim-preisanfrage"),
+        dispatch: billing_offer::elect,
+    },
+    CommandDescriptor {
+        name: "wim.billing-offer.issue",
+        permitted_roles: &[Marktrolle::Msb],
+        primary_pid: pid(15002),
+        workflow: Some("wim-preisanfrage"),
+        dispatch: billing_offer::issue,
+    },
     CommandDescriptor {
         name: "wim.preisanfrage.angebot-senden",
         permitted_roles: &[Marktrolle::Msb],

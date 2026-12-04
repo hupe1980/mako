@@ -1,7 +1,7 @@
 {
   "profile": "rated-charge@1",
   "client_reference": "sha256:4d717e4177b194a8353cd6913951a42f50a230c9b762c7ba5006f9b9e7058d92",
-  "source_reference": "vertrag-7",
+  "source_reference": "mako:vertrag/vertrag-7",
   "product": "STROM",
   "section": "energy",
   "service_period": {
@@ -55,5 +55,5 @@
     "code": "VATEX-EU-AE",
     "text": "Steuerschuldnerschaft des Leistungsempfängers (§13b UStG)"
   },
-  "rating_evidence_digest": "sha256:af65633979c352d5ce68d891270eb720792801b4fe8800c1d4bac95f136583ec"
+  "rating_evidence_digest": "sha256:7fb057d64677d97323dfeb38167a993d92dc1be37edee5b1405b88b200d3f4f4"
 }

@@ -7,7 +7,7 @@
 //! condition tightened, so no copy of a profile is committed for the test.
 
 use edi_energy::candidate::{Candidate, Comparison, interchange_messages};
-use edi_energy::profile::{Parteirollen, SkeletonParties};
+use edi_energy::profile::{PartnerContext, SkeletonParties};
 use edi_energy::{MessageType, Platform, Release, ReleaseRegistry};
 use serde_json::{Value, json};
 
@@ -103,7 +103,7 @@ fn compare_all(candidate: &Candidate, corpus: &[Vec<u8>]) -> Vec<(usize, Compari
         for message in interchange_messages(bytes).expect("the interchange parses") {
             out.push((
                 i,
-                candidate.compare(binding(), &message, &Parteirollen::unbekannt()),
+                candidate.compare(binding(), &message, &PartnerContext::default()),
             ));
         }
     }

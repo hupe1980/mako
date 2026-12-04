@@ -115,6 +115,7 @@ impl std::fmt::Debug for TransitionState<'_> {
 /// Process-global registry mapping `(MessageType, Release)` → `&'static Profile`.
 #[derive(Clone)]
 pub struct ReleaseRegistry {
+    code_lists: crate::profile::CodeListRegistry,
     profiles: Vec<&'static Profile>,
     /// Two-level index: `MessageType` → `release_str` → sorted list of profile indices.
     ///
@@ -131,9 +132,31 @@ pub struct ReleaseRegistry {
     receive_tolerance_days: i64,
 }
 
+impl std::fmt::Debug for ReleaseRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReleaseRegistry")
+            .field("profile_count", &self.profiles.len())
+            .field("code_lists", &self.code_lists)
+            .field("receive_tolerance_days", &self.receive_tolerance_days)
+            .finish_non_exhaustive()
+    }
+}
+
 static REGISTRY: OnceLock<std::sync::Arc<ReleaseRegistry>> = OnceLock::new();
 
 impl ReleaseRegistry {
+    /// Use the supplied code-list editions whenever this registry validates a message.
+    #[must_use]
+    pub fn with_code_lists(mut self, lists: crate::profile::CodeListRegistry) -> Self {
+        self.code_lists = lists;
+        self
+    }
+
+    #[cfg(any_message)]
+    pub(crate) fn code_lists(&self) -> &crate::profile::CodeListRegistry {
+        &self.code_lists
+    }
+
     /// Build a new, empty registry and populate it with `profiles`.
     ///
     /// Use this in tests and benchmarks that need an isolated registry.
@@ -166,6 +189,7 @@ impl ReleaseRegistry {
         Self {
             profiles,
             index,
+            code_lists: crate::profile::CodeListRegistry::published().clone(),
             receive_tolerance_days: DEFAULT_RECEIVE_TOLERANCE_DAYS,
         }
     }
@@ -683,7 +707,7 @@ impl ReleaseRegistry {
 pub struct ProcessContext {
     date: time::Date,
     registry: std::sync::Arc<ReleaseRegistry>,
-    rollen: crate::profile::Parteirollen,
+    partners: crate::profile::PartnerContext,
 }
 
 impl ProcessContext {
@@ -697,7 +721,7 @@ impl ProcessContext {
         Self {
             date,
             registry: std::sync::Arc::clone(ReleaseRegistry::global_arc()),
-            rollen: crate::profile::Parteirollen::unbekannt(),
+            partners: crate::profile::PartnerContext::default(),
         }
     }
 
@@ -714,15 +738,14 @@ impl ProcessContext {
         Self {
             date,
             registry,
-            rollen: crate::profile::Parteirollen::unbekannt(),
+            partners: crate::profile::PartnerContext::default(),
         }
     }
 
-    /// The same context, with the Marktrollen of sender and receiver the AHB's
-    /// role Bedingungen are decided from.
+    /// Use the supplied sender and recipient facts when validating.
     #[must_use]
-    pub fn with_rollen(mut self, rollen: crate::profile::Parteirollen) -> Self {
-        self.rollen = rollen;
+    pub fn with_partners(mut self, partners: crate::profile::PartnerContext) -> Self {
+        self.partners = partners;
         self
     }
 
@@ -732,10 +755,14 @@ impl ProcessContext {
         self.date
     }
 
-    /// The Marktrollen of sender and receiver, as far as the caller stated them.
+    pub(crate) fn registry(&self) -> &ReleaseRegistry {
+        &self.registry
+    }
+
+    /// The caller’s sender and recipient facts.
     #[must_use]
-    pub fn rollen(&self) -> &crate::profile::Parteirollen {
-        &self.rollen
+    pub fn partners(&self) -> &crate::profile::PartnerContext {
+        &self.partners
     }
 
     /// Return the release that is normatively active for `message_type` on

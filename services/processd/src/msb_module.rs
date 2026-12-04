@@ -140,7 +140,7 @@ fn entscheidungsbaum(pid: u32) -> Option<&'static str> {
 pub struct MsbWechselPayload {
     pub process_id: uuid::Uuid,
     pub pid: u32,
-    pub malo_id: String,
+    pub malo_id: Option<String>,
     pub melo_id: String,
     /// MP-ID of the MSB that sent the order — the MSBN on 55039/55042, the
     /// MSBA on 55051.
@@ -183,7 +183,7 @@ impl MsbWechselPayload {
         }
         let subject = event["subject"].as_str()?;
         let process_id: uuid::Uuid = subject.parse().ok()?;
-        let malo_id = data.get("malo_id")?.as_str()?.to_owned();
+        let malo_id = data["malo_id"].as_str().map(str::to_owned);
         let melo_id = data
             .get("melo_id")
             .and_then(|v| v.as_str())
@@ -220,6 +220,17 @@ impl MsbWechselPayload {
             .get("naechstmoeglicher_termin")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
+        if matches!(pid, 55_168 | 44_168)
+            && (data["answer_context"] != "owed"
+                || data["own_role"] != "MSB"
+                || data["sparte"] != if pid == 44_168 { "GAS" } else { "STROM" }
+                || ["melo_id", "vorgangsnummer", "own_mp_id", "partner_mp_id"]
+                    .iter()
+                    .any(|k| data[*k].as_str().is_none_or(|v| v.trim().is_empty()))
+                || data["own_mp_id"] == data["partner_mp_id"])
+        {
+            return None;
+        }
         Some(Self {
             process_id,
             pid,
@@ -231,13 +242,9 @@ impl MsbWechselPayload {
             transaktionsgrund,
             versicherung,
             naechstmoeglicher_termin,
-            received_at: event["time"]
-                .as_str()
-                .and_then(|t| {
-                    time::OffsetDateTime::parse(t, &time::format_description::well_known::Rfc3339)
-                        .ok()
-                })
-                .unwrap_or_else(time::OffsetDateTime::now_utc),
+            received_at: event["time"].as_str().and_then(|t| {
+                time::OffsetDateTime::parse(t, &time::format_description::well_known::Rfc3339).ok()
+            })?,
         })
     }
 
@@ -395,29 +402,28 @@ async fn evaluate(
 ) -> anyhow::Result<MsbDecisionOutcome> {
     use mako_pruefung::msb;
 
-    // 55168 is decided only on its Frist: sent outside the 8.–5. WT before
-    // the vorläufig bestätigte Zuordnungsende its `SG4 DTM+76` names (WiM
-    // Teil 1 Kap. 2.4.2 Nr. 3), it is refused `E17`. Otherwise Nr. 4 leaves the
-    // answer to the gMSB's own commercial judgement („nach eigenem Ermessen"),
-    // so inventing a rule here would put an unfounded Zustimmung or Ablehnung
-    // on the market. It goes to the operator with its 1-Werktag window
-    // attached.
+    // E_0240 / E_2006 publish E17 for a missed cutoff. The choice of MSB rests with the gMSB.
     if matches!(payload.pid, 55_168 | 44_168) {
-        if let Some(zuordnungsende) = payload.prozessdatum
-            && let Some(frist) = mako_pruefung::msb::pruefe_verpflichtungsanfrage_frist(
-                sparte_of(payload.pid),
-                payload.uebertragungstag(),
-                zuordnungsende,
-                mako_fristen::HolidayCalendar::BdewMaKo,
-            )
-        {
+        let Some(zuordnungsende) = payload.prozessdatum else {
+            return Ok(MsbDecisionOutcome::Escalate {
+                reason: format!(
+                    "Zur Messlokation {} fehlt das Zuordnungsende (DTM+76) der Verpflichtungsanfrage.",
+                    payload.melo_id
+                ),
+            });
+        };
+        if let Some(frist) = mako_pruefung::msb::pruefe_verpflichtungsanfrage_frist(
+            sparte_of(payload.pid),
+            payload.uebertragungstag(),
+            zuordnungsende,
+            mako_fristen::HolidayCalendar::BdewMaKo,
+        ) {
             return Ok(frist.into());
         }
         return Ok(MsbDecisionOutcome::Escalate {
             reason: format!(
-                "Verpflichtungsanfrage zur Messlokation {}: der gMSB entscheidet nach eigenem \
-                 Ermessen (WiM Teil 1 Kap. 2.4.2 Nr. 4), ob er selbst übernimmt oder eine \
-                 Weiterverpflichtung des MSBA wünscht",
+                "Verpflichtungsanfrage zur Messlokation {}: Entscheide, ob der gMSB übernimmt \
+                 oder der MSBA weiterverpflichtet wird.",
                 payload.melo_id
             ),
         });
@@ -439,11 +445,7 @@ async fn evaluate(
     // A MeLo-less order names no object the tree can be run against.
     if payload.melo_id.is_empty() {
         return Ok(MsbDecisionOutcome::Escalate {
-            reason: format!(
-                "Die Nachricht zur Marktlokation {} trägt keine Messlokation (SG5 LOC+Z17) — \
-                 der Messstellenbetrieb wird je Messlokation zugeordnet",
-                payload.malo_id
-            ),
+            reason: "In der Nachricht fehlt die Messlokation. Prüfe die Zuordnung zum Messstellenbetrieb.".into(),
         });
     }
 
@@ -900,7 +902,7 @@ async fn post_answer(
     let cmd = mako_markt::makod_client::ForwardCommand {
         marktrolle: Some(marktrolle.to_owned()),
         command: command_name.to_owned(),
-        malo_id: Some(payload.malo_id.clone()),
+        malo_id: payload.malo_id.clone(),
         melo_id: Some(payload.melo_id.clone()),
         payload: body,
     };
@@ -942,7 +944,7 @@ async fn enqueue(
     let entry = ApprovalQueueEntry::pending(
         payload.process_id,
         payload.pid as i32,
-        Some(payload.malo_id.clone()),
+        payload.malo_id.clone(),
         format!(
             "{reason} (Antwortfrist {}: {})",
             window.deadline, window.source
@@ -952,10 +954,12 @@ async fn enqueue(
         "msb-module",
     )
     .with_commands(approve.0, reject.0, Some(approve.1))
-    .with_answer_payload(
-        answer.unwrap_or_else(|| serde_json::json!({ "melo_id": payload.melo_id })),
-    )
-    .with_reject_payload(serde_json::json!({ "melo_id": payload.melo_id }));
+    .with_answer_payload(answer.unwrap_or_else(
+        || serde_json::json!({ "melo_id": payload.melo_id, "process_id":payload.process_id }),
+    ))
+    .with_reject_payload(
+        serde_json::json!({ "melo_id": payload.melo_id, "process_id":payload.process_id }),
+    );
     let entry = match entscheidungsbaum(payload.pid) {
         Some(baum) => entry.with_ebd(baum),
         None => entry,
@@ -1723,7 +1727,9 @@ mod tests {
                 serde_json::json!({
                     "malo_id": "51238696012",
                     "melo_id": "DE0001234567890123456789012345678",
-                    "process_date": "2026-12-14",
+                    "process_date": "2026-12-14", "vorgangsnummer": "verpflichtung-1",
+                    "own_mp_id":"9900357000004","partner_mp_id":"4012345000023",
+                    "own_role":"MSB","sparte":"STROM","answer_context":"owed",
                 }),
                 time,
             ))

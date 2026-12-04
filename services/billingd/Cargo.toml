@@ -20,7 +20,7 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
-bigdecimal = { workspace = true }
+billing = { workspace = true }
 mako-fristen = { workspace = true }
 mako-events = { workspace = true }
 mako-service = { workspace = true, features = ["oidc", "cedar", "otel", "metrics", "mcp"] }

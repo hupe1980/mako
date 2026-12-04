@@ -1,14 +1,14 @@
 //! GeLi Gas Geschäftsdatenanfrage (BK7-24-01-009 Anlage Kap. 4.4) — the three
 //! outbound legs: ORDERS 17101 / 17126, UTILMD 44035 / 44060, ORDRSP 19101.
 //!
-//! Keyed as on the Strom side ([`super::geschaeftsdatenanfrage`]): the
-//! Anfragender's process on the Anfrage-Nummer it issued, the NB's on that
-//! number with the Anfragender's MP-ID.
+//! Requests and replies name the same original document, requester and NB.
 
 use mako_geli_gas::geschaeftsdatenanfrage::{
     Anfragender, GdaGasAnfrage, GdaGasCommand, GdaGasState, GeliGasGeschaeftsdatenanfrageWorkflow,
     WORKFLOW_NAME, anfragender_key, netzbetreiber_key,
 };
+
+use rubo4e::identifiers::MarktpartnerId;
 
 use super::*;
 
@@ -19,9 +19,9 @@ struct AnfrageBody {
     /// The Markt- or Messlokation asked about — `SG2 LOC+172`.
     lokation_id: String,
     /// MP-ID of the Gasnetzbetreiber asked.
-    nb_mp_id: String,
-    /// `LF` (ORDERS 17101) or `MSB` (ORDERS 17126).
-    anfragender: String,
+    nb_mp_id: MarktpartnerId,
+    /// The issuing MP-ID when the deployment represents both a Strom and a Gas MSB.
+    sender_mp_id: Option<MarktpartnerId>,
     /// The Anfrage-Nummer (`BGM` DE 1004, `an..35`); generated when absent.
     #[serde(default)]
     anfrage_nummer: Option<String>,
@@ -33,7 +33,7 @@ struct AnfrageBody {
 #[serde(deny_unknown_fields)]
 struct AntwortBody {
     /// MP-ID of the Anfragender — the ORDERS' `NAD+MS`.
-    anfragender_mp_id: String,
+    anfragender_mp_id: MarktpartnerId,
     /// The ORDERS' `BGM` DE 1004.
     anfrage_nummer: String,
     /// The Stammdaten the UTILMD 44035 / 44060 transmits.
@@ -45,7 +45,7 @@ struct AntwortBody {
 #[serde(deny_unknown_fields)]
 struct AblehnungBody {
     /// MP-ID of the Anfragender — the ORDERS' `NAD+MS`.
-    anfragender_mp_id: String,
+    anfragender_mp_id: MarktpartnerId,
     /// The ORDERS' `BGM` DE 1004.
     anfrage_nummer: String,
     /// The Ablehnungscode — `G_0049` to a LF, `E_3004` to a MSB.
@@ -115,22 +115,35 @@ async fn dispatch_anfrage(
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
     let body: AnfrageBody = parse_body(payload)?;
-    let lokation_id = required(&body.lokation_id, "lokation_id")?.to_owned();
-    let nb = required(&body.nb_mp_id, "nb_mp_id")?;
-    let rolle = match body.anfragender.trim().to_uppercase().as_str() {
-        "LF" => Anfragender::Lf,
-        "MSB" => Anfragender::Msb,
-        other => {
-            return Err(DispatchError::InvalidPayload(format!(
-                "\"anfragender\" must be LF (ORDERS 17101) or MSB (ORDERS 17126); got {other:?}"
-            )));
-        }
+    let nb = body.nb_mp_id.as_ref();
+    let rolle = if super::geschaeftsdatenanfrage::requester_role(state)? == "LF" {
+        Anfragender::Lf
+    } else {
+        Anfragender::Msb
     };
+    // ORDERS AHB 1.1b, ch. 4.1.1.2, p. 11: 17101 names a MaLo, 17126 a MeLo.
+    let id = body.lokation_id.trim();
+    let lokation_id = match rolle {
+        Anfragender::Lf => MaloId::new(id).map(String::from),
+        Anfragender::Msb => MeloId::new(id).map(String::from),
+    }
+    .map_err(|error| {
+        DispatchError::InvalidPayload(format!(
+            "invalid lokation_id for {}: {error}",
+            rolle.anfrage_pid()
+        ))
+    })?;
     let nummer = match body.anfrage_nummer.as_deref() {
         Some(raw) => anfrage_nummer(raw)?.to_owned(),
         None => format!("GDA{}", uuid::Uuid::new_v4().simple()),
     };
-    let key = anfragender_key(&nummer);
+    let roles: &[&str] = match rolle {
+        Anfragender::Lf => &["LFG"],
+        Anfragender::Msb => &["MSB", "GMSB"],
+    };
+    let sender =
+        super::geschaeftsdatenanfrage::issuing_party(state, roles, body.sender_mp_id.as_ref())?;
+    let key = anfragender_key(sender, nb, &nummer);
 
     let occupancy =
         find_occupying_process::<GeliGasGeschaeftsdatenanfrageWorkflow>(state, &key, WORKFLOW_NAME)
@@ -142,20 +155,14 @@ async fn dispatch_anfrage(
         });
     }
 
-    let anfragender = state.own_mp_id(
-        &[match rolle {
-            Anfragender::Lf => "LFG",
-            Anfragender::Msb => "GMSB",
-        }],
-        "anfragender",
-    )?;
     let command = GdaGasCommand::SendAnfrage {
         anfrage: GdaGasAnfrage {
             anfragender_rolle: rolle,
-            anfragender: MarktpartnerCode::new(anfragender),
+            anfragender: MarktpartnerCode::new(sender),
             netzbetreiber: MarktpartnerCode::new(nb),
             lokation_id,
             anfrage_nummer: MessageRef::new(nummer),
+            received_order_digest: None,
         },
     };
     let process_id = spawn_process::<GeliGasGeschaeftsdatenanfrageWorkflow>(
@@ -180,7 +187,8 @@ async fn dispatch_antwort(
 ) -> Result<DispatchOutcome, DispatchError> {
     let body: AntwortBody = parse_body(payload)?;
     let key = netzbetreiber_key(
-        required(&body.anfragender_mp_id, "anfragender_mp_id")?,
+        body.anfragender_mp_id.as_ref(),
+        &state.own_mp_id(&["GNB"], "")?,
         anfrage_nummer(&body.anfrage_nummer)?,
     );
     let current =
@@ -221,7 +229,8 @@ async fn dispatch_ablehnung(
 ) -> Result<DispatchOutcome, DispatchError> {
     let body: AblehnungBody = parse_body(payload)?;
     let key = netzbetreiber_key(
-        required(&body.anfragender_mp_id, "anfragender_mp_id")?,
+        body.anfragender_mp_id.as_ref(),
+        &state.own_mp_id(&["GNB"], "")?,
         anfrage_nummer(&body.anfrage_nummer)?,
     );
     let antwortcode = required(&body.antwortcode, "antwortcode")?.to_owned();

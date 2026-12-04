@@ -298,9 +298,13 @@ pub fn signal_of(event: &serde_json::Value) -> Option<Signal> {
             })
         }
         mako_events::mako::PROCESS_COMPLETED => {
-            // A wMSB sending its own E_0233 decision has no peer refusal to investigate.
-            if pid == Some(mako_fristen::antwort::ERSTEINBAU_VORABINFORMATION_PID)
-                && data["answer_context"] != "expected"
+            // A decision sent by the local party is no peer refusal.
+            if matches!(
+                pid,
+                Some(
+                    mako_fristen::antwort::ERSTEINBAU_VORABINFORMATION_PID | 55238 | 55240 | 55242
+                )
+            ) && data["answer_context"] != "expected"
             {
                 return None;
             }
@@ -442,26 +446,20 @@ pub fn korrektur(origins: &[String], entry: Option<&ApprovalQueueEntry>) -> Opti
         return None;
     }
     let hat = |h: Herkunft| origins.iter().any(|o| o == h.as_str());
-    let erlaubt: Vec<String> = [
-        entry.approve_command.as_deref(),
-        entry.reject_command.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|c| mako_markt::commands::FREIGABE_ANTWORTEN.contains(c))
-    .map(str::to_owned)
-    .collect();
+    let approve = entry.decision_command(true).ok().flatten();
+    let reject = entry.reject_command.as_deref();
+    let erlaubt: Vec<String> = [approve, reject]
+        .into_iter()
+        .flatten()
+        .filter(|c| mako_markt::commands::FREIGABE_ANTWORTEN.contains(c))
+        .map(str::to_owned)
+        .collect();
     let befehl = match entry.status {
-        QueueStatus::Pending if hat(Herkunft::OperatorDecision) => entry
-            .approve_command
-            .as_deref()
-            .or(entry.reject_command.as_deref()),
+        QueueStatus::Pending if hat(Herkunft::OperatorDecision) => approve.or(reject),
         QueueStatus::Approved if hat(Herkunft::Aperak) && entry.gesendet_sha256.is_some() => {
-            entry.approve_command.as_deref()
+            approve
         }
-        QueueStatus::Rejected if hat(Herkunft::Aperak) && entry.gesendet_sha256.is_some() => {
-            entry.reject_command.as_deref()
-        }
+        QueueStatus::Rejected if hat(Herkunft::Aperak) && entry.gesendet_sha256.is_some() => reject,
         _ => None,
     }?;
     erlaubt.iter().any(|c| c == befehl).then(|| Korrektur {

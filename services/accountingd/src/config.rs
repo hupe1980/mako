@@ -96,6 +96,27 @@ pub struct EegConfig {
     pub bank_api_key: Option<String>,
 }
 
+/// The LF department reachable by the NB for a suspension or restoration.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DisconnectionContact {
+    pub name: String,
+    pub email: String,
+}
+
+impl DisconnectionContact {
+    pub(crate) fn wire(&self) -> serde_json::Value {
+        serde_json::json!({"name":self.name,"channels":[{"qualifier":"EM","address":self.email}]})
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestorationHours {
+    WorkingHours,
+    IncludingOutsideWorkingHours,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountingdConfig {
@@ -146,13 +167,18 @@ pub struct AccountingdConfig {
 
     /// Bearer key for the `makod` command API. Use `"env:VAR_NAME"`.
     pub makod_api_key: Option<SecretString>,
+    /// LF contact carried in SG3 CTA/COM of ORDERS 17115 and 17117.
+    pub disconnection_contact: Option<DisconnectionContact>,
+    /// Customer contact address for a disproportionality notice (EnWG § 41f(1)).
+    pub disconnection_customer_contact: Option<String>,
+    /// Working-hours instruction on ORDERS 17117.
+    pub restoration_hours: Option<RestorationHours>,
 
     /// § 41f Abs. 6 EnWG — the **voraussichtlichen Unterbrechungskosten** in ct,
     /// stated on both the Androhung and the Ankündigung.
     ///
     /// § 41f Abs. 7 S. 2 permits a Pauschale, provided it stays nachvollziehbar
-    /// and does not exceed the actual cost. Default `0` — an operator that has
-    /// not configured it sends a notice claiming the disconnection is free.
+    /// and does not exceed the actual cost. Both notice costs must be explicit.
     pub sperrkosten_ct: Option<i64>,
 
     /// § 41f Abs. 6 EnWG — the **voraussichtlichen Wiederherstellungskosten** in
@@ -183,7 +209,7 @@ pub struct AccountingdConfig {
 
     /// Sperrankündigung → Sperrauftrag Frist (§41f Abs. 5 EnWG: **8 Werktage**,
     /// briefliche Mitteilung). Werktage between the Ankündigung and the earliest
-    /// disconnection order. Default: 8.
+    /// physical interruption. Allow time for postal delivery. Default: 8.
     pub sperrankuendigung_frist_werktage: Option<i64>,
 
     /// The Mahngebühr each automatic Mahnung charges, in ct, one per Mahnstufe.

@@ -121,6 +121,10 @@ pub enum EngineError {
         label: Box<str>,
     },
 
+    /// The deadline belongs to a different tenant, process, stream or workflow version.
+    #[error("deadline does not belong to this process")]
+    DeadlineOwnerMismatch,
+
     /// `handle` returned an outbox entry or a deadline but no event.
     ///
     /// The event is the stream's record of why a message was sent or a Frist

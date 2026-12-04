@@ -13,6 +13,7 @@ fn cloud_event_type(kind: &ErpEventType) -> &'static str {
         ErpEventType::AperakRejected { .. } => mako_events::mako::APERAK_REJECTED,
         ErpEventType::AntwortfristAbgelaufen => mako_events::mako::ANTWORTFRIST_ABGELAUFEN,
         ErpEventType::ContrlReceived => mako_events::mako::CONTRL_RECEIVED,
+        ErpEventType::ProcessDelivered => mako_events::mako::PROCESS_DELIVERED,
         ErpEventType::ProcessAnswered => mako_events::mako::PROCESS_ANSWERED,
         ErpEventType::ProcessCompleted => mako_events::mako::PROCESS_COMPLETED,
         ErpEventType::MaloIdentified => mako_events::mako::MALO_IDENTIFIED,
@@ -35,6 +36,8 @@ fn cloud_event(event: ErpEvent) -> mako_service::CloudEvent {
         event.payload,
     )
     .with_id(event.idempotency_key)
+    .extension("correlationid", event.conversation_id.to_string())
+    .extension("causationid", event.causation_id.to_string())
     .extension("makoconvid", event.conversation_id.to_string())
     .extension("makocausationid", event.causation_id.to_string())
     .extension("makopid", event.pid)
@@ -426,33 +429,25 @@ where
 
                 let delivery = match event {
                     Ok(event) => {
-                        // Terminal-outcome counter. The ERP outbox is the one place
-                        // that sees every process ending, whatever family it belongs
-                        // to, so `makod_process_completed_total{family,result}` is
-                        // emitted here — this is its only emitter, and the
-                        // "initiated vs completed" dashboard reads zero without it.
-                        if let Some(outcome) = terminal_outcome(&event.event_type) {
-                            // One derivation, shared with the initiation counter: cut
-                            // the workflow name differently and the two series never
-                            // join.
-                            let family = crate::orchestrator::process_family::from_workflow(
-                                &event.workflow_name,
-                            );
-                            EngineMetrics::global().process_completed(family, outcome);
-                        }
-
-                        self.adapter.notify(event).await
+                        let outcome = terminal_outcome(&event.event_type, &event.payload);
+                        self.adapter.notify(event).await.map(|()| outcome)
                     }
                     Err(err) => Err(err),
                 };
                 match delivery {
-                    Ok(()) => {
+                    Ok(outcome) => {
                         if let Err(e) = self.store.acknowledge(msg.message_id).await {
                             warn!(
                                 message_id = %msg.message_id,
                                 error = %e,
                                 "OutboxErpWorker: acknowledge failed",
                             );
+                        } else if let Some(outcome) = outcome {
+                            // A retry is another delivery attempt, not another completed case.
+                            let family = crate::orchestrator::process_family::from_workflow(
+                                &msg.workflow_name,
+                            );
+                            EngineMetrics::global().process_completed(family, outcome);
                         }
                     }
                     Err(e) if e.is_retryable() => {
@@ -564,6 +559,25 @@ where
     }
 }
 
+/// Delivery of the gMSB’s announcement to the addressed wMSB. The event time is the original receipt.
+#[derive(serde::Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ProcessDeliveredData {
+    pid: u32,
+    melo_id: String,
+    own_role: String,
+    own_mp_id: String,
+    partner_mp_id: String,
+    empfaengerrolle: String,
+    answer_context: String,
+    sparte: String,
+    document_number: String,
+}
+
+impl mako_service::cloudevent::EventPayload for ProcessDeliveredData {
+    const TYPE: &'static str = mako_events::mako::PROCESS_DELIVERED;
+}
+
 /// E_0233 decision received by the gMSB while the LF/NB notices remain due.
 #[derive(serde::Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -621,8 +635,27 @@ pub(crate) fn erp_event(
     };
 
     let pid = extract_pid(&msg.payload);
+    let modell_2 = matches!(
+        (pid, msg.workflow_name.as_ref()),
+        (55238, "emob-anmeldung") | (55240, "emob-zuordnungsende") | (55242, "emob-abmeldung")
+    );
     let occurred_at = match msg.occurred_at {
         Some(received) => received,
+        None if event_type == ErpEventType::ProcessDelivered => {
+            return Some(Err(ErpAdapterError::payload(
+                "delivery lacks its original receipt instant",
+            )));
+        }
+        None if event_type == ErpEventType::ProcessInitiated
+            && matches!(
+                (msg.workflow_name.as_ref(), pid),
+                ("gpke-supplier-change", 55_001 | 55_077) | ("geli-gas-supplier-change", 44_001)
+            ) =>
+        {
+            return Some(Err(ErpAdapterError::payload(
+                "supplier application has no original transport receipt time",
+            )));
+        }
         None if event_type == ErpEventType::ProcessInitiated
             && mako_markt::domain::invoice_receipt_pid(pid) =>
         {
@@ -631,16 +664,74 @@ pub(crate) fn erp_event(
             )));
         }
         None if event_type == ErpEventType::ProcessInitiated
-            && pid == mako_wim::ersteinbau::VORABINFORMATION_PID
+            && (modell_2
+                || matches!(
+                    pid,
+                    55_168
+                        | 44_168
+                        | mako_wim::ersteinbau::VORABINFORMATION_PID
+                        | mako_gpke::sperrung_msb::ANFRAGE_PID
+                ))
             && msg.payload["answer_context"] == "owed" =>
         {
             return Some(Err(ErpAdapterError::payload(
-                "wMSB answer window has no original transport receipt time",
+                "answer window has no original transport receipt time",
+            )));
+        }
+        None if modell_2
+            && event_type == ErpEventType::ProcessCompleted
+            && msg.payload["answer_context"] == "expected" =>
+        {
+            return Some(Err(ErpAdapterError::payload(
+                "Modell 2 answer has no transport receipt time",
             )));
         }
         None => msg.created_at,
     };
     let mut payload = payload_with_antwort(msg, &event_type);
+    if modell_2
+        && matches!(
+            event_type,
+            ErpEventType::ProcessInitiated | ErpEventType::ProcessCompleted
+        )
+    {
+        use mako_service::market_reference::Direction;
+        let own = payload["own_mp_id"].as_str().unwrap_or_default();
+        let partner = payload["partner_mp_id"].as_str().unwrap_or_default();
+        let (direction, sender, receiver) = match payload["answer_context"].as_str() {
+            Some("owed") => (Direction::Inbound, partner, own),
+            Some("expected") => (Direction::Outbound, own, partner),
+            _ => {
+                return Some(Err(ErpAdapterError::payload(
+                    "missing Modell 2 answer context",
+                )));
+            }
+        };
+        let reference = crate::orchestrator::market_reference::modell_2_address(
+            direction,
+            pid,
+            sender,
+            receiver,
+            payload["document_number"].as_str().unwrap_or_default(),
+            payload["vorgangsnummer"].as_str().unwrap_or_default(),
+        );
+        if !reference.is_valid() {
+            return Some(Err(ErpAdapterError::payload(
+                "incomplete Modell 2 reference",
+            )));
+        }
+        let role = match reference.direction {
+            Direction::Inbound => &reference.receiver.role,
+            Direction::Outbound => &reference.sender.role,
+        };
+        let data = payload
+            .as_object_mut()
+            .expect("the addressed request carries named fields");
+        data.remove("document_number");
+        data.remove("vorgangsnummer");
+        data.insert("own_role".into(), serde_json::json!(role));
+        data.insert("market_reference".into(), serde_json::json!(reference));
+    }
     if pid == mako_wim::ersteinbau::VORABINFORMATION_PID
         && payload.get("vorabinformation_ref").is_some()
     {
@@ -656,7 +747,35 @@ pub(crate) fn erp_event(
         data.remove("vorgangsnummer");
         data.insert("market_reference".into(), serde_json::json!(reference));
     }
+    if pid == mako_gpke::sperrung_msb::ANFRAGE_PID
+        && matches!(
+            msg.workflow_name.as_ref(),
+            "gpke-sperrung-msb" | "geli-gas-sperrung-msb"
+        )
+    {
+        let reference = crate::orchestrator::market_reference::blocking_order(
+            payload["partner_mp_id"].as_str().unwrap_or_default(),
+            payload["own_mp_id"].as_str().unwrap_or_default(),
+            payload["order_reference"].as_str().unwrap_or_default(),
+        );
+        if !reference.is_valid() {
+            return Some(Err(ErpAdapterError::payload("incomplete 17116 reference")));
+        }
+        let data = payload
+            .as_object_mut()
+            .expect("the order carries named fields");
+        data.remove("order_reference");
+        data.insert("market_reference".into(), serde_json::json!(reference));
+    }
     let mut payload_schema = msg.payload_schema.as_deref().map(str::to_owned);
+    if event_type == ErpEventType::ProcessDelivered {
+        if let Err(error) = serde_json::from_value::<ProcessDeliveredData>(payload.clone()) {
+            return Some(Err(ErpAdapterError::payload(error.to_string())));
+        }
+        payload_schema = Some(mako_service::cloudevent::schema_url(
+            mako_events::mako::PROCESS_DELIVERED,
+        ));
+    }
     if event_type == ErpEventType::ProcessAnswered {
         let data = match serde_json::from_value::<ProcessAnsweredData>(payload) {
             Ok(data) => data,
@@ -754,8 +873,13 @@ pub fn cloud_event_json(event: ErpEvent) -> Result<serde_json::Value, ErpAdapter
 /// notice would count a running process as completed and count it again when
 /// it does end. A workflow that ends on the lapse reports that end with its
 /// own `ProcessCompleted` or `ProcessFailed`.
-fn terminal_outcome(event: &ErpEventType) -> Option<ProcessOutcome> {
+fn terminal_outcome(event: &ErpEventType, data: &serde_json::Value) -> Option<ProcessOutcome> {
     match event {
+        ErpEventType::ProcessCompleted
+            if data["outcome"] == "rejected" || data["accepted"] == false =>
+        {
+            Some(ProcessOutcome::Rejected)
+        }
         ErpEventType::ProcessCompleted => Some(ProcessOutcome::Accepted),
         ErpEventType::AperakRejected { .. } => Some(ProcessOutcome::Rejected),
         ErpEventType::ProcessFailed { .. } => Some(ProcessOutcome::Cancelled),
@@ -791,6 +915,7 @@ fn map_message_type_to_erp_event(msg_type: &str) -> Option<mako_engine::erp::Erp
         "AperakRejected" => ErpEventType::AperakRejected { erc_code: None },
         "AntwortfristAbgelaufen" => ErpEventType::AntwortfristAbgelaufen,
         "ContrlReceived" => ErpEventType::ContrlReceived,
+        "ProcessDelivered" => ErpEventType::ProcessDelivered,
         "ProcessAnswered" => ErpEventType::ProcessAnswered,
         "ProcessCompleted" => ErpEventType::ProcessCompleted,
         "ProcessInitiated" => ErpEventType::ProcessInitiated,
@@ -827,10 +952,11 @@ fn extract_pid(payload: &serde_json::Value) -> u32 {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn process_answered_schema_matches_the_emitted_data() {
+    fn process_schemas_match_the_emitted_data() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("events");
         let schema = mako_service::cloudevent::event_schema::<super::ProcessAnsweredData>();
-        mako_service::cloudevent::compare_event_schemas(&dir, &[schema]).unwrap();
+        let delivery = mako_service::cloudevent::event_schema::<super::ProcessDeliveredData>();
+        mako_service::cloudevent::compare_event_schemas(&dir, &[schema, delivery]).unwrap();
     }
 
     /// The CloudEvent `time` is when the occurrence happened: for a message
@@ -868,6 +994,27 @@ mod tests {
         );
         msg.payload["answer_context"] = "owed".into();
         assert!(super::erp_event(&msg).unwrap().is_err());
+        for (workflow, pid) in [
+            ("gpke-supplier-change", 55_001),
+            ("gpke-supplier-change", 55_077),
+            ("geli-gas-supplier-change", 44_001),
+        ] {
+            let mut assignment = msg.clone();
+            assignment.workflow_name = workflow.into();
+            assignment.payload = serde_json::json!({"pid":pid});
+            assert!(super::erp_event(&assignment).unwrap().is_err());
+        }
+        let mut reply = msg.clone();
+        reply.workflow_name = "emob-anmeldung".into();
+        reply.message_type = "ProcessCompleted".into();
+        reply.payload = serde_json::json!({"pid":55238, "answer_context":"expected"});
+        assert!(
+            super::erp_event(&reply)
+                .unwrap()
+                .unwrap_err()
+                .to_string()
+                .contains("transport receipt time")
+        );
         let received = time::macros::datetime!(2026-07-07 12:00 +02:00);
         msg.occurred_at = Some(received);
         let event = super::erp_event(&msg).unwrap().unwrap();
@@ -899,6 +1046,7 @@ mod tests {
             ("ProcessCompleted", mako::PROCESS_COMPLETED),
             ("ProcessInitiated", mako::PROCESS_INITIATED),
             ("ProcessAnswered", mako::PROCESS_ANSWERED),
+            ("ProcessDelivered", mako::PROCESS_DELIVERED),
             ("MaloIdentified", mako::MALO_IDENTIFIED),
             ("DispatchConfirmed", vpp::DISPATCH_CONFIRMED),
             ("GabiFinalAllocationOverdue", gabi::ALOCAT_MISSING),
@@ -1044,11 +1192,25 @@ mod tests {
         let inbound: marktd::events::InboundMakoEvent =
             serde_json::from_slice(&body).expect("marktd's ingest reads the body");
         assert_eq!(inbound.id, key);
+        assert_eq!(
+            inbound.extensions.correlationid.as_deref(),
+            Some(conversation.as_str())
+        );
+        assert_eq!(inbound.partitionkey.as_deref(), Some(subject.as_str()));
+        assert_eq!(inbound.datacategory.as_deref(), Some("standard"));
         assert_eq!(headers["X-Idempotency-Key"], key);
         assert_eq!(inbound.source, source);
         assert_eq!(inbound.extensions.makopid, Some(55_002));
         let forwarded = marktd::events::forward(inbound, "local-tenant");
         assert_ne!(forwarded.id, key);
+        assert_eq!(
+            forwarded.extensions.correlationid.as_deref(),
+            Some(conversation.as_str())
+        );
+        assert_eq!(
+            forwarded.extensions.causationid.as_deref(),
+            Some(key.as_str())
+        );
         assert_eq!(forwarded.source, "urn:mako:marktd:tenant:local-tenant");
         assert_eq!(forwarded.ce_type, mako_events::mako::PROCESS_COMPLETED);
         assert_eq!(forwarded.subject.as_deref(), Some(subject.as_str()));
@@ -1079,42 +1241,112 @@ mod terminal_outcome_tests {
     use super::terminal_outcome;
     use mako_engine::erp::ErpEventType;
     use mako_engine::metrics::ProcessOutcome;
+    use serde_json::Value::Null;
 
     /// An accepted APERAK acknowledges *receipt*; the process continues.
     /// Counting it as a completion would make every GPKE process look finished
     /// the moment the counterparty confirmed the interchange parsed.
     #[test]
     fn an_accepted_aperak_is_not_a_completion() {
-        assert!(terminal_outcome(&ErpEventType::AperakAccepted).is_none());
-        assert!(terminal_outcome(&ErpEventType::ProcessInitiated).is_none());
-        assert!(terminal_outcome(&ErpEventType::ContrlReceived).is_none());
+        assert!(terminal_outcome(&ErpEventType::AperakAccepted, &Null).is_none());
+        assert!(terminal_outcome(&ErpEventType::ProcessInitiated, &Null).is_none());
+        assert!(terminal_outcome(&ErpEventType::ContrlReceived, &Null).is_none());
     }
 
     #[test]
     fn the_three_endings_map_to_their_outcomes() {
         assert_eq!(
-            terminal_outcome(&ErpEventType::ProcessCompleted),
+            terminal_outcome(&ErpEventType::ProcessCompleted, &Null),
             Some(ProcessOutcome::Accepted)
         );
         assert_eq!(
-            terminal_outcome(&ErpEventType::AperakRejected { erc_code: None }),
+            terminal_outcome(&ErpEventType::AperakRejected { erc_code: None }, &Null),
             Some(ProcessOutcome::Rejected)
         );
         assert_eq!(
-            terminal_outcome(&ErpEventType::ProcessFailed {
-                reason: "regulatory timeout".into()
-            }),
+            terminal_outcome(
+                &ErpEventType::ProcessFailed {
+                    reason: "regulatory timeout".into()
+                },
+                &Null
+            ),
             Some(ProcessOutcome::Cancelled)
         );
+    }
+
+    #[tokio::test]
+    async fn a_retried_erp_delivery_counts_the_business_refusal_once() {
+        use mako_engine::{
+            erp::{ErpAdapter, ErpAdapterError, ErpEvent},
+            ids::{ConversationId, CorrelationId, EventId, ProcessId, StreamId, TenantId},
+            metrics::EngineMetrics,
+            outbox::{InMemoryOutboxStore, OutboxMessage, OutboxStore},
+        };
+        use std::{
+            sync::atomic::{AtomicUsize, Ordering},
+            time::Duration,
+        };
+        use tokio_util::sync::CancellationToken;
+
+        struct RetryOnce(AtomicUsize, CancellationToken);
+        impl ErpAdapter for RetryOnce {
+            async fn notify(&self, _event: ErpEvent) -> Result<(), ErpAdapterError> {
+                if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return Err(ErpAdapterError::transport("temporarily unavailable"));
+                }
+                self.1.cancel();
+                Ok(())
+            }
+        }
+
+        let counts = || {
+            let snapshot = EngineMetrics::global().snapshot();
+            ["emob,accepted", "emob,rejected"].map(|key| {
+                snapshot
+                    .process_completed
+                    .iter()
+                    .find(|(k, _)| k.as_ref() == key)
+                    .map_or(0, |(_, count)| *count)
+            })
+        };
+        let [accepted, rejected] = counts();
+        let store = InMemoryOutboxStore::new();
+        let mut message = OutboxMessage::new(
+            StreamId::new("test/metrics"),
+            ProcessId::new(),
+            TenantId::new(),
+            CorrelationId::new(),
+            ConversationId::new(),
+            EventId::new(),
+            "ProcessCompleted",
+            "",
+            serde_json::json!({"outcome":"rejected"}),
+        );
+        message.workflow_name = "emob-metrics".into();
+        store.enqueue(&[message]).await.unwrap();
+        let shutdown = CancellationToken::new();
+        let adapter = RetryOnce(AtomicUsize::new(0), shutdown.clone());
+        let mut worker =
+            super::OutboxErpWorker::new(store.clone(), adapter, 1, Duration::from_millis(1))
+                .with_shutdown(shutdown);
+        worker.initial_backoff_secs = 0;
+        tokio::time::timeout(Duration::from_secs(5), worker.run())
+            .await
+            .unwrap();
+        assert!(store.pending_now(1).await.unwrap().is_empty());
+        assert_eq!(counts(), [accepted, rejected + 1]);
     }
 
     /// A lapse on a process that keeps running is no completion: the
     /// process stays open for a late answer and is counted when it ends.
     #[test]
     fn a_lapse_that_continues_counts_no_completion() {
-        assert_eq!(terminal_outcome(&ErpEventType::ProcessAnswered), None);
         assert_eq!(
-            terminal_outcome(&ErpEventType::AntwortfristAbgelaufen),
+            terminal_outcome(&ErpEventType::ProcessAnswered, &Null),
+            None
+        );
+        assert_eq!(
+            terminal_outcome(&ErpEventType::AntwortfristAbgelaufen, &Null),
             None
         );
     }

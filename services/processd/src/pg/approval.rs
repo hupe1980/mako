@@ -49,6 +49,9 @@ pub(crate) struct ApprovedDispatch {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApprovalQueueEntry {
+    /// Frozen original and dated incumbent shares for a joint 55036 review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tranche_review: Option<crate::freigabe::TrancheReview>,
     pub id: Uuid,
     pub process_id: Uuid,
     pub pid: i32,
@@ -137,6 +140,7 @@ impl ApprovalQueueEntry {
         regel: &str,
     ) -> Self {
         Self {
+            tranche_review: None,
             id: Uuid::new_v4(),
             process_id,
             pid,
@@ -169,6 +173,19 @@ impl ApprovalQueueEntry {
         }
     }
 
+    /// Selects the stored command, respecting an unresolved joint Tranche notice.
+    #[must_use = "a held decision must be refused before claiming the entry"]
+    pub fn decision_command(&self, approve: bool) -> Result<Option<&str>, DecisionRefusal> {
+        if approve && self.tranche_review.is_some() {
+            return Err(DecisionRefusal::TrancheInformationUnresolved);
+        }
+        Ok(if approve {
+            self.approve_command.as_deref()
+        } else {
+            self.reject_command.as_deref()
+        })
+    }
+
     /// The fingerprint of what this entry proposes: the approve command with
     /// the body `decision_body` builds from the frozen answer alone. `None`
     /// where there is no approve command or the frozen answer is incomplete
@@ -176,7 +193,7 @@ impl ApprovalQueueEntry {
     /// nothing was proposed.
     #[must_use]
     pub fn proposal_sha256(&self) -> Option<String> {
-        let command = self.approve_command.as_deref()?;
+        let command = self.decision_command(true).ok()??;
         let body = decision_body(
             self,
             command,
@@ -304,7 +321,7 @@ const ENTRY_COLUMNS: &str = "id, process_id, pid, malo_id, reason, status, appro
                              reject_command, marktrolle, followup_command, followup_payload, followup_deadline, last_dispatch_failure, \
                              answer_payload, reject_payload, ablehnung_ebd, approved_dispatch, dispatch_due_at, confirmation_accepted_at, \
                              expires_at, created_at, decided_at, decided_by, tenant, \
-                             vorschlag_quelle, vorschlag_sha256, gesendet_sha256";
+                             vorschlag_quelle, vorschlag_sha256, gesendet_sha256, tranche_review";
 
 fn map_entry(row: &PgRow) -> Result<ApprovalQueueEntry, sqlx::Error> {
     let status_str: String = row.try_get("status")?;
@@ -315,6 +332,11 @@ fn map_entry(row: &PgRow) -> Result<ApprovalQueueEntry, sqlx::Error> {
             source: Box::new(std::io::Error::other(e)),
         })?;
     Ok(ApprovalQueueEntry {
+        tranche_review: row
+            .try_get::<Option<sqlx::types::Json<crate::freigabe::TrancheReview>>, _>(
+                "tranche_review",
+            )?
+            .map(|v| v.0),
         id: row.try_get("id")?,
         process_id: row.try_get("process_id")?,
         pid: row.try_get("pid")?,
@@ -381,7 +403,7 @@ impl PgApprovalQueue {
     pub async fn enqueue(&self, entry: &ApprovalQueueEntry) -> Result<(), sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         let queued = sqlx::query(
-            "INSERT INTO approval_queue (id, process_id, pid, malo_id, reason, status, approve_command, reject_command, marktrolle, followup_command, followup_payload, answer_payload, reject_payload, ablehnung_ebd, expires_at, created_at, tenant, vorschlag_quelle, vorschlag_sha256, followup_deadline) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) ON CONFLICT (process_id, tenant) DO NOTHING",
+            "INSERT INTO approval_queue (id, process_id, pid, malo_id, reason, status, approve_command, reject_command, marktrolle, followup_command, followup_payload, answer_payload, reject_payload, ablehnung_ebd, expires_at, created_at, tenant, vorschlag_quelle, vorschlag_sha256, followup_deadline, tranche_review) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) ON CONFLICT (process_id, tenant) DO NOTHING",
         )
         .bind(entry.id).bind(entry.process_id).bind(entry.pid).bind(&entry.malo_id)
         .bind(&entry.reason).bind(entry.status.to_string())
@@ -391,7 +413,7 @@ impl PgApprovalQueue {
         .bind(&entry.ablehnung_ebd)
         .bind(entry.expires_at).bind(entry.created_at).bind(&entry.tenant)
         .bind(serde_json::to_value(&entry.vorschlag_quelle).map_err(|e| sqlx::Error::Encode(Box::new(e)))?)
-        .bind(entry.proposal_sha256()).bind(entry.followup_deadline)
+        .bind(entry.proposal_sha256()).bind(entry.followup_deadline).bind(entry.tranche_review.as_ref().map(sqlx::types::Json))
         .execute(&mut *tx).await?
         .rows_affected() == 1;
         if queued {
@@ -821,6 +843,13 @@ pub fn fehlende_fakten(command: &str, frozen: Option<&serde_json::Value>) -> Vec
         .collect()
 }
 
+/// A positive Verpflichtungsanfrage answer carries the assigned MSB in its master data.
+#[must_use]
+pub(crate) fn requires_assignment_data(pid: i32, command: &str) -> bool {
+    matches!(pid, 55_168 | 44_168)
+        && command == mako_markt::commands::WIM_GERAETEWECHSEL_BESTAETIGEN
+}
+
 /// The fields `command` needs, or `None` when the queue holds no contract for it.
 #[must_use]
 pub fn answer_contract(command: &str) -> Option<&'static [Pflichtfeld]> {
@@ -835,7 +864,17 @@ pub fn answer_contract(command: &str) -> Option<&'static [Pflichtfeld]> {
 /// Every field is optional because a held Accept carries its answer already;
 /// an escalated decision does not, and is refused without the ones its command
 /// needs.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+    utoipa::ToSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct OperatorAnswer {
     /// The EBD Antwortcode (`SG4 STS+E01` / `AJT`).
@@ -864,6 +903,11 @@ pub struct OperatorAnswer {
     /// `ZF9+<Grund der Privilegierung>` ([`enfg_werte`]).
     #[serde(default)]
     pub enfg: Option<String>,
+    /// Complete Messlokation master data for a 55169/44169 assignment confirmation.
+    #[serde(default)]
+    #[schemars(with = "Option<std::collections::BTreeMap<String, serde_json::Value>>")]
+    #[schema(value_type = Option<Object>)]
+    pub stammdaten: Option<mako_engine::payload::Stammdaten>,
     /// The `body_sha256` of the body the person was shown
     /// (`rehearse_decision`); the decision is refused 412 when the body it
     /// would dispatch is another. Never part of the dispatched body.
@@ -874,6 +918,8 @@ pub struct OperatorAnswer {
 /// Why a decision cannot be dispatched.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecisionRefusal {
+    /// A joint notice must retain every incumbent’s individual share.
+    TrancheInformationUnresolved,
     /// The queue holds no contract for the command.
     UnknownCommand(String),
     /// The answer is frozen; the operator may approve it as shown, not edit it.
@@ -923,6 +969,9 @@ pub enum DecisionRefusal {
 impl std::fmt::Display for DecisionRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::TrancheInformationUnresolved => f.write_str(
+                "the joint 55036 requires each incumbent’s own share; no published encoding is available",
+            ),
             Self::UnknownCommand(c) => write!(
                 f,
                 "the approval queue holds no answer contract for {c:?}; it cannot be decided here"
@@ -983,6 +1032,34 @@ pub fn decision_body(
         Some(serde_json::Value::Object(m)) => m.clone(),
         _ => serde_json::Map::new(),
     };
+    if let Some(master) = &operator.stammdaten {
+        if !requires_assignment_data(entry.pid, command) {
+            return Err(DecisionRefusal::FactNotTaken {
+                command: command.into(),
+                field: "stammdaten",
+            });
+        }
+        if master.is_empty() {
+            return Err(DecisionRefusal::Missing {
+                command: command.into(),
+                fields: vec!["stammdaten"],
+            });
+        }
+        if body.contains_key("stammdaten") {
+            return Err(DecisionRefusal::AnswerFrozen);
+        }
+        body.insert("stammdaten".into(), serde_json::json!(master));
+    }
+    if requires_assignment_data(entry.pid, command)
+        && !body
+            .get("stammdaten")
+            .is_some_and(serde_json::Value::is_object)
+    {
+        return Err(DecisionRefusal::Missing {
+            command: command.into(),
+            fields: vec!["stammdaten"],
+        });
+    }
     for (key, value) in [
         ("antwort_code", &operator.antwort_code),
         ("antwort_tree", &operator.antwort_tree),
@@ -1180,6 +1257,42 @@ mod decision_tests {
             "test-regel",
         )
         .with_commands(approve, reject, Some("NB"))
+    }
+
+    #[test]
+    fn only_a_gmsb_confirmation_accepts_the_uploaded_assignment_master_data() {
+        use mako_markt::commands::{
+            WIM_GERAETEWECHSEL_ABLEHNEN as REJECT, WIM_GERAETEWECHSEL_BESTAETIGEN as CONFIRM,
+        };
+        let mut row = entry(CONFIRM, REJECT);
+        row.pid = 55168;
+        let frozen = serde_json::json!({"process_id":row.process_id,"melo_id":"DE0001000001234567890000000000001"});
+        let view = crate::freigabe::Freigabe::from_entry(&row);
+        assert!(view.fakten_freigeben.iter().any(|f| f.feld == "stammdaten"));
+        assert!(!view.fakten_ablehnen.iter().any(|f| f.feld == "stammdaten"));
+        let missing = OperatorAnswer::default();
+        assert!(
+            matches!(decision_body(&row,CONFIRM,Some(&frozen),&missing), Err(DecisionRefusal::Missing{fields,..}) if fields.contains(&"stammdaten"))
+        );
+        let master = serde_json::json!({"lokationen":[{"qualifier":"Z17","id":frozen["melo_id"]}]});
+        let answer: OperatorAnswer =
+            serde_json::from_value(serde_json::json!({"stammdaten":master})).unwrap();
+        let body = decision_body(&row, CONFIRM, Some(&frozen), &answer).unwrap();
+        assert_eq!(body["stammdaten"], master);
+        assert_eq!(body["process_id"], frozen["process_id"]);
+        assert!(matches!(
+            decision_body(&row, CONFIRM, Some(&body), &answer),
+            Err(DecisionRefusal::AnswerFrozen)
+        ));
+        assert!(matches!(
+            decision_body(&row, REJECT, Some(&frozen), &answer),
+            Err(DecisionRefusal::FactNotTaken { .. })
+        ));
+        row.pid = 55042;
+        assert!(matches!(
+            decision_body(&row, CONFIRM, Some(&frozen), &answer),
+            Err(DecisionRefusal::FactNotTaken { .. })
+        ));
     }
 
     /// The entry as `enqueue` stores it.

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ProcessDeliveredData",
+  "description": "Delivery of the gMSB’s announcement to the addressed wMSB. The event time is the original receipt.",
+  "type": "object",
+  "properties": {
+    "pid": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "melo_id": {
+      "type": "string"
+    },
+    "own_role": {
+      "type": "string"
+    },
+    "own_mp_id": {
+      "type": "string"
+    },
+    "partner_mp_id": {
+      "type": "string"
+    },
+    "empfaengerrolle": {
+      "type": "string"
+    },
+    "answer_context": {
+      "type": "string"
+    },
+    "sparte": {
+      "type": "string"
+    },
+    "document_number": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "pid",
+    "melo_id",
+    "own_role",
+    "own_mp_id",
+    "partner_mp_id",
+    "empfaengerrolle",
+    "answer_context",
+    "sparte",
+    "document_number"
+  ],
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.engine.process.delivered.json"
+}

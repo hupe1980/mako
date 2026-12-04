@@ -34,7 +34,7 @@ use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use edi_energy::candidate::{Candidate, Comparison, NewRefusal, read_interchange};
-use edi_energy::profile::Parteirollen;
+use edi_energy::profile::PartnerContext;
 use edi_energy::{MessageType, Release, ReleaseRegistry};
 use mako_service::{ApiError, ApiResult};
 use serde::{Deserialize, Serialize};
@@ -445,7 +445,7 @@ pub fn get_format_impact(
                 date: iso(a.date),
                 file: name.clone(),
             };
-            match candidate.compare(binding, &message, &Parteirollen::unbekannt()) {
+            match candidate.compare(binding, &message, &PartnerContext::default()) {
                 Comparison::NotRevalidated { pid } => {
                     let key = pid.map_or_else(|| "ohne".to_owned(), |p| p.to_string());
                     *impact.not_revalidated.entry(key).or_default() += 1;

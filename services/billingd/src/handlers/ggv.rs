@@ -626,10 +626,7 @@ pub async fn post_ggv_billing(
             ..Default::default()
         };
         let rated = tariff.rate(&cfg.tenant, ctx, &GridInput::default(), &quantities)?;
-        let rated_charges = rated
-            .charges()
-            .map(crate::rating::document)
-            .collect::<anyhow::Result<Vec<_>>>()?;
+        let rated_charges = crate::rating::documents(&rated)?;
         let result = rated.into_invoice()?;
 
         priced.push(Priced {

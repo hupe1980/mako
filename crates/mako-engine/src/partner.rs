@@ -195,7 +195,11 @@ pub struct PartnerRecord {
     #[serde(default)]
     pub roles: Vec<Marktrolle>,
 
-    /// Date from which this record version is valid (`DTM/137`).
+    /// Sector of this MP-ID, when declared by the partner or operator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sector: Option<crate::types::Sparte>,
+
+    /// Start of validity (PARTIN AHB 1.1, ch. 5.1, p. 12, SG1 DTM+157).
     ///
     /// `None` when bootstrapped from static config (no validity date known).
     #[serde(
@@ -238,6 +242,7 @@ impl PartnerRecord {
             display_name: None,
             channels: vec![CommunicationChannel::as4(as4_url)],
             roles: Vec::new(),
+            sector: None,
             valid_from: None,
             contacts: Vec::new(),
             country_code: None,
@@ -330,9 +335,11 @@ impl PartnerRecord {
             return;
         }
         let should_update = match (self.valid_from, incoming.valid_from) {
-            (None, _) => true,
+            (None, None) => incoming.updated_at >= self.updated_at,
+            (None, Some(_)) => true,
             (Some(_), None) => false, // keep the dated record
-            (Some(a), Some(b)) => b >= a,
+            (Some(a), Some(b)) if a == b => incoming.updated_at >= self.updated_at,
+            (Some(a), Some(b)) => b > a,
         };
         if !should_update {
             return;
@@ -340,6 +347,7 @@ impl PartnerRecord {
         self.display_name = incoming.display_name.or(self.display_name.take());
         self.channels = incoming.channels;
         self.roles = incoming.roles;
+        self.sector = incoming.sector;
         self.valid_from = incoming.valid_from;
         self.contacts = incoming.contacts;
         self.country_code = incoming.country_code.or(self.country_code.take());
@@ -674,6 +682,7 @@ mod tests {
             display_name: None,
             channels: vec![CommunicationChannel::email("info@example.de")],
             roles: vec![],
+            sector: None,
             valid_from: None,
             contacts: vec![],
             country_code: None,
@@ -695,6 +704,7 @@ mod tests {
                 CommunicationChannel::email("edifact@sw.example"),
             ],
             roles: vec![Marktrolle::Nb],
+            sector: None,
             valid_from: Some(OffsetDateTime::now_utc()),
             contacts: vec![],
             country_code: Some("DE".into()),
@@ -704,6 +714,17 @@ mod tests {
         assert_eq!(base.as4_endpoint(), Some("https://new.example/as4"));
         assert_eq!(base.display_name.as_deref(), Some("Stadtwerke AG"));
         assert_eq!(base.roles, vec![Marktrolle::Nb]);
+    }
+
+    #[test]
+    fn replaying_an_undated_partin_preserves_the_later_receipt() {
+        let mut current = minimal_record("9900000000002", "https://a.example/as4");
+        current.sector = Some(crate::types::Sparte::Strom);
+        let mut older = current.clone();
+        older.sector = Some(crate::types::Sparte::Gas);
+        older.updated_at -= time::Duration::seconds(1);
+        current.merge_from_partin(older);
+        assert_eq!(current.sector, Some(crate::types::Sparte::Strom));
     }
 
     #[test]
@@ -717,6 +738,7 @@ mod tests {
             display_name: Some("Current Name".into()),
             channels: vec![CommunicationChannel::as4("https://current.example/as4")],
             roles: vec![Marktrolle::Nb],
+            sector: None,
             valid_from: Some(new_ts),
             contacts: vec![],
             country_code: Some("DE".into()),
@@ -728,6 +750,7 @@ mod tests {
             display_name: Some("Stale Name".into()),
             channels: vec![CommunicationChannel::as4("https://stale.example/as4")],
             roles: vec![],
+            sector: None,
             valid_from: Some(old_ts),
             contacts: vec![],
             country_code: None,
@@ -801,6 +824,7 @@ mod tests {
             display_name: Some("Partner AG".into()),
             channels: vec![CommunicationChannel::as4("https://new.example/as4")],
             roles: vec![Marktrolle::Lf],
+            sector: None,
             valid_from: Some(OffsetDateTime::now_utc()),
             contacts: vec![],
             country_code: Some("DE".into()),

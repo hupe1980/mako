@@ -27,6 +27,7 @@ RFF+Z13:55001'\
 SEQ+Z79+1'\
 PIA+5+9991000002082:Z11'\
 CCI+Z66'\
+CAV+ZV4:::11XBK-EEG------Q'\
 SEQ+ZH0+1'\
 CCI+Z65+++Z01'\
 SEQ+Z01'\
@@ -35,8 +36,8 @@ SEQ+Z75'\
 CCI+Z61++ZF9'\
 CAV+ZU5'\
 NAD+Z09+++Mustermann:::::Z01'\
-NAD+Z04+++Mustermann:::::Z01+Musterstr. 1+Berlin+++DE'\
-UNT+23+1'\
+NAD+Z04+++Mustermann:::::Z01+Musterstr. 1+Berlin++10115+DE'\
+UNT+24+1'\
 UNZ+1+1'";
 
 /// Interchange with two UTILMD messages.
@@ -570,38 +571,24 @@ fn builder_serialized_utilmd_is_clean_ascii() {
 
 // ── Platform isolation tests ───────────────────────────────────────────
 
-/// A `Platform` backed by an *empty* registry must return `AnyMessage::Unknown`
-/// for a message type that the global registry would recognise (e.g. UTILMD),
-/// because its own registry has no profiles registered.
-///
-/// This proves that `Platform::parse` is wired to the platform's own registry,
-/// not to the global singleton.
+/// A compiled message type can be parsed before a profile is available to validate it.
 #[cfg(feature = "utilmd")]
 #[test]
 fn platform_parse_uses_own_registry_not_global() {
-    use edi_energy::{Platform, registry::ReleaseRegistry};
+    use edi_energy::{EdiEnergyMessage, Error, Platform, ReleaseRegistry};
 
-    // Platform with an empty registry — no profiles at all.
-    let empty_platform = Platform::new(ReleaseRegistry::new(vec![]));
-    let msg = empty_platform
+    let empty = Platform::new(ReleaseRegistry::new(vec![]))
         .parse(UTILMD)
-        .expect("EDIFACT parse must succeed");
+        .unwrap();
+    assert!(matches!(empty, AnyMessage::Utilmd(_)));
+    assert!(matches!(
+        empty.validate(),
+        Err(Error::ProfileNotFound { .. })
+    ));
 
-    // The PID source lookup falls back to BgmDe1004 (default), which is fine.
-    // The important thing: because the registry has no UTILMD profiles, the
-    // dispatch should still succeed (the type code is feature-compiled) but the
-    // Prüfidentifikator extraction relied on the correct registry.
-    // The real isolation test: an unknown release code lookup on the empty
-    // registry falls back gracefully rather than hitting the global.
-    assert!(
-        matches!(msg, AnyMessage::Utilmd(_)),
-        "UTILMD message should parse as Utilmd variant; dispatch is feature-gated, not registry-gated"
-    );
-
-    // Now confirm the full-profile Platform behaves identically for the same input.
-    let full_platform = Platform::with_all_profiles();
-    let msg2 = full_platform.parse(UTILMD).expect("parse must succeed");
-    assert!(matches!(msg2, AnyMessage::Utilmd(_)));
+    let full = Platform::with_all_profiles().parse(UTILMD).unwrap();
+    assert!(matches!(full, AnyMessage::Utilmd(_)));
+    assert!(full.validate().is_ok());
 }
 
 /// `Platform::parse_interchange` must use the platform's registry, not the global.
@@ -1023,4 +1010,26 @@ fn a_parse_error_names_no_control_character() {
         .expect_err("not EDIFACT");
     let text = error.to_string();
     assert!(!text.chars().any(char::is_control), "{text:?}");
+}
+
+#[cfg(feature = "contrl")]
+#[test]
+fn platform_runs_the_semantic_rules_of_the_selected_message_type() {
+    use edi_energy::EdiEnergyMessage as _;
+
+    let wire = include_str!("../fixtures/contrl/valid/accepted.edi").replace("+7'", "+9'");
+    let platform = Platform::with_all_profiles();
+    let message = platform.parse(wire.as_bytes()).unwrap();
+    let release = message.detect_release().unwrap();
+    for report in [
+        message.validate().unwrap(),
+        platform.validate(&message).unwrap(),
+        platform.validate_against(&message, release).unwrap(),
+    ] {
+        assert!(
+            report
+                .iter_issues()
+                .any(|issue| issue.rule_id() == Some("SEM-CONTRL-SYNTAX-CODE-UNKNOWN"))
+        );
+    }
 }

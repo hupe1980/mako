@@ -591,19 +591,28 @@ async fn a_partner_reads_back_with_every_endpoint_and_its_edi_agreement() {
     let Some((pool, _pg)) = test_pool("partner_roundtrip").await else {
         return;
     };
-    let repo = marktd::pg::PgPartnerRepository::new(pool.clone());
+    let repo = marktd::pg::PgPartnerRepository::new(pool.clone(), "operator".to_owned());
     let mp_id = mako_markt::domain::MarktpartnerId::try_from(NB).expect("an MP-ID");
     let partner: mako_markt::repository::PartnerRecord =
         serde_json::from_value(serde_json::json!({
             "mp_id": NB,
             "display_name": "Netz Nord",
+            "sparte": "STROM",
+            "marktrolle": "NB",
             "makoadresse": ["https://as4-a.example.de/msh", "https://as4-b.example.de/msh"],
             "edi_zustimmung": true,
             "edi_extrahierbar": false,
         }))
         .expect("a partner record");
+    let other = marktd::pg::PgPartnerRepository::new(pool, "other".to_owned());
+    let mut other_record = partner.clone();
+    other_record.sparte = Some(Sparte::Gas);
+    assert_eq!(other.upsert(other_record).await.unwrap(), 1);
+    assert!(repo.find(&mp_id).await.unwrap().is_none());
+    assert!(repo.list().await.unwrap().is_empty());
     repo.upsert(partner).await.expect("upsert");
 
+    assert_eq!(other.list().await.unwrap()[0].sparte, Some(Sparte::Gas));
     let stored = repo.find(&mp_id).await.expect("find").expect("stored");
     assert_eq!(
         stored.makoadresse,
@@ -612,6 +621,8 @@ async fn a_partner_reads_back_with_every_endpoint_and_its_edi_agreement() {
             "https://as4-b.example.de/msh"
         ]
     );
+    assert_eq!(stored.sparte, Some(mako_markt::domain::Sparte::Strom));
+    assert_eq!(stored.marktrolle, Some(rubo4e::current::Marktrolle::Nb));
     assert_eq!(stored.edi_zustimmung, Some(true));
     assert_eq!(stored.edi_extrahierbar, Some(false));
 }

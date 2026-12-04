@@ -1358,6 +1358,7 @@ mod tests {
             due_date: time::macros::date!(2026 - 11 - 16),
             resolved_at: None,
             sperrauftrag_ce_id: None,
+            pending_evidence: None,
         });
         assert_eq!(fall.issued_at, "2026-11-02T08:00:00Z");
         holds_to_schema(

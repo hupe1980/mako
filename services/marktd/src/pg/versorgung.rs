@@ -13,6 +13,16 @@ use sqlx::{PgConnection, PgPool, Row, postgres::PgRow, types::Json};
 use std::str::FromStr as _;
 use time::Date;
 
+/// The LFZ interval named by the signed supplier confirmation.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DisplacedSupplier {
+    supplier: String,
+    location: String,
+    tranche: bool,
+    start: String,
+}
+
 /// PostgreSQL-backed VersorgungsStatus repository.
 ///
 /// The scalar state lives in `versorgungsstatus`, one row per
@@ -65,11 +75,22 @@ const ZUORDNUNGEN_JSON: &str = r#"COALESCE((
                    'status',           z.status,
                    'zuordnungsbeginn', to_char(z.zuordnungsbeginn, 'YYYY-MM-DD'),
                    'zuordnungsende',   to_char(z.zuordnungsende, 'YYYY-MM-DD'),
-                   'process_id',       z.process_id
+                   'process_id',       z.process_id,
+                   'received_at',      r.received_at
                ) ORDER BY z.status, z.lf_mp_id, z.tranche_id, z.process_id, z.id)
         FROM lf_zuordnung z
+        LEFT JOIN anmeldung_receipt r ON (r.tenant, r.process_id, r.lf_mp_id)
+                                     = (z.tenant, z.process_id, z.lf_mp_id)
+                                     AND r.malo_id IN (z.malo_id, z.tranche_id)
         WHERE z.malo_id = v.malo_id AND z.tenant = v.tenant
     ), '[]'::jsonb) AS zuordnungen"#;
+
+const UNMEASURED_APPLICATIONS_JSON: &str = r#"COALESCE((
+    SELECT jsonb_agg(jsonb_build_object('lf_mp_id', r.lf_mp_id, 'process_id', r.process_id,
+            'received_at', r.received_at) ORDER BY r.received_at, r.process_id)
+      FROM anmeldung_receipt r WHERE r.tenant = v.tenant AND r.malo_id = v.malo_id AND r.unmeasured AND NOT r.resolved
+        AND NOT EXISTS (SELECT 1 FROM lf_zuordnung z WHERE (z.tenant, z.process_id) = (r.tenant, r.process_id))
+), '[]'::jsonb) AS unmeasured_applications"#;
 
 fn decode<E: std::fmt::Display>(index: &'static str, e: E) -> sqlx::Error {
     sqlx::Error::ColumnDecode {
@@ -98,6 +119,7 @@ fn map_row(row: &PgRow) -> Result<VersorgungsStatusRecord, sqlx::Error> {
         malo_id: row_malo_id(row)?,
         lieferstatus: row_lieferstatus(row)?,
         zuordnungen: row_zuordnungen(row)?,
+        unmeasured_applications: row.try_get::<Json<_>, _>("unmeasured_applications")?.0,
         lieferende: row.try_get("lieferende")?,
         msb_mp_id: row.try_get("msb_mp_id")?,
         nb_mp_id: row.try_get("nb_mp_id")?,
@@ -116,6 +138,7 @@ fn map_history_row(row: &PgRow) -> Result<VersorgungsStatusHistoryRecord, sqlx::
         tenant: row.try_get("tenant")?,
         lieferstatus: row_lieferstatus(row)?,
         zuordnungen: row_zuordnungen(row)?,
+        unmeasured_applications: row.try_get::<Json<_>, _>("unmeasured_applications")?.0,
         lieferende: row.try_get("lieferende")?,
         msb_mp_id: row.try_get("msb_mp_id")?,
         nb_mp_id: row.try_get("nb_mp_id")?,
@@ -135,6 +158,7 @@ fn map_history_row_as_current(row: &PgRow) -> Result<VersorgungsStatusRecord, sq
         tenant: h.tenant,
         lieferstatus: h.lieferstatus,
         zuordnungen: h.zuordnungen,
+        unmeasured_applications: h.unmeasured_applications,
         lieferende: h.lieferende,
         msb_mp_id: h.msb_mp_id,
         nb_mp_id: h.nb_mp_id,
@@ -154,9 +178,9 @@ async fn append_history_snapshot(
 ) -> Result<(), MdmError> {
     sqlx::query(mako_service::sql::dynamic(format!(
         r#"INSERT INTO versorgungsstatus_history
-           (malo_id, tenant, lieferstatus, zuordnungen, lieferende,
+           (malo_id, tenant, lieferstatus, zuordnungen, unmeasured_applications, lieferende,
             msb_mp_id, nb_mp_id, eog_seit, last_process_id, version, valid_from)
-           SELECT v.malo_id, v.tenant, v.lieferstatus, {ZUORDNUNGEN_JSON}, v.lieferende,
+           SELECT v.malo_id, v.tenant, v.lieferstatus, {ZUORDNUNGEN_JSON}, {UNMEASURED_APPLICATIONS_JSON}, v.lieferende,
                   v.msb_mp_id, v.nb_mp_id, v.eog_seit, v.last_process_id, v.version, now()
            FROM versorgungsstatus v
            WHERE v.malo_id = $1 AND v.tenant = $2"#
@@ -372,6 +396,24 @@ async fn resync_lieferstatus(
 // connection/transaction and returns the error instead of swallowing it, so
 // the caller can roll back its idempotency marker and force a redelivery.
 impl PgVersorgungsStatusRepository {
+    /// Advance the supply snapshot when only an unresolved application entered or left the roster.
+    pub async fn snapshot_unmeasured(
+        conn: &mut PgConnection,
+        tenant: &str,
+        malo: &MaloId,
+        process: uuid::Uuid,
+    ) -> Result<(), MdmError> {
+        lock_supply(conn, malo, tenant).await?;
+        let recorded: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM anmeldung_receipt r WHERE tenant = $1 AND malo_id = $2 AND process_id = $3 AND unmeasured
+            AND NOT EXISTS (SELECT 1 FROM lf_zuordnung z WHERE (z.tenant, z.process_id) = (r.tenant, r.process_id)))")
+            .bind(tenant).bind(malo.as_ref()).bind(process).fetch_one(&mut *conn).await.map_err(internal)?;
+        if recorded {
+            touch(conn, malo, tenant, Some(process)).await?;
+            append_history_snapshot(conn, malo, tenant).await?;
+        }
+        Ok(())
+    }
+
     /// Full-row upsert, assignment list included.
     ///
     /// Returns the actual new row version (`RETURNING version`), which the
@@ -451,6 +493,27 @@ impl PgVersorgungsStatusRepository {
         Ok(new_version)
     }
 
+    /// Confirmed parent and percentage of the named Tranche on its application date.
+    pub async fn tranche_assignment_on(
+        conn: &mut PgConnection,
+        tenant: &str,
+        tranche: &str,
+        on: Date,
+    ) -> Result<Option<(String, Decimal)>, MdmError> {
+        sqlx::query_as(
+            "SELECT malo_id, prozent FROM lf_zuordnung
+             WHERE tenant = $1 AND tranche_id = $2 AND malo_id <> tranche_id
+               AND prozent = round(prozent, 2) AND status <> 'Angekuendigt'
+               AND zuordnungsbeginn <= $3 AND (zuordnungsende IS NULL OR zuordnungsende >= $3)",
+        )
+        .bind(tenant)
+        .bind(tranche)
+        .bind(on)
+        .fetch_optional(conn)
+        .await
+        .map_err(internal)
+    }
+
     /// NB received a Lieferbeginn-Anfrage — record the announced assignment.
     ///
     /// The E_0622 check for a competing Anmeldung needs each pending supplier.
@@ -469,6 +532,7 @@ impl PgVersorgungsStatusRepository {
         tenant: &str,
         lf_mp_id_next: &str,
         lf_next_lieferbeginn: Option<Date>,
+        last_day: Option<Date>,
         prozent: Decimal,
         tranche_id: Option<&str>,
         nb_mp_id: &str,
@@ -478,15 +542,16 @@ impl PgVersorgungsStatusRepository {
         let r = sqlx::query(
             r#"INSERT INTO lf_zuordnung
                (malo_id, tenant, lf_mp_id, prozent, tranche_id, status,
-                zuordnungsbeginn, process_id, updated_at)
-               VALUES ($1, $2, $3, $4, $5, 'Angekuendigt', $6, $7, now())
+                zuordnungsbeginn, process_id, zuordnungsende, updated_at)
+               VALUES ($1, $2, $3, $4, $5, 'Angekuendigt', $6, $7, $8, now())
                ON CONFLICT (tenant, malo_id, lf_mp_id, tranche_id, process_id)
                WHERE status = 'Angekuendigt' DO UPDATE
                SET prozent          = EXCLUDED.prozent,
                    zuordnungsbeginn = EXCLUDED.zuordnungsbeginn,
+                   zuordnungsende   = EXCLUDED.zuordnungsende,
                    updated_at       = now()
-               WHERE (lf_zuordnung.prozent, lf_zuordnung.zuordnungsbeginn)
-                  IS DISTINCT FROM (EXCLUDED.prozent, EXCLUDED.zuordnungsbeginn)"#,
+               WHERE (lf_zuordnung.prozent, lf_zuordnung.zuordnungsbeginn, lf_zuordnung.zuordnungsende)
+                  IS DISTINCT FROM (EXCLUDED.prozent, EXCLUDED.zuordnungsbeginn, EXCLUDED.zuordnungsende)"#,
         )
         .bind(malo_id.as_ref())
         .bind(tenant)
@@ -495,6 +560,7 @@ impl PgVersorgungsStatusRepository {
         .bind(tranche_id)
         .bind(lf_next_lieferbeginn)
         .bind(process_id)
+        .bind(last_day)
         .execute(&mut *conn)
         .await
         .map_err(super::write_error)?;
@@ -507,6 +573,48 @@ impl PgVersorgungsStatusRepository {
         Ok(true)
     }
 
+    /// Bind the signed confirmation to the recorded share under the supply aggregate lock.
+    pub async fn verify_tranche_tx(
+        conn: &mut PgConnection,
+        malo_id: &MaloId,
+        tenant: &str,
+        process: Option<uuid::Uuid>,
+        supplier: Option<&str>,
+        tranche: Option<(&str, Decimal)>,
+    ) -> Result<bool, MdmError> {
+        lock_supply(conn, malo_id, tenant).await?;
+        if let Some((id, share)) = tranche {
+            return sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM lf_zuordnung WHERE tenant = $1 AND process_id = $2
+                    AND malo_id = $3 AND lf_mp_id = $4 AND tranche_id = $5 AND prozent = $6)",
+            )
+            .bind(tenant)
+            .bind(process)
+            .bind(malo_id.as_ref())
+            .bind(supplier)
+            .bind(id)
+            .bind(share)
+            .fetch_one(conn)
+            .await
+            .map_err(internal);
+        }
+        // A 55078 without Tranche facts can settle only a whole-MaLo application (ZW0).
+        sqlx::query_scalar(
+            "SELECT NOT EXISTS(SELECT 1 FROM lf_zuordnung WHERE tenant = $1 AND process_id = $2
+                 AND (tranche_id IS NOT NULL OR prozent <> 100))
+             AND (NOT EXISTS(SELECT 1 FROM anmeldung_receipt WHERE tenant = $1 AND process_id = $2)
+                  OR EXISTS(SELECT 1 FROM lf_zuordnung WHERE tenant = $1 AND process_id = $2
+                      AND malo_id = $3 AND lf_mp_id = $4 AND tranche_id IS NULL AND prozent = 100))",
+        )
+        .bind(tenant)
+        .bind(process)
+        .bind(malo_id.as_ref())
+        .bind(supplier)
+        .fetch_one(conn)
+        .await
+        .map_err(internal)
+    }
+
     /// Confirm the originating Anmeldung and displace the active share of its own Tranche.
     pub async fn confirm_supply_tx(
         conn: &mut PgConnection,
@@ -515,11 +623,47 @@ impl PgVersorgungsStatusRepository {
         lf_mp_id: Option<&str>,
         process_id: Option<uuid::Uuid>,
         lfa_lieferende: Option<Date>,
+        displacements: &[DisplacedSupplier],
     ) -> Result<bool, MdmError> {
         let Some(id) = pending_assignment(conn, malo_id, tenant, lf_mp_id, process_id).await?
         else {
             return Ok(false);
         };
+        for displaced in displacements {
+            let start = Date::parse(
+                &displaced.start,
+                time::macros::format_description!("[year]-[month]-[day]"),
+            )
+            .map_err(|error| MdmError::Unprocessable {
+                reason: error.to_string(),
+            })?;
+            let location = displaced.location.as_str();
+            let removed = sqlx::query(
+                "DELETE FROM lf_zuordnung a USING lf_zuordnung n
+                 WHERE n.id = $1 AND n.tenant = $2 AND (a.tenant,a.malo_id) = (n.tenant,n.malo_id)
+                   AND a.status <> 'Angekuendigt' AND a.lf_mp_id = $3 AND a.zuordnungsbeginn = $4
+                   AND a.zuordnungsbeginn > n.zuordnungsbeginn
+                   AND (n.zuordnungsende IS NULL OR a.zuordnungsbeginn <= n.zuordnungsende)
+                   AND a.tranche_id IS NOT DISTINCT FROM $5::text
+                   AND (n.tranche_id IS NULL OR n.tranche_id = a.tranche_id)
+                   AND coalesce(a.tranche_id, a.malo_id) = $6",
+            )
+            .bind(id)
+            .bind(tenant)
+            .bind(displaced.supplier.as_str())
+            .bind(start)
+            .bind(displaced.tranche.then_some(location))
+            .bind(location)
+            .execute(&mut *conn)
+            .await
+            .map_err(internal)?;
+            if removed.rows_affected() != 1 {
+                return Err(MdmError::Unprocessable {
+                    reason: "a displaced LFZ assignment differs from the original confirmation"
+                        .into(),
+                });
+            }
+        }
         confirm_interval(conn, tenant, id, lfa_lieferende).await?;
         resync_lieferstatus(&mut *conn, malo_id, tenant).await?;
         touch(&mut *conn, malo_id, tenant, process_id).await?;
@@ -753,7 +897,7 @@ impl PgVersorgungsStatusRepository {
         tenant: &str,
     ) -> Result<Option<VersorgungsStatusRecord>, MdmError> {
         let opt = sqlx::query(mako_service::sql::dynamic(format!(
-            "SELECT v.*, {ZUORDNUNGEN_JSON} FROM versorgungsstatus v
+            "SELECT v.*, {ZUORDNUNGEN_JSON}, {UNMEASURED_APPLICATIONS_JSON} FROM versorgungsstatus v
              WHERE v.malo_id = $1 AND v.tenant = $2"
         )))
         .bind(malo_id.as_ref())
@@ -877,7 +1021,7 @@ impl PgVersorgungsStatusRepository {
                 .map_err(internal)?;
 
         let rows = sqlx::query(mako_service::sql::dynamic(format!(
-            "SELECT v.*, {ZUORDNUNGEN_JSON} FROM versorgungsstatus v
+            "SELECT v.*, {ZUORDNUNGEN_JSON}, {UNMEASURED_APPLICATIONS_JSON} FROM versorgungsstatus v
              WHERE v.tenant = $1 ORDER BY v.malo_id LIMIT $2 OFFSET $3"
         )))
         .bind(tenant)
@@ -939,6 +1083,7 @@ impl PgVersorgungsStatusRepository {
             tenant,
             lf_mp_id_next,
             lf_next_lieferbeginn,
+            None,
             prozent,
             tranche_id,
             nb_mp_id,
@@ -957,7 +1102,7 @@ impl PgVersorgungsStatusRepository {
         process_id: Option<uuid::Uuid>,
     ) -> Result<(), MdmError> {
         let mut tx = self.pool.begin().await.map_err(internal)?;
-        Self::confirm_supply_tx(&mut tx, malo_id, tenant, lf_mp_id, process_id, None).await?;
+        Self::confirm_supply_tx(&mut tx, malo_id, tenant, lf_mp_id, process_id, None, &[]).await?;
         tx.commit().await.map_err(internal)
     }
 

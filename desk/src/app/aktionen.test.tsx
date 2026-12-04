@@ -285,6 +285,54 @@ describe("the action registry", () => {
     });
   }, 10_000);
 
+  it("sends the master data selected for the gMSB confirmation", async () => {
+    const posts: Post[] = [];
+    const freigabe = {
+      ...FREIGABE,
+      pid: 55168,
+      marktrolle: "MSB",
+      grund: "Verpflichtungsanfrage",
+      codes_freigeben: null,
+      fakten_freigeben: [{ feld: "stammdaten", bezeichnung: "Stammdaten", werte: [] }],
+    };
+    const request = deskFetch(posts, { freigabe });
+    vi.stubGlobal("fetch", request);
+    await open("/freigaben?id=q-1");
+    await screen.findByRole("heading", { name: /Verpflichtungsanfrage/ });
+    fireEvent.click(screen.getByRole("radio", { name: "Freigeben" }));
+    const input = screen.getByLabelText(/Stammdaten der Messlokation/);
+    const submit = screen.getByRole("button", { name: "Freigeben" });
+    const select = (text: string) => {
+      const file = new File([text], "assignment.json", { type: "application/json" });
+      fireEvent.change(input, { target: { files: [file] } });
+    };
+    expect(submit.hasAttribute("disabled")).toBe(true);
+    select("[]");
+    await screen.findByRole("alert");
+    expect(submit.hasAttribute("disabled")).toBe(true);
+    const master = { lokationen: [{ qualifier: "Z17", id: "DE0001000001234567890000000000001" }] };
+    select(JSON.stringify(master));
+    await waitFor(() => expect(submit.hasAttribute("disabled")).toBe(false));
+    await waitFor(() => {
+      const rehearsal = request.mock.calls.some(([, init]) => {
+        if (!init?.body) return false;
+        const params = JSON.parse(String(init.body)).params;
+        return (
+          params?.name === "rehearse_decision" &&
+          params.arguments.stammdaten?.lokationen?.[0]?.id === master.lokationen[0]?.id
+        );
+      });
+      expect(rehearsal).toBe(true);
+    });
+    fireEvent.click(submit);
+    flush();
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).toMatchObject({
+      url: "/svc/processd/api/v1/queue/q-1/approve",
+      body: { stammdaten: master },
+    });
+  });
+
   it("asks for the facts an E/G Bestätigung still needs, and sends them typed", async () => {
     // A queued 44014 whose Bilanzkreis and Abrechnungsintervall did not
     // resolve: processd lists both, the interval with the values DTM+Z20 admits.

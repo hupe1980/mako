@@ -1,40 +1,177 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "AutoerneuerungAnkuendigung",
+  "title": "Notice",
   "type": "object",
   "properties": {
-    "vertrag_id": {
+    "profile": {
       "type": "string",
-      "format": "uuid"
+      "const": "product-notice@1"
     },
-    "vertrags_nr": {
-      "type": "string"
+    "product": {
+      "$ref": "#/$defs/SupplyProduct"
     },
-    "customer_id": {
+    "notice": {
       "type": "string",
-      "format": "uuid"
+      "const": "renewed"
     },
-    "vertragsende": {
-      "type": "string",
-      "format": "date"
+    "effective": {
+      "$ref": "#/$defs/EffectiveDate"
     },
-    "verlaengerung": {
-      "$ref": "#/$defs/Verlaengerungsart"
+    "sector": {
+      "$ref": "#/$defs/SupplySector"
     },
-    "kuendigungsfrist_monate": {
-      "type": "integer",
-      "format": "int32"
+    "pass_through": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PassThrough"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "extensions": {
+      "$ref": "#/$defs/ProductExtensions"
     }
   },
+  "additionalProperties": false,
   "required": [
-    "vertrag_id",
-    "vertrags_nr",
-    "customer_id",
-    "vertragsende",
-    "verlaengerung",
-    "kuendigungsfrist_monate"
+    "profile",
+    "product",
+    "notice",
+    "effective",
+    "sector",
+    "extensions"
   ],
+  "if": {
+    "properties": {
+      "notice": {
+        "const": "price-change"
+      }
+    }
+  },
+  "else": {
+    "not": {
+      "required": [
+        "pass_through"
+      ]
+    }
+  },
   "$defs": {
+    "SupplyProduct": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "number": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "\\S"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "number"
+      ]
+    },
+    "EffectiveDate": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "format": "date"
+        },
+        "zone": {
+          "type": "string",
+          "const": "Europe/Berlin"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "date",
+        "zone"
+      ]
+    },
+    "SupplySector": {
+      "type": "string",
+      "enum": [
+        "electricity",
+        "gas",
+        "heat",
+        "water",
+        "charging",
+        "other"
+      ]
+    },
+    "PassThrough": {
+      "description": "Operator-confirmed, unchanged pass-through under § 41 Abs. 6 EnWG.",
+      "type": "string",
+      "enum": [
+        "vat-rate",
+        "aggregate-relief"
+      ]
+    },
+    "ProductExtensions": {
+      "type": "object",
+      "properties": {
+        "de.mako": {
+          "$ref": "#/$defs/NativeFact"
+        },
+        "energy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnergyLocation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "de.mako"
+      ]
+    },
+    "NativeFact": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "vertrag_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "vertrags_nr": {
+          "type": "string"
+        },
+        "customer_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "vertragsende": {
+          "type": "string",
+          "format": "date"
+        },
+        "verlaengerung": {
+          "$ref": "#/$defs/Verlaengerungsart"
+        },
+        "kuendigungsfrist_monate": {
+          "type": "integer",
+          "format": "int32"
+        }
+      },
+      "required": [
+        "type",
+        "vertrag_id",
+        "vertrags_nr",
+        "customer_id",
+        "vertragsende",
+        "verlaengerung",
+        "kuendigungsfrist_monate"
+      ]
+    },
     "Verlaengerungsart": {
       "oneOf": [
         {
@@ -80,7 +217,19 @@
           ]
         }
       ]
+    },
+    "EnergyLocation": {
+      "type": "object",
+      "properties": {
+        "marktlokation": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "marktlokation"
+      ]
     }
   },
-  "$id": "https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.autoerneuerung.ankuendigung.json"
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.autoerneuerung.ankuendigung.json",
+  "x-dataschema": "urn:open-utility-stack:product-notice:1"
 }

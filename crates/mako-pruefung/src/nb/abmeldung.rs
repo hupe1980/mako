@@ -719,6 +719,7 @@ mod tests {
         lieferende: Option<Date>,
     ) -> VersorgungsStatusRecord {
         VersorgungsStatusRecord {
+            unmeasured_applications: vec![],
             malo_id: "51238696012".parse().expect("valid MaLo"),
             lieferstatus,
             zuordnungen: lf_mp_id

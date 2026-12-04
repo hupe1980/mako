@@ -23,7 +23,7 @@
 //!
 //! An event that cannot become a receipt — no message reference, an unparseable
 //! Rechnung, a `makod` that cannot supply one — goes to `invoic_dlq` with the
-//! reason, and `invoicd_dlq_open_total` counts it.
+//! reason, and `mako_invoice_dlq_open` counts it.
 
 use std::sync::Arc;
 
@@ -1448,7 +1448,7 @@ impl Verdict {
 /// [`conclude_receipt`] to stamp as `dispatched_at`.
 ///
 /// A failure leaves `dispatched_at NULL`, which is what
-/// `GET /api/v1/overdue-remadv` and the `invoicd_overdue_remadv_total` gauge
+/// `GET /api/v1/overdue-remadv` and the `mako_invoice_remadv_due` gauge
 /// watch — the invoice is checked and recorded, and an operator can re-dispatch
 /// it from the receipt.
 async fn dispatch(

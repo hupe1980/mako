@@ -1,8 +1,8 @@
 //! Partner REST handlers.
 //!
 //! Routes:
-//!   PUT  /api/v1/partners/:gln
-//!   GET  /api/v1/partners/:gln
+//!   PUT  /api/v1/partners/:mp_id
+//!   GET  /api/v1/partners/:mp_id
 //!   GET  /api/v1/partners
 //!
 //! The `geschaeftspartner` a PUT carries is a `Bo4e<Geschaeftspartner>`, so the
@@ -32,7 +32,6 @@ use rubo4e::current::Geschaeftspartner;
 use serde::Deserialize;
 use utoipa::ToSchema;
 
-use super::preisblatt::PriCatRepoExt;
 use super::{Claims, IntoMdmResponse as _};
 
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
@@ -150,7 +149,7 @@ pub struct PartnerUpsertRequest {
     pub edi_extrahierbar: Option<bool>,
 }
 
-/// `PUT /api/v1/partners/:gln`
+/// `PUT /api/v1/partners/:mp_id`
 #[utoipa::path(
     put,
     path = "/api/v1/partners/{mp_id}",
@@ -167,10 +166,9 @@ pub struct PartnerUpsertRequest {
 pub async fn put_partner(
     State(state): State<Arc<AppState>>,
     Extension(enforcer): Extension<Arc<CedarEnforcer>>,
-    Extension(pricat_repo): Extension<PriCatRepoExt>,
     Extension(pool): Extension<sqlx::PgPool>,
     claims: Claims,
-    Path(gln_str): Path<String>,
+    Path(mp_id_text): Path<String>,
     Json(body): Json<PartnerUpsertRequest>,
 ) -> impl IntoResponse {
     if enforcer
@@ -183,12 +181,11 @@ pub async fn put_partner(
         .into_response();
     }
 
-    // Validate and parse the path-parameter GLN; override the body's gln field.
-    let mp_id = match gln_str.parse::<MarktpartnerId>() {
+    let mp_id = match mp_id_text.parse::<MarktpartnerId>() {
         Ok(g) => g,
         Err(e) => {
             return MdmError::InvalidMpId {
-                mp_id: gln_str,
+                mp_id: mp_id_text,
                 reason: e.to_string(),
             }
             .into_response();
@@ -251,19 +248,18 @@ pub async fn put_partner(
     }
 
     let is_lf = record.marktrolle == Some(rubo4e::current::Marktrolle::Lf);
-    let lf_mp_id = gln_str.clone();
 
     // The partner and its CloudEvent commit together.
     let mut tx = match pool.begin().await {
         Ok(tx) => tx,
         Err(e) => return ApiError::internal(e).into_response(),
     };
-    match crate::pg::PgPartnerRepository::upsert_tx(&mut tx, record).await {
+    match state.partner_repo.upsert_tx(&mut tx, record).await {
         Ok(version) => {
             let evt = crate::events::markt_event(
                 &state.tenant,
                 mako_events::markt::PARTNER_UPDATED,
-                gln_str,
+                mp_id_text.clone(),
                 serde_json::json!({ "version": version }),
                 MarketExtensions {
                     ..Default::default()
@@ -272,61 +268,26 @@ pub async fn put_partner(
             if let Err(e) = crate::outbox::enqueue(&mut tx, &evt).await {
                 return ApiError::internal(
                     anyhow::Error::from(e)
-                        .context(format!("partner: durable enqueue for partner {lf_mp_id}")),
+                        .context(format!("partner: durable enqueue for partner {mp_id_text}")),
                 )
                 .into_response();
+            }
+            if is_lf
+                && let Err(e) = crate::pg::PgPriCatRepository::queue_for_supplier_tx(
+                    &mut tx,
+                    &state.tenant,
+                    &mp_id_text,
+                )
+                .await
+            {
+                return ApiError::internal(e).into_response();
             }
             if let Err(e) = tx.commit().await {
                 return ApiError::internal(
                     anyhow::Error::from(e)
-                        .context(format!("partner: commit for partner {lf_mp_id}")),
+                        .context(format!("partner: commit for partner {mp_id_text}")),
                 )
                 .into_response();
-            }
-
-            // Phase 2: when a new LF partner is registered, auto-dispatch the
-            // latest PRICAT version for every NB the operator manages.
-            // The tenant GLN is the operator's own GLN (typically NB).
-            // This is best-effort — dispatch failure is logged but not returned.
-            if is_lf {
-                let nb_gln_for_dispatch = state.tenant.clone();
-                let tenant_for_dispatch = state.tenant.clone();
-                // Inline instead of spawn — avoids silently swallowed panics.
-                match pricat_repo
-                    .find_latest(&nb_gln_for_dispatch, &tenant_for_dispatch)
-                    .await
-                {
-                    Ok(Some(v))
-                        if !matches!(
-                            v.dispatch_state,
-                            mako_markt::repository::PriCatDispatchState::Done
-                        ) =>
-                    {
-                        // Already pending/queued/error — don't double-queue
-                    }
-                    Ok(Some(v)) => {
-                        // Latest version is Done — re-queue it so the LF gets the sheet.
-                        if let Err(e) = pricat_repo.mark_queued(v.id).await {
-                            tracing::warn!(
-                                lf_mp_id = %lf_mp_id,
-                                nb_mp_id = %nb_gln_for_dispatch,
-                                error  = %e,
-                                "put_partner: PRICAT re-queue for new LF failed (non-fatal)",
-                            );
-                        }
-                    }
-                    Ok(None) => {
-                        // No PRICAT published yet for this NB — nothing to dispatch.
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            lf_mp_id = %lf_mp_id,
-                            nb_mp_id = %nb_gln_for_dispatch,
-                            error  = %e,
-                            "put_partner: PRICAT lookup for new LF failed (non-fatal)",
-                        );
-                    }
-                }
             }
 
             Json(serde_json::json!({ "version": version })).into_response()
@@ -334,7 +295,7 @@ pub async fn put_partner(
         Err(e) => e.into_response(),
     }
 }
-/// `GET /api/v1/partners/:gln`
+/// `GET /api/v1/partners/:mp_id`
 #[utoipa::path(
     get,
     path = "/api/v1/partners/{mp_id}",
@@ -351,7 +312,7 @@ pub async fn get_partner(
     State(state): State<Arc<AppState>>,
     Extension(enforcer): Extension<Arc<CedarEnforcer>>,
     claims: Claims,
-    Path(gln_str): Path<String>,
+    Path(mp_id_text): Path<String>,
 ) -> impl IntoResponse {
     if enforcer
         .check(&claims.principal(), "read-partner", &state.tenant)
@@ -362,11 +323,11 @@ pub async fn get_partner(
         }
         .into_response();
     }
-    let mp_id = match gln_str.parse::<MarktpartnerId>() {
+    let mp_id = match mp_id_text.parse::<MarktpartnerId>() {
         Ok(g) => g,
         Err(e) => {
             return MdmError::InvalidMpId {
-                mp_id: gln_str,
+                mp_id: mp_id_text,
                 reason: e.to_string(),
             }
             .into_response();
@@ -374,38 +335,20 @@ pub async fn get_partner(
     };
 
     match state.partner_repo.find(&mp_id).await {
-        Ok(Some(p)) => {
-            // Read the stored document back as a typed `Geschaeftspartner` for
-            // the response, falling back to the raw JSON when it does not
-            // decode — a row may predate the current schema series, and failing
-            // a `GET` on a document that merely got older is worse than handing
-            // the caller the JSON to decide about.
-            let geschaeftspartner: Option<serde_json::Value> =
-                if p.geschaeftspartner.is_object() && !p.geschaeftspartner.is_null() {
-                    match serde_json::from_value::<Geschaeftspartner>(p.geschaeftspartner.clone()) {
-                        Ok(gp) => serde_json::to_value(&gp).ok(),
-                        Err(_) => Some(p.geschaeftspartner.clone()),
-                    }
-                } else {
-                    None
-                };
-            let resp = serde_json::json!({
-                "mp_id":              p.mp_id.to_string(),
-                "display_name":       p.display_name,
-                "marktrolle":         p.marktrolle,
-                "rollencodetyp":      p.rollencodetyp,
-                "makoadresse":        p.makoadresse,
-                "geschaeftspartner":  geschaeftspartner,
-                "edi_zustimmung":     p.edi_zustimmung,
-                "edi_extrahierbar":   p.edi_extrahierbar,
-                "version":            p.version,
-                "updated_at":         p.updated_at.to_string(),
-            });
-            Json(resp).into_response()
+        Ok(Some(mut partner)) => {
+            partner.geschaeftspartner = if partner.geschaeftspartner.is_object() {
+                serde_json::from_value::<Geschaeftspartner>(partner.geschaeftspartner.clone())
+                    .ok()
+                    .and_then(|typed| serde_json::to_value(typed).ok())
+                    .unwrap_or(partner.geschaeftspartner)
+            } else {
+                serde_json::Value::Null
+            };
+            Json(partner).into_response()
         }
         Ok(None) => mako_markt::error::MdmError::NotFound {
             resource_type: "resource",
-            id: gln_str,
+            id: mp_id_text,
         }
         .into_response(),
         Err(e) => e.into_response(),

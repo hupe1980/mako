@@ -572,10 +572,7 @@ async fn dispatch_invoice(
     let rated = tariff
         .rate(&deps.cfg.tenant, ctx, &grid, &quantities)?
         .with_booked_tax_rates(&req.booked_tax_rates)?;
-    let rated_charges = rated
-        .charges()
-        .map(crate::rating::document)
-        .collect::<anyhow::Result<Vec<_>>>()?;
+    let rated_charges = crate::rating::documents(&rated)?;
     let mut invoice = rated.into_invoice()?;
 
     // § 40c Abs. 2 EnWG — an Abrechnung must reach the customer within six weeks

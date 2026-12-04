@@ -102,6 +102,13 @@ impl Daemon for Marktd {
 
         let makod_api_key =
             config::resolve_env_secret(&cfg.makod.api_key).context("resolve makod.api_key")?;
+        let edmd_secret = cfg
+            .webhook
+            .edmd_formula_secret
+            .as_deref()
+            .map(config::resolve_env)
+            .transpose()
+            .context("resolve webhook.edmd_formula_secret")?;
         let inbound_secret = cfg
             .webhook
             .inbound_secret
@@ -158,7 +165,7 @@ impl Daemon for Marktd {
             malo_repo: pg::PgMaloRepository::new(pool.clone()),
             melo_repo: pg::PgMeloRepository::new(pool.clone(), tenant.clone()),
             correlation_index: pg::PgCorrelationIndex::new(pool.clone()),
-            partner_repo: pg::PgPartnerRepository::new(pool.clone()),
+            partner_repo: pg::PgPartnerRepository::new(pool.clone(), tenant.clone()),
             tenant: tenant.clone(),
         });
 
@@ -196,6 +203,11 @@ impl Daemon for Marktd {
         let app = Router::new()
             .merge(documented)
             .route(&cfg.webhook.inbound_path, post(ingest_event))
+            .route(
+                "/webhooks/edmd/formulas",
+                post(crate::handlers::formula::receive_revision),
+            )
+            .layer(Extension(crate::handlers::formula::EdmdSecret(edmd_secret)))
             .merge(mako_service::openapi::serve(doc))
             .with_state(state)
             // Read-only: GET /admin/einrichtung (Cedar `read-config`) and

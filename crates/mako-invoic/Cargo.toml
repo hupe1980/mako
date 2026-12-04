@@ -12,6 +12,11 @@ keywords     = ["invoic", "remadv", "comdis", "mako", "bdew"]
 categories   = ["data-structures"]
 
 [dependencies]
+edifact = { workspace = true }
+edi-energy = { workspace = true, features = ["comdis"] }
+mako-pruefung = { workspace = true }
+mako-fristen = { workspace = true }
+time = { workspace = true }
 mako-engine = { workspace = true }
 rubo4e      = { workspace = true }
 # The REMADV `SG5 MOA` amounts are copied from the answered invoice, and money

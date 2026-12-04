@@ -48,3 +48,10 @@ storage_uri = "file:///var/lib/edmd/warehouse"
 # dev principal. Reported as a warning by `--check-config`.
 [oidc]
 mode = "demo"
+
+
+[[subscriptions.endpoints]]
+name = "marktd-formulas"
+url = "http://marktd:8180/webhooks/edmd/formulas"
+secret = "dev-edmd-formula-secret"
+event_types = ["de.mako.messwert.formula.changed"]

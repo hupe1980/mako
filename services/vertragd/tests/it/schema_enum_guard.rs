@@ -168,15 +168,20 @@ fn netznutzung_matches_its_check_lists() {
     assert_eq!(NetznutzungZahler::VARIANTS.len(), ZAHLER.len());
 }
 
-/// The three lists are the ones this file believes it is reading.
-///
-/// `mako_service::schema_check` refuses an empty parse, so this is not about
-/// that — it is about the anchors resolving to *these* columns.
+/// A characteristic value identifies each CHECK column independently of its length.
 #[test]
 fn the_guard_reads_the_lists_it_names() {
     let sql = migration_sql();
-    assert_eq!(check_values(&sql, "kuendigung_grund").len(), 4);
-    assert_eq!(check_values(&sql, "vertragsart").len(), 3);
+    assert!(
+        check_values(&sql, "kuendigung_grund")
+            .iter()
+            .any(|value| value == "SUPPLIER_ORDINARY")
+    );
+    assert!(
+        check_values(&sql, "vertragsart")
+            .iter()
+            .any(|value| value == "ERSATZVERSORGUNG")
+    );
 }
 
 /// The Grundlage and the Grund der Privilegierung nach EnFG are `mako_markt`'s

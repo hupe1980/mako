@@ -181,11 +181,193 @@ fn beteiligte_marktpartner(payload: &serde_json::Value) -> Vec<MarktpartnerCode>
     }
 }
 
+fn displacement_origin(payload: &serde_json::Value) -> Result<(MaLo, ProcessId), DispatchError> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Origin {
+        malo_id: MaloId,
+        anmeldung_process_id: ProcessId,
+    }
+    let body: Origin = mako_service::json_from_value(payload.clone())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    Ok((MaLo::new(body.malo_id.as_ref()), body.anmeldung_process_id))
+}
+
+/// Freeze the NB's confirmed LFZs while deciding the originating Anmeldung.
+async fn displaced_suppliers(
+    state: &CommandsApiState,
+    parent: &str,
+    nb: &str,
+    tranche: Option<&str>,
+    start: time::Date,
+    exclusive_end: Option<time::Date>,
+) -> Result<Vec<mako_engine::lf_vorgang::DisplacedSupplier>, DispatchError> {
+    let source = state.marktd_client.as_ref().ok_or_else(|| {
+        DispatchError::MarktdUnavailable(
+            "marktd is required for the dated supplier assignments".into(),
+        )
+    })?;
+    let record = source
+        .get_versorgung(parent)
+        .await
+        .map_err(|e| DispatchError::MarktdUnavailable(e.to_string()))?
+        .filter(|r| r.malo_id.as_ref() == parent && r.nb_mp_id == nb)
+        .ok_or_else(|| DispatchError::StammdatenUnvollstaendig {
+            malo_id: parent.into(),
+            fehlend: vec![
+                "the originating supply record and its confirmed future assignments".into(),
+            ],
+        })?;
+    collect_displacements(&record, nb, tranche, start, exclusive_end)
+}
+
+fn collect_displacements(
+    record: &mako_markt::repository::VersorgungsStatusRecord,
+    nb: &str,
+    tranche: Option<&str>,
+    start: time::Date,
+    exclusive_end: Option<time::Date>,
+) -> Result<Vec<mako_engine::lf_vorgang::DisplacedSupplier>, DispatchError> {
+    let parent = record.malo_id.as_ref();
+    if record.nb_mp_id != nb {
+        return Err(DispatchError::InvalidPayload(
+            "the supply record belongs to a different Netzbetreiber".into(),
+        ));
+    }
+    record
+        .displaced_after(start, exclusive_end, tranche)
+        .map(|z| {
+            let missing = || DispatchError::StammdatenUnvollstaendig {
+                malo_id: parent.into(),
+                fehlend: vec![
+                    "the confirmed LFZ, start and named Tranche of each displaced share".into(),
+                ],
+            };
+            let location = z.tranche_id.as_deref().unwrap_or(parent);
+            if rubo4e::identifiers::MarktpartnerId::new(&z.lf_mp_id).is_err()
+                || location.parse::<MaloId>().is_err()
+                || !(rust_decimal::Decimal::ZERO < z.prozent
+                    && z.prozent <= rust_decimal::Decimal::ONE_HUNDRED)
+                || (z.prozent < rust_decimal::Decimal::ONE_HUNDRED) != z.tranche_id.is_some()
+                || z.tranche_id.as_deref() == Some(parent)
+            {
+                return Err(missing());
+            }
+            Ok(mako_engine::lf_vorgang::DisplacedSupplier {
+                supplier: mako_engine::types::MarktpartnerCode::new(z.lf_mp_id.clone()),
+                location: mako_engine::types::MaLo::new(location),
+                tranche: z.tranche_id.is_some(),
+                start: z.zuordnungsbeginn.ok_or_else(missing)?.to_string(),
+            })
+        })
+        .collect()
+}
+
 fn anmeldung_meldepflicht_key(anmeldung: &str) -> Result<String, DispatchError> {
     let id = uuid::Uuid::parse_str(anmeldung)
         .map_err(|_| DispatchError::InvalidPayload("invalid anmeldung_process_id".into()))?;
     Ok(lieferbeginn_inquiry_key(id.into()))
 }
+
+struct InquiryOrigin<'a> {
+    process_id: &'a str,
+    location: &'a str,
+    new_supplier: &'a str,
+    transaction: &'a str,
+    requested_start: time::Date,
+    received_at: time::OffsetDateTime,
+}
+
+/// An inquiry must repeat the terms and receipt of its addressed application.
+async fn inquiry_origin(
+    state: &CommandsApiState,
+    claim: InquiryOrigin<'_>,
+    gas: bool,
+) -> Result<u32, DispatchError> {
+    use mako_engine::event_store::EventStore as _;
+    let parent = uuid::Uuid::parse_str(claim.process_id)
+        .map(ProcessId::from_uuid)
+        .map_err(|_| DispatchError::InvalidPayload("invalid anmeldung_process_id".into()))?;
+    let events = state
+        .store
+        .load(&mako_engine::ids::StreamId::for_process(
+            state.tenant_id,
+            &parent,
+        ))
+        .await?;
+    let mismatch = || {
+        DispatchError::InvalidPayload("inquiry requires its originating application, parties, location, transaction and original receipt time".into())
+    };
+    let first = events.first().ok_or_else(mismatch)?;
+    let (pid, malo, sender, receiver, reference, start) = if gas {
+        let mako_geli_gas::GasSupplierChangeEvent::Initiated {
+            pruefidentifikator,
+            malo_id,
+            sender,
+            receiver,
+            vorgang,
+            process_date,
+            ..
+        } = first.decode().map_err(|_| mismatch())?
+        else {
+            return Err(mismatch());
+        };
+        if pruefidentifikator.as_u32() != 44_001 {
+            return Err(mismatch());
+        }
+        (
+            pruefidentifikator,
+            malo_id,
+            sender,
+            receiver,
+            vorgang.vorgangsnummer.unwrap_or_default(),
+            process_date,
+        )
+    } else {
+        let mako_gpke::SupplierChangeEvent::Initiated {
+            pruefidentifikator,
+            location_id,
+            new_supplier,
+            grid_operator,
+            transaktionsgrund_ergaenzung,
+            vorgangsnummer,
+            process_date,
+            ..
+        } = first.decode().map_err(|_| mismatch())?
+        else {
+            return Err(mismatch());
+        };
+        if !matches!(pruefidentifikator.as_u32(), 55_001 | 55_077) {
+            return Err(mismatch());
+        }
+        if pruefidentifikator.as_u32() == 55_077
+            && transaktionsgrund_ergaenzung.as_deref() == Some("ZW2")
+        {
+            return Err(DispatchError::JointTrancheInformationUnresolved);
+        }
+        (
+            pruefidentifikator,
+            location_id,
+            new_supplier,
+            grid_operator,
+            vorgangsnummer,
+            process_date,
+        )
+    };
+    if first.received_at != Some(claim.received_at)
+        || malo.as_str() != claim.location
+        || reference.is_empty()
+        || reference != claim.transaction
+        || sender.as_str() != claim.new_supplier
+        || eog_stammdaten::stichtag(&start)? != claim.requested_start
+        || state.own_mp_id(&[if gas { "GNB" } else { "NB" }], "")? != receiver.as_str()
+    {
+        return Err(mismatch());
+    }
+    Ok(pid.as_u32())
+}
+
+pub(crate) const JOINT_TRANCHE_INFORMATION: &str = "Review the original Anmeldung and its dated Tranche shares. GPKE Teil 2, chapter 2.1.2 step 2 requires one joint Information. UTILMD AHB Strom 2.2, chapter 8.11 provides no field for the individual shares.";
 
 pub(crate) fn lieferbeginn_inquiry_key(parent: ProcessId) -> String {
     format!("meldepflicht:{parent}")
@@ -344,6 +526,7 @@ mod gabi_gas;
 mod gda_stammdaten;
 mod geli_gas;
 mod geli_geschaeftsdatenanfrage;
+pub(crate) mod generation_assignment;
 mod geschaeftsdatenanfrage;
 mod gpke;
 mod handler;
@@ -353,6 +536,8 @@ mod invoic_stellen;
 mod lf_anmeldung_gas;
 mod lieferbeginn_receipts;
 pub(crate) use lieferbeginn_receipts::has_signed_confirmation;
+mod billing_offer;
+mod emob;
 mod lokationsbuendel_aenderung;
 mod mabis;
 mod msb_antworten;
@@ -885,6 +1070,44 @@ where
 {
     let identity = find_identity(state, business_key, workflow_name).await?;
     dispatch_to_identity_in_version::<W, F>(state, identity, make_command).await
+}
+
+fn answering_strom_msb(state: &CommandsApiState) -> Result<&str, DispatchError> {
+    // The envelope role identifies the exact party when a deployment operates several Strom MSBs.
+    ROLLE
+        .try_with(|role| state.parties.mp_id_for_role(role))
+        .unwrap_or_else(|_| state.parties.mp_id_for_role("MSB"))
+        .filter(|id| {
+            state.parties.sparte_of(id) == Some(crate::party_registry::RoleSparte::Strom)
+                && state.parties.ahb_rolle(id) == Some("MSB")
+        })
+        .ok_or_else(|| {
+            DispatchError::InvalidPayload(
+                "the answering role must identify the addressed Strom MSB".into(),
+            )
+        })
+}
+
+fn select_market_reference(
+    mut candidates: Vec<(
+        mako_engine::ids::ProcessIdentity,
+        mako_service::market_reference::MarketReference,
+    )>,
+    requested: Option<&mako_service::market_reference::MarketReference>,
+) -> Result<mako_engine::ids::ProcessIdentity, DispatchError> {
+    let mut matches = candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, r))| requested.is_none_or(|expected| expected == r));
+    let selected = matches.next().map(|(index, _)| index);
+    let ambiguous = matches.next().is_some();
+    if !ambiguous && let Some(index) = selected {
+        return Ok(candidates.swap_remove(index).0);
+    }
+    Err(DispatchError::MarketReferenceMismatch {
+        ambiguous,
+        candidates: candidates.into_iter().map(|(_, r)| r).collect(),
+    })
 }
 
 async fn dispatch_to_identity_in_version<W, F>(

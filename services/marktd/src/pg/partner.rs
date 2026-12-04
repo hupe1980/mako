@@ -11,12 +11,13 @@ use sqlx::{PgPool, Row, postgres::PgRow};
 #[derive(Clone, Debug)]
 pub struct PgPartnerRepository {
     pool: PgPool,
+    tenant: String,
 }
 
 impl PgPartnerRepository {
     #[must_use]
-    pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: PgPool, tenant: String) -> Self {
+        Self { pool, tenant }
     }
 }
 
@@ -32,33 +33,26 @@ impl PgPartnerRepository {
             .acquire()
             .await
             .map_err(|e| MdmError::Internal(e.to_string()))?;
-        Self::upsert_tx(&mut conn, partner).await
+        self.upsert_tx(&mut conn, partner).await
     }
 
     /// [`Self::upsert`] on the caller's transaction, so the row and the
     /// CloudEvent announcing it commit together.
     pub async fn upsert_tx(
+        &self,
         conn: &mut sqlx::PgConnection,
         partner: PartnerRecord,
     ) -> Result<i64, MdmError> {
-        let current: Option<i64> =
-            sqlx::query_scalar("SELECT version FROM partners WHERE mp_id = $1")
-                .bind(partner.mp_id.as_ref())
-                .fetch_optional(&mut *conn)
-                .await
-                .map_err(|e| MdmError::Internal(e.to_string()))?;
-
-        let new_version = current.map_or(1, |v| v + 1);
         let sparte_str = partner.sparte.map(|s| s.to_string());
         // Columns stay TEXT; the typed enums serialise to their BDEW codes
         // ("LF", "NB", … / "BDEW", "DVGW", "GLN") through `Display`.
         let marktrolle_str = partner.marktrolle.map(|m| m.to_string());
         let rollencodetyp_str = partner.rollencodetyp.map(|r| r.to_string());
 
-        sqlx::query(
-            r#"INSERT INTO partners (mp_id, display_name, marktrolle, sparte, rollencodetyp, makoadresse, geschaeftspartner, edi_zustimmung, edi_extrahierbar, version, updated_at)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
-               ON CONFLICT (mp_id) DO UPDATE
+        sqlx::query_scalar(
+            r#"INSERT INTO partners (mp_id, display_name, marktrolle, sparte, rollencodetyp, makoadresse, geschaeftspartner, edi_zustimmung, edi_extrahierbar, version, updated_at, tenant)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, now(), $10)
+               ON CONFLICT (tenant, mp_id) DO UPDATE
                SET display_name  = EXCLUDED.display_name,
                    marktrolle    = EXCLUDED.marktrolle,
                    sparte        = EXCLUDED.sparte,
@@ -67,8 +61,8 @@ impl PgPartnerRepository {
                    geschaeftspartner = EXCLUDED.geschaeftspartner,
                    edi_zustimmung   = EXCLUDED.edi_zustimmung,
                    edi_extrahierbar = EXCLUDED.edi_extrahierbar,
-                   version       = EXCLUDED.version,
-                   updated_at    = now()"#,
+                   version       = partners.version + 1,
+                   updated_at    = now() RETURNING version"#,
         )
         .bind(partner.mp_id.as_ref())
         .bind(&partner.display_name)
@@ -79,20 +73,19 @@ impl PgPartnerRepository {
         .bind(&partner.geschaeftspartner)
         .bind(partner.edi_zustimmung)
         .bind(partner.edi_extrahierbar)
-        .bind(new_version)
-        .execute(&mut *conn)
+        .bind(&self.tenant)
+        .fetch_one(conn)
         .await
-        .map_err(|e| MdmError::Internal(e.to_string()))?;
-
-        Ok(new_version)
+        .map_err(|e| MdmError::Internal(e.to_string()))
     }
 
     /// Return a partner by their 13-digit `MarktpartnerId`.
     pub async fn find(&self, id: &MarktpartnerId) -> Result<Option<PartnerRecord>, MdmError> {
         let row: Option<PgRow> = sqlx::query(mako_service::sql::dynamic(format!(
-            "SELECT {SELECT_COLS} FROM partners WHERE mp_id = $1"
+            "SELECT {SELECT_COLS} FROM partners WHERE tenant = $2 AND mp_id = $1"
         )))
         .bind(id.as_ref())
+        .bind(&self.tenant)
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| MdmError::Internal(e.to_string()))?;
@@ -103,8 +96,9 @@ impl PgPartnerRepository {
     /// List all partners.
     pub async fn list(&self) -> Result<Vec<PartnerRecord>, MdmError> {
         let rows: Vec<PgRow> = sqlx::query(mako_service::sql::dynamic(format!(
-            "SELECT {SELECT_COLS} FROM partners ORDER BY mp_id"
+            "SELECT {SELECT_COLS} FROM partners WHERE tenant = $1 ORDER BY mp_id"
         )))
+        .bind(&self.tenant)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| MdmError::Internal(e.to_string()))?;

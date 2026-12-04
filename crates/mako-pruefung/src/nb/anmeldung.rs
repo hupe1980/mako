@@ -264,10 +264,10 @@ pub fn evaluate(
     match (anfrage.sparte, anfrage.marktlokationsart) {
         (Sparte::Gas, _) => g_0011(anfrage, versorgung, grid, partner_known, today, *config),
         (Sparte::Strom, art) if art.ist_verbrauchend_oder_ruhend() => {
-            e_0622_verbrauchend(anfrage, versorgung, grid, partner_known, today, *config)
+            e_0622_verbrauchend(anfrage, versorgung, grid, partner_known, berlin, *config)
         }
         (Sparte::Strom, _) => {
-            e_0622_erzeugend(anfrage, versorgung, grid, partner_known, today, *config)
+            e_0622_erzeugend(anfrage, versorgung, grid, partner_known, berlin, *config)
         }
     }
 }
@@ -341,7 +341,7 @@ fn e_0622_verbrauchend(
     versorgung: Option<&VersorgungsStatusRecord>,
     grid: &MaloGridRecord,
     partner_known: bool,
-    today: Date,
+    receipt: OffsetDateTime,
     config: NetzCheckConfig,
 ) -> NbEntscheidung {
     let ruhend = (anfrage.marktlokationsart == Marktlokationsart::Ruhend).then_some(anfrage.ruhend);
@@ -350,7 +350,7 @@ fn e_0622_verbrauchend(
         &anfrage.malo_id,
         stillgelegt,
         ruhend,
-        today,
+        receipt.date(),
         anfrage.process_date,
         config.holiday_calendar,
     ) {
@@ -384,8 +384,8 @@ fn e_0622_verbrauchend(
     }
 
     // ── 70: Liegt bereits eine in Arbeit befindliche Anmeldung vor? ──────────
-    if let Some(detail) = andere_anmeldung_in_bearbeitung(anfrage, versorgung) {
-        return strom("A06", 70, detail);
+    if let Some(verdict) = strom_competing_application(anfrage, versorgung, receipt, false) {
+        return verdict;
     }
 
     // Survived the Vorprüfung: the Bestätigung comes out of E_0623.
@@ -399,9 +399,10 @@ fn e_0622_erzeugend(
     versorgung: Option<&VersorgungsStatusRecord>,
     grid: &MaloGridRecord,
     partner_known: bool,
-    today: Date,
+    receipt: OffsetDateTime,
     config: NetzCheckConfig,
 ) -> NbEntscheidung {
+    let today = receipt.date();
     // ── 220: Handelt es sich um einen „Einzug in Neuanlage"? ─────────────────
     if let Some(offen) = neuanlage_offen(anfrage, versorgung, 220) {
         return offen;
@@ -443,21 +444,8 @@ fn e_0622_erzeugend(
     // GPKE Teil 2 Kap. 2.1.2 Nr. 1, p. 19 limits the competing-registration
     // refusal to cases 1 and 2. EBD 4.3 Kap. 6.6.1, p. 76 tests it before
     // selecting the case. A second pending process in case 3 needs NB review.
-    if erz.geschaeftsvorfall == Geschaeftsvorfall::Drei {
-        if let Some(other) = versorgung
-            .into_iter()
-            .flat_map(VersorgungsStatusRecord::angekuendigte)
-            .find(|z| z.process_id != Some(anfrage.process_id))
-        {
-            return NbEntscheidung::Escalate {
-                reason: format!(
-                    "tranche_competing_registration: Another Anmeldung for LF {} is pending on MaLo {}. Review case 3 against GPKE Teil 2 and E_0622 step 270.",
-                    other.lf_mp_id, anfrage.malo_id
-                ),
-            };
-        }
-    } else if let Some(detail) = andere_anmeldung_in_bearbeitung(anfrage, versorgung) {
-        return strom("A45", 270, detail);
+    if let Some(verdict) = strom_competing_application(anfrage, versorgung, receipt, true) {
+        return verdict;
     }
 
     // ── 400 / 600: „Verändert sich die Veräußerungsform?" ────────────────────
@@ -1012,38 +1000,77 @@ fn zuordnungsermaechtigung_fehlt(
     Some(strom(code, pruefschritt, detail))
 }
 
-/// „Liegt für diese Marktlokation bereits eine gerade in Arbeit befindliche und
-/// noch nicht beantwortete Anmeldung vor?"
-///
-/// The comparison against the requesting supplier is load-bearing, not a
-/// refinement: `marktd`'s event ingest records the announcement while ingesting
-/// the `process.initiated` CloudEvent — before it fans the event out — so by
-/// the time this runs the Anmeldung under evaluation is already in the
-/// projection. A bare „is anything pending?" test rejects every first-time
-/// Anmeldung against itself.
-fn andere_anmeldung_in_bearbeitung(
-    anfrage: &AnmeldungAnfrage,
-    versorgung: Option<&VersorgungsStatusRecord>,
-) -> Option<String> {
-    let vs = versorgung?;
-    if let Some(rival) = vs.andere_anmeldung_in_bearbeitung(&anfrage.new_supplier_gln) {
-        return Some(format!(
-            "MaLo {} already has a pending Lieferbeginn from LF {} (Zuordnungsbeginn {:?}).",
-            anfrage.malo_id, rival.lf_mp_id, rival.zuordnungsbeginn
-        ));
-    }
-    // „Bereits beliefert" is per assignment, not per Marktlokation: on a
-    // tranchierte Marktlokation this supplier may already hold one Tranche and
-    // be registering a second, which is not a duplicate.
-    if vs.lieferstatus == LieferStatus::Beliefert
-        && vs
-            .aktive_am(anfrage.process_date)
-            .any(|z| z.lf_mp_id == anfrage.new_supplier_gln.as_str())
-        && !vs.ist_tranchiert()
+/// GPKE Teil 2 chapter 2.1.2 step 1, p. 19 orders applications by receipt.
+fn strom_competing_application(
+    application: &AnmeldungAnfrage,
+    supply: Option<&VersorgungsStatusRecord>,
+    received: OffsetDateTime,
+    generation: bool,
+) -> Option<NbEntscheidung> {
+    let supply = supply?;
+    let new_share = application
+        .erzeugung
+        .as_ref()
+        .is_some_and(|e| e.geschaeftsvorfall == Geschaeftsvorfall::Drei);
+    let code = if generation {
+        ("A45", 270)
+    } else {
+        ("A06", 70)
+    };
+    // PostgreSQL stores the signed receipt to microsecond precision.
+    let micros = |time: OffsetDateTime| time.unix_timestamp_nanos().div_euclid(1_000);
+    let mut unresolved = false;
+    let measured = supply
+        .angekuendigte()
+        .map(|z| (z.process_id, z.lf_mp_id.as_str(), z.received_at));
+    let unmeasured = supply
+        .unmeasured_applications
+        .iter()
+        .map(|r| (Some(r.process_id), r.lf_mp_id.as_str(), Some(r.received_at)));
+    for (_, supplier, at) in measured
+        .chain(unmeasured)
+        .filter(|(id, _, _)| *id != Some(application.process_id))
     {
-        return Some(format!(
-            "MaLo {} is already supplied by LF {} (duplicate Anmeldung).",
-            anfrage.malo_id, anfrage.new_supplier_gln
+        match at.map(micros) {
+            Some(at) if at < micros(received) => {
+                let detail = format!(
+                    "An earlier Anmeldung from LF {} is pending on MaLo {}.",
+                    supplier, application.malo_id
+                );
+                return Some(if new_share {
+                    NbEntscheidung::Escalate {
+                        reason: format!("tranche_competing_registration: {detail}"),
+                    }
+                } else {
+                    strom(code.0, code.1, detail)
+                });
+            }
+            Some(at) if at > micros(received) => {}
+            _ => unresolved = true,
+        }
+    }
+    if unresolved {
+        return Some(NbEntscheidung::Escalate {
+            reason: format!(
+                "application_receipt_order_unresolved: Check the original receipt times of the competing Anmeldungen on MaLo {}.",
+                application.malo_id
+            ),
+        });
+    }
+    if !new_share
+        && supply.lieferstatus == LieferStatus::Beliefert
+        && !supply.ist_tranchiert()
+        && supply
+            .aktive_am(application.process_date)
+            .any(|z| z.lf_mp_id == application.new_supplier_gln)
+    {
+        return Some(strom(
+            code.0,
+            code.1,
+            format!(
+                "MaLo {} is already supplied by LF {}.",
+                application.malo_id, application.new_supplier_gln
+            ),
         ));
     }
     None
@@ -1355,14 +1382,17 @@ mod tests {
         lf_mp_id_next: Option<String>,
     ) -> VersorgungsStatusRecord {
         VersorgungsStatusRecord {
+            unmeasured_applications: vec![],
             malo_id: "51238696012".parse().unwrap(),
             lieferstatus: status,
             zuordnungen: lf_mp_id
                 .map(|lf| LfZuordnung::ganz(lf, ZuordnungsStatus::Aktiv))
                 .into_iter()
-                .chain(
-                    lf_mp_id_next.map(|lf| LfZuordnung::ganz(lf, ZuordnungsStatus::Angekuendigt)),
-                )
+                .chain(lf_mp_id_next.map(|lf| LfZuordnung {
+                    process_id: Some(uuid::Uuid::new_v4()),
+                    received_at: Some(NOW - time::Duration::minutes(1)),
+                    ..LfZuordnung::ganz(lf, ZuordnungsStatus::Angekuendigt)
+                }))
                 .collect(),
             lieferende: None,
             msb_mp_id: None,
@@ -1712,6 +1742,41 @@ mod tests {
         );
         let result = run(&anfrage, &vs, NOW);
         assert_eq!(result.antwortcode(), Some("A06"), "got {result:?}");
+    }
+
+    #[test]
+    fn competing_anmeldungen_use_receipt_order_even_for_the_same_supplier() {
+        let application = make_anfrage(55_001, d(2026, Month::July, 10));
+        let mut supply = make_versorgung(
+            LieferStatus::Beliefert,
+            Some("9900111111111".into()),
+            Some(application.new_supplier_gln.clone()),
+        );
+        let later = NOW + time::Duration::seconds(1);
+        for (receipt, expected) in [
+            (Some(later), Some("A51")),
+            (Some(NOW), None),
+            (None, None),
+            (Some(NOW - time::Duration::seconds(1)), Some("A06")),
+        ] {
+            supply.zuordnungen[1].received_at = receipt;
+            let decision = run(&application, &supply, NOW);
+            assert_eq!(decision.antwortcode(), expected, "{decision:?}");
+            if expected.is_none() {
+                assert!(
+                    matches!(decision, NbEntscheidung::Escalate { reason } if reason.starts_with("application_receipt_order_unresolved:"))
+                );
+            }
+        }
+        supply.zuordnungen[1].process_id = Some(application.process_id);
+        assert!(run(&application, &supply, NOW).is_accept());
+        let prior = mako_markt::repository::ApplicationReceipt {
+            process_id: uuid::Uuid::new_v4(),
+            lf_mp_id: application.new_supplier_gln.clone(),
+            received_at: NOW - time::Duration::seconds(1),
+        };
+        supply.unmeasured_applications.push(prior);
+        assert_eq!(run(&application, &supply, NOW).antwortcode(), Some("A06"));
     }
 
     #[test]

@@ -50,6 +50,24 @@ fn lf_process() -> Process<GpkeSperrungLfWorkflow, InMemoryEventStore> {
     )
 }
 
+fn supplier_instruction(restore: bool) -> mako_engine::payload::SupplierInstruction {
+    use mako_engine::payload::{RestorationHours, SupplierInstruction, SupplierOrderTiming};
+    SupplierInstruction {
+        contact: mako_engine::partner::ContactPerson {
+            name: "Operations".into(),
+            channels: vec![mako_engine::partner::CommunicationChannel::new(
+                "TE",
+                "+492211234",
+            )],
+        },
+        timing: if restore {
+            SupplierOrderTiming::Restore(RestorationHours::WorkingHours)
+        } else {
+            SupplierOrderTiming::EarliestStart(time::macros::datetime!(2027-01-11 08:00 UTC))
+        },
+    }
+}
+
 fn nb_mp_id() -> MarktpartnerCode {
     MarktpartnerCode::new("9900357000004")
 }
@@ -72,6 +90,8 @@ fn pid(n: u32) -> Pruefidentifikator {
 
 fn receive_sperrauftrag(validation_passed: bool) -> SperrungCommand {
     SperrungCommand::ReceiveSperrung {
+        document_number: "ORD-1".into(),
+        content_digest: "digest".into(),
         pid: pid(17115),
         sender: lf_mp_id(),
         receiver: nb_mp_id(),
@@ -132,14 +152,17 @@ async fn nb_happy_path_ausgefuehrt() {
         .expect("receive");
 
     p.run(
-        SperrungCommand::BestaetigueSperrung {
-            durchgefuehrt: true,
-            reason: None,
+        SperrungCommand::RecordFieldOutcome {
+            outcome: mako_gpke::sperrung::FieldOutcome::Executed {
+                completed_at: time::macros::datetime!(2026-10-02 12:00 UTC),
+                code: "A07".into(),
+                note: None,
+            },
         },
         RunOptions::system(),
     )
     .await
-    .expect("BestaetigueSperrung must succeed from ValidationPassed");
+    .expect("RecordFieldOutcome must succeed from ValidationPassed");
 
     let state = p.state().await.expect("state");
     assert!(
@@ -159,14 +182,16 @@ async fn nb_bestaetige_nicht_durchgefuehrt_transitions_to_rejected() {
         .expect("receive");
 
     p.run(
-        SperrungCommand::BestaetigueSperrung {
-            durchgefuehrt: false,
-            reason: Some("Zähler nicht zugänglich".to_owned()),
+        SperrungCommand::RecordFieldOutcome {
+            outcome: mako_gpke::sperrung::FieldOutcome::Failed {
+                code: "A01".into(),
+                reason: "Zähler nicht zugänglich".to_owned(),
+            },
         },
         RunOptions::system(),
     )
     .await
-    .expect("BestaetigueSperrung (nicht durchgeführt) must succeed");
+    .expect("RecordFieldOutcome (nicht durchgeführt) must succeed");
 
     let state = p.state().await.expect("state");
     assert!(
@@ -223,7 +248,7 @@ async fn nb_receive_msb_antwort_bestaetigung_not_yet_terminal() {
     .await
     .expect("ReceiveMsbAntwort must succeed from ValidationPassed");
 
-    // After MSB confirms, NB still needs to explicitly BestaetigueSperrung
+    // The MSB response cannot attest to physical execution.
     let state = p.state().await.expect("state");
     assert!(
         !state.is_terminal(),
@@ -268,6 +293,8 @@ async fn nb_domain_data_preserved_in_validation_passed() {
 
     p.run(
         SperrungCommand::ReceiveSperrung {
+            document_number: "ORD-1".into(),
+            content_digest: "digest".into(),
             pid: pid(17115),
             sender: sender.clone(),
             receiver: nb_mp_id(),
@@ -299,6 +326,8 @@ async fn nb_receive_entsperrauftrag_valid() {
 
     p.run(
         SperrungCommand::ReceiveSperrung {
+            document_number: "ORD-1".into(),
+            content_digest: "digest".into(),
             pid: pid(17117),
             sender: lf_mp_id(),
             receiver: nb_mp_id(),
@@ -329,7 +358,9 @@ async fn lf_initiate_sperrauftrag_transitions_to_auftrag_gesendet() {
 
     p.run(
         SperrungLfCommand::InitiateSperrung {
-            pid: pid(17115),
+            issued_at: time::macros::datetime!(2027-01-01 09:00 UTC),
+            lf_mp_id: lf_mp_id(),
+            instruction: supplier_instruction(false),
             nb_mp_id: nb_mp_id(),
             location_id: malo(),
             message_ref: msg("LF-SPERR-002"),
@@ -353,7 +384,9 @@ async fn lf_initiate_entsperrauftrag_transitions_to_auftrag_gesendet() {
 
     p.run(
         SperrungLfCommand::InitiateSperrung {
-            pid: pid(17117),
+            issued_at: time::macros::datetime!(2027-01-01 09:00 UTC),
+            lf_mp_id: lf_mp_id(),
+            instruction: supplier_instruction(true),
             nb_mp_id: nb_mp_id(),
             location_id: malo(),
             message_ref: msg("LF-ENTSPERR-002"),
@@ -377,7 +410,9 @@ async fn lf_happy_path_auftrag_bestaetigt_then_ausgefuehrt() {
 
     p.run(
         SperrungLfCommand::InitiateSperrung {
-            pid: pid(17115),
+            issued_at: time::macros::datetime!(2027-01-01 09:00 UTC),
+            lf_mp_id: lf_mp_id(),
+            instruction: supplier_instruction(false),
             nb_mp_id: nb_mp_id(),
             location_id: malo(),
             message_ref: msg("LF-SPERR-003"),
@@ -410,6 +445,12 @@ async fn lf_happy_path_auftrag_bestaetigt_then_ausgefuehrt() {
     // NB sends IFTSTA 21039 (Sperrung executed)
     p.run(
         SperrungLfCommand::ReceiveIftsta {
+            document_at: time::macros::datetime!(2027-01-11 09:00 UTC),
+            outcome_at: time::macros::datetime!(2027-01-11 09:00 UTC),
+            receiver: lf_mp_id(),
+            location_id: malo(),
+            order_pid: pid(17115),
+            outcome: mako_gpke::sperrung_lf::ExecutionStatus::Executed,
             pid: pid(21039),
             message_ref: msg("NB-IFTSTA-001"),
             sender: nb_mp_id(),
@@ -434,7 +475,9 @@ async fn lf_rejection_transitions_to_ordrsp_abgelehnt() {
 
     p.run(
         SperrungLfCommand::InitiateSperrung {
-            pid: pid(17115),
+            issued_at: time::macros::datetime!(2027-01-01 09:00 UTC),
+            lf_mp_id: lf_mp_id(),
+            instruction: supplier_instruction(false),
             nb_mp_id: nb_mp_id(),
             location_id: malo(),
             message_ref: msg("LF-SPERR-004"),
@@ -472,7 +515,9 @@ async fn lf_stornierung_before_ordrsp() {
 
     p.run(
         SperrungLfCommand::InitiateSperrung {
-            pid: pid(17115),
+            issued_at: time::macros::datetime!(2027-01-01 09:00 UTC),
+            lf_mp_id: lf_mp_id(),
+            instruction: supplier_instruction(false),
             nb_mp_id: nb_mp_id(),
             location_id: malo(),
             message_ref: msg("LF-SPERR-005"),
@@ -505,7 +550,9 @@ async fn lf_stornierung_accepted_path() {
 
     p.run(
         SperrungLfCommand::InitiateSperrung {
-            pid: pid(17115),
+            issued_at: time::macros::datetime!(2027-01-01 09:00 UTC),
+            lf_mp_id: lf_mp_id(),
+            instruction: supplier_instruction(false),
             nb_mp_id: nb_mp_id(),
             location_id: malo(),
             message_ref: msg("LF-SPERR-006"),
@@ -553,7 +600,9 @@ async fn lf_timeout_is_a_frist_breach() {
 
     p.run(
         SperrungLfCommand::InitiateSperrung {
-            pid: pid(17115),
+            issued_at: time::macros::datetime!(2027-01-01 09:00 UTC),
+            lf_mp_id: lf_mp_id(),
+            instruction: supplier_instruction(false),
             nb_mp_id: nb_mp_id(),
             location_id: malo(),
             message_ref: msg("LF-SPERR-007"),
@@ -629,7 +678,9 @@ fn the_sperrauftrag_and_its_stornierung_read_back_typed() {
     let out = GpkeSperrungLfWorkflow::handle(
         &SperrungLfState::New,
         SperrungLfCommand::InitiateSperrung {
-            pid: pid(17115),
+            issued_at: time::macros::datetime!(2027-01-01 09:00 UTC),
+            lf_mp_id: lf_mp_id(),
+            instruction: supplier_instruction(false),
             nb_mp_id: nb_mp_id(),
             location_id: malo(),
             message_ref: msg("LF-SPERR-T"),

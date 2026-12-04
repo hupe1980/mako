@@ -150,5 +150,5 @@
       "additionalProperties": false
     }
   },
-  "$id": "https://hupe1980.github.io/mako/schemas/events/de.mako.sperr.auftrag.eingegangen.json"
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.sperr.auftrag.eingegangen.json"
 }

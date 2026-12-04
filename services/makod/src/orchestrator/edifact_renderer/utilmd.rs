@@ -32,7 +32,7 @@ use super::*;
 /// | `antwort_codeliste` | no   | `STS+E01` DE 1131, the **Codeliste** the code comes from (`E_0622`, `S_0090`, `G_0051`, …) |
 /// | `bemerkung`     | no       | `FTX+ACB` free text (mandatory alongside a catch-all Ablehnungscode) |
 /// | `bilanzkreis`   | on 55001/55014/55608, 44001 | Strom: `SG8 SEQ+Z79` Produktpaket · Gas: `SG10 CCI+Z19` — its own slot, never `bemerkung` |
-/// | `tranchengroesse` | **on `ZW2`** | `SG8 SEQ+Z79` Produkt `9991000002090` — a bare string is the prozentuale Aufteilung, `{art, wert}` names one of the other two |
+/// | `tranchengroesse` | **on `ZW2`** | `SG8 SEQ+Z79` Produkt `9991000002090`. A bare string is a percentage. A named property carries its applicable value (Codeliste der Konfigurationen 1.4, ch. 6.1.1, pp. 45–46). |
 /// | `document_code` | no       | `BGM` DE 1001, when the Anwendungsfall fixes one other than `E01` |
 /// | `lokationstyp`  | no       | `SG5 LOC` DE 3227 — `Z21` Tranche, Gas `172` Meldepunkt; defaults to the PID's own object |
 /// | `beteiligte_marktpartner` | on 55036/55038, 44036/44038 | `SG12 NAD+VY` — every Altlieferant, or the auslösender Marktpartner |
@@ -72,6 +72,10 @@ pub(super) fn render_utilmd(
 ) -> Result<RenderedInterchange, RenderError> {
     use edi_energy::utilmd_codes::{AntwortStatus, Transaktionsgrund, ergaenzung};
 
+    if p["pid"] == 55_607 && p.get("nachricht").is_some() {
+        let m: mako_engine::payload::GenerationAssignmentPayload = typed_payload(p)?;
+        return finish_interchange(Ok(m.nachricht.into_bytes()), &m.sender, &m.receiver, msg);
+    }
     let mt = "UTILMD";
     let u: UtilmdPayload = typed_payload(p)?;
     let pid = u.pid;
@@ -112,12 +116,22 @@ pub(super) fn render_utilmd(
     // at all — the ZP-Lifecycle Anfragen and their answers carry only
     // `mabis_zaehlpunkt`. Requiring a MaLo there refuses the whole message, and
     // a UTILMD that does not render is raw JSON on the AS4 leg.
+    let modell_2_refusal = matches!(pid, 55239 | 55241 | 55243)
+        && u.antwort_codeliste
+            .as_deref()
+            .zip(u.antwort_code.as_deref())
+            .and_then(|(tree, code)| mako_pruefung::emob::codes::lookup(tree, code))
+            .and_then(|entry| entry.ist_zustimmung())
+            == Some(false);
     let location_id = match named_location {
         Some(id) if !id.is_empty() => Some(id),
         _ => match u.mabis_zaehlpunkt.as_deref() {
             Some(zp) if !zp.is_empty() => Some(zp),
             // Stammdaten carried whole name their own Lokationen.
-            _ if utilmd_requires_sg5_loc(&release, pid) && u.stammdaten.lokationen.is_empty() => {
+            _ if !modell_2_refusal
+                && utilmd_requires_sg5_loc(&release, pid)
+                && u.stammdaten.lokationen.is_empty() =>
+            {
                 return Err(RenderError::MissingField {
                     message_type: mt.into(),
                     field: format!("{location_id_key} or mabis_zaehlpunkt").into(),
@@ -143,7 +157,7 @@ pub(super) fn render_utilmd(
         .filter(|q| !q.is_empty())
         .unwrap_or_else(|| utilmd_dtm_qualifier(pid));
     let carries_process_date = utilmd_carries_sg4_date(&release, pid, dtm_qualifier);
-    let process_date = if carries_process_date {
+    let process_date = if carries_process_date && !modell_2_refusal {
         Some(
             u.process_date
                 .as_deref()
@@ -203,6 +217,9 @@ pub(super) fn render_utilmd(
         .receiver(receiver)
         .pruefidentifikator(edifact_pid)
         .message_ref(message_ref.clone());
+    if let Some(number) = &u.document_number {
+        builder = builder.document_number(number);
+    }
 
     // `BGM` DE 1001. `E01` „Anmeldungen" is the default and the right code for
     // most Anwendungsfälle; the ones that end or cancel an assignment are `E02`
@@ -281,6 +298,23 @@ pub(super) fn render_utilmd(
         tx = tx.date(dtm_qualifier, date);
     }
 
+    if let Some(term) = &u.fixed_term {
+        if !matches!(pid, 44_001..=44_003 | 55_001 | 55_002 | 55_608)
+            || !matches!(term.reason.as_str(), "E01" | "E03")
+            || (pid == 55_608 && term.reason != "E03")
+        {
+            return Err(RenderError::MissingField {
+                message_type: mt.into(),
+                field: "bounded supply application or answer with an E01 or E03 end reason".into(),
+            });
+        }
+        if pid != 44_003 {
+            tx = tx.date(
+                edi_energy::utilmd_codes::dtm::ENDE_ZUM,
+                prozessdatum_303(mt, "fixed_term.end", &term.end, sparte)?,
+            );
+        }
+    }
     // The **second** `SG4 DTM`. Both are dates beside the process date, never a
     // replacement for it, and each has its own named field so a payload cannot
     // state a Vertragsbeginn where the AHB wants a Bilanzierungsbeginn.
@@ -428,7 +462,10 @@ pub(super) fn render_utilmd(
             };
             Transaktionsgrund::new(grund, erg)
         };
-        tx = tx.transaktionsgrund(t);
+        tx = tx.transaktionsgrund(match &u.fixed_term {
+            Some(term) => t.befristet(&term.reason),
+            None => t,
+        });
     }
 
     // `SG4 STS+E01` — the Prüfschritt code and the Codeliste it comes from.
@@ -516,7 +553,7 @@ pub(super) fn render_utilmd(
             _ if is_tranchenbildung(&u) => {
                 tx.produktpaket(edi_energy::utilmd_codes::Produktpaket::tranchenbildung(
                     bilanzkreis,
-                    &tranchengroesse(&u, pid)?,
+                    &tranchengroesse(&u, &release, pid)?,
                 ))
             }
             _ => {
@@ -853,6 +890,9 @@ fn render_utilmd_liste(
         .message_ref(message_ref)
         // `BGM+Z05` — every Clearingliste and every answer to one.
         .document_code(edi_energy::utilmd_codes::BGM_CLEARINGLISTE);
+    if let Some(number) = &u.document_number {
+        builder = builder.document_number(number);
+    }
     if let Some(dd) = u.document_date.as_deref() {
         builder = builder.document_date(dokumentdatum_303("UTILMD", dd)?);
     }
@@ -1350,53 +1390,45 @@ fn is_tranchenbildung(u: &UtilmdPayload) -> bool {
 /// Aufteilungsfaktor and the Technische-Ressourcen lists are the exception to.
 fn tranchengroesse(
     u: &UtilmdPayload,
+    release: &edi_energy::Release,
     pid: u32,
 ) -> Result<edi_energy::utilmd_codes::Tranchengroesse, RenderError> {
     use edi_energy::utilmd_codes::Tranchengroesse;
 
-    let missing = || RenderError::MissingField {
+    let invalid = |reason: &str| RenderError::MissingField {
         message_type: "UTILMD".into(),
-        field: "tranchengroesse".into(),
+        field: format!("tranchengroesse on PID {pid}: {reason}").into(),
     };
-    // A bare string is the prozentuale Aufteilung, which is what an LF sending
-    // a percentage would write; the object form names the Eigenschaft.
-    let (art, wert) = match u.tranchengroesse.as_ref().ok_or_else(missing)? {
-        TranchenPayload::Prozent(s) => ("prozent", s.as_str()),
+    let (art, value) = match u
+        .tranchengroesse
+        .as_ref()
+        .ok_or_else(|| invalid("required for ZW2"))?
+    {
+        TranchenPayload::Prozent(s) => ("prozent", Some(s.as_str())),
         TranchenPayload::Eigenschaft { art, wert } => {
-            (art.as_deref().unwrap_or("prozent"), wert.as_str())
+            (art.as_deref().unwrap_or("prozent"), wert.as_deref())
         }
     };
-    if wert.is_empty() {
-        return Err(missing());
-    }
-    match art {
-        "prozent" => {
-            // `[914] ∧ [930] ∧ [955]` — > 0, at most two decimals, < 100. A
-            // share outside that is not a Tranche the NB can apply, and the
-            // Prüfschablone cannot see it: the bounds live in the Codeliste.
-            if !edi_energy::utilmd_codes::is_valid_prozent_wert(wert) {
-                return Err(RenderError::MissingField {
-                    message_type: "UTILMD".into(),
-                    field: format!(
-                        "tranchengroesse.wert {wert:?} on PID {pid}: the prozentuale \
-                         Aufteilung must be > 0, < 100 and carry at most two decimals \
-                         (Codeliste der Konfigurationen 1.4 Kap. 6.1.1)"
-                    )
-                    .into(),
-                });
-            }
-            Ok(Tranchengroesse::prozent(wert))
+    match (art, value) {
+        ("prozent", Some(v)) if edi_energy::utilmd_codes::is_valid_prozent_wert(v) => {
+            Ok(Tranchengroesse::prozent(v))
         }
-        "aufteilungsfaktor" => Ok(Tranchengroesse::aufteilungsfaktor(wert)),
-        "technische_ressourcen" => Ok(Tranchengroesse::technische_ressourcen(wert)),
-        other => Err(RenderError::MissingField {
-            message_type: "UTILMD".into(),
-            field: format!(
-                "tranchengroesse.art {other:?}: the Codeliste publishes \
-                 \"prozent\", \"aufteilungsfaktor\" and \"technische_ressourcen\""
-            )
-            .into(),
-        }),
+        ("prozent", _) => Err(invalid(
+            "wert must be greater than zero, below 100 and have at most two decimal places",
+        )),
+        ("aufteilungsfaktor", None) => Ok(Tranchengroesse::aufteilungsfaktor()),
+        ("aufteilungsfaktor", Some(_)) => Err(invalid("omit wert for aufteilungsfaktor")),
+        ("technische_ressourcen", _) if release.as_str() != "S2.2" => {
+            Err(invalid("technische_ressourcen requires UTILMD S2.2"))
+        }
+        ("technische_ressourcen", value) => {
+            let id = rubo4e::identifiers::TrId::new(value.unwrap_or_default())
+                .map_err(|_| invalid("wert must be one TR-ID"))?;
+            Ok(Tranchengroesse::technische_ressourcen(&id))
+        }
+        _ => Err(invalid(
+            "art must be prozent, aufteilungsfaktor or technische_ressourcen",
+        )),
     }
 }
 

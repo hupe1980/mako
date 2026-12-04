@@ -67,6 +67,87 @@ fn mp(s: &str) -> MarktpartnerCode {
     MarktpartnerCode::new(s)
 }
 
+#[test]
+fn an_offer_names_the_exact_request_parties_and_meldepunkt_on_every_level() {
+    for (level, location) in [
+        (Lokationsebene::Marktlokation, "51238696012"),
+        (
+            Lokationsebene::Messlokation,
+            "DE0001234567890123456789012345678",
+        ),
+        (Lokationsebene::Netzlokation, "E0000000001"),
+        (Lokationsebene::Tranche, "51238696781"),
+    ] {
+        let product = mako_wim::esa::BACKEND_PRODUKTE
+            .iter()
+            .find(|p| p.ebene == level)
+            .unwrap();
+        let mut start = werteanfrage();
+        if let C::SendWerteanfrage {
+            ebene,
+            lokations_id,
+            gegenstand,
+            message_ref,
+            ..
+        } = &mut start
+        {
+            *ebene = level;
+            *lokations_id = location.into();
+            gegenstand.messprodukt = product.code.into();
+            *message_ref = mref("UNH-35003");
+        }
+        let (asked, output) = step(&S::default(), start).unwrap();
+        assert_eq!(output.outbox[0].payload["message_ref"], "UNH-35003");
+        assert_eq!(output.outbox[0].payload["document_id"], "ESA-WA-1");
+        let answer = |request| C::ReceiveAngebot {
+            request,
+            document_number: "OFFER-BGM".into(),
+            message_ref: mref("UNH-15003"),
+            angebot: angebot(),
+            fruehester_start: None,
+            bindungsfrist: datetime!(2099-01-01 00:00 UTC),
+        };
+        let request = mako_wim::esa_wertebestellung::QuotedRequest {
+            location: location.into(),
+            ..original_request()
+        };
+        for wrong in [
+            mako_wim::esa_wertebestellung::QuotedRequest {
+                document: "UNH-35003".into(),
+                ..request.clone()
+            },
+            mako_wim::esa_wertebestellung::QuotedRequest {
+                location: "other".into(),
+                ..request.clone()
+            },
+            mako_wim::esa_wertebestellung::QuotedRequest {
+                esa: request.msb.clone(),
+                ..request.clone()
+            },
+            mako_wim::esa_wertebestellung::QuotedRequest {
+                msb: request.esa.clone(),
+                ..request.clone()
+            },
+        ] {
+            assert!(step(&asked, answer(wrong)).is_err())
+        }
+        let (offered, _) = step(&asked, answer(request)).unwrap();
+        assert_eq!(
+            offered.data().unwrap().angebot_ref.as_deref(),
+            Some("OFFER-BGM")
+        );
+    }
+}
+
+fn original_request() -> mako_wim::esa_wertebestellung::QuotedRequest {
+    mako_wim::esa_wertebestellung::QuotedRequest {
+        esa: mp("9905550000005"),
+        msb: mp("9900357000004"),
+        location: "51238696012".into(),
+        document: "ESA-WA-1".into(),
+    }
+}
+
 fn werteanfrage() -> C {
     C::SendWerteanfrage {
         gesendet_am: JETZT,
@@ -75,6 +156,7 @@ fn werteanfrage() -> C {
         msb: mp("9900357000004"),
         ebene: Lokationsebene::Marktlokation,
         lokations_id: "51238696012".to_owned(),
+        document_number: "ESA-WA-1".to_owned(),
         message_ref: mref("ESA-WA-1"),
         ansprechpartner: mako_wim::esa_wertebestellung::Ansprechpartner {
             name: "Messservice".into(),
@@ -108,8 +190,10 @@ fn beliefert() -> S {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            request: original_request(),
             angebot: angebot(),
             fruehester_start: None,
+            document_number: "QUO-1".to_owned(),
             message_ref: mref("QUO-1"),
             bindungsfrist: datetime!(2099-01-01 00:00 UTC),
         },
@@ -191,8 +275,10 @@ fn bestellung_emits_orders_17007() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            request: original_request(),
             angebot: angebot(),
             fruehester_start: None,
+            document_number: "QUO-1".to_owned(),
             message_ref: mref("QUO-1"),
             bindungsfrist: datetime!(2099-01-01 00:00 UTC),
         },
@@ -226,8 +312,10 @@ fn ordering_after_the_bindungsfrist_is_refused() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            request: original_request(),
             angebot: angebot(),
             fruehester_start: None,
+            document_number: "QUO-1".to_owned(),
             message_ref: mref("QUO-1"),
             bindungsfrist: datetime!(2000-01-01 00:00 UTC),
         },
@@ -326,8 +414,10 @@ fn a_rejected_bestellung_ends_the_process() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            request: original_request(),
             angebot: angebot(),
             fruehester_start: None,
+            document_number: "QUO-1".to_owned(),
             message_ref: mref("QUO-1"),
             bindungsfrist: datetime!(2099-01-01 00:00 UTC),
         },
@@ -403,8 +493,10 @@ fn a_missed_angebot_window_leaves_the_anfrage_open() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            request: original_request(),
             angebot: angebot(),
             fruehester_start: None,
+            document_number: "QUO-LATE".to_owned(),
             message_ref: mref("QUO-LATE"),
             bindungsfrist: datetime!(2099-01-01 00:00 UTC),
         },
@@ -423,6 +515,8 @@ fn an_anfrage_ablehnung_ends_the_process() {
     let (s, _) = step(
         &s,
         C::ReceiveAnfrageAblehnung {
+            request: original_request(),
+            document_number: "OFFER-DECLINED".into(),
             message_ref: mref("QUO-REJ"),
             reason: Some("Messprodukt nicht lieferbar".to_owned()),
         },
@@ -473,8 +567,10 @@ fn bestellung_references_the_angebot_and_carries_no_location() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            request: original_request(),
             angebot: angebot(),
             fruehester_start: None,
+            document_number: "QUO-77".to_owned(),
             message_ref: mref("QUO-77"),
             bindungsfrist: datetime!(2099-01-01 00:00 UTC),
         },
@@ -669,8 +765,10 @@ fn an_unpriced_quotes_is_not_an_angebot() {
     let err = W::handle(
         &s,
         C::ReceiveAngebot {
+            request: original_request(),
             angebot: Box::default(),
             fruehester_start: None,
+            document_number: "QUO-LEER".to_owned(),
             message_ref: mref("QUO-LEER"),
             bindungsfrist: datetime!(2099-01-01 00:00 UTC),
         },
@@ -685,6 +783,8 @@ fn an_unpriced_quotes_is_not_an_angebot() {
     let (s, _) = step(
         &s,
         C::ReceiveAnfrageAblehnung {
+            request: original_request(),
+            document_number: "OFFER-DECLINED".into(),
             message_ref: mref("QUO-LEER"),
             reason: Some("Gerätetechnik misst die angeforderten Werte nicht".to_owned()),
         },
@@ -706,8 +806,10 @@ fn a_lapsed_bindungsfrist_releases_the_business_key() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            request: original_request(),
             angebot: angebot(),
             fruehester_start: None,
+            document_number: "QUO-1".to_owned(),
             message_ref: mref("QUO-1"),
             bindungsfrist: datetime!(2000-01-01 00:00 UTC),
         },
@@ -751,8 +853,10 @@ fn a_missed_ordrsp_window_does_not_void_an_authorised_delivery() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            request: original_request(),
             angebot: angebot(),
             fruehester_start: None,
+            document_number: "QUO-1".to_owned(),
             message_ref: mref("QUO-1"),
             bindungsfrist: datetime!(2099-01-01 00:00 UTC),
         },
@@ -839,6 +943,7 @@ fn a_one_shot_is_stornierbar_not_abbestellbar() {
         msb: mp("9900357000004"),
         ebene: Lokationsebene::Marktlokation,
         lokations_id: "51238696012".to_owned(),
+        document_number: "ESA-WA-1".to_owned(),
         message_ref: mref("ESA-WA-1"),
         ansprechpartner: mako_wim::esa_wertebestellung::Ansprechpartner {
             name: "Messservice".into(),
@@ -849,8 +954,10 @@ fn a_one_shot_is_stornierbar_not_abbestellbar() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            request: original_request(),
             angebot: angebot(),
             fruehester_start: None,
+            document_number: "QUO-1".to_owned(),
             message_ref: mref("QUO-1"),
             bindungsfrist: datetime!(2099-01-01 00:00 UTC),
         },
@@ -906,9 +1013,11 @@ fn the_bestellung_honours_the_offered_earliest_start() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            request: original_request(),
             angebot: angebot(),
             // Later than the 2026-03-01 Wunschtermin.
             fruehester_start: Some(datetime!(2026-05-15 00:00 UTC)),
+            document_number: "QUO-1".to_owned(),
             message_ref: mref("QUO-1"),
             bindungsfrist: datetime!(2099-01-01 00:00 UTC),
         },
@@ -938,8 +1047,10 @@ fn an_earlier_offered_start_does_not_move_the_wunschtermin() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            request: original_request(),
             angebot: angebot(),
             fruehester_start: Some(datetime!(2026-01-01 00:00 UTC)),
+            document_number: "QUO-1".to_owned(),
             message_ref: mref("QUO-1"),
             bindungsfrist: datetime!(2099-01-01 00:00 UTC),
         },
@@ -970,8 +1081,10 @@ fn a_refusal_carries_its_published_antwortcode() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            request: original_request(),
             angebot: angebot(),
             fruehester_start: None,
+            document_number: "QUO-1".to_owned(),
             message_ref: mref("QUO-1"),
             bindungsfrist: datetime!(2099-01-01 00:00 UTC),
         },
@@ -1014,8 +1127,10 @@ fn an_answer_whose_cluster_contradicts_its_pid_is_recorded() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            request: original_request(),
             angebot: angebot(),
             fruehester_start: None,
+            document_number: "QUO-1".to_owned(),
             message_ref: mref("QUO-1"),
             bindungsfrist: datetime!(2099-01-01 00:00 UTC),
         },

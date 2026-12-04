@@ -351,10 +351,12 @@ Allgemeine Festlegungen 6.1d Kap. 6.8.5 prints `X ([951] [503] ∧ [505]) ∨
 `∨` admits either and `∧` demands both, while the Voraussetzungen and Hinweise
 beside them impose no format of their own.
 
-Two checks use the context of a field.
+Some formats depend on other fields in the message.
 
+- In UTILMD Strom S2.1 and S2.2, `[39]` decides whether a product needs a value and `[40]` checks its format. Both use the product in the current SG8 and, for a Tranche, the property in the current SG10. A Bilanzkreis allows up to 17 characters. A percentage must exceed zero, stay below 100 and have at most two decimal places. S2.2 also checks a technical-resource allocation as a TR-ID. [BDEW Codeliste der Konfigurationen 1.3c, ch. 6.1.1, pp. 46–47](https://www.bdew-mako.de/api/downloadFile/12001) · [Edition 1.4, ch. 6.1.1, pp. 45–46](https://www.bundesnetzagentur.de/DE/Beschlusskammern/BK06/BK6_83_Zug_Mess/835_mitteilungen_datenformate/Mitteilung_56/Anlagen/Codeliste-Konfigurationen_1_4_20260401.pdf?__blob=publicationFile&v=2)
 - `[911]` compares the position with its ordinal in the message. PRICAT line numbering continues across price groups. IFTSTA counts consignments and equipment separately. Each finding points to the incorrect field and gives the expected number. [PRICAT MIG 2.1, SG17 and SG36 LIN, pp. 18 and 27](https://www.bdew-mako.de/api/downloadFile/12206) · [IFTSTA MIG 2.1, CNI and EQD, pp. 14 and 25](https://www.bdew-mako.de/api/downloadFile/12166)
-- `[941]` on PRICAT line items checks the price sheet’s use of the article number. For PID 27001 only the MaBiS column applies. For PID 27002 the BGM code and, for Z32, the validity start select the applicable number or identifier. The historic branch ends at midnight on 1 January 2024 in Berlin. [PRICAT AHB 2.0f, ch. 5.1, p. 11](https://www.bdew-mako.de/api/downloadFile/12015) · [PRICAT AHB 2.1, ch. 4.1, p. 10](https://www.bdew-mako.de/api/downloadFile/12203) · [BDEW Codeliste Artikelnummern und Artikel-ID 5.6, ch. 2, pp. 5–10](https://www.bdew-mako.de/api/downloadFile/11908)
+- `[941]` on PRICAT line items checks the price sheet’s use of the article number. For PID 27001 only the MaBiS column applies. For PID 27002 the BGM code and, for Z32, the validity start select the applicable number or identifier. The historic branch ends at midnight on 1 January 2024 in Berlin. On the MaBiS and historic H branches, a malformed article number fails even without list 5.6. Without the list, a number with a valid check digit gets a missing-edition advisory. [PRICAT AHB 2.0f, ch. 5.1, p. 11](https://www.bdew-mako.de/api/downloadFile/12015) · [PRICAT AHB 2.1, ch. 4.1, p. 10](https://www.bdew-mako.de/api/downloadFile/12203) · [BDEW Codeliste Artikelnummern und Artikel-ID 5.6, ch. 2, pp. 5–10](https://www.bdew-mako.de/api/downloadFile/11908)
+- For a modern Z32 price sheet (27002), [45] checks each metering article against the LF or NB table at the sheet’s DTM+157 start. The start must fall at German midnight [UB1]. Only an LF row restricted to gMSB or wMSB needs the sender's capacity for this service. The SDK accepts verified capacity in `PartnerContext::sender_msb_capacity`. In makod, the party directory supplies roles and sectors. A restricted row whose decision still depends on sender capacity produces an advisory. A wrong recipient, excluded sender or expired row identifies LIN DE 7140. [Article catalogue 5.6, ch. 3.5, pp. 53–56](https://www.bdew-mako.de/api/downloadFile/11908) · [PRICAT AHB 2.1, ch. 4.1, pp. 8, 10 and correction 26992](https://www.bdew-mako.de/api/downloadFile/12203)
 
 For `[952]`, send the 14-character device number without label spaces, for example `7ELS9636042229`. The check covers the sector, manufacturer code, production block and serial number. [UTILMD Strom MIG S2.2, SG10 CAV, p. 351](https://www.bdew-mako.de/api/downloadFile/12305) · [DIN 43863-5 implementation guide, ch. 2, pp. 1–4](https://netze.estw.de/erlangenGips/Erlangen/__attic__20210120_155237__estw1.de/Kopfnavigation/Netze/Messwesen/Messwesen/Herstelleruebergreifende-Identifikationsnummer-fuer-Messeinrichtungen.pdf)
 
@@ -472,9 +474,16 @@ stands for any one character.
 **A clause that names a data element is about that element.** Reading it as the
 segment around it answers a different question and fires for messages the element
 never selected, so where the element cannot be read the answer is
-`Truth::Unknown` — which is never a ground for rejection. What is left unread is
-one shape: a **join** between two places, „Wenn zwei SG8 SEQ+Z45 mit derselben
-Zeitraum-ID im DE1050 …".
+`Truth::Unknown` — which is never a ground for rejection. An unresolved receiver-checkable condition produces an `Info` finding ending in
+`-CONDITION-UNKNOWN`. Its JSON `conditionCauses` groups the condition numbers by
+`unreadable` (profile text or expression), `missing_context` (party role, Sparte or metering operator capacity),
+`missing_code_list` (the required edition is unavailable),
+`missing_code_list_row` (the code has no reviewed row in that edition), or
+`undetermined` (the message leaves the condition open). The browser shows the
+reason and the cited AHB text where available. A decisive alternative suppresses
+the note. Makod logs the affected condition numbers once per routed message when partner facts are missing. These findings leave the sender and receiver verdicts unchanged.
+
+PARTIN [2], UTILMD Strom and Gas [268], and ORDRSP [40] look up the country in the same NAD address. A marked country such as `DE` or `GB` requires a postcode (DE 3251). The unmarked countries `MD`, `ME` and `MK` leave it optional where the AHB also permits it when supplied. An unlisted code leaves the condition undecided. [BDEW European country codes 1.0, consolidated 30 March 2023, ch. 1, pp. 3–4](https://www.bdew-mako.de/api/downloadFile/8856) · [ORDRSP AHB 1.1b, ch. 4.10, p. 48](https://www.bdew-mako.de/api/downloadFile/12190#page=48)
 
 A Paket citation such as `[2P0..1]` is a macro (Kap. 6.9.1): `2P` stands for the
 Paketvoraussetzung the AHB's Paketübersicht prints, an expression of the same

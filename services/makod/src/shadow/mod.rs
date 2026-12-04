@@ -163,8 +163,10 @@ impl As4Sender for Capture {
                         &self.platform,
                         &wire.bytes,
                         &self.parties,
+                        None,
                         crate::edifact_renderer::outbound_profile_date(msg, self.day),
                     )
+                    .await
                     .is_ok();
                     let kind = if valid { "edifact" } else { "refused" };
                     json!({"kind": kind, "wire": STANDARD.encode(wire.bytes)})

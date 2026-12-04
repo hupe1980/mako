@@ -18,5 +18,5 @@
   "required": [
     "vertrag_id"
   ],
-  "$id": "https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.preisgarantie-hinterlegt.json"
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.preisgarantie-hinterlegt.json"
 }

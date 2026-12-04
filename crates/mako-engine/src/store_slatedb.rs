@@ -708,21 +708,10 @@ impl SlateDbStore {
             .await
             .map_err(to_store_err)?;
 
-        if let Some(c) = receipt {
-            validate_correlation_tag(&c.tag)?;
-            let prefix = ci_tag_prefix(c.tenant_id, &c.tag);
-            let mut existing = txn
-                .scan_prefix(prefix.as_bytes(), ..)
-                .await
-                .map_err(to_registry_err)?;
-            if existing.next().await.map_err(to_registry_err)?.is_some() {
-                return Ok(());
-            }
-            let key = ci_key(c.tenant_id, &c.tag, c.process_id);
-            let value = serde_json::to_vec(&c.identity)
-                .map_err(|e| EngineError::registry(e.to_string()))?;
-            txn.put(key.as_bytes(), value.as_slice())
-                .map_err(to_registry_err)?;
+        if let Some(c) = receipt
+            && !claim_protocol_receipt(&txn, c).await?
+        {
+            return Ok(());
         }
 
         if !messages.is_empty() {
@@ -1336,6 +1325,28 @@ impl EventStore for SlateDbStore {
 }
 
 // ── AtomicAppend impl ─────────────────────────────────────────────────────────
+
+/// Reserve the receipt in the same transaction as its protocol answer.
+async fn claim_protocol_receipt(
+    txn: &slatedb::DbTransaction,
+    c: &crate::event_store::CorrelationEntry,
+) -> Result<bool, EngineError> {
+    validate_correlation_tag(&c.tag)?;
+    let prefix = ci_tag_prefix(c.tenant_id, &c.tag);
+    let mut existing = txn
+        .scan_prefix(prefix.as_bytes(), ..)
+        .await
+        .map_err(to_registry_err)?;
+    if existing.next().await.map_err(to_registry_err)?.is_some() {
+        return Ok(false);
+    }
+    let key = ci_key(c.tenant_id, &c.tag, c.process_id);
+    let value =
+        serde_json::to_vec(&c.identity).map_err(|e| EngineError::registry(e.to_string()))?;
+    txn.put(key.as_bytes(), value.as_slice())
+        .map_err(to_registry_err)?;
+    Ok(true)
+}
 
 /// Register `deadlines` inside `txn`, keeping the `_count/dl` counter in step.
 async fn write_deadlines_txn(
@@ -2680,6 +2691,8 @@ impl SlateDbDeadLetterSink {
         &self,
         reason: &crate::dead_letter::DeadLetterReason,
         answers: &[crate::outbox::OutboxMessage],
+        deadlines: &[crate::deadline::Deadline],
+        receipt: Option<&crate::event_store::CorrelationEntry>,
     ) -> Result<(), EngineError> {
         const MAX_RETRIES: usize = 4096;
         let (key, id, rejected_at, bytes) = Self::record(reason)?;
@@ -2704,6 +2717,12 @@ impl SlateDbDeadLetterSink {
                 .begin(IsolationLevel::SerializableSnapshot)
                 .await
                 .map_err(|e| EngineError::dead_letter(slatedb_error_kind_str(&e)))?;
+            if let Some(receipt) = receipt
+                && !claim_protocol_receipt(&txn, receipt).await?
+            {
+                return Ok(());
+            }
+            write_deadlines_txn(&txn, deadlines).await?;
             txn.put(key.as_bytes(), &bytes)
                 .map_err(|e| EngineError::dead_letter(slatedb_error_kind_str(&e)))?;
             if !entries.is_empty() {
@@ -2732,15 +2751,17 @@ impl crate::dead_letter::DeadLetterSink for SlateDbDeadLetterSink {
         &'a self,
         reason: &'a crate::dead_letter::DeadLetterReason,
     ) -> crate::dead_letter::RejectFuture<'a> {
-        Box::pin(self.persist(reason, &[]))
+        Box::pin(self.persist(reason, &[], &[], None))
     }
 
     fn reject_answered<'a>(
         &'a self,
         reason: &'a crate::dead_letter::DeadLetterReason,
         answers: &'a [crate::outbox::OutboxMessage],
+        deadlines: &'a [crate::deadline::Deadline],
+        receipt: Option<&'a crate::event_store::CorrelationEntry>,
     ) -> crate::dead_letter::RejectFuture<'a> {
-        Box::pin(self.persist(reason, answers))
+        Box::pin(self.persist(reason, answers, deadlines, receipt))
     }
 }
 
@@ -3113,6 +3134,8 @@ mod tests {
                     context: crate::dead_letter::AuditContext::now(),
                 },
                 std::slice::from_ref(&answer),
+                &[],
+                None,
             )
             .await
             .unwrap();
@@ -3155,6 +3178,9 @@ mod tests {
             verlauf: None,
             antwort: None,
             akteur: crate::envelope::Akteur::System,
+            received_at: None,
+            receipt_key: None,
+            deadlines: Vec::new(),
             intern: false,
         }
     }

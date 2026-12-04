@@ -633,7 +633,7 @@ impl Produkt {
         Self {
             produkt_code: produkt::TRANCHENGROESSE.to_owned(),
             eigenschaft: groesse.eigenschaft.clone(),
-            wert: Some(groesse.wert.clone()),
+            wert: groesse.wert.clone(),
         }
     }
 }
@@ -643,7 +643,7 @@ impl Produkt {
 /// Three Produkteigenschaften share the Produkt-Code `9991000002090` and they
 /// are not interchangeable (Codeliste der Konfigurationen 1.4 Kap. 6.1.1):
 /// a percentage, an Aufteilungsfaktor on a Referenzträger or the installierte
-/// Leistung, and a list of Technische Ressourcen. Only the first is a share
+/// Leistung, and allocation by Technische Ressource. Only the first is a share
 /// `E_0623` Prüfschritte 510–530 can add up, so the Eigenschaft travels with
 /// the value instead of being assumed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -651,7 +651,7 @@ pub struct Tranchengroesse {
     /// `SG10 CAV+ZH9` DE 7110 — the Code der Produkteigenschaft, where stated.
     pub eigenschaft: Option<String>,
     /// `SG10 CAV+ZV4` DE 7110 — the Merkmalswert, verbatim.
-    pub wert: String,
+    pub wert: Option<String>,
 }
 
 impl Tranchengroesse {
@@ -666,29 +666,28 @@ impl Tranchengroesse {
     pub fn prozent(wert: impl Into<String>) -> Self {
         Self {
             eigenschaft: Some(produkt::TRANCHE_PROZENTUALE_AUFTEILUNG.to_owned()),
-            wert: wert.into(),
+            wert: Some(wert.into()),
         }
     }
 
     /// The **Aufteilungsfaktor** form (`9991000003022`) — a factor on a
     /// Referenzträger or the installierte Leistung, not a share.
     #[must_use]
-    pub fn aufteilungsfaktor(wert: impl Into<String>) -> Self {
+    pub fn aufteilungsfaktor() -> Self {
         Self {
             eigenschaft: Some(produkt::TRANCHE_AUFTEILUNGSFAKTOR.to_owned()),
-            wert: wert.into(),
+            wert: None,
         }
     }
 
     /// The **Aufteilung auf Technische Ressourcen** form (`9991000003220`).
     ///
-    /// The Wertedetails name every Technische Ressource to assign, so `wert` is
-    /// a list and not a number.
+    /// One TR-ID fits the CAV (UTILMD Strom MIG S2.2, segment 00083, p. 118).
     #[must_use]
-    pub fn technische_ressourcen(wert: impl Into<String>) -> Self {
+    pub fn technische_ressourcen(id: &rubo4e::identifiers::TrId) -> Self {
         Self {
             eigenschaft: Some(produkt::TRANCHE_AUFTEILUNG_TR.to_owned()),
-            wert: wert.into(),
+            wert: Some(id.to_string()),
         }
     }
 
@@ -702,8 +701,9 @@ impl Tranchengroesse {
     /// carries no decimal arithmetic.
     #[must_use]
     pub fn prozent_wert(&self) -> Option<&str> {
-        (self.eigenschaft.as_deref() == Some(produkt::TRANCHE_PROZENTUALE_AUFTEILUNG))
-            .then_some(self.wert.as_str())
+        self.wert.as_deref().filter(|_| {
+            self.eigenschaft.as_deref() == Some(produkt::TRANCHE_PROZENTUALE_AUFTEILUNG)
+        })
     }
 }
 

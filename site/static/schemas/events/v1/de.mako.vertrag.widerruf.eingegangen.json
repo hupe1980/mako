@@ -1,0 +1,638 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Outcome",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/WiderrufEingegangen"
+    },
+    {
+      "$ref": "#/$defs/OrderChange"
+    },
+    {
+      "$ref": "#/$defs/ProductTransition"
+    },
+    {
+      "$ref": "#/$defs/ProductTransition2"
+    }
+  ],
+  "x-dataschemas": {
+    "order@1": "urn:open-utility-stack:order:1",
+    "product-lifecycle@1": "urn:open-utility-stack:product-lifecycle:1"
+  },
+  "allOf": [
+    {
+      "if": {
+        "not": {
+          "required": [
+            "profile"
+          ]
+        }
+      },
+      "then": {
+        "properties": {
+          "widerruf": {
+            "properties": {
+              "rechtzeitig": {
+                "const": false
+              },
+              "wirkung": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "WiderrufEingegangen": {
+      "type": "object",
+      "properties": {
+        "bestellung_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "bestellreferenz": {
+          "type": "string"
+        },
+        "vertrag_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "widerruf": {
+          "$ref": "#/$defs/Widerruf"
+        }
+      },
+      "required": [
+        "bestellung_id",
+        "bestellreferenz",
+        "widerruf"
+      ]
+    },
+    "Widerruf": {
+      "type": "object",
+      "properties": {
+        "widerruf_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "rechtzeitig": {
+          "type": "boolean"
+        },
+        "frist": {
+          "$ref": "#/$defs/WiderrufTermine"
+        },
+        "wirkung": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lieferende": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date"
+        },
+        "wertersatz_geschuldet": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "eingegangen_am": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "eingangsbestaetigung": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "widerruf_id",
+        "rechtzeitig",
+        "frist",
+        "eingegangen_am",
+        "eingangsbestaetigung"
+      ]
+    },
+    "WiderrufTermine": {
+      "type": "object",
+      "properties": {
+        "beginn": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date"
+        },
+        "ende": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date"
+        },
+        "erloeschen": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date"
+        }
+      }
+    },
+    "OrderChange": {
+      "type": "object",
+      "properties": {
+        "profile": {
+          "type": "string",
+          "const": "order@1"
+        },
+        "client_reference": {
+          "type": "string"
+        },
+        "order": {
+          "$ref": "#/$defs/OrderId"
+        },
+        "state": {
+          "$ref": "#/$defs/OrderState"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OrderItem"
+          }
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OrderReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "extensions": {
+          "$ref": "#/$defs/OrderExtensions"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "profile",
+        "client_reference",
+        "order",
+        "state",
+        "items",
+        "at",
+        "extensions"
+      ]
+    },
+    "OrderId": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "OrderState": {
+      "type": "string",
+      "enum": [
+        "acknowledged",
+        "rejected",
+        "inProgress",
+        "completed",
+        "partial",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "OrderItem": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "const": "add"
+        },
+        "product": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OrderId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/OrderState"
+        },
+        "effective": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EffectiveDate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "action",
+        "state"
+      ],
+      "if": {
+        "properties": {
+          "state": {
+            "const": "completed"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "effective"
+        ]
+      }
+    },
+    "EffectiveDate": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "format": "date"
+        },
+        "zone": {
+          "type": "string",
+          "const": "Europe/Berlin"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "date",
+        "zone"
+      ]
+    },
+    "OrderReason": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ReasonCode"
+        }
+      },
+      "required": [
+        "code"
+      ]
+    },
+    "ReasonCode": {
+      "type": "string",
+      "enum": [
+        "order.refused",
+        "market.rejected",
+        "other",
+        "withdrawn"
+      ]
+    },
+    "OrderExtensions": {
+      "type": "object",
+      "properties": {
+        "de.mako": {
+          "$ref": "#/$defs/NativeFact"
+        },
+        "energy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnergyLocation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "de.mako"
+      ]
+    },
+    "NativeFact": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "bestellung_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "bestellreferenz": {
+          "type": "string"
+        },
+        "vertrag_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "widerruf": {
+          "$ref": "#/$defs/Widerruf"
+        }
+      },
+      "required": [
+        "type",
+        "bestellung_id",
+        "bestellreferenz",
+        "widerruf"
+      ]
+    },
+    "EnergyLocation": {
+      "type": "object",
+      "properties": {
+        "marktlokation": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "marktlokation"
+      ]
+    },
+    "ProductTransition": {
+      "type": "object",
+      "properties": {
+        "profile": {
+          "type": "string",
+          "const": "product-lifecycle@1"
+        },
+        "state": {
+          "type": "string",
+          "const": "cancelled"
+        },
+        "previous_state": {
+          "$ref": "#/$defs/PreviousState"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProductReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "client_reference": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "product": {
+          "$ref": "#/$defs/SupplyProduct"
+        },
+        "effective": {
+          "$ref": "#/$defs/EffectiveDate"
+        },
+        "sector": {
+          "$ref": "#/$defs/SupplySector"
+        },
+        "extensions": {
+          "$ref": "#/$defs/ProductExtensions"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "profile",
+        "state",
+        "previous_state",
+        "product",
+        "effective",
+        "sector",
+        "extensions"
+      ],
+      "if": {
+        "properties": {
+          "state": {
+            "const": "pendingTerminate"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reason"
+        ]
+      }
+    },
+    "PreviousState": {
+      "type": "string",
+      "enum": [
+        "created",
+        "active",
+        "pendingActive",
+        "pendingTerminate"
+      ]
+    },
+    "ProductReason": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ReasonCode2"
+        }
+      },
+      "required": [
+        "code"
+      ]
+    },
+    "ReasonCode2": {
+      "type": "string",
+      "enum": [
+        "terminated-by-customer",
+        "terminated-by-supplier",
+        "withdrawn"
+      ]
+    },
+    "SupplyProduct": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "number": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "\\S"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "number"
+      ]
+    },
+    "SupplySector": {
+      "type": "string",
+      "enum": [
+        "electricity",
+        "gas",
+        "heat",
+        "water",
+        "charging",
+        "other"
+      ]
+    },
+    "ProductExtensions": {
+      "type": "object",
+      "properties": {
+        "de.mako": {
+          "$ref": "#/$defs/NativeFact2"
+        },
+        "energy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnergyLocation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "de.mako"
+      ]
+    },
+    "NativeFact2": {
+      "description": "The order is withdrawn before supply starts.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "$ref": "#/$defs/WiderrufEingegangen"
+    },
+    "ProductTransition2": {
+      "type": "object",
+      "properties": {
+        "profile": {
+          "type": "string",
+          "const": "product-lifecycle@1"
+        },
+        "state": {
+          "type": "string",
+          "const": "pendingTerminate"
+        },
+        "previous_state": {
+          "$ref": "#/$defs/PreviousState"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProductReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "client_reference": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "product": {
+          "$ref": "#/$defs/SupplyProduct"
+        },
+        "effective": {
+          "$ref": "#/$defs/EffectiveDate"
+        },
+        "sector": {
+          "$ref": "#/$defs/SupplySector"
+        },
+        "extensions": {
+          "$ref": "#/$defs/ProductExtensions2"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "profile",
+        "state",
+        "previous_state",
+        "product",
+        "effective",
+        "sector",
+        "extensions"
+      ],
+      "if": {
+        "properties": {
+          "state": {
+            "const": "pendingTerminate"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reason"
+        ]
+      }
+    },
+    "ProductExtensions2": {
+      "type": "object",
+      "properties": {
+        "de.mako": {
+          "$ref": "#/$defs/NativeFact3"
+        },
+        "energy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnergyLocation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "de.mako"
+      ]
+    },
+    "NativeFact3": {
+      "description": "Supply has started and continues until the recorded end date.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "$ref": "#/$defs/WiderrufEingegangen"
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.widerruf.eingegangen.json"
+}

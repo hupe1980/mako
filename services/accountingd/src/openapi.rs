@@ -16,6 +16,7 @@ use crate::handlers;
         title = "accountingd — Customer Account Ledger",
         description = "REST API of the supplier sub-ledger: customer accounts, the Kontokorrent, open items, dunning, SEPA, EEG payouts and payment matching.",
     ),
+    components(schemas(handlers::SepaFormat)),
     tags(
         (name = "accounts", description = "One customer account: balance and Kontokorrent"),
         (name = "books", description = "Tenant-wide books: open items, aging, trial balance, period seals and proofs"),
@@ -78,6 +79,7 @@ pub fn api_router() -> (Router, utoipa::openapi::OpenApi) {
         // ── Dunning ────────────────────────────────────────────────────────────
         .routes(routes!(handlers::escalate_dunning))
         .routes(routes!(handlers::resolve_dunning))
+        .routes(routes!(handlers::confirm_notice_delivery))
         // §41g Abs. 1 S. 2 — the offer of an Abwendungsvereinbarung, recorded
         // separately from its acceptance: a supplier that never offered one
         // was otherwise indistinguishable from one that offered and was
@@ -104,6 +106,7 @@ pub fn api_router() -> (Router, utoipa::openapi::OpenApi) {
         // What a collection run collected, and where each entry stands —
         // the list a reversal is chosen from.
         .routes(routes!(handlers::get_collection_entries))
+        .routes(routes!(handlers::get_sepa_document))
         // pain.002 Payment Status Report — applies to whatever the bank's
         // references point at (pain.001 payouts, pain.008 collections),
         // including the Verification of Payee outcome.

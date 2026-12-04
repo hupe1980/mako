@@ -28,7 +28,7 @@
 //! | ORDCHG | `pid`, `sender`, `receiver`, `korrelation_ref` |
 //! | ORDRSP | `pid` (ESA 19011–19014), `sender`, `receiver`, `korrelation_ref`, `abonnement`, `antwort_code`, `antwort_codeliste`, `document_id`, `document_date`, `message_ref` |
 //! | QUOTES | `pid` (ESA 15003), `sender`, `receiver`, `korrelation_ref`, `bindungsfrist_tage`, `fruehester_start`, `messprodukt`, `artikel_ids`, `preise`, `document_id`, `document_date`, `message_ref` |
-//! | INVOIC | `nachricht` (the message, built and validated at the command), `sender`, `receiver` |
+//! | INVOIC / COMDIS | `nachricht` (the message, built and validated at the command), `sender`, `receiver` |
 //! | REMADV | `sender`, `receiver`, `document_id`, `document_code`, `document_date`, `message_ref` |
 //! | IFTSTA | `pid` (WiM 21042), `sender`, `receiver`, `sts_code`, `korrelation_ref`, `beendigung_zum`, `document_id`, `document_date`, `message_ref` |
 //! | ALOCAT / NOMINT / NOMRES / SSQNOT | `pid`, `validity_period`, `positions` (DVGW; see `dvgw.rs`) — `document`, `sender`, `receiver`, `clearingnummer`, `original_nomination`, `document_number`, `message_ref` optional |
@@ -184,8 +184,9 @@ pub fn render_to_wire_bytes(
         "ORDERS" => render_orders(p, msg, registry),
         "ORDCHG" => render_ordchg(p, msg, registry),
         "ORDRSP" => render_ordrsp(p, msg, registry),
+        "QUOTES" if p.get("nachricht").is_some() => render_validated_message(p, msg, registry),
         "QUOTES" => render_quotes(p, msg, registry),
-        "INVOIC" => render_invoic(p, msg, registry),
+        "INVOIC" | "COMDIS" => render_validated_message(p, msg, registry),
         "REMADV" => render_remadv(p, msg, registry),
         "MSCONS" => render_mscons(p, msg, registry),
         "IFTSTA" => render_iftsta(p, msg, registry),
@@ -1353,12 +1354,16 @@ mod tests {
 
         fn daten(pid: u32) -> Box<Modellwechseldaten> {
             Box::new(Modellwechseldaten {
+                balancing_area: None,
+                ngz: None,
                 malo: mako_engine::types::MaLo::new("51238696012"),
                 sender: mako_engine::types::MarktpartnerCode::new("9900123456789"),
                 receiver: mako_engine::types::MarktpartnerCode::new("9900987654321"),
                 process_date: "20270101".to_owned(),
                 pruefidentifikator: mako_engine::types::Pruefidentifikator::const_new(pid),
-                vorgangsnummer: Some("LPB-0001".to_owned()),
+                vorgangsnummer: "LPB-0001".into(),
+                document_number: "DOC-0001".into(),
+                received_digest: None,
             })
         }
 
@@ -2396,7 +2401,7 @@ mod tests {
         // every conformant Angebot parse as an Ablehnung.
         let angebot = render(serde_json::json!({
             "pid": 15003_u32, "contact": "Service", "contact_comm": "service@example.de", "sender": "9900357000004", "receiver": esa,
-            "location": "51238696781", "bindungsfrist_tage": 14,
+            "location": "51238696781", "bindungsfrist_tage": 14, "fruehester_start": "20260901",
             "korrelation_ref": "ESA-WA-1",
             "messprodukt": "9991000003056",
             "currency": "EUR",
@@ -2405,6 +2410,18 @@ mod tests {
             "preise": [{ "betrag": "0.004500", "art": "Z03", "einheit": "DAY" }],
         }));
         let msg = edi_energy::parse(&angebot).expect("parse angebot");
+        for (qualifier, expected) in [("137", "DTM+137"), ("273", "DTM+273"), ("469", "DTM+469")] {
+            let broken = std::str::from_utf8(&angebot).unwrap().replacen(
+                &format!("DTM+{qualifier}:"),
+                "DTM+999:",
+                1,
+            );
+            let broken = edi_energy::parse(broken.as_bytes()).unwrap();
+            let Err(error) = registry.dispatch(&broken as &dyn std::any::Any, &fv) else {
+                panic!("missing {expected} admitted")
+            };
+            assert!(error.to_string().contains(expected));
+        }
         let cmd = registry
             .dispatch(&msg as &dyn std::any::Any, &fv)
             .expect("dispatch angebot");
@@ -2423,7 +2440,7 @@ mod tests {
         // Ablehnung — no priced position, grounds in `FTX+ACB`.
         let ablehnung = render(serde_json::json!({
             "pid": 15003_u32, "contact": "Service", "contact_comm": "service@example.de", "sender": "9900357000004", "receiver": esa,
-            "location": "51238696781", "reason": "Messprodukt nicht lieferbar",
+            "location": "51238696781", "korrelation_ref":"ESA-WA-1", "reason": "Messprodukt nicht lieferbar",
         }));
         let msg = edi_energy::parse(&ablehnung).expect("parse ablehnung");
         let cmd = registry
@@ -2713,91 +2730,144 @@ mod tests {
         );
     }
 
-    /// CONTRL AHB 1.0 Kap. 3: the Syntaxfehlermeldung is `UCI` DE 0083 = `4`
-    /// carrying a DE 0085 code, the Empfangsbestätigung DE 0083 = `7` carrying
-    /// none. Both halves ship, so both are rendered here.
+    fn recorded_contrl(accepted: bool) -> serde_json::Value {
+        serde_json::json!({
+            "sender": "9900123456789",
+            "receiver": "9900987654321",
+            "original_receiver": "9900123456789",
+            "original_sender_qualifier": "500",
+            "original_receiver_qualifier": "500",
+            "interchange_ref": "IC-4711",
+            "accepted": accepted,
+        })
+    }
+
+    fn contrl_wire(payload: serde_json::Value) -> Result<String, RenderError> {
+        let msg = fake_msg("CONTRL", "9900987654321", payload);
+        let wire = render_to_wire_bytes(&msg, &test_registry("9900123456789"))?;
+        Ok(String::from_utf8(wire.bytes).expect("ASCII"))
+    }
+
     #[test]
-    fn the_contrl_renders_both_ahb_ausprägungen() {
-        let wire = |payload| {
-            let msg = fake_msg("CONTRL", "9900987654321", payload);
-            match render_to_wire_bytes(&msg, &test_registry("9900123456789")) {
-                Ok(rendered) => Some(String::from_utf8(rendered.bytes).expect("UNOC is UTF-8")),
-                // No CONTRL profile active on today's date — nothing to assert.
-                Err(RenderError::NoActiveProfile { .. }) => None,
-                Err(other) => panic!("unexpected error: {other}"),
-            }
+    fn contrl_renders_the_recorded_interchange_verdict() {
+        let receipt = contrl_wire(recorded_contrl(true)).unwrap();
+        assert!(receipt.contains("UCI+IC-4711+9900987654321:500+9900123456789:500+7'"));
+        let mut rejection = recorded_contrl(false);
+        rejection["syntax_error"] = serde_json::json!("25");
+        assert!(contrl_wire(rejection).unwrap().contains("+4+25'"));
+    }
+
+    #[test]
+    fn deferred_contrl_preserves_the_explicit_reply_reference() {
+        let mut payload = recorded_contrl(true);
+        payload["message_ref"] = serde_json::json!("A-123456789012");
+        let wire = contrl_wire(payload.clone()).unwrap();
+        assert!(wire.contains("UNH+A-123456789012+"), "{wire}");
+        assert!(wire.contains("UNT+3+A-123456789012'"), "{wire}");
+
+        for invalid in [
+            serde_json::json!(""),
+            serde_json::json!("123456789012345"),
+            serde_json::json!(12),
+            serde_json::Value::Null,
+        ] {
+            payload["message_ref"] = invalid;
+            assert!(contrl_wire(payload.clone()).is_err());
+        }
+    }
+
+    #[test]
+    fn contrl_requires_the_recorded_verdict_and_subject() {
+        for field in [
+            "accepted",
+            "receiver",
+            "original_receiver",
+            "original_sender_qualifier",
+            "original_receiver_qualifier",
+        ] {
+            let mut receipt = recorded_contrl(true);
+            receipt.as_object_mut().unwrap().remove(field);
+            assert!(
+                matches!(contrl_wire(receipt), Err(RenderError::MissingField { field: name, .. }) if name.starts_with(field))
+            );
+        }
+        let mut receipt = recorded_contrl(true);
+        receipt["receiver"] = serde_json::json!("9900123456789");
+        assert!(matches!(
+            contrl_wire(receipt),
+            Err(RenderError::BuilderError(_))
+        ));
+    }
+
+    #[test]
+    fn deferred_contrl_preserves_service_segment_and_component_positions() {
+        let fault = |message_ref: &str, detail| {
+            serde_json::json!({
+                "message_ref": message_ref, "message_type": "UTILMD", "version": "D",
+                "release": "11A", "agency": "UN", "association": "S2.1", "fehler": detail
+            })
         };
-
-        if let Some(text) = wire(serde_json::json!({
-            "sender": "9900123456789",
-            "interchange_ref": "IC-4711",
-            "accepted": true,
-        })) {
-            assert!(
-                text.contains("+7'"),
-                "an Empfangsbestätigung is DE 0083 = 7, got: {text}"
-            );
-        }
-
-        let rejection = wire(serde_json::json!({
-            "sender": "9900123456789",
-            "interchange_ref": "IC-4711",
-            "accepted": false,
-            "syntax_error": "25",
-        }));
-        if let Some(text) = &rejection {
-            assert!(
-                text.contains("+4+25'"),
-                "a Syntaxfehlermeldung is DE 0083 = 4 followed by DE 0085, got: {text}"
-            );
-        }
-        assert!(
-            rejection.is_some(),
-            "the CONTRL profile is embedded, so the rejection must have rendered"
-        );
-    }
-
-    /// A CONTRL states either „empfangen und syntaktisch fehlerfrei" or
-    /// „zurückgewiesen"; neither may be produced from an absent decision.
-    #[test]
-    fn a_contrl_without_a_verdict_is_refused() {
-        let msg = fake_msg(
-            "CONTRL",
-            "9900987654321",
-            serde_json::json!({
-                "sender": "9900123456789",
-                "interchange_ref": "IC-4711",
-            }),
-        );
-        let result = render_to_wire_bytes(&msg, &test_registry("9900123456789"));
-        assert!(
-            matches!(&result, Err(RenderError::MissingField { field, .. })
-                     if field.starts_with("accepted")),
-            "expected a MissingField on `accepted`, got: {result:?}"
-        );
+        let mut payload = recorded_contrl(false);
+        payload["messages"] = serde_json::json!([
+            fault(
+                "A",
+                serde_json::json!({"ebene":"nachricht","code":"29","service_segment":"UNT"})
+            ),
+            fault(
+                "B",
+                serde_json::json!({"ebene":"segment","position":3,"code":"13"})
+            ),
+            fault(
+                "C",
+                serde_json::json!({"ebene":"segment","position":4,
+                "datenelement":{"code":"21","position":2,"komponente":2}})
+            ),
+        ]);
+        let wire = contrl_wire(payload).unwrap();
+        assert!(wire.contains("UCM+A+UTILMD:D:11A:UN:S2.1+4+29+UNT'UCM+B+UTILMD:D:11A:UN:S2.1+4'UCS+3+13'UCM+C+UTILMD:D:11A:UN:S2.1+4'UCS+4'UCD+21+2:2'"), "{wire}");
     }
 
     #[test]
-    fn render_contrl_uses_recipient_fallback_for_receiver() {
-        // Payload without explicit receiver — should use msg.recipient
-        let msg = fake_msg(
-            "CONTRL",
-            "9900987654321",
-            serde_json::json!({
-                "sender": "9900123456789",
-                "interchange_ref": "TEST-REF-001",
-                "accepted": true,
-            }),
-        );
-        // We can't guarantee a release is active in unit-test context (no registry),
-        // but we can verify the payload-extraction path reaches the release lookup.
-        let result = render_to_wire_bytes(&msg, &test_registry("9900123456789"));
-        // Either succeeds (if a profile is registered) or NoActiveProfile.
-        // Never MissingField or InsufficientPayload.
-        match &result {
-            Ok(_) => {}
-            Err(RenderError::NoActiveProfile { .. }) => {}
-            Err(other) => panic!("unexpected error: {other}"),
+    fn deferred_contrl_preserves_bdew_decimal_faults_only_at_element_level() {
+        for code in ["19", "38"] {
+            let mut payload = recorded_contrl(false);
+            payload["messages"] = serde_json::json!([{"message_ref":"1", "message_type":"UTILMD",
+            "version":"D","release":"11A","agency":"UN","fehler":{
+                "ebene":"segment","position":3,"datenelement":{"code":code,"position":2}
+            }}]);
+            assert!(
+                contrl_wire(payload.clone())
+                    .unwrap()
+                    .contains(&format!("UCS+3'UCD+{code}+2'"))
+            );
+            payload["messages"][0]["fehler"] =
+                serde_json::json!({"ebene":"segment","position":3,"code":code});
+            assert!(contrl_wire(payload).is_err());
+        }
+    }
+
+    #[test]
+    fn contradictory_or_incomplete_contrl_evidence_cannot_be_sent() {
+        let report = serde_json::json!({"message_ref":"1", "message_type":"UTILMD",
+        "version":"D","release":"11A","agency":"UN","fehler":{
+            "ebene":"segment","position":2,"code":"13",
+            "datenelement":{"code":"12","position":1}
+        }});
+        for (accepted, error, reports) in [
+            (true, Some("12"), vec![]),
+            (false, None, vec![]),
+            (false, Some("99"), vec![]),
+            (false, Some("12"), vec![&report]),
+            (true, None, vec![&report]),
+            (false, None, vec![&report]),
+        ] {
+            let mut payload = recorded_contrl(accepted);
+            payload["syntax_error"] = serde_json::json!(error);
+            payload["messages"] = serde_json::json!(reports);
+            assert!(matches!(
+                contrl_wire(payload),
+                Err(RenderError::BuilderError(_))
+            ));
         }
     }
 }
@@ -2886,6 +2956,7 @@ mod envelope_tests {
             "korrelation_ref": "ANFRAGE-REF-1",
         });
         if message_type == "QUOTES" {
+            payload["location"] = "51238696012".into();
             payload["contact"] = "Service".into();
             payload["contact_comm"] = "service@example.de".into();
             payload["bindungsfrist_tage"] = 14.into();
@@ -2913,7 +2984,16 @@ mod envelope_tests {
         assert_eq!(detected.as_u32(), pid, "round-trip PID for {message_type}");
         assert_eq!(
             crate::ingest_dispatcher::esa_korrelation_key(&parsed, pid),
-            "ANFRAGE-REF-1",
+            if pid == 15003 {
+                crate::orchestrator::market_reference::esa_request_key(
+                    "9900987654321",
+                    "9900123456789",
+                    "51238696012",
+                    "ANFRAGE-REF-1",
+                )
+            } else {
+                "ANFRAGE-REF-1".to_owned()
+            },
             "{message_type} {pid} must round-trip its Zuordnungsschlüssel"
         );
     }

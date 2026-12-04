@@ -1688,6 +1688,28 @@
               ],
               "format": "date-time"
             },
+            "received_at": {
+              "description": "Time of the underlying transport receipt.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "receipt_key": {
+              "description": "Tenant-scoped AS4, REST or hosted receipt reference.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "deadlines": {
+              "description": "Deadlines registered or acted on with this event.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/HistoryDeadline"
+              }
+            },
             "event_type": {
               "description": "The workflow's name for the event.",
               "type": "string"
@@ -1713,6 +1735,17 @@
               "type": [
                 "string",
                 "null"
+              ]
+            },
+            "market_reference": {
+              "description": "Original market document, transaction when present, and addressed parties.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MarketReference"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "vorabinformation": {
@@ -1776,22 +1809,33 @@
             "intern"
           ]
         },
-        "VorabinformationRef": {
-          "description": "The addressed 21029 that a wMSB decision references.",
+        "HistoryDeadline": {
+          "description": "A registered or fired deadline retained with its originating event.",
           "type": "object",
           "properties": {
-            "melo_id": {
-              "description": "Messlokation from LOC.",
+            "id": {
+              "description": "Identifier shared by registration and firing.",
               "type": "string"
             },
-            "market_reference": {
-              "description": "Original market transaction addressed to this party.",
-              "$ref": "#/$defs/MarketReference"
+            "label": {
+              "description": "The rule chosen by this workflow.",
+              "type": "string"
+            },
+            "due_at": {
+              "description": "The due instant fixed at registration.",
+              "type": "string",
+              "format": "date-time"
+            },
+            "fired": {
+              "description": "Whether this event records the deadline being acted on.",
+              "type": "boolean"
             }
           },
           "required": [
-            "melo_id",
-            "market_reference"
+            "id",
+            "label",
+            "due_at",
+            "fired"
           ]
         },
         "MarketReference": {
@@ -1800,11 +1844,15 @@
           "properties": {
             "document": {
               "description": "BGM document number.",
-              "type": "string"
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 35
             },
             "transaction": {
-              "description": "Transaction number from CNI or IDE.",
-              "type": "string"
+              "description": "Original CNI or IDE, absent for a single-transaction ORDERS or ORDRSP.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 35
             },
             "sender": {
               "description": "Party sending the original.",
@@ -1820,20 +1868,32 @@
             },
             "pruefidentifikator": {
               "description": "Prüfidentifikator when the message carries one.",
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string",
+              "pattern": "^[0-9]{5}$"
             }
           },
           "additionalProperties": false,
           "required": [
             "document",
-            "transaction",
             "sender",
             "receiver",
             "direction"
-          ]
+          ],
+          "if": {
+            "properties": {
+              "pruefidentifikator": {
+                "pattern": "^(17|19)[0-9]{3}$"
+              }
+            },
+            "required": [
+              "pruefidentifikator"
+            ]
+          },
+          "else": {
+            "required": [
+              "transaction"
+            ]
+          }
         },
         "MarketParty": {
           "description": "A participant addressed in one market role.",
@@ -1841,11 +1901,14 @@
           "properties": {
             "id": {
               "description": "MP-ID on the original message.",
-              "type": "string"
+              "type": "string",
+              "pattern": "^[0-9]{13}$"
             },
             "role": {
               "description": "Market role on the original message.",
-              "type": "string"
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 8
             }
           },
           "additionalProperties": false,
@@ -1868,6 +1931,24 @@
               "const": "outbound"
             }
           ]
+        },
+        "VorabinformationRef": {
+          "description": "The addressed 21029 that a wMSB decision references.",
+          "type": "object",
+          "properties": {
+            "melo_id": {
+              "description": "Messlokation from LOC.",
+              "type": "string"
+            },
+            "market_reference": {
+              "description": "Original market transaction addressed to this party.",
+              "$ref": "#/$defs/MarketReference"
+            }
+          },
+          "required": [
+            "melo_id",
+            "market_reference"
+          ]
         }
       },
       "required": [
@@ -1884,6 +1965,13 @@
         "workflow_name": {
           "description": "The workflow running the process.",
           "type": "string"
+        },
+        "format_version": {
+          "description": "Format version governing this process.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "rolle": {
           "description": "The Marktrolle the process acts in (`NB`, `LF`, `MSB`, …), where its\nspawn recorded one.",
@@ -2359,7 +2447,7 @@
           ]
         },
         "idempotency_key": {
-          "description": "Optional stable key identifying this business request.\n\nSupply the same value on a retry and the recorded response is replayed\ninstead of the command running twice; the record lives for 24 hours.\nReusing one key for a different command or payload is refused. When\nomitted a random UUID is echoed back and no replay record is kept.",
+          "description": "Optional stable key identifying this business request.\n\nSupply the same value on a retry and the recorded response is replayed\ninstead of the command running twice; the record lives for 24 hours.\nReusing one key for a different command, role, actor or payload is refused. When\nomitted a random UUID is echoed back and no replay record is kept.",
           "type": [
             "string",
             "null"

@@ -17,7 +17,7 @@
     "reason": {
       "anyOf": [
         {
-          "$ref": "#/$defs/WithdrawalReason"
+          "$ref": "#/$defs/ProductReason"
         },
         {
           "type": "null"
@@ -53,6 +53,18 @@
     "sector",
     "extensions"
   ],
+  "if": {
+    "properties": {
+      "state": {
+        "const": "pendingTerminate"
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "reason"
+    ]
+  },
   "$defs": {
     "PreviousState": {
       "type": "string",
@@ -63,16 +75,23 @@
         "pendingTerminate"
       ]
     },
-    "WithdrawalReason": {
+    "ProductReason": {
       "type": "object",
       "properties": {
         "code": {
-          "type": "string",
-          "const": "withdrawn"
+          "$ref": "#/$defs/ReasonCode"
         }
       },
       "required": [
         "code"
+      ]
+    },
+    "ReasonCode": {
+      "type": "string",
+      "enum": [
+        "terminated-by-customer",
+        "terminated-by-supplier",
+        "withdrawn"
       ]
     },
     "SupplyProduct": {
@@ -158,11 +177,17 @@
           "type": "string"
         },
         "rahmenvertrag_id": {
-          "type": "string",
+          "type": [
+            "string",
+            "null"
+          ],
           "format": "uuid"
         },
         "rahmenvertrag_nr": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "lieferende": {
           "type": "string",
@@ -175,19 +200,23 @@
           "type": "string"
         },
         "kuendigungsbestaetigung": {
-          "$ref": "#/$defs/Bestaetigung"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bestaetigung"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "type",
         "vertrag_id",
         "vertrags_nr",
-        "rahmenvertrag_id",
-        "rahmenvertrag_nr",
         "lieferende",
         "grund",
-        "rechtsgrundlage",
-        "kuendigungsbestaetigung"
+        "rechtsgrundlage"
       ]
     },
     "Kuendigungsgrund": {
@@ -197,6 +226,11 @@
           "description": "Ordinary termination on the contractual notice period.",
           "type": "string",
           "const": "ORDENTLICH"
+        },
+        {
+          "description": "The incumbent supplier exercises its contractual ordinary termination right.",
+          "type": "string",
+          "const": "SUPPLIER_ORDINARY"
         },
         {
           "description": "§ 41 Abs. 5 Satz 4 EnWG / § 5 Abs. 3 GVV — the supplier changed prices or\nterms, so the customer terminates without notice, effective the day the\nchange would take effect.",
@@ -251,6 +285,6 @@
       ]
     }
   },
-  "$id": "https://hupe1980.github.io/mako/schemas/events/de.mako.vertrag.gekuendigt.json",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.gekuendigt.json",
   "x-dataschema": "urn:open-utility-stack:product-lifecycle:1"
 }

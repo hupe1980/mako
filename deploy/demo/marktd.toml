@@ -26,6 +26,7 @@ api_key  = "dev-marktd-makod-key"
 [webhook]
 inbound_path   = "/api/v1/events"
 inbound_secret = "dev-webhook-secret"
+edmd_formula_secret = "dev-edmd-formula-secret"
 
 # The demo sign-in: a token from `just token <persona>` or the Desk's persona
 # switcher is answered as that persona by Cedar; a request without one is the
@@ -53,6 +54,7 @@ url         = "http://processd:8580/webhook"
 event_types = [
   "de.mako.engine.process.initiated",
   "de.mako.engine.process.answered",
+  "de.mako.engine.process.delivered",
   "de.mako.engine.process.completed",
   "de.mako.engine.process.failed",
   "de.mako.engine.aperak.accepted",

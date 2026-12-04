@@ -346,20 +346,18 @@ CREATE TABLE dunning_cases (
     due_date        DATE        NOT NULL,
     resolved_at     TIMESTAMPTZ,
     -- ── §§41f/41g EnWG Versorgungsunterbrechung sequence ────────────────────
-    -- Three phase marks and two dispatch references. What **halts** the sequence
-    -- is deliberately not here: a halt is an account-level fact with a reason and
-    -- a review date, so it lives in `dunning_locks`.
     sperrandrohung_at       TIMESTAMPTZ,
     sperrankuendigung_at    TIMESTAMPTZ,
     geplantes_sperrdatum    DATE,
-    -- makod process id of the dispatched ORDERS 17115 Sperrauftrag.
-    -- Non-NULL is the idempotency guard: the candidate query selects on NULL, so
-    -- a second §41f disconnection order can never be placed for the same case.
-    sperrauftrag_ce_id      TEXT,
-    -- §41f Abs. 7 — makod process id of the ORDERS 17117 Entsperrauftrag issued
-    -- once the grounds fell away. Restoration is *unverzüglich* and owed without
-    -- being asked, so it follows automatically from the grounds ending.
-    entsperrauftrag_ce_id   TEXT,
+    -- Exact makod process receipts and replayable, case-owned order intents.
+    sperrauftrag_ce_id TEXT,
+    entsperrauftrag_ce_id TEXT,
+    suspension_request JSONB,
+    restoration_request JSONB,
+    stand_down_at TIMESTAMPTZ,
+    cancellation_requested_at TIMESTAMPTZ,
+    execution_confirmed_at TIMESTAMPTZ,
+    suspension_not_executed_at TIMESTAMPTZ,
     -- The `outputd` document that communicated this Mahnung, and when. NULL
     -- means the customer has not been told: the escalation is in this table and
     -- nothing left the building — which at Mahnstufe 3 is a §§ 41f/41g sequence
@@ -379,6 +377,7 @@ CREATE TABLE dunning_cases (
     abwendung_angeboten_at  TIMESTAMPTZ,
     -- Phase 2 and 3 read this: the disconnection announced on `geplantes_sperrdatum`
     -- may only proceed if the announcement is still the current one.
+    UNIQUE (tenant, id),
     CHECK (geplantes_sperrdatum IS NULL OR sperrankuendigung_at IS NOT NULL)
 );
 
@@ -396,6 +395,26 @@ CREATE INDEX dc_undocumented ON dunning_cases (tenant, issued_at)
 CREATE INDEX dc_overdue ON dunning_cases (tenant, due_date)
     WHERE resolved_at IS NULL;
 -- §41f Abs. 7 candidate scan: disconnected cases awaiting restoration.
+-- Delivery evidence for the exact notice requested from the supplier's letter service.
+CREATE TABLE dunning_notices (
+    notice_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant TEXT NOT NULL,
+    case_id UUID NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('warning', 'announcement')),
+    queued_at TIMESTAMPTZ NOT NULL,
+    delivered_at TIMESTAMPTZ,
+    channel TEXT CHECK (channel IN ('post', 'electronic')),
+    receipt TEXT,
+    FOREIGN KEY (tenant, case_id) REFERENCES dunning_cases(tenant, id) ON DELETE CASCADE,
+    UNIQUE (case_id, kind, queued_at),
+    UNIQUE (tenant, receipt),
+    CHECK ((delivered_at IS NULL) = (receipt IS NULL)),
+    CHECK ((delivered_at IS NULL) = (channel IS NULL)),
+    CHECK (delivered_at >= queued_at),
+    CHECK (receipt IS NULL OR length(btrim(receipt)) BETWEEN 1 AND 256),
+    CHECK (kind <> 'announcement' OR channel = 'post')
+);
+
 CREATE INDEX dc_entsperr ON dunning_cases (tenant)
     WHERE sperrauftrag_ce_id IS NOT NULL AND entsperrauftrag_ce_id IS NULL;
 
@@ -1048,6 +1067,7 @@ CREATE TABLE jahresabschluss_runs (
     sum_abschlage_ct BIGINT     NOT NULL,
     zahlbetrag_ct   BIGINT      NOT NULL, -- positive = customer owes; negative = LF refunds
     ledger_entry_id UUID,
+    refund_pain001_xml TEXT,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     -- One annual settlement per (tenant, malo_id, year)
     UNIQUE (tenant, malo_id, billing_year)

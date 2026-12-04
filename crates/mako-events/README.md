@@ -5,8 +5,9 @@
 The compile-time catalogue of every CloudEvents `type` the mako services emit
 and consume: one `pub const` per type, grouped by bounded context, so a
 producer and a consumer that disagree on a name fail to compile. It is a leaf
-with no dependencies and owns the type names and the glob `matches()` only —
-the envelope, signing and delivery live in `mako-service` (`CloudEvent`,
+with no dependencies. It declares the handling classification and GDPR category
+for each type and provides the subscription glob matcher `matches()`. The
+envelope, signing and delivery live in `mako-service` (`CloudEvent`,
 `source`, `post_ce_with_retry`, `webhook::{sign, verify_request}`).
 
 ## Example

@@ -125,6 +125,7 @@
     reason = "a pedantic style lint this crate does not adopt"
 )]
 
+pub mod commissioning;
 pub mod consent;
 pub mod ersteinbau;
 pub mod esa;
@@ -261,6 +262,9 @@ impl mako_engine::builder::EngineModule for WimModule {
             ),
             WorkflowDriver::of::<geraeteubernahme_msbn::WimGeraeteubernahmeMsbnWorkflow>(
                 geraeteubernahme_msbn::WORKFLOW_NAME,
+            ),
+            WorkflowDriver::of::<commissioning::WimCommissioningWorkflow>(
+                commissioning::WORKFLOW_NAME,
             ),
             WorkflowDriver::of::<ersteinbau::WimErsteinbauWorkflow>(ersteinbau::WORKFLOW_NAME),
             WorkflowDriver::of::<wertebestellung::WimWertebestellungWorkflow>(

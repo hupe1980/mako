@@ -26,9 +26,8 @@
 //! # 19101 is shared with Strom
 //!
 //! GPKE's `gpke-geschaeftsdatenanfrage` refuses a 17132 with the same ORDRSP
-//! 19101. This crate registers it **Sparte-qualified** (Gas) only, so the
-//! router sends a 19101 addressed to a Gas party here and one addressed to a
-//! Strom party to GPKE, whatever the module order.
+//! 19101. This crate registers a Gas route. The host resolves which sector
+//! issued the original order from its addressed BGM before dispatching.
 //!
 //! # One workflow, both sides
 //!
@@ -43,11 +42,8 @@
 //!
 //! Every message names the Anfrage by the ORDERS' `BGM` DE 1004: the UTILMD
 //! answer in `SG6 RFF+AAV` „Nummer der Anfrage" (UTILMD AHB Gas 1.2,
-//! Anwendungsübersicht Geschäftsdatenanfrage durch den LF, S. 223, and durch
-//! den MSB, S. 238), the ORDRSP in `SG1 RFF+ON` (ORDRSP AHB 1.1b, S. 7). The
-//! two sides are keyed apart exactly as on the Strom side: [`anfragender_key`]
-//! holds the number this party issued, [`netzbetreiber_key`] the number with
-//! the Anfragender's MP-ID.
+//! Kap. 5.13, S. 217, and Kap. 5.14, S. 232, Stand 06.08.2026), the ORDRSP
+//! in `SG1 RFF+ON` (ORDRSP AHB 1.1b, S. 7). Both reverse the original parties.
 //!
 //! # The outbound legs
 //!
@@ -55,7 +51,7 @@
 //!   `SG2 NAD+DP` / `LOC+172` the Lokation (ORDERS AHB 1.1b Kap. 4.1.1.2, S. 10).
 //! - UTILMD 44035 / 44060 `BGM+Z14`, `SG4 STS+7` Transaktionsgrund `Z40`
 //!   „Geschäftsdatenanfrage", `SG6 RFF+AAV` the Anfrage-Nummer, the Stammdaten
-//!   carried whole (UTILMD AHB Gas 1.2, S. 223 / S. 238).
+//!   carried whole (UTILMD AHB Gas 1.2, Kap. 5.13–5.14).
 //! - ORDRSP 19101 `BGM+Z14`, `SG1 RFF+ON` the Anfrage-Nummer, `SG2 AJT` the
 //!   code: `G_0049` to a LF (`[4] ∧ [493]`), `E_3004` to a MSB (`[14]`)
 //!   (ORDRSP AHB 1.1b, S. 7).
@@ -76,6 +72,26 @@ use mako_engine::{
 
 /// Workflow name used for PID routing and `WorkflowId` construction.
 pub const WORKFLOW_NAME: &str = "geli-gas-geschaeftsdatenanfrage";
+
+/// The GeLi Gas module surface of a Strom MSB requesting a Gas Messlokation (ORDERS AHB 1.1b ch. 4.1.1.2, p. 10).
+pub struct StromMsbReplies;
+
+impl mako_engine::builder::EngineModule for StromMsbReplies {
+    fn name(&self) -> &'static str {
+        "geli-gas"
+    }
+
+    fn register_pids(&self, router: &mut mako_engine::pid_router::PidRouter) {
+        router.register_with_module(44_060, WORKFLOW_NAME, self.name());
+        // GPKE also registers 19101 for this MSB. Dispatch resolves the original order in either sector.
+    }
+
+    fn drivers(&self) -> Vec<mako_engine::driver::WorkflowDriver> {
+        vec![mako_engine::driver::WorkflowDriver::of::<
+            GeliGasGeschaeftsdatenanfrageWorkflow,
+        >(WORKFLOW_NAME)]
+    }
+}
 
 /// ORDERS 17101 — Anfrage Stammdaten Marktlokation (Gas), LF → NB.
 pub const ANFRAGE_LF_PID: u32 = 17_101;
@@ -100,24 +116,23 @@ pub const GDA_PIDS: &[u32] = &[17_101, 17_126, 44_035, 44_060];
 pub const ANTWORT_WINDOW_LABEL: &str = "geli-gas-gda-antwort";
 
 /// `BGM` DE 1001 of the ORDRSP 19101 (ORDRSP AHB 1.1b, S. 7) and of the UTILMD
-/// answers (UTILMD AHB Gas 1.2, S. 223 / S. 238).
+/// answers (UTILMD AHB Gas 1.2, Kap. 5.13–5.14, S. 216, 231).
 pub const BGM_ANTWORT: &str = "Z14";
 
 /// `SG4 STS+7` Transaktionsgrund of the UTILMD answers — `Z40`
 /// „Geschäftsdatenanfrage".
 pub const TRANSAKTIONSGRUND_ANTWORT: &str = "Z40";
 
-/// Correlation key of the Anfragender's process: the Anfrage-Nummer it issued.
+/// The sent request identified by its original parties and ORDERS document number.
 #[must_use]
-pub fn anfragender_key(anfrage_nummer: &str) -> String {
-    format!("gda-gas-anfrage:{anfrage_nummer}")
+pub fn anfragender_key(anfragender: &str, netzbetreiber: &str, anfrage_nummer: &str) -> String {
+    format!("gda-gas-anfrage:{anfragender}:{netzbetreiber}:{anfrage_nummer}")
 }
 
-/// Correlation key of the NB's process: the Anfragender's MP-ID and its
-/// Anfrage-Nummer, which is unique only among that sender's Anfragen.
+/// The received copy of the addressed ORDERS.
 #[must_use]
-pub fn netzbetreiber_key(anfragender: &str, anfrage_nummer: &str) -> String {
-    format!("gda-gas-eingang:{anfragender}:{anfrage_nummer}")
+pub fn netzbetreiber_key(anfragender: &str, netzbetreiber: &str, anfrage_nummer: &str) -> String {
+    format!("gda-gas-eingang:{anfragender}:{netzbetreiber}:{anfrage_nummer}")
 }
 
 /// Who sent the Anfrage — read off its ORDERS PID — which decides the answer
@@ -202,6 +217,9 @@ pub struct GdaGasAnfrage {
     pub lokation_id: String,
     /// The Anfrage-Nummer — the ORDERS' `BGM` DE 1004.
     pub anfrage_nummer: MessageRef,
+    /// Business content of the received ORDERS, independent of its transport references.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received_order_digest: Option<String>,
 }
 
 // ── Events ────────────────────────────────────────────────────────────────────
@@ -220,6 +238,13 @@ pub enum GdaGasEvent {
         /// The Anfrage.
         anfrage: GdaGasAnfrage,
         /// Interchange reference of the inbound ORDERS.
+        message_ref: MessageRef,
+    },
+    /// A further delivery of the identical ORDERS.
+    Redelivered {
+        /// PID of the received order.
+        pid: Pruefidentifikator,
+        /// UNH of this delivery.
         message_ref: MessageRef,
     },
     /// The inbound ORDERS failed AHB validation; the APERAK answers it.
@@ -273,6 +298,7 @@ impl EventPayload for GdaGasEvent {
         match self {
             Self::AnfrageGesendet { .. } => "GdaGasAnfrageGesendet",
             Self::AnfrageEingegangen { .. } => "GdaGasAnfrageEingegangen",
+            Self::Redelivered { .. } => "GdaGasRedelivered",
             Self::AnfrageUngueltig { .. } => "GdaGasAnfrageUngueltig",
             Self::AntwortGesendet { .. } => "GdaGasAntwortGesendet",
             Self::AblehnungGesendet { .. } => "GdaGasAblehnungGesendet",
@@ -291,6 +317,9 @@ impl EventPayload for GdaGasEvent {
             })
         };
         match self {
+            Self::Redelivered { pid, message_ref } => {
+                stated(Richtung::Eingang, pid.as_u32(), message_ref)
+            }
             Self::AnfrageGesendet { anfrage } => stated(
                 Richtung::Ausgang,
                 anfrage.anfragender_rolle.anfrage_pid(),
@@ -422,10 +451,10 @@ impl GdaGasState {
     }
 }
 
-/// An Anfrage holds its key while it waits for its answer, on either side.
+/// The original stays addressable after settlement so a late reply cannot reach a new request.
 impl mako_engine::workflow::OccupiesBusinessKey for GdaGasState {
     fn occupies_business_key(&self) -> bool {
-        matches!(self.offen(), Self::Angefragt(_) | Self::Offen(_))
+        !matches!(self, Self::New)
     }
 }
 
@@ -451,6 +480,8 @@ pub enum GdaGasCommand {
         lokation_id: String,
         /// `BGM` DE 1004.
         anfrage_nummer: MessageRef,
+        /// The received ORDERS business content without its transport references.
+        content_digest: String,
         /// Interchange reference of the inbound ORDERS.
         message_ref: MessageRef,
         /// `true` if AHB validation passed.
@@ -587,11 +618,13 @@ impl Workflow for GeliGasGeschaeftsdatenanfrageWorkflow {
     }
 
     fn apply(state: Self::State, event: &Self::Event) -> Self::State {
-        let state = match state {
-            GdaGasState::FristAbgelaufen { offen, .. } => *offen,
-            other => other,
+        let state = match (state, event) {
+            (state, GdaGasEvent::Redelivered { .. }) => state,
+            (GdaGasState::FristAbgelaufen { offen, .. }, _) => *offen,
+            (other, _) => other,
         };
         match event {
+            GdaGasEvent::Redelivered { .. } => state,
             GdaGasEvent::AnfrageGesendet { anfrage } => GdaGasState::Angefragt(anfrage.clone()),
             GdaGasEvent::AnfrageEingegangen { anfrage, .. } => GdaGasState::Offen(anfrage.clone()),
             GdaGasEvent::AnfrageUngueltig { reason } => GdaGasState::Ungueltig {
@@ -654,26 +687,44 @@ impl Workflow for GeliGasGeschaeftsdatenanfrageWorkflow {
                 netzbetreiber,
                 lokation_id,
                 anfrage_nummer,
+                content_digest,
                 message_ref,
                 validation_passed,
                 validation_errors,
             } => {
-                if !matches!(state, GdaGasState::New) {
-                    return Err(WorkflowError::invalid_state("New", state.status_str()));
-                }
                 let rolle = Anfragender::of_anfrage(pid.as_u32()).ok_or_else(|| {
                     WorkflowError::rejected(format!(
                         "PID {pid} is no Geschäftsdatenanfrage Gas (expected {ANFRAGE_PIDS:?})"
                     ))
                 })?;
+                let anfrage = GdaGasAnfrage {
+                    anfragender_rolle: rolle,
+                    anfragender,
+                    netzbetreiber,
+                    lokation_id,
+                    anfrage_nummer,
+                    received_order_digest: Some(content_digest),
+                };
+                match state {
+                    GdaGasState::New => {}
+                    GdaGasState::Offen(original)
+                    | GdaGasState::Beantwortet {
+                        anfrage: original, ..
+                    }
+                    | GdaGasState::Abgelehnt {
+                        anfrage: original, ..
+                    } if validation_passed && original == &anfrage => {
+                        return Ok(vec![GdaGasEvent::Redelivered { pid, message_ref }].into());
+                    }
+                    _ => {
+                        return Err(WorkflowError::invalid_state(
+                            "New or identical received ORDERS",
+                            state.status_str(),
+                        ));
+                    }
+                }
                 let mut events = vec![GdaGasEvent::AnfrageEingegangen {
-                    anfrage: GdaGasAnfrage {
-                        anfragender_rolle: rolle,
-                        anfragender,
-                        netzbetreiber,
-                        lokation_id,
-                        anfrage_nummer,
-                    },
+                    anfrage,
                     message_ref,
                 }];
                 if !validation_passed {
@@ -693,7 +744,7 @@ impl Workflow for GeliGasGeschaeftsdatenanfrageWorkflow {
                 if stammdaten.lokationen.is_empty() || stammdaten.bloecke.is_empty() {
                     return Err(WorkflowError::validation(
                         "a Stammdaten-Antwort names its Lokationen (SG5 LOC) and carries its \
-                         Stammdaten (SG8) — UTILMD AHB Gas 1.2, S. 223 / S. 238",
+                         Stammdaten (SG8) — UTILMD AHB Gas 1.2, Kap. 5.13–5.14, S. 217–218, 232–233",
                     ));
                 }
                 let antwort_pid = Pruefidentifikator::new(anfrage.anfragender_rolle.antwort_pid())
@@ -760,11 +811,20 @@ impl Workflow for GeliGasGeschaeftsdatenanfrageWorkflow {
                 codeliste,
                 message_ref,
             } => {
-                if !matches!(state, GdaGasState::Angefragt(_)) {
+                let GdaGasState::Angefragt(anfrage) = state else {
                     return Err(WorkflowError::invalid_state(
                         "Angefragt",
                         state.status_str(),
                     ));
+                };
+                let role = anfrage.anfragender_rolle;
+                if codeliste.as_deref() != Some(role.codeliste())
+                    || !antwortcode.as_deref().is_some_and(|code| role.admits(code))
+                {
+                    return Err(WorkflowError::rejected(format!(
+                        "the refusal must name an Ablehnungscode from {}",
+                        role.codeliste()
+                    )));
                 }
                 Ok(vec![GdaGasEvent::AblehnungErhalten {
                     antwortcode,
@@ -800,6 +860,7 @@ mod tests {
             netzbetreiber: MarktpartnerCode::new("9807317000007"),
             lokation_id: "51238696012".into(),
             anfrage_nummer: MessageRef::new("GDA-GAS-1"),
+            received_order_digest: None,
         }
     }
 
@@ -818,6 +879,7 @@ mod tests {
             netzbetreiber: a.netzbetreiber,
             lokation_id: a.lokation_id,
             anfrage_nummer: a.anfrage_nummer,
+            content_digest: "received".into(),
             message_ref: MessageRef::new("UNH-1"),
             validation_passed: true,
             validation_errors: vec![],
@@ -1018,8 +1080,8 @@ mod tests {
     #[test]
     fn the_two_sides_are_keyed_apart() {
         assert_ne!(
-            anfragender_key("X"),
-            netzbetreiber_key("9870012345678", "X")
+            anfragender_key("9900000000001", "9900357000004", "X"),
+            netzbetreiber_key("9870012345678", "9900357000004", "X")
         );
     }
 }

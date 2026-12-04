@@ -6,23 +6,10 @@
 //! opens a store of its own from `[database] url`, so it starts against a
 //! real PostgreSQL.
 
-use testcontainers::{ImageExt as _, runners::AsyncRunner as _};
-use testcontainers_modules::postgres::Postgres;
-
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_mcp_server_passes_the_round_trips() {
-    let Ok(pg) = Postgres::default().with_tag("17-alpine").start().await else {
-        return;
-    };
-    let port = pg.get_host_port_ipv4(5432).await.expect("port");
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres?sslmode=disable");
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test connects straight to its throwaway container; pool sizing is a deployment concern"
-    )]
-    let pool = sqlx::PgPool::connect(&url).await.expect("connect");
-
+    let (pool, url, _pg) = crate::postgres(5).await;
     let mut cfg: toml::Value = toml::from_str(include_str!("../../../../deploy/demo/edmd.toml"))
         .expect("the demo configuration parses");
     cfg["database"]["url"] = toml::Value::String(url);

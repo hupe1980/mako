@@ -35,10 +35,8 @@ use std::time::Duration;
 use asx::as4::UserMessage;
 use asx::{BoxFuture, Claim, ClaimToken, DedupStore, Reject, Verified};
 use axum::Router;
-use edi_energy::AnyMessage;
 use mako_engine::ids::InboxClaimId;
 use mako_engine::inbox::{InboxClaim, InboxStore};
-use mako_engine::metrics::EngineMetrics;
 use mako_engine::store_slatedb::SlateDbInboxStore;
 
 use crate::as4_clients::As4Clients;
@@ -460,28 +458,132 @@ impl BdewAs4IngestHandler {
         first: &asx::AuditRecord,
         received_at: time::OffsetDateTime,
     ) -> Result<(), BoxError> {
-        let dispatcher = self
-            .ingest
-            .dispatcher
-            .as_ref()
-            .ok_or("missing AS4 workflow dispatcher")?;
+        let receipt = format!("as4:{}", first.record_id());
+        if let Some(report) = crate::dvgw_ingest::try_ingest(
+            self.ingest.as_ref(),
+            edifact,
+            received_at,
+            Some(&receipt),
+        )
+        .await
+        {
+            if let Some(error) = report.unrecorded {
+                return Err(error.into());
+            }
+            if let (Some(service), Some(header)) =
+                (self.contrl_ack.as_deref(), report.header.as_ref())
+            {
+                service
+                    .emit_for_dvgw_interchange(header, &report, received_at, &receipt)
+                    .await?;
+            }
+            return Ok(());
+        }
+        if crate::redispatch_xml_ingest::looks_like_xml(edifact) {
+            let dispatcher = self
+                .ingest
+                .dispatcher
+                .as_ref()
+                .ok_or("missing AS4 workflow dispatcher")?;
+            let key = format!("{receipt}:0");
+            let outcome = crate::redispatch_xml_ingest::dispatch_redispatch_xml(
+                dispatcher,
+                edifact,
+                received_at,
+                Some(&key),
+            )
+            .await?;
+            if let crate::ingest_dispatcher::IngestOutcome::Skipped {
+                workflow_name,
+                reason,
+            } = outcome
+                && reason != "receipt_already_dispatched"
+            {
+                use mako_engine::dead_letter::{AuditContext, DeadLetterReason};
+                self.ingest
+                    .dl_sink
+                    .reject(&DeadLetterReason::ProcessingError {
+                        message: format!("redispatch_xml_rejected: {workflow_name}: {reason}"),
+                        context: AuditContext::now()
+                            .with_message_type("REDISPATCH-XML")
+                            .with_message_ref(first.message_id()),
+                    })
+                    .await?;
+            }
+            return Ok(());
+        }
         let header = self.ingest.platform.parse_interchange_header(edifact)?;
         let recipient_mp_id = header.receiver_id.as_ref();
         let msg_id = first.message_id();
-        for (index, msg) in self.ingest.platform.parse_interchange(edifact).enumerate() {
-            let msg = msg?;
-            let Some(pid_val) = crate::edifact_api::routing_pid(&msg) else {
-                continue;
-            };
-            let Some(wf_name) = self
-                .ingest
-                .resolve_workflow(pid_val.as_u32(), recipient_mp_id)
-            else {
-                continue;
-            };
+        let results: Vec<_> = self.ingest.platform.parse_interchange(edifact).collect();
+        if results.iter().any(Result::is_err) {
+            crate::edifact_api::reject_broken_interchange(
+                self.ingest.as_ref(),
+                self.contrl_ack.as_deref(),
+                edifact,
+                &results,
+                msg_id,
+                received_at,
+                &receipt,
+            )
+            .await?;
+            return Ok(());
+        }
+        let messages: Vec<_> = results.into_iter().collect::<Result<_, _>>()?;
+        if let Some(service) = self.contrl_ack.as_deref() {
+            let refs: Vec<_> = messages.iter().collect();
+            service
+                .emit_for_interchange(&refs, Some(&header), received_at, &receipt)
+                .await?;
+        }
+        for (index, mut msg) in messages.into_iter().enumerate() {
             if self.evidence.dispatched(first.record_id(), index).await? {
                 continue;
             }
+            let pid = crate::edifact_api::routing_pid(&msg);
+            let workflow =
+                pid.and_then(|pid| self.ingest.resolve_workflow(pid.as_u32(), recipient_mp_id));
+            let status = MessageStatus::classify(&msg, pid, workflow);
+            if status.is_unroutable() {
+                let mut context = mako_engine::dead_letter::AuditContext::from_interchange(
+                    &header.sender_id,
+                    recipient_mp_id,
+                    &header.control_ref,
+                )
+                .with_message_ref(msg_id)
+                .with_tenant_id(self.ingest.tenant_id.to_string());
+                if let Some(pid) = pid {
+                    context = context.with_pid(pid);
+                }
+                if let Some(kind) = msg.try_message_type() {
+                    context = context.with_message_type(kind.to_string());
+                }
+                crate::edifact_api::record_unroutable(
+                    &self.ingest,
+                    &msg,
+                    status,
+                    pid.unwrap_or(mako_engine::ids::Pid::new(1)),
+                    context,
+                    received_at,
+                    &format!("{receipt}:{index}"),
+                )
+                .await?;
+                self.evidence
+                    .mark_dispatched(first.record_id(), index)
+                    .await?;
+                continue;
+            }
+            self.ingest.bind_partner_facts(&mut msg, received_at).await;
+            if status == MessageStatus::Routed && crate::edifact_api::record_ahb_conformance(&msg) {
+                self.ingest
+                    .store_partin(&msg, &header.sender_id, received_at)
+                    .await;
+            }
+            let (Some(dispatcher), Some(wf_name), Some(pid_val)) =
+                (&self.ingest.dispatcher, workflow, pid)
+            else {
+                continue;
+            };
             let message_type = msg.try_message_type().map(|t| t.to_string());
             match dispatcher
                 .dispatch_with_receipt(
@@ -915,6 +1017,12 @@ impl BdewAs4IngestHandler {
         edifact: &[u8],
         routed: &mut bool,
     ) -> Result<(), Reject> {
+        let observed_at = time::OffsetDateTime::now_utc();
+        let refusal_key = || {
+            use sha2::Digest as _;
+            let message = hex::encode(sha2::Sha256::digest(msg_id.as_bytes()));
+            format!("as4-refusal:{}/{from}/{message}", self.local_mp_id)
+        };
         let msg_id = msg_id.to_owned();
         // ── Redispatch 2.0 XML leg ────────────────────────────────────
         // The BDEW AS4 channel carries two payload formats: EDIFACT
@@ -923,101 +1031,31 @@ impl BdewAs4IngestHandler {
         // pipeline — no UNB envelope, no test indicator, no CONTRL
         // obligation.
         if crate::redispatch_xml_ingest::looks_like_xml(edifact) {
-            let Some(dispatcher) = self.ingest.dispatcher.as_deref() else {
-                // A deployment fault, not a sender fault: retransmitting
-                // reaches the same unconfigured daemon, and the dedup key
-                // is already spent, so the retry is answered 200 and the
-                // document is gone. The dead letter is the only record.
+            let refusal = match redispatch_xml::parse_and_validate(edifact) {
+                Err(_) => Some("xml_parse_or_validation_failed"),
+                Ok(doc) if doc.sender_id() != from || doc.receiver_id() != self.local_mp_id => {
+                    Some("redispatch_xml_party_mismatch")
+                }
+                Ok(_) if self.ingest.dispatcher.is_none() => {
+                    Some("redispatch_xml_no_dispatcher_configured")
+                }
+                Ok(_) => None,
+            };
+            if let Some(reason) = refusal {
                 use mako_engine::dead_letter::{AuditContext, DeadLetterReason};
                 self.ingest
                     .dl_sink
                     .reject(&DeadLetterReason::ProcessingError {
-                        message: "redispatch_xml_no_dispatcher_configured".to_owned(),
+                        message: reason.into(),
                         context: AuditContext::now()
                             .with_message_type("REDISPATCH-XML")
-                            .with_message_ref(msg_id.clone()),
+                            .with_message_ref(msg_id),
                     })
                     .await?;
-                tracing::error!(
-                    as4_message_id = %msg_id,
-                    "AS4 ingest: XML payload received but no Phase 2 dispatcher \
-                     is wired — dead-lettered",
-                );
-                return Err(Reject::permanent(
-                    "XML payload received but workflow dispatch is not configured",
-                ));
-            };
-            return match crate::redispatch_xml_ingest::dispatch_redispatch_xml(dispatcher, edifact)
-                .await
-            {
-                Ok(crate::ingest_dispatcher::IngestOutcome::Skipped {
-                    workflow_name,
-                    reason,
-                }) => {
-                    // Parse/validation failure or unroutable document —
-                    // reject *without* a receipt: an AS4 receipt asserts
-                    // successful reception, and the sender must correct
-                    // and retransmit.
-                    // The sender has to correct and resend under a new
-                    // `eb:MessageId`; this one's dedup key is spent, so a
-                    // plain retransmission is answered 200 and vanishes.
-                    // A regulated document arrived and was refused — that
-                    // is a record we owe regardless of whose fault it is.
-                    use mako_engine::dead_letter::{AuditContext, DeadLetterReason};
-                    self.ingest
-                        .dl_sink
-                        .reject(&DeadLetterReason::ProcessingError {
-                            message: format!("redispatch_xml_rejected: {workflow_name}: {reason}"),
-                            context: AuditContext::now()
-                                .with_message_type("REDISPATCH-XML")
-                                .with_message_ref(msg_id.clone()),
-                        })
-                        .await?;
-                    tracing::warn!(
-                        as4_message_id = %msg_id,
-                        workflow       = %workflow_name,
-                        reason         = %reason,
-                        "AS4 ingest: Redispatch XML payload rejected — dead-lettered",
-                    );
-                    Err(Reject::permanent(format!(
-                        "Redispatch XML rejected: {reason}"
-                    )))
-                }
-                Ok(outcome) => {
-                    tracing::info!(
-                        as4_message_id = %msg_id,
-                        outcome        = ?outcome,
-                        "AS4 ingest: Redispatch XML document dispatched",
-                    );
-                    Ok(())
-                }
-                Err(e) => {
-                    // No durable business record was written, and the
-                    // dedup key is already spent: the `ReceptionAwareness`
-                    // retry carries the same `eb:MessageId` and is
-                    // answered 200 without dispatching. Without this dead
-                    // letter the document is lost while the counterparty
-                    // holds an acknowledgement saying it arrived.
-                    use mako_engine::dead_letter::{AuditContext, DeadLetterReason};
-                    self.ingest
-                        .dl_sink
-                        .reject(&DeadLetterReason::ProcessingError {
-                            message: format!("redispatch_xml_dispatch_failed: {e}"),
-                            context: AuditContext::now()
-                                .with_message_type("REDISPATCH-XML")
-                                .with_message_ref(msg_id.clone()),
-                        })
-                        .await?;
-                    tracing::error!(
-                        as4_message_id = %msg_id,
-                        error          = %e,
-                        "AS4 ingest: Redispatch XML dispatch failed — dead-lettered",
-                    );
-                    Err(Reject::permanent(format!(
-                        "Redispatch XML dispatch failed: {e}"
-                    )))
-                }
-            };
+                return Err(Reject::permanent(reason));
+            }
+            *routed = true;
+            return Ok(());
         }
 
         // The `UNB` alone, not a full parse. A full parse errs on a
@@ -1145,10 +1183,10 @@ impl BdewAs4IngestHandler {
                 && let Err(e) = contrl_svc
                     .emit_syntax_error(
                         edifact,
-                        &header.control_ref,
-                        &header.receiver_id,
-                        &header.sender_id,
+                        header,
                         crate::contrl_ack::SyntaxFehler::TestKennzeichen,
+                        observed_at,
+                        &refusal_key(),
                     )
                     .await
             {
@@ -1169,63 +1207,10 @@ impl BdewAs4IngestHandler {
                 "test interchange rejected: DE0035=1 on production endpoint",
             ));
         }
-        // ── DVGW gas transport ────────────────────────────────────────
-        // Tried first, because a DVGW message rides `ORDERS`/`ORDRSP` and
-        // the BDEW parser would accept it as one — yielding a
-        // Prüfidentifikator from the wrong catalogue. `try_ingest` sniffs
-        // `BGM` DE 1001 and returns `None` for a BDEW interchange, which
-        // costs that path only the sniff.
-        {
-            if let Some(report) =
-                crate::dvgw_ingest::try_ingest(self.ingest.as_ref(), edifact).await
-            {
-                // A refused DVGW message without its dead letter must not be
-                // settled: the claim is abandoned and the sender retransmits.
-                if let Some(e) = report.unrecorded {
-                    return Err(Reject::new(mako_engine::error::EngineError::dead_letter(e)));
-                }
-                tracing::info!(
-                    as4_message_id = %msg_id,
-                    accepted = report.accepted(),
-                    rejected = report.rejected(),
-                    "AS4 ingest: DVGW interchange dispatched",
-                );
-                // The EDIFACT-level CONTRL Empfangsbestätigung (CONTRL
-                // AHB 1.0 Kap. 2.3.1) is owed within six wall-clock hours for
-                // every inbound *Gas* interchange, and a DVGW interchange
-                // is Gas by definition. The AS4 `eb:Receipt` below is a
-                // *protocol* acknowledgement and does not discharge it.
-                if let Some(contrl_svc) = self.contrl_ack.as_deref() {
-                    let sender = report.sender_mp_id.clone().unwrap_or_default();
-                    if let Err(e) = contrl_svc
-                        .emit_for_dvgw_interchange(
-                            &sender,
-                            &report.interchange_ref,
-                            &report.recipient_mp_id,
-                            super::contrl_ack::dvgw_report_has_alocat(&report),
-                        )
-                        .await
-                    {
-                        use mako_engine::dead_letter::{AuditContext, DeadLetterReason};
-                        self.ingest
-                            .dl_sink
-                            .reject(&DeadLetterReason::ProcessingError {
-                                message: format!("contrl_ack_failed: {e}"),
-                                context: AuditContext::now()
-                                    .with_message_type("CONTRL")
-                                    .with_receiver_eic(report.recipient_mp_id.as_str())
-                                    .with_message_ref(report.interchange_ref.as_str()),
-                            })
-                            .await?;
-                    }
-                }
-
-                // The AS4 receipt is owed regardless of which family the
-                // payload belongs to, so the DVGW path returns through the
-                // same closure the BDEW path ends with rather than
-                // short-circuiting it.
-                return Ok(());
-            }
+        // A DVGW interchange uses its own catalogue and the same signed receipt instant.
+        if dvgw_edi::sniff(edifact).is_some() {
+            *routed = true;
+            return Ok(());
         }
 
         // ── EDIFACT dispatch ──────────────────────────────────────────
@@ -1251,28 +1236,19 @@ impl BdewAs4IngestHandler {
         // Empfänger nicht verarbeitet". So the file is parsed in full before
         // any message is dispatched, and a file with a broken message beside
         // readable ones dispatches none of them.
-        let results: Vec<Result<AnyMessage, edi_energy::Error>> = self
+        let results: Vec<Result<edi_energy::AnyMessage, edi_energy::Error>> = self
             .ingest
             .platform
             .parse_interchange(std::io::Cursor::new(edifact))
             .collect();
         let broken = results.iter().filter(|r| r.is_err()).count();
         if broken > 0 && broken < results.len() {
-            crate::edifact_api::reject_broken_interchange(
-                self.ingest.as_ref(),
-                self.contrl_ack.as_deref(),
-                edifact,
-                &results,
-                &msg_id,
-            )
-            .await?;
-            // The file arrived; the CONTRL, not the transport, says it is
-            // rejected.
+            // The AS4 handoff succeeds. Its signed receipt anchors the one CONTRL for the file.
+            *routed = true;
             return Ok(());
         }
         let mut accepted = 0usize;
         let mut rejected = 0usize;
-        let mut parsed_msgs: Vec<edi_energy::AnyMessage> = Vec::new();
         // `UCI` DE 0085 of the Syntaxfehlermeldung, if one is owed. The
         // segment carries one code, so it is the first fault that names
         // the file (§5.3.3 reports at the lowest level that can express
@@ -1333,39 +1309,6 @@ impl BdewAs4IngestHandler {
                     // and `MissingPid` (dead-lettered) there.
                     let status = MessageStatus::classify(&msg, pid, workflow.as_deref());
 
-                    // Conformance is recorded for every routed message,
-                    // not only the ones whose adapter happens to ask.
-                    if status == MessageStatus::Routed {
-                        crate::edifact_api::record_ahb_conformance(&msg);
-                    }
-
-                    // Dead-letter unroutable messages (§ 147 AO / GoBD).
-                    if status.is_unroutable() {
-                        use mako_engine::dead_letter::AuditContext;
-                        let ctx = AuditContext::now()
-                            .with_message_type(message_type.as_deref().unwrap_or(""))
-                            .with_message_ref(msg_id.as_str())
-                            .with_receiver_eic(recipient_mp_id.as_str());
-                        let ctx = if let Some(p) = pid {
-                            ctx.with_pid(p)
-                        } else {
-                            ctx
-                        };
-                        let dead_pid = pid.unwrap_or(mako_engine::ids::Pid::new(1));
-                        let (reason, result, answers) = crate::edifact_api::unroutable_rejection(
-                            status,
-                            &msg,
-                            dead_pid,
-                            ctx,
-                            self.ingest.tenant_id,
-                        );
-                        EngineMetrics::global().inbound_received(dead_pid.as_u32(), result);
-                        self.ingest
-                            .dl_sink
-                            .reject_answered(&reason, &answers)
-                            .await?;
-                    }
-
                     tracing::info!(
                         as4_message_id = %msg_id,
                         message_type   = ?message_type,
@@ -1375,10 +1318,9 @@ impl BdewAs4IngestHandler {
                         "AS4 ingest: EDIFACT message dispatched",
                     );
 
-                    *routed |= workflow.is_some() && self.ingest.dispatcher.is_some();
+                    *routed |= status.is_unroutable()
+                        || (workflow.is_some() && self.ingest.dispatcher.is_some());
                     accepted += 1;
-                    // Collect for CONTRL Empfangsbestätigung (Gas interchanges).
-                    parsed_msgs.push(msg);
                 }
             }
         }
@@ -1393,14 +1335,14 @@ impl BdewAs4IngestHandler {
             // makes a CONTRL impossible in that case and the dead letter
             // above is the record instead.
             if let Some(contrl_svc) = self.contrl_ack.as_deref()
-                && let Ok(pi) = self.ingest.platform.parse_interchange_full(edifact)
+                && let Some(header) = unb.as_ref()
                 && let Err(e) = contrl_svc
                     .emit_syntax_error(
                         edifact,
-                        &pi.header.control_ref,
-                        &pi.header.receiver_id,
-                        &pi.header.sender_id,
+                        header,
                         first_syntax_error,
+                        observed_at,
+                        &refusal_key(),
                     )
                     .await
             {
@@ -1422,31 +1364,7 @@ impl BdewAs4IngestHandler {
         }
 
         // ── Gas CONTRL Empfangsbestätigung ────────────────────────────
-        // CONTRL AHB 1.0 Kap. 2.3.1: for every inbound Gas interchange
-        // (except CONTRL-on-CONTRL) the receiver must send a CONTRL
-        // Empfangsbestätigung within 6 wall-clock hours.
-        // The AS4 eb:Receipt above is a *protocol* acknowledgement and
-        // does not satisfy this EDIFACT-level obligation.
-        if let Some(contrl_svc) = self.contrl_ack.as_deref() {
-            let refs: Vec<&AnyMessage> = parsed_msgs.iter().collect();
-            if let Err(e) = contrl_svc
-                .emit_for_interchange(&refs, &interchange_ref, &recipient_mp_id)
-                .await
-            {
-                use mako_engine::dead_letter::{AuditContext, DeadLetterReason};
-                self.ingest
-                    .dl_sink
-                    .reject(&DeadLetterReason::ProcessingError {
-                        message: format!("contrl_ack_failed: {e}"),
-                        context: AuditContext::now()
-                            .with_message_type("CONTRL")
-                            .with_receiver_eic(recipient_mp_id.as_str())
-                            .with_message_ref(interchange_ref.as_str()),
-                    })
-                    .await?;
-            }
-        }
-
+        *routed |= self.contrl_ack.is_some() && accepted > 0;
         // ── Synchronous receipt (BDEW AS4-Profil Kap. 2.2.4) ──────────────
         Ok(())
     }

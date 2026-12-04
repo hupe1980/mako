@@ -860,26 +860,16 @@ pub async fn expiring(
 
 /// `POST /api/v1/vertraege/{id}/kuendigen` — terminate the contract.
 ///
-/// The notice period comes from the *reason*, not from the contract: an
-/// ordinary termination runs on the agreed period (capped for consumers by
-/// § 309 Nr. 9 lit. c BGB), a Grundversorgungsvertrag on the two weeks of
-/// § 20 Abs. 1 StromGVV/GasGVV, a move on the six weeks of § 41b Abs. 5 EnWG,
-/// and a price change ends the contract without notice on the day the change
-/// takes effect (§ 41 Abs. 5 Satz 4 EnWG). A `lieferende` earlier than the rule
-/// allows is refused with the rule quoted.
-///
-/// Everything then happens in one transaction: the components leave supply, the
-/// Lieferende UTILMDs and the Schlussablesung are enqueued, and the
-/// `de.mako.vertrag.kuendigung` CloudEvent — which carries the § 41 Abs. 8 Nr. 2
-/// EnWG Textform confirmation the supplier owes the customer — goes into the
-/// outbox.
+/// The reason selects the notice period. `SUPPLIER_ORDINARY` requires a
+/// Sondervertrag and respects its fixed term and contractual notice period.
+/// Each termination emits its initiating party and queues the market follow-up.
 #[utoipa::path(
     post,
     path = "/api/v1/vertraege/{id}/kuendigen",
     tag = "vertraege",
     operation_id = "kuendigen_vertrag",
     params(("id" = uuid::Uuid, Path, description = "The resource's id")),
-    request_body(content = serde_json::Value, description = "`KuendigungInput`"),
+    request_body = pg::KuendigungInput,
     responses(
         (status = 202, body = serde_json::Value),
         (status = 401, description = "No valid token", body = ApiError),
@@ -911,6 +901,9 @@ pub async fn kuendigen(
         return Err(ApiError::unprocessable(
             "eingang liegt in der Zukunft — eine Kündigung kann nicht vorab zugehen",
         ));
+    }
+    if !input.supplier_terms_allow(&vertrag) {
+        return Err(ApiError::unprocessable("Ordinary supplier termination requires a Sondervertrag and cannot shorten its fixed term.").with_code("supplier_termination_unavailable"));
     }
     let frist = domain::kuendigungsfrist(
         eingang,
@@ -954,14 +947,14 @@ pub async fn kuendigen(
             frist: frist.frist.clone(),
             rechtsgrundlage: frist.rechtsgrundlage,
             mako_dispatched: result.dispatched.len(),
-            kuendigungsbestaetigung: events::Bestaetigung::zum(input.lieferende),
+            kuendigungsbestaetigung: events::Bestaetigung::for_notice(&input),
         },
     )
     .map_err(|e| ApiError::Internal(e.into()))?;
     mako_service::outbox::enqueue(&mut tx, &ce)
         .await
         .map_err(|e| ApiError::Internal(e.into()))?;
-    pg::mark_kuendigung_bestaetigt(&mut *tx, id, ctx.tenant())
+    events::record_termination(&mut tx, &vertrag, &input, frist.rechtsgrundlage, None)
         .await
         .map_err(ApiError::Internal)?;
     tx.commit().await.map_err(anyhow_from)?;
@@ -1102,48 +1095,17 @@ pub async fn stornieren(
 
 /// `POST /api/v1/vertraege/{id}/tarifwechsel` — change a component's product.
 ///
-/// A Tarifwechsel changes price, not supply: no UTILMD is sent, and the MaKo
-/// status is untouched.
-///
-/// ## Two different acts
-///
-/// `initiator` is required, because the law treats them differently.
-/// § 41 Abs. 5 Satz 1 EnWG binds a supplier who exercises a reserved right to
-/// change the contract, and Satz 4 gives the customer a fee-free termination
-/// right *because* the supplier exercised it. A tariff the customer asked for
-/// is an agreed change: it is confirmed, it carries no Sonderkündigungsrecht,
-/// and it is not held to the supplier's notice periods.
-///
-/// ## What is enforced for a supplier-initiated future change
-///
-/// - **§ 41 Abs. 5 Satz 3 EnWG.** `preise[]` states the Umfang of the change.
-///   Required where this deployment renders the Preisänderungsanzeige itself
-///   (`outputd_url` configured), because the lines are the document's content.
-///   Where the CloudEvent is the notice, the ERP composing the letter states
-///   the Umfang from its own price sheets, and the lines are optional — sent
-///   along when the caller has them, and marked absent on the event when not.
-/// - **§ 41 Abs. 5 Satz 2 EnWG.** The customer is owed a month's notice (two
-///   weeks outside households); a Grundversorgungspreis needs the six weeks of
-///   § 5 Abs. 2 StromGVV/GasGVV. A Wirksamkeit too close to today is refused
-///   *here*, so the notice period cannot be missed by scheduling.
-/// - **§ 5 Abs. 2 GVV.** A Grundversorgungspreis changes only at the start of a
-///   month.
-///
-/// ## What is enforced for every Tarifwechsel
-///
-/// - **Preisgarantie.** A change taking effect inside the guarantee window is
-///   refused unless the operator overrides it, and every override is written to
-///   `preisgarantie_override_log` with the operator's token subject.
-///
-/// A retroactive correction (`wirksamkeit <= today`) is exempt from the notice
-/// rules — it is not an announced price change but the repair of one already
-/// agreed.
+/// A future supplier change queues a price notice. Supply the changed price
+/// lines when this service renders the letter. Declare `pass_through` per line
+/// only for the unchanged adjustment under § 41 Abs. 6 EnWG. A mixed change
+/// keeps the ordinary notice period and termination right (§ 41 Abs. 5 EnWG).
+/// The price guarantee applies to every change unless explicitly overridden.
 #[utoipa::path(
     post,
     path = "/api/v1/vertraege/{id}/tarifwechsel",
     tag = "vertraege",
     params(("id" = uuid::Uuid, Path, description = "The resource's id")),
-    request_body(content = serde_json::Value, description = "`TarifwechselInput`"),
+    request_body = pg::TarifwechselInput,
     responses(
         (status = 200, body = serde_json::Value),
         (status = 401, description = "No valid token", body = ApiError),
@@ -1178,7 +1140,18 @@ pub async fn tarifwechsel(
     let regime = domain::preisanpassungsregime(art, kunde.haushaltskunde);
     // Only the supplier exercising a change right owes the § 41 Abs. 5 notice,
     // and only a change still ahead of its Wirksamkeit can be announced.
-    let anzeigepflichtig = is_future && input.initiator.owes_preisanpassungsanzeige();
+    let scheduled_notice = is_future && input.initiator.owes_preisanpassungsanzeige();
+    if input.preise.iter().any(|line| line.pass_through.is_some())
+        && !(scheduled_notice
+            && art == Vertragsart::Sondervertrag
+            && matches!(komp.sparte.as_str(), "STROM" | "GAS"))
+    {
+        return Err(ApiError::unprocessable("Pass-through declarations require a future supplier price change to an electricity or gas Sondervertrag.").with_code("invalid_pass_through"));
+    }
+    let anzeigepflichtig = scheduled_notice
+        && crate::dokumente::pass_through(&input.preise)
+            .map_err(|why| ApiError::unprocessable(why).with_code("invalid_pass_through"))?
+            .is_empty();
 
     // ── Preisgarantie ────────────────────────────────────────────────────────
     if !input.override_preisgarantie
@@ -1296,7 +1269,7 @@ pub async fn tarifwechsel(
         input.wirksamkeit,
         input.grund.as_deref(),
         input.initiator,
-        !anzeigepflichtig,
+        !scheduled_notice,
         preise.as_ref(),
     )
     .await

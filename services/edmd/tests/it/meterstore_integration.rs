@@ -45,9 +45,7 @@ use edmd::store::{
     build_stores,
 };
 use rust_decimal::Decimal;
-use sqlx::postgres::PgPoolOptions;
-use testcontainers::runners::AsyncRunner;
-use testcontainers_modules::postgres::Postgres;
+
 use time::{Duration, OffsetDateTime};
 
 /// Container guard the test holds until it ends — dropping it removes the
@@ -60,23 +58,7 @@ type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgr
 /// — the caller **must** hold the last two: dropping them removes the container
 /// and the temp warehouse (no leak).
 async fn boot() -> (sqlx::PgPool, String, String, PgContainer, tempfile::TempDir) {
-    use testcontainers::ImageExt;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .expect("start postgres");
-    let port = container
-        .get_host_port_ipv4(5432)
-        .await
-        .expect("postgres port");
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres?sslmode=disable");
-
-    let pool = PgPoolOptions::new()
-        .max_connections(5)
-        .connect(&url)
-        .await
-        .expect("connect");
+    let (pool, url, container) = crate::postgres(5).await;
     sqlx::migrate!("./migrations")
         .run(&pool)
         .await

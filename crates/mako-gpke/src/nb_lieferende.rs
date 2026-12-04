@@ -60,8 +60,9 @@ use mako_engine::{
     error::WorkflowError,
     outbox::PendingOutbox,
     types::{MaLo, MarktpartnerCode, MessageRef},
-    workflow::{CommandPayload, EventPayload, Workflow, WorkflowOutput},
+    workflow::{CommandPayload, EventPayload, PendingDeadline, Workflow, WorkflowOutput},
 };
+use mako_fristen::{HolidayCalendar::BdewMaKo, meldung};
 use time::OffsetDateTime;
 
 // ── PID set ───────────────────────────────────────────────────────────────────
@@ -132,8 +133,8 @@ pub fn meldepflicht_label(pid: u32) -> Option<&'static str> {
 /// RFF+TN` names the Ankündigung's `SG4 IDE+24`, and neither 55008 nor 55009
 /// carries an `SG5` Lokation (UTILMD AHB Strom 2.2 Kap. 8.10).
 #[must_use]
-pub fn nb_vorgang_key(vorgangsnummer: &str) -> String {
-    format!("nb-lieferende-vorgang:{vorgangsnummer}")
+pub fn nb_vorgang_key(nb: &str, lf: &str, vorgangsnummer: &str) -> String {
+    format!("nb-lieferende-vorgang:{nb}:{lf}:{vorgangsnummer}")
 }
 
 /// `SG5 LOC` DE 3227 for an Ergänzung: `Z21` Tranche (`[481]`), `Z22` ruhende
@@ -171,12 +172,15 @@ pub enum NbLieferendeEvent {
         vorgangsnummer: String,
         /// `SG4 IDE+24` drawn for Nr. 3.
         beendigung_vorgangsnummer: String,
-        /// The instant the LF's answer window closes.
-        #[serde(with = "time::serde::rfc3339")]
-        antwortfrist: OffsetDateTime,
         /// What a Stilllegung (`Z33`) adds.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stilllegung: Option<Box<Stilllegung>>,
+    },
+    /// The E02 reached its addressed LF.
+    AnnouncementDelivered {
+        /// Actual first market receipt.
+        #[serde(with = "time::serde::rfc3339")]
+        at: OffsetDateTime,
     },
     /// The LF answered (55008 / 55009).
     AntwortErhalten {
@@ -221,6 +225,7 @@ impl EventPayload for NbLieferendeEvent {
     fn event_type(&self) -> &'static str {
         match self {
             Self::Angekuendigt { .. } => "NbLieferendeAngekuendigt",
+            Self::AnnouncementDelivered { .. } => "NbLieferendeAnnouncementDelivered",
             Self::AntwortErhalten { .. } => "NbLieferendeAntwortErhalten",
             Self::BeendigungGesendet { .. } => "NbLieferendeBeendigungGesendet",
             Self::MeldungGesendet { .. } => "NbLieferendeMeldungGesendet",
@@ -249,7 +254,7 @@ impl EventPayload for NbLieferendeEvent {
                 pid: Some(*pid),
                 message_ref: None,
             }),
-            Self::MeldepflichtVerstrichen { .. } => None,
+            Self::MeldepflichtVerstrichen { .. } | Self::AnnouncementDelivered { .. } => None,
         }
     }
 
@@ -282,12 +287,28 @@ pub struct NbLieferendeData {
     pub vorgangsnummer: String,
     /// `SG4 IDE+24` drawn for Nr. 3.
     pub beendigung_vorgangsnummer: String,
-    /// The instant the LF's answer window closes.
-    #[serde(with = "time::serde::rfc3339")]
-    pub antwortfrist: OffsetDateTime,
+    /// First evidenced transmission of the NB’s E02, the ÜT of step 1.
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub delivered_at: Option<OffsetDateTime>,
     /// What a Stilllegung (`Z33`) adds.
     #[serde(default)]
     pub stilllegung: Option<Stilllegung>,
+}
+
+impl NbLieferendeData {
+    fn answer_cutoff(&self) -> Option<OffsetDateTime> {
+        self.delivered_at.map(|at| {
+            mako_fristen::meldung::GPKE_LIEFERENDE_OHNE_ANTWORT
+                .window(at, mako_fristen::HolidayCalendar::BdewMaKo)
+                .0
+        })
+    }
+
+    /// Messages the original announcement must be able to send on silence.
+    #[must_use]
+    pub fn silence_preview(&self) -> Vec<PendingOutbox> {
+        mit_meldungen(self, Vec::new(), beendigung_ohne_antwort(self)).outbox
+    }
 }
 
 /// A Zuordnung that has not begun yet — the LFZ's or the MSBZ's.
@@ -400,9 +421,6 @@ pub struct Ankuendigung {
     pub vorgangsnummer: String,
     /// `SG4 IDE+24` for Nr. 3.
     pub beendigung_vorgangsnummer: String,
-    /// The instant the LF's answer window closes —
-    /// [`mako_fristen::meldung::GPKE_LIEFERENDE_OHNE_ANTWORT`]'s earliest bound.
-    pub antwortfrist: OffsetDateTime,
     /// Muss under [`STILLLEGUNG`], refused under any other Grund.
     pub stilllegung: Option<Stilllegung>,
 }
@@ -412,6 +430,15 @@ pub struct Ankuendigung {
 pub enum NbLieferendeCommand {
     /// Send Nr. 1.
     Ankuendigen(Box<Ankuendigung>),
+    /// A signed or local receipt for the original E02.
+    RecordDelivery {
+        /// Original addressed LF.
+        recipient: MarktpartnerCode,
+        /// Original IDE+24.
+        reference: MessageRef,
+        /// First market receipt.
+        at: OffsetDateTime,
+    },
     /// The LF's 55008 / 55009 arrived.
     ReceiveAntwort {
         /// 55008 or 55009.
@@ -432,6 +459,8 @@ pub enum NbLieferendeCommand {
     },
     /// A window of Nr. 3 opened or closed with no answer: send Nr. 3.
     OhneAntwortBeenden {
+        /// Scheduled instant from the fired registration.
+        at: OffsetDateTime,
         /// The deadline label that fired.
         label: Box<str>,
     },
@@ -452,7 +481,7 @@ fn is_meldepflicht(label: &str) -> bool {
 /// Every window is open while the Ankündigung waits for its answer: Nr. 3 is
 /// owed, and so is every Meldung that only goes out with the ending.
 fn window_open(label: &str, state: &NbLieferendeState) -> bool {
-    matches!(state, NbLieferendeState::Angekuendigt(_))
+    matches!(state, NbLieferendeState::Angekuendigt(d) if d.delivered_at.is_some())
         && (label == LF_ANTWORT_WINDOW_LABEL
             || label == BEENDIGUNG_SPAETESTENS_LABEL
             || label == MELDEPFLICHT_LFZ_LABEL
@@ -473,7 +502,9 @@ impl Workflow for GpkeNbLieferendeWorkflow {
 
     fn on_deadline(deadline: &Deadline, state: &Self::State) -> Option<Self::Command> {
         let label = deadline.label();
-        if !window_open(label, state) {
+        if !window_open(label, state)
+            || matches!(state,NbLieferendeState::Angekuendigt(d) if d.answer_cutoff().is_none_or(|at|deadline.due_at()<at))
+        {
             return None;
         }
         Some(if is_meldepflicht(label) {
@@ -482,6 +513,7 @@ impl Workflow for GpkeNbLieferendeWorkflow {
             }
         } else {
             NbLieferendeCommand::OhneAntwortBeenden {
+                at: deadline.due_at(),
                 label: label.into(),
             }
         })
@@ -498,7 +530,6 @@ impl Workflow for GpkeNbLieferendeWorkflow {
                 transaktionsgrund_ergaenzung,
                 vorgangsnummer,
                 beendigung_vorgangsnummer,
-                antwortfrist,
                 stilllegung,
             } => NbLieferendeState::Angekuendigt(NbLieferendeData {
                 location_id: location_id.clone(),
@@ -509,9 +540,16 @@ impl Workflow for GpkeNbLieferendeWorkflow {
                 transaktionsgrund_ergaenzung: transaktionsgrund_ergaenzung.clone(),
                 vorgangsnummer: vorgangsnummer.clone(),
                 beendigung_vorgangsnummer: beendigung_vorgangsnummer.clone(),
-                antwortfrist: *antwortfrist,
+                delivered_at: None,
                 stilllegung: stilllegung.as_deref().cloned(),
             }),
+            NbLieferendeEvent::AnnouncementDelivered { at } => match state {
+                NbLieferendeState::Angekuendigt(mut data) => {
+                    data.delivered_at = Some(*at);
+                    NbLieferendeState::Angekuendigt(data)
+                }
+                other => other,
+            },
             NbLieferendeEvent::AntwortErhalten {
                 zustimmung,
                 fristgerecht,
@@ -555,6 +593,63 @@ impl Workflow for GpkeNbLieferendeWorkflow {
                 }
                 ankuendigen(*a)
             }
+            NbLieferendeCommand::RecordDelivery {
+                recipient,
+                reference,
+                at,
+            } => {
+                let data = match state {
+                    NbLieferendeState::Angekuendigt(d)
+                    | NbLieferendeState::Beendet { data: d, .. }
+                    | NbLieferendeState::Abgelehnt { data: d } => d,
+                    NbLieferendeState::New => {
+                        return Err(WorkflowError::invalid_state("Angekuendigt", state.label()));
+                    }
+                };
+                if data.receiver != recipient || data.vorgangsnummer != reference.as_str() {
+                    return Err(WorkflowError::rejected(
+                        "the receipt must identify the addressed 55007 E02",
+                    ));
+                }
+                if data.delivered_at.is_some() {
+                    return Ok(vec![].into());
+                }
+                let (early, late) = meldung::GPKE_LIEFERENDE_OHNE_ANTWORT.window(at, BdewMaKo);
+                let mut deadlines = vec![
+                    PendingDeadline::new(LF_ANTWORT_WINDOW_LABEL, early),
+                    PendingDeadline::new(BEENDIGUNG_SPAETESTENS_LABEL, late),
+                ];
+                if let Some(stilllegung) = &data.stilllegung {
+                    let owed = stilllegung.meldepflichten();
+                    for (pid, label, row) in [
+                        (
+                            55_611,
+                            MELDEPFLICHT_MSB_LABEL,
+                            meldung::meldepflicht(55_007, 55_611),
+                        ),
+                        (
+                            55_038,
+                            MELDEPFLICHT_LFZ_LABEL,
+                            meldung::meldepflicht(55_007, 55_038),
+                        ),
+                    ] {
+                        if owed.contains(&pid) {
+                            let Some(meldung::MeldeFrist::Fest(shape)) = row.map(|r| r.frist)
+                            else {
+                                return Err(WorkflowError::rejected(
+                                    "missing fixed Stilllegung notification deadline",
+                                ));
+                            };
+                            deadlines.push(PendingDeadline::new(label, shape.due_at(at, BdewMaKo)));
+                        }
+                    }
+                }
+                Ok(WorkflowOutput::with_outbox_and_deadlines(
+                    vec![NbLieferendeEvent::AnnouncementDelivered { at }],
+                    vec![],
+                    deadlines,
+                ))
+            }
             NbLieferendeCommand::ReceiveAntwort {
                 response_pid,
                 antwort,
@@ -577,7 +672,15 @@ impl Workflow for GpkeNbLieferendeWorkflow {
                 // „Antwortet der LF in Prozessschritt 2 nicht fristgerecht,
                 // beendet der NB die Zuordnung" (Nr. 3): an answer after the
                 // window is no answer to act on.
-                let fristgerecht = received_at <= data.antwortfrist;
+                let cutoff = data
+                    .answer_cutoff()
+                    .filter(|_| data.delivered_at.is_some_and(|at| at <= received_at))
+                    .ok_or_else(|| {
+                        WorkflowError::rejected(
+                            "the original 55007 delivery must precede its answer",
+                        )
+                    })?;
+                let fristgerecht = received_at <= cutoff;
                 let mut events = vec![NbLieferendeEvent::AntwortErhalten {
                     response_pid,
                     zustimmung,
@@ -618,14 +721,17 @@ impl Workflow for GpkeNbLieferendeWorkflow {
                 }
                 Ok(vec![NbLieferendeEvent::MeldepflichtVerstrichen { label }].into())
             }
-            NbLieferendeCommand::OhneAntwortBeenden { label } => {
+            NbLieferendeCommand::OhneAntwortBeenden { label, at } => {
                 let NbLieferendeState::Angekuendigt(data) = state else {
                     // Answered, or the other bound already sent it.
                     return Ok(WorkflowOutput::events(vec![]));
                 };
                 // A Meldepflicht window ends nothing (Nr. 3 is the LF's
                 // windows' consequence, not the Meldungen's).
-                if is_meldepflicht(&label) || !window_open(&label, state) {
+                if is_meldepflicht(&label)
+                    || !window_open(&label, state)
+                    || data.answer_cutoff().is_none_or(|cutoff| at < cutoff)
+                {
                     return Ok(WorkflowOutput::events(vec![]));
                 }
                 Ok(mit_meldungen(
@@ -706,7 +812,7 @@ fn ankuendigen(a: Ankuendigung) -> Result<WorkflowOutput<NbLieferendeEvent>, Wor
         transaktionsgrund_ergaenzung: erg.to_owned(),
         vorgangsnummer: a.vorgangsnummer,
         beendigung_vorgangsnummer: a.beendigung_vorgangsnummer,
-        antwortfrist: a.antwortfrist,
+        delivered_at: None,
         stilllegung: a.stilllegung,
     };
     let outbox = utilmd_55007(&data, BGM_ANKUENDIGUNG, &data.vorgangsnummer, None);
@@ -720,7 +826,6 @@ fn ankuendigen(a: Ankuendigung) -> Result<WorkflowOutput<NbLieferendeEvent>, Wor
             transaktionsgrund_ergaenzung: data.transaktionsgrund_ergaenzung,
             vorgangsnummer: data.vorgangsnummer,
             beendigung_vorgangsnummer: data.beendigung_vorgangsnummer,
-            antwortfrist: data.antwortfrist,
             stilllegung: data.stilllegung.map(Box::new),
         }],
         vec![outbox],
@@ -919,7 +1024,6 @@ mod tests {
             transaktionsgrund_ergaenzung: erg.to_owned(),
             vorgangsnummer: "VG-1".to_owned(),
             beendigung_vorgangsnummer: "VG-3".to_owned(),
-            antwortfrist: FRIST,
             stilllegung: None,
         }))
     }
@@ -961,6 +1065,7 @@ mod tests {
         let (_, out) = run(
             state,
             NbLieferendeCommand::OhneAntwortBeenden {
+                at: FRIST,
                 label: LF_ANTWORT_WINDOW_LABEL.into(),
             },
         );
@@ -979,6 +1084,7 @@ mod tests {
         let silent = run(
             stillgelegt(stilllegung(true, true)),
             NbLieferendeCommand::OhneAntwortBeenden {
+                at: FRIST,
                 label: LF_ANTWORT_WINDOW_LABEL.into(),
             },
         )
@@ -1082,6 +1188,7 @@ mod tests {
         let (ended, _) = run(
             state,
             NbLieferendeCommand::OhneAntwortBeenden {
+                at: FRIST,
                 label: LF_ANTWORT_WINDOW_LABEL.into(),
             },
         );
@@ -1118,6 +1225,22 @@ mod tests {
             .events
             .iter()
             .fold(state, GpkeNbLieferendeWorkflow::apply);
+        let next = if matches!(
+            out.events.first(),
+            Some(NbLieferendeEvent::Angekuendigt { .. })
+        ) {
+            run(
+                next,
+                NbLieferendeCommand::RecordDelivery {
+                    recipient: mp("9900000000010"),
+                    reference: MessageRef::new("VG-1"),
+                    at: datetime!(2026-03-02 10:00 UTC),
+                },
+            )
+            .0
+        } else {
+            next
+        };
         (next, out)
     }
 
@@ -1132,7 +1255,11 @@ mod tests {
             TenantId::from_tenant("9900000000003"),
             WorkflowId::new(WORKFLOW_NAME, "FV2026-10-01"),
             label,
-            FRIST,
+            match label {
+                BEENDIGUNG_SPAETESTENS_LABEL => datetime!(2026-03-03 05:00 UTC),
+                MELDEPFLICHT_LFZ_LABEL | MELDEPFLICHT_MSB_LABEL => datetime!(2026-03-03 06:00 UTC),
+                _ => FRIST,
+            },
         )
     }
 
@@ -1317,6 +1444,7 @@ mod tests {
         let (state, _) = run(
             angekuendigt(),
             NbLieferendeCommand::OhneAntwortBeenden {
+                at: FRIST,
                 label: LF_ANTWORT_WINDOW_LABEL.into(),
             },
         );
@@ -1360,6 +1488,7 @@ mod tests {
         let (ended, _) = run(
             state,
             NbLieferendeCommand::OhneAntwortBeenden {
+                at: FRIST,
                 label: LF_ANTWORT_WINDOW_LABEL.into(),
             },
         );

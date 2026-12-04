@@ -16,9 +16,11 @@ Use RFC 3339 instants with offsets for interval boundaries. Submit quantities wi
 | **Database** | PostgreSQL — `migrations/0001_schema.sql` plus the meterstore tables created at startup; Iceberg catalog for the cold tier |
 | **MCP** | 19 tools, 5 prompts at `/mcp` |
 | **OpenAPI** | `GET /api/v1/openapi.json`, committed as `openapi.json` — every `/api/v1` route |
-| **Emits** | `de.mako.messwert.reading.*`, `de.mako.messwert.esa.typ2.delivery.*`, `de.mako.messwert.cls.*`, `de.mako.messwert.smgw.cert.expiry-warning` |
+| **Emits** | `de.mako.messwert.formula.changed`, `de.mako.messwert.reading.*`, `de.mako.messwert.esa.typ2.delivery.*`, `de.mako.messwert.cls.*`, `de.mako.messwert.smgw.cert.expiry-warning` |
 | **Consumes** | `de.mako.engine.process.completed` (MSCONS, GPKE Lieferbeginn/-ende), `de.mako.markt.malo.updated` at `POST /webhook` |
 | **Depends on** | `marktd` (subscription, Bundesland, Lokationszuordnung) |
+
+Electricity formula revisions and their validity are published with the virtual-meter write. marktd uses the recorded revision to determine which MSBs need a UTILTS.
 
 ## Run
 
@@ -42,6 +44,8 @@ EDMD_CONFIG=deploy/demo/edmd.toml cargo run -p edmd -- --check-config
 | `/api/v1/smgw`, `/api/v1/surveillance/delivery` | SMGW registry, delivery surveillance |
 | `DELETE /api/v1/gdpr/erasure/{malo_id}` | Art. 17 DSGVO erasure |
 | `/api/v1/webhooks/*`, `GET /api/v1/events` | webhook endpoints, deliveries and replay on the emitted events; the outbox as a feed |
+
+Sharing allocation reports signed plant generation and the nonnegative pool available to participants. Each quarter requires a directional electricity reading at the assigned MeLo.
 
 ## Configuration
 

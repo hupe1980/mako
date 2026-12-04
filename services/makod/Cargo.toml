@@ -32,7 +32,7 @@ mako-invoic      = { path = "../../crates/mako-invoic" }
 # Naming them is the point: inherited through `mako-wim` they would leave makod
 # depending on another crate's feature choice, and dropping it there would break
 # this crate with an error pointing somewhere else entirely.
-mako-pruefung      = { workspace = true, features = ["role-nb", "role-msb", "role-emob", "role-mabis"] }
+mako-pruefung      = { workspace = true, features = ["role-nb", "role-lf", "role-msb", "role-emob", "role-mabis"] }
 mako-wim         = { path = "../../crates/mako-wim" }
 mako-geli-gas    = { path = "../../crates/mako-geli-gas" }
 dvgw-edi         = { path = "../../crates/dvgw-edi" }

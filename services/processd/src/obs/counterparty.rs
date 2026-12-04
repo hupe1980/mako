@@ -89,10 +89,16 @@ fn rolle_von(answered_by: &str) -> Option<(&'static str, bool)> {
 /// Who owes the answer of a process of `pid` in which we act as `eigene`.
 #[must_use]
 pub fn schuldner(pid: u32, eigene: Option<&str>, context: Option<AnswerContext>) -> Schuldner {
-    if pid == mako_fristen::antwort::ERSTEINBAU_VORABINFORMATION_PID {
+    if pid == mako_fristen::antwort::ERSTEINBAU_VORABINFORMATION_PID
+        || matches!(pid, 55238 | 55240 | 55242)
+    {
         return match context {
             Some(AnswerContext::Owed) => Schuldner::Wir,
-            Some(AnswerContext::Expected) => Schuldner::Gegenseite("MSB"),
+            Some(AnswerContext::Expected) => Schuldner::Gegenseite(match pid {
+                55238 | 55242 => "NB",
+                55240 => "LF",
+                _ => "MSB",
+            }),
             Some(AnswerContext::Informational) => Schuldner::OhneFrist,
             Some(AnswerContext::Unresolved) | None => Schuldner::Unbestimmt,
         };

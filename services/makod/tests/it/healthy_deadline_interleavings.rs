@@ -232,6 +232,7 @@ fn geli_gas_lieferbeginn_survives_every_interleaving() {
                 antwort_ebd: None,
                 bemerkung: None,
                 obligations: vec![],
+                displacements: None,
                 stammdaten: mako_engine::payload::Stammdaten::default(),
             },
             C::Activate,
@@ -368,9 +369,10 @@ fn wim_beginn_msb_survives_every_interleaving() {
                 sender: mp("9900357000004"),
                 message_ref: MessageRef::new("WIM-ANT-1"),
                 reason: None,
-                bestaetigter_termin: None,
+                bestaetigter_termin: Some("20260316".into()),
             },
             C::MeldeGesamtvorgang {
+                document_id: "REPORT-1".into(),
                 erfolgreich: true,
                 zuordnungsbeginn: Some("20260316".to_owned()),
             },
@@ -435,6 +437,7 @@ fn invoic_settlement_survives_every_interleaving() {
         name: "INVOIC 31001 (the payer settles)",
         steps: vec![
             C::ReceiveInvoic {
+                second_answer_due: None,
                 pid: pid(31_001),
                 sender: mp("9900357000004"),
                 recipient: mp("4012345000023"),

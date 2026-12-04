@@ -288,7 +288,7 @@ pub struct KundeAnmeldedaten {
 }
 
 /// Terminate a contract.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct KuendigungInput {
     /// The day supply ends.
@@ -308,12 +308,23 @@ pub struct KuendigungInput {
     pub bemerkung: Option<String>,
 }
 
+impl KuendigungInput {
+    /// Ordinary supplier termination requires a contractual right and must respect a fixed term.
+    pub(crate) fn supplier_terms_allow(&self, contract: &VersorgungsvertragRow) -> bool {
+        self.grund != domain::Kuendigungsgrund::SupplierOrdinary
+            || (contract.vertragsart == "SONDERVERTRAG"
+                && contract
+                    .vertragsende
+                    .is_none_or(|end| self.lieferende >= end))
+    }
+}
+
 const fn default_grund() -> domain::Kuendigungsgrund {
     domain::Kuendigungsgrund::Ordentlich
 }
 
 /// Change the product of one component.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TarifwechselInput {
     /// UUID of the Vertragskomponente to be re-tariffed.
@@ -322,14 +333,7 @@ pub struct TarifwechselInput {
     pub new_product_code: String,
     /// When the new tariff takes effect.
     pub wirksamkeit: Date,
-    /// Who is changing the tariff — `"LIEFERANT"` or `"KUNDE"`.
-    ///
-    /// Required, with no default: the two are legally different acts. A
-    /// supplier-initiated change is an exercise of a reserved change right and
-    /// owes the § 41 Abs. 5 Satz 1 EnWG notice with the Satz 4
-    /// Sonderkündigungsrecht; a switch the customer asked for is an agreed
-    /// change and is confirmed instead. Guessing either way misstates the
-    /// customer's rights, so the caller says which it is.
+    /// The party initiating the change.
     pub initiator: crate::pg::produkte::Initiator,
     pub grund: Option<String>,
     /// Operator override: bypass the `preisgarantie_bis` contract lock.
@@ -337,43 +341,9 @@ pub struct TarifwechselInput {
     /// logged to `preisgarantie_override_log`.
     #[serde(default)]
     pub override_preisgarantie: bool,
-    /// § 41 Abs. 5 Satz 3 EnWG — the **Umfang** of the change, line by line, as
-    /// the notice will state it.
-    ///
-    /// Supplied here because the caller chose the new tariff and therefore
-    /// holds both price sheets, and because what the notice said is a fact
-    /// about the notice: a catalogue lookup years later answers what the price
-    /// *is*, not what the customer was *told*. `vertragd` never asks `productd`
-    /// (BILLING.md § 3), and this is why it does not have to.
-    ///
-    /// **Mandatory for a supplier-initiated future change where this deployment
-    /// renders the Preisänderungsanzeige itself** (`outputd_url` configured):
-    /// the lines are the document's content, so the change is refused without
-    /// them. Where the CloudEvent is the notice, the ERP composing the letter
-    /// states the Umfang from its own price sheets and these lines are
-    /// optional — the event carries them when they are given and marks them
-    /// absent when they are not. A retroactive correction and a switch the
-    /// customer asked for announce nothing and need none.
+    /// Price changes as announced (§ 41 Abs. 5 Satz 3 EnWG). Required for a rendered notice.
     #[serde(default)]
-    pub preise: Vec<AngekuendigterPreis>,
-}
-
-/// One price line as the § 41 Abs. 5 notice states it changing.
-///
-/// Amounts are decimal strings — the same convention the document views use, so
-/// the value travels from the API to the page without ever becoming a float.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct AngekuendigterPreis {
-    /// What is priced, as the customer's tariff names it — `"Arbeitspreis"`,
-    /// `"Grundpreis"`, `"Arbeitspreis HT"`.
-    pub bezeichnung: String,
-    /// The unit both amounts are in — `"ct/kWh"`, `"EUR/Jahr"`.
-    pub einheit: String,
-    /// What it costs today.
-    pub bisher: String,
-    /// What it will cost from `wirksamkeit`.
-    pub neu: String,
+    pub preise: Vec<crate::dokumente::PreisPosition>,
 }
 
 // ── Insert results ────────────────────────────────────────────────────────────
@@ -786,11 +756,8 @@ pub async fn insert_versorgungsvertrag_tx(
                 &komponenten,
             )?;
             let ce = crate::events::typed_event(actual_id, tenant, &created)?
-                .extension("partitionkey", actual_id.to_string())
-                .extension("causationid", id.to_string())
-                .extension("dataclassification", "confidential")
-                .extension("dataregulation", "GDPR")
-                .extension("datacategory", "standard");
+                .with_partition_key(actual_id.to_string())
+                .extension("causationid", id.to_string());
             mako_service::outbox::enqueue(&mut *tx, &ce).await?;
         }
         if input.vertragsart.as_deref() == Some("ERSATZVERSORGUNG") {
@@ -882,11 +849,8 @@ async fn ersatzversorgung_begonnen(
             tenant,
             &crate::events::EmergencySupplyStarted::from(payload),
         )?
-        .extension("partitionkey", vertrag_id.to_string())
-        .extension("causationid", vertrag_id.to_string())
-        .extension("dataclassification", "confidential")
-        .extension("dataregulation", "GDPR")
-        .extension("datacategory", "standard");
+        .with_partition_key(vertrag_id.to_string())
+        .extension("causationid", vertrag_id.to_string());
         mako_service::outbox::enqueue(&mut *conn, &ce).await?;
     }
     Ok(())
@@ -1484,6 +1448,7 @@ pub async fn schedule_lieferende(
 
 #[derive(Debug, sqlx::FromRow)]
 pub(crate) struct ClosedSupply {
+    pub withdrawn: bool,
     pub previous_status: String,
     pub client_reference: Option<String>,
     pub malo_id: Option<String>,
@@ -1525,12 +1490,18 @@ pub(crate) async fn close_due_supply(
            ), due AS (
                SELECT v.id, v.status AS previous_status, e.lieferende,e.sparten,e.malo_id
                  FROM versorgungsvertraege v JOIN ended e ON v.id=e.vertrag_id
-                WHERE v.tenant=$1 AND v.status IN ('ANGELEGT','IN_BEARBEITUNG','AKTIV','TEILERFUELLUNG','GEKÜNDIGT')
+                WHERE v.tenant=$1 AND v.completed_at IS NULL AND (
+                      v.status IN ('ANGELEGT','IN_BEARBEITUNG','AKTIV','TEILERFUELLUNG','GEKÜNDIGT')
+                      OR (v.status='WIDERRUFEN' AND EXISTS (
+                          SELECT 1 FROM widerrufe w WHERE w.tenant=v.tenant AND w.vertrag_id=v.id
+                              AND w.rechtzeitig AND w.wirkung='LIEFERENDE')))
                 ORDER BY v.id FOR UPDATE OF v
            )
-           UPDATE versorgungsvertraege v SET status='ABGELAUFEN',completed_at=now(),updated_at=now()
+           UPDATE versorgungsvertraege v SET status=CASE WHEN due.previous_status='WIDERRUFEN' THEN 'WIDERRUFEN' ELSE 'ABGELAUFEN' END,
+                  completed_at=now(),updated_at=now()
              FROM due WHERE v.id=due.id AND v.tenant=$1
            RETURNING v.id,v.vertrags_nr,due.lieferende,due.sparten,due.malo_id,due.previous_status,
+               (due.previous_status='WIDERRUFEN') AS withdrawn,
                (SELECT b.bestellreferenz FROM bestellungen b WHERE b.tenant=v.tenant AND b.vertrag_id=v.id) AS client_reference",
     )
     .bind(tenant)

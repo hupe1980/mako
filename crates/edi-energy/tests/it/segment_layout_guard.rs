@@ -56,7 +56,16 @@ const MIG_LAYOUTS: &[SegmentLayout] = &[
     ),
     ("QTY", &[(0, &["6063", "6060", "6411"])]),
     ("LIN", &[(0, &["1082"]), (1, &["1229"])]),
-    ("PIA", &[(0, &["4347"]), (1, &["7140", "7143"])]),
+    (
+        "PIA",
+        &[
+            (0, &["4347"]),
+            (1, &["7140", "7143"]),
+            (2, &["7140", "7143", "1131"]),
+            (3, &["7140", "7143", "1131"]),
+            (4, &["7140", "7143", "1131"]),
+        ],
+    ),
     // C502 is *nicht benutzt* but keeps element 1: `CCI+15++BI1'`.
     ("CCI", &[(0, &["7059"]), (1, &["6313"]), (2, &["7037"])]),
     // Polymorphic in DE 9015: C555 carries the value for Z18/10, C556 for 7/Z33.
@@ -96,9 +105,8 @@ const ADDRESSED_CODES: &[(&str, &str)] = &[
     ("QTY", "6060"),
     ("QTY", "6411"),
     ("LIN", "1082"),
+    // Pia reads the primary C212 by position because the party purposes repeat its codes.
     ("PIA", "4347"),
-    ("PIA", "7140"),
-    ("PIA", "7143"),
     ("CCI", "7059"),
     ("CCI", "7037"),
     ("STS", "9015"),

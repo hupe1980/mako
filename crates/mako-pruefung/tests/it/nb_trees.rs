@@ -110,6 +110,7 @@ fn e_0607_reaches_every_code_it_can_decide() {
     };
     let versorgung =
         |lieferstatus, zugeordnet: bool, lieferende, beginn, eog_seit| VersorgungsStatusRecord {
+            unmeasured_applications: vec![],
             malo_id: "51238696012".parse().expect("valid MaLo"),
             lieferstatus,
             zuordnungen: if zugeordnet {

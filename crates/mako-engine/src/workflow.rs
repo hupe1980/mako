@@ -652,6 +652,9 @@ impl CommandContext {
             verlauf: event.verlauf(),
             antwort: event.antwort(),
             akteur,
+            received_at: None,
+            receipt_key: None,
+            deadlines: Vec::new(),
             intern: false,
         })
     }
@@ -704,6 +707,9 @@ impl EventEnvelope {
             verlauf: event.verlauf(),
             antwort: event.antwort(),
             akteur,
+            received_at: None,
+            receipt_key: None,
+            deadlines: Vec::new(),
             intern: false,
         })
     }
@@ -747,11 +753,13 @@ pub(crate) struct AppendExtras<'a> {
     pub correlations: &'a [crate::event_store::CorrelationEntry],
     /// Stamped as the occurrence instant of every outbox entry that has none.
     pub received_at: Option<time::OffsetDateTime>,
+    pub receipt_key: Option<&'a str>,
     /// Enqueued when the output records events and enqueues no message of
     /// its type.
     pub acknowledgement: Option<&'a PendingOutbox>,
     /// The lapse notice of a fired Frist; enqueued like `acknowledgement`.
     pub lapse: Option<&'a PendingOutbox>,
+    pub fired: Option<&'a Deadline>,
     /// Stamped on every event.
     pub akteur: &'a Akteur,
     /// Stamped on every event that is a message.
@@ -812,16 +820,7 @@ where
         )));
     }
 
-    let new_events = output
-        .events
-        .iter()
-        .map(|event| {
-            ctx.new_event(event, extras.akteur.clone()).map(|mut ne| {
-                ne.intern = extras.intern && ne.verlauf.is_some();
-                ne
-            })
-        })
-        .collect::<Result<Vec<NewEvent>, EngineError>>()?;
+    let mut new_events = receipt_events(&output.events, ctx, &extras)?;
     for ack in [extras.acknowledgement, extras.lapse].into_iter().flatten() {
         if !output
             .outbox
@@ -855,6 +854,18 @@ where
             .cloned(),
     );
     let all_deadlines = materialise_deadlines::<W>(stream_id, ctx, &supplied, &output.deadlines)?;
+    if let Some(first) = new_events.first_mut() {
+        first.deadlines.extend(
+            extras
+                .fired
+                .map(|d| crate::envelope::DeadlineRecord::new(d, true)),
+        );
+        first.deadlines.extend(
+            all_deadlines
+                .iter()
+                .map(|d| crate::envelope::DeadlineRecord::new(d, false)),
+        );
+    }
 
     let result = store
         .append(
@@ -869,6 +880,31 @@ where
         )
         .await?;
     Ok(Some((result, all_deadlines)))
+}
+
+fn receipt_events<E: EventPayload>(
+    events: &[E],
+    ctx: &CommandContext,
+    extras: &AppendExtras<'_>,
+) -> Result<Vec<NewEvent>, EngineError> {
+    events
+        .iter()
+        .map(|event| {
+            ctx.new_event(event, extras.akteur.clone()).map(|mut ne| {
+                if extras.receipt_key.is_some()
+                    || ne
+                        .verlauf
+                        .as_ref()
+                        .is_some_and(|v| v.richtung == crate::envelope::Richtung::Eingang)
+                {
+                    ne.received_at = extras.received_at;
+                    ne.receipt_key = extras.receipt_key.map(Into::into);
+                }
+                ne.intern = extras.intern && ne.verlauf.is_some();
+                ne
+            })
+        })
+        .collect()
 }
 
 /// Does `W` own the deadline `label`?
@@ -895,6 +931,9 @@ fn materialise_deadlines<W: Workflow>(
     supplied: &[Deadline],
     pending: &[PendingDeadline],
 ) -> Result<Vec<Deadline>, EngineError> {
+    for deadline in supplied {
+        deadline.check_owner(stream_id, ctx.process_id, ctx.tenant_id, &ctx.workflow_id)?;
+    }
     let mut all: Vec<Deadline> = supplied.to_vec();
     all.extend(pending.iter().map(|pd| {
         Deadline::new(

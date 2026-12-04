@@ -5,21 +5,13 @@ use energy_billing::{RatedCharge, VatCategory};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 
-// Decimal's checked arithmetic can round a result that exceeds its mantissa.
-fn wide(value: Decimal) -> bigdecimal::BigDecimal {
-    bigdecimal::BigDecimal::new(value.mantissa().into(), i64::from(value.scale()))
-}
-
 fn difference(new: Decimal, previous: Decimal) -> BillingResult<Decimal> {
-    let delta = wide(new) - wide(previous);
-    Decimal::from_str_exact(&delta.to_plain_string())
-        .or_else(|_| Decimal::from_str_exact(&delta.normalized().to_plain_string()))
-        .map_err(|_| {
-            BillingError::unprocessable(
-                "RATED_DIFFERENCE_UNREPRESENTABLE",
-                "The rated correction difference exceeds the supported decimal precision.",
-            )
-        })
+    billing::exact::sub(new, previous).map_err(|_| {
+        BillingError::unprocessable(
+            "RATED_DIFFERENCE_UNREPRESENTABLE",
+            "The rated correction difference exceeds the supported decimal precision.",
+        )
+    })
 }
 
 fn decimal(value: &Value) -> anyhow::Result<Decimal> {
@@ -50,12 +42,36 @@ fn evidence_digest(content: &Value) -> anyhow::Result<String> {
     Ok(format!("sha256:{}", crate::nachrechnen::seal(&evidence)?))
 }
 
-pub(crate) fn document(charge: &RatedCharge) -> anyhow::Result<Value> {
+const PUBLIC_FEE_SECTION: &str = "energy.public-fee";
+
+pub(crate) fn split_public_fees(lines: Vec<Value>) -> (Vec<Value>, Vec<Value>) {
+    lines
+        .into_iter()
+        .partition(|line| line["section"] == PUBLIC_FEE_SECTION)
+}
+
+#[must_use = "rating evidence must be serializable"]
+pub(crate) fn documents(period: &energy_billing::RatedPeriod) -> anyhow::Result<Vec<Value>> {
+    period
+        .charges()
+        .map(|charge| document(charge, period.contract_id()))
+        .collect()
+}
+
+fn document(charge: &RatedCharge, contract_id: Option<&str>) -> anyhow::Result<Value> {
     let p = &charge.position;
+    let source_reference = contract_id.map(|id| format!("mako:vertrag/{id}"));
+    let section = if p.is_public_law_fee() {
+        PUBLIC_FEE_SECTION
+    } else if p.is_out_of_scope() && p.category == energy_billing::PositionCategory::Fee {
+        "fees"
+    } else {
+        "energy"
+    };
     let mut doc = json!({
         "profile": "rated-charge@1", "client_reference": charge.reference,
-        "source_reference": charge.source, "product": charge.product,
-        "section": if p.is_out_of_scope() { "energy.public-fee" } else { "energy" },
+        "source_reference": source_reference.as_deref().unwrap_or(&charge.source), "product": charge.product,
+        "section": section,
         "service_period": {"from": charge.period.from().to_string(), "to": charge.period.to().to_string(), "zone": "Europe/Berlin"},
         "net_amount": money(p.net_eur), "tax_rate": charge.tax_rate, "tax_category": charge.tax_category.code(),
         "description": p.description,
@@ -69,13 +85,15 @@ pub(crate) fn document(charge: &RatedCharge) -> anyhow::Result<Value> {
     } else {
         (p.quantity, p.unit_price_eur)
     };
-    if wide(qty) * wide(price) == wide(p.net_eur) {
+    if billing::exact::mul(qty, price).is_ok_and(|amount| amount == p.net_eur) {
         doc["quantity"] =
             json!({"value": qty, "unit": energy_billing::en16931_map::unece_unit(&p.unit)});
         doc["unit_price"] = money(price);
     }
     match charge.tax_category {
-        VatCategory::OutOfScope => doc["tax_exemption"] = json!({"code":"VATEX-EU-O"}),
+        VatCategory::OutOfScope => {
+            doc["tax_exemption"] = json!({"code":energy_billing::en16931_map::VATEX_OUT_OF_SCOPE,"text":energy_billing::en16931_map::OUT_OF_SCOPE_REASON})
+        }
         VatCategory::ReverseCharge => {
             doc["tax_exemption"] = json!({"code":energy_billing::en16931_map::VATEX_REVERSE_CHARGE,"text":energy_billing::en16931_map::SECT13B_EXEMPTION_REASON})
         }
@@ -140,7 +158,9 @@ fn adjustment(
         .transpose()?;
     // A price change can produce a monetary difference with no matching quantity at the old price.
     if let Some(quantity) = delta_quantity
-        && unchanged_price.is_some_and(|price| wide(quantity) * wide(price) == wide(net_delta))
+        && unchanged_price.is_some_and(|price| {
+            billing::exact::mul(quantity, price).is_ok_and(|amount| amount == net_delta)
+        })
     {
         corrected["quantity"]["value"] = json!(quantity);
     } else {
@@ -298,8 +318,22 @@ pub(crate) fn reverse_record(
 }
 
 fn same_booking(old: &Value, new: &Value) -> anyhow::Result<bool> {
+    // The shared profile allows the omitted O rate and its numeric zero representation.
+    fn rate(line: &Value) -> anyhow::Result<Decimal> {
+        if line["tax_category"] == "O" && line.get("tax_rate").is_none() {
+            return Ok(Decimal::ZERO);
+        }
+        let rate = decimal(&line["tax_rate"])?;
+        anyhow::ensure!(
+            line["tax_category"] != "O" || rate.is_zero(),
+            "a category O charge carries a nonzero VAT rate"
+        );
+        Ok(rate)
+    }
     Ok(old["tax_category"] == new["tax_category"]
-        && decimal(&old["tax_rate"])? == decimal(&new["tax_rate"])?
+        && rate(old)? == rate(new)?
+        && old["section"] == new["section"]
+        && old["source_reference"] == new["source_reference"]
         && old["tax_exemption"] == new["tax_exemption"]
         && old["extensions"]["energy"]["category"] == new["extensions"]["energy"]["category"]
         && old["quantity"]["unit"] == new["quantity"]["unit"])
@@ -381,6 +415,7 @@ mod tests {
     }
     #[derive(serde::Deserialize)]
     struct Line {
+        contract_id: Option<String>,
         product: String,
         source: String,
         description: String,
@@ -394,11 +429,11 @@ mod tests {
         reason: String,
     }
     impl Inputs {
-        fn context(&self, source: &str) -> BillingContext {
+        fn context(&self, contract: Option<&str>) -> BillingContext {
             let mut ctx = BillingContext {
                 malo_id: self.malo_id.clone(),
                 lf_mp_id: self.lf_mp_id.clone(),
-                contract_id: Some(source.into()),
+                contract_id: contract.map(str::to_owned),
                 period: BillingPeriod::new(self.period_from, self.period_to).unwrap(),
                 ..Default::default()
             };
@@ -423,11 +458,11 @@ mod tests {
             let rated = RatedPeriod::from_priced_positions(
                 &self.tenant,
                 &line.product,
-                self.context(&line.source),
+                self.context(line.contract_id.as_deref()),
                 vec![(line.source.clone(), classify(pos))],
             )
             .unwrap();
-            document(rated.charges().next().unwrap()).unwrap()
+            documents(&rated).unwrap().pop().unwrap()
         }
 
         fn sharing_charge(&self, allocated_kwh: Decimal) -> Value {
@@ -448,7 +483,7 @@ mod tests {
                 .product
                 .rate(
                     &self.tenant,
-                    self.context(&self.sharing.source),
+                    self.context(Some(&self.sharing.source)),
                     &GridInput::default(),
                     &quantities,
                 )
@@ -457,7 +492,7 @@ mod tests {
                 .charges()
                 .find(|c| c.position.category == PositionCategory::EnergyShare)
                 .unwrap();
-            document(line).unwrap()
+            document(line, rated.contract_id()).unwrap()
         }
     }
 
@@ -578,6 +613,36 @@ mod tests {
             PositionCategory::Fee,
             BillingPosition::with_out_of_scope,
         );
+        let levy = inputs.priced(
+            &inputs.not_subject,
+            PositionCategory::Fee,
+            BillingPosition::with_public_law_fee,
+        );
+        assert_eq!(fee["section"], "fees");
+        assert_eq!(levy["section"], "energy.public-fee");
+        assert_eq!(
+            split_public_fees(vec![fee.clone(), levy.clone()]),
+            (vec![levy], vec![fee.clone()])
+        );
+        assert_eq!(fee["source_reference"], inputs.not_subject.source);
+        assert_eq!(
+            fee["tax_exemption"]["text"],
+            energy_billing::en16931_map::OUT_OF_SCOPE_REASON
+        );
+        assert_eq!(sharing["source_reference"], "mako:vertrag/vertrag-7");
+        assert_eq!(
+            reverse_charge["source_reference"],
+            sharing["source_reference"]
+        );
+        assert_ne!(
+            reverse_charge["client_reference"],
+            sharing["client_reference"]
+        );
+        let mut omitted = fee.clone();
+        omitted.as_object_mut().unwrap().remove("tax_rate");
+        assert!(same_booking(&omitted, &fee).unwrap());
+        omitted["tax_rate"] = json!("0.19");
+        assert!(same_booking(&omitted, &fee).is_err());
         let exempt = inputs.priced(&inputs.reverse_charge, PositionCategory::Commodity, |p| {
             p.with_tax_rate(Decimal::ZERO)
                 .with_tag("kleinunternehmer-19-ustg")
@@ -603,6 +668,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(correction["corrects"], sharing["client_reference"]);
+        assert_eq!(correction["source_reference"], sharing["source_reference"]);
         assert_ne!(correction["client_reference"], sharing["client_reference"]);
         assert_eq!(correction["tax_category"], sharing["tax_category"]);
         assert_eq!(correction["tax_rate"], sharing["tax_rate"]);

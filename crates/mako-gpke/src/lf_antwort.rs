@@ -36,6 +36,9 @@ pub use mako_engine::lf_vorgang::LfVorgangsdaten;
 /// code, and send `A35` „Es besteht eine Vertragsbindung" as a Bestätigung.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LfAntwort {
+    /// Parent Marktlokation and named Tranche on a 55078 confirmation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tranche: Option<Box<crate::wechselprozesse::ConfirmedTranche>>,
     /// `SG4 STS+E01` DE 9013 — the EBD Antwortcode (`A10`, `A35`, `E15`, …).
     pub antwort_code: String,
     /// `SG4 STS+E01` DE 1131 — the EBD it comes from (`E_0609`, `E_0624`, …).
@@ -277,6 +280,7 @@ impl LfAntwort {
     #[must_use]
     pub fn zustimmung(antwort_code: impl Into<String>, ebd: impl Into<String>) -> Self {
         Self {
+            tranche: None,
             antwort_code: antwort_code.into(),
             ebd: Some(ebd.into()),
             zustimmung: true,
@@ -294,6 +298,7 @@ impl LfAntwort {
     #[must_use]
     pub fn ablehnung(antwort_code: impl Into<String>, ebd: impl Into<String>) -> Self {
         Self {
+            tranche: None,
             antwort_code: antwort_code.into(),
             ebd: Some(ebd.into()),
             zustimmung: false,

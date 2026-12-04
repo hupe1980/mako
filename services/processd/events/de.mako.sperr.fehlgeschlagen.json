@@ -26,7 +26,7 @@
       ]
     },
     "iftsta_queued": {
-      "description": "Whether the IFTSTA 21039 committed with the outcome; `false` for an\norder an operator created by hand, which owes none.",
+      "description": "Whether the outcome queued a field report to the original process in makod.",
       "type": "boolean"
     },
     "detail": {
@@ -121,5 +121,5 @@
       ]
     }
   },
-  "$id": "https://hupe1980.github.io/mako/schemas/events/de.mako.sperr.fehlgeschlagen.json"
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.sperr.fehlgeschlagen.json"
 }

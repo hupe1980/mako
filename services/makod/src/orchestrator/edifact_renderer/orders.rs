@@ -58,12 +58,39 @@ pub(super) fn render_reqote(
         .receiver(receiver)
         .message_ref(message_ref);
 
+    if let Some(document) = text(&p.document_id) {
+        builder = builder.document_id(document);
+    }
     if let Some(pv) = pid {
         // `SG1 RFF+Z13`; BGM DE 1004 keeps the Belegnummer.
         builder = builder.pruefidentifikator(pv);
     }
     if let Some(loc) = text(&p.location) {
         builder = builder.location(loc);
+    }
+
+    if pid == Some(35001) {
+        let sector = p.sparte.ok_or_else(|| RenderError::MissingField {
+            message_type: mt.into(),
+            field: "sparte".into(),
+        })?;
+        let requested = super::required(&p.wunschtermin, mt, "wunschtermin")?;
+        builder = builder
+            .delivery_party()
+            .line_item()
+            .leistungsbeginn(prozessdatum_303(
+                mt,
+                "wunschtermin",
+                requested,
+                match sector {
+                    mako_engine::types::Sparte::Strom => mako_fristen::Sparte::Strom,
+                    mako_engine::types::Sparte::Gas => mako_fristen::Sparte::Gas,
+                },
+            )?)
+            .contact(
+                super::required(&p.contact, mt, "contact")?,
+                super::required(&p.contact_comm, mt, "contact_comm")?,
+            );
     }
 
     // ── ESA Werteanfrage (PID 35003) full-conformance content ────────────────
@@ -168,9 +195,7 @@ pub(super) fn render_orders(
         )?,
     };
 
-    // Prefer the caller's Belegnummer (`message_ref`) so the wire UNH reference
-    // matches the key the ESA registered its process under — the MSB's ORDRSP
-    // answer echoes this reference and it is how a LOC-less answer correlates.
+    // The causation event supplies a stable UNH reference across send retries.
     let explicit_ref = text(&p.message_ref).map(msg_ref_from_uuid);
     let causation_ref = msg_ref_from_uuid(&msg.causation_event_id.to_string());
     let message_ref = explicit_ref.as_deref().unwrap_or(causation_ref.as_str());
@@ -204,6 +229,61 @@ pub(super) fn render_orders(
         && !ist_esa_order
     {
         builder = builder.location(loc);
+    }
+    if matches!(pid, Some(17115 | 17117)) && sparte == Some(mako_engine::types::Sparte::Strom) {
+        use mako_engine::payload::{RestorationHours, SupplierOrderTiming};
+        let missing = |field: &str| RenderError::MissingField {
+            message_type: mt.into(),
+            field: field.into(),
+        };
+        builder = builder.document_date(super::ccyymmddhhmm(msg.created_at));
+        let instruction = p
+            .supplier_instruction
+            .as_ref()
+            .ok_or_else(|| missing("supplier_instruction"))?;
+        if Some(instruction.timing.pid().as_u32()) != pid {
+            return Err(missing("timing for the ordered operation"));
+        }
+        let contact = &instruction.contact;
+        let mut qualifiers = std::collections::BTreeSet::new();
+        if contact.name.trim().is_empty() || contact.channels.is_empty() {
+            return Err(missing("contact.name and contact.channels"));
+        }
+        for channel in &contact.channels {
+            let address = channel.address.as_ref();
+            use edi_energy::profile::formatbedingung::{FormatVerdict, evaluate};
+            let condition = match channel.qualifier.as_ref() {
+                "EM" => "939",
+                "TE" | "FX" | "AJ" | "AL" => "940",
+                _ => return Err(missing("contact channel EM, TE, FX, AJ or AL")),
+            };
+            if evaluate(condition, address, '.') != FormatVerdict::Holds
+                || !qualifiers.insert(channel.qualifier.as_ref())
+            {
+                return Err(missing(
+                    "distinct contact.channels with a valid EM, TE, FX, AJ or AL address",
+                ));
+            }
+        }
+        builder = builder.contact(
+            contact.name.as_ref(),
+            contact
+                .channels
+                .iter()
+                .map(|c| (c.address.as_ref(), c.qualifier.as_ref())),
+        );
+        builder = match instruction.timing {
+            SupplierOrderTiming::EarliestStart(at) => {
+                builder.earliest_start(super::ccyymmddhhmm(at))
+            }
+            SupplierOrderTiming::CourtAppointment(at) => {
+                builder.ausfuehrungsdatum(super::ccyymmddhhmm(at))
+            }
+            SupplierOrderTiming::Restore(hours) => builder.leistung(match hours {
+                RestorationHours::WorkingHours => "Z53",
+                RestorationHours::IncludingOutsideWorkingHours => "Z54",
+            }),
+        };
     }
     // ── ESA Bestellung/Abbestellung (17007/17008) full conformance ───────────
     //
@@ -688,10 +768,15 @@ pub(super) fn render_ordchg(
         .receiver(msg.recipient.as_ref())
         .message_ref(message_ref);
 
+    if let Some(code) = text(&p.document_code) {
+        builder = builder.document_code(code);
+    }
     if pid == Some(39000)
         && let Some(id) = text(&p.message_ref)
     {
-        builder = builder.document_id(id);
+        builder = builder
+            .document_id(id)
+            .document_date(super::ccyymmddhhmm(msg.created_at));
     }
     if let Some(pv) = pid {
         // `SG1 RFF+Z13`; BGM DE 1004 keeps the Belegnummer.
@@ -728,9 +813,6 @@ pub(super) fn render_ordchg(
 // ── ORDRSP ────────────────────────────────────────────────────────────────────
 
 /// Render an ORDRSP (Purchase Order Response) from domain-intent JSON.
-///
-/// Used for WiM Stornierung responses (PIDs 39001/39002), WiM Geräteübernahme
-/// responses (PIDs 17003/17004), and any other ORDERS-response workflow paths.
 ///
 /// Payload fields:
 ///
@@ -994,6 +1076,8 @@ pub(super) fn render_quotes(
     }
     if let Some(id) = text(&p.document_id) {
         builder = builder.document_id(id);
+    } else if pid == Some(15003) {
+        builder = builder.document_id(msg.causation_event_id.as_uuid().simple().to_string());
     }
     if let Some(d) = doc_date.as_deref() {
         builder = builder.document_date(d);
@@ -1023,15 +1107,15 @@ pub(super) fn render_quotes(
     // defaults) only for 15003, so the Geräteübernahme Angebote (15001/15002)
     // that share this renderer stay untouched. An Ablehnung (reason set) carries
     // no Angebot content.
-    let is_angebot = pid == Some(15003) && p.reason.is_none();
-    if is_angebot {
-        // `BGM+Z57`, `SG1 RFF+AAV` (the REQOTE this answers — `ZG-T16`) and
-        // `RFF+Z13`, `SG4 CUX`, `SG14 CTA/COM`, `SG11 NAD+DP` before the
-        // `LOC+172`, and the SG27 Messprodukt line with its SG31 prices.
+    if pid == Some(15003) {
+        // Both answers name the original REQOTE in SG1 and its Meldepunkt under NAD+DP.
         builder = builder.document_code("Z57").delivery_party();
         if let Some(reference) = text(&p.korrelation_ref) {
             builder = builder.reference("AAV", reference);
         }
+    }
+    let is_angebot = pid == Some(15003) && p.reason.is_none();
+    if is_angebot {
         builder = builder.currency(text(&p.currency).unwrap_or("EUR"));
         // `DTM+469` — the earliest start the MSB can deliver from (Muss).
         if let Some(start) = text(&p.fruehester_start) {

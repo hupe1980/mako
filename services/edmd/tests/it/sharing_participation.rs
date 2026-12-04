@@ -318,6 +318,43 @@ async fn all_sharing_reads_require_a_billable_electricity_value_for_every_quarte
             .unwrap(),
         rust_decimal::dec!(3)
     );
+    let bounds = "from=2026-07-07T00:00:00Z&to=2026-07-07T00:15:00Z";
+    let start = "2026-07-07T00:00:00Z";
+    let end = "2026-07-07T00:15:00Z";
+    put(
+        PLANT_MALO,
+        PLANT,
+        "1-0:2.29.0",
+        start,
+        end,
+        "-2",
+        "MEASURED",
+    )
+    .await;
+    let (status, reply) = call(app.clone(), json_request("POST", &format!("/api/v1/meter-reads/{MEMBER_MALO}/bulk"), &json!({
+        "sparte":"STROM","reads":[{"melo_id":MEMBER, "dtm_from":start, "dtm_to":end, "quantity_kwh":"3", "quality":"MEASURED"}]
+    }))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{reply}");
+    assert_eq!(reply["code"], "reading_refused");
+    let (status, gap) = get(&participant, bounds).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{gap}");
+    assert_eq!(gap["melo_id"], MEMBER);
+    put(
+        MEMBER_MALO,
+        MEMBER,
+        "1-0:1.29.0",
+        start,
+        end,
+        "3",
+        "MEASURED",
+    )
+    .await;
+    for route in [&community[..], &participant] {
+        let (status, data) = get(route, bounds).await;
+        assert_eq!(status, StatusCode::OK, "{data}");
+        assert_eq!(data["total_production_kwh"], "-2");
+        assert_eq!(data["total_pool_kwh"], "0");
+    }
     // A later off-grid plant reading cannot hide the participant's earlier gap.
     put(
         PLANT_MALO,
@@ -360,6 +397,53 @@ async fn all_sharing_reads_require_a_billable_electricity_value_for_every_quarte
         get(&participant, "as_of=2026-07-01T00:00:00Z").await.0,
         StatusCode::BAD_REQUEST
     );
+    const SECOND: &str = "DE0001234567890000000000000000003";
+    const SECOND_MALO: &str = "51238696020";
+    let second = json!({"COMMUNITY_SHARE": {
+        "plant": PLANT, "tenant": SECOND, "key":{"kind":"EQUAL_SHARES"},
+        "sources": {(PLANT): PLANT_MALO, (SECOND): SECOND_MALO}
+    }});
+    sqlx::query(
+        "INSERT INTO virtual_meter_configs
+        (virtual_malo_id, rule_type, rule_json, sparte, valid_from, tenant)
+        VALUES ('SECOND','COMMUNITY_SHARE',$1,'STROM','2026-07-08','stadtwerke-musterstadt')",
+    )
+    .bind(second)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (day, first, available, missing) in [
+        ("2026-07-08", MEMBER_MALO, MEMBER, SECOND),
+        ("2026-07-09", SECOND_MALO, SECOND, MEMBER),
+    ] {
+        let start = format!("{day}T00:00:00Z");
+        let mid = format!("{day}T00:15:00Z");
+        let end = format!("{day}T00:30:00Z");
+        put(
+            PLANT_MALO,
+            PLANT,
+            "1-0:2.29.0",
+            &start,
+            &mid,
+            "4",
+            "MEASURED",
+        )
+        .await;
+        put(
+            first,
+            available,
+            "1-0:1.29.0",
+            &start,
+            &mid,
+            "2",
+            "MEASURED",
+        )
+        .await;
+        let (status, error) = get(&community, &format!("from={start}&to={end}")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{error}");
+        assert_eq!(error["interval_from"], start);
+        assert_eq!(error["melo_id"], missing);
+    }
 }
 
 #[tokio::test]

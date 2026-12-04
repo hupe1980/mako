@@ -4,11 +4,59 @@
 // admits; the Desk offers exactly those, and a free field only where processd
 // lists none.
 
+import { useId, useRef, useState } from "react";
 import { Input, Label, Radio, RadioGroup, TextField } from "react-aria-components";
 import type { Fakt } from "../data/gen/processd";
+import { readMasterData } from "../format/fakt";
+import { useT } from "../i18n";
 
 const FELD =
   "focus-ring h-9 rounded-control border border-separator bg-surface px-3 text-body text-text outline-none";
+
+function MasterDataFile({
+  disabled,
+  onChange,
+}: {
+  disabled: boolean;
+  onChange: (value: string) => void;
+}) {
+  const k = useT().freigabenAnsicht;
+  const id = useId();
+  const version = useRef(0);
+  const [invalid, setInvalid] = useState(false);
+  async function select(file?: File) {
+    const current = ++version.current;
+    onChange("");
+    setInvalid(false);
+    if (!file) return;
+    const text = await file.text().catch(() => "");
+    if (version.current !== current) return;
+    if (readMasterData(text)) onChange(text);
+    else setInvalid(true);
+  }
+  return (
+    <div className="flex flex-col gap-1">
+      <label htmlFor={id} className="text-caption text-text-2">
+        {k.assignmentMasterFile}
+      </label>
+      <input
+        id={id}
+        type="file"
+        accept=".json,application/json"
+        disabled={disabled}
+        className="focus-ring text-body text-text"
+        aria-invalid={invalid}
+        aria-describedby={invalid ? `${id}-error` : undefined}
+        onChange={(e) => void select(e.currentTarget.files?.[0])}
+      />
+      {invalid && (
+        <span id={`${id}-error`} role="alert" className="text-caption text-text-2">
+          {k.invalidMasterFile}
+        </span>
+      )}
+    </div>
+  );
+}
 
 export function FaktFelder({
   fakten,
@@ -22,7 +70,13 @@ export function FaktFelder({
   isDisabled?: boolean;
 }) {
   return fakten.map((f) =>
-    f.werte.length ? (
+    f.feld === "stammdaten" ? (
+      <MasterDataFile
+        key={f.feld}
+        disabled={isDisabled}
+        onChange={(value) => onChange(f.feld, value)}
+      />
+    ) : f.werte.length ? (
       <RadioGroup
         key={f.feld}
         value={werte[f.feld] ?? null}
@@ -66,6 +120,7 @@ export function FaktFelder({
 export function faktenVollstaendig(fakten: Fakt[], werte: Record<string, string>): boolean {
   return fakten.every((f) => {
     const w = werte[f.feld]?.trim() ?? "";
+    if (f.feld === "stammdaten") return readMasterData(w) !== null;
     return f.werte.length ? f.werte.some((x) => x.wert === w) : w.length > 0;
   });
 }

@@ -9,7 +9,7 @@
 //! | Kind | Discovered from | Consulted when |
 //! |---|---|---|
 //! | Frist constant | `pub const` named `*_FRIST*`, `*_WERKTAGE`, `*_MONATE` in `crates/*/src` | its name appears in production code beyond its definition |
-//! | Meldepflicht row | each `Meldepflicht` of `mako_fristen::meldung`, named `pid←triggers` | production code outside `mako-fristen` calls `meldepflichten_for(<trigger>)` with one of its triggers as a literal, or `meldung::all(`; a step owed on silence (`AusbleibendeAntwort`, named by its PID) when its constant is named there |
+//! | Meldepflicht row | each `Meldepflicht` of `mako_fristen::meldung`, named `pid←triggers` | production code selects the originating trigger and owed notice with `meldepflicht(trigger, notice)`; a step owed on silence (`AusbleibendeAntwort`, named by its PID) when its constant is named there |
 //! | Credential field | `pub` `String`/`SecretString` fields named for a secret, key or token in `services/*/src/config.rs` and `mako-service` | `.field` appears in the owning crate's production code |
 //! | Role column | a `rolle`/`role`/`roles`/`marktrolle`/`marktrole`/`*_rolle`/`*_role` column in `services/*/migrations` | the declared site in [`ROLE_COLUMNS`] still contains its needle |
 //! | Feature-gated security module | `#[cfg(feature …)]` on a module named for auth, Cedar, OIDC, signing, TLS or crypto | the declared `Cargo.toml` in [`FEATURE_GATES`] still enables the feature |
@@ -77,23 +77,7 @@ const FRIST_UNREAD: &[Unread] = &[
 ];
 
 /// Meldepflicht rows (by PID) nothing reads. May only shrink.
-const MELDUNG_UNREAD: &[Unread] = &[
-    Unread {
-        name: "44038←44001",
-        reason: "whether a LFZ is displaced is decided by no source processd reads (nb_module.rs: the 55038/44038 is not derived from the Anmeldung decision); the Abmeldungsanfrage door names it `nicht_entschieden`",
-        milestone: "M11",
-    },
-    Unread {
-        name: "55038←55001/55077",
-        reason: "whether a LFZ is displaced is decided by no source processd reads (nb_module.rs: the 55038 is not derived from the Anmeldung decision); the Abmeldeanfrage door names it `nicht_entschieden`",
-        milestone: "M11",
-    },
-    Unread {
-        name: "55037←55607",
-        reason: "no NB-side workflow sends the Ankündigung Zuordnung 55607 it is triggered by",
-        milestone: "M11",
-    },
-];
+const MELDUNG_UNREAD: &[Unread] = &[];
 
 /// Credential fields nothing reads, as `service/field`. May only shrink.
 const CREDENTIAL_UNREAD: &[Unread] = &[];
@@ -351,7 +335,7 @@ fn meldung_rows(root: &Path, corpus: &Corpus) -> Vec<Finding> {
     let pid = |s: &str| s.trim().replace('_', "");
     // A PID recurs in several Sequenzdiagramme with a different window each,
     // so a row is its PID *and* the triggers that open it, and it is read by a
-    // lookup naming one of those triggers.
+    // lookup for each originating trigger and its owed notice.
     let meldepflicht =
         Regex::new(r"(?s)Meldepflicht\s*\{\s*pid:\s*([0-9_]+),.*?triggered_by:\s*&\[([^\]]*)\]")
             .expect("pattern");
@@ -363,38 +347,34 @@ fn meldung_rows(root: &Path, corpus: &Corpus) -> Vec<Finding> {
             (format!("{}←{}", pid(&c[1]), triggers.join("/")), triggers)
         })
         .collect();
-    let reads_all = corpus.count(&Regex::new(r"meldung::all\(").expect("pattern"), outside) > 0;
-    let lookup = Regex::new(r"meldepflichten_for\(\s*([^)]*)\)").expect("pattern");
     let mut findings = Vec::new();
-    let mut read: BTreeSet<String> = BTreeSet::new();
-    for (path, text) in corpus.files.iter().filter(|(p, _)| outside(p)) {
-        for c in lookup.captures_iter(text) {
-            let arg = pid(&c[1]);
-            if arg.chars().all(|ch| ch.is_ascii_digit()) && !arg.is_empty() {
-                read.insert(arg);
-            } else {
-                findings.push(format!(
-                    "{path}: `meldepflichten_for({})` — name the trigger PID literally, so the \
-                     rows it reads can be counted",
-                    &c[1]
-                ));
+    let ohne_antwort = Regex::new(
+        r"pub const (\w+): AusbleibendeAntwort = AusbleibendeAntwort \{\s*pid:\s*([0-9_]+)",
+    )
+    .expect("pattern");
+    let silence_names: Vec<_> = ohne_antwort
+        .captures_iter(&src)
+        .map(|c| c[1].to_owned())
+        .collect();
+    let mut readers = crate::deadline_readers::Readers::default();
+    for (path, _) in corpus.files.iter().filter(|(p, _)| outside(p)) {
+        if crate::deadline_readers::is_test_source(Path::new(path)) {
+            continue;
+        }
+        let source = match std::fs::read_to_string(root.join(path)) {
+            Ok(source) => source,
+            Err(e) => {
+                findings.push(format!("{path}: {e}"));
+                continue;
             }
+        };
+        if (source.contains("meldepflicht")
+            || silence_names.iter().any(|name| source.contains(name)))
+            && let Err(e) = readers.scan(&source)
+        {
+            findings.push(format!("{path}: {e}"));
         }
     }
-    // A row the lookup returns and the code names as undecided —
-    // `nicht_entschieden(m, <trigger>, <pid>, reason)` — is not consulted.
-    let skip = Regex::new(r"nicht_entschieden\(\s*[^,]+,\s*([0-9_]+)\s*,\s*([0-9_]+)\s*,")
-        .expect("pattern");
-    let skipped: BTreeSet<(String, String)> = corpus
-        .files
-        .iter()
-        .filter(|(p, _)| outside(p))
-        .flat_map(|(_, text)| {
-            skip.captures_iter(text)
-                .map(|c| (pid(&c[1]), pid(&c[2])))
-                .collect::<Vec<_>>()
-        })
-        .collect();
     let mut all: BTreeSet<String> = BTreeSet::new();
     let mut unread: BTreeSet<String> = BTreeSet::new();
     for (name, triggers) in &rows {
@@ -402,21 +382,16 @@ fn meldung_rows(root: &Path, corpus: &Corpus) -> Vec<Finding> {
         let row_pid = name.split('←').next().unwrap_or_default().to_owned();
         let consulted = triggers
             .iter()
-            .any(|t| read.contains(t) && !skipped.contains(&(t.clone(), row_pid.clone())));
-        if !reads_all && !consulted {
+            .all(|t| readers.notices.contains(&(t.clone(), row_pid.clone())));
+        if !consulted {
             unread.insert(name.clone());
         }
     }
     // A step owed on silence is one named constant, read where it is named.
-    let ohne_antwort = Regex::new(
-        r"pub const (\w+): AusbleibendeAntwort = AusbleibendeAntwort \{\s*pid:\s*([0-9_]+)",
-    )
-    .expect("pattern");
     for c in ohne_antwort.captures_iter(&src) {
         let name = pid(&c[2]);
         all.insert(name.clone());
-        let named = Regex::new(&format!(r"\b{}\b", &c[1])).expect("pattern");
-        if corpus.count(&named, outside) == 0 {
+        if !readers.values.contains(&c[1]) {
             unread.insert(name);
         }
     }
@@ -632,7 +607,7 @@ mod tests {
     );
     const MELDUNG_READER: (&str, &str) = (
         "services/makod/src/meldung_reader.rs",
-        "fn f() { for m in mako_fristen::meldung::meldepflichten_for(11_111) {} }",
+        "fn f() { mako_fristen::meldung::meldepflicht(11_111, 99_999).unwrap().due_at(anchor, start, cal); }",
     );
 
     fn corpus_of(t: &tempdir::Dir) -> Corpus {
@@ -686,7 +661,7 @@ mod tests {
     fn a_meldepflicht_row_is_read_only_through_its_own_trigger() {
         let other = (
             "services/makod/src/other.rs",
-            "fn f() { for m in mako_fristen::meldung::meldepflichten_for(22_222) {} }",
+            "fn f() { mako_fristen::meldung::meldepflicht(22_222, 99_999).unwrap().due_at(anchor, start, cal); }",
         );
         let t = tree(&[MELDUNG, other]);
         let f = planted(meldung_rows(&t.0, &corpus_of(&t)));
@@ -700,21 +675,41 @@ mod tests {
         assert!(
             meldung_rows(&t.0, &corpus_of(&t))
                 .iter()
-                .any(|f| f.contains("name the trigger PID literally")),
+                .any(|f| f.contains("99999←11111")),
         );
     }
 
-    /// A row the lookup returns and the code names `nicht_entschieden` is a
-    /// deliberate skip, not a reading; the other rows of that lookup are read.
     #[test]
-    fn a_row_named_undecided_is_not_consulted() {
+    fn each_trigger_needs_an_executable_lookup() {
+        let table = (
+            "crates/mako-fristen/src/meldung.rs",
+            "pub const M: &[Meldepflicht] = &[Meldepflicht { pid: 99_999, triggered_by: &[11_111, 22_222] }];",
+        );
+        let callers = (
+            "services/makod/src/reader.rs",
+            r#"
+            fn f() {
+                meldepflicht(11_111, 99_999);
+                // meldepflicht(22_222, 99_999)
+                let s = "meldepflicht(22_222, 99_999)";
+            }
+            #[cfg(test)] mod fixtures { fn f() { meldepflicht(22_222, 99_999); } }
+        "#,
+        );
+        let t = tree(&[table, callers]);
+        assert_eq!(planted(meldung_rows(&t.0, &corpus_of(&t))).len(), 1);
+    }
+
+    /// Enumerating the catalogue cannot credit a second notice for the same trigger.
+    #[test]
+    fn each_trigger_needs_its_own_notice_reader() {
         const TWO: (&str, &str) = (
             "crates/mako-fristen/src/meldung.rs",
             "pub const G: &[Meldepflicht] = &[Meldepflicht { pid: 99_999, triggered_by: &[11_111] }, Meldepflicht { pid: 88_888, triggered_by: &[11_111] }];\n",
         );
         let reader = (
             "services/makod/src/reader.rs",
-            "fn f() { for m in mako_fristen::meldung::meldepflichten_for(11_111) { if mako_fristen::meldung::nicht_entschieden(m, 11_111, 88_888, \"no fact\") { continue; } } }",
+            "fn f() { mako_fristen::meldung::meldepflicht(11_111,99_999); for m in mako_fristen::meldung::all() {} }",
         );
         let t = tree(&[TWO, reader]);
         let f = planted(meldung_rows(&t.0, &corpus_of(&t)));

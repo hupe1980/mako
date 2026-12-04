@@ -214,14 +214,22 @@ pub enum DispatchOutcome {
 
 #[derive(Debug)]
 pub enum DispatchError {
+    /// The addressed suspension already has an execution report, or a cancellation in progress.
+    SuspensionOutcome {
+        code: &'static str,
+        detail: &'static str,
+    },
     /// The linked notice awaits the partner's positive step-5 AS4 receipt.
     ConfirmationReceiptPending,
+    /// Geschäftsvorfall 3 needs one joint Information with the dated incumbent shares.
+    JointTrancheInformationUnresolved,
     /// Required `malo_id` not in the cache — ERP must seed it first.
     MaloNotFound(String),
     /// Payload is missing a required field or carries a malformed value.
     InvalidPayload(String),
     /// The intended send date leaves insufficient Vorlauf for the planned Umstellungszeitpunkt.
     InsufficientLeadTime {
+        field: &'static str,
         earliest_possible: time::Date,
         source: &'static str,
     },
@@ -267,6 +275,10 @@ pub enum DispatchError {
     /// Abs. 1 Satz 6 Nr. 2, § 27 Abs. 38 UStG) — the rule's sentence, or the
     /// missing record it turns on.
     EdiUnzulaessig(String),
+    /// The ESA lacks active consent for this request.
+    EsaConsentDenied(String),
+    /// A withdrawal still has an outstanding market order to stop.
+    EsaStopPending,
     /// marktd, which holds what the command needs (the recipient's EDI
     /// agreement, a Marktlokation's Stammdaten), did not answer.
     MarktdUnavailable(String),

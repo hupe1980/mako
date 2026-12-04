@@ -25,6 +25,13 @@ use uuid::Uuid;
 
 pub(crate) const TENANT: &str = "accountingd-db-test";
 
+pub(crate) async fn database_time(pool: &PgPool) -> time::OffsetDateTime {
+    sqlx::query_scalar("SELECT now()")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
 /// Connects the satellite pool (migrated) and the doubleentry ledger.
 pub(crate) async fn setup() -> Option<(PgPool, PgLedger, PgContainer)> {
     let (url, container) = pg_container().await?;
@@ -944,13 +951,25 @@ pub(crate) async fn seed_stufe3(
     malo: &str,
     amount_ct: i64,
 ) -> Uuid {
-    let account_id = pg::upsert_account(pool, malo, "LF1", TENANT).await.unwrap();
+    seed_supplier_case(pool, ledger, malo, "LF1", amount_ct).await
+}
+
+async fn seed_supplier_case(
+    pool: &PgPool,
+    ledger: &PgLedger,
+    malo: &str,
+    supplier: &str,
+    amount_ct: i64,
+) -> Uuid {
+    let account_id = pg::upsert_account(pool, malo, supplier, TENANT)
+        .await
+        .unwrap();
     pg::post_entry(
         ledger,
         pool,
         TENANT,
         malo,
-        "LF1",
+        supplier,
         "RECHNUNG",
         amount_ct,
         &uniq("arrears"),
@@ -966,7 +985,7 @@ pub(crate) async fn seed_stufe3(
     set_abschlag(pool, malo, amount_ct / 3).await;
     // The phase queries read `accounts.verzug_ct`. `post_entry` refreshes it,
     // but `set_abschlag` writes the account afterwards, so prime it explicitly.
-    pg::refresh_verzug(ledger, pool, TENANT, malo, "LF1")
+    pg::refresh_verzug(ledger, pool, TENANT, malo, supplier)
         .await
         .unwrap();
     pg::create_dunning_case(
@@ -1019,9 +1038,7 @@ pub(crate) fn contains(cands: &[(Uuid, String, String, i64)], case: Uuid) -> boo
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn sperr_sequence_progresses_through_all_phases() {
-    let Some((pool, ledger, _pg)) = setup().await else {
-        return;
-    };
+    let (pool, ledger, _pg) = setup().await.expect("PostgreSQL required");
     let malo = uniq("MALO");
     let case = seed_stufe3(&pool, &ledger, &malo, 15_000).await;
     let threshold = 10_000;
@@ -1034,7 +1051,71 @@ async fn sperr_sequence_progresses_through_all_phases() {
         contains(&c, case),
         "Stufe-3 arrears ≥ threshold is an Androhung candidate"
     );
-    pg::mark_sperrandrohung(&pool, case, TENANT).await.unwrap();
+    let warning = pg::mark_sperrandrohung(&pool, case, TENANT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!contains(
+        &pg::list_ankuendigung_candidates(&pool, TENANT, 0, threshold)
+            .await
+            .unwrap(),
+        case
+    ));
+    let received = database_time(&pool).await;
+    assert!(
+        !pg::record_notice_delivery(
+            &pool,
+            "another tenant",
+            case,
+            warning,
+            received,
+            "post",
+            "warning proof"
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        !pg::record_notice_delivery(
+            &pool,
+            TENANT,
+            Uuid::new_v4(),
+            warning,
+            received,
+            "post",
+            "warning proof"
+        )
+        .await
+        .unwrap()
+    );
+    for _ in 0..2 {
+        assert!(
+            pg::record_notice_delivery(
+                &pool,
+                TENANT,
+                case,
+                warning,
+                received,
+                "post",
+                "warning proof"
+            )
+            .await
+            .unwrap()
+        );
+    }
+    assert!(
+        !pg::record_notice_delivery(
+            &pool,
+            TENANT,
+            case,
+            warning,
+            received,
+            "post",
+            "another proof"
+        )
+        .await
+        .unwrap()
+    );
     let c = pg::list_androhung_candidates(&pool, TENANT, threshold)
         .await
         .unwrap();
@@ -1058,10 +1139,56 @@ async fn sperr_sequence_progresses_through_all_phases() {
         contains(&due, case),
         "once the Androhungsfrist has elapsed the case is an Ankündigung candidate"
     );
-    // Announce with a past planned date so Phase 3 is immediately eligible.
-    pg::mark_sperrankuendigung(&pool, case, TENANT, date!(2026 - 01 - 08))
+    let announcement = pg::mark_sperrankuendigung(&pool, case, TENANT, date!(2099 - 01 - 08))
         .await
+        .unwrap()
         .unwrap();
+    assert!(!contains(
+        &pg::list_sperrauftrag_candidates(&pool, TENANT, threshold)
+            .await
+            .unwrap(),
+        case
+    ));
+    let received = database_time(&pool).await;
+    assert!(
+        !pg::record_notice_delivery(
+            &pool,
+            TENANT,
+            case,
+            announcement,
+            received,
+            "electronic",
+            "postal proof"
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        !pg::record_notice_delivery(
+            &pool,
+            TENANT,
+            case,
+            announcement,
+            received,
+            "post",
+            "warning proof"
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        pg::record_notice_delivery(
+            &pool,
+            TENANT,
+            case,
+            announcement,
+            received,
+            "post",
+            "postal proof"
+        )
+        .await
+        .unwrap()
+    );
     let after = pg::list_ankuendigung_candidates(&pool, TENANT, 0, 10_000)
         .await
         .unwrap();
@@ -1070,13 +1197,13 @@ async fn sperr_sequence_progresses_through_all_phases() {
         "an already-announced case is no longer an Ankündigung candidate (idempotent)"
     );
 
-    // ── Phase 3: Sperrauftrag (announced date reached) ──
+    // Phase 3 requires the actual postal receipt before commissioning.
     let sa = pg::list_sperrauftrag_candidates(&pool, TENANT, 10_000)
         .await
         .unwrap();
     assert!(
         contains(&sa, case),
-        "the announced disconnection date has arrived → Sperrauftrag candidate"
+        "the dated postal announcement is delivered"
     );
     pg::mark_sperrauftrag_dispatched(&pool, case, TENANT, "sperrauftrag:test")
         .await
@@ -1247,7 +1374,23 @@ async fn a_broken_abwendungsvereinbarung_reopens_the_sequence() {
     };
     let malo = uniq("MALO");
     let case = seed_stufe3(&pool, &ledger, &malo, 15_000).await;
-    pg::mark_sperrandrohung(&pool, case, TENANT).await.unwrap();
+    let warning = pg::mark_sperrandrohung(&pool, case, TENANT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        pg::record_notice_delivery(
+            &pool,
+            TENANT,
+            case,
+            warning,
+            database_time(&pool).await,
+            "post",
+            "warning proof"
+        )
+        .await
+        .unwrap()
+    );
     pg::mark_sperrankuendigung(&pool, case, TENANT, date!(2026 - 01 - 08))
         .await
         .unwrap();
@@ -1720,7 +1863,7 @@ async fn a_mandate_unused_for_36_months_stops_being_collectable() {
 /// *unverzüglich*, and without having to ask.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
-async fn settling_after_disconnection_orders_the_reconnection() {
+async fn settling_after_an_order_requires_its_execution_outcome() {
     let Some((pool, ledger, _pg)) = setup().await else {
         return;
     };
@@ -1733,7 +1876,7 @@ async fn settling_after_disconnection_orders_the_reconnection() {
     // Still in arrears: nothing to reconnect.
     assert!(
         !contains(
-            &pg::list_entsperrauftrag_candidates(&pool, TENANT)
+            &pg::list_entsperrauftrag_candidates(&pool, TENANT, 10_000)
                 .await
                 .unwrap(),
             case
@@ -1764,7 +1907,7 @@ async fn settling_after_disconnection_orders_the_reconnection() {
 
     assert!(
         contains(
-            &pg::list_entsperrauftrag_candidates(&pool, TENANT)
+            &pg::list_entsperrauftrag_candidates(&pool, TENANT, 10_000)
                 .await
                 .unwrap(),
             case
@@ -1776,7 +1919,7 @@ async fn settling_after_disconnection_orders_the_reconnection() {
         .unwrap();
     assert!(
         !contains(
-            &pg::list_entsperrauftrag_candidates(&pool, TENANT)
+            &pg::list_entsperrauftrag_candidates(&pool, TENANT, 10_000)
                 .await
                 .unwrap(),
             case
@@ -1785,11 +1928,230 @@ async fn settling_after_disconnection_orders_the_reconnection() {
     );
 }
 
-/// The Sperrauftrag must not fire before the announced disconnection date
-/// (§41f Abs. 5 — 8 Werktage im Voraus).
+/// Settlement cancels this case's 17115. Only a confirmed interruption warrants 17117.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
-async fn sperrauftrag_waits_for_the_announced_date() {
+async fn market_orders_require_postal_and_execution_evidence() {
+    use axum::{
+        Json,
+        http::{HeaderMap, StatusCode},
+        routing::post,
+    };
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+    let (pool, ledger, _database) = setup().await.expect("PostgreSQL required");
+    let malo = "51238696012";
+    let supplier = "9900357000028";
+    let case = seed_supplier_case(&pool, &ledger, malo, supplier, 15_000).await;
+    let process = Uuid::new_v4();
+    let restoration = Uuid::new_v4();
+    let requests = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let outcome = Arc::new(Mutex::new(None::<&'static str>));
+    let inbox = requests.clone();
+    let reply = outcome.clone();
+    let router = axum::Router::new().route(
+        "/api/v1/commands",
+        post(move |headers: HeaderMap, Json(body): Json<Value>| {
+            let inbox = inbox.clone();
+            let reply = reply.clone();
+            async move {
+                let key = headers["Idempotency-Key"].to_str().unwrap().to_owned();
+                inbox.lock().unwrap().push((key.clone(), body.clone()));
+                let name = body["command"].as_str().unwrap();
+                let status = if name == mako_markt::commands::GPKE_SPERRUNG_STORNIEREN {
+                    *reply.lock().unwrap()
+                } else {
+                    None
+                };
+                if let Some(code) = status {
+                    return (
+                        StatusCode::CONFLICT,
+                        Json(json!({"code":code,"message":"NB outcome"})),
+                    );
+                }
+                let id = if name == mako_markt::commands::GPKE_ENTSPERRUNG_BEAUFTRAGEN {
+                    restoration
+                } else {
+                    process
+                };
+                (
+                    StatusCode::ACCEPTED,
+                    Json(json!({"process_id":id,"command":name,"idempotency_key":key})),
+                )
+            }
+        }),
+    );
+    let socket = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let url = format!("http://{}", socket.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
+    let client = Arc::new(mako_markt::makod_client::MakodClient::new(
+        url,
+        "test".into(),
+    ));
+    let mut cfg:accountingd::config::AccountingdConfig=serde_json::from_value(json!({
+        "database":{"url":"postgres://localhost/accountingd"}, "tenant":TENANT, "lf_mp_id":"9900357000028", "creditor_name":"Test",
+        "eeg":{"nb_mp_id":"9900357000004","debtor_name":"Test"}, "erp_webhook_url":"http://unused.test",
+        "sperrkosten_ct":0,"entsperrkosten_ct":0,"disconnection_customer_contact":"service@example.org",
+        "disconnection_contact":{"name":"Service","email":"service@example.org"}
+    })).unwrap();
+    let run = |cfg| accountingd::sperr::run_sperr_sequence(&pool, &client, cfg);
+    assert_eq!(run(&cfg).await.unwrap().androhungen, 1);
+    let warning:Uuid=sqlx::query_scalar("WITH queued AS (UPDATE dunning_cases SET sperrandrohung_at=now()-INTERVAL '30 days' WHERE tenant=$1 AND id=$2 RETURNING sperrandrohung_at) UPDATE dunning_notices SET queued_at=(SELECT sperrandrohung_at FROM queued) WHERE tenant=$1 AND case_id=$2 AND kind='warning' RETURNING notice_id")
+        .bind(TENANT).bind(case).fetch_one(&pool).await.unwrap();
+    let received = time::OffsetDateTime::now_utc() - time::Duration::days(29);
+    assert!(
+        pg::record_notice_delivery(
+            &pool,
+            TENANT,
+            case,
+            warning,
+            received,
+            "post",
+            "warning evidence"
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(run(&cfg).await.unwrap().ankuendigungen, 1);
+    let (notice,planned):(Uuid,time::Date)=sqlx::query_as("SELECT n.notice_id,dc.geplantes_sperrdatum FROM dunning_notices n JOIN dunning_cases dc ON dc.id=n.case_id AND dc.tenant=n.tenant WHERE n.tenant=$1 AND n.case_id=$2 AND n.kind='announcement'")
+        .bind(TENANT).bind(case).fetch_one(&pool).await.unwrap();
+    assert_eq!(run(&cfg).await.unwrap().sperrauftraege, 0);
+    assert!(requests.lock().unwrap().is_empty());
+    assert!(
+        pg::record_notice_delivery(
+            &pool,
+            TENANT,
+            case,
+            notice,
+            database_time(&pool).await,
+            "post",
+            "postal receipt"
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(run(&cfg).await.unwrap().sperrauftraege, 1);
+    assert_eq!(run(&cfg).await.unwrap().sperrauftraege, 0);
+    let order = requests.lock().unwrap()[0].1.clone();
+    assert_eq!(order["payload"]["order_id"], case.to_string());
+    assert_eq!(order["payload"]["lf_mp_id"], supplier);
+    assert_eq!(order["payload"]["malo_id"], malo);
+    assert_eq!(
+        order["payload"]["contact"]["channels"][0]["qualifier"],
+        "EM"
+    );
+    assert_eq!(
+        order["payload"]["earliest_start"],
+        mako_fristen::berlin_midnight(planned)
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap()
+    );
+    // A partial payment below the threshold invalidates even an unresolved case.
+    pg::post_entry(
+        &ledger,
+        &pool,
+        TENANT,
+        malo,
+        supplier,
+        "ZAHLUNG",
+        -6_000,
+        &uniq("settle"),
+        None,
+        None,
+        mako_fristen::heute(),
+        mako_fristen::heute(),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(run(&cfg).await.unwrap().entsperrauftraege, 0);
+    let (first_key, cancel) = requests.lock().unwrap()[1].clone();
+    assert_eq!(
+        cancel["command"],
+        mako_markt::commands::GPKE_SPERRUNG_STORNIEREN
+    );
+    assert_eq!(cancel["payload"]["process_id"], process.to_string());
+    assert_eq!(cancel["payload"]["order_id"], case.to_string());
+    *outcome.lock().unwrap() = Some("suspension_outcome_pending");
+    assert_eq!(run(&cfg).await.unwrap().entsperrauftraege, 0);
+    assert_ne!(requests.lock().unwrap()[2].0, first_key);
+    *outcome.lock().unwrap() = Some("suspension_executed");
+    assert_eq!(
+        run(&cfg).await.unwrap().entsperrauftraege,
+        0,
+        "working-hours instruction required"
+    );
+    cfg.restoration_hours = Some(accountingd::config::RestorationHours::WorkingHours);
+    assert_eq!(
+        accountingd::sperr::run_sperr_sequence(&pool, &client, &cfg)
+            .await
+            .unwrap()
+            .entsperrauftraege,
+        1
+    );
+    assert_eq!(
+        accountingd::sperr::run_sperr_sequence(&pool, &client, &cfg)
+            .await
+            .unwrap()
+            .entsperrauftraege,
+        0
+    );
+    let last = requests.lock().unwrap().last().unwrap().1.clone();
+    assert_eq!(
+        last["command"],
+        mako_markt::commands::GPKE_ENTSPERRUNG_BEAUFTRAGEN
+    );
+    assert_eq!(last["payload"]["restoration_hours"], "working_hours");
+    let stored:(String,String)=sqlx::query_as("SELECT sperrauftrag_ce_id,entsperrauftrag_ce_id FROM dunning_cases WHERE id=$1 AND tenant=$2").bind(case).bind(TENANT).fetch_one(&pool).await.unwrap();
+    assert_eq!(stored, (process.to_string(), restoration.to_string()));
+    assert_ne!(last["payload"]["order_id"], order["payload"]["order_id"]);
+    // The local process receipt can be lost after the remote order commits.
+    let account = pg::fetch_account(&pool, malo, supplier, TENANT)
+        .await
+        .unwrap()
+        .unwrap();
+    let uncertain = pg::create_dunning_case(
+        &pool,
+        account.account_id,
+        TENANT,
+        3,
+        15_000,
+        mako_fristen::heute(),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE dunning_cases SET suspension_request=$3, resolved_at=now() WHERE tenant=$1 AND id=$2")
+        .bind(TENANT).bind(uncertain).bind(json!({"order_id":uncertain})).execute(&pool).await.unwrap();
+    *outcome.lock().unwrap() = Some("suspension_not_executed");
+    assert_eq!(
+        accountingd::sperr::run_sperr_sequence(&pool, &client, &cfg)
+            .await
+            .unwrap()
+            .entsperrauftraege,
+        0
+    );
+    let cancel = requests.lock().unwrap().last().unwrap().1.clone();
+    assert_eq!(
+        cancel["command"],
+        mako_markt::commands::GPKE_SPERRUNG_STORNIEREN
+    );
+    assert_eq!(cancel["payload"]["order_id"], uncertain.to_string());
+    assert!(cancel["payload"].get("process_id").is_none());
+    let count = requests.lock().unwrap().len();
+    accountingd::sperr::run_sperr_sequence(&pool, &client, &cfg)
+        .await
+        .unwrap();
+    assert_eq!(requests.lock().unwrap().len(), count);
+    server.abort();
+}
+
+/// A queued announcement needs its postal delivery receipt.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn sperrauftrag_waits_for_postal_delivery() {
     let Some((pool, ledger, _pg)) = setup().await else {
         return;
     };
@@ -1805,7 +2167,7 @@ async fn sperrauftrag_waits_for_the_announced_date() {
         .unwrap();
     assert!(
         !contains(&sa, case),
-        "a case whose announced date is still in the future is not a Sperrauftrag candidate"
+        "a case without proof of postal delivery cannot progress"
     );
 }
 
@@ -1970,7 +2332,7 @@ async fn annual_bill_fallback_when_no_abschlag() {
     let case = seed_stufe3(&pool, &ledger, &malo, 15_000).await; // 150 € > 100 € floor
     set_abschlag(&pool, &malo, 0).await; // no Abschlag agreed → fall back to annual bill
     // Annual bill 1200 € → ⅙ = 200 € > 150 € arrears → excluded.
-    set_annual_bill(&pool, &malo, 2024, 120_000).await;
+    set_annual_bill(&pool, &malo, 2023, 120_000).await;
     assert!(
         !contains(
             &pg::list_androhung_candidates(&pool, TENANT, 10_000)
@@ -1979,6 +2341,16 @@ async fn annual_bill_fallback_when_no_abschlag() {
             case
         ),
         "arrears below ⅙ of the expected annual bill do not qualify"
+    );
+    set_annual_bill(&pool, &malo, 2024, 90_001).await;
+    assert!(
+        !contains(
+            &pg::list_androhung_candidates(&pool, TENANT, 10_000)
+                .await
+                .unwrap(),
+            case
+        ),
+        "a sixth of the annual bill is compared exactly, including fractional cents"
     );
     // A more recent (2025), lower annual bill 600 € → ⅙ = 100 € ≤ 150 € → qualifies.
     // This also proves the query picks the latest billing_year, not the largest bill.
@@ -3430,7 +3802,7 @@ async fn the_annual_sweep_settles_each_account_once() {
     assert!(before.contains(&malo) && before.contains(&other));
 
     // Settle one — a balanced year, so no money moves and no IBAN is needed.
-    pg::record_jahresabschluss(&pool, TENANT, &malo, 2026, 0, 0, 0, None)
+    pg::record_jahresabschluss(&pool, TENANT, &malo, 2026, 0, 0, 0, None, None)
         .await
         .unwrap();
 
@@ -3547,6 +3919,151 @@ async fn a_committed_settlement_announces_itself() {
     .await
     .unwrap();
     assert_eq!(announced, 1, "and does not announce a second time");
+}
+
+/// A payment consumer can fetch the issued XML only with its own tenant's SEPA authority.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn refund_webhooks_reference_a_tenant_scoped_bank_document() {
+    use accountingd::handlers::{SepaFormat, get_sepa_document};
+    use axum::{Extension, extract::Path, response::IntoResponse};
+    use mako_service::{
+        cedar::CedarEnforcer,
+        oidc::{Claims, JwtClaims},
+    };
+    use std::sync::Arc;
+    let (pool, ledger, _db) = setup().await.expect("PostgreSQL");
+    let malo = "51238696012";
+    let iban = "DE02120300000000202051";
+    pg::upsert_account(&pool, malo, TENANT, TENANT)
+        .await
+        .unwrap();
+    let key = accountingd::ledger::iban_hash_key("test-secret");
+    pg::update_account_tenanted(
+        &pool,
+        malo,
+        TENANT,
+        TENANT,
+        Some(&key),
+        pg::UpdateAccountRequest {
+            iban: Some(iban.into()),
+            mandatsref: None,
+            abschlag_ct: None,
+            billing_day: None,
+            address: Default::default(),
+        },
+    )
+    .await
+    .unwrap();
+    let d = date!(2026 - 03 - 01);
+    pg::post_entry(
+        &ledger,
+        &pool,
+        TENANT,
+        malo,
+        TENANT,
+        "ZAHLUNG",
+        -1200,
+        "customer-payment",
+        None,
+        None,
+        d,
+        d,
+        Some("ZAHLUNG"),
+        None,
+    )
+    .await
+    .unwrap();
+    let config =
+        |tenant: &str| {
+            Arc::new(serde_json::from_value::<accountingd::config::AccountingdConfig>(
+        serde_json::json!({"database":{"url":"unused"}, "tenant":tenant, "lf_mp_id": TENANT,
+          "creditor_name":"Utility", "creditor_iban":"DE89370400440532013000",
+          "erp_webhook_url":"https://erp.example/events"})).unwrap())
+        };
+    let q = accountingd::handlers::JahresabschlussQuery {
+        lf_mp_id: Some(TENANT.into()),
+        year: Some(2026),
+        dry_run: Some(false),
+    };
+    let ledger = Arc::new(ledger);
+    accountingd::handlers::settle_jahresabschluss(&pool, &ledger, &config(TENANT), malo, &q)
+        .await
+        .unwrap();
+    let envelope: serde_json::Value = sqlx::query_scalar(
+        "SELECT envelope FROM event_outbox WHERE ce_type = $1 AND event_id = $2",
+    )
+    .bind(mako_events::accounting::ERSTATTUNG_FAELLIG)
+    .bind(format!("jahresabschluss:{malo}:2026:refund"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!envelope.to_string().contains(iban));
+    assert!(envelope["data"].get("pain001_xml").is_none());
+    let id = Uuid::parse_str(
+        envelope["data"]["document_path"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("/api/v1/sepa/documents/pain001/")
+            .unwrap(),
+    )
+    .unwrap();
+    let policy = Arc::new(
+        CedarEnforcer::from_policy_str(include_str!("../../policies/accountingd.cedar")).unwrap(),
+    );
+    let read = |tenant: &str, role: &str, format, document_id| {
+        get_sepa_document(
+            Claims(JwtClaims {
+                sub: "operator".into(),
+                mako_tenant: Some(tenant.into()),
+                mako_roles: vec![role.into()],
+                mako_sparte: Vec::new(),
+            }),
+            Extension(Arc::clone(&policy)),
+            Extension(pool.clone()),
+            Extension(config(tenant)),
+            Path((format, document_id)),
+        )
+    };
+    let response = read(TENANT, "LF", SepaFormat::Pain001, id)
+        .await
+        .unwrap()
+        .into_response();
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let xml = axum::body::to_bytes(response.into_body(), 100_000)
+        .await
+        .unwrap();
+    assert!(std::str::from_utf8(&xml).unwrap().contains(iban));
+    for (tenant, role, expected) in [(TENANT, "ESA", 403), ("another-tenant", "LF", 404)] {
+        assert_eq!(
+            read(tenant, role, SepaFormat::Pain001, id)
+                .await
+                .err()
+                .unwrap()
+                .into_response()
+                .status()
+                .as_u16(),
+            expected
+        );
+    }
+    assert!(read(TENANT, "LF", SepaFormat::Pain008, id).await.is_err());
+    let (run_id, _, _) = seed_collection(&pool, d, 1000).await;
+    let stored: String =
+        sqlx::query_scalar("SELECT pain008_xml FROM sepa_collection_runs WHERE run_id=$1")
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let response = read(TENANT, "LF", SepaFormat::Pain008, run_id)
+        .await
+        .unwrap()
+        .into_response();
+    assert_eq!(
+        &axum::body::to_bytes(response.into_body(), 100_000)
+            .await
+            .unwrap()[..],
+        stored.as_bytes()
+    );
 }
 
 /// A period statement opens at the balance the period started from.

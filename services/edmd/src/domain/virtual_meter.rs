@@ -149,7 +149,7 @@ mod tests {
 /// One `SEQ+Z37` Bestandteil eines Rechenschritts, in the UTILTS terms a
 /// Berechnungsformel (Prüfidentifikator 25001) travels in — the shape makod
 /// renders.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct Bestandteil {
     /// `SEQ+Z37` DE 1050 — the Rechenschrittidentifikator.
     pub schritt: u32,

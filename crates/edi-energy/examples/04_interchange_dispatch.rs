@@ -165,7 +165,7 @@ fn utilmd_anmeldung(
             namensformat::PERSON,
             "Musterstr. 1",
             "Berlin",
-            "",
+            "10115",
             "DE",
         )
         .done()

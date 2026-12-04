@@ -714,17 +714,30 @@ impl MpIdRegistry {
         rollen.all(|r| r == erste).then_some(erste)
     }
 
-    /// The [`edi_energy::profile::Parteirollen`] of a message from `absender`
-    /// to `empfaenger`, as far as this registry knows them — own MP-IDs only.
+    /// Resolve each market party independently from its unique NAD MP-ID.
     #[must_use]
-    pub fn parteirollen(
+    pub fn partner_context(
         &self,
-        absender: &str,
-        empfaenger: &str,
-    ) -> edi_energy::profile::Parteirollen {
-        edi_energy::profile::Parteirollen {
-            absender: self.ahb_rolle(absender).map(str::to_owned),
-            empfaenger: self.ahb_rolle(empfaenger).map(str::to_owned),
+        msg: &edi_energy::AnyMessage,
+    ) -> edi_energy::profile::PartnerContext {
+        use edi_energy::profile::{PartnerContext, PartyFacts, Sparte};
+        let facts = |qualifier| {
+            let Some(id) = crate::adapters::message_party(msg, qualifier) else {
+                return PartyFacts::default();
+            };
+            PartyFacts {
+                role: self.ahb_rolle(id).map(str::to_owned),
+                sector: match self.sparte_of(id) {
+                    Some(RoleSparte::Strom) => Some(Sparte::Strom),
+                    Some(RoleSparte::Gas) => Some(Sparte::Gas),
+                    _ => None,
+                },
+            }
+        };
+        PartnerContext {
+            sender: facts("MS"),
+            receiver: facts("MR"),
+            sender_msb_capacity: None,
         }
     }
 
@@ -831,8 +844,22 @@ impl MpIdRegistry {
             // ── GPKE Konfigurationseinrichtung (NB → MSB, Teil 3) ───────────
             17134 | 17135 => self.mp_id_for_role_or_sole("NB"),
 
-            // ── WiM Geräteübernahme (NB → MSB / MSBA) ──────────────────────
-            17001..=17011 => self.mp_id_for_role_or_sole("NB"),
+            // ORDERS AHB 1.1b chapters 4.9.2 and 4.10: the incoming MSB orders from the outgoing MSB.
+            17001 | 17009 => {
+                let strom = self
+                    .mp_id_for_role("NMSB")
+                    .or_else(|| self.mp_id_for_role("MSB"));
+                let gas = self.mp_id_for_role("GMSB");
+                match sparte {
+                    Some(Sparte::Strom) => strom,
+                    Some(Sparte::Gas) => gas,
+                    None => match (strom, gas) {
+                        (Some(a), Some(b)) if a != b => None,
+                        (a, b) => a.or(b),
+                    },
+                }
+            }
+            17002..=17008 | 17010..=17011 => self.mp_id_for_role_or_sole("NB"),
 
             // ── Datenabruf / Reklamation (LF → NB/MSB) ─────────────────────
             17102 | 17113 => self.mp_id_for_role_or_sole("LF"),
@@ -1507,7 +1534,7 @@ mod orders_sender_coverage {
     /// Sperrprozesse Gas; the coverage check exercises the Gas half, since the
     /// Strom half resolves to the NB/LF this fixture makes primary-adjacent.
     fn sparte_of(pid: u32) -> Option<mako_engine::types::Sparte> {
-        matches!(pid, 17115..=17117).then_some(mako_engine::types::Sparte::Gas)
+        matches!(pid, 17001 | 17009 | 17115..=17117).then_some(mako_engine::types::Sparte::Gas)
     }
 
     fn registry() -> MpIdRegistry {
@@ -1583,13 +1610,29 @@ mod orders_sender_coverage {
     /// PIDs whose sender genuinely is the Netzbetreiber, which is the primary
     /// in the fixture above.
     const NB_SENT: &[u32] = &[
-        17001, 17002, 17004, 17005, 17006, 17007, 17008, 17009,
-        17011, // WiM Geräteübernahme
+        17002, 17004, 17005, 17006, 17007, 17008, 17011,
         17116, // Entsperrung / MSB-Beauftragung
         17134, 17135, // GPKE Konfigurationseinrichtung
         17205, 17206, // MaBiS NB → BIKO / ÜNB
         17209, // Redispatch Anforderung Ausfallarbeit
     ];
+
+    #[test]
+    fn msbn_orders_use_the_incoming_meter_operator_in_the_requested_sector() {
+        use mako_engine::types::Sparte;
+        let parties = registry();
+        for pid in [17001, 17009] {
+            assert_eq!(
+                parties.sender_mp_id_for_orders_pid(pid, Some(Sparte::Strom)),
+                Some("9900001000003")
+            );
+            assert_eq!(
+                parties.sender_mp_id_for_orders_pid(pid, Some(Sparte::Gas)),
+                Some("9800001000003")
+            );
+            assert_eq!(parties.sender_mp_id_for_orders_pid(pid, None), None);
+        }
+    }
 
     /// The roles the table names must be roles `[[party]]` accepts, or the
     /// lookup refuses in every multi-role deployment.

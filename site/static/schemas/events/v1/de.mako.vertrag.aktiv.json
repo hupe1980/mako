@@ -1,0 +1,201 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ProductTransition",
+  "type": "object",
+  "properties": {
+    "profile": {
+      "type": "string",
+      "const": "product-lifecycle@1"
+    },
+    "state": {
+      "type": "string",
+      "const": "active"
+    },
+    "previous_state": {
+      "$ref": "#/$defs/PreviousState"
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProductReason"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "client_reference": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "product": {
+      "$ref": "#/$defs/SupplyProduct"
+    },
+    "effective": {
+      "$ref": "#/$defs/EffectiveDate"
+    },
+    "sector": {
+      "$ref": "#/$defs/SupplySector"
+    },
+    "extensions": {
+      "$ref": "#/$defs/ProductExtensions"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "profile",
+    "state",
+    "previous_state",
+    "product",
+    "effective",
+    "sector",
+    "extensions"
+  ],
+  "if": {
+    "properties": {
+      "state": {
+        "const": "pendingTerminate"
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "reason"
+    ]
+  },
+  "$defs": {
+    "PreviousState": {
+      "type": "string",
+      "enum": [
+        "created",
+        "active",
+        "pendingActive",
+        "pendingTerminate"
+      ]
+    },
+    "ProductReason": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ReasonCode"
+        }
+      },
+      "required": [
+        "code"
+      ]
+    },
+    "ReasonCode": {
+      "type": "string",
+      "enum": [
+        "terminated-by-customer",
+        "terminated-by-supplier",
+        "withdrawn"
+      ]
+    },
+    "SupplyProduct": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "number": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "\\S"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "number"
+      ]
+    },
+    "EffectiveDate": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "format": "date"
+        },
+        "zone": {
+          "type": "string",
+          "const": "Europe/Berlin"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "date",
+        "zone"
+      ]
+    },
+    "SupplySector": {
+      "type": "string",
+      "enum": [
+        "electricity",
+        "gas",
+        "heat",
+        "water",
+        "charging",
+        "other"
+      ]
+    },
+    "ProductExtensions": {
+      "type": "object",
+      "properties": {
+        "de.mako": {
+          "$ref": "#/$defs/NativeFact"
+        },
+        "energy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EnergyLocation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "de.mako"
+      ]
+    },
+    "NativeFact": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "lieferbeginn": {
+          "type": "string",
+          "format": "date"
+        },
+        "vertrag_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "type",
+        "lieferbeginn",
+        "vertrag_id"
+      ]
+    },
+    "EnergyLocation": {
+      "type": "object",
+      "properties": {
+        "marktlokation": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "marktlokation"
+      ]
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.aktiv.json",
+  "x-dataschema": "urn:open-utility-stack:product-lifecycle:1"
+}

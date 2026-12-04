@@ -1359,7 +1359,7 @@ curl -X POST http://edmd:8380/api/v1/virtual \
 
 **`COMMUNITY_SHARE`** names the `plant`, this `tenant` and the `key`
 agreed by all participants. Record one rule per participant and use the same plant MaLo throughout the community.
-The shared contract for allocation keys, rounding and refusal codes is `contracts/common/energy-sharing.md` in the `open-utility-stack` checkout.
+The shared contract for allocation keys, rounding and refusal codes is the [energy-sharing contract](https://hupe1980.github.io/open-utility-stack/contracts/common/energy-sharing.md).
 
 ### §42c allocation and readiness
 
@@ -1389,7 +1389,7 @@ under a new ID on the following Berlin day so its window has one effective rule.
 
 `GET /api/v1/sharing/{community_id}/allocation` — `community_id` is the plant's
 MeLo. The response includes each quarter’s measured generation, allocated shares and residual.
-Both allocation endpoints report the same signed generation total in `total_production_kwh`. If a total exceeds the decimal range, HTTP 422 `sharing_total_unrepresentable` names the community and the affected MaLo.
+Both allocation endpoints report signed generation in `total_production_kwh` and the sum available for sharing in `total_pool_kwh`. Each quarter needs an electricity register with the requested direction at the named MeLo. If a total exceeds the decimal range, HTTP 422 `sharing_total_unrepresentable` names the community and the affected MaLo.
 
 `GET /api/v1/sharing/participants/{malo_id}/allocation` accepts the plant MeLo as
 `community_id`. It returns `404` when the selected community has no agreement for
@@ -1767,3 +1767,12 @@ not install; `GET /api/v1/archive/status` is the tiering signal it serves.
   reduction.
 - [agentd](@/docs/services/agentd.md) — the specialists consuming
   `de.mako.messwert.*`.
+
+
+### Formula revisions
+
+An electricity formula change publishes `de.mako.messwert.formula.changed` in
+the same transaction as the rule. Subscribe marktd's `/webhooks/edmd/formulas`
+endpoint using its `webhook.edmd_formula_secret`. An identical write keeps the
+original revision and notification time. To retire a published formula, set
+`valid_to` on its rule. You can delete it after that date.

@@ -71,5 +71,5 @@
     "sparte",
     "abgelesen_am"
   ],
-  "$id": "https://hupe1980.github.io/mako/schemas/events/de.mako.messwert.reading.order.completed.json"
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.messwert.reading.order.completed.json"
 }

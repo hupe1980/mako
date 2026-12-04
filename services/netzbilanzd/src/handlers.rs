@@ -83,15 +83,15 @@ async fn emit(
     conn: &mut sqlx::PgConnection,
     cfg: &NetzbilanzConfig,
     ce_type: &'static str,
+    draft_id: uuid::Uuid,
     payload: serde_json::Value,
 ) -> Result<(), sqlx::Error> {
     let ce = mako_service::CloudEvent::new(
         mako_service::source("netzbilanzd", &cfg.tenant),
         ce_type,
-        String::new(),
+        draft_id.to_string(),
         payload,
-    )
-    .without_subject();
+    );
     mako_service::outbox::enqueue(conn, &ce).await
 }
 
@@ -265,6 +265,7 @@ pub async fn draft_positions(
             &mut tx,
             cfg,
             mako_events::netzbilanz::INVOIC_DRAFTED,
+            id,
             serde_json::json!({
                 "draft_id": id,
                 "tenant": cfg.tenant,
@@ -633,6 +634,7 @@ pub async fn dispatch_draft(
         &mut tx,
         &cfg,
         mako_events::netzbilanz::INVOIC_DISPATCHED,
+        id,
         serde_json::json!({
             "draft_id": id,
             "tenant": cfg.tenant,
@@ -804,6 +806,10 @@ async fn dispatch_one(
                     "invoice_ref":     row.rechnungsnummer,
                     "sender_mp_id":    row.sender_mp_id,
                     "recipient_mp_id": row.recipient_mp_id,
+                    "payer_role": match &settlement {
+                        SettlementRequest::Msb(msb) => Some(msb.empfaenger_rolle.code()),
+                        _ => None,
+                    },
                     "pid":             pid,
                     "sparte":          row.sparte,
                     "rechnung":        payload,
@@ -1066,6 +1072,7 @@ pub async fn post_dispatch_batch(
                         &mut tx,
                         &cfg,
                         mako_events::netzbilanz::INVOIC_DISPATCHED,
+                        id,
                         serde_json::json!({
                             "draft_id": id,
                             "tenant": cfg.tenant,
@@ -1304,6 +1311,7 @@ pub async fn post_storno(
         &mut tx,
         &cfg,
         mako_events::netzbilanz::INVOIC_DRAFTED,
+        storno_id,
         serde_json::json!({
             "draft_id": storno_id,
             "tenant": cfg.tenant,
@@ -1544,6 +1552,7 @@ pub async fn post_korrektur(
         &mut tx,
         &cfg,
         mako_events::netzbilanz::INVOIC_DRAFTED,
+        korrektur_id,
         serde_json::json!({
             "draft_id": korrektur_id,
             "tenant": cfg.tenant,
@@ -1676,6 +1685,7 @@ pub async fn mark_paid(
         &mut tx,
         &cfg,
         mako_events::netzbilanz::INVOIC_PAID,
+        id,
         serde_json::json!({ "draft_id": id, "tenant": cfg.tenant, "remadv_ref": req.remadv_ref }),
     )
     .await
@@ -1739,6 +1749,7 @@ pub async fn mark_disputed(
         &mut tx,
         &cfg,
         mako_events::netzbilanz::INVOIC_DISPUTED,
+        id,
         serde_json::json!({
             "draft_id": id,
             "tenant": cfg.tenant,
@@ -1880,6 +1891,7 @@ pub async fn post_remadv_webhook(
         &mut tx,
         &cfg,
         ce_type,
+        id,
         serde_json::json!({ "draft_id": id, "tenant": cfg.tenant }),
     )
     .await

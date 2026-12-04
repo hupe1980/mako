@@ -465,6 +465,24 @@ pub const SCHEITERN_GESAMTVORGANG_WT: u32 = 11;
 /// stands (GPKE Teil 2 Kap. 2.1.2 Nr. 10, S. 23).
 pub const LFA_ZUORDNUNGSENDE_FALL_B_WT: u32 = 1;
 
+/// The effective end reported in Fall b (GPKE Teil 2 chapter 2.1.2 step 10, pp. 23–24).
+#[must_use]
+pub fn strom_lfa_zuordnungsende(
+    requested: Date,
+    reported: Option<Date>,
+    receipt: Date,
+) -> Option<Date> {
+    let Some(earlier) = reported.filter(|end| *end < requested) else {
+        return Some(requested);
+    };
+    let floor = crate::checked_add_werktage(
+        receipt,
+        LFA_ZUORDNUNGSENDE_FALL_B_WT,
+        HolidayCalendar::BdewMaKo,
+    )?;
+    Some(if earlier >= floor { earlier } else { requested })
+}
+
 /// The WiM Realisierungskorridor, in Werktagen either side of the confirmed
 /// Zuordnungstermin (WiM Teil 1 Kap. 2.3.2 Nr. 5/6 and 2.5.2 Nr. 1/2).
 pub const REALISIERUNGSKORRIDOR_WT: u32 = 9;
@@ -731,19 +749,19 @@ pub fn rechnung_antwort_spaetester_uet(
     zahlungsziel: Date,
     cal: HolidayCalendar,
 ) -> Option<Date> {
-    let key = if pid == MSB_RECHNUNG_PID {
+    let row = if pid == MSB_RECHNUNG_PID {
         match empfaenger {
-            RechnungEmpfaenger::Netzbetreiber => "wim.antwort-rechnung-ims-nb",
-            RechnungEmpfaenger::Esa => "wim.antwort-rechnung-esa",
-            RechnungEmpfaenger::LieferantOderMsb => "wim.antwort-rechnung",
+            RechnungEmpfaenger::Netzbetreiber => vorlauf("wim.antwort-rechnung-ims-nb"),
+            RechnungEmpfaenger::Esa => vorlauf("wim.antwort-rechnung-esa"),
+            RechnungEmpfaenger::LieferantOderMsb => vorlauf("wim.antwort-rechnung"),
         }
     } else {
         // Every other WiM invoice PID answers *zum* Zahlungsziel — the same row
         // the LF/MSB branch of 31009 uses (Kap. 3.6.3.8.2 and Kap. 3.7.2 state
         // it once for both).
-        "wim.antwort-rechnung"
+        vorlauf("wim.antwort-rechnung")
     };
-    let VorlaufShape::LatestWerktageBefore(wt) = vorlauf(key)?.shape else {
+    let VorlaufShape::LatestWerktageBefore(wt) = row?.shape else {
         return None;
     };
     crate::checked_sub_werktage(zahlungsziel, wt, cal)
@@ -850,7 +868,7 @@ pub const WIM: &[VorlaufObligation] = &[
         name: "Anstoß Gerätewechsel/Geräteübernahme durch den gMSB",
         anchor: Anchor::BestaetigtesZuordnungsende,
         shape: VorlaufShape::LatestWerktageBefore(4),
-        source: "WiM Strom Teil 1 Kap. 2.5.2 Nr. 1/2 — spätester ÜT ist der 4. WT vor dem \
+        source: "WiM Strom Teil 1 Kap. 2.5.2 Nr. 1/2, S. 38–39; AWH WiM Gas 2.0 Kap. 3.8.2, S. 39–40 — spätester ÜT ist der 4. WT vor dem \
                  vorläufig bestätigten bzw. verschobenen Zuordnungsende",
     },
     VorlaufObligation {

@@ -375,6 +375,8 @@ On acceptance, `de.mako.vertrag.bestellung.angenommen` emits two events. Subscri
 
 An operator-created contract emits `de.mako.vertrag.erstellt` with `product-lifecycle@1`, the contract ID as its subject and its creation date in Europe/Berlin.
 
+For a multi-point contract, `product.id` identifies the contract. A component event can name its MaLo. Checkout has no authority to assign a konto account to that MaLo. A suspension requires a verified account binding for the specific supply point.
+
 Supply continues through the inclusive Lieferende. After the last supplied component ends and no component is pending, the daily worker emits `de.mako.vertrag.belieferung.beendet`. Its `dataschema` is `urn:open-utility-stack:product-lifecycle:1`. A contract spanning different supply sectors carries `sector: "other"`.
 
 ### Kündigung beim Vorversorger
@@ -779,8 +781,10 @@ Each entry is logged at startup as `dsr.portabel.<kategorie>` /
 
 ```bash
 curl -X POST http://vertragd:9780/api/v1/kunden/{id}/anonymize \
-  -d '{"requested_by":"dpo"}'
+  -d '{}'
 ```
+
+Erasure queues `erasure@1` in the same transaction. The event names the party by its mako customer UUID. The audit records the authenticated operator and the reason locally. Repeating the request publishes a new event only if more data was erased.
 
 **`409` while supply runs**: the data is needed to perform the contract
 (Art. 6 Abs. 1 lit. b DSGVO; Art. 17 Abs. 3 lit. b), and the response names the
@@ -795,7 +799,7 @@ AO; `anonymization_log` records what, by whom and why.
 | Worker | Cadence | What it does |
 |---|---|---|
 | Outbound | per `mako_service::outbox` | One command worker each for processd, edmd and accountingd |
-| Webhooks | per `mako_service::subscriptions` | Fans `de.mako.vertrag.*` out to every matching webhook endpoint, `default` (the ERP) included |
+| Webhooks | per `mako_service::subscriptions` | Sends matching events to subscribed endpoints, including the default ERP endpoint |
 | Preisanpassung | daily | Sends the § 41 Abs. 5 notice for every scheduled Tarifwechsel whose notice is still owed, issues it as a document where `outputd` is configured, and logs at `ERROR` every change that took effect **without** its notice |
 | Auto-renewal | daily | Announces the extension once per term, then applies it |
 | Ablauf | daily | Ends supply whose Lieferende has passed and closes the contract behind it; announces a term or price guarantee running out, once per date |
@@ -805,19 +809,11 @@ than skipping a day; each holds its own advisory lock.
 
 ### The price-change notice
 
-The notice goes out as soon as the change is scheduled: § 41 Abs. 5 Satz 2 EnWG
-sets a floor, not a ceiling. The event carries the regime, whether the lead was
-met, and the Sonderkündigungsrecht of Satz 4.
+The daily worker announces a scheduled supplier price change. For an ordinary change the event states the notice period and the customer's termination right. With `outputd_url`, the worker issues the `PREISANPASSUNG` document before it commits the event and delivery flag. Missing sender or customer data leaves the notice pending. A retry reuses the document's delivery key. Changed terms receive a new key.
 
-With `outputd_url` the notice is also rendered and delivered as a
-`PREISANPASSUNG` document and its id stamped on the slice; the CloudEvent goes
-out first either way. A missing `[absender]` or no customer on file makes the
-document unissuable; the failure is recorded on the slice (`notif_versuche`,
-`notif_letzter_fehler`) and retried. The document is issued before the event and
-`preisanpassung_notif_sent` commit together; a crash re-issues, and `outputd`
-returns the document it already recorded.
+For a future supplier price change on a Strom or Gas Sondervertrag, use `preise[].pass_through` only when the entire line passes through the adjustment unchanged. The accepted values are `vat-rate` and `aggregate-relief`. Supply decimal prices before and after each change. Every changed line must qualify for the notice to carry `pass_through`. A mixed change retains the ordinary price-change notice and the right to terminate. [EnWG § 41(5)–(6)](https://www.gesetze-im-internet.de/enwg_2005/__41.html)
 
-§ 41 Abs. 5 Satz 1 also wants the **Umfang** of the change:
+The ordinary notice states the scope of the change (§ 41 Abs. 5 Satz 3 EnWG).
 
 | Deployment | Where the Umfang comes from | `preise[]` |
 |---|---|---|
@@ -852,13 +848,14 @@ A **consumer** contract becomes **unbefristet** with at most a month's notice
 
 ## CloudEvents emitted
 
-vertragd delivers `de.mako.vertrag.*` events through `event_outbox` and signs them with
+vertragd delivers contract and erasure events through `event_outbox` and signs them with
 [Standard Webhooks](https://www.standardwebhooks.com/).
 Each carries the `tenantid` and `correlationid` extensions. Contract
 events identify the product by contract ID in `subject`. Order outcomes identify the order by the partner’s original `bestellreferenz`. When one fact changes both, its two events share the Bestellung UUID as `correlationid`.
 
 | `type` | When | Payload |
 |---|---|---|
+| `de.mako.contract.party-erased` | Party erasure commits | `erasure@1` with the customer UUID under `data.subject` |
 | `de.mako.vertrag.aktiv` | The contract enters active supply | `product-lifecycle@1` active from the confirmed supply start |
 | `de.mako.vertrag.lieferbeginn.bestaetigt` | The grid operator confirmed one component's Anmeldung | `product-lifecycle@1` in state `pendingActive`. For an ordered component, a separate `order@1` reports all item states. |
 | `de.mako.vertrag.lieferbeginn.abgelehnt` | The grid operator refused one component | `order@1` with reason `market.rejected` for an ordered component. An operator-created component uses the native event. |
@@ -867,16 +864,20 @@ events identify the product by contract ID in `subject`. Order outcomes identify
 | `de.mako.vertrag.kuendigung-vorversorger.bestaetigt` | The previous supplier confirmed the Kündigung | the component, `vorversorger_mp_id`, `kuendigung_zum`, `antwortcode`, `codeliste`, `reaktion` |
 | `de.mako.vertrag.kuendigung-vorversorger.abgelehnt` | It refused | the component, `vorversorger_mp_id`, `antwortcode`, `codeliste`, `reason`, `klasse`, `reaktion` |
 | `de.mako.vertrag.kuendigung-neulieferant.eingegangen` | A new supplier's Kündigung (55016/44016) arrived for a running component; nothing changes | the component, `neulieferant`, `kuendigung_zum`, `naechstmoeglicher_termin` |
-| `de.mako.vertrag.kuendigung` | A Kündigung is accepted and the Lieferende dispatched | `lieferende`, `grund`, `frist`, `rechtsgrundlage`, and the § 41 Abs. 8 Nr. 2 EnWG `kuendigungsbestaetigung` block |
-| `de.mako.vertrag.gekuendigt` | One child of a Rahmenvertrag-Kündigung cascade | `product-lifecycle@1` pending termination on the Lieferende |
+| `de.mako.vertrag.kuendigung` | A Kündigung is accepted and the Lieferende dispatched | `lieferende`, `grund`, `frist`, `rechtsgrundlage`, and, for a customer termination, the § 41 Abs. 8 Nr. 2 EnWG `kuendigungsbestaetigung` |
+| `de.mako.vertrag.gekuendigt` | A supply contract is terminated directly or through its Rahmenvertrag | `product-lifecycle@1` pending termination on the Lieferende, with `terminated-by-customer` or `terminated-by-supplier` |
 | `de.mako.vertrag.kuendigung-widerrufen` | `POST /widerruf-kuendigung` reverted a Kündigung still ahead of its Lieferende | `product-lifecycle@1` active from the withdrawal date |
 | `de.mako.vertrag.belieferung.beendet` | The last supplied component has ended | `product-lifecycle@1`, state `terminated`, with the last inclusive Lieferende in Europe/Berlin |
 | `de.mako.vertrag.tarifwechsel` | A product change effective **today or earlier** | `komp_id`, `malo_id`, `old`/`new_product_code`, `wirksamkeit`, `initiator`, `sonderkuendigungsrecht` |
 | `de.mako.vertrag.tarifwechsel-geplant` | The same change dated in the **future** — a slice that starts later, not a pending state | same payload, `geplant: true` |
-| `de.mako.vertrag.preisaenderung.ankuendigung` | The § 41 Abs. 5 notice, sent as soon as the change is scheduled | the regime, `frist_gewahrt`, `umfang[]` + `umfang_vollstaendig`, `sonderkuendigungsrecht`, `dokument_id` |
+| `de.mako.vertrag.preisaenderung.ankuendigung` | A scheduled supplier price change | `product-notice@1` with `price-change`, the effective date and the declared pure pass-through, if any |
 | `de.mako.vertrag.preisgarantie-hinterlegt` | `PUT /vertraege/{id}/preisgarantie` stored or replaced a price lock | `preisgarantie_bis` |
-| `de.mako.vertrag.autoerneuerung.ankuendigung` | 30 days before an automatic extension | `vertragsende`, `verlaengerung` (`UNBEFRISTET` with § 309 Nr. 9 lit. b BGB, or `BEFRISTET` with the new end) |
-| `de.mako.vertrag.ablauf.ankuendigung` | 30 days before a `vertragsende` or a `preisgarantie_bis` | `faellig_am`, `auto_renewal`, `standort_bezeichnung` |
+| `de.mako.vertrag.autoerneuerung.ankuendigung` | An automatic extension is approaching | `product-notice@1` with `renewed` and the first day of the renewed term |
+| `de.mako.vertrag.ablauf.ankuendigung` | A term or price guarantee is expiring | `product-notice@1` with `term-ends` and the last day for a nonrenewing term. Other reminders use the native schema |
+
+Completed order items carry their own confirmed Lieferbeginn in `effective`. A withdrawal that ends active supply carries reason `withdrawn` both when the end is scheduled and when the last delivery ends.
+
+For an ordinary Kündigung initiated by the incumbent supplier, send `grund: "SUPPLIER_ORDINARY"` only under the contract’s termination right. The service checks the contractual notice period and the fixed term and refuses this request outside a Sondervertrag.
 
 | `type` | When | `data` |
 |---|---|---|

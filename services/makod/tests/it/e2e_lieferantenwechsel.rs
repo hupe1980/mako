@@ -364,6 +364,7 @@ impl MockNb {
                 location_id,
                 document_date,
                 process_date,
+                fixed_term,
                 message_ref,
                 ..
             } => {
@@ -379,6 +380,7 @@ impl MockNb {
                     location_id,
                     document_date,
                     process_date,
+                    fixed_term,
                     message_ref,
                     bilanzierungsgebiet: None,
                     bilanzkreis: None,
@@ -412,13 +414,13 @@ impl MockNb {
     ///
     /// Returns the rendered UTILMD wire bytes for transport to the LFN.
     async fn send_antwort(&self, accepted: bool, reason: Option<&str>) -> Vec<u8> {
-        let obligations = Vec::new();
         let (_, outbox) = self
             .process
             .run(
                 SupplierChangeCommand::SendAntwort {
                     antwort: nb_antwort(accepted, reason),
-                    obligations,
+                    obligations: vec![],
+                    displacements: None,
                     lfa_lieferende: None,
                 },
                 RunOptions::system(),

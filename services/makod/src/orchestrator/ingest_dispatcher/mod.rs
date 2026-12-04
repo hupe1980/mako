@@ -125,6 +125,42 @@ pub const SKIP_REFUSED_AT_DOOR: &str = "refused_at_door";
 pub(crate) enum IngestReceipt<'a> {
     As4(&'a str),
     Local(&'a str),
+    Rest(&'a str),
+}
+
+/// Keep the first accepted local interchange time across partial dispatch and redelivery.
+pub(crate) async fn first_receipt_time(
+    store: &mako_engine::store_slatedb::SlateDbStore,
+    tenant: mako_engine::ids::TenantId,
+    key: &str,
+    observed: OffsetDateTime,
+) -> Result<OffsetDateTime, EngineError> {
+    if !["rest:", "local-delivery:", "as4-refusal:"]
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
+    {
+        return Ok(observed);
+    }
+    let interchange = key
+        .rsplit_once(':')
+        .filter(|(prefix, member)| prefix.contains(':') && member.parse::<usize>().is_ok())
+        .map_or(key, |(prefix, _)| prefix);
+    let namespace = mako_engine::store_slatedb::KvNamespace::new("inbound-receipt/");
+    let key = format!("{tenant}/{interchange}");
+    store
+        .kv_put_if_absent(
+            namespace,
+            &key,
+            &observed.unix_timestamp_nanos().to_be_bytes(),
+        )
+        .await?;
+    let value = store
+        .kv_get(namespace, &key)
+        .await?
+        .and_then(|v| v.as_slice().try_into().ok())
+        .ok_or_else(|| EngineError::store("missing or malformed local receipt time"))?;
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from_be_bytes(value))
+        .map_err(|error| EngineError::store(error.to_string()))
 }
 
 /// The rule-id family used for ingest metrics and class-specific refusal.
@@ -221,12 +257,12 @@ impl IngestOutcome {
 /// key — the ingest-side equivalent of
 /// [`mako_engine::workflow::OccupiesBusinessKey::occupies_business_key`].
 ///
-/// A parameter rather than a `W::State: OccupiesBusinessKey` bound because only
-/// 56 of the 65 workflow names dispatched here supply a verdict at all — 39
-/// through that trait, 17 through an inherent state predicate — and the
+/// A parameter rather than a `W::State: OccupiesBusinessKey` bound because
+/// 45 dispatch arms consult workflow state — 36
+/// through that trait, 9 through an inherent state predicate — and the
 /// verdict is domain knowledge that belongs in the workflow's own crate — makod
 /// only *consumes* what a crate has already published (that trait, or an
-/// inherent predicate such as `is_terminal()` or `occupies_announcement_key()`). The four INVOIC families, the GPKE 55010
+/// inherent predicate such as `is_terminal()` or `occupies_announcement_key()`). The four INVOIC families, the Modell-2 and GDA requests, the NB and MSB blocking orders, GPKE supplier-change requests, 55010, the gMSB instruction and inquiry, the Technik order, the equipment quotation request
 /// and the Redispatch Aktivierung pass [`occupied_by_own_reference`]. An arm without a verdict would decide on
 /// index presence alone; `cargo xtask check-occupancy` counts those arms and
 /// refuses any.
@@ -242,7 +278,7 @@ type Occupancy<W> = fn(&<W as Workflow>::State) -> bool;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Inbound<'a> {
     /// A receipted interchange member is indexed with the workflow commit for replay.
-    receipt_key: Option<&'a str>,
+    pub(crate) receipt_key: Option<&'a str>,
     /// The server-side receipt instant captured before dispatch.
     pub(crate) received_at: OffsetDateTime,
     aperak: Option<AperakWindow>,
@@ -679,6 +715,7 @@ impl EdifactIngestDispatcher {
         "gpke-datenabruf",
         "gpke-datenabruf-msb",
         "gpke-eog",
+        mako_gpke::generation_assignment::WORKFLOW_NAME,
         "gpke-geschaeftsdatenanfrage",
         "gpke-konfiguration",
         "gpke-konfiguration-aenderung",
@@ -734,6 +771,10 @@ impl EdifactIngestDispatcher {
         self
     }
 
+    pub(crate) fn market_directory(&self) -> Option<&mako_markt::marktd_client::MarktdClient> {
+        self.marktd_client.as_deref()
+    }
+
     /// Select the finding classes answered before workflow dispatch.
     #[must_use]
     pub fn with_abgewiesene_klassen(mut self, klassen: &[Fehlerklasse]) -> Self {
@@ -764,7 +805,11 @@ impl EdifactIngestDispatcher {
     /// validated it. Every AHB-Fehler of the message is named, refused class
     /// or not (Kap. 2.1.1, S. 10). `None` for an APERAK or a CONTRL, which no
     /// APERAK answers (Kap. 2, S. 9), and for a message with nothing refused.
-    fn door_refusal(&self, msg: &AnyMessage) -> Option<mako_engine::outbox::OutboxMessage> {
+    fn door_refusal(
+        &self,
+        msg: &AnyMessage,
+        received_at: OffsetDateTime,
+    ) -> Option<mako_engine::outbox::OutboxMessage> {
         use crate::adapters::AhbBefund;
         if self.abgewiesene_klassen.is_empty()
             || matches!(
@@ -787,6 +832,7 @@ impl EdifactIngestDispatcher {
             &payload,
             sender,
             self.tenant_id,
+            received_at,
         ))
     }
 
@@ -1074,6 +1120,37 @@ impl EdifactIngestDispatcher {
             .await
     }
 
+    /// Pin the whole request before classifying its individual members.
+    pub(crate) async fn rest_receipt_time(
+        &self,
+        key: &str,
+        observed: OffsetDateTime,
+    ) -> Result<OffsetDateTime, EngineError> {
+        first_receipt_time(&self.store, self.tenant_id, key, observed).await
+    }
+
+    /// Serialize a member with the receipt key committed alongside its first workflow write.
+    pub(crate) async fn claim_receipt(
+        &self,
+        key: &str,
+    ) -> Result<Result<tokio::sync::OwnedMutexGuard<()>, IngestOutcome>, EngineError> {
+        let guard = self.key_locks.acquire(&format!("/receipt/{key}")).await;
+        if self
+            .store
+            .as_process_registry()
+            .lookup_correlated(self.tenant_id, key)
+            .await?
+            .is_empty()
+        {
+            Ok(Ok(guard))
+        } else {
+            Ok(Err(IngestOutcome::Skipped {
+                workflow_name: "inbox",
+                reason: "receipt_already_dispatched",
+            }))
+        }
+    }
+
     /// Route an accepted AS4 interchange member once across a receipt or claim retry.
     pub(crate) async fn dispatch_with_receipt(
         &self,
@@ -1084,35 +1161,38 @@ impl EdifactIngestDispatcher {
         receipt: Option<IngestReceipt<'_>>,
     ) -> Result<IngestOutcome, EngineError> {
         let receipt_key = receipt.map(|r| match r {
-            IngestReceipt::As4(key) | IngestReceipt::Local(key) => key,
+            IngestReceipt::As4(key) | IngestReceipt::Local(key) | IngestReceipt::Rest(key) => key,
         });
         let _receipt_guard = if let Some(key) = receipt_key {
-            let guard = self.key_locks.acquire(&format!("/receipt/{key}")).await;
-            if !self
-                .store
-                .as_process_registry()
-                .lookup_correlated(self.tenant_id, key)
-                .await?
-                .is_empty()
-            {
-                return Ok(IngestOutcome::Skipped {
-                    workflow_name: "as4-inbox",
-                    reason: "receipt_already_dispatched",
-                });
+            match self.claim_receipt(key).await? {
+                Ok(guard) => Some(guard),
+                Err(duplicate) => return Ok(duplicate),
             }
-            Some(guard)
         } else {
             None
         };
-        // GPKE and WiM share billing reply PIDs. The invoice number in DOC
-        // selects the workflow that owns the referenced invoice.
-        let invoice_owners = self.invoice_owners(msg).await?;
-        let effective_name = match invoice_owners.as_slice() {
+        let received_at = match receipt_key {
+            Some(key) => first_receipt_time(&self.store, self.tenant_id, key, received_at).await?,
+            None => received_at,
+        };
+        // A shared reply PID belongs to the workflow that issued its original document.
+        let (family, owners) = if pid == 19101 && matches!(msg, AnyMessage::Ordrsp(_)) {
+            ("geschaeftsdatenanfrage", self.gda_reply_owners(msg).await?)
+        } else {
+            ("invoice", self.invoice_owners(msg).await?)
+        };
+        let effective_name = match owners.as_slice() {
+            [] if pid == mako_wim::ersteinbau::SCHEITERN_PID
+                && self.rolle_des_empfaengers(msg) == Some("MSB")
+                && self.sparte_of(msg) == mako_engine::types::Sparte::Strom =>
+            {
+                mako_wim::ersteinbau::WORKFLOW_NAME
+            }
             [] => workflow_name,
             [owner] => owner.workflow_id.name.as_ref(),
             _ => {
                 return Ok(IngestOutcome::Skipped {
-                    workflow_name: "invoice",
+                    workflow_name: family,
                     reason: "ambiguous_market_reference",
                 });
             }
@@ -1123,7 +1203,7 @@ impl EdifactIngestDispatcher {
             pid,
             received_at,
         );
-        let outcome = if let Some(answer) = self.door_refusal(msg) {
+        let outcome = if let Some(answer) = self.door_refusal(msg, received_at) {
             self.refuse_at_door(msg, effective_name, &answer, aperak, receipt_key)
                 .await
         } else {
@@ -1147,7 +1227,7 @@ impl EdifactIngestDispatcher {
                     ..
                 },
             ) if !matches!(receipt, Some(IngestReceipt::Local(_))) => self
-                .answer_orphan(msg, effective_name, pid, aperak, receipt_key)
+                .answer_orphan(msg, effective_name, pid, aperak, receipt_key, received_at)
                 .await
                 .map(|()| skipped),
             other => other,
@@ -1259,6 +1339,7 @@ impl EdifactIngestDispatcher {
         pid: u32,
         window: Option<AperakWindow>,
         receipt_key: Option<&str>,
+        received_at: OffsetDateTime,
     ) -> Result<(), EngineError> {
         use mako_engine::dead_letter::DeadLetterSink as _;
         if !z33_owed(pid) {
@@ -1291,6 +1372,7 @@ impl EdifactIngestDispatcher {
             mako_engine::erc::codes::Z33,
             "der referenzierte Geschäftsvorfall liegt beim Empfänger nicht vor".to_owned(),
             self.tenant_id,
+            received_at,
         ) else {
             return Ok(());
         };
@@ -1316,16 +1398,26 @@ impl EdifactIngestDispatcher {
         workflow_name: &str,
         pid: u32,
         received_at: OffsetDateTime,
+        receipt_key: Option<&str>,
     ) -> Result<IngestOutcome, EngineError> {
+        let received_at = match receipt_key {
+            Some(key) => first_receipt_time(&self.store, self.tenant_id, key, received_at).await?,
+            None => received_at,
+        };
+        let mut inbound = Inbound::without_aperak(received_at);
+        inbound.receipt_key = receipt_key;
+        let _guard = if let Some(key) = inbound.receipt_key {
+            match self.claim_receipt(key).await? {
+                Ok(guard) => Some(guard),
+                Err(duplicate) => return Ok(duplicate),
+            }
+        } else {
+            None
+        };
         // A DVGW message is not a BDEW EDIFACT message: APERAK AHB 1.1 does not
         // reach it, so no APERAK window opens.
         let outcome = self
-            .dispatch_gabi_gas_dvgw(
-                msg,
-                workflow_name,
-                pid,
-                Inbound::without_aperak(received_at),
-            )
+            .dispatch_gabi_gas_dvgw(msg, workflow_name, pid, inbound)
             .await;
         let result = match &outcome {
             Ok(IngestOutcome::Spawned { .. } | IngestOutcome::Dispatched { .. }) => "dispatched",
@@ -1398,35 +1490,33 @@ impl EdifactIngestDispatcher {
             .await
     }
 
-    /// Family router — pure routing by workflow-family name prefix.
-    ///
-    /// Each family's dispatch arms live in the correspondingly named submodule
-    /// (`gpke`, `geli_gas`, `wim`, `gabi_gas`, `mabis`, `emob`,
-    /// `redispatch`); the per-family method re-matches on `workflow_name`.
-    async fn dispatch_inner(
-        &self,
-        msg: &AnyMessage,
-        workflow_name: &str,
+    /// Box the selected family so the caller's future does not reserve space for the largest family.
+    fn dispatch_inner<'a>(
+        &'a self,
+        msg: &'a AnyMessage,
+        workflow_name: &'a str,
         pid: u32,
-        inbound: Inbound<'_>,
-    ) -> Result<IngestOutcome, EngineError> {
+        inbound: Inbound<'a>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<IngestOutcome, EngineError>> + Send + 'a>,
+    > {
         match workflow_name {
-            n if n.starts_with("geli-gas-") => self.dispatch_geli_gas(msg, n, pid, inbound).await,
-            n if n.starts_with("gabi-gas-") => self.dispatch_gabi_gas(msg, n, pid, inbound).await,
-            n if n.starts_with("gpke-") => self.dispatch_gpke(msg, n, pid, inbound).await,
-            // ESA-side Wertebestellung is WiM Strom Teil 2 — its arm lives in
-            // the `wim` submodule next to the MSB-side half of the handshake.
-            n if n == mako_wim::esa_wertebestellung::WORKFLOW_NAME => {
-                self.dispatch_wim(msg, n, pid, inbound).await
+            n if n.starts_with("geli-gas-") => {
+                Box::pin(self.dispatch_geli_gas(msg, n, pid, inbound))
             }
-            n if n.starts_with("wim-") => self.dispatch_wim(msg, n, pid, inbound).await,
-            n if n.starts_with("mabis-") => self.dispatch_mabis(msg, n, pid, inbound).await,
-            n if n.starts_with("emob-") => self.dispatch_emob(msg, n, pid, inbound).await,
+            n if n.starts_with("gabi-gas-") => {
+                Box::pin(self.dispatch_gabi_gas(msg, n, pid, inbound))
+            }
+            n if n.starts_with("gpke-") => Box::pin(self.dispatch_gpke(msg, n, pid, inbound)),
+            n if n == mako_wim::esa_wertebestellung::WORKFLOW_NAME || n.starts_with("wim-") => {
+                Box::pin(self.dispatch_wim(msg, n, pid, inbound))
+            }
+            n if n.starts_with("mabis-") => Box::pin(self.dispatch_mabis(msg, n, pid, inbound)),
+            n if n.starts_with("emob-") => Box::pin(self.dispatch_emob(msg, n, pid, inbound)),
             n if n.starts_with("redispatch-") => {
-                self.dispatch_redispatch(msg, n, pid, inbound).await
+                Box::pin(self.dispatch_redispatch(msg, n, pid, inbound))
             }
-            // ── Any other workflow has no ingest arm ──────────────────────────
-            wf_name => unknown_workflow_skip(wf_name, pid),
+            other => Box::pin(std::future::ready(unknown_workflow_skip(other, pid))),
         }
     }
 
@@ -1440,7 +1530,7 @@ impl EdifactIngestDispatcher {
     /// `spawn_deadlines` are registered atomically with the first events.
     pub(crate) async fn spawn_or_resume_redispatch<W>(
         &self,
-        received_at: OffsetDateTime,
+        inbound: Inbound<'_>,
         key: &str,
         workflow_name_static: &'static str,
         cmd: W::Command,
@@ -1456,7 +1546,6 @@ impl EdifactIngestDispatcher {
         let fv = FormatVersion::new("FV2026-02-19");
         // An XML document is acknowledged by an AcknowledgementDocument, not
         // an APERAK, so no APERAK window opens.
-        let inbound = Inbound::without_aperak(received_at);
         // Keyed on the document's own mRID: every process on the key is that
         // document, so a repeat resumes it rather than opening a second one.
         self.spawn_or_resume_guarded::<W>(
@@ -1478,7 +1567,7 @@ impl EdifactIngestDispatcher {
     /// the target process was registered at spawn.
     pub(crate) async fn resume_redispatch<W>(
         &self,
-        received_at: OffsetDateTime,
+        inbound: Inbound<'_>,
         key: &str,
         workflow_name_static: &'static str,
         cmd: W::Command,
@@ -1488,13 +1577,8 @@ impl EdifactIngestDispatcher {
         W::Command: CommandPayload + Clone,
         W::State: serde::Serialize,
     {
-        self.resume_by_key::<W>(
-            Inbound::without_aperak(received_at),
-            key,
-            workflow_name_static,
-            cmd,
-        )
-        .await
+        self.resume_by_key::<W>(inbound, key, workflow_name_static, cmd)
+            .await
     }
 
     // ── Internal helpers ──────────────────────────────────────────────────────
@@ -1645,6 +1729,7 @@ impl EdifactIngestDispatcher {
                     cmd,
                     RunOptions::system()
                         .received_at(inbound.received_at)
+                        .receipt_key(inbound.receipt_key)
                         .intern(inbound.intern)
                         .acknowledgement_opt(inbound.anerkennung::<W>())
                         .deadlines(&windows)
@@ -1703,6 +1788,7 @@ impl EdifactIngestDispatcher {
                 cmd,
                 RunOptions::system()
                     .received_at(inbound.received_at)
+                    .receipt_key(inbound.receipt_key)
                     .intern(inbound.intern)
                     .acknowledgement_opt(inbound.anerkennung::<W>())
                     .deadlines(&deadlines)
@@ -1856,6 +1942,7 @@ impl EdifactIngestDispatcher {
                 cmd,
                 RunOptions::system()
                     .received_at(inbound.received_at)
+                    .receipt_key(inbound.receipt_key)
                     .intern(inbound.intern)
                     .acknowledgement_opt(inbound.anerkennung::<W>())
                     .deadlines(&windows)
@@ -1942,6 +2029,7 @@ impl EdifactIngestDispatcher {
                 cmd,
                 RunOptions::system()
                     .received_at(inbound.received_at)
+                    .receipt_key(inbound.receipt_key)
                     .intern(inbound.intern)
                     .acknowledgement_opt(inbound.anerkennung::<W>())
                     .deadlines(&pending)
@@ -1998,43 +2086,22 @@ pub fn esa_korrelation_key(msg: &AnyMessage, pid: u32) -> String {
         // `ZO-T17` — the Meldepunkt of the opening REQOTE.
         return String::from(extract_malo_from_msg(msg));
     };
+    if pid == 15003 {
+        // QUOTES AHB 1.1a, ch. 4.3, p. 20 requires the original REQOTE in SG1 RFF+AAV.
+        let Some(document) = super::market_reference::header_order_reference(msg, qualifier) else {
+            return String::new();
+        };
+        let Some((msb, esa, location)) = super::market_reference::esa_request_parties_location(msg)
+        else {
+            return String::new();
+        };
+        return super::market_reference::esa_request_key(esa, msb, location, document);
+    }
     msg.segments()
         .iter()
         .find(|s| s.tag == "RFF" && s.component_str(0, 0) == Some(qualifier))
         .and_then(|s| s.component_str(0, 1))
-        .filter(|v| !v.is_empty())
-        .map_or_else(
-            || {
-                // A QUOTES also carries `LOC+172` (Muss), so a partner that
-                // omits the `RFF+AAV` is still routable. No other step has a
-                // location to fall back on.
-                if pid == 15003 {
-                    String::from(extract_malo_from_msg(msg))
-                } else {
-                    String::new()
-                }
-            },
-            str::to_owned,
-        )
-}
-
-/// Extract the Messlokations-ID from an ORDERS/ORDRSP/ORDCHG message's IDE segment.
-///
-/// WiM ORDERS messages (Geräteübernahme, Stornierung) identify the
-/// Messlokation in the `IDE` segment (element 1, component 0 = object ID).
-/// Returns an empty string when the message is not an ORDERS/ORDRSP/ORDCHG or
-/// when the IDE segment is absent.
-pub fn extract_melo_from_orders(msg: &AnyMessage) -> String {
-    let segs = match msg {
-        AnyMessage::Orders(o) => o.segments(),
-        AnyMessage::Ordrsp(o) => o.segments(),
-        AnyMessage::Ordchg(o) => o.segments(),
-        _ => return String::new(),
-    };
-    segs.iter()
-        .find(|s| s.tag == "IDE")
-        .and_then(|s| s.component_str(1, 0))
-        .unwrap_or("")
+        .unwrap_or_default()
         .to_owned()
 }
 
@@ -2168,11 +2235,6 @@ pub(crate) fn zahlungsziel_due(
     })
 }
 
-/// Extract the Marktlokations-ID from the first LOC segment (component 1, index 0).
-///
-/// BDEW convention: `LOC+<qualifier>+<malo_id>::<code_list>:Z13`.
-/// Applies to ORDERS, ORDRSP, and UTILMD messages.
-/// Returns an empty string when the LOC segment is absent (INVOIC, IFTSTA, …).
 /// Envelope facts (sender NAD+MS, receiver NAD+MR, BGM document number) for
 /// Redispatch EDIFACT messages (IFTSTA/MSCONS/ORDERS/ORDRSP).
 fn redispatch_envelope(msg: &AnyMessage) -> (String, String, String) {
@@ -2199,17 +2261,13 @@ fn redispatch_envelope(msg: &AnyMessage) -> (String, String, String) {
     (party("MS"), party("MR"), message_ref)
 }
 
-/// Correlation key for the Redispatch activation process: the MaLo when the
-/// message carries one, else the BGM reference, else sender+PID (a stable
-/// last-resort bucket so the audit record still lands somewhere queryable).
-fn redispatch_process_key(msg: &AnyMessage, message_ref: &str, sender: &str, pid: u32) -> String {
-    let malo = String::from(extract_malo_from_msg(msg));
-    if !malo.is_empty() {
-        malo
-    } else if !message_ref.is_empty() {
-        message_ref.to_owned()
+/// Correlate a Redispatch message by a location or its own document number.
+fn redispatch_process_key(msg: &AnyMessage, document_number: &str) -> String {
+    let location = extract_malo_from_msg(msg);
+    if location.as_str().is_empty() {
+        document_number.to_owned()
     } else {
-        format!("{sender}-{pid}")
+        location.into()
     }
 }
 
@@ -2329,23 +2387,177 @@ impl mako_wim::consent::ConsentGate for MarktdConsentGate<'_> {
     }
 }
 
-/// Sperrung ORDRSP AHB 1.1b ch. 4.3: ON names the order and ACW the cancellation.
-fn sperrung_reply_key(msg: &AnyMessage, pid: u32) -> &str {
-    let qualifier = if matches!(pid, 19128 | 19129) {
-        "ACW"
-    } else {
-        "ON"
+/// ORDCHG AHB 1.1 ch. 3.1, pp. 6–7. ON quotes the original addressed document.
+fn received_suspension_key(msg: &AnyMessage, pid: u32) -> Option<String> {
+    use crate::orchestrator::market_reference::{blocking_order, header_order_reference, order};
+    use mako_service::market_reference::Direction;
+    let (bgm, document) = match msg {
+        AnyMessage::Orders(message) if matches!(pid, 17115 | 17117) => {
+            let bgm = message.bgm()?;
+            (bgm, bgm.document_id.as_deref()?)
+        }
+        AnyMessage::Ordchg(message) if matches!(pid, 39000 | 39001) => {
+            (message.bgm()?, header_order_reference(msg, "ON")?)
+        }
+        _ => return None,
     };
-    let mut refs = msg
-        .segments()
-        .iter()
-        .take_while(|s| s.tag != "NAD")
-        .filter(|s| s.tag == "RFF" && s.component_str(0, 0) == Some(qualifier));
-    let first = refs.next().and_then(|s| s.component_str(0, 1));
-    if refs.next().is_some() {
-        ""
+    let sender = msg.nad_sender()?;
+    let receiver = msg.nad_receiver()?;
+    let reference = match (pid, bgm.document_code.as_str()) {
+        (17115 | 39000, "Z51") => order(
+            Direction::Inbound,
+            (sender, "LF"),
+            (receiver, "NB"),
+            document,
+            17115,
+        ),
+        (17117 | 39000, "Z52") => order(
+            Direction::Inbound,
+            (sender, "LF"),
+            (receiver, "NB"),
+            document,
+            17117,
+        ),
+        (39001, "Z51") => blocking_order(sender, receiver, document),
+        _ => return None,
+    };
+    reference.is_valid().then(|| reference.key(""))
+}
+
+fn supplier_suspension_reply_key(
+    msg: &AnyMessage,
+    pid: u32,
+    cmd: &mako_gpke::SperrungLfCommand,
+) -> Option<String> {
+    use crate::orchestrator::market_reference::suspension_status_key;
+    if let mako_gpke::SperrungLfCommand::ReceiveIftsta {
+        receiver,
+        sender,
+        location_id,
+        order_pid,
+        ..
+    } = cmd
+    {
+        return Some(suspension_status_key(
+            receiver.as_str(),
+            sender.as_str(),
+            location_id.as_str(),
+            order_pid.as_u32(),
+        ));
+    }
+    supplier_suspension_ordrsp_key(msg, pid, mako_engine::types::Sparte::Strom)
+}
+
+/// ORDRSP AHB 1.1b ch. 4.3.1–2, pp. 18, 22. AJT names the operation's EBD and decision cluster.
+/// EBD 4.3 ch. 6.12–6.14, pp. 239–251 and ch. 18.2–18.4, pp. 811–823.
+fn suspension_reply_operation(
+    msg: &AnyMessage,
+    pid: u32,
+    sparte: mako_engine::types::Sparte,
+) -> Option<&str> {
+    use mako_engine::types::Sparte;
+    let AnyMessage::Ordrsp(reply) = msg else {
+        return None;
+    };
+    let operation = reply.bgm()?.document_code.as_str();
+    let mut adjustments = msg.segments().iter().filter(|s| s.tag == "AJT");
+    let adjustment = adjustments.next()?;
+    if adjustments.next().is_some() {
+        return None;
+    }
+    let code = adjustment.component_str(0, 0)?;
+    let table = adjustment.component_str(1, 0)?;
+    let (strom, gas, valid) = match (pid, operation) {
+        (19116, "Z51") => ("E_0470", "E_1000", matches!(code, "A08" | "A09")),
+        (19117, "Z51") => (
+            "E_0470",
+            "E_1000",
+            matches!(
+                code,
+                "A01"
+                    | "A02"
+                    | "A03"
+                    | "A04"
+                    | "A05"
+                    | "A06"
+                    | "A07"
+                    | "A10"
+                    | "A11"
+                    | "A12"
+                    | "A99"
+            ),
+        ),
+        (19116, "Z52") => ("E_0497", "E_1004", code == "A03"),
+        (19117, "Z52") => (
+            "E_0497",
+            "E_1004",
+            matches!(code, "A01" | "A04" | "A05" | "A06" | "A99"),
+        ),
+        (19118, "Z51") => ("E_0488", "E_1001", matches!(code, "A01" | "A04" | "A05")),
+        (19119, "Z51") => ("E_0488", "E_1001", matches!(code, "A02" | "A03")),
+        (19128, "Z51") => ("E_0468", "E_1006", matches!(code, "A03" | "A04")),
+        (19128, "Z52") => ("E_0468", "E_1006", code == "A01"),
+        (19129, "Z51") => ("E_0468", "E_1006", matches!(code, "A05" | "A06")),
+        (19129, "Z52") => ("E_0468", "E_1006", matches!(code, "A02" | "A06")),
+        _ => return None,
+    };
+    (valid
+        && table
+            == match sparte {
+                Sparte::Strom => strom,
+                Sparte::Gas => gas,
+            }
+        && adapters::ahb_verdict(msg).0)
+        .then_some(operation)
+}
+
+fn supplier_suspension_ordrsp_key(
+    msg: &AnyMessage,
+    pid: u32,
+    sparte: mako_engine::types::Sparte,
+) -> Option<String> {
+    use crate::orchestrator::market_reference::{
+        header_order_reference, supplier_order, suspension_cancellation_key,
+    };
+    let order_pid = match suspension_reply_operation(msg, pid, sparte)? {
+        "Z51" => 17115,
+        "Z52" => 17117,
+        _ => return None,
+    };
+    let cancellation = matches!(pid, 19128 | 19129);
+    let document = header_order_reference(msg, if cancellation { "ACW" } else { "ON" })?;
+    let lf = msg.nad_receiver()?;
+    let nb = msg.nad_sender()?;
+    let original = supplier_order(lf, nb, document, order_pid);
+    original.is_valid().then(|| {
+        if cancellation {
+            suspension_cancellation_key(lf, nb, document, order_pid)
+        } else {
+            original.key("")
+        }
+    })
+}
+
+/// ORDRSP AHB 1.1b chapter 4.3.1, p. 17 [529] refers to the NB's own ORDERS 17116.
+fn blocking_order_reply_key(
+    msg: &AnyMessage,
+    pid: u32,
+    sparte: mako_engine::types::Sparte,
+) -> String {
+    use crate::orchestrator::market_reference::{blocking_order, header_order_reference};
+    if suspension_reply_operation(msg, pid, sparte) != Some("Z51") {
+        return String::new();
+    }
+    let mut original = blocking_order(
+        msg.nad_receiver().unwrap_or_default(),
+        msg.nad_sender().unwrap_or_default(),
+        header_order_reference(msg, "ON").unwrap_or_default(),
+    );
+    original.direction = mako_service::market_reference::Direction::Outbound;
+    if original.is_valid() {
+        original.key("")
     } else {
-        first.unwrap_or("")
+        String::new()
     }
 }
 
@@ -2878,6 +3090,7 @@ mod aperak_window_tests {
         let answers = store.pending_now(10).await.unwrap();
         assert_eq!(answers.len(), 1);
         assert_eq!(answers[0].payload["error_code"], "Z35");
+        assert_eq!(answers[0].occurred_at, Some(AT));
         let deadlines = store
             .as_deadline_store()
             .for_stream(&answers[0].stream_id)

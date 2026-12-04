@@ -39,8 +39,11 @@
       "format": "int32"
     },
     "verbleibend": {
-      "description": "The attempts the Festlegung still allows.",
-      "type": "integer",
+      "description": "Remaining suspension attempts. Restoration can take further visits as necessary.",
+      "type": [
+        "integer",
+        "null"
+      ],
       "format": "int32"
     }
   },
@@ -48,8 +51,7 @@
     "order_id",
     "malo_id",
     "grund",
-    "sperrversuche",
-    "verbleibend"
+    "sperrversuche"
   ],
   "$defs": {
     "Responsible": {
@@ -78,5 +80,5 @@
       ]
     }
   },
-  "$id": "https://hupe1980.github.io/mako/schemas/events/de.mako.sperr.versuch.gescheitert.json"
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.sperr.versuch.gescheitert.json"
 }

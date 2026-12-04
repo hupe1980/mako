@@ -51,7 +51,11 @@ fn anmeldung(ergaenzung: &str, tranchengroesse: serde_json::Value) -> serde_json
 }
 
 fn render(payload: serde_json::Value) -> Result<String, RenderError> {
-    let msg = OutboxMessage::new(
+    render_in(payload, "FV2026-10-01")
+}
+
+fn render_in(payload: serde_json::Value, fv: &str) -> Result<String, RenderError> {
+    let mut msg = OutboxMessage::new(
         StreamId::new("process/gpke-anmeldung-test"),
         ProcessId::new(),
         TenantId::new(),
@@ -62,6 +66,7 @@ fn render(payload: serde_json::Value) -> Result<String, RenderError> {
         NB,
         payload,
     );
+    msg.format_version = Some(mako_engine::version::FormatVersion::parse(fv).unwrap());
     let rendered = render_to_wire_bytes(&msg, &registry())?;
     let wire = String::from_utf8(rendered.bytes.clone()).expect("utf-8");
     let parsed = edi_energy::parse(&rendered.bytes).expect("rendered UTILMD must parse");
@@ -119,16 +124,40 @@ fn a_tranchenbildung_carries_the_tranchengroesse_in_its_own_seq_group() {
 fn the_other_two_tranchengroessen_state_their_own_eigenschaft() {
     let faktor = render(anmeldung(
         "ZW2",
+        serde_json::json!({"art": "aufteilungsfaktor"}),
+    ))
+    .expect("renders");
+    assert!(
+        faktor.contains("CAV+ZH9:::9991000003022'SEQ+ZH0"),
+        "{faktor}"
+    );
+    let message = edi_energy::parse(faktor.as_bytes()).unwrap();
+    let edi_energy::AnyMessage::Utilmd(utilmd) = &message else {
+        panic!("expected UTILMD");
+    };
+    let tranche = utilmd
+        .transactions()
+        .first()
+        .unwrap()
+        .tranchengroesse()
+        .unwrap();
+    assert_eq!(
+        tranche,
+        edi_energy::utilmd_codes::Tranchengroesse::aufteilungsfaktor()
+    );
+    for input in [
         serde_json::json!({"art": "aufteilungsfaktor", "wert": "0.25"}),
-    ))
-    .expect("renders");
-    assert!(faktor.contains("CAV+ZH9:::9991000003022"), "{faktor}");
-
-    let tr = render(anmeldung(
-        "ZW2",
         serde_json::json!({"art": "technische_ressourcen", "wert": "TR-1"}),
-    ))
-    .expect("renders");
+    ] {
+        assert!(render(anmeldung("ZW2", input)).is_err());
+    }
+
+    let allocation = anmeldung(
+        "ZW2",
+        serde_json::json!({"art": "technische_ressourcen", "wert": "D0000000010"}),
+    );
+    assert!(render_in(allocation.clone(), "FV2025-10-01").is_err());
+    let tr = render(allocation).expect("renders");
     assert!(tr.contains("CAV+ZH9:::9991000003220"), "{tr}");
 }
 

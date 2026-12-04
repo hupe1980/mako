@@ -38,5 +38,5 @@
     "faellig_am",
     "frist"
   ],
-  "$id": "https://hupe1980.github.io/mako/schemas/events/de.mako.sperr.ausfuehrung.ueberfaellig.json"
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.sperr.ausfuehrung.ueberfaellig.json"
 }

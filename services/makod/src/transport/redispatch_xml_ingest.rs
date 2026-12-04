@@ -55,7 +55,7 @@ use redispatch_xml::Document;
 use redispatch_xml::documents::DocumentType;
 use time::{Duration, OffsetDateTime};
 
-use crate::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};
+use crate::ingest_dispatcher::{EdifactIngestDispatcher, Inbound, IngestOutcome};
 
 /// Canonical `DocumentType → RedispatchDocumentKind` mapping.
 ///
@@ -127,6 +127,8 @@ pub fn looks_like_xml(payload: &[u8]) -> bool {
 pub async fn dispatch_redispatch_xml(
     dispatcher: &EdifactIngestDispatcher,
     payload: &[u8],
+    received_at: OffsetDateTime,
+    receipt_key: Option<&str>,
 ) -> Result<IngestOutcome, EngineError> {
     let doc = match redispatch_xml::parse_and_validate(payload) {
         Ok(d) => d,
@@ -139,13 +141,23 @@ pub async fn dispatch_redispatch_xml(
         }
     };
     let kind = document_kind(doc.document_type());
-    let now = OffsetDateTime::now_utc();
+    let now = received_at;
+    let mut inbound = Inbound::without_aperak(now);
+    inbound.receipt_key = receipt_key;
+    let _guard = if let Some(key) = receipt_key {
+        match dispatcher.claim_receipt(key).await? {
+            Ok(guard) => Some(guard),
+            Err(duplicate) => return Ok(duplicate),
+        }
+    } else {
+        None
+    };
 
     // The receiver's role decides which side of the deployment answers: a
     // document addressed to the Einsatzverantwortlichen (`A27`) never reaches
     // a Netzbetreiber workflow, whatever its type.
     if eiv::an_eiv_adressiert(doc.receiver_role()) {
-        return dispatch_an_eiv(dispatcher, &doc, now).await;
+        return dispatch_an_eiv(dispatcher, &doc, inbound).await;
     }
 
     match (&doc, kind) {
@@ -183,7 +195,7 @@ pub async fn dispatch_redispatch_xml(
             };
             dispatcher
                 .spawn_or_resume_redispatch::<AktivierungWorkflow>(
-                    now,
+                    inbound,
                     &mrid,
                     mako_redispatch::aktivierung::WORKFLOW_NAME,
                     cmd,
@@ -218,7 +230,7 @@ pub async fn dispatch_redispatch_xml(
             // of the document being acknowledged.
             dispatcher
                 .resume_redispatch::<AktivierungWorkflow>(
-                    now,
+                    inbound,
                     &recv_id,
                     mako_redispatch::aktivierung::WORKFLOW_NAME,
                     cmd,
@@ -240,7 +252,7 @@ pub async fn dispatch_redispatch_xml(
             };
             dispatcher
                 .spawn_or_resume_redispatch::<StammdatenWorkflow>(
-                    now,
+                    inbound,
                     &mrid,
                     mako_redispatch::stammdaten::WORKFLOW_NAME,
                     cmd,
@@ -301,7 +313,16 @@ pub async fn dispatch_redispatch_xml(
                     .format(&time::format_description::well_known::Rfc3339)
                     .unwrap_or_default(),
             };
-            dispatch_ack_forward(dispatcher, kind, &mrid, workflow_name, cmd, ack_label).await
+            dispatch_ack_forward(
+                dispatcher,
+                inbound,
+                kind,
+                &mrid,
+                workflow_name,
+                cmd,
+                ack_label,
+            )
+            .await
         }
     }
 }
@@ -316,8 +337,9 @@ pub async fn dispatch_redispatch_xml(
 async fn dispatch_an_eiv(
     dispatcher: &EdifactIngestDispatcher,
     doc: &Document,
-    now: OffsetDateTime,
+    inbound: Inbound<'_>,
 ) -> Result<IngestOutcome, EngineError> {
+    let now = inbound.received_at;
     let Some(antwortfenster) = dispatcher.eiv_antwortfenster() else {
         return Ok(IngestOutcome::Skipped {
             workflow_name: eiv::abruf::WORKFLOW_NAME,
@@ -344,7 +366,7 @@ async fn dispatch_an_eiv(
             };
             dispatcher
                 .spawn_or_resume_redispatch::<eiv::AbrufWorkflow>(
-                    now,
+                    inbound,
                     &mrid,
                     eiv::abruf::WORKFLOW_NAME,
                     eiv::AbrufCommand::Empfangen(eingang),
@@ -364,7 +386,7 @@ async fn dispatch_an_eiv(
                 });
             };
             let quittung = eiv_quittung(d);
-            dispatch_eiv_quittung(dispatcher, now, quittung, &quittierte_mrid).await
+            dispatch_eiv_quittung(dispatcher, inbound, quittung, &quittierte_mrid).await
         }
         _ => Ok(IngestOutcome::Skipped {
             workflow_name: eiv::abruf::WORKFLOW_NAME,
@@ -408,7 +430,7 @@ fn eiv_quittung(d: &redispatch_xml::AcknowledgementDocument) -> EivQuittung {
 /// answers: the first of the EIV workflows holding that document's mRID.
 async fn dispatch_eiv_quittung(
     dispatcher: &EdifactIngestDispatcher,
-    now: OffsetDateTime,
+    inbound: Inbound<'_>,
     q: EivQuittung,
     quittierte_mrid: &str,
 ) -> Result<IngestOutcome, EngineError> {
@@ -421,7 +443,7 @@ async fn dispatch_eiv_quittung(
     let attempts = [
         dispatcher
             .resume_redispatch::<eiv::PlanungsdatenSendungWorkflow>(
-                now,
+                inbound,
                 quittierte_mrid,
                 eiv::planungsdaten::WORKFLOW_NAME,
                 sendung(),
@@ -429,7 +451,7 @@ async fn dispatch_eiv_quittung(
             .await?,
         dispatcher
             .resume_redispatch::<eiv::NichtbeanspruchbarkeitSendungWorkflow>(
-                now,
+                inbound,
                 quittierte_mrid,
                 eiv::nichtbeanspruchbarkeit::WORKFLOW_NAME,
                 sendung(),
@@ -437,7 +459,7 @@ async fn dispatch_eiv_quittung(
             .await?,
         dispatcher
             .resume_redispatch::<eiv::StammdatenSendungWorkflow>(
-                now,
+                inbound,
                 quittierte_mrid,
                 eiv::stammdaten::WORKFLOW_NAME,
                 sendung(),
@@ -445,7 +467,7 @@ async fn dispatch_eiv_quittung(
             .await?,
         dispatcher
             .resume_redispatch::<eiv::KostenblattSendungWorkflow>(
-                now,
+                inbound,
                 quittierte_mrid,
                 eiv::kostenblatt::WORKFLOW_NAME,
                 sendung(),
@@ -453,7 +475,7 @@ async fn dispatch_eiv_quittung(
             .await?,
         dispatcher
             .resume_redispatch::<eiv::AbrufWorkflow>(
-                now,
+                inbound,
                 quittierte_mrid,
                 eiv::abruf::WORKFLOW_NAME,
                 eiv::AbrufCommand::QuittungEmpfangen {
@@ -477,20 +499,20 @@ async fn dispatch_eiv_quittung(
 /// Monomorphised dispatch for the six macro-generated ack-forward workflows.
 async fn dispatch_ack_forward(
     dispatcher: &EdifactIngestDispatcher,
+    inbound: Inbound<'_>,
     kind: RedispatchDocumentKind,
     key: &str,
     workflow_name: &'static str,
     cmd: ack_forward::AckForwardCommand,
     ack_label: &'static str,
 ) -> Result<IngestOutcome, EngineError> {
-    let now = OffsetDateTime::now_utc();
-    let due = ack_deadline(now);
+    let due = ack_deadline(inbound.received_at);
     let deadlines = [(ack_label, due)];
     match kind {
         RedispatchDocumentKind::Unavailability => {
             dispatcher
                 .spawn_or_resume_redispatch::<ack_forward::VerfuegbarkeitWorkflow>(
-                    now,
+                    inbound,
                     key,
                     workflow_name,
                     cmd,
@@ -501,7 +523,7 @@ async fn dispatch_ack_forward(
         RedispatchDocumentKind::NetworkConstraint => {
             dispatcher
                 .spawn_or_resume_redispatch::<ack_forward::NetzengpassWorkflow>(
-                    now,
+                    inbound,
                     key,
                     workflow_name,
                     cmd,
@@ -512,7 +534,7 @@ async fn dispatch_ack_forward(
         RedispatchDocumentKind::Kaskade => {
             dispatcher
                 .spawn_or_resume_redispatch::<ack_forward::KaskadeWorkflow>(
-                    now,
+                    inbound,
                     key,
                     workflow_name,
                     cmd,
@@ -523,7 +545,7 @@ async fn dispatch_ack_forward(
         RedispatchDocumentKind::PlannedResourceSchedule => {
             dispatcher
                 .spawn_or_resume_redispatch::<ack_forward::PlanungsdatenWorkflow>(
-                    now,
+                    inbound,
                     key,
                     workflow_name,
                     cmd,
@@ -534,7 +556,7 @@ async fn dispatch_ack_forward(
         RedispatchDocumentKind::StatusRequest => {
             dispatcher
                 .spawn_or_resume_redispatch::<ack_forward::StatusanfrageWorkflow>(
-                    now,
+                    inbound,
                     key,
                     workflow_name,
                     cmd,
@@ -545,7 +567,7 @@ async fn dispatch_ack_forward(
         RedispatchDocumentKind::Kostenblatt => {
             dispatcher
                 .spawn_or_resume_redispatch::<ack_forward::KostenblattWorkflow>(
-                    now,
+                    inbound,
                     key,
                     workflow_name,
                     cmd,

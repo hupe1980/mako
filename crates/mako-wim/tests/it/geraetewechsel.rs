@@ -590,7 +590,7 @@ fn antwort_cmd(pid: u32, reason: Option<&str>) -> DeviceChangeCommand {
         sender: MarktpartnerCode::new("4012345000023"),
         message_ref: MessageRef::new("WIM-GW-ANTWORT-001"),
         reason: reason.map(str::to_owned),
-        bestaetigter_termin: None,
+        bestaetigter_termin: Some("20260801".into()),
     }
 }
 

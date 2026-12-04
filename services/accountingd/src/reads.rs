@@ -147,8 +147,10 @@ pub struct Mahnfall {
     #[schemars(extend("format" = "date"))]
     #[schema(format = Date)]
     pub due_date: String,
-    /// The CloudEvent id of the Sperrauftrag a Mahnstufe 3 raised, if any.
+    /// Makod process ID of the accepted suspension order.
     pub sperrauftrag_ce_id: Option<String>,
+    /// Receipt still required for this open case.
+    pub pending_evidence: Option<String>,
 }
 
 impl From<crate::pg::DunningCaseRow> for Mahnfall {
@@ -162,6 +164,7 @@ impl From<crate::pg::DunningCaseRow> for Mahnfall {
             issued_at: rfc3339(r.issued_at),
             due_date: r.due_date.to_string(),
             sperrauftrag_ce_id: r.sperrauftrag_ce_id,
+            pending_evidence: r.pending_evidence,
         }
     }
 }

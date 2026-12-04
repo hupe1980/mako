@@ -87,11 +87,24 @@ impl Vertragsart {
 
 /// Why a contract is being terminated. The reason, not the contract, decides
 /// the notice period — a Sonderkündigung overrides whatever the contract says.
-#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    utoipa::ToSchema,
+    schemars::JsonSchema,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Kuendigungsgrund {
     /// Ordinary termination on the contractual notice period.
     Ordentlich,
+    /// The incumbent supplier exercises its contractual ordinary termination right.
+    #[serde(rename = "SUPPLIER_ORDINARY")]
+    SupplierOrdinary,
     /// § 41 Abs. 5 Satz 4 EnWG / § 5 Abs. 3 GVV — the supplier changed prices or
     /// terms, so the customer terminates without notice, effective the day the
     /// change would take effect.
@@ -109,6 +122,7 @@ impl Kuendigungsgrund {
     /// Every variant, in the order the schema lists them.
     pub const ALL: &'static [Self] = &[
         Self::Ordentlich,
+        Self::SupplierOrdinary,
         Self::Preisanpassung,
         Self::Umzug,
         Self::Lieferantenwechsel,
@@ -117,6 +131,7 @@ impl Kuendigungsgrund {
     #[must_use]
     pub fn from_db(s: &str) -> Self {
         match s {
+            "SUPPLIER_ORDINARY" => Self::SupplierOrdinary,
             "PREISANPASSUNG" => Self::Preisanpassung,
             "UMZUG" => Self::Umzug,
             "LIEFERANTENWECHSEL" => Self::Lieferantenwechsel,
@@ -128,6 +143,7 @@ impl Kuendigungsgrund {
     pub const fn as_db(self) -> &'static str {
         match self {
             Self::Ordentlich => "ORDENTLICH",
+            Self::SupplierOrdinary => "SUPPLIER_ORDINARY",
             Self::Preisanpassung => "PREISANPASSUNG",
             Self::Umzug => "UMZUG",
             Self::Lieferantenwechsel => "LIEFERANTENWECHSEL",
@@ -138,13 +154,11 @@ impl Kuendigungsgrund {
     /// sends — the Strom 55004 and the Gas 44004 admit the same codes (UTILMD
     /// AHB Strom 2.2 Kap. 5.4, S. 166; UTILMD AHB Gas 1.2 Kap. 5.5, S. 41).
     ///
-    /// Every reason here is the customer's own notice, or the new supplier's on
-    /// his behalf: `ZT5` „Ende wegen Kündigung durch Kunde/LFN" — and a move,
-    /// `E01` „Ein-/Auszug (Umzug)".
     #[must_use]
     pub const fn abmeldung_transaktionsgrund(self) -> &'static str {
         match self {
             Self::Umzug => "E01",
+            Self::SupplierOrdinary => "ZT4",
             Self::Ordentlich | Self::Preisanpassung | Self::Lieferantenwechsel => "ZT5",
         }
     }
@@ -326,6 +340,11 @@ pub fn kuendigungsfrist(
     preisanpassung_wirksam_zum: Option<Date>,
 ) -> Kuendigungsfrist {
     match grund {
+        Kuendigungsgrund::SupplierOrdinary => Kuendigungsfrist {
+            fruehestens: add_months(eingang, vertragliche_frist_monate.max(0)),
+            rechtsgrundlage: "vertragliche Kündigungsfrist des Lieferanten",
+            frist: format!("{} Monat(e)", vertragliche_frist_monate.max(0)),
+        },
         Kuendigungsgrund::Preisanpassung => Kuendigungsfrist {
             fruehestens: preisanpassung_wirksam_zum.unwrap_or(eingang),
             rechtsgrundlage: if vertragsart.ist_grundversorgung() {

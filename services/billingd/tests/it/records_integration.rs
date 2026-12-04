@@ -2,11 +2,6 @@
 //! PostgreSQL.
 //!
 //! Each database case starts an isolated PostgreSQL container with the service schema.
-#![expect(
-    clippy::disallowed_methods,
-    reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
-)]
-
 use billingd::pg;
 use rust_decimal::dec;
 use sqlx::PgPool;
@@ -15,10 +10,9 @@ use uuid::Uuid;
 
 const SCHEMA: &str = include_str!("../../migrations/0001_schema.sql");
 
-/// Connect and provision a fresh schema, or skip when no database is configured.
+/// Provision a fresh billing schema and outbox for an isolated test.
 async fn test_pool(_test_name: &str) -> Option<(PgPool, PgContainer)> {
-    let (url, container) = pg_container().await?;
-    let pool = PgPool::connect(&url).await.ok()?;
+    let (pool, container) = super::postgres_support::postgres(5).await;
     sqlx::raw_sql(SCHEMA)
         .execute(&pool)
         .await
@@ -1051,24 +1045,6 @@ async fn a_held_record_is_queued_and_released_exactly_once() {
 /// The Postgres container guard a test holds until it ends — dropping it removes
 /// the container (testcontainers cleans up on `Drop`; no leak, no external reaper).
 type PgContainer = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
-
-/// Start PostgreSQL and retain the container for the lifetime of the test.
-async fn pg_container() -> Option<(String, PgContainer)> {
-    use testcontainers::ImageExt;
-    use testcontainers::runners::AsyncRunner;
-    use testcontainers_modules::postgres::Postgres;
-    let container = Postgres::default()
-        .with_tag("17-alpine")
-        .start()
-        .await
-        .expect("start billing test PostgreSQL");
-    let port = container
-        .get_host_port_ipv4(5432)
-        .await
-        .expect("read PostgreSQL port");
-    let url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    Some((url, container))
-}
 
 // ── Template pinning ──────────────────────────────────────────────────────────
 
@@ -2626,10 +2602,9 @@ async fn an_overlapping_original_is_refused() {
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_erp_webhook_receives_an_issued_event_signed_with_its_secret() {
     use mako_service::Daemon as _;
-    let Some((url, _pg)) = pg_container().await else {
-        return;
-    };
-    let pool = PgPool::connect(&url).await.expect("connect");
+    use sqlx::ConnectOptions as _;
+    let (pool, _pg) = super::postgres_support::postgres(5).await;
+    let url = pool.connect_options().to_url_lossy().to_string();
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<(axum::http::HeaderMap, axum::body::Bytes)>(4);
     let receiver = axum::Router::new().route(
@@ -2698,8 +2673,7 @@ async fn the_erp_webhook_receives_an_issued_event_signed_with_its_secret() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn the_lf_watch_checks_the_same_role_in_rest_and_mcp() {
-    let (url, _db) = pg_container().await.expect("test PostgreSQL starts");
-    let pool = PgPool::connect(&url).await.unwrap();
+    let (pool, _db) = super::postgres_support::postgres(5).await;
     super::mcp_round_trips::check_lf_watch(pool).await;
 }
 

@@ -36,7 +36,7 @@ enum Verdict {
 /// names. `EmobLeg` stands for the `leg!` macro in `emob.rs`, expanded once per
 /// Modell-2 leg — `emob-anmeldung`, `emob-zuordnungsende`, `emob-abmeldung`.
 const EXPECTED: &[(&str, Verdict, usize)] = &[
-    ("EmobLeg", Verdict::Closure, 3),
+    ("EmobLeg", Verdict::OwnReference, 3),
     ("GaBiGasInvoicWorkflow", Verdict::OwnReference, 1),
     ("GaBiGasMmmaWorkflow", Verdict::Closure, 1),
     ("GaBiGasNominationWorkflow", Verdict::Closure, 1),
@@ -45,18 +45,26 @@ const EXPECTED: &[(&str, Verdict, usize)] = &[
         Verdict::OwnReference,
         1,
     ),
-    ("GeliGasSperrungMsbWorkflow", Verdict::Trait, 1),
-    ("GeliGasSperrungNbWorkflow", Verdict::Closure, 1),
+    ("GeliGasSperrungMsbWorkflow", Verdict::OwnReference, 1),
+    ("GeliGasSperrungNbWorkflow", Verdict::OwnReference, 1),
     ("GeliGasSupplierChangeWorkflow", Verdict::Trait, 1),
     ("GeliGasZuordnungsmeldungWorkflow", Verdict::Trait, 1),
     ("GpkeAbrechnungWorkflow", Verdict::OwnReference, 1),
     ("GpkeEogWorkflow", Verdict::Trait, 1),
-    ("GpkeSupplierChangeWorkflow", Verdict::Trait, 1),
+    ("GpkeSupplierChangeWorkflow", Verdict::OwnReference, 1),
     ("GpkeLfAbmeldungWorkflow", Verdict::Trait, 1),
-    ("GpkeGeschaeftsdatenanfrageWorkflow", Verdict::Closure, 1),
-    ("GeliGasGeschaeftsdatenanfrageWorkflow", Verdict::Closure, 1),
-    ("GpkeSperrungWorkflow", Verdict::Closure, 1),
-    ("GpkeSperrungMsbWorkflow", Verdict::Trait, 1),
+    (
+        "GpkeGeschaeftsdatenanfrageWorkflow",
+        Verdict::OwnReference,
+        1,
+    ),
+    (
+        "GeliGasGeschaeftsdatenanfrageWorkflow",
+        Verdict::OwnReference,
+        1,
+    ),
+    ("GpkeSperrungWorkflow", Verdict::OwnReference, 1),
+    ("GpkeSperrungMsbWorkflow", Verdict::OwnReference, 1),
     ("GpkeKonfigurationAenderungWorkflow", Verdict::Closure, 1),
     ("GpkeDatenabrufMsbWorkflow", Verdict::Closure, 1),
     ("GpkeZuordnungsmeldungWorkflow", Verdict::Trait, 1),
@@ -68,10 +76,12 @@ const EXPECTED: &[(&str, Verdict, usize)] = &[
     ("MabisProfilWorkflow", Verdict::Trait, 2),
     ("MabisZpLifecycleWorkflow", Verdict::Trait, 2),
     ("WimDeviceChangeWorkflow", Verdict::Trait, 1),
+    ("WimDeviceChangeWorkflow", Verdict::OwnReference, 1),
+    ("WimCommissioningWorkflow", Verdict::OwnReference, 1),
     ("WimErsteinbauWorkflow", Verdict::Closure, 1),
     ("WimGeraeteubernahmeWorkflow", Verdict::Trait, 1),
     ("WimInsrptWorkflow", Verdict::Closure, 1),
-    ("WimTechnikAenderungWorkflow", Verdict::Closure, 1),
+    ("WimTechnikAenderungWorkflow", Verdict::OwnReference, 1),
     ("WimInvoicWorkflow", Verdict::OwnReference, 1),
     ("WimRechnungsabwicklungWorkflow", Verdict::Trait, 1),
     ("WimWeiterverpflichtungWorkflow", Verdict::Trait, 1),
@@ -88,6 +98,7 @@ const EXPECTED: &[(&str, Verdict, usize)] = &[
     ("GpkeStammdatenaenderungWorkflow", Verdict::Closure, 1),
     ("GpkeStornierungWorkflow", Verdict::Trait, 1),
     ("WimPreisanfrageWorkflow", Verdict::Trait, 1),
+    ("WimPreisanfrageWorkflow", Verdict::OwnReference, 1),
     ("AktivierungWorkflow", Verdict::OwnReference, 2),
     ("GaBiGasAllocationWorkflow", Verdict::Trait, 1),
     ("GaBiGasMehrMindermengenWorkflow", Verdict::Trait, 1),
@@ -155,8 +166,8 @@ fn call_sites() -> Vec<(String, String)> {
     out
 }
 
-fn observed() -> BTreeMap<String, (Verdict, usize)> {
-    let mut out: BTreeMap<String, (Verdict, usize)> = BTreeMap::new();
+fn observed() -> BTreeMap<(String, Verdict), usize> {
+    let mut out = BTreeMap::new();
     for (workflow, args) in call_sites() {
         let verdict = if args.contains("occupies_business_key") {
             Verdict::Trait
@@ -176,16 +187,11 @@ fn observed() -> BTreeMap<String, (Verdict, usize)> {
         } else {
             workflow
         };
-        let entry = out.entry(name).or_insert((verdict, 0));
-        assert_eq!(
-            entry.0, verdict,
-            "one workflow, two different occupancy verdicts"
-        );
-        entry.1 += 1;
+        *out.entry((name, verdict)).or_default() += 1;
     }
-    // Each leg of the Modell-2 macro is a workflow name of its own.
-    if let Some(emob) = out.get_mut("EmobLeg") {
-        emob.1 = 3;
+    // The macro call site expands to one workflow per Modell-2 leg.
+    if let Some(emob) = out.get_mut(&("EmobLeg".to_owned(), Verdict::OwnReference)) {
+        *emob = 3;
     }
     out
 }
@@ -193,9 +199,9 @@ fn observed() -> BTreeMap<String, (Verdict, usize)> {
 #[test]
 fn every_dispatch_arm_decides_occupancy_the_way_the_docs_say() {
     let observed = observed();
-    let expected: BTreeMap<String, (Verdict, usize)> = EXPECTED
+    let expected: BTreeMap<_, _> = EXPECTED
         .iter()
-        .map(|(w, v, n)| ((*w).to_owned(), (*v, *n)))
+        .map(|(w, v, n)| (((*w).to_owned(), *v), *n))
         .collect();
     assert_eq!(
         observed, expected,
@@ -212,8 +218,8 @@ fn the_stated_counts_are_the_counts() {
     let observed = observed();
     let by = |v: Verdict| -> usize {
         observed
-            .values()
-            .filter(|(kind, _)| *kind == v)
+            .iter()
+            .filter(|((_, kind), _)| *kind == v)
             .map(|(_, n)| n)
             .sum()
     };
@@ -221,9 +227,7 @@ fn the_stated_counts_are_the_counts() {
     let total = trait_impls + closures;
 
     let claim = format!(
-        "{total} of the 65 workflow names dispatched here supply a verdict at \
-         all — {trait_impls} through that trait, {closures} through an inherent \
-         state predicate"
+        "{total} dispatch arms consult workflow state — {trait_impls} through that trait, {closures} through an inherent state predicate"
     );
     let module = std::fs::read_to_string(dispatcher_dir().join("mod.rs")).expect("mod.rs");
     let flat = module
@@ -245,7 +249,7 @@ fn the_stated_counts_are_the_counts() {
     };
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for phrase in [
-        format!("**{total}** of the **65** workflow names"),
+        format!("**{total}** dispatch arms consult workflow state"),
         format!("{trait_impls} through an `OccupiesBusinessKey`"),
         format!("{closures} through an inherent state predicate"),
     ] {

@@ -1004,7 +1004,7 @@ curl -X POST -H "Authorization: Bearer $JWT" -H "Content-Type: application/json"
 
 | Event type | When |
 |---|---|
-| `de.mako.agent.decision.made` | A run reaches a terminal state. Carries `{run, case, outcome, chain_head}` under a `tenantid` extension, with the run id as both `id` and `subject`. |
+| `de.mako.agent.decision.made` | A run reaches a terminal state. Carries `{run, case, outcome, chain_head}` under a `tenantid` extension, with the run id as `id`, `subject` and `partitionkey`. The case (or standalone run) supplies `correlationid`. A governed run names its declared agent in `authid` with `authtype=service_account`. |
 
 The answer is not in it: shipping a run's output would be an undeclared egress.
 `chain_head` lets a receiver ask this plane to prove the run;

@@ -48,6 +48,7 @@ def exercise(repo, oasdiff):
     renamed.parent.mkdir(parents=True)
     doc.rename(renamed)
     commit()
+    expect(True, "--report-only")
     expect(False)
     renamed.rename(doc)
     commit()

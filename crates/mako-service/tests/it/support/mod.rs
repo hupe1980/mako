@@ -11,7 +11,7 @@ pub type Database = (PgPool, ContainerAsync<Postgres>);
 /// The test owns the container for as long as it uses the pool.
 pub async fn postgres(max_connections: u32) -> Database {
     let database = format!("test_{}", uuid::Uuid::new_v4().simple());
-    for attempt in 1..=2 {
+    'container: for attempt in 1..=2 {
         let container = Postgres::default()
             .with_db_name(&database)
             .with_tag("17-alpine")
@@ -29,6 +29,12 @@ pub async fn postgres(max_connections: u32) -> Database {
                 {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
+                Err(error @ testcontainers::TestcontainersError::PortNotExposed { .. })
+                    if attempt == 1 =>
+                {
+                    eprintln!("Replacing PostgreSQL container without a published port: {error}");
+                    continue 'container;
+                }
                 Err(error) => panic!("PostgreSQL port on {host}: {error}"),
             }
         };
@@ -44,10 +50,16 @@ pub async fn postgres(max_connections: u32) -> Database {
                 Err(sqlx::Error::Io(_)) if tokio::time::Instant::now() < deadline => {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                // Another protocol on the published port cannot become PostgreSQL by reconnecting.
-                Err(sqlx::Error::Protocol(error)) if attempt == 1 => {
+                // This container owns both the credentials and the uniquely named database.
+                Err(error)
+                    if attempt == 1
+                        && (matches!(error, sqlx::Error::Protocol(_))
+                            || error.as_database_error().is_some_and(|db| {
+                                matches!(db.code().as_deref(), Some("28P01" | "3D000"))
+                            })) =>
+                {
                     eprintln!(
-                        "Replacing Docker port {port} after invalid PostgreSQL response: {error}"
+                        "Replacing Docker port {port} after unexpected PostgreSQL response: {error}"
                     );
                     break;
                 }

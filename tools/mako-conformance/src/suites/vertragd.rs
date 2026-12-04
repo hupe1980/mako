@@ -17,12 +17,12 @@ impl Suite for Vertragd {
         include_str!("vertragd.rs")
     }
 
-    /// Every `de.mako.vertrag.*` type: vertragd is their only emitter.
+    /// Contract lifecycle and party erasure events owned by vertragd.
     fn emits(&self) -> Vec<&'static str> {
         mako_events::all()
             .iter()
             .copied()
-            .filter(|t| t.starts_with("de.mako.vertrag."))
+            .filter(|t| t.starts_with("de.mako.vertrag.") || t.starts_with("de.mako.contract."))
             .collect()
     }
 

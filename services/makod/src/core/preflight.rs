@@ -732,18 +732,10 @@ pub fn pruefe(input: &PreflightInput<'_>) -> Result<Preflight, Vec<Befund>> {
     }
 
     if input.marktd_url.is_some() && input.marktd_api_key.is_none_or(|k| k.trim().is_empty()) {
-        // An empty key is worse than no marktd at all. The ESA consent gate and
-        // the Konfigurationsprodukt guard both **fail open** on a lookup
-        // error — deliberately, because a marktd outage must not reject
-        // regulated traffic — so an unauthenticated client turns every check
-        // into a silent pass while the operator sees marktd configured and
-        // believes the gate is on.
+        // Credential failures disable the MSB's optional inbound checks and block ESA origination.
         out.push(zugriff(
             "marktd.api_key",
-            "--marktd-url is set but no API key is configured. \
-             marktd would reject every request, and the ESA consent gate and the \
-             Konfigurationsprodukt guard fail open on a lookup error — both would \
-             silently pass everything. Set marktd.api_key_file in makod.toml \
+            "--marktd-url is set but no API key is configured. Set marktd.api_key_file in makod.toml \
              (preferred), marktd.api_key, or --marktd-api-key."
                 .to_owned(),
         ));
@@ -1399,8 +1391,7 @@ mod tests {
         assert!(err.contains("Outbound EDIFACT delivery"), "{err}");
     }
 
-    /// A marktd client with no credential authenticates nothing, and both
-    /// gates that use it fail open — so the deployment looks gated and is not.
+    /// A configured registry client needs credentials for its lookups.
     #[test]
     fn marktd_without_an_api_key_is_rejected() {
         let keys = vec!["erp=token".to_owned()];

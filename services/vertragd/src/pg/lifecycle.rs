@@ -236,21 +236,13 @@ pub async fn find_expiring_vertraege(
         r"SELECT id, customer_id, vertrags_nr, status, kundentyp, vertragsart,
                  vertragsbeginn, vertragsende, preisgarantie_bis,
                  bundle_code, standort_bezeichnung, auto_renewal,
-                 LEAST(
-                     COALESCE(vertragsende, 'infinity'::DATE),
-                     COALESCE(preisgarantie_bis, 'infinity'::DATE)
-                 ) AS faellig_am
+                 due.faellig_am
           FROM versorgungsvertraege
-          WHERE tenant = $1
-            AND status IN ('AKTIV', 'GEKÜNDIGT')
-            AND (
-                  (vertragsende IS NOT NULL AND vertragsende BETWEEN $2 AND $3)
-               OR (preisgarantie_bis IS NOT NULL AND preisgarantie_bis BETWEEN $2 AND $3)
-            )
-            AND (NOT $4 OR ablauf_notif_fuer IS DISTINCT FROM LEAST(
-                     COALESCE(vertragsende, 'infinity'::DATE),
-                     COALESCE(preisgarantie_bis, 'infinity'::DATE)
-                 ))
+          CROSS JOIN LATERAL (
+                SELECT min(d) AS faellig_am FROM (VALUES (vertragsende), (preisgarantie_bis)) dates(d)
+                WHERE d BETWEEN $2 AND $3 AND (NOT $4 OR ablauf_notif_fuer IS NULL OR d > ablauf_notif_fuer)
+          ) due
+          WHERE tenant = $1 AND status IN ('AKTIV', 'GEKÜNDIGT') AND due.faellig_am IS NOT NULL
           ORDER BY faellig_am",
     )
     .bind(tenant)

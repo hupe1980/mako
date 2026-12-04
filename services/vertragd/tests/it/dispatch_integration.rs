@@ -1913,7 +1913,13 @@ async fn the_cloudevent_notice_is_issued_without_price_lines() {
             .fetch_one(&pool)
             .await
             .expect("envelope");
-    let data = envelope.pointer("/data").expect("data");
+    assert_eq!(
+        envelope["dataschema"],
+        "urn:open-utility-stack:product-notice:1"
+    );
+    assert_eq!(envelope["data"]["notice"], "price-change");
+    assert!(envelope["data"].get("pass_through").is_none());
+    let data = &envelope["data"]["extensions"]["de.mako"];
     assert_eq!(
         data.pointer("/umfang_vollstaendig"),
         Some(&serde_json::json!(false)),
@@ -1956,9 +1962,11 @@ async fn an_issuable_notice_is_sent_once_and_then_marked() {
     .await;
 
     let cfg = worker_config(tenant);
-    vertragd::workers::preisanpassung(&pool, &cfg)
-        .await
-        .expect("sweep");
+    tokio::try_join!(
+        vertragd::workers::preisanpassung(&pool, &cfg),
+        vertragd::workers::preisanpassung(&pool, &cfg),
+    )
+    .expect("concurrent sweeps");
 
     assert!(angekuendigt(&pool, komp).await[0].0, "the notice went out");
     assert_eq!(anzeigen(&pool).await, 1);
@@ -1970,7 +1978,7 @@ async fn an_issuable_notice_is_sent_once_and_then_marked() {
             .fetch_one(&pool)
             .await
             .expect("envelope");
-    let data = envelope.pointer("/data").expect("data");
+    let data = &envelope["data"]["extensions"]["de.mako"];
     assert_eq!(
         data.pointer("/sonderkuendigungsrecht/besteht"),
         Some(&serde_json::json!(true))
@@ -1980,11 +1988,56 @@ async fn an_issuable_notice_is_sent_once_and_then_marked() {
         "the notice carries the Umfang, so a recipient composing its own letter has it"
     );
 
-    // A second run announces nothing: the obligation is settled.
+    let revision = || {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT notice_id FROM komponenten_produkte WHERE komp_id=$1 AND gueltig_von=$2",
+        )
+        .bind(komp)
+        .bind(wirksam)
+        .fetch_one(&pool)
+    };
+    let initial_revision = revision().await.unwrap();
+    schedule_slice(
+        &pool,
+        tenant,
+        komp,
+        wirksam,
+        Initiator::Lieferant,
+        Some(umfang()),
+    )
+    .await;
+    assert_eq!(revision().await.unwrap(), initial_revision);
     vertragd::workers::preisanpassung(&pool, &cfg)
         .await
         .expect("second sweep");
     assert_eq!(anzeigen(&pool).await, 1, "one change, one announcement");
+    let mut vat = umfang();
+    vat[0]["pass_through"] = serde_json::json!("vat-rate");
+    schedule_slice(
+        &pool,
+        tenant,
+        komp,
+        wirksam,
+        Initiator::Lieferant,
+        Some(vat),
+    )
+    .await;
+    vertragd::workers::preisanpassung(&pool, &worker_config_rendernd(tenant))
+        .await
+        .unwrap();
+    assert_ne!(
+        revision().await.unwrap(),
+        initial_revision,
+        "revised terms need a distinct document delivery key"
+    );
+    assert_eq!(anzeigen(&pool).await, 2);
+    let pass: serde_json::Value = sqlx::query_scalar("SELECT envelope->'data' FROM event_outbox WHERE ce_type=$1 AND envelope->'data' ? 'pass_through'")
+        .bind(mako_events::vertrag::PREISAENDERUNG_ANKUENDIGUNG).fetch_one(&pool).await.unwrap();
+    assert_eq!(pass["pass_through"], serde_json::json!(["vat-rate"]));
+    assert_eq!(
+        pass["extensions"]["de.mako"]["sonderkuendigungsrecht"]["besteht"],
+        false
+    );
 }
 
 /// A tariff the customer asked for is not announced as one the supplier
@@ -2032,15 +2085,8 @@ async fn a_customer_initiated_switch_is_not_announced() {
     );
 }
 
-/// A pending § 41 Abs. 5 notice cannot be cancelled by re-POSTing the same
-/// change under a different initiator.
-///
-/// The Tarifwechsel write is idempotent on `(komp_id, gueltig_von)`, so a
-/// replay updates the slice in place. Letting it also rewrite `initiator` and
-/// `preisanpassung_notif_sent` made the obligation disposable: a supplier price
-/// rise with its notice still owed, re-sent as `KUNDE`, left the announcement
-/// queue, the customer was never told, and the breach report came back clean
-/// because the record — not the fact — had changed.
+/// A pending supplier notice survives a replay. Changing its initiator would
+/// remove the customer's price notice and its termination right from the queue.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn a_replay_cannot_cancel_a_pending_price_change_notice() {
@@ -2172,10 +2218,7 @@ async fn an_unannounced_change_already_in_force_is_reported() {
 
 // ── DSGVO Art. 17 ─────────────────────────────────────────────────────────────
 
-/// Erasure is refused while supply runs, and succeeds once it has ended — and
-/// it must survive a customer with more than one portal login, which is every
-/// B2B customer. Writing one pseudonym into both identity rows violated
-/// `UNIQUE (tenant, oidc_sub)` and failed the whole request.
+/// A live contract refuses erasure; each portal login needs its own pseudonym.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn erasure_waits_for_the_contract_to_end_and_survives_several_logins() {
@@ -2221,13 +2264,73 @@ async fn erasure_waits_for_the_contract_to_end_and_survives_several_logins() {
         .await
         .unwrap();
 
-    let done = pg::anonymize_kunde(&pool, kunde, tenant, "dpo", None, false)
+    sqlx::query("ALTER TABLE event_outbox RENAME TO unavailable_outbox")
+        .execute(&pool)
         .await
-        .expect("erase");
-    assert!(matches!(
-        done,
-        vertragd::pg::gdpr::ErasureOutcome::Anonymized { .. }
-    ));
+        .unwrap();
+    assert!(
+        pg::anonymize_kunde(&pool, kunde, tenant, "dpo", None, false)
+            .await
+            .is_err()
+    );
+    let audit_count = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM anonymization_log WHERE tenant=$1 AND customer_id=$2",
+        )
+        .bind(tenant)
+        .bind(kunde)
+        .fetch_one(&pool)
+    };
+    assert_eq!(audit_count().await.unwrap(), 0);
+    sqlx::query("ALTER TABLE unavailable_outbox RENAME TO event_outbox")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let erase = || {
+        pg::anonymize_kunde(
+            &pool,
+            kunde,
+            tenant,
+            "dpo",
+            Some("operator-only evidence"),
+            false,
+        )
+    };
+    let (a, b) = tokio::try_join!(erase(), erase()).expect("both erasure requests succeed");
+    for outcome in [a, b] {
+        assert!(matches!(
+            outcome,
+            pg::gdpr::ErasureOutcome::Anonymized { .. }
+        ));
+    }
+    assert_eq!(audit_count().await.unwrap(), 1);
+    let events: Vec<serde_json::Value> =
+        sqlx::query_scalar("SELECT envelope FROM event_outbox WHERE ce_type=$1")
+            .bind(mako_events::vertrag::PARTY_ERASED)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert_eq!(event["dataschema"], "urn:open-utility-stack:erasure:1");
+    assert!(event.get("subject").is_none());
+    assert!(event.get("partitionkey").is_none());
+    assert_eq!(event["correlationid"], event["id"]);
+    assert_eq!(
+        event["data"],
+        serde_json::json!({
+            "profile":"erasure@1", "subject":{"kind":"party","scheme":"mako","id":kunde},
+            "basis":"request","erased_at":event["time"]
+        })
+    );
+    sqlx::query("UPDATE kunden SET notizen='new private note' WHERE id=$1")
+        .bind(kunde)
+        .execute(&pool)
+        .await
+        .unwrap();
+    erase().await.unwrap();
+    assert_eq!(audit_count().await.unwrap(), 2);
 
     let subs: Vec<String> =
         sqlx::query_scalar("SELECT oidc_sub FROM kunden_identitaeten WHERE customer_id=$1")
@@ -2357,6 +2460,48 @@ async fn each_sammelrechnung_site_reports_its_own_product() {
 }
 
 // ── Auto-renewal (§ 309 Nr. 9 lit. b BGB) ────────────────────────────────────
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn notice_dates_distinguish_fixed_terms_renewal_and_price_guarantees() {
+    let (pool, _pg) = test_pool("term_notices").await.expect("PostgreSQL");
+    mako_service::outbox::ensure_schema(&pool).await.unwrap();
+    let tenant = "notice-dates";
+    let customer = make_kunde(&pool, tenant).await;
+    let today = mako_fristen::heute();
+    let guarantee = today + time::Duration::days(5);
+    let term = today + time::Duration::days(15);
+    let cfg = worker_config(tenant);
+    for renew in [false, true] {
+        let mut input = vertrag_input(if renew { "renew" } else { "fixed" });
+        input.vertragsende = Some(term);
+        input.auto_renewal = Some(renew);
+        input.renewal_monate = Some(12);
+        input.preisgarantie_bis = Some(guarantee);
+        let created = pg::insert_versorgungsvertrag(&pool, customer, tenant, tenant, &input)
+            .await
+            .unwrap();
+        activate(&pool, created.id).await;
+    }
+    for _ in 0..3 {
+        vertragd::workers::ablauf(&pool, &cfg).await.unwrap();
+        vertragd::workers::auto_renewal(&pool, &cfg).await.unwrap();
+    }
+    let events: Vec<serde_json::Value>=sqlx::query_scalar("SELECT envelope->'data' FROM event_outbox WHERE envelope->>'dataschema'='urn:open-utility-stack:product-notice:1' ORDER BY envelope#>>'{data,notice}'")
+        .fetch_all(&pool).await.unwrap();
+    assert_eq!(events.len(), 2);
+    for (event, (notice, effective)) in events
+        .iter()
+        .zip([("renewed", term.next_day().unwrap()), ("term-ends", term)])
+    {
+        assert_eq!(event["notice"], notice);
+        assert_eq!(
+            event["effective"],
+            serde_json::json!({"date":effective.to_string(),"zone":"Europe/Berlin"})
+        );
+        assert!(event.get("pass_through").is_none());
+    }
+}
 
 /// A consumer contract that renews must end up **unbefristet** with at most a
 /// month's notice. Extending it by another fixed term is the clause § 309 Nr. 9

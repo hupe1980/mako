@@ -1,8 +1,8 @@
 //! The AS4 evidence makod keeps: one `asx::AuditRecord` per exchange leg.
 //!
 //! The local MP-ID scopes inbound legs. An outbound entry indexes every
-//! verified partner receipt and identifies the first one. A linked Lieferbeginn
-//! records local recipient commits and signed partner receipts independently.
+//! verified partner receipt and identifies the first one. An originating process can read evidence
+//! of a local recipient commit or a signed partner receipt.
 
 use mako_engine::error::EngineError;
 use mako_engine::event_store::EventStore as _;
@@ -16,7 +16,7 @@ use time::OffsetDateTime;
 /// The key space of AS4 evidence records.
 const AS4_EVIDENCE: KvNamespace = KvNamespace::new("as4ev/");
 
-/// How a Lieferbeginn message reached its recipient.
+/// How a market message reached its recipient.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DeliveryKind {
@@ -26,9 +26,9 @@ pub enum DeliveryKind {
     Local,
 }
 
-/// First evidenced delivery of one message belonging to the originating Anmeldung.
+/// First evidenced delivery of a message from the originating process.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
-pub struct LieferbeginnLeg {
+pub struct DeliveryLeg {
     /// Source of the delivery evidence.
     pub kind: DeliveryKind,
     /// Prüfidentifikator carried by the delivered message.
@@ -45,10 +45,19 @@ pub struct LieferbeginnLeg {
     pub message_id: String,
     /// Signed AS4 SignalMessage ID.
     pub receipt_id: Option<String>,
-    /// Signed signal timestamp or the local recipient event’s commit timestamp.
+    /// Signed signal timestamp or the local recipient’s physical receipt instant.
     #[serde(with = "time::serde::rfc3339")]
     #[schema(value_type = String, format = DateTime)]
     pub received_at: OffsetDateTime,
+}
+
+impl DeliveryLeg {
+    fn receipt_key(&self) -> String {
+        match self.kind {
+            DeliveryKind::SignedAs4 => format!("as4-delivery:{}", self.outbox_id),
+            DeliveryKind::Local => As4Evidence::local_receipt_key(self.outbox_id),
+        }
+    }
 }
 
 /// Identifies the outgoing message and the event that queued it.
@@ -81,10 +90,10 @@ struct SignedDelivery {
 
 impl SignedDelivery {
     #[must_use = "only the matching signed partner receipt can establish delivery"]
-    fn leg(&self, pid: u32, record: &asx::AuditRecord) -> Result<LieferbeginnLeg, EngineError> {
+    fn leg(&self, pid: u32, record: &asx::AuditRecord) -> Result<DeliveryLeg, EngineError> {
         let foreign = || {
             EngineError::Serialization(
-                "AS4 receipt does not identify the delivered Lieferbeginn leg".into(),
+                "AS4 receipt does not identify the delivered market message".into(),
             )
         };
         // asx publishes the signal's signature, NRR and envelope identities on its audit export.
@@ -116,7 +125,7 @@ impl SignedDelivery {
             return Err(foreign());
         }
         let receipt = record.receipt().ok_or_else(foreign)?;
-        Ok(LieferbeginnLeg {
+        Ok(DeliveryLeg {
             kind: DeliveryKind::SignedAs4,
             pid,
             recipient: self.delivery.recipient.clone(),
@@ -144,6 +153,15 @@ pub struct As4Evidence {
 
 const AS4_HANDOFF: KvNamespace = KvNamespace::new("as4handoff/");
 
+// A generation case sends two 55607s and can owe several 55037s to the same LF.
+fn delivery_index(msg: &OutboxMessage, parent: ProcessId, pid: u32) -> String {
+    if msg.workflow_name.as_ref() == mako_gpke::generation_assignment::WORKFLOW_NAME {
+        format!("generation-delivery/{parent}/{}", msg.message_id)
+    } else {
+        format!("delivery/{parent}/{pid}")
+    }
+}
+
 impl As4Evidence {
     /// Evidence kept in `store`.
     #[must_use]
@@ -155,16 +173,71 @@ impl As4Evidence {
         format!("{}/{suffix}", self.tenant)
     }
 
-    /// The exact Anmeldung and wire PID belonging to this confirmation or linked notice.
+    /// Owner and PID of a message whose delivery controls a later decision.
     #[must_use = "inconsistent application bindings prevent delivery"]
-    pub(crate) fn lieferbeginn_owner(
+    pub(crate) fn delivery_owner(
         &self,
         msg: &OutboxMessage,
     ) -> Result<Option<(ProcessId, u32)>, EngineError> {
-        if msg.message_type.as_ref() != "UTILMD" {
+        let pid = msg.payload["pid"].as_u64();
+        if msg.workflow_name.as_ref() == mako_gpke::generation_assignment::WORKFLOW_NAME {
+            if msg.tenant_id != self.tenant || msg.message_type.as_ref() != "UTILMD" {
+                return Err(EngineError::store(
+                    "generation delivery must match its tenant and UTILMD sender",
+                ));
+            }
+            return match pid {
+                Some(55_607) => Ok(Some((msg.process_id, 55_607))),
+                Some(55_037) => Ok(Some((msg.process_id, 55_037))),
+                _ => Err(EngineError::store("unexpected generation assignment PID")),
+            };
+        }
+        let original_21029 = msg.workflow_name.as_ref() == mako_wim::ersteinbau::WORKFLOW_NAME
+            && msg.message_type.as_ref() == "IFTSTA"
+            && pid == Some(21_029)
+            && msg.payload["document_id"]
+                .as_str()
+                .is_some_and(|document| !document.is_empty());
+        let commissioning = msg
+            .payload
+            .get("commissioning_process_id")
+            .is_some_and(|v| !v.is_null());
+        if commissioning {
+            let valid = matches!(
+                (msg.workflow_name.as_ref(), msg.message_type.as_ref(), pid),
+                (
+                    mako_wim::geraeteubernahme_msbn::WORKFLOW_NAME,
+                    "ORDERS",
+                    Some(17_009)
+                ) | (
+                    mako_wim::preisanfrage::WORKFLOW_NAME,
+                    "REQOTE",
+                    Some(35_001)
+                )
+            );
+            if !valid || msg.tenant_id != self.tenant {
+                return Err(EngineError::store(
+                    "only the addressed 17009 or 35001 can start a gMSB commitment",
+                ));
+            }
+            return Ok(Some((
+                msg.process_id,
+                if pid == Some(17_009) { 17_009 } else { 35_001 },
+            )));
+        }
+        if msg.message_type.as_ref() != "UTILMD" && !original_21029 {
             return Ok(None);
         }
-        let binding = match (msg.workflow_name.as_ref(), msg.payload["pid"].as_u64()) {
+        let binding = match (msg.workflow_name.as_ref(), pid) {
+            (mako_gpke::nb_lieferende::WORKFLOW_NAME, Some(55_007))
+                if msg.payload["document_code"] == mako_gpke::nb_lieferende::BGM_ANKUENDIGUNG =>
+            {
+                (msg.process_id, 55_007)
+            }
+            (_, Some(21_029)) if original_21029 => (msg.process_id, 21_029),
+            (mako_emob::EmobZuordnungsendeWorkflow::WORKFLOW_NAME, Some(55_240)) => {
+                (msg.process_id, 55_240)
+            }
             (mako_gpke::wechselprozesse::WORKFLOW_NAME, Some(55_002)) => (msg.process_id, 55_002),
             (mako_gpke::wechselprozesse::WORKFLOW_NAME, Some(55_078)) => (msg.process_id, 55_078),
             (workflow, Some(55_037)) if msg.payload["transaktionsgrund"] == "ZC8" => {
@@ -190,7 +263,7 @@ impl As4Evidence {
         };
         if msg.tenant_id != self.tenant {
             return Err(EngineError::Serialization(
-                "Lieferbeginn evidence tenant mismatch".into(),
+                "delivery evidence tenant mismatch".into(),
             ));
         }
         Ok(Some(binding))
@@ -207,9 +280,30 @@ impl As4Evidence {
             .as_process_registry()
             .lookup_correlated(self.tenant, &key)
             .await?;
-        Ok(matches
+        if matches
             .iter()
-            .any(|p| p.workflow_id.name.as_ref() == mako_gpke::beendigung_zuordnung::WORKFLOW_NAME))
+            .any(|p| p.workflow_id.name.as_ref() == mako_gpke::beendigung_zuordnung::WORKFLOW_NAME)
+        {
+            return Ok(true);
+        }
+        let history = self
+            .store
+            .load(&mako_engine::ids::StreamId::for_process(
+                self.tenant,
+                &parent,
+            ))
+            .await?;
+        let Some(answer) = history.iter().find(|e| {
+            e.workflow_id.name.as_ref() == mako_gpke::wechselprozesse::WORKFLOW_NAME
+                && e.event_type.as_ref() == "SupplierChangeAntwortGesendet"
+        }) else {
+            return Ok(false);
+        };
+        let event = answer
+            .decode::<mako_gpke::SupplierChangeEvent>()
+            .map_err(|e| EngineError::Deserialization(e.to_string()))?;
+        Ok(matches!(event,
+            mako_gpke::SupplierChangeEvent::AntwortGesendet { accepted: true, displacements: Some(ref roster), .. } if !roster.assignments.is_empty()))
     }
 
     /// Check the originating application's partner receipt immediately before external delivery.
@@ -228,7 +322,7 @@ impl As4Evidence {
         }
     }
 
-    /// Keep a verified partner receipt and bind the first delivery to the originating Anmeldung.
+    /// Keep a verified partner receipt and bind the first delivery to the originating process.
     ///
     /// # Errors
     /// An inconsistent receipt or a failed durable write keeps the outbox entry pending.
@@ -245,10 +339,10 @@ impl As4Evidence {
         let bytes =
             serde_json::to_vec(record).map_err(|e| EngineError::Serialization(e.to_string()))?;
         let mut index = None;
-        if let Some((parent, pid)) = self.lieferbeginn_owner(msg)? {
+        if let Some((parent, pid)) = self.delivery_owner(msg)? {
             if wire_sender.is_empty() || wire_receiver != msg.recipient.as_ref() {
                 return Err(EngineError::Serialization(
-                    "Lieferbeginn wire envelope disagrees with its outbox".into(),
+                    "delivery envelope disagrees with its outbox".into(),
                 ));
             }
             let binding = SignedDelivery {
@@ -257,7 +351,7 @@ impl As4Evidence {
             };
             binding.leg(pid, record)?;
             index = Some((
-                self.key(&format!("lieferbeginn/{parent}/{pid}/signed")),
+                self.key(&format!("{}/signed", delivery_index(msg, parent, pid))),
                 serde_json::to_vec(&binding)
                     .map_err(|e| EngineError::Serialization(e.to_string()))?,
             ));
@@ -277,7 +371,315 @@ impl As4Evidence {
             .iter()
             .map(|(key, bytes)| (key.as_str(), bytes.as_slice()))
             .collect();
-        self.store.kv_put_missing(AS4_EVIDENCE, &refs).await
+        self.store.kv_put_missing(AS4_EVIDENCE, &refs).await?;
+        self.apply_first_sender_receipt(msg).await
+    }
+
+    /// Reconcile a verified first market receipt with the workflow before acknowledging its outbox entry.
+    #[must_use = "retry until the evidenced delivery and answer window are durable"]
+    pub(crate) async fn apply_wmsb_receipt(
+        &self,
+        msg: &OutboxMessage,
+        leg: &DeliveryLeg,
+    ) -> Result<(), EngineError> {
+        use mako_engine::process::{Process, RunOptions};
+        use mako_wim::ersteinbau::{ErsteinbauCommand, ErsteinbauEvent, WimErsteinbauWorkflow};
+        let history = self.store.load(&msg.stream_id).await?;
+        let source = history
+            .iter()
+            .find(|event| {
+                event.event_id == leg.cause_event_id
+                    && event.process_id == msg.process_id
+                    && event.tenant_id == self.tenant
+                    && event.workflow_id.name.as_ref() == mako_wim::ersteinbau::WORKFLOW_NAME
+            })
+            .ok_or_else(|| EngineError::store("missing originating wMSB announcement"))?;
+        let ErsteinbauEvent::VorabinformationGesendet {
+            message_ref,
+            gmsb,
+            wmsb,
+            ..
+        } = serde_json::from_value(source.payload.clone())
+            .map_err(|e| EngineError::Deserialization(e.to_string()))?
+        else {
+            return Err(EngineError::store(
+                "delivery does not originate in the outstanding wMSB request",
+            ));
+        };
+        if msg.payload["document_id"] != message_ref.as_str()
+            || msg.payload["sender"] != gmsb.as_str()
+            || leg.recipient != wmsb.as_str()
+            || leg.outbox_id != msg.message_id
+            || leg.pid != mako_wim::ersteinbau::VORABINFORMATION_PID
+        {
+            return Err(EngineError::store(
+                "wMSB receipt disagrees with its addressed announcement",
+            ));
+        }
+        let process = Process::<WimErsteinbauWorkflow, _>::from_stream(
+            self.store.clone(),
+            msg.stream_id.clone(),
+            msg.process_id,
+            self.tenant,
+            source.workflow_id.clone(),
+        )
+        .with_rolle(Some("MSB".into()));
+        let receipt_key = leg.receipt_key();
+        process
+            .run(
+                ErsteinbauCommand::ConfirmWmsbDelivery {
+                    document: message_ref,
+                    recipient: wmsb,
+                    received_at: leg.received_at,
+                },
+                RunOptions::system()
+                    .received_at(leg.received_at)
+                    .receipt_key(Some(&receipt_key)),
+            )
+            .await
+            .map(|_| ())
+    }
+
+    #[must_use = "retry until the evidenced delivery is applied"]
+    pub(crate) async fn apply_sender_receipt(
+        &self,
+        msg: &OutboxMessage,
+        leg: &DeliveryLeg,
+    ) -> Result<(), EngineError> {
+        use mako_engine::{
+            ids::StreamId,
+            process::{Process, RunOptions},
+            types::{MarktpartnerCode, MeLo, MessageRef},
+        };
+        use mako_wim::commissioning::{
+            CommissioningCommand, EquipmentRequest, WORKFLOW_NAME, WimCommissioningWorkflow,
+        };
+        let receipt_key = leg.receipt_key();
+        let options = RunOptions::system()
+            .received_at(leg.received_at)
+            .receipt_key(Some(&receipt_key));
+        if matches!(
+            msg.workflow_name.as_ref(),
+            mako_gpke::generation_assignment::WORKFLOW_NAME
+                | mako_gpke::nb_lieferende::WORKFLOW_NAME
+        ) {
+            use mako_gpke::generation_assignment::{Command, WorkflowNb};
+            if leg.outbox_id != msg.message_id || leg.recipient != msg.recipient.as_ref() {
+                return Err(EngineError::store(
+                    "the receipt belongs to a different outbox entry or supplier",
+                ));
+            }
+            let history = self.store.load(&msg.stream_id).await?;
+            let cause = history
+                .iter()
+                .find(|e| {
+                    e.event_id == leg.cause_event_id
+                        && e.process_id == msg.process_id
+                        && e.tenant_id == self.tenant
+                        && e.workflow_id.name.as_ref() == msg.workflow_name.as_ref()
+                })
+                .ok_or_else(|| EngineError::store("unrelated supplier assignment receipt"))?;
+            if leg.pid == 55_007 {
+                if cause.event_type.as_ref() != "NbLieferendeAngekuendigt"
+                    || msg.payload["document_code"] != mako_gpke::nb_lieferende::BGM_ANKUENDIGUNG
+                {
+                    return Err(EngineError::store(
+                        "a 55007 receipt must identify the original E02",
+                    ));
+                }
+                let reference = msg.payload["vorgangsnummer"]
+                    .as_str()
+                    .ok_or_else(|| EngineError::store("missing E02 reference"))?;
+                let process = Process::<mako_gpke::GpkeNbLieferendeWorkflow, _>::from_stream(
+                    self.store.clone(),
+                    msg.stream_id.clone(),
+                    msg.process_id,
+                    self.tenant,
+                    cause.workflow_id.clone(),
+                )
+                .with_rolle(Some("NB".into()));
+                process
+                    .run(
+                        mako_gpke::NbLieferendeCommand::RecordDelivery {
+                            recipient: MarktpartnerCode::new(leg.recipient.clone()),
+                            reference: MessageRef::new(reference),
+                            at: leg.received_at,
+                        },
+                        options,
+                    )
+                    .await?;
+                return Ok(());
+            }
+            let field = match (leg.pid, cause.event_type.as_ref()) {
+                (55_607, "GenerationAssignmentAnnounced" | "GenerationAssignmentSent") => {
+                    "vorgangsnummer"
+                }
+                (55_037, "GenerationTrancheNoticeSent") => "malo",
+                _ => {
+                    return Err(EngineError::store(
+                        "generation receipt does not identify its original step",
+                    ));
+                }
+            };
+            let reference = msg.payload[field]
+                .as_str()
+                .ok_or_else(|| EngineError::store("missing generation transaction or Tranche"))?;
+            let process = Process::<WorkflowNb, _>::from_stream(
+                self.store.clone(),
+                msg.stream_id.clone(),
+                msg.process_id,
+                self.tenant,
+                cause.workflow_id.clone(),
+            )
+            .with_rolle(Some("NB".into()));
+            process
+                .run(
+                    Command::Delivered {
+                        pid: leg.pid,
+                        reference: MessageRef::new(reference),
+                        recipient: MarktpartnerCode::new(leg.recipient.clone()),
+                        at: leg.received_at,
+                    },
+                    options,
+                )
+                .await?;
+            return Ok(());
+        }
+        if leg.pid == mako_wim::ersteinbau::VORABINFORMATION_PID {
+            return self.apply_wmsb_receipt(msg, leg).await;
+        }
+        if !matches!(leg.pid, 17009 | 35001) {
+            return Ok(());
+        }
+        let parent: ProcessId =
+            serde_json::from_value(msg.payload["commissioning_process_id"].clone())
+                .map_err(|e| EngineError::Deserialization(e.to_string()))?;
+        let source = self.store.load(&msg.stream_id).await?;
+        let expected = if leg.pid == 17009 {
+            "GeraeteubernahmeMsbnAuftragGesendet"
+        } else {
+            "PreisanfrageAnfrageGesendet"
+        };
+        let get = |key: &str| {
+            msg.payload[key]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| {
+                    EngineError::store(format!("missing {key} in commissioning request"))
+                })
+        };
+        if leg.outbox_id != msg.message_id
+            || leg.recipient != msg.recipient.as_ref()
+            || !source.iter().any(|e| {
+                e.event_id == leg.cause_event_id
+                    && e.process_id == msg.process_id
+                    && e.tenant_id == self.tenant
+                    && e.event_type.as_ref() == expected
+            })
+        {
+            return Err(EngineError::store(
+                "commissioning receipt does not identify its original equipment process",
+            ));
+        }
+        let date = get(if leg.pid == 17009 {
+            "ausfuehrungsdatum"
+        } else {
+            "wunschtermin"
+        })?;
+        let format = match date.len() {
+            8 => time::macros::format_description!("[year][month][day]"),
+            10 => time::macros::format_description!("[year]-[month]-[day]"),
+            _ => {
+                return Err(EngineError::Deserialization(
+                    "invalid equipment transfer date".into(),
+                ));
+            }
+        };
+        let transfer_date = time::Date::parse(date, format)
+            .map_err(|e| EngineError::Deserialization(e.to_string()))?;
+        let request = EquipmentRequest {
+            pid: leg.pid,
+            document: MessageRef::new(get("document_id")?),
+            gmsb: MarktpartnerCode::new(get("sender")?),
+            incumbent: MarktpartnerCode::new(leg.recipient.as_str()),
+            melo: MeLo::new(get("location")?),
+            transfer_date,
+        };
+        let stream = StreamId::for_process(self.tenant, &parent);
+        let source = self.store.load(&stream).await?;
+        let opening = source
+            .first()
+            .filter(|e| e.tenant_id == self.tenant && e.process_id == parent)
+            .ok_or_else(|| EngineError::store("missing original gMSB obligation"))?;
+        match opening.workflow_id.name.as_ref() {
+            WORKFLOW_NAME => {
+                let process = Process::<WimCommissioningWorkflow, _>::from_stream(
+                    self.store.clone(),
+                    stream,
+                    parent,
+                    self.tenant,
+                    opening.workflow_id.clone(),
+                )
+                .with_rolle(Some("MSB".into()));
+                process
+                    .run(
+                        CommissioningCommand::RecordStart {
+                            request,
+                            child: msg.process_id,
+                            received_at: leg.received_at,
+                        },
+                        options,
+                    )
+                    .await?;
+            }
+            mako_wim::WORKFLOW_NAME => {
+                let process = Process::<mako_wim::WimDeviceChangeWorkflow, _>::from_stream(
+                    self.store.clone(),
+                    stream,
+                    parent,
+                    self.tenant,
+                    opening.workflow_id.clone(),
+                )
+                .with_rolle(Some("MSB".into()));
+                process
+                    .run(
+                        mako_wim::DeviceChangeCommand::RecordEquipmentStart {
+                            request,
+                            child: msg.process_id,
+                            received_at: leg.received_at,
+                        },
+                        options,
+                    )
+                    .await?;
+            }
+            _ => return Err(EngineError::store("unrelated gMSB commissioning stream")),
+        }
+        Ok(())
+    }
+
+    async fn apply_first_sender_receipt(&self, msg: &OutboxMessage) -> Result<(), EngineError> {
+        if let Some((parent, pid)) = self.delivery_owner(msg)?
+            && (msg.workflow_name.as_ref() == mako_gpke::generation_assignment::WORKFLOW_NAME
+                || matches!(pid, 21_029 | 17_009 | 35_001 | 55_007))
+        {
+            let leg = self
+                .outbox_delivery_leg(msg, parent, pid)
+                .await?
+                .ok_or_else(|| EngineError::store("missing evidenced market receipt"))?;
+            self.apply_sender_receipt(msg, &leg).await?;
+        }
+        Ok(())
+    }
+
+    /// The original receipt for this outbox entry, including repeated PIDs on one process.
+    pub(crate) async fn outbox_delivery_leg(
+        &self,
+        msg: &OutboxMessage,
+        parent: ProcessId,
+        pid: u32,
+    ) -> Result<Option<DeliveryLeg>, EngineError> {
+        self.load_delivery_leg(&delivery_index(msg, parent, pid), pid)
+            .await
     }
 
     /// Prefer the signed partner receipt when a local handoff also exists.
@@ -285,17 +687,23 @@ impl As4Evidence {
     /// # Errors
     /// Returns a storage error or a malformed retained record.
     #[must_use = "a missing receipt keeps the leg outstanding"]
-    pub async fn lieferbeginn_leg(
+    pub async fn delivery_leg(
         &self,
         parent: ProcessId,
         pid: u32,
-    ) -> Result<Option<LieferbeginnLeg>, EngineError> {
+    ) -> Result<Option<DeliveryLeg>, EngineError> {
+        self.load_delivery_leg(&format!("delivery/{parent}/{pid}"), pid)
+            .await
+    }
+
+    async fn load_delivery_leg(
+        &self,
+        prefix: &str,
+        pid: u32,
+    ) -> Result<Option<DeliveryLeg>, EngineError> {
         if let Some(bytes) = self
             .store
-            .kv_get(
-                AS4_EVIDENCE,
-                &self.key(&format!("lieferbeginn/{parent}/{pid}/signed")),
-            )
+            .kv_get(AS4_EVIDENCE, &self.key(&format!("{prefix}/signed")))
             .await?
         {
             let binding: SignedDelivery = serde_json::from_slice(&bytes)
@@ -306,17 +714,12 @@ impl As4Evidence {
                     binding.delivery.outbox_id, binding.record_id
                 ))
                 .await?
-                .ok_or_else(|| {
-                    EngineError::store("indexed Lieferbeginn partner receipt is missing")
-                })?;
+                .ok_or_else(|| EngineError::store("indexed partner receipt is missing"))?;
             return binding.leg(pid, &record).map(Some);
         }
         let Some(bytes) = self
             .store
-            .kv_get(
-                AS4_EVIDENCE,
-                &self.key(&format!("lieferbeginn/{parent}/{pid}/local")),
-            )
+            .kv_get(AS4_EVIDENCE, &self.key(&format!("{prefix}/local")))
             .await?
         else {
             return Ok(None);
@@ -347,10 +750,11 @@ impl As4Evidence {
         self.store
             .kv_put_if_absent(
                 AS4_EVIDENCE,
-                &self.key(&format!("lieferbeginn/{parent}/{pid}/local")),
+                &self.key(&format!("{}/local", delivery_index(msg, parent, pid))),
                 &bytes,
             )
-            .await
+            .await?;
+        self.apply_first_sender_receipt(msg).await
     }
 
     #[must_use = "the recipient event must match the delivered market message"]
@@ -358,7 +762,7 @@ impl As4Evidence {
         &self,
         pid: u32,
         binding: &DeliveryBinding,
-    ) -> Result<LieferbeginnLeg, EngineError> {
+    ) -> Result<DeliveryLeg, EngineError> {
         let receipt_key = Self::local_receipt_key(binding.outbox_id);
         let matches = self
             .store
@@ -367,10 +771,25 @@ impl As4Evidence {
             .await?;
         let [identity] = matches.as_slice() else {
             return Err(EngineError::store(
-                "local Lieferbeginn delivery lacks its unique recipient commit",
+                "local delivery lacks its unique recipient commit",
             ));
         };
         let history = self.store.load(identity.stream_id()).await?;
+        let equipment_validation = match pid {
+            17_009 => Some("WimGeraeteubernahmeValidationPassed"),
+            35_001 => Some("PreisanfrageValidationPassed"),
+            _ => None,
+        };
+        if let Some(expected) = equipment_validation
+            && !history.iter().any(|e| {
+                e.event_type.as_ref() == expected
+                    && e.payload["data"]["message_ref"] == binding.message_id
+            })
+        {
+            return Err(EngineError::store(
+                "equipment request did not pass the incumbent’s validation",
+            ));
+        }
         // A confirmation is appended to the application started by its receiving LF.
         let application_parties_match = history.first().is_some_and(|event| {
             let data = &event.payload["data"];
@@ -383,11 +802,46 @@ impl As4Evidence {
             .find(|event| {
                 let data = &event.payload["data"];
                 match (pid, event.event_type.as_ref()) {
+                    (55_607, "GenerationSupplierAssignmentReceived") => {
+                        data["sender"] == binding.sender
+                            && data["receiver"] == binding.recipient
+                            && data["message_ref"] == binding.message_id
+                    }
+                    (55_607, "AnkuendigungZuordnungLfAnkuendigungErhalten")
+                    | (55_007, "LfAbmeldungAnkuendigungErhalten") => {
+                        data["pruefidentifikator"] == pid
+                            && data["sender"] == binding.sender
+                            && data["receiver"] == binding.recipient
+                            && data["message_ref"] == binding.message_id
+                    }
+                    (17_009, "WimGeraeteubernahmeOrdersEmpfangen") => {
+                        data["pid"] == pid
+                            && data["msbn"] == binding.sender
+                            && data["msba"] == binding.recipient
+                            && data["message_ref"] == binding.message_id
+                    }
+                    (35_001, "PreisanfrageAnfrageErhalten") => {
+                        data["pruefidentifikator"] == pid
+                            && data["sender"] == binding.sender
+                            && data["receiver"] == binding.recipient
+                            && data["message_ref"] == binding.message_id
+                    }
+                    (21_029, "WimErsteinbauVorabinformationEmpfangen") => {
+                        data["gmsb"] == binding.sender
+                            && data["wmsb"] == binding.recipient
+                            && data["message_ref"] == binding.message_id
+                    }
                     (55_002 | 55_078, "LfAnmeldungAntwortReceived") => {
                         application_parties_match
                             && data["accepted"] == true
                             && data["response_pid"] == pid
                             && data["response_ref"] == binding.message_id
+                    }
+                    (55_240, "EmobAnfrageErhalten") => {
+                        data["pruefidentifikator"] == pid
+                            && data["sender"] == binding.sender
+                            && data["receiver"] == binding.recipient
+                            && event.payload["message_ref"] == binding.message_id
                     }
                     (55_037, "ZuordnungsmeldungEmpfangen") => {
                         data["pruefidentifikator"] == pid
@@ -400,10 +854,10 @@ impl As4Evidence {
             })
             .ok_or_else(|| {
                 EngineError::store(
-                    "local Lieferbeginn receipt lacks its matching committed market message",
+                    "local delivery receipt lacks its matching committed market message",
                 )
             })?;
-        Ok(LieferbeginnLeg {
+        Ok(DeliveryLeg {
             kind: DeliveryKind::Local,
             pid,
             recipient: binding.recipient.clone(),
@@ -411,7 +865,9 @@ impl As4Evidence {
             cause_event_id: binding.cause_event_id,
             message_id: binding.message_id.clone(),
             receipt_id: None,
-            received_at: event.timestamp,
+            received_at: event.received_at.ok_or_else(|| {
+                EngineError::store("local recipient event lacks its receipt time")
+            })?,
         })
     }
 
@@ -477,9 +933,33 @@ impl As4Evidence {
             .strip_prefix(&digest[..])
             .ok_or_else(|| EngineError::store("AS4 message ID reused with a different payload"))?;
         let id = std::str::from_utf8(id).map_err(|e| EngineError::Serialization(e.to_string()))?;
-        self.get(&format!("in/{local}/{id}"))
+        let pinned = self
+            .get(&format!("in/{local}/{id}"))
             .await?
-            .ok_or_else(|| EngineError::store("AS4 accepted leg missing"))
+            .ok_or_else(|| EngineError::store("AS4 accepted leg missing"))?;
+        let exported =
+            serde_json::to_value(&pinned).map_err(|e| EngineError::Serialization(e.to_string()))?;
+        if pinned.outcome() != asx::AuditOutcome::Accepted
+            || pinned.record_id() != id
+            || pinned.message_id() != record.message_id()
+            || pinned.partner() != record.partner()
+            || pinned.handed_off_at().is_none()
+            || pinned.signal().is_none_or(<[u8]>::is_empty)
+            || exported["protocol"] != "as4"
+            || exported["direction"] != "inbound"
+            || exported["local_party"] != local
+            || exported["signal"]["signed"] != true
+            || exported["signal"]["ref_to_message_id"] != pinned.message_id()
+            || pinned
+                .receipt()
+                .and_then(|r| r.message_id().map(str::to_owned))
+                .is_none_or(|id| id.is_empty())
+        {
+            return Err(EngineError::store(
+                "AS4 receipt does not identify this accepted inbound message",
+            ));
+        }
+        Ok(pinned)
     }
 
     pub(crate) async fn dispatched(&self, leg: &str, index: usize) -> Result<bool, EngineError> {

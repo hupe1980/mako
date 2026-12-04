@@ -42,15 +42,8 @@ pub struct DvgwMessageResult {
 pub struct DvgwIngestReport {
     /// One entry per `UNH`…`UNT` window, in wire order.
     pub messages: Vec<DvgwMessageResult>,
-    /// `NAD+MS` of the first message that carried one.
-    ///
-    /// The CONTRL Empfangsbestätigung is addressed to it. Kept on the report so
-    /// the transport can discharge that obligation without re-parsing.
-    pub sender_mp_id: Option<String>,
-    /// The UNB DE 0010 recipient — the own MP-ID the interchange was sent to.
-    pub recipient_mp_id: String,
-    /// The UNB DE 0020 Datenaustauschreferenz, which a CONTRL acknowledges.
-    pub interchange_ref: String,
+    /// Original interchange for routing, audit and its CONTRL.
+    pub header: Option<edi_energy::InterchangeHeader>,
     /// The first dead letter this interchange owed and could not write.
     ///
     /// `Some` means a refused message has no record, so the AS4 door must not
@@ -89,48 +82,17 @@ impl DvgwIngestReport {
     }
 }
 
-/// What the DVGW door needs out of the `UNB` before it parses anything: the
-/// DE 0010 recipient MP-ID, the DE 0020 control reference, and the DE 0035 test
-/// indicator.
-///
-/// Only reached once the sniff has claimed the bytes, so it is on the DVGW path
-/// alone — which is what keeps a BDEW interchange paying for the sniff and
-/// nothing else.
-struct DvgwEnvelope {
-    recipient_mp_id: String,
-    control_ref: String,
-    /// `UNB` DE 0035 = `"1"`. A test interchange must never be processed as
-    /// production; both BDEW doors already refuse one, and DVGW rides the same
-    /// `UNB` envelope, so this door refused nothing.
-    test_indicator: bool,
-}
-
-fn interchange_envelope(body: &[u8]) -> DvgwEnvelope {
-    edifact::from_reader_with_config(body, edifact::ReaderConfig::default())
-        .take_while(Result::is_ok)
-        .map_while(Result::ok)
-        .take(2)
-        .find(|s| s.tag == "UNB")
-        .map(|unb| DvgwEnvelope {
-            recipient_mp_id: unb.component_str(2, 0).unwrap_or_default().to_owned(),
-            control_ref: unb.element_str(4).unwrap_or_default().to_owned(),
-            // Element 10 is DE 0035 in the UN/EDIFACT `UNB` layout; `edi-energy`
-            // reads it from the same position.
-            test_indicator: unb.element_str(10).is_some_and(|v| v.trim() == "1"),
-        })
-        .unwrap_or(DvgwEnvelope {
-            recipient_mp_id: String::new(),
-            control_ref: String::new(),
-            test_indicator: false,
-        })
-}
-
 /// Handle `body` if it is a DVGW interchange; return `None` if it is not.
 ///
 /// `None` means "not mine" — the caller continues with the BDEW path unchanged.
 /// `Some` means the interchange was DVGW and every message in it has an entry in
 /// the report, including the ones that failed.
-pub async fn try_ingest(state: &EdifactApiState, body: &[u8]) -> Option<DvgwIngestReport> {
+pub async fn try_ingest(
+    state: &EdifactApiState,
+    body: &[u8],
+    received_at: time::OffsetDateTime,
+    receipt: Option<&str>,
+) -> Option<DvgwIngestReport> {
     // `sniff` reads `BGM` out of the head of the interchange and stops. Nothing
     // above this line may parse the body, or a BDEW interchange pays for a full
     // parse it does not use.
@@ -138,23 +100,38 @@ pub async fn try_ingest(state: &EdifactApiState, body: &[u8]) -> Option<DvgwInge
 
     // The recipient drives the same Sparte-aware workflow resolution the BDEW
     // path applies; the control reference is what a CONTRL acknowledges.
-    let envelope = interchange_envelope(body);
-    let recipient_mp_id = envelope.recipient_mp_id;
-    let interchange_ref = envelope.control_ref;
-    let interchange_ref_for_audit = interchange_ref.clone();
-
-    let platform = DvgwPlatform::default();
-    let mut report = DvgwIngestReport {
-        recipient_mp_id: recipient_mp_id.clone(),
-        interchange_ref,
-        ..DvgwIngestReport::default()
+    let mut report = DvgwIngestReport::default();
+    let header = match state.platform.parse_interchange_header(body) {
+        Ok(header) => header,
+        Err(error) => {
+            report
+                .dead_letter(
+                    state,
+                    &DeadLetterReason::ProcessingError {
+                        message: format!("dvgw_header_error: {error}"),
+                        context: AuditContext::now().with_tenant_id(state.tenant_id.to_string()),
+                    },
+                )
+                .await;
+            report.messages.push(DvgwMessageResult {
+                document: None,
+                pruefidentifikator: None,
+                workflow: None,
+                process_id: None,
+                skipped: None,
+                error: Some(error.to_string()),
+            });
+            return Some(report);
+        }
     };
+    let recipient_mp_id = header.receiver_id.to_string();
+    let interchange_ref_for_audit = header.control_ref.to_string();
+    let test_indicator = header.test_indicator;
+    report.header = Some(header);
+    let platform = DvgwPlatform::default();
 
-    // Test-indicator guard. DVGW rides the same `UNB` envelope as BDEW, and both
-    // BDEW doors already refuse a `DE 0035 = 1` interchange rather than let a
-    // counterparty's test traffic spawn production processes. This door did not,
-    // so a DVGW test ALOCAT allocated real gas quantities against a real gas day.
-    if envelope.test_indicator {
+    // UNB DE 0035 marks test traffic, which must never allocate production quantities.
+    if test_indicator {
         let ctx = AuditContext::now()
             .with_message_ref(interchange_ref_for_audit.as_str())
             .with_receiver_eic(recipient_mp_id.as_str())
@@ -179,8 +156,37 @@ pub async fn try_ingest(state: &EdifactApiState, body: &[u8]) -> Option<DvgwInge
         return Some(report);
     }
 
-    for parsed in platform.parse_interchange(body) {
+    let parsed: Vec<_> = platform.parse_interchange(body).collect();
+    // CONTRL AHB 1.0, chapter 1.2 rejects all business transactions in a syntactically broken interchange.
+    let broken = parsed.iter().any(Result::is_err);
+    for (index, parsed) in parsed.into_iter().enumerate() {
         let msg = match parsed {
+            Ok(msg) if broken => {
+                let reason = "another message in the interchange failed syntax validation";
+                report
+                    .dead_letter(
+                        state,
+                        &DeadLetterReason::ProcessingError {
+                            message: reason.into(),
+                            context: AuditContext::now()
+                                .with_message_ref(msg.message_ref.as_str())
+                                .with_receiver_eic(recipient_mp_id.as_str())
+                                .with_tenant_id(state.tenant_id.to_string()),
+                        },
+                    )
+                    .await;
+                report.messages.push(DvgwMessageResult {
+                    document: Some(msg.document),
+                    pruefidentifikator: msg
+                        .pruefidentifikator
+                        .map(dvgw_edi::Pruefidentifikator::as_u32),
+                    workflow: None,
+                    process_id: None,
+                    skipped: None,
+                    error: Some(reason.into()),
+                });
+                continue;
+            }
             Ok(msg) => msg,
             Err(e) => {
                 tracing::warn!(error = %e, "DVGW ingest: message parse error");
@@ -228,13 +234,6 @@ pub async fn try_ingest(state: &EdifactApiState, body: &[u8]) -> Option<DvgwInge
                     issue.message,
                 );
             }
-        }
-
-        if report.sender_mp_id.is_none() {
-            report.sender_mp_id = msg
-                .sender()
-                .map(|p| p.id.clone())
-                .filter(|id| !id.is_empty());
         }
 
         let pid = msg
@@ -306,8 +305,9 @@ pub async fn try_ingest(state: &EdifactApiState, body: &[u8]) -> Option<DvgwInge
             continue;
         };
 
+        let key = receipt.map(|id| format!("{id}:{index}"));
         match dispatcher
-            .dispatch_dvgw(&msg, &workflow, pid, time::OffsetDateTime::now_utc())
+            .dispatch_dvgw(&msg, &workflow, pid, received_at, key.as_deref())
             .await
         {
             Ok(outcome) => {

@@ -96,5 +96,5 @@
       ]
     }
   },
-  "$id": "https://hupe1980.github.io/mako/schemas/events/de.mako.messwert.reading.order.failed.json"
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.messwert.reading.order.failed.json"
 }

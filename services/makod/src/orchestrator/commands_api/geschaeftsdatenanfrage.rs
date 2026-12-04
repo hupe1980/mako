@@ -1,18 +1,14 @@
 //! GPKE Teil 4 Kap. 3 — Geschäftsdatenanfrage Stammdaten Strom, the three
 //! outbound legs (ORDERS 17132, UTILMD 55035/55095/55060, ORDRSP 19101).
 //!
-//! The LF or MSB opens the process with its ORDERS 17132 and waits for the NB's
-//! answer; the NB answers an inbound 17132 with the Stammdaten (UTILMD) or
-//! refuses it (ORDRSP 19101). Every message names the Anfrage by the ORDERS'
-//! `BGM` DE 1004 — the Anfrage-Nummer — so the two sides are keyed on it:
-//! [`anfragender_key`] for the Anfrage this party sent, [`netzbetreiber_key`]
-//! (with the Anfragender's MP-ID, because the number is unique only per
-//! sender) for one it received.
+//! Requests and replies name the same original document, requester and NB.
 
 use mako_gpke::geschaeftsdatenanfrage::{
     ANTWORT_PIDS, Anfragender, GdaAnfrage, GdaCommand, GdaState,
     GpkeGeschaeftsdatenanfrageWorkflow, WORKFLOW_NAME, anfragender_key, netzbetreiber_key,
 };
+
+use rubo4e::identifiers::MarktpartnerId;
 
 use super::*;
 
@@ -23,13 +19,10 @@ struct AnfrageBody {
     /// The Markt- or Messlokation asked about — `SG2 LOC+172`.
     lokation_id: String,
     /// MP-ID of the Netzbetreiber asked.
-    nb_mp_id: String,
+    nb_mp_id: MarktpartnerId,
     /// The Anfrage-Nummer (`BGM` DE 1004, `an..35`); generated when absent.
     #[serde(default)]
     anfrage_nummer: Option<String>,
-    /// `LF` or `MSB` — the role asking; needed when the deployment plays both.
-    #[serde(default)]
-    anfragender: Option<String>,
 }
 
 /// Body of `gpke.geschaeftsdatenanfrage.beantworten`. The Stammdaten are
@@ -38,7 +31,7 @@ struct AnfrageBody {
 #[serde(deny_unknown_fields)]
 struct AntwortBody {
     /// MP-ID of the Anfragender — the 17132's `NAD+MS`.
-    anfragender_mp_id: String,
+    anfragender_mp_id: MarktpartnerId,
     /// The 17132's `BGM` DE 1004.
     anfrage_nummer: String,
     /// `55035` (verbrauchende MaLo, to a LF), `55095` (erzeugende MaLo, to a
@@ -56,7 +49,7 @@ struct AntwortBody {
 #[serde(deny_unknown_fields)]
 struct AblehnungBody {
     /// MP-ID of the Anfragender — the 17132's `NAD+MS`.
-    anfragender_mp_id: String,
+    anfragender_mp_id: MarktpartnerId,
     /// The 17132's `BGM` DE 1004.
     anfrage_nummer: String,
     /// `LF` or `MSB` — picks `E_0441` or `E_0443`.
@@ -97,17 +90,15 @@ fn anfrage_nummer(raw: &str) -> Result<&str, DispatchError> {
 /// Zählpunktbezeichnung (`[951]`), ORDERS AHB 1.1b Kap. 4.1.1.1.
 fn lokation(raw: &str) -> Result<String, DispatchError> {
     let id = raw.trim();
-    if let Ok(malo) = extract_malo_id(&serde_json::json!({ "malo_id": id })) {
-        return Ok(malo.as_str().to_owned());
+    if let Ok(malo) = MaloId::new(id) {
+        return Ok(malo.into());
     }
-    extract_melo_id(&serde_json::json!({ "melo_id": id }))
-        .map(|melo| melo.as_str().to_owned())
-        .map_err(|_| {
-            DispatchError::InvalidPayload(format!(
-                "\"lokation_id\" {id:?} is neither a Marktlokations-ID nor a \
+    MeloId::new(id).map(String::from).map_err(|_| {
+        DispatchError::InvalidPayload(format!(
+            "\"lokation_id\" {id:?} is neither a Marktlokations-ID nor a \
                  Zählpunktbezeichnung (ORDERS AHB 1.1b Kap. 4.1.1.1, [950] ⊻ [951])"
-            ))
-        })
+        ))
+    })
 }
 
 pub(super) fn cmd_gpke_geschaeftsdatenanfrage_anfragen<'a>(
@@ -137,17 +128,47 @@ pub(super) fn cmd_gpke_geschaeftsdatenanfrage_ablehnen<'a>(
     Box::pin(dispatch_ablehnung(s, p))
 }
 
-/// The roles an Anfrage may come from — LF or MSB (GPKE Teil 4 Kap. 3.2) —
-/// narrowed to the one the caller names.
-fn anfragende_rollen(anfragender: Option<&str>) -> Result<Vec<&'static str>, DispatchError> {
-    match anfragender.map(|a| a.trim().to_uppercase()) {
-        None => Ok(vec!["LF", "MSB"]),
-        Some(a) if a == "LF" => Ok(vec!["LF"]),
-        Some(a) if a == "MSB" => Ok(vec!["MSB"]),
-        Some(other) => Err(DispatchError::InvalidPayload(format!(
-            "\"anfragender\" must be LF or MSB; got {other:?}"
-        ))),
+/// The authenticated requester's role decides the issuing MP-ID and its expected reply.
+pub(super) fn requester_role(state: &CommandsApiState) -> Result<&'static str, DispatchError> {
+    let role = |r: &str| match crate::party_registry::ahb_rolle(r) {
+        Some(role @ ("LF" | "MSB")) => Some(role),
+        _ => None,
+    };
+    let requester = ROLLE.try_with(|r| role(r)).unwrap_or_else(|_| {
+        let mut roles = state.configured_marktrollen.iter().filter_map(|r| role(r));
+        let first = roles.next()?;
+        roles.all(|r| r == first).then_some(first)
+    });
+    requester.ok_or_else(|| {
+        DispatchError::InvalidPayload(
+            "the request must identify its issuing Marktrolle (LF or MSB)".into(),
+        )
+    })
+}
+
+/// A requester must own an MP-ID in one of the eligible roles.
+pub(super) fn issuing_party<'a>(
+    state: &'a CommandsApiState,
+    roles: &[&str],
+    selected: Option<&MarktpartnerId>,
+) -> Result<&'a str, DispatchError> {
+    let mut candidates = roles
+        .iter()
+        .filter_map(|role| state.parties.mp_id_for_role(role))
+        .filter(|&id| selected.is_none_or(|selected| selected.as_ref() == id));
+    let first = candidates.next().ok_or_else(|| {
+        DispatchError::InvalidPayload(format!(
+            "no issuing [[party]] matches the requested Marktrolle {}",
+            roles.join(" or ")
+        ))
+    })?;
+    if candidates.any(|id| id != first) {
+        return Err(DispatchError::InvalidPayload(
+            "several MSB parties can issue this request; name the issuing MP-ID in sender_mp_id"
+                .into(),
+        ));
     }
+    Ok(first)
 }
 
 /// The LF or MSB sends ORDERS 17132 to the NB and opens the process the NB's
@@ -161,13 +182,15 @@ async fn dispatch_anfrage(
 ) -> Result<DispatchOutcome, DispatchError> {
     let body: AnfrageBody = parse_body(payload)?;
     let lokation_id = lokation(&body.lokation_id)?;
-    let nb = required(&body.nb_mp_id, "nb_mp_id")?;
+    let nb = body.nb_mp_id.as_ref();
     let nummer = match body.anfrage_nummer.as_deref() {
         Some(raw) => anfrage_nummer(raw)?.to_owned(),
         // `GDA` + 32 hex digits: 35 characters, BGM DE 1004's whole width.
         None => format!("GDA{}", uuid::Uuid::new_v4().simple()),
     };
-    let key = anfragender_key(&nummer);
+    let role = requester_role(state)?;
+    let anfragender = issuing_party(state, &[role], None)?;
+    let key = anfragender_key(anfragender, nb, &nummer);
 
     let occupancy =
         find_occupying_process::<GpkeGeschaeftsdatenanfrageWorkflow>(state, &key, WORKFLOW_NAME)
@@ -180,14 +203,17 @@ async fn dispatch_anfrage(
     }
 
     let command = GdaCommand::SendAnfrage {
+        rolle: if role == "LF" {
+            Anfragender::Lf
+        } else {
+            Anfragender::Msb
+        },
         anfrage: GdaAnfrage {
-            anfragender: MarktpartnerCode::new(state.own_mp_id(
-                &anfragende_rollen(body.anfragender.as_deref())?,
-                "anfragender",
-            )?),
+            anfragender: MarktpartnerCode::new(anfragender),
             netzbetreiber: MarktpartnerCode::new(nb),
             lokation_id,
             anfrage_nummer: MessageRef::new(nummer),
+            received_order_digest: None,
         },
     };
     let process_id = spawn_process::<GpkeGeschaeftsdatenanfrageWorkflow>(
@@ -216,7 +242,8 @@ async fn dispatch_antwort(
 ) -> Result<DispatchOutcome, DispatchError> {
     let body: AntwortBody = parse_body(payload)?;
     let key = netzbetreiber_key(
-        required(&body.anfragender_mp_id, "anfragender_mp_id")?,
+        body.anfragender_mp_id.as_ref(),
+        &state.own_mp_id(&["NB"], "")?,
         anfrage_nummer(&body.anfrage_nummer)?,
     );
     let antwort_pid = Pruefidentifikator::new(body.antwort_pid).map_err(|e| {
@@ -286,7 +313,8 @@ async fn dispatch_ablehnung(
 ) -> Result<DispatchOutcome, DispatchError> {
     let body: AblehnungBody = parse_body(payload)?;
     let key = netzbetreiber_key(
-        required(&body.anfragender_mp_id, "anfragender_mp_id")?,
+        body.anfragender_mp_id.as_ref(),
+        &state.own_mp_id(&["NB"], "")?,
         anfrage_nummer(&body.anfrage_nummer)?,
     );
     let anfragender = match body.anfragender.trim().to_uppercase().as_str() {

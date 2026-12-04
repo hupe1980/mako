@@ -270,11 +270,8 @@ pub(super) async fn apply_outcome(
             )
             .map_err(ApiError::internal)?
             .with_dataschema("urn:open-utility-stack:product-lifecycle:1")
-            .extension("partitionkey", k.vertrag_id.to_string())
-            .extension("causationid", cause)
-            .extension("dataclassification", "confidential")
-            .extension("dataregulation", "GDPR")
-            .extension("datacategory", "standard");
+            .with_partition_key(k.vertrag_id.to_string())
+            .extension("causationid", cause);
             if let Some(order) = &order {
                 event = event.extension("correlationid", order.id.to_string());
                 envelopes.push(

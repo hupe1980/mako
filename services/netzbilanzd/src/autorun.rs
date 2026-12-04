@@ -428,7 +428,8 @@ async fn enqueue_alert(
         String::new(),
         payload,
     )
-    .without_subject();
+    .without_subject()
+    .with_partition_key(&cfg.tenant);
     let enqueued = async {
         let mut conn = pool.acquire().await?;
         mako_service::outbox::enqueue(&mut conn, &ce).await

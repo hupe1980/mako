@@ -61,6 +61,31 @@ use mako_engine::{
 
 // ── PID sets ──────────────────────────────────────────────────────────────────
 
+/// Latest voluntary offer after a new LF assignment (WiM Teil 1, chapter 3.6.3.4.2, p. 71).
+pub const BILLING_OFFER_DEADLINE: &str = "wim-elected-billing-offer";
+
+/// The assignment receipt and recorded eligibility decision that identify an elected offer.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BillingOfferElection {
+    /// Receiving process of the NB's 17134.
+    pub assignment_id: mako_engine::ids::ProcessId,
+    /// NB's order document number.
+    pub assignment_reference: String,
+    /// Originating NB.
+    pub grid_operator: MarktpartnerCode,
+    /// Addressed MSB.
+    pub msb: MarktpartnerCode,
+    /// Assigned LF named for this MaLo.
+    pub supplier: MarktpartnerCode,
+    /// Assigned Marktlokation.
+    pub location: mako_engine::types::MaLo,
+    /// Immutable receipt of the assignment.
+    #[serde(with = "time::serde::rfc3339")]
+    pub received_at: time::OffsetDateTime,
+    /// Operator evidence for the new LF, equipment and contractual eligibility.
+    pub eligibility_reference: String,
+}
+
 /// Workflow name used for PID routing and `WorkflowId` construction.
 pub const WORKFLOW_NAME: &str = "wim-preisanfrage";
 
@@ -158,6 +183,14 @@ fn quotes_response_pid(reqote_pid: u32) -> Option<Pruefidentifikator> {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum PreisanfrageEvent {
+    /// An eligible MSB elects to offer billing to the newly assigned LF.
+    BillingOfferElected(BillingOfferElection),
+    /// The addressed 15002 is in the outbox.
+    BillingOfferSent {
+        /// BGM document number.
+        document_id: String,
+    },
+
     /// This party sent the REQOTE Anfrage (requester perspective).
     AnfrageGesendet {
         /// MP-ID of this party, the requester.
@@ -218,6 +251,8 @@ pub enum PreisanfrageEvent {
 impl EventPayload for PreisanfrageEvent {
     fn event_type(&self) -> &'static str {
         match self {
+            Self::BillingOfferElected(_) => "BillingOfferElected",
+            Self::BillingOfferSent { .. } => "BillingOfferSent",
             Self::AnfrageGesendet { .. } => "PreisanfrageAnfrageGesendet",
             Self::AnfrageErhalten { .. } => "PreisanfrageAnfrageErhalten",
             Self::ValidationPassed { .. } => "PreisanfrageValidationPassed",
@@ -267,7 +302,13 @@ impl EventPayload for PreisanfrageEvent {
                 pid: Some(response_pid.as_u32()),
                 message_ref: Some(message_ref.as_str().to_owned()),
             }),
-            Self::ValidationPassed { .. }
+            Self::BillingOfferSent { document_id } => Some(Verlauf {
+                richtung: Richtung::Ausgang,
+                pid: Some(15002),
+                message_ref: Some(document_id.clone()),
+            }),
+            Self::BillingOfferElected(_)
+            | Self::ValidationPassed { .. }
             | Self::Abgeschlossen
             | Self::Rejected { .. }
             | Self::DeadlineExpired { .. } => None,
@@ -301,6 +342,16 @@ pub struct PreisanfrageData {
 #[serde(tag = "status", content = "data")]
 #[derive(Default)]
 pub enum PreisanfrageState {
+    /// Elected offer awaiting dispatch.
+    BillingOfferElected(BillingOfferElection),
+    /// Issued offer and its originating decision.
+    BillingOfferSent {
+        /// Original assignment.
+        election: BillingOfferElection,
+        /// Issued document.
+        document_id: String,
+    },
+
     /// No events yet.
     #[default]
     New,
@@ -344,6 +395,8 @@ impl PreisanfrageState {
     #[must_use]
     pub fn label(&self) -> &'static str {
         match self {
+            Self::BillingOfferElected(_) => "BillingOfferElected",
+            Self::BillingOfferSent { .. } => "BillingOfferSent",
             Self::New => "New",
             Self::Angefragt(_) => "Angefragt",
             Self::Eingegangen(_) => "Eingegangen",
@@ -379,14 +432,36 @@ impl mako_engine::workflow::OccupiesBusinessKey for PreisanfrageState {
 
 // ── Domain commands ───────────────────────────────────────────────────────────
 
+/// Required technical contact and transfer date of a 35001 (REQOTE AHB 1.2, Kap. 4.1.2, pp. 5–7).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct TakeoverRequest {
+    /// Originating gMSB commitment, when the equipment takeover starts that duty.
+    pub commissioning_process_id: Option<mako_engine::ids::ProcessId>,
+    /// Berlin day of the desired transfer.
+    pub transfer_date: time::Date,
+    /// Name of the technical contact.
+    pub contact: String,
+    /// Published email address or international telephone number.
+    pub contact_address: String,
+    /// Sector of the addressed installation.
+    pub sector: mako_engine::types::Sparte,
+}
+
 /// Commands for the WiM Preisanfrage workflow.
 #[derive(Clone)]
 pub enum PreisanfrageCommand {
+    /// Elect an offer on verified assignment and eligibility evidence.
+    ElectBillingOffer(BillingOfferElection),
+    /// Issue the validated offer for this election.
+    IssueBillingOffer(edi_energy::builders::BillingOffer),
+
     /// Send a REQOTE Anfrage — this party is the requester.
     ///
     /// Enqueues the REQOTE to `receiver`; the QUOTES that answers it resumes
     /// the process through [`PreisanfrageCommand::ReceiveAngebot`].
     SendReqote {
+        /// Required exactly on 35001.
+        takeover: Option<TakeoverRequest>,
         /// BDEW Prüfidentifikator (35001/35002/35004/35005).
         pid: Pruefidentifikator,
         /// MP-ID of this party.
@@ -463,13 +538,14 @@ pub struct WimPreisanfrageWorkflow;
 /// The answer window is open while the QUOTES is still owed — by this party
 /// (`Eingegangen`, `ValidationPassed`) or to it (`Angefragt`).
 fn window_open(label: &str, state: &PreisanfrageState) -> bool {
-    label == PREISANFRAGE_DEADLINE_LABEL
-        && matches!(
-            state,
-            PreisanfrageState::Angefragt(_)
-                | PreisanfrageState::Eingegangen(_)
-                | PreisanfrageState::ValidationPassed(_)
-        )
+    (label == BILLING_OFFER_DEADLINE && matches!(state, PreisanfrageState::BillingOfferElected(_)))
+        || label == PREISANFRAGE_DEADLINE_LABEL
+            && matches!(
+                state,
+                PreisanfrageState::Angefragt(_)
+                    | PreisanfrageState::Eingegangen(_)
+                    | PreisanfrageState::ValidationPassed(_)
+            )
 }
 
 impl Workflow for WimPreisanfrageWorkflow {
@@ -477,7 +553,9 @@ impl Workflow for WimPreisanfrageWorkflow {
     type Event = PreisanfrageEvent;
     type Command = PreisanfrageCommand;
 
-    const DEADLINE_LABELS: &'static [&'static str] = &[PREISANFRAGE_DEADLINE_LABEL];
+    const DEADLINE_LABELS: &'static [&'static str] =
+        &[PREISANFRAGE_DEADLINE_LABEL, BILLING_OFFER_DEADLINE];
+    const FRIST_LABELS: &'static [&'static str] = Self::DEADLINE_LABELS;
 
     fn on_deadline(deadline: &Deadline, state: &Self::State) -> Option<Self::Command> {
         window_open(deadline.label(), state).then(|| PreisanfrageCommand::TimeoutExpired {
@@ -494,6 +572,19 @@ impl Workflow for WimPreisanfrageWorkflow {
             other => other,
         };
         match event {
+            PreisanfrageEvent::BillingOfferElected(election) => {
+                PreisanfrageState::BillingOfferElected(election.clone())
+            }
+            PreisanfrageEvent::BillingOfferSent { document_id } => match state {
+                PreisanfrageState::BillingOfferElected(election) => {
+                    PreisanfrageState::BillingOfferSent {
+                        election,
+                        document_id: document_id.clone(),
+                    }
+                }
+                other => other,
+            },
+
             PreisanfrageEvent::AnfrageGesendet {
                 sender,
                 receiver,
@@ -544,7 +635,8 @@ impl Workflow for WimPreisanfrageWorkflow {
                 reason: reason.clone(),
             },
             PreisanfrageEvent::DeadlineExpired { label, .. } => match state {
-                PreisanfrageState::Angefragt(_)
+                PreisanfrageState::BillingOfferElected(_)
+                | PreisanfrageState::Angefragt(_)
                 | PreisanfrageState::Eingegangen(_)
                 | PreisanfrageState::ValidationPassed(_) => PreisanfrageState::FristAbgelaufen {
                     label: label.to_string(),
@@ -564,7 +656,71 @@ impl Workflow for WimPreisanfrageWorkflow {
         let lapsed = state;
         let state = state.offen();
         match command {
+            PreisanfrageCommand::ElectBillingOffer(election) => {
+                if matches!(state, PreisanfrageState::BillingOfferElected(old) | PreisanfrageState::BillingOfferSent { election: old, .. } if old == &election)
+                {
+                    return Ok(Vec::new().into());
+                }
+                if !matches!(state, PreisanfrageState::New)
+                    || election.eligibility_reference.trim().is_empty()
+                {
+                    return Err(WorkflowError::rejected(
+                        "a new election requires identified eligibility evidence",
+                    ));
+                }
+                let row = mako_fristen::vorlauf::vorlauf("wim.angebot-rechnungsabwicklung")
+                    .expect("catalogued MSB offer");
+                let mako_fristen::vorlauf::VorlaufShape::LatestWerktageAfter(days) = row.shape
+                else {
+                    return Err(WorkflowError::rejected("invalid billing offer window"));
+                };
+                let due = mako_fristen::checked_add_werktage(
+                    mako_fristen::berlin_date(election.received_at),
+                    days,
+                    mako_fristen::HolidayCalendar::BdewMaKo,
+                )
+                .map(mako_fristen::end_of_day_berlin)
+                .ok_or_else(|| {
+                    WorkflowError::rejected("billing offer deadline outside calendar")
+                })?;
+                Ok(WorkflowOutput::with_outbox_and_deadline(
+                    vec![PreisanfrageEvent::BillingOfferElected(election)],
+                    vec![],
+                    mako_engine::workflow::PendingDeadline::new(BILLING_OFFER_DEADLINE, due),
+                ))
+            }
+            PreisanfrageCommand::IssueBillingOffer(offer) => {
+                let PreisanfrageState::BillingOfferElected(election) = state else {
+                    return Err(WorkflowError::invalid_state(
+                        "BillingOfferElected",
+                        state.label(),
+                    ));
+                };
+                if !offer.addresses(
+                    election.msb.as_str(),
+                    election.supplier.as_str(),
+                    election.location.as_str(),
+                ) {
+                    return Err(WorkflowError::rejected(
+                        "offer does not address the elected assignment",
+                    ));
+                }
+                let document_id = offer.document_id().to_owned();
+                let payload = mako_engine::payload::BillingOfferPayload(
+                    mako_engine::payload::InvoicPayload {
+                        sender: election.msb.as_str().into(),
+                        receiver: election.supplier.as_str().into(),
+                        nachricht: offer.into_wire(),
+                    },
+                );
+                Ok(WorkflowOutput::with_outbox(
+                    vec![PreisanfrageEvent::BillingOfferSent { document_id }],
+                    vec![PendingOutbox::typed(election.supplier.as_str(), &payload).caused_by(0)],
+                ))
+            }
+
             PreisanfrageCommand::SendReqote {
+                takeover,
                 pid,
                 sender,
                 receiver,
@@ -579,7 +735,20 @@ impl Workflow for WimPreisanfrageWorkflow {
                         "expected REQOTE PID (35001/35002/35004/35005), got {pid}",
                     )));
                 }
+                if (pid.as_u32() == 35001) != takeover.is_some() {
+                    return Err(WorkflowError::rejected(
+                        "only 35001 requires the takeover date and technical contact",
+                    ));
+                }
                 let payload = mako_engine::payload::ReqotePayload {
+                    commissioning_process_id: takeover
+                        .as_ref()
+                        .and_then(|t| t.commissioning_process_id),
+                    document_id: takeover.as_ref().map(|_| message_ref.as_str().to_owned()),
+                    wunschtermin: takeover.as_ref().map(|t| t.transfer_date.to_string()),
+                    contact: takeover.as_ref().map(|t| t.contact.clone()),
+                    contact_comm: takeover.as_ref().map(|t| t.contact_address.clone()),
+                    sparte: takeover.as_ref().map(|t| t.sector),
                     pid: Some(pid.as_u32()),
                     sender: Some(sender.as_str().to_owned()),
                     receiver: Some(receiver.as_str().to_owned()),
@@ -829,6 +998,13 @@ mod tests {
 
     fn send_reqote(p: u32) -> PreisanfrageCommand {
         PreisanfrageCommand::SendReqote {
+            takeover: (p == 35001).then(|| TakeoverRequest {
+                commissioning_process_id: None,
+                transfer_date: time::macros::date!(2027 - 04 - 15),
+                contact: "Service".into(),
+                contact_address: "msb@example.org".into(),
+                sector: mako_engine::types::Sparte::Strom,
+            }),
             pid: pid(p),
             sender: mcod("9900357000004"),
             receiver: mcod("9900000000002"),

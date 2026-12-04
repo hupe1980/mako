@@ -167,9 +167,7 @@ pub fn beauftragungsart(bgm_1001: &str) -> Option<mako_pruefung::codes::TechnikB
 /// The key a received Auftrag runs under: the sender's MP-ID and the ORDERS'
 /// Dokumentennummer (`BGM` DE 1004).
 ///
-/// Not the Messlokation: the answer leg is not built, so a process keyed on
-/// the Lokation would stay open and refuse the next Auftrag for it. The number
-/// is unique only per sender, hence the MP-ID.
+/// Each sender assigns its own document numbers and can order several visits at the same Messlokation.
 #[must_use]
 pub fn auftrag_key(sender: &str, dokumentennummer: &str) -> String {
     format!("technik-auftrag:{sender}:{dokumentennummer}")
@@ -194,6 +192,8 @@ pub fn eingang_antwortfrist(
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum TechnikAenderungEvent {
+    /// A valid copy of the same addressed 17011 restates the retained order.
+    OrderRedelivered,
     /// ORDERS technical change request sent.
     AuftragGesendet {
         /// ORDERS Prüfidentifikator.
@@ -220,6 +220,8 @@ pub enum TechnikAenderungEvent {
     },
     /// MSB side: the MSB answered with ORDRSP 19005 / 19006.
     AntwortGesendet {
+        /// The date or period confirmed by this answer.
+        execution: Option<ConfirmedExecution>,
         /// 19005 or 19006 — picked by the code's Cluster.
         ordrsp_pid: Pruefidentifikator,
         /// The code.
@@ -228,6 +230,17 @@ pub enum TechnikAenderungEvent {
         codeliste: String,
         /// Reference of the outbound ORDRSP.
         message_ref: MessageRef,
+    },
+    /// The MSB documented the confirmed visit and queued its failure report when owed.
+    ExecutionRecorded {
+        /// Operator’s field report.
+        field_report: String,
+        /// Berlin visit day.
+        visit_on: time::Date,
+        /// Result retained from the visit.
+        outcome: mako_pruefung::msb::technik::TechnikDurchfuehrung,
+        /// Actual outgoing IFTSTA if the visit failed.
+        failure_pid: Option<u32>,
     },
     /// MSB side: the received ORDERS failed its AHB check.
     AuftragUngueltig {
@@ -268,6 +281,7 @@ pub enum TechnikAenderungEvent {
 impl EventPayload for TechnikAenderungEvent {
     fn event_type(&self) -> &'static str {
         match self {
+            Self::OrderRedelivered => "TechnikAenderungOrderRedelivered",
             Self::AuftragGesendet { .. } => "TechnikAenderungAuftragGesendet",
             Self::AuftragEingegangen { .. } => "TechnikAenderungAuftragEingegangen",
             Self::AntwortGesendet { .. } => "TechnikAenderungAntwortGesendet",
@@ -275,11 +289,19 @@ impl EventPayload for TechnikAenderungEvent {
             Self::AuftragBestaetigt { .. } => "TechnikAenderungAuftragBestaetigt",
             Self::AuftragAbgelehnt { .. } => "TechnikAenderungAuftragAbgelehnt",
             Self::DeadlineExpired { .. } => "TechnikAenderungDeadlineExpired",
+            Self::ExecutionRecorded { .. } => "TechnikAenderungExecutionRecorded",
         }
     }
 
     fn verlauf(&self) -> Option<Verlauf> {
         let (richtung, pid, message_ref) = match self {
+            Self::ExecutionRecorded { failure_pid, .. } => {
+                return failure_pid.map(|pid| Verlauf {
+                    richtung: Richtung::Ausgang,
+                    pid: Some(pid),
+                    message_ref: None,
+                });
+            }
             Self::AuftragGesendet {
                 orders_pid,
                 message_ref,
@@ -305,7 +327,9 @@ impl EventPayload for TechnikAenderungEvent {
                 message_ref,
                 ..
             } => (Richtung::Eingang, ordrsp_pid, message_ref),
-            Self::DeadlineExpired { .. } | Self::AuftragUngueltig { .. } => return None,
+            Self::OrderRedelivered
+            | Self::DeadlineExpired { .. }
+            | Self::AuftragUngueltig { .. } => return None,
         };
         Some(Verlauf {
             richtung,
@@ -362,9 +386,30 @@ pub struct EingangData {
     pub kopf: AuftragKopf,
 }
 
+/// Inclusive Berlin installation dates from the original 17011.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExecutionPeriod {
+    /// Earliest planned installation day.
+    pub first_day: time::Date,
+    /// Last day inside the ordered implementation period.
+    pub last_day: time::Date,
+}
+
+/// The 19005 makes the original date or period binding for this ordering party.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct ConfirmedExecution {
+    /// The order's accepted installation period.
+    pub period: ExecutionPeriod,
+    /// Role addressed on the confirmation and subsequent failure report.
+    pub ordering_party: mako_pruefung::codes::TechnikBesteller,
+}
+
+/// Sender’s performance-report deadline on a confirmed change.
+pub const EXECUTION_WINDOW_LABEL: &str = "wim-technik-execution";
+
 /// What the MSB's ORDRSP 19005 / 19006 echoes from the received ORDERS 17011
 /// (ORDRSP AHB 1.1b Kap. 4.12, S. 50–53).
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AuftragKopf {
     /// The MSB the Auftrag was sent to — `NAD+MR`; the answer's sender.
     pub empfaenger: String,
@@ -372,9 +417,8 @@ pub struct AuftragKopf {
     pub dokumentennummer: String,
     /// `BGM` DE 1001 — `Z12` or `Z93`, echoed in the answer's `BGM`.
     pub beauftragung: String,
-    /// `DTM+203` Ausführungsdatum on a `Z12` Auftrag (`CCYYMMDDHHMM`), Muss on
-    /// the answer under `[83]`.
-    pub ausfuehrungsdatum: Option<String>,
+    /// Single day from DTM+203 or interval from DTM+469/472 (ORDERS AHB 1.1b Kap. 4.12, pp. 83–84).
+    pub requested_period: Option<ExecutionPeriod>,
 }
 
 /// Current state of a WiM Technikänderung process.
@@ -400,6 +444,8 @@ pub enum TechnikAenderungState {
     AuftragEingegangen(EingangData),
     /// MSB side: the MSB answered the received Auftrag.
     Beantwortet {
+        /// Installation evidence still owed on this confirmation.
+        execution: Option<ConfirmedExecution>,
         /// The received Auftrag.
         eingang: EingangData,
         /// 19005 or 19006.
@@ -476,7 +522,10 @@ impl TechnikAenderungState {
             Self::Bestaetigt { .. }
                 | Self::Abgelehnt { .. }
                 | Self::Ungueltig { .. }
-                | Self::Beantwortet { .. }
+                | Self::Beantwortet {
+                    execution: None,
+                    ..
+                }
         )
     }
 }
@@ -544,7 +593,24 @@ pub enum TechnikAenderungCommand {
         /// `SG2 AJT` — the MSB's code and the tree it names.
         antwort: Option<Antwortcode>,
     },
-    /// Deadline fired.
+    /// Record the MSB's performance against its confirmed order.
+    RecordExecution {
+        /// Addressed MSB acting on this tenant.
+        msb: MarktpartnerCode,
+        /// Original Besteller.
+        recipient: MarktpartnerCode,
+        /// Documented installation visit.
+        field_report: String,
+        /// Berlin date of the visit.
+        visit_on: time::Date,
+        /// Berlin day on which the evidence becomes available.
+        recorded_on: time::Date,
+        /// Result of the documented visit.
+        outcome: mako_pruefung::msb::technik::TechnikDurchfuehrung,
+        /// Explanation required for A99.
+        detail: Option<String>,
+    },
+    /// Fire a registered deadline against the current obligation.
     TimeoutExpired {
         /// Deadline ID.
         deadline_id: DeadlineId,
@@ -618,7 +684,7 @@ fn antwort(
             "SG6 CTA/COM is Muss on 19005/19006: the Ansprechpartner needs a name and a channel",
         ));
     }
-    if art == TechnikBeauftragung::DirekteBeauftragung && kopf.ausfuehrungsdatum.is_none() {
+    if art == TechnikBeauftragung::DirekteBeauftragung && kopf.requested_period.is_none() {
         return Err(WorkflowError::validation(
             "a Z12 answer echoes the Auftrag's DTM+203 Ausführungsdatum ([83]); the received \
              Auftrag carried none",
@@ -640,19 +706,62 @@ fn antwort(
         ansprechpartner: Some(ansprechpartner.to_payload()),
         sparte: Some(mako_engine::types::Sparte::Strom),
         ausfuehrungsdatum: (art == TechnikBeauftragung::DirekteBeauftragung)
-            .then(|| kopf.ausfuehrungsdatum.clone())
+            .then(|| kopf.requested_period.map(|p| p.first_day.to_string()))
             .flatten(),
         ..Default::default()
     };
     let outbox = vec![PendingOutbox::typed(eingang.sender.as_str(), &payload).caused_by(0)];
-    Ok(WorkflowOutput::with_outbox(
-        vec![TechnikAenderungEvent::AntwortGesendet {
-            ordrsp_pid: pid,
-            antwortcode,
-            codeliste: tree.to_owned(),
-            message_ref,
-        }],
+    let execution = if ordrsp_pid == BESTAETIGUNG_PID {
+        let period = kopf
+            .requested_period
+            .filter(|p| {
+                p.first_day <= p.last_day
+                    && (art != TechnikBeauftragung::DirekteBeauftragung
+                        || p.first_day == p.last_day)
+            })
+            .ok_or_else(|| {
+                WorkflowError::rejected("the 19005 requires the execution period of this 17011")
+            })?;
+        Some(ConfirmedExecution {
+            period,
+            ordering_party: besteller,
+        })
+    } else {
+        None
+    };
+    let event = TechnikAenderungEvent::AntwortGesendet {
+        ordrsp_pid: pid,
+        antwortcode,
+        codeliste: tree.to_owned(),
+        message_ref,
+        execution,
+    };
+    let Some(confirmed) = execution else {
+        return Ok(WorkflowOutput::with_outbox(vec![event], outbox));
+    };
+    let obligation = match art {
+        TechnikBeauftragung::DirekteBeauftragung => {
+            mako_fristen::vorlauf::vorlauf("wim.scheitern-aenderung-technik")
+        }
+        TechnikBeauftragung::BestellungNachAngebot => {
+            mako_fristen::vorlauf::vorlauf("wim.scheitern-aenderung-technik.awh")
+        }
+    };
+    let Some(mako_fristen::vorlauf::VorlaufShape::LatestWerktageAfter(days)) =
+        obligation.map(|o| o.shape)
+    else {
+        return Err(WorkflowError::rejected("missing MSB execution deadline"));
+    };
+    let due = mako_fristen::checked_add_werktage(
+        confirmed.period.last_day,
+        days,
+        mako_fristen::HolidayCalendar::BdewMaKo,
+    )
+    .ok_or_else(|| WorkflowError::rejected("execution deadline outside the supported calendar"))?;
+    Ok(WorkflowOutput::with_outbox_and_deadline(
+        vec![event],
         outbox,
+        PendingDeadline::new(EXECUTION_WINDOW_LABEL, mako_fristen::end_of_day_berlin(due)),
     ))
 }
 
@@ -669,6 +778,13 @@ pub struct WimTechnikAenderungWorkflow;
 /// for the MSB's (`AuftragEingegangen`).
 fn window_open(label: &str, state: &TechnikAenderungState) -> bool {
     match label {
+        EXECUTION_WINDOW_LABEL => matches!(
+            state,
+            TechnikAenderungState::Beantwortet {
+                execution: Some(_),
+                ..
+            }
+        ),
         ANTWORT_WINDOW_LABEL => matches!(state, TechnikAenderungState::AuftragGesendet(_)),
         EINGANG_WINDOW_LABEL => matches!(state, TechnikAenderungState::AuftragEingegangen(_)),
         _ => false,
@@ -680,7 +796,12 @@ impl Workflow for WimTechnikAenderungWorkflow {
     type Event = TechnikAenderungEvent;
     type Command = TechnikAenderungCommand;
 
-    const DEADLINE_LABELS: &'static [&'static str] = &[ANTWORT_WINDOW_LABEL, EINGANG_WINDOW_LABEL];
+    const DEADLINE_LABELS: &'static [&'static str] = &[
+        ANTWORT_WINDOW_LABEL,
+        EINGANG_WINDOW_LABEL,
+        EXECUTION_WINDOW_LABEL,
+    ];
+    const FRIST_LABELS: &'static [&'static str] = Self::DEADLINE_LABELS;
 
     fn on_deadline(
         deadline: &mako_engine::deadline::Deadline,
@@ -696,10 +817,15 @@ impl Workflow for WimTechnikAenderungWorkflow {
         // A lapsed window leaves the process waiting where it was; the next
         // event moves it on from there.
         let state = match state {
-            TechnikAenderungState::FristAbgelaufen { offen, .. } => *offen,
+            TechnikAenderungState::FristAbgelaufen { offen, .. }
+                if !matches!(event, TechnikAenderungEvent::OrderRedelivered) =>
+            {
+                *offen
+            }
             other => other,
         };
         match event {
+            TechnikAenderungEvent::OrderRedelivered => state,
             TechnikAenderungEvent::AuftragGesendet {
                 orders_pid,
                 recipient,
@@ -725,12 +851,14 @@ impl Workflow for WimTechnikAenderungWorkflow {
                 kopf: kopf.clone(),
             }),
             TechnikAenderungEvent::AntwortGesendet {
+                execution,
                 ordrsp_pid,
                 antwortcode,
                 ..
             } => match state {
                 TechnikAenderungState::AuftragEingegangen(eingang) => {
                     TechnikAenderungState::Beantwortet {
+                        execution: *execution,
                         eingang,
                         ordrsp_pid: *ordrsp_pid,
                         antwortcode: antwortcode.clone(),
@@ -764,14 +892,18 @@ impl Workflow for WimTechnikAenderungWorkflow {
                 }
                 other => other,
             },
-            TechnikAenderungEvent::DeadlineExpired { label, .. } => match state {
-                TechnikAenderungState::AuftragGesendet(_)
-                | TechnikAenderungState::AuftragEingegangen(_) => {
-                    TechnikAenderungState::FristAbgelaufen {
-                        label: label.to_string(),
-                        offen: Box::new(state),
-                    }
+            TechnikAenderungEvent::ExecutionRecorded { .. } => {
+                let mut state = state;
+                if let TechnikAenderungState::Beantwortet { execution, .. } = &mut state {
+                    *execution = None;
                 }
+                state
+            }
+            TechnikAenderungEvent::DeadlineExpired { label, .. } => match state {
+                _ if window_open(label, &state) => TechnikAenderungState::FristAbgelaufen {
+                    label: label.to_string(),
+                    offen: Box::new(state),
+                },
                 other => other,
             },
         }
@@ -844,6 +976,23 @@ impl Workflow for WimTechnikAenderungWorkflow {
                 validation_passed,
                 validation_errors,
             } => {
+                if let TechnikAenderungState::AuftragEingegangen(previous)
+                | TechnikAenderungState::Beantwortet {
+                    eingang: previous, ..
+                } = state
+                {
+                    if validation_passed
+                        && previous.orders_pid == orders_pid
+                        && previous.sender == sender
+                        && previous.location_id == location_id
+                        && previous.kopf == kopf
+                    {
+                        return Ok(vec![TechnikAenderungEvent::OrderRedelivered].into());
+                    }
+                    return Err(WorkflowError::rejected(
+                        "the addressed document already identifies a different order",
+                    ));
+                }
                 if !matches!(state, TechnikAenderungState::New) {
                     return Err(WorkflowError::invalid_state("New", state.label()));
                 }
@@ -927,6 +1076,83 @@ impl Workflow for WimTechnikAenderungWorkflow {
                 Ok(vec![event].into())
             }
 
+            TechnikAenderungCommand::RecordExecution {
+                msb,
+                recipient,
+                field_report,
+                visit_on,
+                recorded_on,
+                outcome,
+                detail,
+            } => {
+                use mako_pruefung::msb::technik::{durchfuehrung_pid, melde_technik_durchfuehrung};
+                let TechnikAenderungState::Beantwortet {
+                    eingang,
+                    execution: Some(confirmed),
+                    ..
+                } = state
+                else {
+                    return Err(WorkflowError::invalid_state(
+                        "confirmed execution",
+                        state.label(),
+                    ));
+                };
+                if eingang.sender != recipient
+                    || eingang.kopf.empfaenger != msb.as_str()
+                    || field_report.trim().is_empty()
+                    || field_report.trim() != field_report
+                    || visit_on > recorded_on
+                    || visit_on < confirmed.period.first_day
+                    || visit_on > confirmed.period.last_day
+                {
+                    return Err(WorkflowError::rejected(
+                        "the field report must document a visit in this confirmed order’s period and name its parties",
+                    ));
+                }
+                let location = eingang
+                    .location_id
+                    .as_ref()
+                    .filter(|l| !l.is_empty())
+                    .ok_or_else(|| {
+                        WorkflowError::rejected("missing Messlokation on confirmed order")
+                    })?;
+                let failure = melde_technik_durchfuehrung(outcome, location);
+                let mut outbox = Vec::new();
+                let mut failure_pid = None;
+                if let Some(decision) = failure {
+                    let code = decision
+                        .antwortcode()
+                        .ok_or_else(|| WorkflowError::rejected("missing E_0286 failure code"))?;
+                    if code == "A99" && detail.as_ref().is_none_or(|d| d.trim().is_empty()) {
+                        return Err(WorkflowError::rejected(
+                            "A99 requires the documented failure reason",
+                        ));
+                    }
+                    let pid = durchfuehrung_pid(confirmed.ordering_party);
+                    failure_pid = Some(pid);
+                    let payload = mako_engine::payload::IftstaPayload {
+                        pid,
+                        sender: Some(msb.as_str().into()),
+                        receiver: Some(recipient.as_str().into()),
+                        melo: Some(location.clone()),
+                        antwort_code: Some(code.into()),
+                        antwort_codeliste: Some("E_0286".into()),
+                        bemerkung: detail,
+                        ..Default::default()
+                    };
+                    outbox.push(PendingOutbox::typed(recipient.as_str(), &payload).caused_by(0));
+                }
+                Ok(WorkflowOutput::with_outbox(
+                    vec![TechnikAenderungEvent::ExecutionRecorded {
+                        field_report,
+                        visit_on,
+                        outcome,
+                        failure_pid,
+                    }],
+                    outbox,
+                ))
+            }
+
             TechnikAenderungCommand::TimeoutExpired { deadline_id, label } => {
                 if !window_open(&label, lapsed) {
                     return Ok(WorkflowOutput::events(vec![]));
@@ -999,7 +1225,10 @@ mod eingang_tests {
                 empfaenger: "9900555000005".to_owned(),
                 dokumentennummer: "TECH-4711".to_owned(),
                 beauftragung: BGM_DIREKTE_BEAUFTRAGUNG.to_owned(),
-                ausfuehrungsdatum: Some("202612312300".to_owned()),
+                requested_period: Some(ExecutionPeriod {
+                    first_day: time::macros::date!(2027 - 01 - 01),
+                    last_day: time::macros::date!(2027 - 01 - 01),
+                }),
             },
             validation_passed: true,
             validation_errors: vec![],
@@ -1091,10 +1320,9 @@ mod eingang_tests {
 
     /// The Besteller's tree decides: `A02` is the Zustimmung of `E_0249`
     /// (19005) and a code `E_0249` does not publish is refused; the answer
-    /// echoes the Auftrag's `BGM` DE 1001 / 1004 and `DTM+203` and ends the
-    /// MSB's process.
+    /// echoes the Auftrag's `BGM` DE 1001 / 1004 and `DTM+203` and opens the MSB’s execution window.
     #[test]
-    fn an_answered_auftrag_reaches_its_end_state() {
+    fn accepting_the_direct_auftrag_opens_the_execution_window() {
         use mako_pruefung::codes::TechnikBesteller;
         let offen = fold(
             TechnikAenderungState::New,
@@ -1111,14 +1339,15 @@ mod eingang_tests {
         assert_eq!(p["antwort_codeliste"], "E_0249");
         assert_eq!(p["document_code"], "Z12");
         assert_eq!(p["order_reference"], "TECH-4711");
-        assert_eq!(p["ausfuehrungsdatum"], "202612312300");
+        assert_eq!(p["ausfuehrungsdatum"], "2027-01-01");
         assert_eq!(p["sender"], "9900555000005");
         assert_eq!(
             out.events[0].antwort().map(|a| a.code),
             Some("A02".to_owned())
         );
         let ende = fold(offen.clone(), &out);
-        assert!(ende.is_terminal(), "{ende:?}");
+        assert!(!ende.is_terminal(), "{ende:?}");
+        assert!(window_open(EXECUTION_WINDOW_LABEL, &ende));
 
         // The LF's tree: `A03` (Vollmacht fehlt) is an Ablehnung of `E_0250`
         // and unpublished in `E_0249`.
@@ -1137,6 +1366,116 @@ mod eingang_tests {
             WimTechnikAenderungWorkflow::handle(
                 &offen,
                 antwort(TechnikBesteller::Netzbetreiber, "A03")
+            )
+            .is_err()
+        );
+    }
+
+    /// fristen-and-deadlines/SR-033: the accepted order fixes the visit interval, recipient and deadline.
+    #[test]
+    fn only_a_confirmed_visit_or_its_failure_report_settles_the_execution_duty() {
+        use mako_pruefung::{codes::TechnikBesteller, msb::technik::TechnikDurchfuehrung};
+        use time::macros::date;
+        let visit = date!(2027 - 04 - 02);
+        let mut order = receive(17011);
+        let TechnikAenderungCommand::ReceiveAuftrag { ref mut kopf, .. } = order else {
+            unreachable!()
+        };
+        kopf.beauftragung = BGM_BESTELLUNG_NACH_ANGEBOT.into();
+        kopf.requested_period = Some(ExecutionPeriod {
+            first_day: date!(2027 - 03 - 16),
+            last_day: visit,
+        });
+        let received = fold(
+            TechnikAenderungState::New,
+            &WimTechnikAenderungWorkflow::handle(&TechnikAenderungState::New, order.clone())
+                .unwrap(),
+        );
+        for (role, pid) in [
+            (TechnikBesteller::Netzbetreiber, 21027),
+            (TechnikBesteller::Lieferant, 21025),
+        ] {
+            let confirmation =
+                WimTechnikAenderungWorkflow::handle(&received, antwort(role, "A06")).unwrap();
+            assert_eq!(confirmation.deadlines.len(), 1);
+            assert_eq!(confirmation.deadlines[0].label, EXECUTION_WINDOW_LABEL);
+            assert_eq!(
+                mako_fristen::berlin_date(confirmation.deadlines[0].due_at),
+                date!(2027 - 04 - 07)
+            );
+            let confirmed = fold(received.clone(), &confirmation);
+            let expired = WimTechnikAenderungWorkflow::handle(
+                &confirmed,
+                TechnikAenderungCommand::TimeoutExpired {
+                    deadline_id: DeadlineId::new(),
+                    label: EXECUTION_WINDOW_LABEL.into(),
+                },
+            )
+            .unwrap();
+            let lapsed = fold(confirmed.clone(), &expired);
+            assert_eq!(lapsed.label(), "FristAbgelaufen");
+            let report = |outcome, day| TechnikAenderungCommand::RecordExecution {
+                msb: MarktpartnerCode::new("9900555000005"),
+                recipient: MarktpartnerCode::new("9900000000003"),
+                field_report: "VIS-2".into(),
+                visit_on: day,
+                recorded_on: date!(2027 - 04 - 08),
+                outcome,
+                detail: None,
+            };
+            for state in [&received, &confirmed, &lapsed] {
+                assert!(
+                    WimTechnikAenderungWorkflow::handle(
+                        state,
+                        report(TechnikDurchfuehrung::Erfolgreich, date!(2027 - 04 - 03))
+                    )
+                    .is_err()
+                );
+            }
+            assert!(
+                WimTechnikAenderungWorkflow::handle(
+                    &received,
+                    report(TechnikDurchfuehrung::KeinZugang, visit)
+                )
+                .is_err()
+            );
+            for outcome in [
+                TechnikDurchfuehrung::Erfolgreich,
+                TechnikDurchfuehrung::KeinZugang,
+            ] {
+                let sent =
+                    WimTechnikAenderungWorkflow::handle(&lapsed, report(outcome, visit)).unwrap();
+                assert_eq!(
+                    sent.outbox.len(),
+                    usize::from(outcome != TechnikDurchfuehrung::Erfolgreich)
+                );
+                if let Some(notice) = sent.outbox.first() {
+                    assert_eq!(notice.payload["pid"], pid);
+                    assert_eq!(notice.payload["antwort_code"], "A01");
+                    assert_eq!(notice.payload["receiver"], "9900000000003");
+                }
+                let done = fold(lapsed.clone(), &sent);
+                for state in [&received, &confirmed, &lapsed, &done] {
+                    let redelivery =
+                        WimTechnikAenderungWorkflow::handle(state, order.clone()).unwrap();
+                    assert!(redelivery.deadlines.is_empty() && redelivery.outbox.is_empty());
+                    assert_eq!(fold(state.clone(), &redelivery).label(), state.label());
+                    assert!(WimTechnikAenderungWorkflow::handle(state, receive(17011)).is_err());
+                }
+                assert!(done.is_terminal());
+                assert!(
+                    WimTechnikAenderungWorkflow::handle(&done, report(outcome, visit)).is_err()
+                );
+            }
+        }
+        let mut missing = received;
+        if let TechnikAenderungState::AuftragEingegangen(ref mut data) = missing {
+            data.kopf.requested_period = None;
+        }
+        assert!(
+            WimTechnikAenderungWorkflow::handle(
+                &missing,
+                antwort(TechnikBesteller::Netzbetreiber, "A06")
             )
             .is_err()
         );

@@ -325,9 +325,12 @@ function aside(m) {
               b.segment != null
                 ? el("button", { class: "ps-link", type: "button", onclick: () => focusSegment(b) },
                     fill(UI.line, { n: b.segment + 1 }))
-                : el("span", { class: "ps-note" }, UI.whole_message),
+                : el("span", { class: "ps-note" }, b.parent_repetition != null ? fill(UI.parent_occurrence, { n: b.parent_repetition + 1 }) : UI.whole_message),
             ),
-            el("p", { class: "ps-finding-text" }, b.text),
+            b.condition_causes
+              ? Object.entries(b.condition_causes).map(([kind, ids]) =>
+                  el("p", { class: "ps-finding-text" }, [UI[kind], ...ids.map((id) => `[${id}]`)].join(" ")))
+              : el("p", { class: "ps-finding-text" }, b.text),
             b.verfuegbare_formate?.length > 0 && el("p", { class: "ps-note" },
               fill(UI.available_formats, { formats: b.verfuegbare_formate.join(", ") })),
             b.bedingungen.map((c) => el("p", { class: "ps-condition" }, el("strong", {}, `[${c.nr}]`), " ", c.text)),

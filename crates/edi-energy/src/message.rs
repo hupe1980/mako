@@ -61,6 +61,17 @@ pub trait EdiEnergyMessage: Send + Sync {
     /// [`crate::wire_decimal`] under this mark — never with either mark.
     fn decimal_mark(&self) -> char;
 
+    /// Partner facts supplied for this parsed message.
+    fn partner_context(&self) -> Option<&crate::profile::PartnerContext> {
+        None
+    }
+
+    /// The registry used for validation unless the caller supplies an explicit context.
+    #[must_use]
+    fn validation_registry(&self) -> &crate::ReleaseRegistry {
+        crate::ReleaseRegistry::global()
+    }
+
     /// Return the Prüfidentifikator detected during parsing.
     ///
     /// # Errors
@@ -152,7 +163,7 @@ pub trait EdiEnergyMessage: Send + Sync {
         // checked against a ProcessContext.  Fall through to validate_on_date,
         // which returns a warning report for Unknown variants.
         let Some(mt) = self.try_message_type() else {
-            return self.validate_on_date_with_rollen(ctx.date(), ctx.rollen());
+            return self.validate_on_date_using(ctx.date(), ctx.partners(), ctx.registry());
         };
         if !ctx.is_acceptable(mt, release) {
             return Err(Error::ProfileNotFound {
@@ -162,7 +173,7 @@ pub trait EdiEnergyMessage: Send + Sync {
         }
         // Use ctx.date() (not now_utc()) so profile lookup is deterministic for
         // date-sensitive tests and near-midnight race conditions are eliminated.
-        self.validate_on_date_with_rollen(ctx.date(), ctx.rollen())
+        self.validate_on_date_using(ctx.date(), ctx.partners(), ctx.registry())
     }
 
     /// Validate the message as of `reference_date` — the day it is judged on,
@@ -176,34 +187,44 @@ pub trait EdiEnergyMessage: Send + Sync {
     /// let report = message.validate_on_date(date)?;
     /// ```
     ///
-    /// A Bedingung on the Marktrolle of sender or receiver stays undecided
-    /// here; [`validate_on_date_with_rollen`](Self::validate_on_date_with_rollen)
-    /// decides it where the caller knows the role.
+    /// Uses the partner facts attached to the message, when available.
     ///
     /// # Errors
     ///
     /// Same as [`validate`](Self::validate).
     #[must_use = "validation result must be checked for errors"]
     fn validate_on_date(&self, reference_date: time::Date) -> Result<EdiEnergyReport, Error> {
-        self.validate_on_date_with_rollen(
+        self.validate_on_date_with_partners(
             reference_date,
-            &crate::profile::Parteirollen::unbekannt(),
+            self.partner_context()
+                .unwrap_or(&crate::profile::PartnerContext::default()),
         )
     }
 
-    /// [`validate_on_date`](Self::validate_on_date), deciding every AHB
-    /// Bedingung on the Marktrolle of sender or receiver („Wenn MP-ID in SG2
-    /// NAD+MS mit Rolle MSB nicht vorhanden") from `rollen`. A role `rollen`
-    /// does not name leaves its Bedingungen undecided, which never refuses.
+    /// Validate on the given date using the supplied sender and recipient facts.
     ///
     /// # Errors
     ///
     /// Same as [`validate`](Self::validate).
     #[must_use = "validation result must be checked for errors"]
-    fn validate_on_date_with_rollen(
+    fn validate_on_date_with_partners(
         &self,
         reference_date: time::Date,
-        rollen: &crate::profile::Parteirollen,
+        partners: &crate::profile::PartnerContext,
+    ) -> Result<EdiEnergyReport, Error> {
+        self.validate_on_date_using(reference_date, partners, self.validation_registry())
+    }
+
+    /// Validate against the profiles and code lists in the supplied registry.
+    ///
+    /// # Errors
+    /// Returns a validation or profile selection error.
+    #[must_use = "validation result must be checked for errors"]
+    fn validate_on_date_using(
+        &self,
+        reference_date: time::Date,
+        partners: &crate::profile::PartnerContext,
+        registry: &crate::ReleaseRegistry,
     ) -> Result<EdiEnergyReport, Error>;
 
     /// Serialize the message back to EDIFACT wire bytes.

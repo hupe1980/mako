@@ -180,10 +180,11 @@ async fn settled_then_second_spawns<W>(
     let IngestOutcome::Spawned { process_id: a, .. } = first else {
         panic!("the first {pid} spawns: {first:?}");
     };
-    // A located message is keyed on its location, a PRICAT on its sender.
-    let key = match makod::ingest_dispatcher::extract_malo_from_msg(&msg).as_str() {
-        "" => makod::ingest_dispatcher::extract_sender_key(&msg),
-        located => located.to_owned(),
+    let location = makod::ingest_dispatcher::extract_malo_from_msg(&msg);
+    let key = match (pid, location.as_str()) {
+        (35001, location) => format!("wim-equipment-offer:{location}"),
+        (_, "") => makod::ingest_dispatcher::extract_sender_key(&msg),
+        (_, location) => location.to_owned(),
     };
     let identity = store
         .as_process_registry()
@@ -203,15 +204,20 @@ async fn settled_then_second_spawns<W>(
             .await
             .expect("the process settles");
     }
-    // Each issued 55010 has its own IDE+24. A repeated reference still
-    // belongs to the settled inquiry and cannot open a second LF process.
-    let msg = if pid == 55010 {
+    // The original reference remains occupied after settlement; a new inquiry has a new reference.
+    let msg = if matches!(pid, 55010 | 35001) {
         let duplicate = d
             .dispatch(&msg, workflow, pid, time::OffsetDateTime::now_utc())
             .await;
         assert!(!matches!(duplicate, Ok(IngestOutcome::Spawned { .. })));
-        let wire = String::from_utf8(skeleton(edi_energy::MessageType::Utilmd, pid)).unwrap();
-        edi_energy::parse(wire.replacen("IDE+24+", "IDE+24+NEXT", 1).as_bytes()).unwrap()
+        let (mt, original, next) = if pid == 35001 {
+            (edi_energy::MessageType::Reqote, "BGM+311+", "BGM+311+NEXT")
+        } else {
+            (edi_energy::MessageType::Utilmd, "IDE+24+", "IDE+24+NEXT")
+        };
+        let wire = String::from_utf8(skeleton(mt, pid)).unwrap();
+        assert!(wire.contains(original));
+        edi_energy::parse(wire.replacen(original, next, 1).as_bytes()).unwrap()
     } else {
         msg
     };
@@ -353,9 +359,7 @@ async fn a_refused_stornierung_does_not_block_the_next_one() {
     .await;
 }
 
-/// WiM Preisanfrage: a concluded Anfrage is settled
-/// (`PreisanfrageState: OccupiesBusinessKey`), so the next REQOTE for the
-/// location is its own process.
+/// A distinct equipment quotation request at the same MeLo opens a new case after settlement.
 #[tokio::test]
 async fn a_concluded_preisanfrage_does_not_block_the_next_one() {
     settled_then_second_spawns::<mako_wim::WimPreisanfrageWorkflow>(

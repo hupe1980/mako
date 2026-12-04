@@ -22,6 +22,31 @@ use crate::ids::{
 };
 use crate::version::WorkflowId;
 
+/// A deadline registered or acted on by the event's command.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DeadlineRecord {
+    /// Identity shared by the registration and the later firing.
+    pub id: crate::ids::DeadlineId,
+    /// Catalogue or workflow rule selected by the command.
+    pub label: Box<str>,
+    /// Original deadline, including after the scheduler retires it.
+    #[serde(with = "time::serde::rfc3339")]
+    pub due_at: OffsetDateTime,
+    /// True when this command acted on the registered deadline.
+    pub fired: bool,
+}
+
+impl DeadlineRecord {
+    pub(crate) fn new(deadline: &crate::deadline::Deadline, fired: bool) -> Self {
+        Self {
+            id: deadline.deadline_id(),
+            label: deadline.label().into(),
+            due_at: deadline.due_at(),
+            fired,
+        }
+    }
+}
+
 // ── NewEvent ──────────────────────────────────────────────────────────────────
 
 /// What an event says about the market message it is — for a reader's
@@ -290,6 +315,12 @@ pub struct NewEvent {
     pub schema_version: u32,
     /// The domain event payload, serialized as JSON.
     pub payload: Value,
+    /// Physical transport receipt of an inbound market message.
+    pub received_at: Option<OffsetDateTime>,
+    /// Reference to the original transport receipt, scoped to this event’s tenant.
+    pub receipt_key: Option<Box<str>>,
+    /// Deadline transitions committed by this command.
+    pub deadlines: Vec<DeadlineRecord>,
     /// The market message this event is, if it is one.
     pub verlauf: Option<Verlauf>,
     /// The answer the message gives, if it is an answer carrying a code.
@@ -339,6 +370,9 @@ impl NewEvent {
             verlauf: None,
             antwort: None,
             akteur,
+            received_at: None,
+            receipt_key: None,
+            deadlines: Vec::new(),
             intern: false,
         }
     }
@@ -393,6 +427,22 @@ pub struct EventEnvelope {
     /// Wall-clock time at which the event was appended to the store (assigned by store).
     #[serde(with = "time::serde::rfc3339")]
     pub timestamp: OffsetDateTime,
+
+    /// Physical transport receipt of an inbound market message.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub received_at: Option<OffsetDateTime>,
+
+    /// Reference to the original transport receipt, scoped to this event’s tenant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_key: Option<Box<str>>,
+
+    /// Deadline transitions committed by this command, retained after delivery or lapse.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deadlines: Vec<DeadlineRecord>,
 
     /// Groups all events that originate from the same root command.
     pub correlation_id: CorrelationId,
@@ -491,6 +541,9 @@ impl EventEnvelope {
             stream_id,
             sequence_number,
             timestamp,
+            received_at: new.received_at,
+            receipt_key: new.receipt_key,
+            deadlines: new.deadlines,
             correlation_id: new.correlation_id,
             causation_id: new.causation_id,
             conversation_id: new.conversation_id,

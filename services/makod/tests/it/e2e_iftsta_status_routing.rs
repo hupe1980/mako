@@ -128,7 +128,29 @@ async fn gpke_supplier_change_dispatches_vollzugsmeldung() {
 
 #[tokio::test]
 async fn gpke_sperrung_lf_dispatches_iftsta_21039() {
-    assert_reaches_resume("gpke-sperrung-lf", 21039).await;
+    let msg =
+        super::e2e_sperrung_storno_routing::suspension_report("4012345000023", OWN_MP, LOCATION);
+    let outcome = dispatcher_for("LF")
+        .await
+        .0
+        .dispatch(
+            &msg,
+            "gpke-sperrung-lf",
+            21039,
+            time::OffsetDateTime::now_utc(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            outcome,
+            IngestOutcome::Skipped {
+                reason: "process_not_found",
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
 }
 
 #[tokio::test]
@@ -553,4 +575,158 @@ async fn only_the_published_iftsta_pids_are_routed() {
             "{pid} is in no published Anwendungsübersicht and must not be routed"
         );
     }
+}
+
+/// IFTSTA AHB 2.1 ch. 6.2, pp. 18–20. An answer identifies the sent report by
+/// its document and transaction references even when two reports share a MeLo.
+#[tokio::test]
+async fn gesamtvorgang_answer_resumes_only_the_addressed_report() {
+    use mako_engine::event_store::CorrelationEntry;
+    use mako_engine::process::{Process, RunOptions};
+    use mako_engine::types::{MarktpartnerCode, MeLo, MessageRef, Pruefidentifikator};
+    use mako_engine::version::WorkflowId;
+    use mako_wim::{DeviceChangeCommand as C, WimDeviceChangeWorkflow};
+
+    const MELO: &str = "DE0004096999000000000000000000009";
+    const NB: &str = "9900357000004";
+    let tenant = TenantId::from_tenant(OWN_MP);
+    let (dispatcher, store) = dispatcher_for("MSB").await;
+    let mut processes = Vec::new();
+    for report in ["report-1", "report-2"] {
+        let process = Process::<WimDeviceChangeWorkflow, _>::new(
+            Arc::new(store.clone()),
+            tenant,
+            WorkflowId::new(mako_wim::WORKFLOW_NAME, "FV2026-10-01"),
+        );
+        let key = CorrelationEntry {
+            tenant_id: tenant,
+            tag: MELO.into(),
+            process_id: process.process_id(),
+            identity: process.identity(),
+        };
+        process
+            .run(
+                C::InitiateDeviceChange {
+                    pid: Pruefidentifikator::new(55_042).unwrap(),
+                    sender: MarktpartnerCode::new(OWN_MP),
+                    receiver: MarktpartnerCode::new(NB),
+                    melo_id: MeLo::new(MELO),
+                    process_date: "20260316".into(),
+                    message_ref: MessageRef::new(report),
+                },
+                RunOptions::system().correlations(&[key]),
+            )
+            .await
+            .unwrap();
+        process
+            .run(
+                C::ReceiveAntwort {
+                    pid: Pruefidentifikator::new(55_043).unwrap(),
+                    sender: MarktpartnerCode::new(NB),
+                    reason: None,
+                    bestaetigter_termin: Some("20260316".into()),
+                    message_ref: MessageRef::new("confirmation"),
+                },
+                RunOptions::system(),
+            )
+            .await
+            .unwrap();
+        processes.push(process);
+    }
+    let status = edi_energy::AnyMessage::Iftsta(
+        edi_energy::builders::IftstaBuilder::new(edi_energy::Release::new("2.1"))
+            .sender(NB)
+            .receiver(OWN_MP)
+            .document_code("Z09")
+            .document_date("202603170930")
+            .pruefidentifikator(21013)
+            .message_ref("N1")
+            .vorgangsnummer("1")
+            .meldepunkt(MELO)
+            .status("Z10", "Z13")
+            .status_code("E17")
+            .build()
+            .unwrap(),
+    );
+    let receipt = time::macros::datetime!(2026-03-17 10:00 UTC);
+    let outcome = dispatcher
+        .dispatch(&status, mako_wim::WORKFLOW_NAME, 21013, receipt)
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            outcome,
+            IngestOutcome::Skipped {
+                reason: "ambiguous_market_reference",
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    for (process, report) in processes.iter().zip(["report-1", "report-2"]) {
+        assert_eq!(
+            process.state().await.unwrap().status_str(),
+            "AuftragBestaetigt"
+        );
+        process
+            .run(
+                C::MeldeGesamtvorgang {
+                    document_id: report.into(),
+                    erfolgreich: true,
+                    zuordnungsbeginn: Some("20260316".into()),
+                },
+                RunOptions::system(),
+            )
+            .await
+            .unwrap();
+    }
+    let answer = |sender: &str, doc: &str, transaction: &str| {
+        edi_energy::AnyMessage::Iftsta(
+            edi_energy::builders::IftstaBuilder::new(edi_energy::Release::new("2.1"))
+                .sender(sender)
+                .receiver(OWN_MP)
+                .document_code("Z09")
+                .document_date("202603170930")
+                .pruefidentifikator(21012)
+                .message_ref("R1")
+                .vorgangsnummer("1")
+                .meldepunkt(MELO)
+                .status("Z10", "Z14")
+                .referenz_nachricht(doc)
+                .referenz_vorgang(transaction)
+                .fertigstellung("202603152300+00")
+                .build()
+                .unwrap(),
+        )
+    };
+    let receipt = time::macros::datetime!(2026-03-17 10:00 UTC);
+    for msg in [
+        answer("9900077000006", "report-2", "1"),
+        answer(NB, "unknown", "1"),
+        answer(NB, "report-2", "2"),
+    ] {
+        assert!(matches!(
+            dispatcher
+                .dispatch(&msg, mako_wim::WORKFLOW_NAME, 21012, receipt)
+                .await
+                .unwrap(),
+            IngestOutcome::Skipped {
+                reason: "process_not_found",
+                ..
+            }
+        ));
+    }
+    let msg = answer(NB, "report-2", "1");
+    assert!(
+        matches!(dispatcher.dispatch(&msg, mako_wim::WORKFLOW_NAME, 21012, receipt).await.unwrap(),
+        IngestOutcome::Dispatched { process_id, .. } if process_id == processes[1].process_id())
+    );
+    assert_eq!(
+        processes[0].state().await.unwrap().status_str(),
+        "GesamtvorgangGemeldet"
+    );
+    assert_eq!(
+        processes[1].state().await.unwrap().status_str(),
+        "Completed"
+    );
 }

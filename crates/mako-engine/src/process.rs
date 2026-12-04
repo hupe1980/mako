@@ -528,6 +528,12 @@ impl<W: Workflow, S: EventStore> Process<W, S> {
         S: AtomicAppend,
         Snap: SnapshotAfterRun<W>,
     {
+        deadline.check_owner(
+            &self.stream_id,
+            self.process_id,
+            self.tenant_id,
+            &self.workflow_id,
+        )?;
         if !W::DEADLINE_LABELS.contains(&deadline.label()) {
             return Ok(None);
         }
@@ -539,13 +545,10 @@ impl<W: Workflow, S: EventStore> Process<W, S> {
         // A Frist announces its lapse: the notice rides the write the
         // workflow's lapse makes, and only that one — a closed window decides
         // nothing and writes nothing.
-        let lapse = W::FRIST_LABELS
-            .contains(&deadline.label())
-            .then(|| lapse_notice(deadline));
         self.decide_and_run(
             &mut |state: &W::State| W::on_deadline(deadline, state),
             opts,
-            lapse.as_ref(),
+            Some(deadline),
         )
         .await
     }
@@ -556,7 +559,7 @@ impl<W: Workflow, S: EventStore> Process<W, S> {
         &self,
         decide: &mut (impl FnMut(&W::State) -> Option<W::Command> + Send),
         opts: RunOptions<'_, Snap>,
-        lapse: Option<&crate::outbox::PendingOutbox>,
+        fired: Option<&crate::deadline::Deadline>,
     ) -> Result<Option<RunOutcome>, EngineError>
     where
         S: AtomicAppend,
@@ -567,6 +570,9 @@ impl<W: Workflow, S: EventStore> Process<W, S> {
             CommandContext::new(self.tenant_id, self.process_id, self.workflow_id.clone())
         });
         let attempts = opts.attempts.max(1);
+        let lapse = fired
+            .filter(|d| W::FRIST_LABELS.contains(&d.label()))
+            .map(lapse_notice);
         let mut attempt = 0;
         let decided = loop {
             // State is replayed from the log on every attempt. Never carry it
@@ -582,8 +588,10 @@ impl<W: Workflow, S: EventStore> Process<W, S> {
                     delivery_windows: opts.delivery_windows,
                     correlations: opts.correlations,
                     received_at: opts.received_at,
+                    receipt_key: opts.receipt_key,
                     acknowledgement: opts.acknowledgement,
-                    lapse,
+                    lapse: lapse.as_ref(),
+                    fired,
                     akteur: &opts.akteur,
                     intern: opts.intern,
                 },
@@ -708,6 +716,7 @@ pub struct RunOptions<'a, Snap = NoSnapshot> {
     delivery_windows: &'a [crate::deadline::Deadline],
     correlations: &'a [crate::event_store::CorrelationEntry],
     received_at: Option<time::OffsetDateTime>,
+    receipt_key: Option<&'a str>,
     acknowledgement: Option<&'a crate::outbox::PendingOutbox>,
     snapshot: Option<(&'a Snap, u64)>,
     akteur: Akteur,
@@ -732,6 +741,7 @@ impl RunOptions<'_, NoSnapshot> {
             delivery_windows: &[],
             correlations: &[],
             received_at: None,
+            receipt_key: None,
             acknowledgement: None,
             snapshot: None,
             akteur,
@@ -795,6 +805,12 @@ impl<'a, Snap> RunOptions<'a, Snap> {
         self
     }
 
+    /// Identify the first transport receipt for this market message.
+    pub fn receipt_key(mut self, key: Option<&'a str>) -> Self {
+        self.receipt_key = key;
+        self
+    }
+
     /// Mark the run's message events as passed between two of the
     /// deployment's own Marktrollen — delivered in-process, not over AS4.
     pub fn intern(mut self, intern: bool) -> Self {
@@ -840,6 +856,7 @@ impl<'a, Snap> RunOptions<'a, Snap> {
             delivery_windows: self.delivery_windows,
             correlations: self.correlations,
             received_at: self.received_at,
+            receipt_key: self.receipt_key,
             acknowledgement: self.acknowledgement,
             snapshot: Some((store, interval)),
             akteur: self.akteur,
@@ -1279,6 +1296,13 @@ mod tests {
             .collect();
         assert_eq!(labels, ["spawn-frist", "antwort"], "both deadlines");
         assert_eq!(ran.deadlines.len(), 2);
+        for (record, deadline) in ran[0].deadlines.iter().zip(&ran.deadlines) {
+            assert_eq!(record.id, deadline.deadline_id());
+            assert_eq!(record.due_at, deadline.due_at());
+            assert_eq!(&*record.label, deadline.label());
+            assert!(!record.fired);
+        }
+        assert_eq!(ran[0].deadlines.len(), ran.deadlines.len());
         assert_eq!(store.correlations().await.len(), 1, "the business key");
     }
 
@@ -1556,6 +1580,9 @@ mod tests {
             verlauf: None,
             antwort: None,
             akteur: crate::envelope::Akteur::System,
+            received_at: None,
+            receipt_key: None,
+            deadlines: Vec::new(),
             intern: false,
         };
         store
@@ -1703,6 +1730,23 @@ mod tests {
                 assert!(acted.is_none(), "{label} must not reach on_deadline");
             }
             assert_eq!(p.state().await.unwrap().value, 0);
+        }
+
+        #[tokio::test]
+        async fn a_foreign_deadline_cannot_be_registered_or_fired() {
+            let process = window_process().await;
+            let other = window_process().await;
+            let foreign = fired(&other, "window");
+            let result = process.run_timeout(&foreign, RunOptions::system()).await;
+            assert!(matches!(result, Err(EngineError::DeadlineOwnerMismatch)));
+            let result = process
+                .run(
+                    WindowCommand::Arm { label: "window" },
+                    RunOptions::system().deadlines(&[foreign]),
+                )
+                .await;
+            assert!(matches!(result, Err(EngineError::DeadlineOwnerMismatch)));
+            assert_eq!(process.state().await.unwrap().value, 0);
         }
 
         /// A deadline under a label the workflow does not own is refused, not
@@ -1865,6 +1909,14 @@ mod tests {
             .expect("run")
             .expect("acted");
         let n = notices(&ran);
+        let [record] = ran[0].deadlines.as_slice() else {
+            panic!("one fired deadline")
+        };
+        assert!(record.fired);
+        assert_eq!(
+            serde_json::to_value(record.id).unwrap(),
+            n[0]["deadline_id"]
+        );
         assert_eq!(n.len(), 1, "{:?}", ran.outbox);
         assert_eq!(n[0]["deadline_label"], "antwort");
 

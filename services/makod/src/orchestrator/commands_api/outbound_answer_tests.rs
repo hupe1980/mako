@@ -333,12 +333,12 @@ async fn receive_committed_iftsta(
     use edi_energy::EdiEnergyMessage as _;
     let wire = crate::edifact_renderer::render_to_wire_bytes(entry, &sender.parties).unwrap();
     let message = edi_energy::parse(&wire.bytes).unwrap();
-    let roles = edi_energy::profile::Parteirollen {
-        absender: Some(sender_role.into()),
-        empfaenger: Some(receiver_role.into()),
-    };
+    let roles = edi_energy::profile::PartnerContext::from_roles(
+        Some(sender_role.into()),
+        Some(receiver_role.into()),
+    );
     let report = message
-        .validate_on_date_with_rollen(mako_fristen::berlin_date(received_at), &roles)
+        .validate_on_date_with_partners(mako_fristen::berlin_date(received_at), &roles)
         .unwrap();
     assert!(report.sending_refusals().next().is_none(), "{report:?}");
     let pid = message.detect_pruefidentifikator().unwrap().as_u32();
@@ -410,6 +410,7 @@ fn ersteinbau_supply_record() -> serde_json::Value {
 
 async fn serve_ersteinbau_supply(
     supply: serde_json::Value,
+    incumbent: &'static str,
 ) -> (
     Arc<mako_markt::marktd_client::MarktdClient>,
     Arc<std::sync::RwLock<serde_json::Value>>,
@@ -417,10 +418,13 @@ async fn serve_ersteinbau_supply(
 ) {
     let supply_records = Arc::new(std::sync::RwLock::new(supply));
     let router = axum::Router::new()
+        .route("/api/v1/melos/{melo_id}/msb", axum::routing::get(move || async move {
+            axum::Json(serde_json::json!({"msb_mp_id":incumbent}))
+        }))
         .route("/api/v1/melos/{id}/lokationen", axum::routing::get(|| async {
             axum::Json(serde_json::json!([{"id": uuid::Uuid::new_v4(), "tenant": "stadtwerke-test", "von_typ":"MALO", "von_id":"51238696012", "nach_typ":"MELO", "nach_id":MELO_ID, "data":{}}]))
         }))
-        .route("/api/v1/versorgung/{malo}", axum::routing::get(
+        .route("/api/v1/versorgung/{malo_id}", axum::routing::get(
             |axum::extract::State(records): axum::extract::State<Arc<std::sync::RwLock<serde_json::Value>>>| async move {
                 axum::Json(records.read().unwrap().clone())
             }))
@@ -441,22 +445,126 @@ async fn serve_ersteinbau_supply(
 /// 21030 resumes that very process.
 #[tokio::test]
 async fn the_gmsb_vorabinformation_opens_the_vorgang_the_inbound_21030_resumes() {
-    check_approved_notice(false, None).await;
+    check_approved_notice("A03", None).await;
 }
 
 #[tokio::test]
 async fn a_lapsed_notice_keeps_its_approved_cutoff() {
-    check_approved_notice(true, None).await;
+    check_approved_notice("A04", None).await;
+}
+
+/// fristen-and-deadlines/SR-034: a wMSB step-6 receipt and its request keep the original deadline.
+#[tokio::test]
+async fn a_wmsb_continuation_requires_its_addressed_failure_and_its_request() {
+    check_approved_notice("A02", None).await;
+}
+
+/// The expected wMSB answer starts at the hosted recipient’s commit and retains its date across delivery retries.
+#[tokio::test]
+async fn the_gmsb_expected_answer_uses_the_first_addressed_delivery() {
+    use crate::as4_evidence::As4Evidence;
+    use crate::ingest_dispatcher::IngestReceipt;
+    use edi_energy::EdiEnergyMessage as _;
+    use mako_engine::deadline::DeadlineStore as _;
+    let sender = ersteinbau_party(OWN_MP_ID, "MSB").await;
+    let mut receiver = ersteinbau_party(PARTNER_MP_ID, "MSB").await;
+    receiver.store = sender.store.clone();
+    receiver.tenant_id = sender.tenant_id;
+    let initial = time::macros::datetime!(2027-04-15 10:00 UTC);
+    let received_at = time::macros::datetime!(2027-04-16 22:30 UTC);
+    let body = serde_json::json!({"melo_id": MELO_ID, "wmsb_mp_id": PARTNER_MP_ID, "umstellungszeitpunkt": "2027-11-30"});
+    als(
+        Akteur::System,
+        super::ersteinbau::dispatch_wim_ersteinbau_vorabinformation(&sender, &body, initial),
+    )
+    .await
+    .unwrap();
+    let msg = sender
+        .store
+        .pending_now(100)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|m| m.message_type.as_ref() == "IFTSTA")
+        .unwrap();
+    let ledger = As4Evidence::new((*sender.store).clone(), sender.tenant_id);
+    let (parent, pid) = ledger.delivery_owner(&msg).unwrap().unwrap();
+    let deadlines = sender.store.as_deadline_store();
+    assert!(
+        deadlines
+            .for_stream(&msg.stream_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let wire = crate::edifact_renderer::render_to_wire_bytes(&msg, &sender.parties).unwrap();
+    let edi = edi_energy::parse(&wire.bytes).unwrap();
+    let key = As4Evidence::local_receipt_key(msg.message_id);
+    assert!(
+        ledger
+            .record_local_delivery(&msg, parent, pid, edi.message_ref(), OWN_MP_ID)
+            .await
+            .is_err()
+    );
+    let dispatcher = ingest(&receiver).with_mp_id_registry(receiver.parties.clone());
+    dispatcher
+        .dispatch_with_receipt(
+            &edi,
+            mako_wim::ersteinbau::WORKFLOW_NAME,
+            pid,
+            received_at,
+            Some(IngestReceipt::Local(&key)),
+        )
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        ledger
+            .record_local_delivery(&msg, parent, pid, edi.message_ref(), OWN_MP_ID)
+            .await
+            .unwrap();
+    }
+    let history = mako_engine::event_store::EventStore::load(sender.store.as_ref(), &msg.stream_id)
+        .await
+        .unwrap();
+    let evidence: Vec<_> = history
+        .iter()
+        .filter(|e| e.receipt_key.as_deref() == Some(key.as_str()))
+        .collect();
+    assert_eq!(evidence.len(), 1);
+    assert_eq!(evidence[0].received_at, Some(received_at));
+    let entries = deadlines.for_stream(&msg.stream_id).await.unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0].label(),
+        mako_wim::ersteinbau::ANTWORT_WINDOW_LABEL
+    );
+    assert_eq!(
+        entries[0].due_at(),
+        mako_wim::ersteinbau::antwort_deadline(received_at).unwrap()
+    );
+    let sent = sender
+        .store
+        .pending_now(100)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.message_type.as_ref() == "ProcessDelivered")
+        .collect::<Vec<_>>();
+    assert_eq!(sent.len(), 1);
+    let notice = crate::erp_adapter::erp_event(&sent[0]).unwrap().unwrap();
+    assert_eq!(notice.occurred_at, received_at);
 }
 
 async fn check_approved_notice(
-    fire_deadline: bool,
+    code: &str,
     obs: Option<&processd::obs::project::ObsState>,
 ) -> Vec<NoticeProjection> {
     use mako_engine::event_store::EventStore as _;
     let mut state = ersteinbau_party(OWN_MP_ID, "MSB").await;
     use processd::obs::domain::AnswerContext;
     let mut projections = Vec::new();
+    let fire_deadline = code == "A04";
+    let answer_pid = if code == "A03" { 21030 } else { 21031 };
     let initial = time::macros::datetime!(2027-04-15 10:00 UTC);
     let body = serde_json::json!({
         "melo_id": MELO_ID,
@@ -522,7 +630,7 @@ async fn check_approved_notice(
     projections
         .push(notice_projection(&state, "ProcessInitiated", AnswerContext::Expected, None).await);
     let answer = serde_json::json!({
-        "melo_id": MELO_ID, "market_reference":received_reference(OWN_MP_ID,PARTNER_MP_ID,doc), "antwortcode": if fire_deadline { "A04" } else { "A03" }
+        "melo_id": MELO_ID, "market_reference":received_reference(OWN_MP_ID,PARTNER_MP_ID,doc), "antwortcode": code
     });
     dispatch_command(&wmsb, Akteur::System, "wim.ersteinbau.beantworten", &answer)
         .await
@@ -532,10 +640,7 @@ async fn check_approved_notice(
         .iter()
         .find(|m| m.message_type.as_ref() == "IFTSTA")
         .unwrap();
-    assert_eq!(
-        reply.payload["pid"],
-        if fire_deadline { 21031 } else { 21030 }
-    );
+    assert_eq!(reply.payload["pid"], answer_pid);
     let wire = crate::edifact_renderer::render_to_wire_bytes(reply, &wmsb.parties).unwrap();
     let wire = std::str::from_utf8(&wire.bytes).unwrap();
     let dispatcher = ingest(&state).with_mp_id_registry(Arc::clone(&state.parties));
@@ -550,7 +655,7 @@ async fn check_approved_notice(
             .dispatch(
                 &msg,
                 mako_wim::ersteinbau::WORKFLOW_NAME,
-                if fire_deadline { 21031 } else { 21030 },
+                answer_pid,
                 received_at,
             )
             .await;
@@ -582,7 +687,8 @@ async fn check_approved_notice(
         "the regular LF/NB notices are still owed"
     );
     let supply = ersteinbau_supply_record();
-    let (client, supply_records, server) = serve_ersteinbau_supply(supply.clone()).await;
+    let (client, supply_records, server) =
+        serve_ersteinbau_supply(supply.clone(), PARTNER_MP_ID).await;
     state.marktd_client = Some(client);
     let mut sent_reference = received_reference(OWN_MP_ID, PARTNER_MP_ID, doc);
     sent_reference["direction"] = "outbound".into();
@@ -808,6 +914,108 @@ async fn check_approved_notice(
             "9900555000005"
         ]
     );
+    let mut continued = info.clone();
+    continued["continuation"] = serde_json::json!({
+        "attempted_on": "2027-12-01", "field_report": "visit-17",
+        "next_installation": "2028-02-01"
+    });
+    if code == "A02" {
+        use edi_energy::EdiEnergyMessage as _;
+        let visit = time::macros::datetime!(2027-12-01 10:00 UTC);
+        assert!(
+            als(Akteur::System, send(&state, &continued, visit))
+                .await
+                .is_err()
+        );
+        let lost = serde_json::json!({"melo_id": MELO_ID, "market_reference": received_reference(OWN_MP_ID, PARTNER_MP_ID, doc), "grund": "Z74"});
+        dispatch_command(
+            &wmsb,
+            Akteur::System,
+            "wim.ersteinbau.scheitern-melden",
+            &lost,
+        )
+        .await
+        .unwrap();
+        let failures = wmsb.store.pending_now(100).await.unwrap();
+        let failure = failures
+            .iter()
+            .find(|m| {
+                m.message_type.as_ref() == "IFTSTA"
+                    && m.payload["pid"] == 21027
+                    && m.recipient.as_ref() == OWN_MP_ID
+            })
+            .unwrap();
+        let wire = crate::edifact_renderer::render_to_wire_bytes(failure, &wmsb.parties).unwrap();
+        let message = edi_energy::parse(&wire.bytes).unwrap();
+        let edi_energy::AnyMessage::Iftsta(report) = &message else {
+            panic!("expected 21027");
+        };
+        let report = crate::adapters::wmsb_failure(report, visit.date()).unwrap();
+        assert_eq!(message.detect_pruefidentifikator().unwrap().as_u32(), 21027);
+        for at in [visit, visit + time::Duration::days(1)] {
+            let outcome = ingest(&state)
+                .with_mp_id_registry(state.parties.clone())
+                .dispatch(&message, "gpke-supplier-change", 21027, at)
+                .await
+                .unwrap();
+            assert!(
+                matches!(outcome, IngestOutcome::Dispatched { process_id: id,.. } if id == process_id)
+            );
+        }
+        assert!(
+            als(Akteur::System, send(&state, &continued, visit))
+                .await
+                .is_err()
+        );
+        continued["continuation"]["wmsb_request"] = serde_json::json!({
+            "request_ref": "request-14", "failure_reference": {"dokumentennummer": "another-report", "vorgangsnummer":"1"}
+        });
+        assert!(
+            als(Akteur::System, send(&state, &continued, visit))
+                .await
+                .is_err()
+        );
+        continued["continuation"]["wmsb_request"]["failure_reference"] =
+            serde_json::to_value(report.reference).unwrap();
+    }
+    let too_late = time::macros::datetime!(2028-01-26 10:00 UTC);
+    let cutoff = time::macros::datetime!(2028-01-25 10:00 UTC);
+    assert!(
+        matches!(als(Akteur::System, send(&state, &continued, too_late)).await,
+        Err(DispatchError::NoticeWindowClosed { latest_send }) if latest_send == cutoff.date())
+    );
+    let mut unidentified = continued.clone();
+    unidentified
+        .as_object_mut()
+        .unwrap()
+        .remove("market_reference");
+    assert!(
+        als(Akteur::System, send(&state, &unidentified, cutoff))
+            .await
+            .is_err()
+    );
+    als(Akteur::System, send(&state, &continued, cutoff))
+        .await
+        .unwrap();
+    let entries = outbox(&state, "IFTSTA").await;
+    assert!(
+        entries
+            .iter()
+            .any(|(recipient, payload)| recipient == "9900077000006"
+                && payload["umstellungszeitpunkt"] == "20280201")
+    );
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|(recipient, _)| recipient == PARTNER_MP_ID)
+            .count(),
+        1
+    );
+    assert!(
+        als(Akteur::System, send(&state, &continued, cutoff))
+            .await
+            .is_err()
+    );
     server.abort();
     projections
 }
@@ -828,7 +1036,7 @@ async fn ersteinbau_recipient_outbox_reaches_processd() {
         tenant: "stadtwerke-test".into(),
         verbundene_lieferanten: Arc::default(),
     };
-    let projections = check_approved_notice(false, Some(&obs)).await;
+    let projections = check_approved_notice("A03", Some(&obs)).await;
     assert_eq!(projections.len(), 5);
     assert_notice_projections(&obs, projections).await;
 }
@@ -872,7 +1080,7 @@ async fn assert_notice_projections(
             .expect("the original tuple remains available after the answer");
         assert_eq!(reference.pruefidentifikator.as_deref(), Some("21029"));
         assert_eq!(reference.sender.role, "MSB");
-        assert_eq!(reference.transaction, "1");
+        assert_eq!(reference.transaction.as_deref(), Some("1"));
         assert!(reference.is_valid());
         assert_eq!(
             row.eingriff,
@@ -882,6 +1090,44 @@ async fn assert_notice_projections(
         let micros = |at: time::OffsetDateTime| at.unix_timestamp_nanos() / 1_000;
         assert_eq!(row.deadline_at.map(micros), deadline.map(micros));
     }
+}
+
+#[tokio::test]
+async fn shortened_21029_requires_an_existing_case_record_and_a_future_installation() {
+    let state = ersteinbau_party(OWN_MP_ID, "MSB").await;
+    let now = time::macros::datetime!(2027-02-25 23:30 UTC);
+    let send = super::ersteinbau::dispatch_wim_ersteinbau_vorabinformation;
+    let evidence = serde_json::json!({
+        "reason": "device_defect", "evidence_ref": "report-1",
+        "recorded_on": "2027-02-26", "inform_by": "2027-03-03",
+    });
+    let mut body = serde_json::json!({
+        "melo_id": MELO_ID, "wmsb_mp_id": PARTNER_MP_ID,
+        "umstellungszeitpunkt": "2027-03-05", "short_notice": evidence,
+    });
+    for (field, invalid) in [
+        ("evidence_ref", ""),
+        ("recorded_on", "2027-02-27"),
+        ("inform_by", "2027-02-25"),
+        ("inform_by", "2027-03-05"),
+        ("reason", "operator_override"),
+    ] {
+        body["short_notice"][field] = invalid.into();
+        assert!(
+            matches!(
+                als(Akteur::System, send(&state, &body, now)).await,
+                Err(DispatchError::InvalidPayload(_))
+            ),
+            "{field}={invalid}"
+        );
+        body["short_notice"] = evidence.clone();
+    }
+    assert!(outbox(&state, "IFTSTA").await.is_empty());
+    als(Akteur::System, send(&state, &body, now)).await.unwrap();
+    let packets = outbox(&state, "IFTSTA").await;
+    assert_eq!(packets.len(), 1);
+    assert_eq!(packets[0].0, PARTNER_MP_ID);
+    assert!(!packets[0].1.to_string().contains("report-1"));
 }
 
 #[tokio::test]
@@ -896,7 +1142,9 @@ async fn a_late_vorabinformation_can_be_resubmitted_for_the_recommended_date() {
     });
     let send = super::ersteinbau::dispatch_wim_ersteinbau_vorabinformation;
     let Err(DispatchError::InsufficientLeadTime {
-        earliest_possible, ..
+        field: "umstellungszeitpunkt",
+        earliest_possible,
+        ..
     }) = als(Akteur::System, send(&state, &body, sent)).await
     else {
         panic!("the day before the earliest reachable date must be refused");
@@ -1220,6 +1468,7 @@ async fn the_requester_sends_a_reqote_the_answering_quotes_resumes() {
     let state = state_for(&["NMSB"]).await;
     let body = serde_json::json!({
         "pid": 35001,
+        "takeover": {"transfer_date":"2027-04-15", "contact":"Service", "contact_address":"msb@example.org", "sector":"strom"},
         "empfaenger_mp_id": PARTNER_MP_ID,
         "melo_id": MELO_ID,
     });
@@ -1453,14 +1702,28 @@ async fn seed_gda_eingang(state: &CommandsApiState) {
                 netzbetreiber: MarktpartnerCode::new(OWN_MP_ID),
                 lokation_id: "51238696012".to_owned(),
                 anfrage_nummer: MessageRef::new(GDA_NUMMER),
+                received_order_digest: None,
             },
             message_ref: MessageRef::new("UNH17132"),
             validation_passed: true,
             validation_errors: vec![],
         },
-        &netzbetreiber_key(PARTNER_MP_ID, GDA_NUMMER),
+        &netzbetreiber_key(PARTNER_MP_ID, OWN_MP_ID, GDA_NUMMER),
     )
     .await;
+}
+
+fn gda_requester(role: &str) -> Arc<crate::party_registry::MpIdRegistry> {
+    Arc::new(
+        crate::party_registry::MpIdRegistry::from_config(&[crate::config::PartyConfig {
+            mp_id: OWN_MP_ID.into(),
+            roles: vec![role.into()],
+            primary: true,
+            agency: None,
+            as4: None,
+        }])
+        .unwrap(),
+    )
 }
 
 /// The LF's Anfrage leaves an AHB-valid ORDERS 17132 carrying its
@@ -1468,7 +1731,8 @@ async fn seed_gda_eingang(state: &CommandsApiState) {
 /// number in `SG6 RFF+AAV` resumes that very process.
 #[tokio::test]
 async fn the_anfrage_sends_17132_and_the_inbound_55035_resumes_it() {
-    let state = state_for(&["LF"]).await;
+    let mut state = state_for(&["LF"]).await;
+    state.parties = gda_requester("LF");
     let body = serde_json::json!({
         "lokation_id": "51238696012",
         "nb_mp_id": PARTNER_MP_ID,
@@ -1484,6 +1748,18 @@ async fn the_anfrage_sends_17132_and_the_inbound_55035_resumes_it() {
     .expect("the LF sends its Anfrage") else {
         panic!("the Anfrage opens a process");
     };
+    use mako_engine::event_store::EventStore as _;
+    let stream = mako_engine::ids::StreamId::for_process(state.tenant_id, &process_id);
+    let history = state.store.load(&stream).await.unwrap();
+    let reference = crate::orchestrator::market_reference::received_order_event(&history[0])
+        .expect("ORDERS tuple");
+    assert_eq!(reference.document, GDA_NUMMER);
+    assert_eq!(reference.sender.id, OWN_MP_ID);
+    assert_eq!(reference.sender.role, "LF");
+    assert_eq!(reference.receiver.id, PARTNER_MP_ID);
+    assert_eq!(reference.receiver.role, "NB");
+    assert_eq!(reference.pruefidentifikator.as_deref(), Some("17132"));
+    assert!(reference.transaction.is_none());
     let orders = outbox_messages(&state, "ORDERS").await;
     assert_eq!(orders.len(), 1);
     assert_eq!(orders[0].recipient.as_ref(), PARTNER_MP_ID);
@@ -1528,12 +1804,23 @@ async fn the_anfrage_sends_17132_and_the_inbound_55035_resumes_it() {
         } => assert_eq!(resumed, process_id, "the 55035 resumes the LF's Anfrage"),
         other => panic!("the 55035 must resume the Anfrage, got {other:?}"),
     }
+    let again = dispatch_command(
+        &state,
+        mako_engine::envelope::Akteur::System,
+        "gpke.geschaeftsdatenanfrage.anfragen",
+        &body,
+    )
+    .await;
+    assert!(
+        matches!(again, Err(DispatchError::DuplicateProcess {process_id: id, ..}) if id == process_id)
+    );
 }
 
 /// Without a number the command issues one that fits `BGM` DE 1004.
 #[tokio::test]
 async fn the_anfrage_issues_its_own_number() {
-    let state = state_for(&["MSB"]).await;
+    let mut state = state_for(&["MSB"]).await;
+    state.parties = gda_requester("MSB");
     let body = serde_json::json!({
         "lokation_id": MELO_ID,
         "nb_mp_id": PARTNER_MP_ID,
@@ -1597,7 +1884,11 @@ async fn the_nb_answer_reads_marktd_and_refuses_without_it() {
         assert!(outbox(&state, "UTILMD").await.is_empty(), "{pid}");
         let current = super::current_state::<mako_gpke::GpkeGeschaeftsdatenanfrageWorkflow>(
             &state,
-            &mako_gpke::geschaeftsdatenanfrage::netzbetreiber_key(PARTNER_MP_ID, GDA_NUMMER),
+            &mako_gpke::geschaeftsdatenanfrage::netzbetreiber_key(
+                PARTNER_MP_ID,
+                OWN_MP_ID,
+                GDA_NUMMER,
+            ),
             mako_gpke::GDA_WORKFLOW_NAME,
         )
         .await
@@ -1734,4 +2025,1417 @@ fn the_geschaeftsdatenanfrage_runs_on_its_roles() {
             "NB"
         );
     }
+}
+
+async fn assert_modell_2_redelivery(
+    state: &CommandsApiState,
+    original: &[u8],
+    pid: u32,
+    process: ProcessId,
+    at: time::OffsetDateTime,
+) {
+    use crate::ingest_dispatcher::IngestReceipt;
+    use edi_energy::EdiEnergyMessage as _;
+    use mako_engine::event_store::EventStore as _;
+    let original = std::str::from_utf8(original).unwrap();
+    let reference = format!("R{}", &process.to_string()[..10]);
+    let message: String = original
+        .split_inclusive('\'')
+        .map(|segment| {
+            if let Some(unh) = segment.strip_prefix("UNH+") {
+                format!("UNH+{reference}+{}", unh.split_once('+').unwrap().1)
+            } else if let Some(unt) = segment.strip_prefix("UNT+") {
+                format!("UNT+{}+{reference}'", unt.split_once('+').unwrap().0)
+            } else {
+                segment.to_owned()
+            }
+        })
+        .collect();
+    let msg = edi_energy::parse(message.as_bytes()).unwrap();
+    assert_eq!(msg.message_ref(), reference);
+    let key = format!("as4:{process}:{pid}:second-delivery");
+    let deliver = ingest(state);
+    for retry in [false, true] {
+        let outcome = deliver
+            .dispatch_with_receipt(
+                &msg,
+                mako_emob::EmobAnmeldungWorkflow::WORKFLOW_NAME,
+                pid,
+                at,
+                Some(IngestReceipt::As4(&key)),
+            )
+            .await
+            .unwrap();
+        if retry {
+            assert!(matches!(
+                outcome,
+                IngestOutcome::Skipped {
+                    reason: "receipt_already_dispatched",
+                    ..
+                }
+            ));
+        } else {
+            assert!(
+                matches!(outcome, IngestOutcome::Dispatched {process_id, ..} if process_id == process)
+            );
+        }
+    }
+    let history = state
+        .store
+        .load(&mako_engine::ids::StreamId::for_process(
+            state.tenant_id,
+            &process,
+        ))
+        .await
+        .unwrap();
+    let evidence: Vec<_> = history
+        .iter()
+        .filter(|event| event.event_type.as_ref() == "EmobRedelivered")
+        .collect();
+    assert_eq!(evidence.len(), 1);
+    assert_eq!(
+        evidence[0].verlauf.as_ref().unwrap().message_ref.as_deref(),
+        Some(reference.as_str())
+    );
+    assert_eq!(evidence[0].verlauf.as_ref().unwrap().pid, Some(pid));
+    let acknowledgments = outbox_messages(state, "APERAK").await;
+    assert_eq!(
+        acknowledgments
+            .iter()
+            .filter(|ack| ack.process_id == process
+                && ack.payload["pid"] == 29002
+                && ack.payload["orig_message_ref"] == reference)
+            .count(),
+        1
+    );
+}
+
+/// Both operator endpoints and both ingest endpoints use the addressed original on the wire.
+#[tokio::test]
+async fn modell_2_commands_exchange_independent_transactions_and_keep_the_first_deadline() {
+    use mako_emob::EmobAnmeldungWorkflow;
+    use mako_engine::deadline::DeadlineStore as _;
+    const WORKFLOW: &str = EmobAnmeldungWorkflow::WORKFLOW_NAME;
+    const MALO: &str = "51238696012";
+    let lpb = state_for(&["NB"]).await;
+    let mut vnb = state_for(&["NB"]).await;
+    vnb.parties = crate::party_registry::MpIdRegistry::single(PARTNER_MP_ID);
+    let date = mako_emob::fristen::fruehester_modellwechsel(mako_fristen::heute());
+    let request = serde_json::json!({"malo_id":MALO, "effective_date":date.to_string(),
+        "balancing_area":"11YAPG4CTRDNZ--P", "recipient_mp_id":PARTNER_MP_ID});
+    let received_at = time::macros::datetime!(2026-10-02 09:00 UTC);
+    let mut originals = Vec::new();
+    for _ in 0..2 {
+        let DispatchOutcome::Spawned { process_id } =
+            dispatch_command(&lpb, Akteur::System, "emob.registration.request", &request)
+                .await
+                .unwrap()
+        else {
+            panic!("sender must open a leg")
+        };
+        originals.push(process_id);
+    }
+    let entries = outbox_messages(&lpb, "UTILMD").await;
+    assert_eq!(entries.len(), 2);
+    let mut refs = vec![];
+    for entry in &entries {
+        let rendered = crate::edifact_renderer::render_to_wire_bytes(entry, &lpb.parties).unwrap();
+        let edi = edi_energy::parse(&rendered.bytes).unwrap();
+        let IngestOutcome::Spawned { process_id, .. } = ingest(&vnb)
+            .dispatch(&edi, WORKFLOW, 55238, received_at)
+            .await
+            .unwrap()
+        else {
+            panic!("independent originals must open independent legs")
+        };
+        assert_modell_2_redelivery(
+            &vnb,
+            &rendered.bytes,
+            55238,
+            process_id,
+            received_at + time::Duration::days(1),
+        )
+        .await;
+        let edi_energy::AnyMessage::Utilmd(msg) = edi else {
+            unreachable!()
+        };
+        refs.push(serde_json::json!({
+            "document":msg.bgm().unwrap().document_id,"transaction":msg.transactions()[0].vorgangsnummer(),
+            "sender":{"id":OWN_MP_ID,"role":"NB"},"receiver":{"id":PARTNER_MP_ID,"role":"NB"},
+            "direction":"inbound","pruefidentifikator":"55238"
+        }));
+    }
+    let deadlines = vnb.store.as_deadline_store().due_now(100).await.unwrap();
+    let expected = mako_fristen::antwort::antwort_deadline(55238, received_at).unwrap();
+    let deadlines: Vec<_> = deadlines
+        .deadlines
+        .iter()
+        .filter(|d| d.label() == mako_emob::modellwechsel::ANMELDUNG_WINDOW_LABEL)
+        .map(mako_engine::deadline::Deadline::due_at)
+        .collect();
+    assert_eq!(deadlines, [expected, expected]);
+    let mut answer = serde_json::json!({"malo_id":MALO,"code":"A99","codelist":"E_0513","explanation":"Invalid registration"});
+    assert!(matches!(
+        dispatch_command(&vnb, Akteur::System, "emob.registration.answer", &answer).await,
+        Err(DispatchError::MarketReferenceMismatch {
+            ambiguous: true,
+            ..
+        })
+    ));
+    answer["market_reference"] = refs[0].clone();
+    let decide = |day| {
+        als(
+            Akteur::System,
+            super::emob::answer::<EmobAnmeldungWorkflow>(
+                &vnb,
+                &answer,
+                mako_emob::modellwechsel::ANMELDUNG,
+                WORKFLOW,
+                day,
+            ),
+        )
+    };
+    let cutoff = mako_pruefung::emob::codes::A99_NUTZUNGSMOEGLICHKEIT_ENDE;
+    assert!(matches!(
+        decide(cutoff).await,
+        Err(DispatchError::InvalidPayload(_))
+    ));
+    decide(cutoff.previous_day().unwrap()).await.unwrap();
+    let replies = outbox_messages(&vnb, "UTILMD").await;
+    assert_eq!(replies.len(), 1);
+    let rendered =
+        crate::edifact_renderer::render_to_wire_bytes(&replies[0], &vnb.parties).unwrap();
+    let wire = String::from_utf8(rendered.bytes.to_vec()).unwrap();
+    assert!(
+        !wire.contains("LOC+Z16"),
+        "a refusal matches on the original IDE even without a location: {wire}"
+    );
+    let tn = refs[0]["transaction"].as_str().unwrap();
+    assert!(
+        wire.contains(&format!("RFF+TN:{tn}'")) && wire.contains("A99:E_0513"),
+        "{wire}"
+    );
+    for wrong in [
+        wire.replace(tn, "UNKNOWN"),
+        wire.replace(PARTNER_MP_ID, "4012345000023"),
+    ] {
+        let msg = edi_energy::parse(wrong.as_bytes()).unwrap();
+        assert!(matches!(
+            ingest(&lpb)
+                .dispatch(&msg, WORKFLOW, 55239, received_at)
+                .await
+                .unwrap(),
+            IngestOutcome::Skipped { .. }
+        ));
+    }
+    let msg = edi_energy::parse(wire.as_bytes()).unwrap();
+    let result = ingest(&lpb)
+        .dispatch(&msg, WORKFLOW, 55239, received_at)
+        .await
+        .unwrap();
+    let IngestOutcome::Dispatched { process_id, .. } = result else {
+        panic!("reply must match its original: {result:?}")
+    };
+    assert!(originals.contains(&process_id));
+    assert_modell_2_redelivery(
+        &lpb,
+        wire.as_bytes(),
+        55239,
+        process_id,
+        received_at + time::Duration::days(2),
+    )
+    .await;
+    let changed = wire.replace("Invalid registration", "A different explanation");
+    assert_ne!(changed, wire);
+    assert!(
+        ingest(&lpb)
+            .dispatch(
+                &edi_energy::parse(changed.as_bytes()).unwrap(),
+                WORKFLOW,
+                55239,
+                received_at + time::Duration::days(2)
+            )
+            .await
+            .is_err()
+    );
+    let completions = outbox_messages(&lpb, "ProcessCompleted").await;
+    assert_eq!(completions.len(), 1);
+    let notice = crate::erp_adapter::erp_event(&completions[0])
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        notice.occurred_at, received_at,
+        "the first answer settles the case"
+    );
+    assert_eq!(notice.payload["outcome"], "rejected");
+    assert_eq!(notice.payload["answer_context"], "expected");
+    let mut outbound = refs[0].clone();
+    outbound["direction"] = "outbound".into();
+    assert_eq!(notice.payload["market_reference"], outbound);
+    let opened = outbox_messages(&vnb, "ProcessInitiated").await;
+    assert_eq!(opened.len(), 2);
+    for entry in opened {
+        let erp = crate::erp_adapter::erp_event(&entry).unwrap().unwrap();
+        assert_eq!(erp.occurred_at, received_at);
+        let wire = crate::erp_adapter::cloud_event_json(erp).unwrap();
+        let event = marktd::events::forward(serde_json::from_value(wire).unwrap(), &vnb.tenant);
+        assert!(refs.contains(&event.data["market_reference"]));
+        assert_eq!(event.data["answer_context"], "owed");
+        assert_eq!(event.extensions.marktrole.as_deref(), Some("NB"));
+    }
+    let supplied = serde_json::json!({"malo_id":MALO,"nb_mp_id":PARTNER_MP_ID,"lieferstatus":"Beliefert","updated_at":"2026-10-01T00:00:00Z","version":1,"zuordnungen":[{"lf_mp_id":OWN_MP_ID,"status":"Aktiv","prozent":"100","zuordnungsbeginn":"2025-01-01"}]});
+    let router = axum::Router::new()
+        .route("/api/v1/versorgung/{malo_id}", axum::routing::get(move || async { axum::Json(supplied) }))
+        .route("/api/v1/nb-contracts/by-malo/{id}", axum::routing::get(|| async { axum::Json(serde_json::json!({
+            "malo_id":MALO,"nb_mp_id":PARTNER_MP_ID,"netznutzer_mp_id":"9900000000002","contract_id":"network-contract","netznutzer_typ":"LETZTVERBRAUCHER","netzebene":"NS","bilanzierungsmethode":"RLM"
+        })) }));
+    let listen = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listen.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listen, router).await.unwrap() });
+    vnb.marktd_client = Some(Arc::new(mako_markt::marktd_client::MarktdClient::new(
+        format!("http://{addr}"),
+        secrecy::SecretString::from("test"),
+        reqwest::Client::new(),
+    )));
+    let registration = &refs[1];
+    let request = serde_json::json!({"malo_id":MALO,"effective_date":date.to_string(),"recipient_mp_id":OWN_MP_ID,"registration":registration});
+    dispatch_command(
+        &vnb,
+        Akteur::System,
+        "emob.assignment-end.request",
+        &request,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        dispatch_command(
+            &vnb,
+            Akteur::System,
+            "emob.assignment-end.request",
+            &request
+        )
+        .await,
+        Err(DispatchError::DuplicateProcess { .. })
+    ));
+    let request = serde_json::json!({"malo_id":MALO,"effective_date":date.to_string(),"recipient_mp_id":PARTNER_MP_ID,"ngz":MELO_ID});
+    dispatch_command(
+        &lpb,
+        Akteur::System,
+        "emob.deregistration.request",
+        &request,
+    )
+    .await
+    .unwrap();
+    let mut lf = state_for(&["LF"]).await;
+    lf.parties = Arc::new(
+        crate::party_registry::MpIdRegistry::from_config(&[crate::config::PartyConfig {
+            roles: vec!["LF".into()],
+            mp_id: OWN_MP_ID.into(),
+            primary: true,
+            agency: None,
+            as4: None,
+        }])
+        .unwrap(),
+    );
+    async fn relay(
+        sender: &CommandsApiState,
+        receiver: &CommandsApiState,
+        pid: u32,
+        workflow: &str,
+    ) -> IngestOutcome {
+        let messages = outbox_messages(sender, "UTILMD").await;
+        let entry = messages.iter().find(|e| e.payload["pid"] == pid).unwrap();
+        let wire = crate::edifact_renderer::render_to_wire_bytes(entry, &sender.parties).unwrap();
+        let msg = edi_energy::parse(&wire.bytes).unwrap();
+        ingest(receiver)
+            .dispatch(&msg, workflow, pid, time::OffsetDateTime::now_utc())
+            .await
+            .unwrap()
+    }
+    const END: &str = mako_emob::EmobZuordnungsendeWorkflow::WORKFLOW_NAME;
+    const DEREG: &str = mako_emob::EmobAbmeldungWorkflow::WORKFLOW_NAME;
+    assert!(matches!(
+        relay(&vnb, &lf, 55240, END).await,
+        IngestOutcome::Spawned { .. }
+    ));
+    let confirmation = serde_json::json!({"malo_id":MALO,"code":"A01","codelist":"E_0511"});
+    dispatch_command(
+        &lf,
+        Akteur::System,
+        "emob.assignment-end.answer",
+        &confirmation,
+    )
+    .await
+    .unwrap();
+    let mut decision = serde_json::json!({"malo_id":MALO,"market_reference":refs[1],"codelist":"E_0510","code":"A02","ngz":MELO_ID,
+        "metering":{"msb_mp_id":"9900000000002","msb_role":"Z39","obis":"1-0:1.9.0","nb_purpose":"V01","lf_purpose":"V02","tso_purpose":"V11"}});
+    assert!(
+        dispatch_command(&vnb, Akteur::System, "emob.registration.answer", &decision)
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        relay(&lf, &vnb, 55241, END).await,
+        IngestOutcome::Dispatched { .. }
+    ));
+    decision["code"] = "A01".into();
+    assert!(
+        dispatch_command(&vnb, Akteur::System, "emob.registration.answer", &decision)
+            .await
+            .is_err()
+    );
+    decision["code"] = "A02".into();
+    dispatch_command(&vnb, Akteur::System, "emob.registration.answer", &decision)
+        .await
+        .unwrap();
+    assert!(matches!(
+        relay(&lpb, &vnb, 55242, DEREG).await,
+        IngestOutcome::Spawned { .. }
+    ));
+    dispatch_command(
+        &vnb,
+        Akteur::System,
+        "emob.deregistration.answer",
+        &serde_json::json!({"malo_id":MALO,"code":"A01","codelist":"E_0512"}),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        relay(&vnb, &lpb, 55243, DEREG).await,
+        IngestOutcome::Dispatched { .. }
+    ));
+    task.abort();
+}
+
+#[tokio::test]
+async fn assignment_confirmation_requires_the_addressed_order_and_its_own_scheduled_date() {
+    use crate::ingest_dispatcher::IngestOutcome;
+    for (request, answer, role, nb, location, original, fixture) in [
+        (
+            55_042,
+            55_043,
+            "MSB",
+            "9900357000004",
+            "DE00056266802AO6G56M11SN51G21M24S",
+            "REF55043",
+            include_str!(
+                "../../../../../crates/edi-energy/tests/fixtures/utilmd/valid/beispiel_55043_bestaetigung_anmeldung_msb.edi"
+            ),
+        ),
+        (
+            44_042,
+            44_043,
+            "GMSB",
+            "9807317000007",
+            "DE0000011000000000000000012345678",
+            "REF44043",
+            include_str!(
+                "../../../../../crates/edi-energy/tests/fixtures/utilmd/valid/beispiel_44043_bestaetigung_anmeldung_msb_gas.edi"
+            ),
+        ),
+    ] {
+        let state = ersteinbau_party("4012345000023", role).await;
+        let command = serde_json::json!({"pid":request, "melo_id":location, "process_date":"20260930", "receiver_mp_id":nb});
+        let DispatchOutcome::Spawned { process_id } = dispatch_command(
+            &state,
+            mako_engine::envelope::Akteur::System,
+            "wim.geraetewechsel.beauftragen",
+            &command,
+        )
+        .await
+        .unwrap() else {
+            panic!("assignment order")
+        };
+        let orders = outbox(&state, "UTILMD").await;
+        let transaction = orders[0].1["vorgangsnummer"].as_str().unwrap();
+        let correct = fixture.replace(
+            &format!("RFF+TN:{original}'"),
+            &format!("RFF+TN:{transaction}'"),
+        );
+        let dispatcher = ingest(&state).with_mp_id_registry(state.parties.clone());
+        let received_at = time::macros::datetime!(2026-10-01 12:00 UTC);
+        let date = correct
+            .lines()
+            .find(|line| line.starts_with("DTM+76:"))
+            .unwrap();
+        for wrong in [
+            fixture.to_owned(),
+            correct.replace(date, ""),
+            correct.replace(date, "DTM+76:20261001:102'"),
+            correct.replace(date, &format!("{date}\n{date}")),
+        ] {
+            let msg = edi_energy::parse(wrong.as_bytes()).unwrap();
+            let result = dispatcher
+                .dispatch(&msg, mako_wim::WORKFLOW_NAME, answer, received_at)
+                .await;
+            assert!(
+                matches!(result, Err(_) | Ok(IngestOutcome::Skipped { .. })),
+                "{result:?}"
+            );
+        }
+        let msg = edi_energy::parse(correct.as_bytes()).unwrap();
+        assert!(
+            matches!(dispatcher.dispatch(&msg, mako_wim::WORKFLOW_NAME, answer, received_at).await.unwrap(),
+            IngestOutcome::Dispatched {process_id: id, ..} if id == process_id)
+        );
+    }
+}
+
+/// fristen-and-deadlines/SR-035. An addressed gMSB instruction starts the obligation and only the incumbent’s receipt settles it.
+#[tokio::test]
+async fn the_gmsb_instruction_is_settled_by_the_incumbents_receipt() {
+    use crate::{as4_evidence::As4Evidence, ingest_dispatcher::IngestReceipt};
+    use edi_energy::EdiEnergyMessage as _;
+    use mako_engine::{deadline::DeadlineStore as _, process::Process};
+    use mako_wim::commissioning::{CommissioningState, WORKFLOW_NAME, WimCommissioningWorkflow};
+
+    let strom = include_str!(
+        "../../../../../crates/edi-energy/tests/fixtures/utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi"
+    );
+    let gas = include_str!(
+        "../../../../../crates/edi-energy/tests/fixtures/utilmd/valid/gmsb_verpflichtungsanfrage_g12.edi"
+    );
+    for (incoming, sector, role, own, msba, source) in [
+        (55168, "strom", "MSB", OWN_MP_ID, PARTNER_MP_ID, strom),
+        (44168, "gas", "GMSB", GAS_OWN_MP_ID, GAS_PARTNER_MP_ID, gas),
+    ] {
+        for pid in [35001, 17009] {
+            let mut gmsb = ersteinbau_party(own, role).await;
+            let mut incumbent = ersteinbau_party(msba, role).await;
+            incumbent.store = gmsb.store.clone();
+            incumbent.tenant_id = gmsb.tenant_id;
+            let (client, _, server) =
+                serve_ersteinbau_supply(ersteinbau_supply_record(), msba).await;
+            gmsb.marktd_client = Some(client);
+            let source = source.replace("BGM+E01+", "BGM+Z40+");
+            let instruction = edi_energy::parse(source.as_bytes()).unwrap();
+            let dispatcher = ingest(&gmsb).with_mp_id_registry(gmsb.parties.clone());
+            let at = time::macros::datetime!(2027-03-19 10:00 UTC);
+            let result = dispatcher
+                .dispatch(&instruction, mako_wim::WORKFLOW_NAME, incoming, at)
+                .await
+                .unwrap();
+            let IngestOutcome::Spawned {
+                process_id: parent,
+                workflow_name: WORKFLOW_NAME,
+            } = result
+            else {
+                panic!(
+                    "expected a validated gMSB instruction: {result:?} {:?}",
+                    crate::adapters::ahb_verdict(&instruction)
+                );
+            };
+            let identity = find_correlated_identity(&gmsb, MELO_ID, WORKFLOW_NAME, Some(parent))
+                .await
+                .unwrap();
+            let process =
+                Process::<WimCommissioningWorkflow, _>::from_identity(gmsb.store.clone(), identity);
+            let d = gmsb
+                .store
+                .as_deadline_store()
+                .for_stream(&mako_engine::ids::StreamId::for_process(
+                    gmsb.tenant_id,
+                    &parent,
+                ))
+                .await
+                .unwrap();
+            let d: Vec<_> = d
+                .iter()
+                .filter(|d| d.label() == mako_wim::commissioning::WINDOW_LABEL)
+                .collect();
+            assert_eq!(d.len(), 1);
+            assert_eq!(
+                d[0].due_at(),
+                mako_fristen::end_of_day_berlin(time::macros::date!(2027 - 03 - 25))
+            );
+            let (name, body) = if pid == 35001 {
+                (
+                    "wim.preisanfrage.anfragen",
+                    serde_json::json!({
+                        "pid":pid,"melo_id":MELO_ID,"empfaenger_mp_id":msba,
+                        "takeover":{"commissioning_process_id":parent,"transfer_date":"2027-04-02","contact":"Service","contact_address":"msb@example.org","sector":sector}
+                    }),
+                )
+            } else {
+                (
+                    "wim.geraetewechselabsicht.anzeigen",
+                    serde_json::json!({
+                        "commissioning_process_id":parent,"melo_id":MELO_ID,"msba_mp_id":msba,
+                        "geraetewechseltermin":"2027-04-02","umfang":"Z58","sparte":sector,
+                        "geraete":[{"geraeteart":"ZD4","geraetenummern":["1ESY1161234567"]}]
+                    }),
+                )
+            };
+            let result = dispatch_command(&gmsb, Akteur::System, name, &body)
+                .await
+                .unwrap();
+            let DispatchOutcome::Spawned { process_id: child } = result else {
+                panic!("expected equipment process")
+            };
+            assert!(matches!(
+                process.state().await.unwrap(),
+                CommissioningState::Open(_)
+            ));
+            let m = gmsb
+                .store
+                .pending_now(100)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|m| m.process_id == child && m.payload["pid"] == pid)
+                .unwrap();
+            let ledger = As4Evidence::new((*gmsb.store).clone(), gmsb.tenant_id);
+            let (owner, bound_pid) = ledger.delivery_owner(&m).unwrap().unwrap();
+            assert_eq!((owner, bound_pid), (child, pid));
+            let rendered =
+                crate::edifact_renderer::render_to_wire_bytes(&m, &gmsb.parties).unwrap();
+            let msg = edi_energy::parse(&rendered.bytes).unwrap();
+            let key = As4Evidence::local_receipt_key(m.message_id);
+            let target = if pid == 35001 {
+                mako_wim::preisanfrage::WORKFLOW_NAME
+            } else {
+                mako_wim::geraeteubernahme::WORKFLOW_NAME
+            };
+            let result = ingest(&incumbent)
+                .with_mp_id_registry(incumbent.parties.clone())
+                .dispatch_with_receipt(&msg, target, pid, at, Some(IngestReceipt::Local(&key)))
+                .await
+                .unwrap();
+            assert!(
+                matches!(result, IngestOutcome::Spawned { .. }),
+                "{result:?}"
+            );
+            for _ in 0..2 {
+                ledger
+                    .record_local_delivery(&m, owner, pid, msg.message_ref(), own)
+                    .await
+                    .unwrap();
+            }
+            assert!(
+                matches!(process.state().await.unwrap(),CommissioningState::Started {child:id,request,received_at,..} if id == child && request.pid == pid && received_at == at)
+            );
+            server.abort();
+        }
+    }
+}
+
+#[tokio::test]
+async fn elected_billing_offer_uses_the_accepted_assignment_receipt() {
+    use crate::ingest_dispatcher::{IngestOutcome, IngestReceipt};
+    use mako_engine::deadline::DeadlineStore as _;
+    use mako_engine::event_store::EventStore as _;
+    let msb = "4012345000023";
+    let nb = "9907317000007";
+    let lf = "9900357000004";
+    let malo = "51238696012";
+    let state = ersteinbau_party(msb, "MSB").await;
+    let receiver = ingest(&state).with_mp_id_registry(state.parties.clone());
+    let received_at = time::macros::datetime!(2026-10-25 23:10 UTC);
+    let order = format!(
+        "UNH+1+ORDERS:D:09B:UN:1.4c'BGM+Z92+ASSIGN1'DTM+137:202610250900?+00:303'DTM+203:202610312300?+00:303'IMD++Z14+Z07'RFF+Z13:17134'NAD+MS+{nb}::293'NAD+MR+{msb}::9'NAD+DP'LOC+172+{malo}'NAD+SU+{lf}::293'RFF+Z18:{malo}'LIN+1+Z54'PIA+5+9991000000078:Z11+:V01:Z16+:V14:Z16+:V14:Z16'LIN+2+Z19'PIA+5+9991000000078:Z11'RFF+Z19:DE00056266802AO6G56M11SN51G21M24S'UNS+S'UNT+19+1'"
+    );
+    let msg = edi_energy::parse(order.as_bytes()).unwrap();
+    let outcome = receiver
+        .dispatch_with_receipt(
+            &msg,
+            mako_gpke::konfiguration_aenderung::WORKFLOW_NAME,
+            17134,
+            received_at,
+            Some(IngestReceipt::Rest("rest:billing-test:0")),
+        )
+        .await
+        .unwrap();
+    let IngestOutcome::Spawned {
+        process_id: assignment,
+        ..
+    } = outcome
+    else {
+        panic!("17134 assignment: {outcome:?}");
+    };
+    let parent = state
+        .store
+        .load(&mako_engine::ids::StreamId::for_process(
+            state.tenant_id,
+            &assignment,
+        ))
+        .await
+        .unwrap();
+    let election_id = ProcessId::from_uuid(parent[0].event_id.as_uuid());
+    let stream = mako_engine::ids::StreamId::for_process(state.tenant_id, &election_id);
+    assert!(
+        state
+            .store
+            .as_deadline_store()
+            .for_stream(&stream)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        dispatch_command(
+            &state,
+            mako_engine::envelope::Akteur::System,
+            "wim.billing-offer.elect",
+            &serde_json::json!({"assignment_id":assignment,"eligibility_reference":" "})
+        )
+        .await
+        .is_err()
+    );
+    assert!(state.store.load(&stream).await.unwrap().is_empty());
+    let request = serde_json::json!({"assignment_id":assignment,"eligibility_reference":"meter-contract-review/57"});
+    let elect = || {
+        dispatch_command(
+            &state,
+            mako_engine::envelope::Akteur::System,
+            "wim.billing-offer.elect",
+            &request,
+        )
+    };
+    let result = elect().await.unwrap_or_else(|e| {
+        panic!(
+            "election: {e:?}, parent: {:?}",
+            parent.iter().map(|e| &e.payload).collect::<Vec<_>>()
+        )
+    });
+    let DispatchOutcome::Spawned { process_id } = result else {
+        panic!("first election")
+    };
+    assert!(
+        matches!(elect().await.unwrap(), DispatchOutcome::Dispatched { process_id: id } if id == process_id)
+    );
+    let stream = mako_engine::ids::StreamId::for_process(state.tenant_id, &process_id);
+    let deadlines = state
+        .store
+        .as_deadline_store()
+        .for_stream(&stream)
+        .await
+        .unwrap();
+    assert_eq!(deadlines.len(), 1);
+    assert_eq!(
+        deadlines[0].due_at(),
+        mako_fristen::end_of_day_berlin(time::macros::date!(2026 - 10 - 29))
+    );
+    let identity = mako_engine::ids::ProcessIdentity::new(
+        process_id,
+        state.tenant_id,
+        deadlines[0].workflow_id().clone(),
+    );
+    let offer = mako_engine::process::Process::<WimPreisanfrageWorkflow, _>::from_identity(
+        state.store.clone(),
+        identity,
+    );
+    offer
+        .run_timeout(&deadlines[0], mako_engine::process::RunOptions::system())
+        .await
+        .unwrap();
+    assert!(matches!(
+        offer.state().await.unwrap(),
+        mako_wim::preisanfrage::PreisanfrageState::FristAbgelaufen { .. }
+    ));
+    let wire = format!(
+        "UNH+Q1+QUOTES:D:10A:UN:1.3c'BGM+Z29+OFFER1'DTM+137:202610271200?+00:303'DTM+203:202610312300?+00:303'IMD++Z33'RFF+Z13:15002'NAD+MS+{msb}::9'CTA+IC+:Service'COM+service@example.org:EM'NAD+MR+{lf}::293'NAD+DP'LOC+172+{malo}'LIN+1++4-02-0-001:Z09'PRI+CAL::::1:H87'UNS+S'UNT+16+Q1'"
+    );
+    for (body, valid) in [
+        (wire.replace(lf, nb), false),
+        (wire.clone(), true),
+        (wire.clone(), false),
+    ] {
+        let issued = dispatch_command(
+            &state,
+            mako_engine::envelope::Akteur::System,
+            "wim.billing-offer.issue",
+            &serde_json::json!({"assignment_id":assignment,"message":body}),
+        )
+        .await;
+        assert_eq!(issued.is_ok(), valid, "{issued:?}");
+    }
+    use mako_engine::workflow::Workflow as _;
+    assert!(
+        WimPreisanfrageWorkflow::on_deadline(&deadlines[0], &offer.state().await.unwrap())
+            .is_none()
+    );
+    let pending = state.store.pending_now(30).await.unwrap();
+    let sent: Vec<_> = pending
+        .iter()
+        .filter(|m| m.message_type.as_ref() == "QUOTES")
+        .collect();
+    assert_eq!(sent.len(), 1);
+    let rendered = crate::edifact_renderer::render_to_wire_bytes(sent[0], &state.parties).unwrap();
+    assert!(
+        String::from_utf8(rendered.bytes.to_vec())
+            .unwrap()
+            .contains(&wire)
+    );
+}
+
+/// 55169 identifies the assignment in SEQ+Z18, WiM Teil 1 2.4.2 step 4, pp. 34–35.
+#[tokio::test]
+async fn the_55169_assignment_decides_whether_the_gmsb_owes_an_equipment_start() {
+    use edi_energy::EdiEnergyMessage as _;
+    use mako_engine::{
+        deadline::DeadlineStore as _,
+        payload::{Stammdaten, StammdatenBlock, StammdatenLokation, StammdatenSegment},
+    };
+    for (pid, own, role, source, answer, own_qualifiers, continued) in [
+        (
+            55168,
+            OWN_MP_ID,
+            "MSB",
+            include_str!(
+                "../../../../../crates/edi-energy/tests/fixtures/utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi"
+            ),
+            include_str!(
+                "../../../../../crates/edi-energy/tests/fixtures/utilmd/valid/gmsb_selbstuebernahme_s22.edi"
+            ),
+            "9900357000004::Z39:Z19",
+            "9905550000005::Z40:Z20",
+        ),
+        (
+            44168,
+            GAS_OWN_MP_ID,
+            "GMSB",
+            include_str!(
+                "../../../../../crates/edi-energy/tests/fixtures/utilmd/valid/gmsb_verpflichtungsanfrage_g12.edi"
+            ),
+            include_str!(
+                "../../../../../crates/edi-energy/tests/fixtures/utilmd/valid/gmsb_selbstuebernahme_g12.edi"
+            ),
+            "9807317000007::Z19",
+            "9870112700007::Z20",
+        ),
+    ] {
+        for own_assignment in [true, false] {
+            let gmsb = ersteinbau_party(own, role).await;
+            let source = edi_energy::parse(source.as_bytes()).unwrap();
+            let receiver = ingest(&gmsb).with_mp_id_registry(gmsb.parties.clone());
+            let at = time::macros::datetime!(2027-03-19 10:00 UTC);
+            let result = receiver
+                .dispatch(&source, mako_wim::WORKFLOW_NAME, pid, at)
+                .await
+                .unwrap();
+            let IngestOutcome::Spawned { process_id, .. } = result else {
+                panic!("expected E01 receipt: {result:?}")
+            };
+            // A Marktlokation in the same document can have a different MSB.
+            let (before_melo, melo_block) = answer.split_once("SEQ+Z18'").unwrap();
+            let assignment = if own_assignment {
+                own_qualifiers
+            } else {
+                continued
+            };
+            let melo_block = melo_block.replacen(own_qualifiers, assignment, 1);
+            let answer = format!("{before_melo}SEQ+Z18'{melo_block}");
+            let answer = edi_energy::parse(answer.as_bytes()).unwrap();
+            let mut master = Stammdaten::default();
+            for seg in answer
+                .segments()
+                .iter()
+                .skip_while(|s| s.tag != "LOC")
+                .take_while(|s| s.tag != "UNT")
+            {
+                match seg.tag.as_ref() {
+                    "LOC" => master.lokationen.push(StammdatenLokation {
+                        qualifier: seg.element_str(0).unwrap().to_string(),
+                        id: seg.element_str(1).unwrap().to_string(),
+                        zeitraum_id: None,
+                    }),
+                    "SEQ" => master.bloecke.push(StammdatenBlock {
+                        seq: seg.element_str(0).unwrap().into(),
+                        zeitraum_id: None,
+                        segmente: vec![],
+                    }),
+                    "RFF" if matches!(seg.component_str(0, 0), Some("Z13" | "TN")) => {}
+                    _ => {
+                        let part = StammdatenSegment {
+                            tag: seg.tag.to_string(),
+                            elemente: seg
+                                .elements
+                                .iter()
+                                .map(|el| {
+                                    (0..)
+                                        .map_while(|i| el.get_component(i).map(str::to_owned))
+                                        .collect()
+                                })
+                                .collect(),
+                        };
+                        if seg.tag == "NAD" || !master.sg12.is_empty() {
+                            master.sg12.push(part);
+                        } else if let Some(block) = master.bloecke.last_mut() {
+                            block.segmente.push(part);
+                        } else {
+                            master.sg6.push(part);
+                        }
+                    }
+                }
+            }
+            let result = dispatch_command(
+                &gmsb,
+                Akteur::System,
+                "wim.geraetewechsel.bestaetigen",
+                &serde_json::json!({"melo_id":MELO_ID,"stammdaten":master}),
+            )
+            .await;
+            assert!(result.is_ok(), "{result:?}");
+            let stream = mako_engine::ids::StreamId::for_process(gmsb.tenant_id, &process_id);
+            let deadlines = gmsb
+                .store
+                .as_deadline_store()
+                .for_stream(&stream)
+                .await
+                .unwrap();
+            assert_eq!(
+                deadlines
+                    .iter()
+                    .any(|d| d.label() == mako_wim::commissioning::WINDOW_LABEL
+                        && d.due_at()
+                            == mako_fristen::end_of_day_berlin(time::macros::date!(
+                                2027 - 03 - 25
+                            ))),
+                own_assignment
+            );
+        }
+    }
+}
+
+/// fristen-and-deadlines/SR-028: the NB's IDE identifies the original DTM+76 on each MeLo inquiry.
+#[tokio::test]
+async fn each_verpflichtungsanfrage_keeps_its_own_receipt_and_assignment_end() {
+    let state = ersteinbau_party(OWN_MP_ID, "MSB").await;
+    let receiver = ingest(&state).with_mp_id_registry(state.parties.clone());
+    let source = include_str!(
+        "../../../../../crates/edi-energy/tests/fixtures/utilmd/valid/gmsb_verpflichtungsanfrage_s22.edi"
+    );
+    let receipt = time::macros::datetime!(2027-03-30 10:00 UTC);
+    let read = |reference: &str, date: &str| {
+        let wire = source
+            .replace("VORGANG0001", reference)
+            .replace("202704012200", date);
+        edi_energy::parse(wire.as_bytes()).unwrap()
+    };
+    let mut cases = Vec::new();
+    for (id, instant, date) in [
+        (
+            "INQUIRY-1",
+            "202704012200",
+            time::macros::date!(2027 - 04 - 02),
+        ),
+        (
+            "INQUIRY-2",
+            "202704082200",
+            time::macros::date!(2027 - 04 - 09),
+        ),
+    ] {
+        let result = receiver
+            .dispatch(&read(id, instant), mako_wim::WORKFLOW_NAME, 55168, receipt)
+            .await
+            .unwrap();
+        let IngestOutcome::Spawned { process_id, .. } = result else {
+            panic!("{result:?}")
+        };
+        cases.push((id, instant, date, process_id));
+    }
+    assert!(
+        receiver
+            .dispatch(
+                &read("INQUIRY-1", "202704082200"),
+                mako_wim::WORKFLOW_NAME,
+                55168,
+                receipt
+            )
+            .await
+            .is_err()
+    );
+    let notifications = state.store.pending_now(100).await.unwrap();
+    let notifications = notifications
+        .iter()
+        .filter(|o| o.message_type.as_ref() == "ProcessInitiated")
+        .collect::<Vec<_>>();
+    assert_eq!(notifications.len(), 2);
+    for &(id, _, date, process) in &cases {
+        let message = notifications
+            .iter()
+            .find(|m| m.process_id == process)
+            .unwrap();
+        let event = crate::erp_adapter::erp_event(message).unwrap().unwrap();
+        let wire = crate::erp_adapter::cloud_event_json(event).unwrap();
+        let event = marktd::events::forward(serde_json::from_value(wire).unwrap(), &state.tenant);
+        let wire = serde_json::to_value(event).unwrap();
+        let request = processd::msb_module::MsbWechselPayload::parse(&wire).unwrap();
+        assert_eq!(request.received_at, receipt);
+        assert_eq!(request.prozessdatum, Some(date));
+        assert_eq!(wire["data"]["vorgangsnummer"], id);
+        assert_eq!(request.process_id.to_string(), process.to_string());
+        assert_eq!(request.melo_id, MELO_ID);
+    }
+    let reject =
+        |process| serde_json::json!({"melo_id":MELO_ID,"process_id":process,"antwortcode":"E17"});
+    assert!(
+        dispatch_command(
+            &state,
+            Akteur::System,
+            "wim.geraetewechsel.ablehnen",
+            &reject(mako_engine::ids::ProcessId::new())
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        dispatch_command(
+            &state,
+            Akteur::System,
+            "wim.geraetewechsel.ablehnen",
+            &serde_json::json!({"melo_id":MELO_ID,"antwortcode":"E17"})
+        )
+        .await
+        .is_err()
+    );
+    dispatch_command(
+        &state,
+        Akteur::System,
+        "wim.geraetewechsel.ablehnen",
+        &reject(cases[0].3),
+    )
+    .await
+    .unwrap();
+    let responses = state.store.pending_now(100).await.unwrap();
+    let answers = responses
+        .iter()
+        .filter(|m| m.message_type.as_ref() == "UTILMD")
+        .collect::<Vec<_>>();
+    assert_eq!(answers.len(), 1);
+    let output = crate::edifact_renderer::render_to_wire_bytes(answers[0], &state.parties).unwrap();
+    let wire = String::from_utf8(output.bytes.to_vec()).unwrap();
+    assert!(
+        wire.contains("RFF+TN:INQUIRY-1'") && wire.contains("RFF+Z13:55170'"),
+        "{wire}"
+    );
+}
+
+/// GPKE Teil 2 chapters 2.4.2.3–5 step 8 uses the NB's first ÜZ and each actual Tranche.
+#[tokio::test]
+async fn generation_assignment_queues_each_frozen_incumbent_after_the_addressed_answer() {
+    use crate::{as4_evidence::As4Evidence, ingest_dispatcher::IngestReceipt};
+    use edi_energy::EdiEnergyMessage as _;
+    use mako_gpke::generation_assignment::WORKFLOW_NAME;
+    let mut nb = ersteinbau_party(OWN_MP_ID, "NB").await;
+    let mut lfn = ersteinbau_party(PARTNER_MP_ID, "LF").await;
+    lfn.store = nb.store.clone();
+    lfn.tenant_id = nb.tenant_id;
+    let prior = "9900204000001";
+    let supply = serde_json::json!({"malo_id":"51238696781","nb_mp_id":OWN_MP_ID,"lieferstatus":"Beliefert","updated_at":"2026-10-01T00:00:00Z","version":1,"zuordnungen":[{"lf_mp_id":prior,"tranche_id":"51238696012","status":"Aktiv","prozent":"50","zuordnungsbeginn":"2025-01-01"},{"lf_mp_id":prior,"tranche_id":"51111111111","status":"Aktiv","prozent":"50","zuordnungsbeginn":"2025-01-01"}]});
+    let (client, records, server) = serve_ersteinbau_supply(supply, PARTNER_MP_ID).await;
+    nb.marktd_client = Some(client);
+    let source = profile_skeleton(55_607, OWN_MP_ID, PARTNER_MP_ID);
+    let (_, source) = source.split_once("UNH").unwrap();
+    let (source, _) = source.split_once("UNZ").unwrap();
+    let wire = format!("UNH{source}").replace("+ZW8'", "+ZW9'");
+    let body = serde_json::json!({"nachricht":wire,"notice_reason":"ZG6"});
+    let announce = "gpke.generation-assignment.announce";
+    let result = dispatch_command(&nb, Akteur::System, announce, &body)
+        .await
+        .unwrap();
+    let DispatchOutcome::Spawned { process_id } = result else {
+        panic!("55607 opens the NB case")
+    };
+    assert!(
+        matches!(dispatch_command(&nb,Akteur::System,announce,&body).await.unwrap(),DispatchOutcome::Dispatched{process_id:id} if id==process_id)
+    );
+    records.write().unwrap()["zuordnungen"] = serde_json::json!([]);
+    let first = nb
+        .store
+        .pending_now(100)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|m| m.process_id == process_id && m.payload["pid"] == 55_607)
+        .unwrap();
+    let sent = crate::edifact_renderer::render_to_wire_bytes(&first, &nb.parties).unwrap();
+    let sent = edi_energy::parse(&sent.bytes).unwrap();
+    let ledger = As4Evidence::new((*nb.store).clone(), nb.tenant_id);
+    let at = time::macros::datetime!(2026-10-01 09:00 UTC);
+    let local = As4Evidence::local_receipt_key(first.message_id);
+    let dispatcher = ingest(&lfn).with_mp_id_registry(lfn.parties.clone());
+    let result = dispatcher
+        .dispatch_with_receipt(
+            &sent,
+            mako_gpke::ankuendigung_zuordnung_lf::WORKFLOW_NAME,
+            55_607,
+            at,
+            Some(IngestReceipt::Local(&local)),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(result, IngestOutcome::Spawned { .. }));
+    for _ in 0..2 {
+        ledger
+            .record_local_delivery(&first, process_id, 55_607, sent.message_ref(), OWN_MP_ID)
+            .await
+            .unwrap();
+    }
+    let reply = profile_skeleton(55_608, PARTNER_MP_ID, OWN_MP_ID)
+        .replace("+ZW8'", "+ZW9'")
+        .replace("X:E_0603", "A01:E_0604")
+        .replace("RFF+TN:REF55608", "RFF+TN:VORGANG0001")
+        .replace("CAV+ZV4:::1'", "CAV+ZV4:::11XBK-EEG------Q'");
+    let inbound = ingest(&nb).with_mp_id_registry(nb.parties.clone());
+    let wrong = edi_energy::parse(reply.replace("TN:VORGANG0001", "TN:OTHER").as_bytes()).unwrap();
+    assert!(matches!(
+        inbound.dispatch(&wrong, WORKFLOW_NAME, 55_608, at).await,
+        Ok(IngestOutcome::Skipped { .. }) | Err(_)
+    ));
+    let msg = edi_energy::parse(reply.as_bytes()).unwrap();
+    let result = inbound
+        .dispatch(&msg, WORKFLOW_NAME, 55_608, at + time::Duration::minutes(1))
+        .await
+        .unwrap();
+    assert!(
+        matches!(result,IngestOutcome::Dispatched{process_id:id,..} if id==process_id),
+        "{result:?}"
+    );
+    let out = nb.store.pending_now(100).await.unwrap();
+    let mut ids = Vec::new();
+    for notice in out
+        .into_iter()
+        .filter(|m| m.process_id == process_id && m.payload["pid"] == 55_037)
+    {
+        assert_eq!(notice.recipient.as_ref(), prior);
+        let wire = crate::edifact_renderer::render_to_wire_bytes(&notice, &nb.parties).unwrap();
+        let notice = edi_energy::parse(&wire.bytes).unwrap();
+        assert!(
+            notice
+                .validate_on_date(time::macros::date!(2026 - 10 - 01))
+                .unwrap()
+                .sending_refusals()
+                .next()
+                .is_none()
+        );
+        let edi_energy::AnyMessage::Utilmd(u) = notice else {
+            panic!("expected UTILMD");
+        };
+        let tx = &u.transactions()[0];
+        assert_eq!(tx.date("93"), Some("202609302200+00"));
+        ids.push(tx.tranche().unwrap().to_string());
+    }
+    ids.sort();
+    assert_eq!(ids, ["51111111111", "51238696012"]);
+    server.abort();
+}
+
+#[tokio::test]
+async fn generation_assignment_silence_reaches_the_original_supplier_case_without_a_second_answer()
+{
+    use mako_engine::{deadline::DeadlineStore as _, event_store::EventStore as _};
+    let lf = ersteinbau_party(PARTNER_MP_ID, "LF").await;
+    let receiver = ingest(&lf).with_mp_id_registry(lf.parties.clone());
+    let wf = mako_gpke::ankuendigung_zuordnung_lf::WORKFLOW_NAME;
+    let opening = profile_skeleton(55_607, OWN_MP_ID, PARTNER_MP_ID).replace("+ZW8'", "+ZW9'");
+    let at = time::macros::datetime!(2026-10-01 09:00 UTC);
+    let IngestOutcome::Spawned { process_id, .. } = receiver
+        .dispatch(
+            &edi_energy::parse(opening.as_bytes()).unwrap(),
+            wf,
+            55_607,
+            at,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("opening starts a new LFN Vorgang");
+    };
+    let stream = mako_engine::ids::StreamId::for_process(lf.tenant_id, &process_id);
+    let deadlines = lf
+        .store
+        .as_deadline_store()
+        .for_stream(&stream)
+        .await
+        .unwrap();
+    let business = deadlines
+        .iter()
+        .find(|d| d.label() == mako_gpke::ANKUENDIGUNG_ZUORDNUNG_ANTWORT_WINDOW_LABEL)
+        .unwrap();
+    assert_eq!(
+        business.due_at(),
+        time::macros::datetime!(2026-10-02 13:00 UTC),
+        "DTM+92 is the day of the opening receipt"
+    );
+    let step = opening
+        .replace("UNH+1+", "UNH+2+")
+        .replace("BGM+E01+DOK55607", "BGM+Z89+END55607")
+        .replace("IDE+24+VORGANG0001", "IDE+24+ASSIGNED")
+        .replace("RFF+Z13:55607'", "RFF+Z13:55607'RFF+TN:VORGANG0001'")
+        .replace("UNT+23+1", "UNT+24+2");
+    assert!(
+        receiver
+            .dispatch(
+                &edi_energy::parse(step.as_bytes()).unwrap(),
+                wf,
+                55_607,
+                business.due_at() - time::Duration::seconds(1)
+            )
+            .await
+            .is_err()
+    );
+    let at = business.due_at() + time::Duration::minutes(1);
+    let other = step.replace("TN:VORGANG0001", "TN:FOREIGN");
+    assert!(matches!(
+        receiver
+            .dispatch(
+                &edi_energy::parse(other.as_bytes()).unwrap(),
+                wf,
+                55_607,
+                at
+            )
+            .await,
+        Ok(IngestOutcome::Skipped { .. }) | Err(_)
+    ));
+    let result = receiver
+        .dispatch(&edi_energy::parse(step.as_bytes()).unwrap(), wf, 55_607, at)
+        .await
+        .unwrap();
+    assert!(
+        matches!(result,IngestOutcome::Dispatched{process_id:id,..} if id==process_id),
+        "{result:?}"
+    );
+    let history = lf.store.load(&stream).await.unwrap();
+    assert!(
+        history
+            .iter()
+            .any(|e| e.event_type.as_ref() == "GenerationSupplierAssignmentReceived")
+    );
+    assert_eq!(
+        lf.store
+            .as_deadline_store()
+            .for_stream(&stream)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|d| d.label() == mako_gpke::ANKUENDIGUNG_ZUORDNUNG_ANTWORT_WINDOW_LABEL)
+            .count(),
+        1
+    );
+    assert!(outbox(&lf, "UTILMD").await.is_empty());
+}
+
+#[tokio::test]
+async fn generation_assignment_answers_the_selected_tranche_with_its_own_tree() {
+    use edi_energy::EdiEnergyMessage as _;
+    let lf = ersteinbau_party(PARTNER_MP_ID, "LF").await;
+    let receiver = ingest(&lf).with_mp_id_registry(lf.parties.clone());
+    let wf = mako_gpke::ankuendigung_zuordnung_lf::WORKFLOW_NAME;
+    let mut ids = Vec::new();
+    for (tranche, reference) in [("51238696012", "TRANCHE1"), ("51111111111", "TRANCHE2")] {
+        let wire = profile_skeleton(55_607, OWN_MP_ID, PARTNER_MP_ID)
+            .replace("VORGANG0001", reference)
+            .replace("+ZW8'", "+ZX1+E03'")
+            .replace("STS+7", "DTM+93:202611302300?+00:303'STS+7")
+            .replace("LOC+Z17", &format!("LOC+Z21+{tranche}'LOC+Z17"))
+            .replace("SEQ+ZF3", "SEQ+Z15'QTY+11:50:P1'CCI+Z37++ZD1'SEQ+ZF3")
+            .replace("UNT+23", "UNT+28");
+        let msg = edi_energy::parse(wire.as_bytes()).unwrap();
+        let IngestOutcome::Spawned { process_id, .. } = receiver
+            .dispatch(
+                &msg,
+                wf,
+                55_607,
+                time::macros::datetime!(2026-10-01 09:00 UTC),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("each tranche has a separate process");
+        };
+        ids.push(process_id);
+    }
+    assert_ne!(ids[0], ids[1]);
+    let command = "gpke.zuordnung-lf.ablehnen";
+    let mut body = serde_json::json!({"malo_id":"51238696781", "antwort_code":"A99", "bemerkung":"Messkonzept unzutreffend"});
+    assert!(matches!(
+        dispatch_command(&lf, Akteur::System, command, &body).await,
+        Err(DispatchError::AmbiguousProcess { .. })
+    ));
+    body["process_id"] = serde_json::json!(ids[1]);
+    body["antwort_codeliste"] = serde_json::json!("E_0604");
+    assert!(
+        dispatch_command(&lf, Akteur::System, command, &body)
+            .await
+            .is_err()
+    );
+    body.as_object_mut().unwrap().remove("antwort_codeliste");
+    assert!(
+        dispatch_command(&lf, Akteur::System, "gpke.zuordnung-lf.bestaetigen", &body)
+            .await
+            .is_err()
+    );
+    dispatch_command(&lf, Akteur::System, command, &body)
+        .await
+        .unwrap();
+    let pending = lf.store.pending_now(100).await.unwrap();
+    let answer = pending.iter().find(|m| m.payload["pid"] == 55_609).unwrap();
+    assert_eq!(answer.process_id, ids[1]);
+    let wire = crate::edifact_renderer::render_to_wire_bytes(answer, &lf.parties).unwrap();
+    let msg = edi_energy::parse(&wire.bytes).unwrap();
+    let issues = msg
+        .validate_on_date(time::macros::date!(2026 - 10 - 01))
+        .unwrap();
+    assert!(issues.sending_refusals().next().is_none(), "{issues:?}");
+    let edi_energy::AnyMessage::Utilmd(u) = msg else {
+        unreachable!()
+    };
+    let tx = &u.transactions()[0];
+    assert_eq!(tx.antwort().unwrap().codeliste.as_deref(), Some("E_0606"));
+    assert!(
+        std::str::from_utf8(&wire.bytes)
+            .unwrap()
+            .contains("RFF+TN:TRANCHE2'")
+    );
+    let approval = serde_json::json!({"malo_id":"51238696781", "process_id":ids[0], "antwort_code":"A01", "bilanzkreis":"11XBK-EEG------Q"});
+    dispatch_command(
+        &lf,
+        Akteur::System,
+        "gpke.zuordnung-lf.bestaetigen",
+        &approval,
+    )
+    .await
+    .unwrap();
+    let pending = lf.store.pending_now(100).await.unwrap();
+    let answer = pending.iter().find(|m| m.payload["pid"] == 55_608).unwrap();
+    let wire = crate::edifact_renderer::render_to_wire_bytes(answer, &lf.parties).unwrap();
+    let msg = edi_energy::parse(&wire.bytes).unwrap();
+    let issues = msg
+        .validate_on_date(time::macros::date!(2026 - 10 - 01))
+        .unwrap();
+    assert!(issues.sending_refusals().next().is_none(), "{issues:?}");
+    let edi_energy::AnyMessage::Utilmd(u) = msg else {
+        unreachable!()
+    };
+    let tx = &u.transactions()[0];
+    assert_eq!(tx.date("93"), Some("202611302300+00"));
+    assert_eq!(
+        tx.transaktionsgrund().unwrap().befristet.as_deref(),
+        Some("E03")
+    );
+}
+
+/// fristen-and-deadlines/SR-030. The 55007's real market receipt selects the next WT.
+#[tokio::test]
+async fn supplier_termination_waits_for_the_original_handoff_and_the_five_oclock_bound() {
+    use crate::orchestrator::deadline_dispatch::{Fired, dispatch_deadline, production_drivers};
+    use crate::{as4_evidence::As4Evidence, ingest_dispatcher::IngestReceipt};
+    use edi_energy::EdiEnergyMessage as _;
+    use mako_engine::deadline::{Deadline, DeadlineStore as _};
+    use mako_fristen::{HolidayCalendar::BdewMaKo, add_werktage, berlin_at, berlin_date};
+    use mako_gpke::nb_lieferende::{BEENDIGUNG_SPAETESTENS_LABEL, LF_ANTWORT_WINDOW_LABEL};
+    let nb = ersteinbau_party(OWN_MP_ID, "NB").await;
+    let mut lf = ersteinbau_party(PARTNER_MP_ID, "LF").await;
+    lf.store = nb.store.clone();
+    lf.tenant_id = nb.tenant_id;
+    let body = serde_json::json!({"malo_id":"51238696012","lf_mp_id":PARTNER_MP_ID,"zuordnungsende":"2027-01-31","transaktionsgrund":"ZQ7","transaktionsgrund_ergaenzung":"ZW4"});
+    let DispatchOutcome::Spawned { process_id } =
+        dispatch_command(&nb, Akteur::System, "gpke.nb-lieferende.ankuendigen", &body)
+            .await
+            .unwrap()
+    else {
+        unreachable!()
+    };
+    let e02 = nb
+        .store
+        .pending_now(100)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|msg| msg.process_id == process_id && msg.payload["document_code"] == "E02")
+        .unwrap();
+    let timers = nb.store.as_deadline_store();
+    assert!(timers.for_stream(&e02.stream_id).await.unwrap().is_empty());
+    let msg = crate::edifact_renderer::render_to_wire_bytes(&e02, &nb.parties).unwrap();
+    let msg = edi_energy::parse(&msg.bytes).unwrap();
+    let arrival = add_werktage(berlin_date(e02.created_at), 2, BdewMaKo);
+    let at = berlin_at(arrival, time::macros::time!(00:01));
+    let local = As4Evidence::local_receipt_key(e02.message_id);
+    let receiver = ingest(&lf).with_mp_id_registry(lf.parties.clone());
+    receiver
+        .dispatch_with_receipt(
+            &msg,
+            "gpke-lf-abmeldung",
+            55_007,
+            at,
+            Some(IngestReceipt::Local(&local)),
+        )
+        .await
+        .unwrap();
+    let ledger = As4Evidence::new((*nb.store).clone(), nb.tenant_id);
+    assert!(
+        ledger
+            .record_local_delivery(&e02, process_id, 55_007, "UNRELATED", OWN_MP_ID)
+            .await
+            .is_err()
+    );
+    for _ in 0..2 {
+        ledger
+            .record_local_delivery(&e02, process_id, 55_007, msg.message_ref(), OWN_MP_ID)
+            .await
+            .unwrap();
+    }
+    let mut saved = timers.for_stream(&e02.stream_id).await.unwrap();
+    saved.sort_by_key(Deadline::due_at);
+    let [early, late] = &saved[..] else {
+        panic!("both and only the original bounds are registered")
+    };
+    let next = add_werktage(arrival, 1, BdewMaKo);
+    assert_eq!(
+        (early.label(), early.due_at()),
+        (
+            LF_ANTWORT_WINDOW_LABEL,
+            berlin_at(next, time::macros::time!(05:00))
+        )
+    );
+    assert_eq!(
+        (late.label(), late.due_at()),
+        (
+            BEENDIGUNG_SPAETESTENS_LABEL,
+            berlin_at(next, time::macros::time!(06:00))
+        )
+    );
+    let fire = |when| {
+        dispatch_deadline(
+            production_drivers(),
+            Deadline::new(
+                early.stream_id().clone(),
+                early.process_id(),
+                early.tenant_id(),
+                early.workflow_id().clone(),
+                early.label(),
+                when,
+            ),
+            nb.store.clone(),
+            nb.store.as_snapshot_store(),
+            0,
+        )
+    };
+    assert_eq!(
+        fire(early.due_at() - time::Duration::seconds(1))
+            .await
+            .unwrap(),
+        Fired::Closed
+    );
+    assert_eq!(
+        fire(early.due_at() + time::Duration::minutes(20))
+            .await
+            .unwrap(),
+        Fired::Acted
+    );
+    assert_eq!(
+        fire(late.due_at() + time::Duration::minutes(1))
+            .await
+            .unwrap(),
+        Fired::Closed
+    );
+    let pending = nb.store.pending_now(100).await.unwrap();
+    assert_eq!(
+        pending
+            .iter()
+            .filter(|m| m.process_id == process_id && m.payload["document_code"] == "Z90")
+            .count(),
+        1
+    );
 }

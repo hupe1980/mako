@@ -229,6 +229,7 @@ async fn a_55072_makes_the_walk_of_a_pending_anmeldung_refuse() {
             zuordnungsermaechtigungen: Some(ermaechtigungen),
         };
         let versorgung = mako_markt::repository::VersorgungsStatusRecord {
+            unmeasured_applications: vec![],
             malo_id: "51238696012".parse().expect("valid MaLo"),
             lieferstatus: mako_markt::repository::LieferStatus::Grundversorgung,
             zuordnungen: Vec::new(),

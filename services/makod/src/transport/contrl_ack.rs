@@ -46,11 +46,9 @@
 //! - REST `POST /edifact` — via [`crate::edifact_api::EdifactApiState`]
 //! - AS4 inbound — via [`crate::as4_ingest::BdewAs4IngestHandler`]
 //!
-//! Call [`ContrlAckService::emit_for_interchange`] once per successfully-parsed
-//! interchange, passing all messages contained in the UNB…UNZ **and the
-//! recipient MP-ID** (UNB DE0010 — the own party the interchange is addressed to).
-//! The recipient MP-ID resolves the interchange's Sparte via the own-party
-//! registry (each `[[party]]` is exactly one Sparte, Allgemeine Festlegungen Kap. 2.13); only Gas
+//! [`ContrlAckService::emit_for_interchange`] takes the original UNB header and messages.
+//! The header supplies the subject address and DAR. Its recipient MP-ID selects
+//! the own party's Sparte (Allgemeine Festlegungen Kap. 2.13). Only Gas
 //! interchanges get a CONTRL. The service enqueues a single [`OutboxMessage`] of
 //! type `"CONTRL"` which the [`OutboxWorker`] renders via
 //! `edifact_renderer::render_contrl` and delivers to the counterparty's AS4 endpoint.
@@ -124,10 +122,7 @@ impl Verdict {
 /// The `UCI` DE 0085 codes the AHB admits at interchange level.
 ///
 /// CONTRL AHB 1.0 Kap. 3 lists thirteen; these are the ones mako can decide from
-/// what it knows about a rejected Übertragungsdatei. Each is also an
-/// [`edifact::contrl::SyntaxError`], which is where the code value comes
-/// from — ISO 9735-4 Annex A fixes it, and reading it off the upstream enum
-/// keeps a literal out of this file.
+/// what it knows about a rejected Übertragungsdatei. The wire code comes from [`edifact::contrl::SyntaxError`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyntaxFehler {
     /// `12` „Ungültiger Wert" — the catch-all for a file that did not parse.
@@ -141,7 +136,7 @@ pub enum SyntaxFehler {
 }
 
 impl SyntaxFehler {
-    /// The DE 0085 code, read off the ISO 9735-4 Annex A enum.
+    /// The DE 0085 code, for this interchange fault.
     const fn de0085(self) -> &'static str {
         use edifact::contrl::SyntaxError as E;
         match self {
@@ -252,12 +247,68 @@ pub struct Datenelement {
     pub komponente: Option<u32>,
 }
 
-/// `UCM` DE 0085 codes — CONTRL AHB 1.0 Kap. 3, SG1 UCM table (S. 26).
-const UCM_0085: &[&str] = &["12", "13", "16", "21", "22", "26", "28", "29", "39"];
-/// `UCS` DE 0085 codes — CONTRL AHB 1.0 Kap. 3, SG2 UCS table (S. 27).
-const UCS_0085: &[&str] = &["13", "15", "16", "22", "35", "36"];
-/// `UCD` DE 0085 codes — CONTRL AHB 1.0 Kap. 3, SG2 UCD table (S. 27).
-const UCD_0085: &[&str] = &["12", "13", "16", "19", "21", "22", "37", "38", "39", "40"];
+impl NachrichtenFehler {
+    fn identity(&self) -> Result<edifact::MessageIdentity, edifact::EdifactError> {
+        let identity = edifact::MessageIdentity::new(
+            &self.message_ref,
+            &self.message_type,
+            &self.version,
+            &self.release,
+            &self.agency,
+        )?;
+        match &self.association {
+            Some(code) => identity.with_association_code(code),
+            None => Ok(identity),
+        }
+    }
+
+    /// Revalidate the durable BDEW decision before emitting its report.
+    pub(crate) fn report(
+        &self,
+        index: usize,
+    ) -> Result<(edifact::MessageIdentity, ContrlLocation), String> {
+        use edifact::contrl::ReportingLevel;
+        let code_at = |level, value: &str| {
+            edi_energy::builders::contrl_syntax_error(level, value)
+                .ok_or_else(|| format!("invalid DE 0085 at reported level: {value}"))
+        };
+        let location = match &self.fehler {
+            Fehlerort::Nachricht {
+                code,
+                service_segment,
+            } => ContrlLocation::ucm(index, code_at(ReportingLevel::Message, code)?)
+                .and_then(|location| location.with_service_segment(service_segment)),
+            Fehlerort::Segment {
+                position,
+                code: Some(code),
+                datenelement: None,
+            } => ContrlLocation::ucs(index, *position, code_at(ReportingLevel::Segment, code)?),
+            Fehlerort::Segment {
+                position,
+                code: None,
+                datenelement: Some(element),
+            } => {
+                let location = ContrlLocation::ucd(
+                    index,
+                    *position,
+                    element.position,
+                    code_at(ReportingLevel::DataElement, &element.code)?,
+                );
+                match element.komponente {
+                    Some(component) => {
+                        location.and_then(|location| location.with_component(component))
+                    }
+                    None => location,
+                }
+            }
+            Fehlerort::Segment { .. } => {
+                return Err("a segment fault requires exactly one UCS or UCD error code".into());
+            }
+        }
+        .map_err(|e| e.to_string())?;
+        Ok((self.identity().map_err(|e| e.to_string())?, location))
+    }
+}
 
 /// Check one Übertragungsdatei: `results` is what the parser made of each
 /// `UNH`…`UNT` window of `interchange`, in wire order.
@@ -272,7 +323,7 @@ const UCD_0085: &[&str] = &["12", "13", "16", "19", "21", "22", "37", "38", "39"
 /// `UCI` instead, which is still a true statement about the file: the `UCM`
 /// carries DE 0085 only for a fault in `UNH` or `UNT`, and without DE 0013 it
 /// needs an `SG2 UCS` (CONTRL AHB 1.0 Kap. 3, S. 26, conditions `[2]`, `[3]`, `[9]`). The same holds when the
-/// windows cannot be matched to the results, or a message has no readable
+/// scan is incomplete, a fault cannot be placed, or a message has no readable
 /// `UNH` DE 0062 / DE 0065 (both Muss on the `UCM`).
 #[must_use]
 pub fn syntaxpruefung(
@@ -290,22 +341,30 @@ pub fn syntaxpruefung(
     let Some(faults) = located_faults(&recovered) else {
         return whole_file;
     };
-    if recovered.messages().len() != results.len() {
+    if !recovered.is_complete()
+        || results.len() > recovered.messages().len()
+        || faults
+            .iter()
+            .any(|(_, location)| location.message().is_none())
+    {
         return whole_file;
     }
     let mut fehler = Vec::new();
-    for (index, (window, result)) in recovered.messages().iter().zip(results).enumerate() {
-        let Err(error) = result else { continue };
-        let Some(identity) = window
-            .identity()
-            .filter(|i| !i.message_ref().is_empty() && !i.message_type().is_empty())
-        else {
+    for (index, window) in recovered.messages().iter().enumerate() {
+        let location = match results.get(index) {
+            Some(Ok(_)) => continue,
+            Some(Err(error)) => fehlerort(&recovered, &faults, index, error),
+            // The streaming parser stops on a bad segment. A later message can
+            // still be named when the complete recovery scan proves its fault.
+            None => faults
+                .iter()
+                .find(|(_, at)| at.message() == Some(index))
+                .and_then(|(_, at)| ort_of(&recovered, index, at)),
+        };
+        let (Some(ort), Some(identity)) = (location, window.identity()) else {
             return whole_file;
         };
-        let Some(ort) = fehlerort(&recovered, &faults, index, error) else {
-            return whole_file;
-        };
-        fehler.push(NachrichtenFehler {
+        let report = NachrichtenFehler {
             message_ref: identity.message_ref().to_owned(),
             message_type: identity.message_type().to_owned(),
             version: identity.version().to_owned(),
@@ -315,7 +374,11 @@ pub fn syntaxpruefung(
                 .filter(|a| !a.is_empty())
                 .map(str::to_owned),
             fehler: ort,
-        });
+        };
+        if report.identity().is_err() {
+            return whole_file;
+        }
+        fehler.push(report);
     }
     Syntaxpruefung::Nachrichten(fehler)
 }
@@ -334,8 +397,7 @@ pub fn syntaxpruefung(
 /// | `UCD` | [`Fehlerort::Segment`]: DE 0096 and a [`Datenelement`] with DE 0085, DE 0098, DE 0104 |
 /// | anything else, or another message | `None` — the `UCI` |
 ///
-/// Each code must also be one the AHB lists for that segment ([`UCM_0085`],
-/// [`UCS_0085`], [`UCD_0085`]); a code it does not list goes to the `UCI`.
+/// Each code must also be one the AHB lists for that segment; a code it does not list goes to the `UCI`.
 ///
 /// # An inexact location is not a `UCS`
 ///
@@ -393,12 +455,13 @@ fn ort_of(
     if location.message() != Some(message) {
         return None;
     }
-    let code = location.error().code();
+    let code =
+        edi_energy::builders::contrl_syntax_error(location.level(), location.error().code())?;
     match location.level() {
         L::Message => {
             let service_segment = location.service_segment()?;
-            UCM_0085.contains(&code).then(|| Fehlerort::Nachricht {
-                code: code.to_owned(),
+            Some(Fehlerort::Nachricht {
+                code: code.code().to_owned(),
                 service_segment: service_segment.to_owned(),
             })
         }
@@ -408,18 +471,18 @@ fn ort_of(
                 return None;
             }
             if level == L::Segment {
-                return UCS_0085.contains(&code).then(|| Fehlerort::Segment {
+                return Some(Fehlerort::Segment {
                     position,
-                    code: Some(code.to_owned()),
+                    code: Some(code.code().to_owned()),
                     datenelement: None,
                 });
             }
             let element = location.element_position()?;
-            UCD_0085.contains(&code).then(|| Fehlerort::Segment {
+            Some(Fehlerort::Segment {
                 position,
                 code: None,
                 datenelement: Some(Datenelement {
-                    code: code.to_owned(),
+                    code: code.code().to_owned(),
                     position: element,
                     komponente: location.component_position(),
                 }),
@@ -482,24 +545,6 @@ fn decoded(raw: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     edifact::decode_interchange(raw).unwrap_or(std::borrow::Cow::Borrowed(raw))
 }
 
-/// The `UNB` of a raw interchange: (sender, recipient, control reference).
-///
-/// Read through the recovering scan rather than the parser, because the parser
-/// refuses an interchange whose messages do not tokenize — and a CONTRL for such
-/// an interchange still has to be addressed. `None` when there is no `UNB`
-/// with all three (CONTRL AHB 1.0 Kap. 2.2.2.1: then no CONTRL can be built).
-#[must_use]
-pub fn unb_parties(raw: &[u8]) -> Option<(String, String, String)> {
-    let decoded = decoded(raw);
-    let recovered = RecoveredInterchange::scan(&decoded, &RecoveryConfig::default());
-    let address = recovered.address()?;
-    Some((
-        address.sender_id().to_owned(),
-        address.recipient_id().to_owned(),
-        address.control_ref().to_owned(),
-    ))
-}
-
 // ── ContrlAckService ─────────────────────────────────────────────────────────
 
 /// CONTRL Empfangsbestätigung emitter for Gas interchanges.
@@ -559,22 +604,13 @@ impl ContrlAckService {
     /// This means: we MUST send CONTRL for both Gas interchanges AND Gas APERAKs we
     /// receive.  Only CONTRL-on-CONTRL is forbidden (Kap. 2.2.2.2).
     ///
-    /// `interchange_ref` is the UNB DE0020 interchange control reference.  Pass
-    /// `pi.header.control_ref.as_ref()` from the parsed interchange.  An empty
-    /// string is accepted when the control reference is unavailable (e.g. for
-    /// bare UNH…UNT messages without a UNB envelope).  The CONTRL renderer treats
-    /// an empty `interchange_ref` as absent.
-    ///
-    /// `recipient_mp_id` is the UNB DE0010 receiver MP-ID — the own MP-ID the
-    /// interchange was addressed to. It determines the Sparte (each own party is
-    /// exactly one Sparte) and becomes the CONTRL sender. Pass
-    /// `pi.header.receiver_id.as_ref()`.
+    /// The original UNB addresses the acknowledgement and identifies the receiver's Sparte.
     ///
     /// Passes silently when:
     /// - The interchange is not Gas (recipient MP-ID resolves to Strom, or — for a
     ///   sparte-neutral / unknown recipient — no message carries a Gas signal).
     /// - All messages are CONTRL (Kap. 2.2.2.2 exception: no CONTRL-on-CONTRL).
-    /// - No sender MP-ID can be extracted from any acknowledgeable message.
+    /// - The UNB header is unavailable.
     ///
     /// `messages` should contain every successfully-parsed message from one
     /// UNB…UNZ interchange.  Syntax-error messages (parse failures) are not
@@ -589,15 +625,25 @@ impl ContrlAckService {
     pub async fn emit_for_interchange(
         &self,
         messages: &[&AnyMessage],
-        interchange_ref: &str,
-        recipient_mp_id: &str,
+        header: Option<&edi_energy::InterchangeHeader>,
+        received_at: time::OffsetDateTime,
+        receipt: &str,
     ) -> Result<(), EngineError> {
         // The Quittungen the interchange carries reach the ERP before anything
         // else is decided about it: they are owed whatever the Sparte, and a
         // failure to record them must not cost the CONTRL its obligation.
-        let notified = self.notify_quittungen(messages).await;
-        self.acknowledge_interchange(messages, interchange_ref, recipient_mp_id)
-            .await?;
+        let received_at = crate::ingest_dispatcher::first_receipt_time(
+            &self.outbox,
+            self.tenant_id,
+            receipt,
+            received_at,
+        )
+        .await?;
+        let notified = self.notify_quittungen(messages, received_at, receipt).await;
+        if let Some(header) = header {
+            self.acknowledge_interchange(messages, header, received_at, receipt)
+                .await?;
+        }
         notified
     }
 
@@ -609,7 +655,12 @@ impl ContrlAckService {
     ///
     /// Returns [`EngineError`] when the outbox write fails; the caller
     /// dead-letters it, as it does a failed CONTRL.
-    pub async fn notify_quittungen(&self, messages: &[&AnyMessage]) -> Result<(), EngineError> {
+    pub async fn notify_quittungen(
+        &self,
+        messages: &[&AnyMessage],
+        received_at: time::OffsetDateTime,
+        receipt: &str,
+    ) -> Result<(), EngineError> {
         let mut notices = Vec::new();
         for msg in messages {
             let Some((notice, refs)) = quittung_notice(msg, self.tenant_id) else {
@@ -631,8 +682,29 @@ impl ContrlAckService {
         if notices.is_empty() {
             return Ok(());
         }
+        for notice in &mut notices {
+            notice.occurred_at = Some(received_at);
+        }
+        let first = &notices[0];
+        let correlation = mako_engine::event_store::CorrelationEntry {
+            tenant_id: self.tenant_id,
+            tag: format!("quittungen:{receipt}"),
+            process_id: first.process_id,
+            identity: mako_engine::ids::ProcessIdentity::new(
+                first.process_id,
+                self.tenant_id,
+                WorkflowId::new(
+                    "quittung-notice",
+                    crate::adapters::known_fvs()
+                        .into_iter()
+                        .max()
+                        .expect("supported FV")
+                        .as_str(),
+                ),
+            ),
+        };
         self.outbox
-            .enqueue_outbox_with_deadlines(&notices, &[])
+            .enqueue_protocol_answer(&notices, &[], Some(&correlation))
             .await
             .inspect_err(|e| {
                 tracing::error!(
@@ -665,8 +737,9 @@ impl ContrlAckService {
     async fn acknowledge_interchange(
         &self,
         messages: &[&AnyMessage],
-        interchange_ref: &str,
-        recipient_mp_id: &str,
+        header: &edi_energy::InterchangeHeader,
+        received_at: time::OffsetDateTime,
+        receipt: &str,
     ) -> Result<(), EngineError> {
         // ── Determine the interchange Sparte ───────────────────────────────────
         // The CONTRL Empfangsbestätigung obligation (CONTRL AHB 1.0 Kap. 2.3.1) is a
@@ -682,7 +755,7 @@ impl ContrlAckService {
         // Fallback (recipient is a sparte-neutral own party or not one of ours):
         // the message-level Gas heuristic — an unambiguous Gas-only PID or a Gas
         // UTILMD release track.
-        let is_gas_interchange = match self.mp_id_registry.sparte_of(recipient_mp_id) {
+        let is_gas_interchange = match self.mp_id_registry.sparte_of(&header.receiver_id) {
             Some(RoleSparte::Gas) => true,
             Some(RoleSparte::Strom) => false,
             Some(RoleSparte::Both) | None => {
@@ -697,30 +770,18 @@ impl ContrlAckService {
         // Kap. 2.2.2.2 exception: no CONTRL in response to CONTRL. APERAK is NOT
         // excluded (CONTRL AHB Kap. 2.3.1 + APERAK AHB Kap. 2.3 mandate a CONTRL even for
         // inbound Gas APERAKs). An interchange of only CONTRL is skipped here.
-        let ackable: Vec<&AnyMessage> =
-            messages.iter().copied().filter(|m| !is_contrl(m)).collect();
-        if ackable.is_empty() {
+        if messages.iter().all(|m| is_contrl(m)) {
             return Ok(());
         }
-
-        // Extract sender MP-ID (the CONTRL recipient) from the first message with one.
-        let Some(sender_mp_id) = ackable.iter().find_map(|m| sender_mp_id(m)) else {
-            tracing::warn!(
-                message_count = ackable.len(),
-                "CONTRL ack: Gas interchange received but no sender MP-ID found \
-                 in any message — Empfangsbestätigung NOT enqueued (regulatory gap)"
-            );
-            return Ok(());
-        };
-
-        self.enqueue(
-            sender_mp_id.as_ref(),
-            interchange_ref,
-            recipient_mp_id,
+        self.enqueue_with(
+            header,
             Verdict::Empfangsbestaetigung,
             // The Empfangsbestätigung is Gas-only, and Kap. 2.3.1 shortens only the
             // ALOCAT — which rides DVGW, not this path.
             mako_fristen::ContrlAnlass::Regelfall,
+            &[],
+            received_at,
+            receipt,
         )
         .await
     }
@@ -734,40 +795,47 @@ impl ContrlAckService {
     /// is not in question, and a DVGW message is never a CONTRL, so the
     /// no-CONTRL-on-CONTRL exception cannot fire.
     ///
-    /// What is left is the sender, which the caller reads from `NAD+MS`.
+    /// The caller supplies the original UNB sender, recipient and control reference.
     ///
     /// # Errors
     ///
     /// As [`emit_for_interchange`](Self::emit_for_interchange).
-    /// `ist_alocat` shortens the window to 45 minutes: CONTRL AHB 1.0 Kap. 2.3.1
+    /// An ALOCAT shortens the window to 45 minutes: CONTRL AHB 1.0 Kap. 2.3.1
     /// singles out „der Prozess der ALOCAT-Übermittlung vom NB an den MGV nach
     /// GABi Gas". It is the caller's to state because the document code that
     /// decides it is in the ingest report, not in the envelope.
     pub async fn emit_for_dvgw_interchange(
         &self,
-        sender_mp_id: &str,
-        interchange_ref: &str,
-        recipient_mp_id: &str,
-        ist_alocat: bool,
+        header: &edi_energy::InterchangeHeader,
+        report: &crate::dvgw_ingest::DvgwIngestReport,
+        received_at: time::OffsetDateTime,
+        receipt: &str,
     ) -> Result<(), EngineError> {
-        if sender_mp_id.is_empty() {
-            tracing::warn!(
-                interchange_ref,
-                "CONTRL ack: DVGW interchange has no NAD+MS sender — \
-                 Empfangsbestätigung NOT enqueued (regulatory gap)"
-            );
-            return Ok(());
-        }
-        self.enqueue(
-            sender_mp_id,
-            interchange_ref,
-            recipient_mp_id,
-            Verdict::Empfangsbestaetigung,
-            if ist_alocat {
+        let received_at = crate::ingest_dispatcher::first_receipt_time(
+            &self.outbox,
+            self.tenant_id,
+            receipt,
+            received_at,
+        )
+        .await?;
+        let verdict = if header.test_indicator {
+            Verdict::Syntaxfehler(SyntaxFehler::TestKennzeichen)
+        } else if report.messages.iter().any(|m| m.document.is_none()) {
+            Verdict::Syntaxfehler(SyntaxFehler::UngueltigerWert)
+        } else {
+            Verdict::Empfangsbestaetigung
+        };
+        self.enqueue_with(
+            header,
+            verdict,
+            if dvgw_report_has_alocat(report) {
                 mako_fristen::ContrlAnlass::GasAlocat
             } else {
                 mako_fristen::ContrlAnlass::Regelfall
             },
+            &[],
+            received_at,
+            receipt,
         )
         .await
     }
@@ -793,8 +861,7 @@ impl ContrlAckService {
     /// interchange, so a `UNB` that is itself missing or invalid makes a
     /// syntactically correct CONTRL impossible — „Der Fehler muss dann durch
     /// andere Mittel als durch die CONTRL mitgeteilt werden." The callers
-    /// dead-letter that case instead, which is why this takes an already-parsed
-    /// interchange reference and sender rather than raw bytes.
+    /// dead-letter that case instead, which is why this takes the original UNB header.
     ///
     /// # Errors
     ///
@@ -802,31 +869,25 @@ impl ContrlAckService {
     pub async fn emit_syntax_error(
         &self,
         interchange: &[u8],
-        interchange_ref: &str,
-        recipient_mp_id: &str,
-        sender_mp_id: &str,
+        header: &edi_energy::InterchangeHeader,
         fehler: SyntaxFehler,
+        received_at: time::OffsetDateTime,
+        receipt: &str,
     ) -> Result<(), EngineError> {
-        if sender_mp_id.is_empty() {
-            tracing::warn!(
-                interchange_ref,
-                "CONTRL: no UNB sender on a rejected interchange — \
-                 Syntaxfehlermeldung NOT enqueued (regulatory gap)"
-            );
-            return Ok(());
-        }
         let types = unh_message_types(interchange);
         // Kap. 2.2.2.2: never a CONTRL in answer to a CONTRL, however broken.
         if !types.is_empty() && types.iter().all(|t| t == "CONTRL") {
             return Ok(());
         }
-        let anlass = syntaxfehler_anlass(self.mp_id_registry.sparte_of(recipient_mp_id), &types);
-        self.enqueue(
-            sender_mp_id,
-            interchange_ref,
-            recipient_mp_id,
+        let anlass =
+            syntaxfehler_anlass(self.mp_id_registry.sparte_of(&header.receiver_id), &types);
+        self.enqueue_with(
+            header,
             Verdict::Syntaxfehler(fehler),
             anlass,
+            &[],
+            received_at,
+            receipt,
         )
         .await
     }
@@ -847,70 +908,57 @@ impl ContrlAckService {
     pub async fn emit_message_syntax_errors(
         &self,
         interchange: &[u8],
-        interchange_ref: &str,
-        recipient_mp_id: &str,
-        sender_mp_id: &str,
+        header: &edi_energy::InterchangeHeader,
         fehler: &[NachrichtenFehler],
+        received_at: time::OffsetDateTime,
+        receipt: &str,
     ) -> Result<(), EngineError> {
-        if sender_mp_id.is_empty() {
-            tracing::warn!(
-                interchange_ref,
-                "CONTRL: no UNB sender on a rejected interchange — \
-                 Syntaxfehlermeldung NOT enqueued (regulatory gap)"
-            );
-            return Ok(());
-        }
         let types = unh_message_types(interchange);
         if !types.is_empty() && types.iter().all(|t| t == "CONTRL") {
             return Ok(());
         }
-        let anlass = syntaxfehler_anlass(self.mp_id_registry.sparte_of(recipient_mp_id), &types);
+        let anlass =
+            syntaxfehler_anlass(self.mp_id_registry.sparte_of(&header.receiver_id), &types);
         self.enqueue_with(
-            sender_mp_id,
-            interchange_ref,
-            recipient_mp_id,
+            header,
             Verdict::SyntaxfehlerInNachrichten,
             anlass,
             fehler,
+            received_at,
+            receipt,
         )
         .await
     }
 
-    /// Queue the CONTRL and its delivery deadline, atomically.
-    ///
-    /// `verdict` is what the UCI states about the interchange, and `anlass` the
-    /// window it has to be delivered inside — the two are independent: a
-    /// Syntaxfehlermeldung on a Strom UTILMD is due in 15 minutes, on a Gas
-    /// MSCONS in 6 hours.
-    async fn enqueue(
-        &self,
-        sender_mp_id: &str,
-        interchange_ref: &str,
-        recipient_mp_id: &str,
-        verdict: Verdict,
-        anlass: mako_fristen::ContrlAnlass,
-    ) -> Result<(), EngineError> {
-        self.enqueue_with(
-            sender_mp_id,
-            interchange_ref,
-            recipient_mp_id,
-            verdict,
-            anlass,
-            &[],
-        )
-        .await
-    }
-
-    /// [`enqueue`](Self::enqueue) carrying the per-message report.
+    /// Queue the CONTRL once for this interchange and its original deadline.
     async fn enqueue_with(
         &self,
-        sender_mp_id: &str,
-        interchange_ref: &str,
-        recipient_mp_id: &str,
+        header: &edi_energy::InterchangeHeader,
         verdict: Verdict,
         anlass: mako_fristen::ContrlAnlass,
         fehler: &[NachrichtenFehler],
+        received_at: time::OffsetDateTime,
+        receipt: &str,
     ) -> Result<(), EngineError> {
+        if header.sender_id.is_empty()
+            || header.receiver_id.is_empty()
+            || header.control_ref.is_empty()
+            || [&header.sender_qualifier, &header.receiver_qualifier]
+                .into_iter()
+                .any(|q| !matches!(q.as_ref(), "14" | "500" | "502"))
+        {
+            return Err(EngineError::Deserialization("cannot address CONTRL without original UNB parties, qualifiers and control reference".into()));
+        }
+        let received_at = crate::ingest_dispatcher::first_receipt_time(
+            &self.outbox,
+            self.tenant_id,
+            receipt,
+            received_at,
+        )
+        .await?;
+        let sender_mp_id = header.sender_id.as_ref();
+        let recipient_mp_id = header.receiver_id.as_ref();
+        let interchange_ref = header.control_ref.as_ref();
         // CONTRL sender = the own MP-ID the interchange was addressed to (the
         // Sparte-correct MP-ID, even in a multi-Sparte deployment). Fall back to the
         // primary MP-ID when the recipient was resolved only by the heuristic.
@@ -926,7 +974,7 @@ impl ContrlAckService {
         // protocol obligation.  We use freshly-generated IDs for process/stream/event
         // since there is no domain process associated with the acknowledgement.
         let process_id = ProcessId::new();
-        let msg = OutboxMessage::new(
+        let mut msg = OutboxMessage::new(
             StreamId::for_process(self.tenant_id, &process_id),
             process_id,
             self.tenant_id,
@@ -938,6 +986,9 @@ impl ContrlAckService {
             serde_json::json!({
                 "sender":          contrl_sender,
                 "receiver":        sender_mp_id,
+                "original_receiver": recipient_mp_id,
+                "original_sender_qualifier": header.sender_qualifier,
+                "original_receiver_qualifier": header.receiver_qualifier,
                 "accepted":        verdict.accepted(),
                 // DE 0085, only on a Syntaxfehlermeldung.
                 "syntax_error":    verdict.syntax_error(),
@@ -970,12 +1021,24 @@ impl ContrlAckService {
                 mako_engine::version::FormatVersion::parse("FV2025-10-01")
                     .expect("FV2025-10-01 is a valid fallback format version")
             });
-        let due_at = mako_fristen::contrl_due_at(time::OffsetDateTime::now_utc(), anlass);
+        msg.occurred_at = Some(received_at);
+        let workflow = WorkflowId::new("contrl-ack-obligation", fv.as_str());
+        let correlation = mako_engine::event_store::CorrelationEntry {
+            tenant_id: self.tenant_id,
+            tag: format!("contrl:{receipt}"),
+            process_id,
+            identity: mako_engine::ids::ProcessIdentity::new(
+                process_id,
+                self.tenant_id,
+                workflow.clone(),
+            ),
+        };
+        let due_at = mako_fristen::contrl_due_at(received_at, anlass);
         let deadline = Deadline::new(
             StreamId::for_process(self.tenant_id, &process_id),
             process_id,
             self.tenant_id,
-            WorkflowId::new("contrl-ack-obligation", fv.as_str()),
+            workflow,
             mako_fristen::CONTRL_FRIST_LABEL,
             due_at,
         );
@@ -985,7 +1048,7 @@ impl ContrlAckService {
         // the exact loss the atomic write path exists to prevent.
         match self
             .outbox
-            .enqueue_outbox_with_deadlines(&[msg], &[deadline])
+            .enqueue_protocol_answer(&[msg], &[deadline], Some(&correlation))
             .await
         {
             Ok(()) => {
@@ -1227,7 +1290,7 @@ fn is_contrl(msg: &AnyMessage) -> bool {
 /// Genuinely ambiguous PIDs (INVOIC NN/MMM/MSB 31001/31002/31005/31006/31009,
 /// ORDERS Sperrung 17115–17117) are therefore *not* resolvable by this heuristic
 /// alone; they are resolved by the recipient MP-ID in [`emit_for_interchange`].
-fn message_is_gas(msg: &AnyMessage) -> bool {
+pub(crate) fn message_is_gas(msg: &AnyMessage) -> bool {
     // Strategy 1: unambiguous Gas-only PID.
     if let Ok(pid) = msg.detect_pruefidentifikator() {
         if is_unambiguous_gas_pid(pid.as_u32()) {
@@ -1320,27 +1383,6 @@ fn is_strom_only_pid(pid: u32) -> bool {
     )
 }
 
-/// Extract the NAD+MS sender MP-ID from a parsed EDIFACT message.
-///
-/// Returns `None` when the message has no NAD section (e.g. CONTRL) or when
-/// the party_id field is absent or empty.
-fn sender_mp_id(msg: &AnyMessage) -> Option<Box<str>> {
-    let nad = match msg {
-        AnyMessage::Utilmd(m) => m.sender()?,
-        AnyMessage::Mscons(m) => m.sender()?,
-        AnyMessage::Invoic(m) => m.sender()?,
-        AnyMessage::Insrpt(m) => m.sender()?,
-        AnyMessage::Orders(m) => m.sender()?,
-        AnyMessage::Ordrsp(m) => m.sender()?,
-        AnyMessage::Partin(m) => m.sender()?,
-        AnyMessage::Iftsta(m) => m.sender()?,
-        AnyMessage::Remadv(m) => m.sender()?,
-        _ => return None,
-    };
-    let mp_id = nad.party_id.as_deref().filter(|s| !s.is_empty())?;
-    Some(mp_id.into())
-}
-
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -1388,7 +1430,10 @@ mod quittung_tests {
         let msg = parse(include_bytes!(
             "../../../../crates/edi-energy/tests/fixtures/aperak/valid/beispiel_29001_verarbeitbarkeitsfehler.edi"
         ));
-        service.notify_quittungen(&[&msg]).await.expect("notified");
+        service
+            .notify_quittungen(&[&msg], time::OffsetDateTime::now_utc(), "test")
+            .await
+            .expect("notified");
         let pending = store.pending_now(10).await.expect("pending");
         assert_eq!(pending.len(), 1);
         assert_eq!(
@@ -1426,7 +1471,10 @@ mod quittung_tests {
         let msg = parse(include_bytes!(
             "../../../../crates/edi-energy/tests/fixtures/aperak/valid/beispiel_29002_anerkennungsmeldung.edi"
         ));
-        service.notify_quittungen(&[&msg]).await.expect("notified");
+        service
+            .notify_quittungen(&[&msg], time::OffsetDateTime::now_utc(), "test")
+            .await
+            .expect("notified");
         let pending = store.pending_now(10).await.expect("pending");
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].payload["process_resolved"], false);
@@ -1702,21 +1750,6 @@ mod tests {
                 service_segment: "UNH".to_owned(),
             }
         );
-    }
-
-    /// The `UNB` parties are read although a message behind it is broken.
-    #[test]
-    fn the_unb_parties_survive_a_broken_message() {
-        let raw = TWO_DTM.replacen("BGM+", "BGM", 1);
-        assert_eq!(
-            unb_parties(raw.as_bytes()),
-            Some((
-                "4012345000023".to_owned(),
-                "9900357000004".to_owned(),
-                "IC1".to_owned()
-            ))
-        );
-        assert_eq!(unb_parties(b"UNH+1+UTILMD:D:11A:UN'UNT+2+1'"), None);
     }
 
     /// The Sparte classification must agree with the published Anwendungsübersicht.

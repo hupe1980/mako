@@ -43,7 +43,7 @@ struct ComdisBuilderInner {
 ///     .receiver("9900357000004")
 ///     .pruefidentifikator(29001)
 ///     .document_id("ABL00021000")
-///     .reject_document("380", "REMADV-REF-001", "E_0265")
+///     .reject_document("380", "INVOICE-001", "A99")
 ///     .build()?;
 ///
 /// assert_eq!(msg.sender().unwrap().party_id.as_deref(), Some("4012345000023"));
@@ -156,7 +156,7 @@ impl<S, R> ComdisBuilder<S, R> {
     ///
     /// - `doc_type`: document type code (DE 1001), e.g. `"380"` (Rechnung).
     /// - `doc_ref`: reference number of the rejected document.
-    /// - `ajt_reason`: AJT reason code (DE 4465), e.g. `"E_0265"`.
+    /// - `ajt_reason`: AJT reason code (DE 4465), e.g. `"A99"`.
     pub fn reject_document(
         mut self,
         doc_type: impl Into<String>,
@@ -169,7 +169,7 @@ impl<S, R> ComdisBuilder<S, R> {
         self
     }
 
-    fn to_bytes(&self) -> Result<Vec<u8>, Error> {
+    fn to_bytes(&self, notice: Option<&InvoiceCorrectness<'_>>) -> Result<Vec<u8>, Error> {
         let dtm_val = self
             .inner
             .document_date
@@ -205,12 +205,23 @@ impl<S, R> ComdisBuilder<S, R> {
             "DTM",
             ["137", &super::ccyymmddhhmm_utc("137", &dtm_val)?, "303"]
         );
+        if notice.is_some() {
+            emit_comp!(w, "CUX", ["2", "EUR", "4"]);
+        }
         if let Some(id) = &self.inner.sender_id {
             emit_comp!(
                 w,
                 "NAD",
                 ["MS"],
                 [id, "", super::agency_for(self.inner.sender_agency, id)?]
+            );
+        }
+        if let Some(n) = notice {
+            emit_comp!(w, "CTA", ["IC"], ["", n.contact]);
+            emit_comp!(
+                w,
+                "COM",
+                [n.contact_comm, super::contact_channel(n.contact_comm)?]
             );
         }
         if let Some(id) = &self.inner.receiver_id {
@@ -220,6 +231,12 @@ impl<S, R> ComdisBuilder<S, R> {
                 ["MR"],
                 [id, "", super::agency_for(self.inner.receiver_agency, id)?]
             );
+        }
+        if let Some(n) = notice {
+            emit_seg!(w, "DOC", "380", n.invoice_ref);
+            emit_comp!(w, "MOA", ["9", n.amount_due]);
+            emit_seg!(w, "AJT", "A99", n.ebd);
+            emit_comp!(w, "FTX", ["ACB"], [""], [""], [n.reason]);
         }
         for (doc_type, doc_ref, ajt_reason) in &self.inner.rejected_docs {
             emit_seg!(w, "DOC", doc_type, doc_ref);
@@ -235,11 +252,126 @@ impl<S, R> ComdisBuilder<S, R> {
     ///
     /// Returns an [`Error`] if serialization fails.
     pub fn serialize(self) -> Result<Vec<u8>, Error> {
-        self.to_bytes()
+        self.to_bytes(None)
+    }
+}
+
+/// Original invoice and MSB explanation for COMDIS 29001 (COMDIS AHB 1.0h Kap. 4).
+pub struct InvoiceCorrectness<'a> {
+    /// BGM DE1004 of the original INVOIC.
+    pub invoice_ref: &'a str,
+    /// Original payable EUR amount, with at most two decimal places.
+    pub amount_due: &'a str,
+    /// EBD that assigns A99 to this invoice.
+    pub ebd: &'a str,
+    /// Explanation addressing the payer's objections.
+    pub reason: &'a str,
+    /// Responsible contact at the issuer.
+    pub contact: &'a str,
+    /// Contact's email address or international telephone number.
+    pub contact_comm: &'a str,
+}
+
+/// A serialized COMDIS 29001 whose role-specific AHB column and UNOC encoding passed.
+#[derive(Clone, Debug)]
+pub struct ValidatedInvoiceCorrectness {
+    sender: String,
+    receiver: String,
+    invoice_ref: String,
+    amount_due: String,
+    tree: String,
+    document_id: String,
+    wire: String,
+}
+
+impl ValidatedInvoiceCorrectness {
+    /// Whether the validated notice answers these original invoice terms.
+    #[must_use]
+    pub fn answers(
+        &self,
+        sender: &str,
+        receiver: &str,
+        invoice_ref: &str,
+        amount_due: &str,
+        tree: &str,
+    ) -> bool {
+        self.sender == sender
+            && self.receiver == receiver
+            && self.invoice_ref == invoice_ref
+            && self.amount_due == amount_due
+            && self.tree == tree
+    }
+
+    /// The notice's BGM document ID and the validated UNH through UNT.
+    #[must_use]
+    pub fn into_document(self) -> (String, String) {
+        (self.document_id, self.wire)
     }
 }
 
 impl ComdisBuilder<Set, Set> {
+    /// Serialize the MSB's reasoned correctness notice for one original invoice.
+    ///
+    /// # Errors
+    /// Returns an error on missing or conflicting data, or on EDIFACT serialization failure.
+    #[must_use = "a failed COMDIS cannot be sent"]
+    pub fn invoice_correctness(
+        mut self,
+        notice: &InvoiceCorrectness<'_>,
+        profile: &crate::Profile,
+        payer_role: &str,
+    ) -> Result<ValidatedInvoiceCorrectness, Error> {
+        if notice.reason.trim().is_empty()
+            || notice.contact.trim().is_empty()
+            || notice.invoice_ref.trim().is_empty()
+            || profile.message_type() != crate::MessageType::Comdis
+            || profile.release() != &self.inner.release
+            || !matches!(
+                (payer_role, notice.ebd),
+                ("NB", "E_0567" | "E_0274") | ("ESA", "E_0265") | ("LF", "E_0271")
+            )
+            || !self.inner.rejected_docs.is_empty()
+            || self.inner.pruefidentifikator.is_some_and(|p| p != 29001)
+        {
+            return Err(Error::Serialize(
+                "COMDIS 29001 requires one invoice, a reason and a contact".into(),
+            ));
+        }
+        self.inner.pruefidentifikator = Some(29001);
+        let wire = String::from_utf8(self.to_bytes(Some(notice))?)
+            .map_err(|e| Error::Serialize(e.to_string()))?;
+        let roles =
+            crate::profile::PartnerContext::from_roles(Some("MSB".into()), Some(payer_role.into()));
+        let segments = edifact::from_bytes(wire.as_bytes()).collect::<Result<Vec<_>, _>>()?;
+        let failures: Vec<_> = profile
+            .validate_with_partners(
+                &segments,
+                crate::Pruefidentifikator::new(29001).ok(),
+                &roles,
+                '.',
+            )
+            .into_iter()
+            .filter(crate::profile::validate::bars_sending)
+            .map(|i| i.message)
+            .collect();
+        if !failures.is_empty() {
+            return Err(Error::Serialize(failures.join(", ")));
+        }
+        drop(segments);
+        edifact::Charset::UnoC
+            .encode(&wire)
+            .map_err(|e| Error::Serialize(e.to_string()))?;
+        Ok(ValidatedInvoiceCorrectness {
+            sender: self.inner.sender_id.unwrap_or_default(),
+            receiver: self.inner.receiver_id.unwrap_or_default(),
+            invoice_ref: notice.invoice_ref.into(),
+            amount_due: notice.amount_due.into(),
+            tree: notice.ebd.into(),
+            document_id: self.inner.document_id.unwrap_or(self.inner.message_ref),
+            wire,
+        })
+    }
+
     /// Build and return a fully-parsed [`crate::messages::comdis::ComdisMessage`].
     ///
     /// # Errors
@@ -249,7 +381,7 @@ impl ComdisBuilder<Set, Set> {
         let pid = self.inner.pruefidentifikator;
         let message_ref = self.inner.message_ref.clone();
         let assoc_code = self.inner.release.as_str().to_owned();
-        let segments = bytes_to_segments(&self.to_bytes()?)?;
+        let segments = bytes_to_segments(&self.to_bytes(None)?)?;
         Ok(crate::messages::comdis::ComdisMessage::from_parts(
             segments,
             message_ref.as_str(),

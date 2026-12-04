@@ -1,15 +1,41 @@
 {
+  "de.mako.contract.party-erased": {
+    "profile": "erasure@1",
+    "subject": {
+      "kind": "party",
+      "scheme": "mako",
+      "id": "00000000-0000-4000-8000-000000000002"
+    },
+    "basis": "request",
+    "erased_at": "2026-06-30T00:00:00Z"
+  },
   "de.mako.vertrag.ablauf.ankuendigung": {
-    "vertrag_id": "00000000-0000-4000-8000-000000000001",
-    "vertrags_nr": "REF-V1",
-    "customer_id": "00000000-0000-4000-8000-000000000002",
-    "vertragsart": "SONDERVERTRAG",
-    "vertragsende": "2026-06-30",
-    "preisgarantie_bis": null,
-    "faellig_am": "2026-06-30",
-    "auto_renewal": false,
-    "kundentyp": "B2C",
-    "standort_bezeichnung": null
+    "profile": "product-notice@1",
+    "product": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "number": "REF-V1"
+    },
+    "notice": "term-ends",
+    "effective": {
+      "date": "2026-06-30",
+      "zone": "Europe/Berlin"
+    },
+    "sector": "electricity",
+    "extensions": {
+      "de.mako": {
+        "type": "de.mako.vertrag.ablauf.ankuendigung",
+        "vertrag_id": "00000000-0000-4000-8000-000000000001",
+        "vertrags_nr": "REF-V1",
+        "customer_id": "00000000-0000-4000-8000-000000000002",
+        "vertragsart": "SONDERVERTRAG",
+        "vertragsende": "2026-06-30",
+        "preisgarantie_bis": null,
+        "faellig_am": "2026-06-30",
+        "auto_renewal": false,
+        "kundentyp": "B2C",
+        "standort_bezeichnung": null
+      }
+    }
   },
   "de.mako.vertrag.aktiv": {
     "profile": "product-lifecycle@1",
@@ -33,16 +59,32 @@
     }
   },
   "de.mako.vertrag.autoerneuerung.ankuendigung": {
-    "vertrag_id": "00000000-0000-4000-8000-000000000001",
-    "vertrags_nr": "REF-V1",
-    "customer_id": "00000000-0000-4000-8000-000000000002",
-    "vertragsende": "2026-06-30",
-    "verlaengerung": {
-      "art": "BEFRISTET",
-      "neues_vertragsende": "2027-06-30",
-      "monate": 12
+    "profile": "product-notice@1",
+    "product": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "number": "REF-V1"
     },
-    "kuendigungsfrist_monate": 1
+    "notice": "renewed",
+    "effective": {
+      "date": "2026-07-01",
+      "zone": "Europe/Berlin"
+    },
+    "sector": "electricity",
+    "extensions": {
+      "de.mako": {
+        "type": "de.mako.vertrag.autoerneuerung.ankuendigung",
+        "vertrag_id": "00000000-0000-4000-8000-000000000001",
+        "vertrags_nr": "REF-V1",
+        "customer_id": "00000000-0000-4000-8000-000000000002",
+        "vertragsende": "2026-06-30",
+        "verlaengerung": {
+          "art": "BEFRISTET",
+          "neues_vertragsende": "2027-06-30",
+          "monate": 12
+        },
+        "kuendigungsfrist_monate": 1
+      }
+    }
   },
   "de.mako.vertrag.belieferung.beendet": {
     "profile": "product-lifecycle@1",
@@ -185,6 +227,9 @@
           "vertragsende": "2026-06-30"
         }
       }
+    },
+    "reason": {
+      "code": "terminated-by-customer"
     }
   },
   "de.mako.vertrag.kuendigung": {
@@ -318,35 +363,54 @@
     }
   },
   "de.mako.vertrag.preisaenderung.ankuendigung": {
-    "vertrag_id": "00000000-0000-4000-8000-000000000001",
-    "customer_id": "00000000-0000-4000-8000-000000000002",
-    "komp_id": "00000000-0000-4000-8000-000000000003",
-    "malo_id": "51238696012",
-    "sparte": "STROM",
-    "current_product_code": "STROM-A",
-    "new_product_code": "STROM-B",
-    "wirksamkeit": "2026-06-30",
-    "vorlauf_tage": 90,
-    "erforderliche_frist": "1 Monat",
-    "fruehestens_wirksam": "2026-05-01",
-    "frist_gewahrt": true,
-    "rechtsgrundlage": "§ 41 Abs. 5 EnWG",
-    "dokument_id": null,
-    "anlass": "Referenz",
-    "umfang": [
-      {
-        "bezeichnung": "Arbeitspreis",
-        "einheit": "ct/kWh",
-        "bisher": "30",
-        "neu": "31"
+    "profile": "product-notice@1",
+    "product": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "number": "REF-V1"
+    },
+    "notice": "price-change",
+    "effective": {
+      "date": "2026-06-30",
+      "zone": "Europe/Berlin"
+    },
+    "sector": "electricity",
+    "extensions": {
+      "de.mako": {
+        "type": "de.mako.vertrag.preisaenderung.ankuendigung",
+        "vertrag_id": "00000000-0000-4000-8000-000000000001",
+        "customer_id": "00000000-0000-4000-8000-000000000002",
+        "komp_id": "00000000-0000-4000-8000-000000000003",
+        "malo_id": "51238696012",
+        "sparte": "STROM",
+        "current_product_code": "STROM-A",
+        "new_product_code": "STROM-B",
+        "wirksamkeit": "2026-06-30",
+        "vorlauf_tage": 90,
+        "erforderliche_frist": "1 Monat",
+        "fruehestens_wirksam": "2026-05-01",
+        "frist_gewahrt": true,
+        "rechtsgrundlage": "§ 41 Abs. 5 EnWG",
+        "dokument_id": null,
+        "anlass": "Referenz",
+        "umfang": [
+          {
+            "bezeichnung": "Arbeitspreis",
+            "einheit": "ct/kWh",
+            "bisher": "30",
+            "neu": "31"
+          }
+        ],
+        "umfang_vollstaendig": true,
+        "sonderkuendigungsrecht": {
+          "besteht": true,
+          "rechtsgrundlage": "§ 41 Abs. 5 Satz 4 EnWG",
+          "wirksam_zum": "2026-06-30",
+          "entgeltfrei": true
+        }
+      },
+      "energy": {
+        "marktlokation": "51238696012"
       }
-    ],
-    "umfang_vollstaendig": true,
-    "sonderkuendigungsrecht": {
-      "besteht": true,
-      "rechtsgrundlage": "§ 41 Abs. 5 Satz 4 EnWG",
-      "wirksam_zum": "2026-06-30",
-      "entgeltfrei": true
     }
   },
   "de.mako.vertrag.preisgarantie-hinterlegt": {

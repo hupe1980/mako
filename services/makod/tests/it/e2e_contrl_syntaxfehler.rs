@@ -45,6 +45,12 @@ UNH+1+UTILMD:D:11B:UN:S2.1'BGM+E01'UNT+3+1'UNZ+1+IC4711'"
     .into_bytes()
 }
 
+fn header(raw: &[u8]) -> edi_energy::InterchangeHeader {
+    edi_energy::Parser::new()
+        .parse_interchange_header(raw)
+        .unwrap()
+}
+
 async fn service(own: &str, role: &str) -> (ContrlAckService, SlateDbStore, TenantId) {
     let store = SlateDbStore::open_in_memory()
         .await
@@ -52,6 +58,69 @@ async fn service(own: &str, role: &str) -> (ContrlAckService, SlateDbStore, Tena
     let tenant = TenantId::from_tenant(own);
     let svc = ContrlAckService::new(Arc::new(store.clone()), tenant, registry(own, role));
     (svc, store, tenant)
+}
+
+#[tokio::test]
+async fn a_gas_aperak_receipt_echoes_the_original_unb_and_qualifiers() {
+    let own = "9807317000007";
+    let (svc, store, _) = service(own, "GMSB").await;
+    let input = include_str!("../../../../crates/edi-energy/tests/fixtures/aperak/valid/beispiel_29002_anerkennungsmeldung.edi")
+        .replace("9907317000007", own).replace(&format!("{own}:500"), &format!("{own}:14"));
+    let platform = edi_energy::Platform::with_all_profiles();
+    let received = platform.parse_interchange_full(input.as_bytes()).unwrap();
+    let refs: Vec<_> = received
+        .messages
+        .iter()
+        .map(|message| &message.message)
+        .collect();
+    let received_at = time::macros::datetime!(2026-03-29 21:59 UTC);
+    for at in [received_at, received_at + time::Duration::days(1)] {
+        svc.emit_for_interchange(&refs, Some(&received.header), at, "rest:aperak")
+            .await
+            .unwrap();
+    }
+    let queued = store.pending_now(10).await.unwrap();
+    let ack = queued
+        .iter()
+        .find(|m| m.message_type.as_ref() == "CONTRL")
+        .unwrap();
+    assert_eq!(
+        queued
+            .iter()
+            .filter(|m| m.message_type.as_ref() == "CONTRL")
+            .count(),
+        1
+    );
+    assert_eq!(
+        queued
+            .iter()
+            .filter(|m| m.message_type.as_ref() != "CONTRL")
+            .count(),
+        1
+    );
+    assert!(queued.iter().all(|m| m.occurred_at == Some(received_at)));
+    let deadlines = store
+        .as_deadline_store()
+        .for_stream(&ack.stream_id)
+        .await
+        .unwrap();
+    assert_eq!(deadlines.len(), 1);
+    assert_eq!(
+        deadlines[0].due_at(),
+        mako_fristen::contrl_due_at(received_at, mako_fristen::ContrlAnlass::Regelfall)
+    );
+    let wire = makod::edifact_renderer::render_to_wire_bytes(ack, &registry(own, "GMSB")).unwrap();
+    let segments: Vec<_> = edifact::from_bytes(&wire.bytes)
+        .collect::<Result<_, _>>()
+        .unwrap();
+    use edifact::SegmentSliceExt as _;
+    let uci = segments.first_tag("UCI").unwrap();
+    assert_eq!(uci.element_str(0), Some("00005"));
+    assert_eq!(uci.component_str(1, 0), Some("4012345000023"));
+    assert_eq!(uci.component_str(1, 1), Some("14"));
+    assert_eq!(uci.component_str(2, 0), Some(own));
+    assert_eq!(uci.component_str(2, 1), Some("14"));
+    assert_eq!(uci.element_str(3), Some("7"));
 }
 
 /// The Syntaxfehlermeldung is owed in **Strom**, where no Empfangsbestätigung is.
@@ -65,10 +134,10 @@ async fn a_strom_interchange_that_did_not_parse_is_answered() {
 
     svc.emit_syntax_error(
         &broken_utilmd(),
-        "IC4711",
-        OWN_STROM,
-        COUNTERPARTY,
+        &header(&broken_utilmd()),
         SyntaxFehler::UngueltigerWert,
+        time::macros::datetime!(2026-09-12 09:00 UTC),
+        "rest:syntax-test",
     )
     .await
     .expect("the Syntaxfehlermeldung must be enqueued");
@@ -106,19 +175,20 @@ async fn a_strom_interchange_that_did_not_parse_is_answered() {
 #[tokio::test]
 async fn a_strom_utilmd_earns_its_own_window() {
     let (svc, store, _tenant) = service(OWN_STROM, "NB").await;
-    let before = time::OffsetDateTime::now_utc();
-
-    svc.emit_syntax_error(
-        &broken_utilmd(),
-        "IC4711",
-        OWN_STROM,
-        COUNTERPARTY,
-        SyntaxFehler::UngueltigerWert,
-    )
-    .await
-    .expect("enqueued");
-
+    let received_at = time::macros::datetime!(2026-09-12 09:00 UTC);
+    for observed in [received_at, received_at + time::Duration::days(1)] {
+        svc.emit_syntax_error(
+            &broken_utilmd(),
+            &header(&broken_utilmd()),
+            SyntaxFehler::UngueltigerWert,
+            observed,
+            "rest:syntax-test",
+        )
+        .await
+        .expect("enqueued");
+    }
     let queued = store.pending_now(10).await.expect("read the outbox");
+    assert_eq!(queued.len(), 1);
     let contrl = queued
         .iter()
         .find(|m| m.message_type.as_ref() == "CONTRL")
@@ -133,15 +203,12 @@ async fn a_strom_utilmd_earns_its_own_window() {
         .find(|d| d.label() == mako_fristen::CONTRL_FRIST_LABEL)
         .expect("the CONTRL delivery window is registered");
 
-    let expected =
-        mako_fristen::contrl_due_at(before, mako_fristen::ContrlAnlass::StromUtilmdOderOrders);
-    let drift = (window.due_at() - expected).abs();
-    assert!(
-        drift < time::Duration::seconds(5),
-        "the window must be the one Kap. 2.4.1 gives a Strom UTILMD — expected \
-         {expected}, got {}",
-        window.due_at()
+    let expected = mako_fristen::contrl_due_at(
+        received_at,
+        mako_fristen::ContrlAnlass::StromUtilmdOderOrders,
     );
+    assert_eq!(window.due_at(), expected);
+    assert_eq!(contrl.occurred_at, Some(received_at));
 }
 
 /// Kap. 2.2.2.2: „Als Antwort auf eine empfangene CONTRL-Nachricht darf weder eine
@@ -156,10 +223,10 @@ UNH+1+CONTRL:D:3:UN:2.0b'UCI+IC0'UNT+3+1'UNZ+1+IC1'"
 
     svc.emit_syntax_error(
         raw.as_bytes(),
-        "IC1",
-        OWN_STROM,
-        COUNTERPARTY,
+        &header(raw.as_bytes()),
         SyntaxFehler::UngueltigerWert,
+        time::macros::datetime!(2026-09-12 09:00 UTC),
+        "rest:syntax-test",
     )
     .await
     .expect("the call must not fail");
@@ -181,15 +248,17 @@ UNH+1+CONTRL:D:3:UN:2.0b'UCI+IC0'UNT+3+1'UNZ+1+IC1'"
 async fn no_contrl_without_a_sender() {
     let (svc, store, _tenant) = service(OWN_STROM, "NB").await;
 
+    let mut missing_sender = header(&broken_utilmd());
+    missing_sender.sender_id = "".into();
     svc.emit_syntax_error(
         &broken_utilmd(),
-        "IC4711",
-        OWN_STROM,
-        "",
+        &missing_sender,
         SyntaxFehler::UngueltigerWert,
+        time::macros::datetime!(2026-09-12 09:00 UTC),
+        "rest:syntax-test",
     )
     .await
-    .expect("the call must not fail");
+    .expect_err("the evidence cannot address a CONTRL");
 
     assert!(
         store
@@ -209,10 +278,10 @@ async fn a_test_interchange_is_refused_with_its_own_code() {
 
     svc.emit_syntax_error(
         &broken_utilmd(),
-        "IC4711",
-        OWN_STROM,
-        COUNTERPARTY,
+        &header(&broken_utilmd()),
         SyntaxFehler::TestKennzeichen,
+        time::macros::datetime!(2026-09-12 09:00 UTC),
+        "rest:syntax-test",
     )
     .await
     .expect("enqueued");

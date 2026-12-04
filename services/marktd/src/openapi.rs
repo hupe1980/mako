@@ -237,6 +237,7 @@ pub fn documented(
         .routes(routes!(handlers::einwilligung::consent_check))
         .routes(routes!(versorgung::get_versorgungsstatus))
         .routes(routes!(versorgung::get_versorgungsstatus_history))
+        .routes(routes!(handlers::formula::get_obligation))
         .routes(routes!(lokationsbuendel::get_lokationsbuendel))
         .routes(routes!(lokationsbuendel::list_lokationsbuendelstrukturen))
         .merge(subs.router())

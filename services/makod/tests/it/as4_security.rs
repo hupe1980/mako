@@ -244,6 +244,8 @@ impl DeadLetterSink for RecordingSink {
         &'a self,
         reason: &'a DeadLetterReason,
         _answers: &'a [mako_engine::outbox::OutboxMessage],
+        _deadlines: &'a [mako_engine::deadline::Deadline],
+        _receipt: Option<&'a mako_engine::event_store::CorrelationEntry>,
     ) -> RejectFuture<'a> {
         self.reject(reason)
     }
@@ -1021,6 +1023,16 @@ async fn an_unsettled_claim_keeps_the_committed_receipt_and_workflow() {
     assert!(!queued.is_empty());
     assert!(queued.iter().all(|m| m.occurred_at == Some(signed_at)));
 
+    use mako_engine::event_store::EventStore as _;
+    let stream = &queued[0].stream_id;
+    let history = inbox.store.load(stream).await.unwrap();
+    let member = format!("as4:{}:0", first.record_id());
+    assert!(!history.is_empty());
+    assert!(
+        history.iter().all(|e| e.received_at == Some(signed_at)
+            && e.receipt_key.as_deref() == Some(member.as_str()))
+    );
+
     // The workflow commit survives interruption before the per-member bookkeeping write.
     inbox
         .store
@@ -1042,6 +1054,109 @@ async fn an_unsettled_claim_keeps_the_committed_receipt_and_workflow() {
         queued.iter().map(|m| m.message_id).collect::<Vec<_>>()
     );
     assert_eq!(evidence.inbound(OWN).await.unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn redispatch_receipt_binds_the_xml_parties_and_preserves_the_first_market_instant() {
+    use mako_engine::{event_store::EventStore as _, registry::ProcessRegistry as _};
+    let pki = Pki::new();
+    let loopback = Loopback::new();
+    let inbox = mount_inbox(&pki, &loopback, UnbekannteAbsender::NurKonfigurierte, true).await;
+    let partner = pki.counterparty(&pki.partner, &loopback);
+    let doc = super::e2e_redispatch_eiv::plan("PRSM11");
+    let addressed = doc
+        .replace("9900000000003", PARTNER)
+        .replace("9900000000010", OWN);
+    for (wire, id) in [
+        (doc, "foreign-sender"),
+        (addressed.replace(OWN, STRANGER), "foreign-recipient"),
+    ] {
+        assert!(
+            partner
+                .send(push(&pki.own.partner(OWN_URL), wire.into_bytes(), id))
+                .await
+                .is_err()
+        );
+    }
+    let message = push(
+        &pki.own.partner(OWN_URL),
+        addressed.into_bytes(),
+        "xml-receipt",
+    );
+    inbox
+        .lose_settlement
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(partner.send(message.clone()).await.is_err());
+    let tenant = mako_engine::ids::TenantId::from_tenant(OWN);
+    let evidence = As4Evidence::new(inbox.store.clone(), tenant);
+    let first = evidence
+        .inbound(OWN)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.outcome() == asx::AuditOutcome::Accepted)
+        .unwrap();
+    let signed = time::OffsetDateTime::from(first.receipt().unwrap().timestamp().unwrap());
+    let key = format!("as4:{}:0", first.record_id());
+    let subjects = inbox
+        .store
+        .as_process_registry()
+        .lookup_correlated(tenant, &key)
+        .await
+        .unwrap();
+    let [subject] = subjects.as_slice() else {
+        panic!("received XML must identify one process: {subjects:?}");
+    };
+    let history = inbox.store.load(subject.stream_id()).await.unwrap();
+    assert!(!history.is_empty());
+    assert!(
+        history
+            .iter()
+            .all(|e| e.received_at == Some(signed) && e.receipt_key.as_deref() == Some(&key))
+    );
+    partner.send(message).await.unwrap();
+    let after = inbox.store.load(subject.stream_id()).await.unwrap();
+    assert_eq!(after.len(), history.len());
+
+    let revised = super::e2e_redispatch_eiv::plan("PRSM12")
+        .replace("9900000000003", PARTNER)
+        .replace("9900000000010", OWN);
+    partner
+        .send(push(
+            &pki.own.partner(OWN_URL),
+            revised.into_bytes(),
+            "xml-revised",
+        ))
+        .await
+        .unwrap();
+    let proof = evidence
+        .inbound(OWN)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| {
+            r.message_id().contains("xml-revised") && r.outcome() == asx::AuditOutcome::Accepted
+        })
+        .expect("revised document receipt");
+    let new_key = format!("as4:{}:0", proof.record_id());
+    assert_ne!(new_key, key);
+    let at = time::OffsetDateTime::from(proof.receipt().unwrap().timestamp().unwrap());
+    assert!(at > signed);
+    let streams = inbox
+        .store
+        .as_process_registry()
+        .lookup_correlated(tenant, &new_key)
+        .await
+        .unwrap();
+    let [revised] = streams.as_slice() else {
+        panic!("one revised process")
+    };
+    let events = inbox.store.load(revised.stream_id()).await.unwrap();
+    assert!(
+        events.iter().any(
+            |e| e.received_at == Some(at) && e.receipt_key.as_deref() == Some(new_key.as_str())
+        )
+    );
 }
 
 /// A refused message is durably dead-lettered before its claim is
@@ -1717,6 +1832,7 @@ async fn a_signed_lieferbeginn_notice_belongs_to_its_exact_parent_and_first_rece
         registry(),
     );
     let mut state = super::erp_response_dispatch::state_over(store.clone(), &["NB"]);
+    state.marktd_client = Some(std::sync::Arc::new(crate::support::stub_marktd(None).await));
     state.tenant_id = TenantId::from_tenant(OWN);
     let malo = "51238696012";
     let parent =
@@ -1792,11 +1908,7 @@ async fn a_signed_lieferbeginn_notice_belongs_to_its_exact_parent_and_first_rece
     let local =
         super::e2e_loopback::local_sender(&store, &Arc::new(super::e2e_loopback::viu_registry()));
     local.send(&msg).await.unwrap();
-    let local_leg = evidence
-        .lieferbeginn_leg(parent, 55037)
-        .await
-        .unwrap()
-        .unwrap();
+    let local_leg = evidence.delivery_leg(parent, 55037).await.unwrap().unwrap();
     assert_eq!(local_leg.kind, DeliveryKind::Local);
     let pending = sender.send(&msg).await.unwrap_err();
     assert!(
@@ -1811,15 +1923,11 @@ async fn a_signed_lieferbeginn_notice_belongs_to_its_exact_parent_and_first_rece
     assert_eq!(posted.try_recv(), Ok(()));
     assert!(sender.send(&msg).await.is_err()); // partner withholds the first signal
     assert_eq!(
-        evidence.lieferbeginn_leg(parent, 55037).await.unwrap(),
+        evidence.delivery_leg(parent, 55037).await.unwrap(),
         Some(local_leg)
     );
     sender.send(&msg).await.unwrap();
-    let leg = evidence
-        .lieferbeginn_leg(parent, 55037)
-        .await
-        .unwrap()
-        .unwrap();
+    let leg = evidence.delivery_leg(parent, 55037).await.unwrap().unwrap();
     let signed = evidence
         .outbound(&msg.message_id.to_string())
         .await
@@ -1847,14 +1955,14 @@ async fn a_signed_lieferbeginn_notice_belongs_to_its_exact_parent_and_first_rece
     );
     assert!(
         evidence
-            .lieferbeginn_leg(msg.process_id, 55037)
+            .delivery_leg(msg.process_id, 55037)
             .await
             .unwrap()
             .is_none()
     );
     assert!(
         evidence
-            .lieferbeginn_leg(parent, 55078)
+            .delivery_leg(parent, 55078)
             .await
             .unwrap()
             .is_none()
@@ -1862,7 +1970,7 @@ async fn a_signed_lieferbeginn_notice_belongs_to_its_exact_parent_and_first_rece
 
     sender.send(&msg).await.unwrap();
     assert_eq!(
-        evidence.lieferbeginn_leg(parent, 55037).await.unwrap(),
+        evidence.delivery_leg(parent, 55037).await.unwrap(),
         Some(leg)
     );
     assert_eq!(
@@ -1886,9 +1994,9 @@ async fn a_signed_lieferbeginn_notice_belongs_to_its_exact_parent_and_first_rece
         .kv_put(ns, &key, &serde_json::to_vec(&incomplete).unwrap())
         .await
         .unwrap();
-    assert!(evidence.lieferbeginn_leg(parent, 55037).await.is_err());
+    assert!(evidence.delivery_leg(parent, 55037).await.is_err());
     store.kv_delete(ns, &key).await.unwrap();
-    assert!(evidence.lieferbeginn_leg(parent, 55037).await.is_err());
+    assert!(evidence.delivery_leg(parent, 55037).await.is_err());
 }
 
 /// The step-5 signal must be signed even when the applicant is hosted by this deployment.
@@ -1950,7 +2058,7 @@ async fn a_linked_confirmation_to_a_hosted_supplier_uses_its_signed_market_route
         .unwrap();
     sender.send(&msg).await.unwrap();
     let leg = evidence
-        .lieferbeginn_leg(msg.process_id, 55002)
+        .delivery_leg(msg.process_id, 55002)
         .await
         .unwrap()
         .unwrap();

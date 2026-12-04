@@ -83,6 +83,7 @@ async fn the_issuer_leg_is_refused() {
     let err = p
         .run(
             InvoicCommand::SendInvoic {
+                issued_wim: None,
                 pid: Pruefidentifikator::new(31010).unwrap(),
                 sender: MarktpartnerCode::new("9900357000004"),
                 recipient: MarktpartnerCode::new("4012345000023"),
@@ -105,6 +106,8 @@ async fn an_inbound_remadv_is_refused() {
             InvoicCommand::ReceiveRemadv {
                 pid: Pruefidentifikator::new(33002).unwrap(),
                 remadv_ref: MessageRef::new("REM-1"),
+                invoice_ref: MessageRef::new("INV-1"),
+                recipient: MarktpartnerCode::new("9900357000004"),
                 sender: MarktpartnerCode::new("4012345000023"),
             },
             RunOptions::system(),

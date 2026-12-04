@@ -48,8 +48,12 @@ pub(super) async fn melo_energy(
             None => kind == VirtualReadKind::Formula,
         })
         .collect();
-    let projected = crate::domain::energy_intervals(
-        &reads,
+    // A named sharing MeLo still needs evidence of the electricity flow direction.
+    let intervals = reads.iter().filter_map(|r| r.interval().ok()).filter(|iv| {
+        kind == VirtualReadKind::Formula || iv.obis().is_some_and(|code| code.is_electricity())
+    });
+    let projected = crate::domain::energy_intervals_from(
+        intervals,
         match direction {
             metering::Direction::Export => crate::domain::EnergyDirection::Einspeisung,
             _ => crate::domain::EnergyDirection::Bezug,
@@ -282,24 +286,19 @@ pub(crate) async fn get_berechnungsformel(
     ) {
         return ApiError::forbidden(e.to_string()).into_response();
     }
-    let row = match sqlx::query(
-        "SELECT valid_from, valid_to FROM virtual_meter_configs WHERE virtual_malo_id = $1 AND tenant = $2 LIMIT 1",
-    )
-    .bind(&virtual_malo_id)
-    .bind(&state.tenant)
-    .fetch_optional(state.repo.pool())
-    .await
-    {
+    let (rule_json, start, end): (serde_json::Value, time::Date, Option<time::Date>) = match sqlx::query_as(
+        "SELECT rule_json, valid_from, valid_to FROM virtual_meter_configs WHERE virtual_malo_id=$1 AND tenant=$2",
+    ).bind(&virtual_malo_id).bind(&state.tenant).fetch_optional(state.repo.pool()).await {
         Ok(Some(row)) => row,
         Ok(None) => return ApiError::NotFound.into_response(),
+        Err(e) => return ApiError::internal(e).into_response(),
+    };
+    let rule = match VirtualMeterRule::from_json(&rule_json) {
+        Ok(rule) => rule,
         Err(e) => {
-            return ApiError::internal(anyhow::Error::from(e).context("berechnungsformel validity query failed"))
+            return ApiError::internal(anyhow::anyhow!("invalid stored formula: {e}"))
                 .into_response();
         }
-    };
-    let rule = match load_rule(&state, &virtual_malo_id).await {
-        Ok(rule) => rule,
-        Err(response) => return response,
     };
     let VirtualMeterRule::Formula { formula, .. } = rule else {
         return ApiError::conflict(format!(
@@ -308,17 +307,40 @@ pub(crate) async fn get_berechnungsformel(
         .with_code("keine_berechnungsformel")
         .into_response();
     };
-    use sqlx::Row;
-    let bestandteile = crate::domain::virtual_meter::bestandteile(&formula);
-    Json(serde_json::json!({
-        "virtual_malo_id": virtual_malo_id,
-        "gueltig_ab": row.try_get::<time::Date, _>("valid_from").ok().map(|d| d.to_string()),
-        "gueltig_bis": row.try_get::<Option<time::Date>, _>("valid_to").ok().flatten().map(|d| d.to_string()),
-        "status": crate::domain::virtual_meter::formelstatus(&bestandteile),
-        "ergebnis_schritt": formula.result().get(),
-        "bestandteile": bestandteile,
-    }))
-    .into_response()
+    Json(formula_snapshot(&virtual_malo_id, &formula, start, end)).into_response()
+}
+
+/// The dated formula computed by edmd and transmitted to the assigned MSBs.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub(super) struct FormulaRevision {
+    virtual_malo_id: String,
+    #[schemars(extend("format" = "date"))]
+    gueltig_ab: String,
+    #[schemars(extend("format" = "date"))]
+    gueltig_bis: Option<String>,
+    status: &'static str,
+    ergebnis_schritt: u32,
+    bestandteile: Vec<crate::domain::virtual_meter::Bestandteil>,
+}
+impl mako_service::EventPayload for FormulaRevision {
+    const TYPE: &'static str = mako_events::messwert::FORMULA_CHANGED;
+}
+
+fn formula_snapshot(
+    location: &str,
+    formula: &metering::allocation::formula::Formula,
+    start: time::Date,
+    end: Option<time::Date>,
+) -> FormulaRevision {
+    let parts = crate::domain::virtual_meter::bestandteile(formula);
+    FormulaRevision {
+        virtual_malo_id: location.to_owned(),
+        gueltig_ab: start.to_string(),
+        gueltig_bis: end.map(|d| d.to_string()),
+        status: crate::domain::virtual_meter::formelstatus(&parts),
+        ergebnis_schritt: formula.result().get(),
+        bestandteile: parts,
+    }
 }
 
 /// `GET /api/v1/virtual` — list all virtual meter configurations for this tenant.
@@ -468,12 +490,6 @@ pub(crate) async fn create_virtual_meter(
         ))
         .into_response();
     }
-    if !matches!(rule, VirtualMeterRule::CommunityShare { .. })
-        && (body.valid_from.is_some() || body.valid_to.is_some())
-    {
-        return ApiError::unprocessable("agreement validity dates require a community share")
-            .into_response();
-    }
     if matches!(rule, VirtualMeterRule::CommunityShare { .. }) && body.sparte.as_str() != "STROM" {
         return ApiError::unprocessable("a community share requires electricity").into_response();
     }
@@ -489,6 +505,16 @@ pub(crate) async fn create_virtual_meter(
     if virtual_malo_id.is_empty() {
         return ApiError::bad_request("virtual_malo_id is required").into_response();
     }
+    if body.sparte.as_str() == "STROM"
+        && matches!(rule, VirtualMeterRule::Formula { .. })
+        && virtual_malo_id.parse::<metering::MaloId>().is_err()
+    {
+        return ApiError::unprocessable(
+            "an electricity formula requires the market location's valid MaLo-ID",
+        )
+        .with_code("invalid_malo_id")
+        .into_response();
+    }
     let display_name = body.display_name.as_deref().unwrap_or(virtual_malo_id);
     let sparte = body.sparte.as_str();
     // The normalised document, so the stored JSON is the one edmd reads back.
@@ -503,7 +529,36 @@ pub(crate) async fn create_virtual_meter(
     };
     let legal_basis: Option<&str> = body.legal_basis.as_deref();
 
-    match sqlx::query(
+    let mut tx = match state.repo.pool().begin().await {
+        Ok(tx) => tx,
+        Err(e) => return ApiError::internal(e).into_response(),
+    };
+    let lock = format!("virtual-meter:{}:{virtual_malo_id}", state.tenant);
+    if let Err(e) = sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(lock)
+        .execute(&mut *tx)
+        .await
+    {
+        return ApiError::internal(e).into_response();
+    }
+    let previous: Option<(serde_json::Value, time::Date, Option<time::Date>, Option<String>)> = match sqlx::query_as(
+        "SELECT rule_json, valid_from, valid_to, sparte FROM virtual_meter_configs WHERE virtual_malo_id = $1 AND tenant = $2"
+    ).bind(virtual_malo_id).bind(&state.tenant).fetch_optional(&mut *tx).await {
+        Ok(row) => row, Err(e) => return ApiError::internal(e).into_response(),
+    };
+    if previous.as_ref().is_some_and(|(old, _, end, commodity)| {
+        old.get("FORMULA").is_some()
+            && commodity.as_deref() == Some("STROM")
+            && end.is_none_or(|date| date >= mako_fristen::heute())
+            && (sparte != "STROM" || !matches!(rule, VirtualMeterRule::Formula { .. }))
+    }) {
+        return ApiError::conflict(
+            "end the published electricity formula with valid_to before replacing it",
+        )
+        .with_code("formula_still_active")
+        .into_response();
+    }
+    let stored: (time::Date, Option<time::Date>) = match sqlx::query_as(
         "WITH validity AS (
              SELECT COALESCE($8::date, (SELECT valid_from FROM virtual_meter_configs
                     WHERE virtual_malo_id = $1 AND tenant = $7), heute()) AS starts, $9::date AS ends
@@ -516,6 +571,7 @@ pub(crate) async fn create_virtual_meter(
                 rule_json = EXCLUDED.rule_json,
                 legal_basis = EXCLUDED.legal_basis,
                 sparte = EXCLUDED.sparte,
+                valid_from = CASE WHEN EXCLUDED.rule_type = 'FORMULA' THEN EXCLUDED.valid_from ELSE virtual_meter_configs.valid_from END,
                 valid_to = COALESCE(EXCLUDED.valid_to, virtual_meter_configs.valid_to),
                 updated_at = now()
          WHERE (virtual_meter_configs.rule_type <> 'COMMUNITY_SHARE' AND EXCLUDED.rule_type <> 'COMMUNITY_SHARE')
@@ -526,27 +582,41 @@ pub(crate) async fn create_virtual_meter(
                 AND (EXCLUDED.valid_to IS NULL OR virtual_meter_configs.valid_to = EXCLUDED.valid_to
                      OR (virtual_meter_configs.valid_to IS NULL
                          AND EXCLUDED.valid_to >= GREATEST(heute(), virtual_meter_configs.valid_from))))
-         RETURNING id"
+         RETURNING valid_from, valid_to"
     )
-    .bind(virtual_malo_id)
-    .bind(display_name)
-    .bind(rule_type)
-    .bind(rule_json)
-    .bind(legal_basis)
-    .bind(sparte)
-    .bind(&state.tenant)
-    .bind(body.valid_from)
-    .bind(body.valid_to)
-    .fetch_optional(state.repo.pool())
-    .await {
-        Ok(None) => ApiError::conflict("the sharing terms or dates conflict with the recorded agreement")
-            .with_code("sharing_rule_conflict").with_fields(serde_json::json!({"virtual_malo_id": virtual_malo_id})).into_response(),
-        Ok(Some(_)) => (StatusCode::CREATED, Json(serde_json::json!({
-            "virtual_malo_id": virtual_malo_id, "rule_type": rule_type, "status": "created"
-        }))).into_response(),
-        Err(e) => {
-            ApiError::internal(anyhow::Error::from(e).context("create_virtual_meter insert failed")).into_response()
+    .bind(virtual_malo_id).bind(display_name).bind(rule_type).bind(&rule_json).bind(legal_basis)
+    .bind(sparte).bind(&state.tenant).bind(body.valid_from).bind(body.valid_to)
+    .fetch_optional(&mut *tx).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return ApiError::conflict("the rule or validity conflicts with the recorded configuration")
+            .with_code("sharing_rule_conflict").with_fields(serde_json::json!({"virtual_malo_id":virtual_malo_id})).into_response(),
+        Err(e) => return ApiError::internal(anyhow::Error::from(e).context("save virtual meter")).into_response(),
+    };
+    if let VirtualMeterRule::Formula { formula, .. } = rule
+        && sparte == "STROM"
+        && previous
+            .as_ref()
+            .is_none_or(|(old, start, end, commodity)| {
+                old.pointer("/FORMULA/formula") != rule_json.pointer("/FORMULA/formula")
+                    || (*start, *end) != stored
+                    || commodity.as_deref() != Some(sparte)
+            })
+    {
+        let event = match mako_service::CloudEvent::typed(
+            mako_service::source("edmd", &state.tenant),
+            virtual_malo_id,
+            &formula_snapshot(virtual_malo_id, formula, stored.0, stored.1),
+        ) {
+            Ok(event) => event,
+            Err(e) => return ApiError::internal(e).into_response(),
+        };
+        if let Err(e) = crate::outbox::emit_tx(&mut tx, &event).await {
+            return ApiError::internal(e).into_response();
         }
+    }
+    match tx.commit().await {
+        Ok(()) => (StatusCode::CREATED, Json(serde_json::json!({"virtual_malo_id":virtual_malo_id, "rule_type":rule_type, "status":"created"}))).into_response(),
+        Err(e) => ApiError::internal(e).into_response(),
     }
 }
 
@@ -622,14 +692,13 @@ pub(crate) async fn delete_virtual_meter(
     ) {
         return ApiError::forbidden(e.to_string()).into_response();
     }
-    let outcome: Result<(bool, bool), _> = sqlx::query_as(
+    let outcome: Result<(bool, Option<String>), _> = sqlx::query_as(
         "WITH removed AS (
             DELETE FROM virtual_meter_configs WHERE virtual_malo_id = $1 AND tenant = $2
-                AND rule_type <> 'COMMUNITY_SHARE' RETURNING id
+                AND rule_type <> 'COMMUNITY_SHARE' AND (sparte IS DISTINCT FROM 'STROM' OR valid_to < heute()) RETURNING id
          )
          SELECT EXISTS(SELECT 1 FROM removed),
-                EXISTS(SELECT 1 FROM virtual_meter_configs WHERE virtual_malo_id = $1 AND tenant = $2
-                       AND rule_type = 'COMMUNITY_SHARE')",
+                (SELECT rule_type FROM virtual_meter_configs WHERE virtual_malo_id = $1 AND tenant = $2)",
     )
     .bind(&virtual_malo_id)
     .bind(&state.tenant)
@@ -637,13 +706,18 @@ pub(crate) async fn delete_virtual_meter(
     .await;
     match outcome {
         Ok((true, _)) => StatusCode::NO_CONTENT.into_response(),
-        Ok((false, true)) => ApiError::conflict(
+        Ok((false, Some(kind))) if kind == "FORMULA" => ApiError::conflict(
+            "end the published electricity formula with valid_to before deleting it",
+        )
+        .with_code("formula_still_active")
+        .into_response(),
+        Ok((false, Some(_))) => ApiError::conflict(
             "deleting a sharing rule would change the recorded allocation roster",
         )
         .with_code("sharing_rule_conflict")
         .with_fields(serde_json::json!({"virtual_malo_id": virtual_malo_id}))
         .into_response(),
-        Ok((false, false)) => ApiError::NotFound.into_response(),
+        Ok((false, None)) => ApiError::NotFound.into_response(),
         Err(e) => ApiError::internal(anyhow::Error::from(e).context("delete_virtual_meter failed"))
             .into_response(),
     }

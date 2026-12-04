@@ -138,6 +138,8 @@ fn a_cleared_gmsb_queues_each_regular_notice_once_with_its_published_columns() {
     let start = W::handle(
         &S::New,
         C::SendVorabinformation {
+            short_notice: None,
+            sent_on: time::macros::date!(2026 - 01 - 01),
             gmsb: mp(MSB),
             wmsb: mp(WMSB),
             melo_id: MeLo::new(MELO),
@@ -181,6 +183,7 @@ fn a_cleared_gmsb_queues_each_regular_notice_once_with_its_published_columns() {
         ),
     ] {
         let send = |date| C::InformiereMarktpartner {
+            continuation: None,
             gmsb: mp(MSB),
             versandtag: date,
             information: Marktpartnerinformation {
@@ -202,19 +205,54 @@ fn a_cleared_gmsb_queues_each_regular_notice_once_with_its_published_columns() {
         for notice in notices {
             let text = sendable(notice);
             let lf = notice.recipient.as_ref() != NB;
-            let roles = edi_energy::profile::Parteirollen {
-                absender: Some("MSB".into()),
-                empfaenger: Some(if lf { "LF" } else { "NB" }.into()),
-            };
+            let roles = edi_energy::profile::PartnerContext::from_roles(
+                Some("MSB".into()),
+                Some(if lf { "LF" } else { "NB" }.into()),
+            );
             let report = edi_energy::parse(text.as_bytes())
                 .unwrap()
-                .validate_on_date_with_rollen(mako_fristen::heute(), &roles)
+                .validate_on_date_with_partners(mako_fristen::heute(), &roles)
                 .unwrap();
             assert!(
                 report.is_sendable(),
                 "{text}: {:?}",
                 report.sending_refusals().collect::<Vec<_>>()
             );
+            if lf {
+                let mut message = edi_energy::parse(text.as_bytes()).unwrap();
+                message.set_reference_date(cutoff);
+                let fv = mako_engine::version::FormatVersion::parse("FV2026-10-01").unwrap();
+                let registry = crate::adapters::wim_ersteinbau_registry("LF");
+                for recipient_role in [Some("LF"), None, Some("NB")] {
+                    message.set_partner_context(edi_energy::profile::PartnerContext::from_roles(
+                        Some("MSB".into()),
+                        recipient_role.map(str::to_owned),
+                    ));
+                    let report = crate::adapters::ahb_pruefung(&message).unwrap();
+                    let C::ReceiveVorabinformation {
+                        validation_passed,
+                        validation_errors,
+                        ..
+                    } = registry.dispatch(&message, &fv).unwrap()
+                    else {
+                        panic!("expected 21029")
+                    };
+                    assert_eq!(validation_passed, report.is_valid());
+                    assert_eq!(
+                        validation_errors,
+                        report
+                            .errors()
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                    );
+                    assert_eq!(
+                        crate::edifact_api::missing_partner_conditions(&report).contains("20"),
+                        recipient_role.is_none()
+                    );
+                    assert_eq!(validation_passed, recipient_role != Some("NB"));
+                }
+            }
             assert!(text.contains("RFF+Z13:21029"));
             assert!(text.contains("DTM+76:20270301:102"));
             assert_eq!(text.contains("RFF+AVE:51238696012"), lf);

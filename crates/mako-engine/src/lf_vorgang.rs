@@ -26,6 +26,38 @@
 use crate::outbox::PendingOutbox;
 use crate::types::{MaLo, MarktpartnerCode, Pruefidentifikator};
 
+/// A confirmed future assignment displaced by an earlier supplier start.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DisplacedSupplier {
+    /// LFZ receiving the Aufhebung.
+    pub supplier: crate::types::MarktpartnerCode,
+    /// Marktlokation or specific Tranche of the confirmed assignment.
+    pub location: crate::types::MaLo,
+    /// True for a named Tranche (Strom LOC+Z21).
+    pub tranche: bool,
+    /// Originally confirmed start, YYYY-MM-DD.
+    pub start: String,
+}
+
+/// The LFZ notices owed by one confirmed Anmeldung and their common sending deadline.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DisplacedAssignments {
+    /// Each recipient and original start, frozen at confirmation.
+    pub assignments: Vec<DisplacedSupplier>,
+    /// End of the published sending window.
+    #[serde(with = "time::serde::rfc3339")]
+    pub due_at: time::OffsetDateTime,
+}
+
+/// Exclusive supply end and its reason (UTILMD AHB Strom 2.2, chap. 8.2, pp. 65–66; Gas 1.2, chap. 5.6, pp. 44–46).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FixedSupplyTerm {
+    /// German civil day at which supply ends, YYYYMMDD.
+    pub end: String,
+    /// E01 or E03, carried in STS+7 on Strom and STS+Z17 on Gas.
+    pub reason: String,
+}
+
 /// The `SG4` facts an LF-answered Vorgang carries beyond its Lokations-ID.
 ///
 /// Every LF tree branches on at least one of them, so a
@@ -103,8 +135,8 @@ pub struct LfVorgangsdaten {
 /// Facts supplied by the LF on its Gas 44001.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GasAnmeldefakten {
-    /// DTM+93 or STS+Z17 declares a fixed end.
-    pub befristet: bool,
+    /// Original SG4 DTM+93 and STS+Z17 end reason.
+    pub fixed_term: Option<FixedSupplyTerm>,
     /// The LF's groups restated on the confirmation.
     pub stammdaten: crate::payload::Stammdaten,
 }
@@ -140,9 +172,8 @@ impl LfVorgangsdaten {
             "malo_id":       malo_id.as_str(),
             "sender":        sender.as_str(),
             "receiver":      receiver.as_str(),
-            // The counterparty is the NB on 55007/55010/55607/44007/44010 and
-            // the LFN on a 55016/44016; `processd` reads whichever is set.
-            "grid_operator": sender.as_str(),
+            // On the Gas LF's Anmeldung and Abmeldung the addressed GNB owns the supply record.
+            "grid_operator": if matches!(pid.as_u32(), 44_001 | 44_004) {receiver.as_str()} else {sender.as_str()},
             "process_date":  process_date,
             "termin":        process_date,
         });
@@ -168,6 +199,13 @@ impl LfVorgangsdaten {
         set("lfn_mp_id", &self.lfn_mp_id);
         set("geraeteausbaudatum", &self.geraeteausbaudatum);
 
+        if let Some(term) = self
+            .gas_anmeldung
+            .as_deref()
+            .and_then(|f| f.fixed_term.as_ref())
+        {
+            obj.insert("fixed_term".into(), serde_json::json!(term));
+        }
         if let Some(extra) = extra.as_object() {
             for (k, v) in extra {
                 obj.entry(k.clone()).or_insert_with(|| v.clone());

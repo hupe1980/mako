@@ -53,6 +53,55 @@ fn inspect(
     Ok(())
 }
 
+/// Check the resolved production graph, including feature-gated and target-specific clients.
+fn validator_clients(root: &Path) -> Result<Vec<String>, Box<dyn Error>> {
+    let output = Command::new("cargo")
+        .args([
+            "tree",
+            "--offline",
+            "--package",
+            "edi-energy",
+            "--all-features",
+            "--target",
+            "all",
+            "--edges",
+            "normal,build",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}",
+        ])
+        .current_dir(root)
+        .output()?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned().into());
+    }
+    let packages = String::from_utf8(output.stdout)?;
+    let clients: std::collections::BTreeSet<_> = packages
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|name| {
+            matches!(
+                *name,
+                "reqwest"
+                    | "hyper"
+                    | "ureq"
+                    | "surf"
+                    | "sqlx-core"
+                    | "sqlx"
+                    | "postgres"
+                    | "tokio-postgres"
+                    | "rusqlite"
+                    | "diesel"
+                    | "slatedb"
+                    | "mako-service"
+            )
+        })
+        .map(|name| format!("edi-energy links {name}: resolve external facts in the service"))
+        .collect();
+    Ok(clients.into_iter().collect())
+}
+
 fn findings(root: &Path) -> Result<(usize, Vec<String>), Box<dyn Error>> {
     // Cargo resolves publish.workspace and registry lists for every workspace member.
     let output = Command::new("cargo")
@@ -78,6 +127,9 @@ fn findings(root: &Path) -> Result<(usize, Vec<String>), Box<dyn Error>> {
     for package in metadata.packages {
         if package.publish.as_ref().is_some_and(Vec::is_empty) {
             continue;
+        }
+        if package.name == "edi-energy" {
+            hits.extend(validator_clients(root)?);
         }
         if package.name == "mako-as4" {
             for dep in &package.dependencies {
@@ -113,6 +165,49 @@ pub fn run(root: &Path) -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validator_clients_include_aliased_transitive_dependencies_but_exclude_test_tools() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers=[\"edi-energy\",\"directory\",\"reqwest\"]\nresolver=\"3\"",
+        )
+        .unwrap();
+        for (name, deps) in [
+            (
+                "edi-energy",
+                "[dependencies]\ndirectory = { path = '../directory', optional = true }",
+            ),
+            (
+                "directory",
+                "[dependencies]\ntransport = { package='reqwest', path='../reqwest' }",
+            ),
+            ("reqwest", ""),
+        ] {
+            let dir = root.join(name);
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+            std::fs::write(
+                dir.join("Cargo.toml"),
+                format!("[package]\nname='{name}'\nversion='0.1.0'\nedition='2024'\n{deps}"),
+            )
+            .unwrap();
+        }
+        let (_, hits) = findings(root).unwrap();
+        assert_eq!(
+            hits,
+            ["edi-energy links reqwest: resolve external facts in the service"]
+        );
+        let manifest = root.join("edi-energy/Cargo.toml");
+        let text = std::fs::read_to_string(&manifest)
+            .unwrap()
+            .replace("[dependencies]", "[dev-dependencies]")
+            .replace(", optional = true", "");
+        std::fs::write(manifest, text).unwrap();
+        assert!(findings(root).unwrap().1.is_empty());
+    }
 
     #[test]
     fn as4_cannot_depend_on_a_payload_format_under_an_alias() {
