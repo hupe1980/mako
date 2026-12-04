@@ -10,7 +10,7 @@
 
 use mako_engine::payload::{Stammdaten, StammdatenBlock, StammdatenLokation, StammdatenSegment};
 use mako_gpke::stammdatenaenderung::{
-    GpkeStammdatenaenderungWorkflow, RUECKMELDUNG_WINDOW_LABEL, StammdatenCommand, WORKFLOW_NAME,
+    GpkeStammdatenaenderungWorkflow, RUECKMELDUNG_WINDOW_LABEL, WORKFLOW_NAME,
 };
 use mako_markt::domain::Lokationstyp;
 use mako_markt::lokationsbuendel::MaloLokationsbuendel;
@@ -62,7 +62,7 @@ async fn dispatch(
     let stammdaten = stammdaten(&lb, gueltig_ab)?;
 
     let pid = Pruefidentifikator::new(body.pid).map_err(DispatchError::InvalidPayload)?;
-    let domain_cmd = StammdatenCommand::SendAenderung {
+    let domain_cmd = mako_gpke::StammdatenCommand::SendAenderung {
         pid,
         sender: MarktpartnerCode::new(state.own_mp_id(&["NB"], "")?),
         receiver: MarktpartnerCode::new(body.empfaenger_mp_id.trim()),
@@ -288,7 +288,7 @@ mod tests {
         );
         let out = GpkeStammdatenaenderungWorkflow::handle(
             &StammdatenState::New,
-            StammdatenCommand::SendAenderung {
+            mako_gpke::StammdatenCommand::SendAenderung {
                 pid: Pruefidentifikator::new(55_173).expect("pid"),
                 sender: MarktpartnerCode::new("9900259000001"),
                 receiver: MarktpartnerCode::new("9900259000002"),

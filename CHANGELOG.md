@@ -32,6 +32,7 @@ Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/
 - **Breaking.** accountingd payment notifications carry a document reference. Authorized consumers fetch the SEPA file from accountingd. Bank details stay out of subscriber events.
 - edmd exposes the allocatable pool separately from signed generation and requires a directional electricity reading for each sharing participant and quarter.
 - **Breaking.** agentd, processd and invoicd expose `mako_` metric names with a `service` label. Makod counts terminal outcomes after acknowledged ERP delivery. A failed invoicd database query fails the scrape.
+- Release checks verify each crate’s workflow commands separately when Rust type names coincide.
 
 ## [0.49.0] — 2026-11-30
 

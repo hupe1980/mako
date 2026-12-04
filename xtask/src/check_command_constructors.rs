@@ -12,7 +12,8 @@
 //! code — `crates/*/src` and `services/*/src`, `#[cfg(test)]` items, comments
 //! and string literals blanked. A construction is `X::Variant` (or
 //! `Self::Variant` in the file that defines `X`, or an `as` alias of `X`) in
-//! expression position; a match pattern — followed by `=>`, `|`, `if`, `@` or a
+//! expression position. For names shared by crates, an external construction uses
+//! the defining crate’s path. A match pattern — followed by `=>`, `|`, `if`, `@` or a
 //! `let`-binding `=`, or preceded by `|` — does not count.
 //!
 //! A variant no shipped code constructs is refused unless [`EXEMPT`] names it
@@ -71,8 +72,9 @@ const UNWIRED: &[(&str, &str)] = &[
     ("PreislisteCommand", "Aufzeichnen"),
     ("ProfilCommand", "Akzeptieren"),
     ("ProfilCommand", "SendReklamation"),
-    ("StammdatenCommand", "SendAcknowledgement"),
-    ("StammdatenCommand", "Forward"),
+    ("mako_gpke::StammdatenCommand", "SendRueckmeldung"),
+    ("mako_redispatch::StammdatenCommand", "SendAcknowledgement"),
+    ("mako_redispatch::StammdatenCommand", "Forward"),
     ("StoerungsmeldungCommand", "SendStoerungsmeldung"),
     ("StoerungsmeldungCommand", "DispatchInformationsmeldung"),
     ("SupplierChangeCommand", "Activate"),
@@ -86,7 +88,7 @@ const UNWIRED: &[(&str, &str)] = &[
 /// The command enums the tree holds — the measured value, not a margin below
 /// it. Fewer means the
 /// `type Command = …` shape moved and the guard must be taught the new one.
-const MIN_COMMAND_ENUMS: usize = 57;
+const MIN_COMMAND_ENUMS: usize = 72;
 
 /// One command enum: where it is defined and its variants.
 #[derive(Debug)]
@@ -177,7 +179,7 @@ fn shipped(files: Vec<(String, String)>) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Every command enum named by a `type Command = X;`, keyed by `X`.
+/// Same-named enums in different crates have crate-qualified keys.
 fn command_enums(files: &[(String, String)]) -> BTreeMap<String, CommandEnum> {
     let mut names = BTreeSet::new();
     for (_, src) in files {
@@ -203,20 +205,34 @@ fn command_enums(files: &[(String, String)]) -> BTreeMap<String, CommandEnum> {
     }
     let mut out = BTreeMap::new();
     for name in names {
-        for (rel, src) in files {
-            if let Some(variants) = enum_variants(src, &name) {
-                out.insert(
-                    name.clone(),
-                    CommandEnum {
-                        file: rel.clone(),
-                        variants,
-                    },
-                );
-                break;
-            }
+        let needle = format!("enum {name}");
+        let definitions: Vec<_> = files
+            .iter()
+            .filter(|(_, src)| src.contains(&needle))
+            .filter_map(|(rel, src)| Some((rel, enum_variants(src, &name)?)))
+            .collect();
+        let shared = definitions.len() > 1;
+        for (file, variants) in definitions {
+            let key = if shared {
+                format!("{}::{name}", crate_name(file))
+            } else {
+                name.clone()
+            };
+            out.insert(
+                key,
+                CommandEnum {
+                    file: file.clone(),
+                    variants,
+                },
+            );
         }
     }
     out
+}
+
+/// Workspace source paths start with `crates/<package>/` or `services/<package>/`.
+fn crate_name(file: &str) -> String {
+    file.split('/').nth(1).unwrap_or_default().replace('-', "_")
 }
 
 /// The variants of `enum name` defined in `src`, if it is defined there.
@@ -315,19 +331,27 @@ fn constructed_variants<'a>(
         let mut mask = code_mask(src);
         blank_cfg_test(src, &mut mask);
         let bytes = src.as_bytes();
-        for (name, def) in enums {
+        let current_crate = crate_name(rel);
+        for (key, def) in enums {
+            let (owner, name) = match key.split_once("::") {
+                Some((owner, name)) => (Some(owner), name),
+                None => (None, key.as_str()),
+            };
             // The spellings that name this enum in this file.
-            let mut heads: Vec<&str> = vec![name.as_str()];
+            let mut heads: Vec<&str> = vec![name];
             if def.file == *rel {
                 heads.push("Self");
             }
-            if let Some(a) = aliases.get(name.as_str()) {
+            if let Some(a) = aliases.get(key.as_str()) {
                 heads.extend(a.iter().map(String::as_str));
             }
             for head in heads {
                 let needle = format!("{head}::");
                 for (at, _) in src.match_indices(&needle) {
                     if !mask[at] || !is_word_start(bytes, at) {
+                        continue;
+                    }
+                    if owner.is_some_and(|owner| !names_owner(&src[..at], &current_crate, owner)) {
                         continue;
                     }
                     let vstart = at + needle.len();
@@ -339,13 +363,33 @@ fn constructed_variants<'a>(
                         continue;
                     }
                     if is_construction(src, &mask, at, vstart + variant.len()) {
-                        out.insert((name.clone(), variant));
+                        out.insert((key.clone(), variant));
                     }
                 }
             }
         }
     }
     out
+}
+
+/// A shared name resolves locally or through the defining crate’s absolute path.
+fn names_owner(before: &str, current_crate: &str, owner: &str) -> bool {
+    let Some(prefix) = before.strip_suffix("::") else {
+        return current_crate == owner;
+    };
+    let path = prefix
+        .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != ':')
+        .next()
+        .unwrap_or_default();
+    match path
+        .trim_start_matches("::")
+        .split("::")
+        .next()
+        .unwrap_or_default()
+    {
+        "crate" | "self" | "super" => current_crate == owner,
+        root => root == owner,
+    }
 }
 
 /// Is the path `src[start..end]` (`X::Variant`) used as a value rather than a
@@ -474,6 +518,27 @@ impl Workflow for PingWorkflow {
         let enums = command_enums(&files[..1]);
         let constructed = constructed_variants(&enums, files.iter());
         verdict(&enums, &constructed, &[])
+    }
+
+    #[test]
+    fn same_named_commands_are_checked_for_each_crate_in_either_scan_order() {
+        let def = "enum Update { Send } impl Workflow for W { type Command = Update; }";
+        let mut files = vec![
+            ("crates/gas/src/lib.rs".into(), def.into()),
+            ("crates/power/src/lib.rs".into(), def.into()),
+            (
+                "services/door/src/lib.rs".into(),
+                "fn send() { run(power::market::Update::Send); }".into(),
+            ),
+        ];
+        for _ in 0..2 {
+            let enums = command_enums(&files);
+            let built = constructed_variants(&enums, files.iter());
+            let findings = verdict(&enums, &built, &[]);
+            assert_eq!(findings.len(), 1, "{findings:?}");
+            assert!(findings[0].contains("gas::Update::Send"));
+            files.reverse();
+        }
     }
 
     #[test]

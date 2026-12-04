@@ -48,7 +48,7 @@ use mako_redispatch::eiv::abruf::ANTWORTFENSTER_LABEL as EIV_ANTWORTFENSTER;
 use mako_redispatch::fristen::{ACK_FRIST, Betreiberfristen};
 use mako_redispatch::stammdaten::{
     ACK_WINDOW_LABEL as SD_ACK_WINDOW, FORWARD_WINDOW_LABEL as SD_FORWARD_WINDOW,
-    StammdatenCommand, StammdatenWorkflow,
+    StammdatenWorkflow,
 };
 use mako_redispatch::{RedispatchDocumentKind, ack_forward, eiv};
 use redispatch_xml::Document;
@@ -240,7 +240,7 @@ pub async fn dispatch_redispatch_xml(
 
         (Document::Stammdaten(d), _) => {
             let mrid = d.document_identification.as_str().to_owned();
-            let cmd = StammdatenCommand::Receive {
+            let cmd = mako_redispatch::stammdaten::StammdatenCommand::Receive {
                 mrid: mrid.clone(),
                 sender: d.sender.code.as_str().to_owned(),
                 receiver: d.empfaenger.code.as_str().to_owned(),
