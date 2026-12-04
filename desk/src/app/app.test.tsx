@@ -833,6 +833,7 @@ describe("the Desk", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === "/svc/agentd/api/v1/hinweise") return Response.json([]);
         if (url === "/svc/agentd/api/v1/agents/catalog") return Response.json({ faehigkeiten: [] });
         if (url === "/svc/agentd/api/v1/runs") {
           asked.push(JSON.parse(String(init?.body)));

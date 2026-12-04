@@ -58,7 +58,7 @@ fn validator_clients(root: &Path) -> Result<Vec<String>, Box<dyn Error>> {
     let output = Command::new("cargo")
         .args([
             "tree",
-            "--offline",
+            "--locked",
             "--package",
             "edi-energy",
             "--all-features",
@@ -166,6 +166,18 @@ pub fn run(root: &Path) -> Result<(), Box<dyn Error>> {
 mod tests {
     use super::*;
 
+    fn fixture_findings(root: &Path) -> (usize, Vec<String>) {
+        assert!(
+            Command::new("cargo")
+                .args(["generate-lockfile", "--offline"])
+                .current_dir(root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        findings(root).unwrap()
+    }
+
     #[test]
     fn validator_clients_include_aliased_transitive_dependencies_but_exclude_test_tools() {
         let temp = tempfile::tempdir().unwrap();
@@ -195,7 +207,7 @@ mod tests {
             )
             .unwrap();
         }
-        let (_, hits) = findings(root).unwrap();
+        let (_, hits) = fixture_findings(root);
         assert_eq!(
             hits,
             ["edi-energy links reqwest: resolve external facts in the service"]
@@ -206,7 +218,7 @@ mod tests {
             .replace("[dependencies]", "[dev-dependencies]")
             .replace(", optional = true", "");
         std::fs::write(manifest, text).unwrap();
-        assert!(findings(root).unwrap().1.is_empty());
+        assert!(fixture_findings(root).1.is_empty());
     }
 
     #[test]
@@ -231,7 +243,7 @@ mod tests {
         let manifest = root.join("mako-as4/Cargo.toml");
         let source = std::fs::read_to_string(&manifest).unwrap();
         std::fs::write(manifest, source + "[dependencies]\nschedule = { package = \"entsoe-edi\", path = \"../entsoe-edi\" }\n").unwrap();
-        let (_, hits) = findings(root).unwrap();
+        let (_, hits) = fixture_findings(root);
         assert_eq!(hits.len(), 1);
         assert!(hits[0].contains("mako-as4 depends on entsoe-edi"));
     }

@@ -32,7 +32,7 @@
     - list:
       - listitem:
         - paragraph: Eingang PID 55001
-        - paragraph: 04.11.2026, 09:00 Uhr · UTILMD-2026-11-04-0001
+        - paragraph: Erfasst 04.11.2026, 09:00 Uhr · UTILMD-2026-11-04-0001
       - listitem:
         - text: Frist des Prozesses
         - time: "Frist: in 1 Tag"
