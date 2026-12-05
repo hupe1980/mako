@@ -98,7 +98,7 @@ fn the_declared_list_matches_the_authorize_calls() {
     // The MCP surface is gated by `McpAuth`, which checks `use-mcp`.
     called.push("use-mcp");
     // `read-policy` and `read-config` are checked by
-    // `mako_service::einrichtung::router`.
+    // `mako_service::setup::router`.
     called.extend(["read-policy", "read-config"]);
     // `manage-subscription` and `read-events` are checked by
     // `mako_service::subscriptions`, whose routes the router merges.

@@ -1986,23 +1986,15 @@ pub fn build_iftsta(
     complete_to_column(bytes, MessageType::Iftsta, &rel, pruefidentifikator)
 }
 
-/// Build a QUOTES — the ESA Angebot answering a REQOTE Preisanfrage.
-///
-/// `bindungsfrist` is a **count plus a unit**, not a date: an eight-digit
-/// `CCYYMMDD` there is a number where the AHB expects a duration, and a
-/// receiver parsing it finds no date — which is how an Angebot gets read as an
-/// Ablehnung, since the segment's presence is what tells the two apart.
-/// `unit` is `"monat"`, `"woche"` or `"tag"`.
-///
-/// `contact` is the `(name, communication)` Ansprechpartner the AHB makes Muss
-/// on the ESA Angebot PIDs, rendered as `CTA` plus `COM`.
-///
-/// An ESA has no Preisblatt, so the accepted Angebot's `price` is the basis for
-/// the INVOIC that follows it.
+/// Build the QUOTES offer for an ESA request.
+/// `bindungsfrist` is a duration in months (`monat`), weeks (`woche`) or days (`tag`).
+/// `product` pairs the line qualifier (`Z67` backend or `Z68` gateway) with the Messprodukt code.
+/// `price` supplies the article identifier, amount, PRI price type and unit.
+/// `contact` supplies the name and communication channel in CTA and COM.
 #[pyfunction]
 #[pyo3(signature = (
     pruefidentifikator, sender, receiver, *, location=None, bindungsfrist=None,
-    product=None, price=None, contact=None, on=None, release=None,
+    product=None, price=None, obis=None, contact=None, on=None, release=None,
     document_code=None, document_id=None, references=None, currency=None,
     message_ref="1", document_date=None
 ))]
@@ -2016,8 +2008,9 @@ pub fn build_quotes(
     receiver: &str,
     location: Option<&str>,
     bindungsfrist: Option<(String, String)>,
-    product: Option<&str>,
-    price: Option<&str>,
+    product: Option<(String, String)>,
+    price: Option<(String, String, String, String)>,
+    obis: Option<Vec<String>>,
     contact: Option<(String, String)>,
     on: Option<&str>,
     release: Option<&str>,
@@ -2054,16 +2047,14 @@ pub fn build_quotes(
         };
         b = b.bindungsfrist(count, einheit);
     }
-    if let Some(pr) = product {
-        b = b.product(pr);
+    if let Some((line, product)) = product {
+        b = b.product(line, product);
     }
-    if let Some(value) = price {
-        // A priced position is an Artikel-ID (`PIA+Z02`, `an16`) with one
-        // `PRI+CAL` whose Preisart the ID's last two digits select (QUOTES
-        // AHB conditions [83]–[85]): one price is the Einrichtungspreis
-        // (`01` → `Z01`, per Stück).
-        let artikel_id = format!("{:0>14}01", product.unwrap_or("9991000000000"));
-        b = b.artikel_id(artikel_id).preis(value, "Z01", "H87");
+    if let Some((article, value, kind, unit)) = price {
+        b = b.artikel_id(article).preis(value, kind, unit);
+    }
+    for register in obis.unwrap_or_default() {
+        b = b.obis_kennzahl(register);
     }
     if let Some((name, comm)) = contact {
         b = b.contact(name, comm);

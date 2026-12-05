@@ -382,7 +382,7 @@ impl MessageBuilder {
         self
     }
 
-    /// `RFF+AGO` — the nomination this one corrects (NOMINT) — with the
+    /// `RFF+AGO` — the original NOMINT forwarded on 70034 — with the
     /// `DTM+9` Bearbeitungsdatum NOMINT 4.6 marks Erforderlich beside it.
     #[must_use]
     pub fn original_nomination(

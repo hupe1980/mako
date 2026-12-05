@@ -1,0 +1,48 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "message_ref": {
+      "type": "string"
+    },
+    "interchange_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "accepted": {
+      "type": "boolean"
+    },
+    "action_code": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sender": {
+      "type": "string"
+    },
+    "receiver": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "process_resolved": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "message_ref",
+    "interchange_ref",
+    "accepted",
+    "action_code",
+    "sender",
+    "receiver",
+    "process_resolved"
+  ],
+  "title": "ContrlReceived",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.engine.contrl.received.json"
+}

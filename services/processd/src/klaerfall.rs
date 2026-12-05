@@ -182,6 +182,8 @@ impl Zustand {
 /// One signal, read from a CloudEvent or a Freigabe.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signal {
+    /// The exact pending decision which opened this case.
+    approval_id: Option<Uuid>,
     pub herkunft: Herkunft,
     /// The case key: the message the signal concerns, `process:<id>`, or
     /// `dead-letter:<reason>`.
@@ -255,6 +257,7 @@ pub fn signal_of(event: &serde_json::Value) -> Option<Signal> {
                 &mako_engine::erc::ErcCode::new(code),
             ));
             Some(Signal {
+                approval_id: None,
                 herkunft: Herkunft::Aperak,
                 message_ref,
                 partner_mp_id: sender(),
@@ -285,6 +288,7 @@ pub fn signal_of(event: &serde_json::Value) -> Option<Signal> {
                 .filter(|r| !r.is_empty())
                 .map_or_else(|| format!("dead-letter:{label}"), str::to_owned);
             Some(Signal {
+                approval_id: None,
                 herkunft: Herkunft::DeadLetter,
                 message_ref,
                 partner_mp_id: sender(),
@@ -314,6 +318,7 @@ pub fn signal_of(event: &serde_json::Value) -> Option<Signal> {
                 return None;
             }
             Some(Signal {
+                approval_id: None,
                 herkunft: Herkunft::Refusal,
                 message_ref: process_key()?,
                 partner_mp_id: None,
@@ -328,6 +333,7 @@ pub fn signal_of(event: &serde_json::Value) -> Option<Signal> {
             })
         }
         mako_events::mako::ANTWORTFRIST_ABGELAUFEN => Some(Signal {
+            approval_id: None,
             herkunft: Herkunft::FristMissed,
             message_ref: process_key()?,
             partner_mp_id: None,
@@ -348,8 +354,13 @@ pub fn signal_of(event: &serde_json::Value) -> Option<Signal> {
 #[must_use]
 pub fn signal_of_freigabe(entry: &ApprovalQueueEntry) -> Signal {
     Signal {
+        approval_id: Some(entry.id),
         herkunft: Herkunft::OperatorDecision,
-        message_ref: format!("process:{}", entry.process_id),
+        message_ref: if entry.request_document.is_some() {
+            format!("approval:{}", entry.id)
+        } else {
+            format!("process:{}", entry.process_id)
+        },
         partner_mp_id: None,
         process_id: Some(entry.process_id),
         pid: u32::try_from(entry.pid).ok().filter(|p| *p != 0),
@@ -384,9 +395,10 @@ where
     sqlx::query(
         "INSERT INTO klaerfaelle
            (id, tenant, message_ref, process_id, pid, origins, ursache_code, ursache_liste,
-            aktion, hinweis, opened_at, last_signal_at, partner_mp_id, operator_window_ends_at)
-         VALUES ($1, $2, $3, $4, $5, ARRAY[$6]::text[], $7, $8, $9, $10, $11, $11, $12, $13)
+            aktion, hinweis, opened_at, last_signal_at, partner_mp_id, operator_window_ends_at, approval_id)
+         VALUES ($1, $2, $3, $4, $5, ARRAY[$6]::text[], $7, $8, $9, $10, $11, $11, $12, $13, $14)
          ON CONFLICT (tenant, partner_mp_id, message_ref) WHERE state = 'open' DO UPDATE SET
+           approval_id    = COALESCE(klaerfaelle.approval_id, EXCLUDED.approval_id),
            occurrences    = klaerfaelle.occurrences + 1,
            origins        = CASE WHEN $6 = ANY(klaerfaelle.origins) THEN klaerfaelle.origins
                                  ELSE array_append(klaerfaelle.origins, $6) END,
@@ -409,6 +421,7 @@ where
     .bind(at)
     .bind(signal.partner_mp_id.as_deref())
     .bind(signal.operator_window_ends_at)
+    .bind(signal.approval_id)
     .execute(exec)
     .await?;
     Ok(())
@@ -766,22 +779,6 @@ fn rollen_und_admin(rollen: &[String]) -> (Vec<String>, bool) {
     (rollen, admin)
 }
 
-/// The Freigabe of `process_id`, where one exists.
-async fn freigabe_of(
-    pool: &PgPool,
-    tenant: &str,
-    process_id: Option<Uuid>,
-) -> Result<Option<ApprovalQueueEntry>, sqlx::Error> {
-    match process_id {
-        Some(p) => {
-            crate::pg::approval::PgApprovalQueue::new(pool.clone())
-                .find_by_process(p, tenant)
-                .await
-        }
-        None => Ok(None),
-    }
-}
-
 /// Open cases, or the original operator-decision case of one process in any state.
 /// Results list the earliest due date
 /// first, those without a Frist last.
@@ -810,7 +807,7 @@ pub async fn list(
                   ON p.process_id = k.process_id AND p.tenant = k.tenant
           WHERE k.tenant = $1 AND {ROLE_FILTER}
             AND (($5::uuid IS NULL AND k.state = 'open')
-                 OR (k.process_id = $5 AND k.message_ref = 'process:' || $5::text
+                 OR (k.process_id = $5 AND k.approval_id IS NOT NULL
                      AND k.partner_mp_id IS NULL AND 'operator_decision' = ANY(k.origins)))
           ORDER BY p.deadline_at ASC NULLS LAST, k.opened_at ASC, k.id
           LIMIT $2"
@@ -824,8 +821,7 @@ pub async fn list(
     .await?;
     let mut klaerfaelle = Vec::with_capacity(rows.len());
     for row in rows {
-        let process_id: Option<Uuid> = row.try_get("process_id")?;
-        let entry = freigabe_of(pool, tenant, process_id).await?;
+        let entry = freigabe(pool, tenant, row.try_get("id")?).await?;
         klaerfaelle.push(row_to_case(&row, entry.as_ref(), now)?);
     }
     let saturated = i64::try_from(klaerfaelle.len()).unwrap_or(i64::MAX) >= limit;
@@ -868,8 +864,7 @@ pub async fn get(
     else {
         return Ok(None);
     };
-    let process_id: Option<Uuid> = row.try_get("process_id")?;
-    let entry = freigabe_of(pool, tenant, process_id).await?;
+    let entry = freigabe(pool, tenant, row.try_get("id")?).await?;
     let klaerfall = row_to_case(&row, entry.as_ref(), now)?;
     let verlauf = sqlx::query(
         "SELECT at, akteur, schritt, vorgeschlagen, befehl, begruendung, assignee
@@ -970,9 +965,11 @@ fn receipt_matches(
 pub async fn freigabe(
     pool: &PgPool,
     tenant: &str,
-    process_id: Option<Uuid>,
+    case_id: Uuid,
 ) -> Result<Option<ApprovalQueueEntry>, sqlx::Error> {
-    freigabe_of(pool, tenant, process_id).await
+    crate::pg::approval::PgApprovalQueue::new(pool.clone())
+        .for_case(case_id, tenant)
+        .await
 }
 
 // ── Working a case ───────────────────────────────────────────────────────────
@@ -1073,7 +1070,7 @@ pub async fn resolve(
         "UPDATE klaerfaelle SET state = 'resolved', closed_at = now(), decided_by = $3
           WHERE tenant = $1 AND id = $2 AND state = 'open'
             AND NOT EXISTS (SELECT 1 FROM approval_queue q WHERE q.tenant = $1
-                            AND q.process_id = klaerfaelle.process_id AND q.dispatch_due_at IS NOT NULL)",
+                            AND (q.id = klaerfaelle.approval_id OR (klaerfaelle.approval_id IS NULL AND q.process_id = klaerfaelle.process_id AND q.request_document IS NULL)) AND q.dispatch_due_at IS NOT NULL)",
     )
     .bind(tenant)
     .bind(id)
@@ -1195,15 +1192,15 @@ pub async fn release_dispatch(pool: &PgPool, tenant: &str, id: Uuid) -> Result<(
 pub async fn freigabe_case(
     pool: &PgPool,
     tenant: &str,
-    process_id: Uuid,
+    approval_id: Uuid,
 ) -> Result<Option<Uuid>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT id FROM klaerfaelle
-          WHERE tenant = $1 AND message_ref = $2 AND partner_mp_id IS NULL AND state = 'open'
+          WHERE tenant = $1 AND approval_id = $2 AND partner_mp_id IS NULL AND state = 'open'
             AND 'operator_decision' = ANY(origins)",
     )
     .bind(tenant)
-    .bind(format!("process:{process_id}"))
+    .bind(approval_id)
     .fetch_optional(pool)
     .await
 }

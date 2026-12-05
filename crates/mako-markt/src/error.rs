@@ -73,6 +73,13 @@ pub enum MdmError {
     #[error("makod sync failed: {0}")]
     MakodSync(String),
 
+    /// The command endpoint could not be reached or returned a non-success status.
+    #[error("makod command delivery failed (HTTP status {status:?})")]
+    MakodDelivery {
+        /// Absent on connection failure or timeout before a response.
+        status: Option<u16>,
+    },
+
     /// The dependent notice awaits a signed receipt for its originating confirmation.
     #[error("the originating confirmation awaits its positive AS4 receipt")]
     ConfirmationReceiptPending,
@@ -113,7 +120,7 @@ impl MdmError {
             Self::VersionConflict { .. } | Self::ConfirmationReceiptPending => 412,
             Self::MakodConflict { .. } => 409,
             Self::Forbidden { .. } => 403,
-            Self::MakodSync(_) | Self::Internal(_) => 500,
+            Self::MakodSync(_) | Self::MakodDelivery { .. } | Self::Internal(_) => 500,
         }
     }
 
@@ -130,7 +137,7 @@ impl MdmError {
             Self::Unprocessable { .. } => "unprocessable",
             Self::ConfirmationReceiptPending => "confirmation_receipt_pending",
             Self::MakodConflict { .. } => "makod_conflict",
-            Self::MakodSync(_) => "makod_sync_failed",
+            Self::MakodSync(_) | Self::MakodDelivery { .. } => "makod_sync_failed",
             Self::Internal(_) => "internal_error",
         }
     }
@@ -148,7 +155,9 @@ impl MdmError {
             Self::Unprocessable { .. } => "Unprocessable Content",
             Self::ConfirmationReceiptPending => "Confirmation Receipt Pending",
             Self::MakodConflict { .. } => "Command Conflict",
-            Self::MakodSync(_) | Self::Internal(_) => "Internal Server Error",
+            Self::MakodSync(_) | Self::MakodDelivery { .. } | Self::Internal(_) => {
+                "Internal Server Error"
+            }
         }
     }
 }

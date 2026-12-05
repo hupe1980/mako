@@ -37,7 +37,7 @@ impl EdifactIngestDispatcher {
     ) -> Result<IngestOutcome, EngineError> {
         let received_at = inbound.received_at;
         let fv = detect_format_version(msg);
-        let raw: &dyn Any = msg;
+        let raw: &(dyn Any + Sync) = msg;
 
         match workflow_name {
             // ── GPKE Sperrung — NB side ───────────────────────────────────────
@@ -181,21 +181,6 @@ impl EdifactIngestDispatcher {
                     )
                     .await
                 }
-                // IFTSTA Vollzugs-/Statusmeldung (21024–21028, 21033, 21035, 21045,
-                // 21047) — the NB reports the supplier change's completion status.
-                // Informational; resume the process by MaLo (IFTSTA carries it in
-                // the single LOC per the AHB profile) and record it for audit.
-                p if mako_gpke::IFTSTA_VOLLZUGS_PIDS.contains(&p) => {
-                    let cmd = adapters::gpke_registry().dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
-                    self.resume_by_key::<GpkeSupplierChangeWorkflow>(
-                        inbound,
-                        malo_id.as_str(),
-                        "gpke-supplier-change",
-                        cmd,
-                    )
-                    .await
-                }
                 _ => Ok(IngestOutcome::Skipped {
                     workflow_name: "gpke-supplier-change",
                     reason: "pid_not_in_spawn_table",
@@ -224,19 +209,27 @@ impl EdifactIngestDispatcher {
                             reason: "pid_not_in_spawn_table",
                         });
                     };
-                    let first = u.transactions().first();
-                    // Nr. 3, the NB's Beendigung (`BGM+Z90`), resumes the
-                    // Ankündigung its `SG6 RFF+TN` names — never a spawn: it
-                    // ends a Vorgang, it does not open one.
-                    if let mako_gpke::LfAbmeldungCommand::ReceiveBeendigung {
-                        referenz_vorgangsnummer,
-                        ..
-                    } = &cmd
-                    {
-                        let key = if referenz_vorgangsnummer.is_empty() {
+                    let Some((nb, lf)) = adapters::message_parties(msg) else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: "gpke-lf-abmeldung",
+                            reason: "missing_market_reference",
+                        });
+                    };
+                    let [transaction] = u.transactions() else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: "gpke-lf-abmeldung",
+                            reason: "missing_market_reference",
+                        });
+                    };
+                    if matches!(
+                        &cmd,
+                        mako_gpke::LfAbmeldungCommand::ReceiveBeendigung { .. }
+                    ) {
+                        let reference = referenz_vorgangsnummer(msg);
+                        let key = if reference.trim().is_empty() {
                             String::new()
                         } else {
-                            mako_gpke::lf_abmeldung::vorgang_key(referenz_vorgangsnummer)
+                            mako_gpke::lf_abmeldung::vorgang_key(nb, lf, reference)
                         };
                         return self
                             .resume_by_key::<GpkeLfAbmeldungWorkflow>(
@@ -254,19 +247,32 @@ impl EdifactIngestDispatcher {
                     let process_due_at = antwort_due_at(pid, received);
                     // Indexed under its own `SG4 IDE+24` as well, the key the
                     // NB's Nr. 3 restates in `SG6 RFF+TN`.
-                    let vorgang = first
-                        .and_then(|t| t.vorgangsnummer())
-                        .map(mako_gpke::lf_abmeldung::vorgang_key);
-                    let extra: Vec<&str> = vorgang.iter().map(String::as_str).collect();
+                    let Some(reference) = transaction
+                        .vorgangsnummer()
+                        .filter(|r| !r.trim().is_empty() && transaction.ide.qualifier == "24")
+                    else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: "gpke-lf-abmeldung",
+                            reason: "missing_market_reference",
+                        });
+                    };
+                    let key = mako_gpke::lf_abmeldung::vorgang_key(nb, lf, reference);
+                    let receipt = match self
+                        .market_document_receipt(msg, "gpke-lf-abmeldung")
+                        .await?
+                    {
+                        Ok(receipt) => receipt,
+                        Err(outcome) => return Ok(outcome),
+                    };
                     self.spawn_or_resume_keyed::<GpkeLfAbmeldungWorkflow>(
                         inbound,
-                        malo_id.as_str(),
+                        &key,
                         "gpke-lf-abmeldung",
                         cmd,
                         &fv,
                         &[(mako_gpke::LF_ABMELDUNG_ANTWORT_WINDOW_LABEL, process_due_at)],
-                        &extra,
-                        Some(mako_engine::workflow::OccupiesBusinessKey::occupies_business_key),
+                        &[malo_id.as_str(), &receipt.address, &receipt.contents],
+                        Some(occupied_by_own_reference),
                     )
                     .await
                 }
@@ -285,29 +291,8 @@ impl EdifactIngestDispatcher {
                 55008 | 55009 => {
                     let cmd = adapters::gpke_nb_lieferende_antwort_registry(received_at)
                         .dispatch(raw, &fv)?;
-                    let referenz = match msg {
-                        AnyMessage::Utilmd(u) => u
-                            .transactions()
-                            .first()
-                            .and_then(|t| {
-                                t.references.iter().find(|r| {
-                                    r.qualifier
-                                        == edi_energy::utilmd_codes::rff::REFERENZ_VORGANGSNUMMER
-                                })
-                            })
-                            .and_then(|r| r.reference.as_deref())
-                            .unwrap_or_default(),
-                        _ => "",
-                    };
-                    let key = if referenz.is_empty() {
-                        String::new()
-                    } else {
-                        mako_gpke::nb_lieferende::nb_vorgang_key(
-                            msg.nad_receiver().unwrap_or_default(),
-                            msg.nad_sender().unwrap_or_default(),
-                            referenz,
-                        )
-                    };
+                    let key =
+                        addressed_reply_key(msg, "E02", mako_gpke::nb_lieferende::nb_vorgang_key);
                     self.resume_by_key::<mako_gpke::GpkeNbLieferendeWorkflow>(
                         inbound,
                         &key,
@@ -329,45 +314,11 @@ impl EdifactIngestDispatcher {
                     55011 | 55012 => {
                         let cmd = adapters::gpke_beendigung_zuordnung_antwort_registry()
                             .dispatch(raw, &fv)?;
-                        let AnyMessage::Utilmd(message) = msg else {
-                            return Err(EngineError::Deserialization(
-                                "expected a UTILMD inquiry reply".into(),
-                            ));
-                        };
-                        let [transaction] = message.transactions() else {
-                            return Err(EngineError::Deserialization(
-                                "expected one inquiry reply transaction".into(),
-                            ));
-                        };
-                        let mut references = transaction.references.iter().filter(|r| {
-                            r.qualifier == edi_energy::utilmd_codes::rff::REFERENZ_VORGANGSNUMMER
-                        });
-                        let reference = references
-                            .next()
-                            .and_then(|r| r.reference.as_deref())
-                            .filter(|r| !r.trim().is_empty() && references.next().is_none())
-                            .ok_or_else(|| {
-                                EngineError::Deserialization(
-                                    "the reply requires exactly one 55010 reference".into(),
-                                )
-                            })?;
-                        let nb = message
-                            .receiver()
-                            .and_then(|p| p.party_id.as_deref())
-                            .ok_or_else(|| {
-                                EngineError::Deserialization(
-                                    "the reply requires the NB recipient".into(),
-                                )
-                            })?;
-                        let lfa = message
-                            .sender()
-                            .and_then(|p| p.party_id.as_deref())
-                            .ok_or_else(|| {
-                                EngineError::Deserialization(
-                                    "the reply requires the LF sender".into(),
-                                )
-                            })?;
-                        let key = mako_gpke::beendigung_zuordnung::antwort_key(nb, lfa, reference);
+                        let key = addressed_reply_key(
+                            msg,
+                            "E02",
+                            mako_gpke::beendigung_zuordnung::antwort_key,
+                        );
                         self.resume_by_key::<GpkeBeendigungZuordnungWorkflow>(
                             inbound,
                             &key,
@@ -515,39 +466,57 @@ impl EdifactIngestDispatcher {
             "gpke-eog" => match pid {
                 55013 => {
                     let cmd = adapters::gpke_eog_registry(received_at).dispatch(raw, &fv)?;
+                    let (Some((nb, lf)), AnyMessage::Utilmd(u)) =
+                        (adapters::message_parties(msg), msg)
+                    else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: "gpke-eog",
+                            reason: "missing_market_reference",
+                        });
+                    };
+                    let [tx] = u.transactions() else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: "gpke-eog",
+                            reason: "missing_market_reference",
+                        });
+                    };
+                    let reference = match &cmd {
+                        mako_gpke::EogCommand::ReceiveAssignment { original, .. } => {
+                            Some(original.as_str())
+                        }
+                        _ => tx
+                            .vorgangsnummer()
+                            .filter(|v| tx.ide.qualifier == "24" && !v.trim().is_empty()),
+                    };
+                    let key = reference.map_or_else(String::new, |reference| {
+                        format!(
+                            "gpke-received-eog:{}",
+                            serde_json::json!([nb, lf, reference])
+                        )
+                    });
+                    if matches!(cmd, mako_gpke::EogCommand::ReceiveAssignment { .. }) {
+                        return self
+                            .resume_by_key::<mako_gpke::GpkeEogWorkflow>(
+                                inbound, &key, "gpke-eog", cmd,
+                            )
+                            .await;
+                    }
                     let malo_id = extract_malo_from_msg(msg);
-                    self.spawn_or_resume_guarded::<mako_gpke::GpkeEogWorkflow>(
+                    self.spawn_or_resume_keyed::<mako_gpke::GpkeEogWorkflow>(
                         inbound,
-                        malo_id.as_str(),
+                        &key,
                         "gpke-eog",
                         cmd,
                         &fv,
                         &[],
-                        mako_engine::workflow::OccupiesBusinessKey::occupies_business_key,
+                        &[malo_id.as_str()],
+                        Some(occupied_by_own_reference),
                     )
                     .await
                 }
                 55014 | 55015 => {
                     let cmd = adapters::gpke_eog_registry(received_at).dispatch(raw, &fv)?;
-                    let referenz = match msg {
-                        AnyMessage::Utilmd(u) => u
-                            .transactions()
-                            .first()
-                            .and_then(|t| {
-                                t.references.iter().find(|r| {
-                                    r.qualifier
-                                        == edi_energy::utilmd_codes::rff::REFERENZ_VORGANGSNUMMER
-                                })
-                            })
-                            .and_then(|r| r.reference.as_deref())
-                            .unwrap_or_default(),
-                        _ => "",
-                    };
-                    let key = if referenz.is_empty() {
-                        String::new()
-                    } else {
-                        mako_gpke::eog_nb_vorgang_key(referenz)
-                    };
+                    let key = addressed_reply_key(msg, "E01", mako_gpke::eog_nb_vorgang_key);
                     self.resume_by_key::<mako_gpke::GpkeEogWorkflow>(inbound, &key, "gpke-eog", cmd)
                         .await
                 }
@@ -564,6 +533,45 @@ impl EdifactIngestDispatcher {
                 let malo_id = extract_malo_from_msg(msg);
                 if mako_gpke::is_aenderung_pid(pid) {
                     let cmd = adapters::gpke_stammdaten_registry(received_at).dispatch(raw, &fv)?;
+                    if pid == 55218 {
+                        let name = mako_gpke::stammdatenaenderung::WORKFLOW_NAME;
+                        let receipt = match self.market_document_receipt(msg, name).await? {
+                            Ok(r) => r,
+                            Err(outcome) => return Ok(outcome),
+                        };
+                        let mako_gpke::StammdatenCommand::ReceiveAenderung {
+                            vorgangsnummer,
+                            sender,
+                            receiver,
+                            validation_passed,
+                            ..
+                        } = &cmd
+                        else {
+                            unreachable!("the Änderung adapter returns the received change")
+                        };
+                        let doc_key = mako_gpke::utilmd_transaction_key(
+                            55218,
+                            sender.as_str(),
+                            receiver.as_str(),
+                            vorgangsnummer,
+                        );
+                        let mut keys = vec![receipt.contents.as_str(), malo_id.as_str()];
+                        if *validation_passed {
+                            keys.push(&doc_key);
+                        }
+                        return self
+                            .spawn_or_resume_keyed::<mako_gpke::GpkeStammdatenaenderungWorkflow>(
+                                inbound,
+                                &receipt.address,
+                                name,
+                                cmd.clone(),
+                                &fv,
+                                &[],
+                                &keys,
+                                Some(occupied_by_own_reference),
+                            )
+                            .await;
+                    }
                     self.spawn_or_resume_guarded::<mako_gpke::GpkeStammdatenaenderungWorkflow>(
                         inbound,
                         malo_id.as_str(),
@@ -575,12 +583,36 @@ impl EdifactIngestDispatcher {
                     )
                     .await
                 } else if mako_gpke::is_rueckmeldung_pid(pid) {
+                    let name = mako_gpke::stammdatenaenderung::WORKFLOW_NAME;
+                    let key = addressed_reply_key(msg, "E03", |sender, receiver, tx| {
+                        mako_gpke::utilmd_transaction_key(pid, sender, receiver, tx)
+                    });
+                    if key.is_empty() {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: name,
+                            reason: "no_correlation_key",
+                        });
+                    }
+                    let receipt = match self.market_document_receipt(msg, name).await? {
+                        Ok(receipt) => receipt,
+                        Err(outcome) => return Ok(outcome),
+                    };
+                    let owners = self
+                        .store
+                        .as_process_registry()
+                        .lookup_correlated(self.tenant_id, &key)
+                        .await?;
+                    if let Err(outcome) = response_identity(owners, name) {
+                        return Ok(outcome);
+                    }
                     let cmd = adapters::gpke_stammdaten_registry(received_at).dispatch(raw, &fv)?;
-                    self.resume_by_key::<mako_gpke::GpkeStammdatenaenderungWorkflow>(
+                    self.resume_by_key_indexing::<mako_gpke::GpkeStammdatenaenderungWorkflow>(
                         inbound,
-                        malo_id.as_str(),
-                        "gpke-stammdatenaenderung",
+                        &key,
+                        name,
                         cmd,
+                        &[],
+                        &[&receipt.address, &receipt.contents],
                     )
                     .await
                 } else {
@@ -595,14 +627,31 @@ impl EdifactIngestDispatcher {
             // Ablehnung Anmeldung verb. MaLo, 55078/55080 the same for an erz.
             // MaLo, 55005/55006 Abmeldung, 55017/55018 Kündigung.
             "gpke-lf-anmeldung" => match pid {
-                55002 | 55003 | 55004 | 55005 | 55006 | 55017 | 55018 | 55078 | 55080 => {
+                reply
+                    if let Some((original, _)) =
+                        mako_gpke::lf_anmeldung::original_supplier_request(reply) =>
+                {
                     let cmd = adapters::gpke_lf_anmeldung_registry().dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
-                    self.resume_by_key::<GpkeLfAnmeldungWorkflow>(
+                    let category = match original {
+                        55004 => "E02",
+                        55016 => "E35",
+                        _ => "E01",
+                    };
+                    let key = addressed_reply_key(msg, category, |lf, peer, transaction| {
+                        mako_gpke::utilmd_transaction_key(original, lf, peer, transaction)
+                    });
+                    let name = "gpke-lf-anmeldung";
+                    let receipt = match self.market_document_receipt(msg, name).await? {
+                        Ok(receipt) => receipt,
+                        Err(outcome) => return Ok(outcome),
+                    };
+                    self.resume_by_key_indexing::<GpkeLfAnmeldungWorkflow>(
                         inbound,
-                        malo_id.as_str(),
-                        "gpke-lf-anmeldung",
+                        &key,
+                        name,
                         cmd,
+                        &[],
+                        &[&receipt.address, &receipt.contents],
                     )
                     .await
                 }
@@ -612,14 +661,16 @@ impl EdifactIngestDispatcher {
                 // Strom 2.2 S. 99, 114). The Marktlokation is no key: the
                 // Anmeldung named it only „Wenn bekannt" ([165]). The one a
                 // Bestätigung names becomes a key of the process.
-                55602..=55605 => {
+                answer
+                    if let Some((_, original, _)) =
+                        mako_gpke::lf_anmeldung::NEUANLAGE_ANTWORTEN
+                            .iter()
+                            .find(|(response, _, _)| *response == answer) =>
+                {
+                    let key = addressed_reply_key(msg, "E01", |lf, nb, reference| {
+                        mako_gpke::utilmd_transaction_key(*original, lf, nb, reference)
+                    });
                     let cmd = adapters::gpke_lf_neuanlage_antwort_registry().dispatch(raw, &fv)?;
-                    let referenz = referenz_vorgangsnummer(msg);
-                    let key = if referenz.is_empty() {
-                        String::new()
-                    } else {
-                        mako_gpke::neuanlage_vorgang_key(referenz)
-                    };
                     let malo_id = extract_malo_from_msg(msg);
                     let extra: Vec<&str> = [malo_id.as_str()]
                         .into_iter()
@@ -640,39 +691,99 @@ impl EdifactIngestDispatcher {
                     reason: "pid_not_in_resume_table",
                 }),
             },
-            // ── GPKE Allokationsliste — LF side ──────────────────────────────
-            // PIDs 19110/19115: NB rejects the LF's ORDERS request — resume.
-            // PID 13014: NB sends MSCONS data for Strom bilanzierte Menge — resume.
-            //   Note: PID 13013 (Gas Allokationsliste, Gas-only) is registered by
-            //   GaBiGasModule → "gabi-gas-mmma" and handled in that arm below.
-            //
-            // Note: ORDERS 17110 (LF → NB) and 17114 (NB → ÜNB, published by
-            // ORDERS fv20260401 and dropped by fv20261001) are this side's own
-            // Anforderungen. An inbound 17110 reaches the GNB's
-            // `gabi-gas-mmma`; 17114 is registered without an inbound handler,
-            // its receiver (the ÜNB) listed in `SEND_ONLY_PIDS`.
             "gpke-allokationsliste" => match pid {
                 19110 | 19115 => {
+                    let Some(((respondent, requester), number)) = adapters::message_parties(msg)
+                        .zip(
+                            crate::orchestrator::market_reference::header_order_reference(
+                                msg, "ON",
+                            ),
+                        )
+                    else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: "gpke-allokationsliste",
+                            reason: "no_correlation_key",
+                        });
+                    };
+                    let key = if pid == 19110 {
+                        mako_gabi_gas::mmma::anforderung_key(requester, respondent, number)
+                    } else {
+                        mako_service::market_reference::document_key(
+                            17114, requester, respondent, number,
+                        )
+                    };
+                    let name = "gpke-allokationsliste";
+                    let owners = self
+                        .store
+                        .as_process_registry()
+                        .lookup_correlated(self.tenant_id, &key)
+                        .await?;
+                    let identity = match response_identity(owners, name) {
+                        Ok(identity) => identity,
+                        Err(outcome) => return Ok(outcome),
+                    };
                     let cmd =
                         adapters::gpke_allokationsliste_ordrsp_registry().dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
-                    self.resume_by_key::<GpkeAllokationslisteWorkflow>(
-                        inbound,
-                        malo_id.as_str(),
-                        "gpke-allokationsliste",
-                        cmd,
+                    self.resume_identity::<GpkeAllokationslisteWorkflow>(
+                        inbound, name, identity, cmd,
                     )
                     .await
                 }
                 13014 => {
                     let cmd =
                         adapters::gpke_allokationsliste_mscons_registry().dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
-                    self.resume_by_key::<GpkeAllokationslisteWorkflow>(
+                    let unassigned = IngestOutcome::Skipped {
+                        workflow_name: "gpke-allokationsliste",
+                        reason: "no_correlation_key",
+                    };
+                    let Some(((sender, receiver), document)) =
+                        adapters::message_parties(msg).zip(adapters::document_number(msg))
+                    else {
+                        return Ok(unassigned);
+                    };
+                    // MSCONS AHB 3.1g ch. 10.3 p. 127 [543]: only the ÜNB → NB delivery names a 17114.
+                    // In 3.2 the AGI column belongs to 13013 alone.
+                    let has_agi = msg
+                        .segments()
+                        .iter()
+                        .any(|s| s.tag == "RFF" && s.component_str(0, 0) == Some("AGI"));
+                    if has_agi {
+                        let Some(reference) =
+                            crate::orchestrator::market_reference::header_order_reference(
+                                msg, "AGI",
+                            )
+                            .filter(|_| {
+                                fv.as_str() == "FV2026-04-01" && inbound.rolle != Some("LF")
+                            })
+                        else {
+                            return Ok(unassigned);
+                        };
+                        let key = mako_service::market_reference::document_key(
+                            17114, receiver, sender, reference,
+                        );
+                        return self
+                            .resume_by_key::<GpkeAllokationslisteWorkflow>(
+                                inbound,
+                                &key,
+                                "gpke-allokationsliste",
+                                cmd,
+                            )
+                            .await;
+                    }
+                    if fv.as_str() == "FV2026-04-01" && inbound.rolle != Some("LF") {
+                        return Ok(unassigned);
+                    }
+                    let key = mako_service::market_reference::document_key(
+                        13014, sender, receiver, document,
+                    );
+                    self.spawn_or_resume_guarded::<GpkeAllokationslisteWorkflow>(
                         inbound,
-                        malo_id.as_str(),
+                        &key,
                         "gpke-allokationsliste",
                         cmd,
+                        &fv,
+                        &[],
+                        occupied_by_own_reference,
                     )
                     .await
                 }
@@ -701,24 +812,24 @@ impl EdifactIngestDispatcher {
             "gpke-abrechnung" => match pid {
                 31001 | 31002 | 31005 | 31006 => {
                     let cmd = adapters::gpke_abrechnung_registry().dispatch(raw, &fv)?;
-                    let invoice_ref =
-                        rechnungsempfaenger_key(&extract_invoice_ref_from_invoic(msg));
+                    let (key, document_lookup) = inbound_invoice_keys(msg);
                     let due_at = zahlungsziel_due(msg, pid)?;
-                    self.spawn_or_resume_guarded::<GpkeAbrechnungWorkflow>(
+                    self.spawn_or_resume_keyed::<GpkeAbrechnungWorkflow>(
                         inbound,
-                        &invoice_ref,
+                        &key,
                         "gpke-abrechnung",
                         cmd,
                         &fv,
                         &[(mako_gpke::ABRECHNUNG_WINDOW_LABEL, due_at)],
-                        occupied_by_own_reference,
+                        &[&document_lookup],
+                        Some(occupied_by_own_reference),
                     )
                     .await
                 }
                 33001..=33004 => {
                     // REMADV from payer — resume the invoicer-side billing process.
                     let cmd = adapters::gpke_abrechnung_remadv_registry().dispatch(raw, &fv)?;
-                    let invoice_ref = rechnungssteller_key(&extract_invoice_ref_from_remadv(msg));
+                    let invoice_ref = invoice_reply_key(msg);
                     self.resume_by_key::<GpkeAbrechnungWorkflow>(
                         inbound,
                         &invoice_ref,
@@ -730,8 +841,7 @@ impl EdifactIngestDispatcher {
                 29001 => {
                     // COMDIS from invoicer — resume the payer-side billing process.
                     let cmd = adapters::gpke_abrechnung_comdis_registry().dispatch(raw, &fv)?;
-                    let invoice_ref =
-                        rechnungsempfaenger_key(&extract_invoice_ref_from_comdis(msg));
+                    let invoice_ref = invoice_reply_key(msg);
                     self.resume_by_key::<GpkeAbrechnungWorkflow>(
                         inbound,
                         &invoice_ref,
@@ -1004,62 +1114,32 @@ impl EdifactIngestDispatcher {
                     reason: "pid_not_in_dispatch_table",
                 }),
             },
-            // ── GPKE Abrechnungsdaten (PIDs 55156/55220/55673 from the LF,
-            // 55614/55675 from the ÜNB) ───────────────────────────────────────
-            "gpke-abrechnungsdaten" => match pid {
-                55156 | 55220 | 55673 | 55614 | 55675 => {
-                    let cmd = adapters::gpke_abrechnungsdaten_registry().dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
-                    // „2. Werktag nach dem ÜT" (GPKE Teil 2 Kap. 3.1.1.2 /
-                    // 3.1.2.2 / 3.1.3.2) — a business Frist, longer than the
-                    // APERAK window that runs beside it.
-                    let received = received_at;
-                    let process_due_at = antwort_due_at(pid, received);
-                    self.spawn_or_resume_guarded::<mako_gpke::GpkeAbrechnungsdatenWorkflow>(
-                        inbound,
-                        malo_id.as_str(),
-                        "gpke-abrechnungsdaten",
-                        cmd,
-                        &fv,
-                        &[(
-                            mako_gpke::abrechnungsdaten::BEARBEITUNGSSTAND_WINDOW_LABEL,
-                            process_due_at,
-                        )],
-                        |s| !s.is_terminal(),
-                    )
-                    .await
-                }
-                _ => Ok(IngestOutcome::Skipped {
-                    workflow_name: "gpke-abrechnungsdaten",
-                    reason: "pid_not_in_dispatch_table",
-                }),
-            },
-            // ── GPKE Anfrage / Bestellung (PID 55555) ─────────────────────────
-            "gpke-anfrage-bestellung" => match pid {
-                55555 => {
-                    let cmd = adapters::gpke_anfrage_bestellung_registry().dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
-                    let received = received_at;
-                    let process_due_at = antwort_due_at(pid, received);
-                    self.spawn_or_resume_guarded::<GpkeAnfrageBestellungWorkflow>(
-                        inbound,
-                        malo_id.as_str(),
-                        "gpke-anfrage-bestellung",
-                        cmd,
-                        &fv,
-                        &[(
-                            mako_gpke::anfrage_bestellung::ANFRAGE_WINDOW_LABEL,
-                            process_due_at,
-                        )],
-                        mako_engine::workflow::OccupiesBusinessKey::occupies_business_key,
-                    )
-                    .await
-                }
-                _ => Ok(IngestOutcome::Skipped {
-                    workflow_name: "gpke-anfrage-bestellung",
-                    reason: "pid_not_in_dispatch_table",
-                }),
-            },
+            "gpke-abrechnungsdaten" => {
+                let cmd = adapters::gpke_abrechnungsdaten_registry().dispatch(raw, &fv)?;
+                self.receive_quality_document::<mako_gpke::GpkeAbrechnungsdatenWorkflow>(
+                    inbound,
+                    msg,
+                    pid,
+                    cmd,
+                    mako_gpke::abrechnungsdaten::WORKFLOW_NAME,
+                    mako_gpke::abrechnungsdaten::BEARBEITUNGSSTAND_WINDOW_LABEL,
+                    &fv,
+                )
+                .await
+            }
+            "gpke-anfrage-bestellung" => {
+                let cmd = adapters::gpke_anfrage_bestellung_registry().dispatch(raw, &fv)?;
+                self.receive_quality_document::<GpkeAnfrageBestellungWorkflow>(
+                    inbound,
+                    msg,
+                    pid,
+                    cmd,
+                    mako_gpke::anfrage_bestellung::WORKFLOW_NAME,
+                    mako_gpke::anfrage_bestellung::ANFRAGE_WINDOW_LABEL,
+                    &fv,
+                )
+                .await
+            }
             // ── GPKE PARTIN Kommunikationsdaten (PIDs 37000–37006) ────────────
             "gpke-partin" => {
                 if mako_gpke::partin::PARTIN_STROM_PIDS.contains(&pid) {
@@ -1086,56 +1166,413 @@ impl EdifactIngestDispatcher {
             // ── GPKE Messwerte MSCONS (PIDs 13005, 13006, …) ─────────────────
             "gpke-messwerte" => {
                 if mako_gpke::messwerte::MSCONS_PIDS.contains(&pid) {
-                    let cmd = adapters::gpke_messwerte_registry().dispatch(raw, &fv)?;
+                    let mut cmd = adapters::gpke_messwerte_registry().dispatch(raw, &fv)?;
                     let malo_id = extract_malo_from_msg(msg);
-                    // A 13027 „Werte nach Typ 2" is also the ESA's own signal
-                    // that its subscription has started delivering. UC 4.1 Nr. 5
-                    // admits a Stornierung only while it has not, so without
-                    // this the ESA-side window never closes and the ESA can send
-                    // a 39002 the MSB has to refuse (`E_0257` `A02`).
-                    //
-                    // Best-effort and separate from storage: the values are
-                    // stored either way, and a delivery for which this
-                    // deployment holds no ESA process is simply not ours to
-                    // mark. `SG1 RFF+AGI` names the ORDERS the ESA indexed its
-                    // process under (MSCONS AHB 3.2 Kap. 11.2 hint [574]).
                     if pid == 13027 {
-                        let key = esa_korrelation_key(msg, pid);
-                        if !key.is_empty() {
-                            // A *miss* is legitimate and `resume_by_key` already
-                            // reports it as `Skipped` — this deployment may hold
-                            // no ESA process for the delivery. An `Err` is a
-                            // different thing: the process was found and the
-                            // command could not be applied, so an ESA order
-                            // stays open with its Lieferung unmarked. Both
-                            // looked like nothing happened.
-                            if let Err(e) = self
-                                .resume_by_key::<mako_wim::esa_wertebestellung::EsaWertebestellungWorkflow>(inbound,
-                                    &key,
-                                    mako_wim::esa_wertebestellung::WORKFLOW_NAME,
-                                    mako_wim::esa_wertebestellung::EsaWertebestellungCommand::MarkLieferungBegonnen,
-                                )
-                                .await
-                            {
-                                tracing::warn!(
-                                    %key,
-                                    error = %e,
-                                    "ingest dispatcher: ESA Wertebestellung not marked as begun \
-                                     — the values are stored, but the ESA process still shows \
-                                     the Lieferung outstanding",
-                                );
+                        use mako_gpke::konfiguration_aenderung::{WORKFLOW_NAME, issued_order_key};
+                        let Some(((msb, recipient), order)) = adapters::message_parties(msg).zip(
+                            crate::orchestrator::market_reference::header_order_reference(
+                                msg, "AGI",
+                            ),
+                        ) else {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: "gpke-messwerte",
+                                reason: "no_correlation_key",
+                            });
+                        };
+                        let mako_gpke::MesswerteLieferungCommand::ReceiveMscons {
+                            location_id,
+                            reads,
+                            validation_passed,
+                            ..
+                        } = &cmd;
+                        if !*validation_passed
+                            || reads.is_empty()
+                            || !adapters::only_delivery_location(msg, location_id.as_str())
+                        {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: "gpke-messwerte",
+                                reason: "invalid_reading_delivery",
+                            });
+                        }
+                        let key = issued_order_key(recipient, msb, order);
+                        let mut owners = Vec::new();
+                        for identity in self
+                            .store
+                            .as_process_registry()
+                            .lookup_correlated(self.tenant_id, &key)
+                            .await?
+                        {
+                            if identity.workflow_id.name.as_ref() == WORKFLOW_NAME && Process::<mako_gpke::GpkeKonfigurationAenderungWorkflow,_>::from_identity(self.store.clone(),identity.clone()).state().await?.expects_backend_values(msb,recipient,location_id.as_str(),order) {
+                                owners.push(identity);
                             }
                         }
+                        if let Err(outcome) = response_identity(owners, WORKFLOW_NAME) {
+                            return Ok(outcome);
+                        }
+                        let receipt =
+                            match self.market_document_receipt(msg, "gpke-messwerte").await? {
+                                Ok(receipt) => receipt,
+                                Err(outcome) => return Ok(outcome),
+                            };
+                        return self
+                            .spawn_or_resume_keyed::<GpkeMesswerteLieferungWorkflow>(
+                                inbound,
+                                &receipt.address,
+                                "gpke-messwerte",
+                                cmd,
+                                &fv,
+                                &[],
+                                &[malo_id.as_str(), &receipt.contents],
+                                Some(occupied_by_own_reference),
+                            )
+                            .await;
                     }
-                    // No deadline for pure data delivery.
-                    self.spawn_or_resume_guarded::<GpkeMesswerteLieferungWorkflow>(
+                    let name = "gpke-messwerte";
+                    let Some(number) = adapters::document_number(msg) else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: name,
+                            reason: "no_correlation_key",
+                        });
+                    };
+                    let receipt = match self.market_document_receipt(msg, name).await? {
+                        Ok(r) => r,
+                        Err(outcome) => return Ok(outcome),
+                    };
+                    let mako_gpke::MesswerteLieferungCommand::ReceiveMscons {
+                        location_id,
+                        validation_passed,
+                        reads,
+                        zaehlerstaende,
+                        ..
+                    } = &cmd;
+                    let eligible = *validation_passed
+                        && ((!zaehlerstaende.is_empty() && pid == 13017)
+                            || (!reads.is_empty()
+                                && (pid == 13016
+                                    || (pid == 13019
+                                        && rubo4e::identifiers::MaloId::new(
+                                            location_id.as_str(),
+                                        )
+                                        .is_ok()))));
+                    let cancellable = eligible
+                        .then(|| {
+                            crate::orchestrator::market_reference::reading_document(msg, number)
+                        })
+                        .flatten();
+                    let complaint_evidence = if *validation_passed {
+                        crate::orchestrator::metering_complaint::delivery_evidence(
+                            msg,
+                            mako_service::market_reference::Direction::Inbound,
+                        )
+                    } else {
+                        Vec::new()
+                    };
+                    let mut keys = vec![receipt.contents.as_str()];
+                    keys.extend(complaint_evidence.iter().map(String::as_str));
+                    keys.extend(cancellable.as_deref());
+                    if pid == 13006 {
+                        let Some(original) =
+                            crate::orchestrator::market_reference::header_order_reference(
+                                msg, "ACW",
+                            )
+                        else {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: name,
+                                reason: "no_correlation_key",
+                            });
+                        };
+                        let Some(key) =
+                            crate::orchestrator::market_reference::reading_document(msg, original)
+                        else {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: name,
+                                reason: "no_correlation_key",
+                            });
+                        };
+                        let cancelled = format!("cancelled:{key}");
+                        let lock = business_key_locks();
+                        let _guard = lock.acquire(&cancelled).await;
+                        let registry = self.store.as_process_registry();
+                        let owners = registry.lookup_correlated(self.tenant_id, &key).await?;
+                        let [owner] = owners.as_slice() else {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: name,
+                                reason: if owners.is_empty() {
+                                    "process_not_found"
+                                } else {
+                                    "ambiguous_market_reference"
+                                },
+                            });
+                        };
+                        if !registry
+                            .lookup_correlated(self.tenant_id, &cancelled)
+                            .await?
+                            .is_empty()
+                        {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: name,
+                                reason: "original_already_cancelled",
+                            });
+                        }
+                        if !*validation_passed {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: name,
+                                reason: "invalid_reading_delivery",
+                            });
+                        }
+                        let point=match owner.workflow_id.name.as_ref() {
+                            "gpke-messwerte"=>match Process::<GpkeMesswerteLieferungWorkflow,_>::from_identity(self.store.clone(),owner.clone()).state().await? {mako_gpke::messwerte::MesswerteLieferungState::ValidationPassed(d)=>Some(d.location_id),_=>None},
+                            "gpke-datenabruf"=>match Process::<GpkeDatenabrufWorkflow,_>::from_identity(self.store.clone(),owner.clone()).state().await? {mako_gpke::datenabruf::DatenabrufState::DatenErhalten{anfrage}=>anfrage.malo,_=>None},
+                            "geli-gas-mscons"=>match Process::<GeliGasMsconsWorkflow,_>::from_identity(self.store.clone(),owner.clone()).state().await? { mako_geli_gas::mscons::GasMsconsDatenState::Ordered{order,delivered:true}=>Some(MaLo::new(order.point)),mako_geli_gas::mscons::GasMsconsDatenState::ValidationPassed(d)=>Some(d.location_id),_=>None },
+                            _=>None,
+                        };
+                        let Some(point) = point else {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: name,
+                                reason: "invalid_reading_delivery",
+                            });
+                        };
+                        let mako_gpke::MesswerteLieferungCommand::ReceiveMscons {
+                            location_id,
+                            cancellation,
+                            ..
+                        } = &mut cmd;
+                        *location_id = point;
+                        *cancellation = Some(mako_gpke::messwerte::CancelledDelivery {
+                            process_id: owner.process_id,
+                            document: original.into(),
+                        });
+                        keys.push(&cancelled);
+                        return self
+                            .spawn_or_resume_keyed::<GpkeMesswerteLieferungWorkflow>(
+                                inbound,
+                                &receipt.address,
+                                name,
+                                cmd,
+                                &fv,
+                                &[],
+                                &keys,
+                                Some(occupied_by_own_reference),
+                            )
+                            .await;
+                    }
+                    let advertises_reference = msg
+                        .segments()
+                        .iter()
+                        .any(|s| s.tag == "RFF" && s.component_str(0, 0) == Some("AGI"));
+                    let register_correction = pid == 13019
+                        && (rubo4e::identifiers::MeloId::new(location_id.as_str()).is_ok()
+                            || msg
+                                .segments()
+                                .iter()
+                                .any(|s| s.tag == "RFF" && s.component_str(0, 0) == Some("AGK")));
+                    if register_correction && !advertises_reference {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: name,
+                            reason: "unverified_metering_original",
+                        });
+                    }
+                    if advertises_reference {
+                        let Some(((issuer, recipient), original)) = adapters::message_parties(msg)
+                            .zip(
+                                crate::orchestrator::market_reference::header_order_reference(
+                                    msg, "AGI",
+                                ),
+                            )
+                        else {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: name,
+                                reason: "no_correlation_key",
+                            });
+                        };
+                        let mako_gpke::MesswerteLieferungCommand::ReceiveMscons {
+                            ref location_id,
+                            ..
+                        } = cmd;
+                        if !adapters::only_delivery_location(msg, location_id.as_str()) {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: name,
+                                reason: if location_id.as_str().is_empty()
+                                    && msg.segments().iter().any(|s| {
+                                        s.tag == "RFF" && s.component_str(0, 0) == Some("AGK")
+                                    }) {
+                                    "unverified_metering_original"
+                                } else {
+                                    "invalid_reading_delivery"
+                                },
+                            });
+                        }
+                        if pid == 13015 {
+                            let key = mako_gpke::utilmd_transaction_key(
+                                55218, issuer, recipient, original,
+                            );
+                            let owners = self
+                                .store
+                                .as_process_registry()
+                                .lookup_correlated(self.tenant_id, &key)
+                                .await?;
+                            let identity = match response_identity(
+                                owners,
+                                mako_gpke::stammdatenaenderung::WORKFLOW_NAME,
+                            ) {
+                                Ok(id) => id,
+                                Err(outcome) => return Ok(outcome),
+                            };
+                            let process=Process::<mako_gpke::GpkeStammdatenaenderungWorkflow,_>::from_identity(self.store.clone(),identity);
+                            use mako_gpke::stammdatenaenderung::StammdatenState;
+                            let source = match process.state().await? {
+                                StammdatenState::ValidationPassed(d)
+                                | StammdatenState::Beantwortet { data: d, .. } => d,
+                                _ => {
+                                    return Ok(IngestOutcome::Skipped {
+                                        workflow_name: name,
+                                        reason: "unverified_metering_original",
+                                    });
+                                }
+                            };
+                            if source.location_id.as_str() != location_id.as_str()
+                                || !*validation_passed
+                                || !matches!(msg,AnyMessage::Mscons(m) if m.bgm().is_some_and(|b|b.document_code=="Z27" && b.function.as_deref()==Some("9")))
+                            {
+                                return Ok(IngestOutcome::Skipped {
+                                    workflow_name: name,
+                                    reason: "invalid_reading_delivery",
+                                });
+                            }
+                            let cancellation =
+                                crate::orchestrator::market_reference::reading_document(
+                                    msg, number,
+                                );
+                            keys.extend(cancellation.as_deref());
+                            keys.push(location_id.as_str());
+                            return self
+                                .spawn_or_resume_keyed::<GpkeMesswerteLieferungWorkflow>(
+                                    inbound,
+                                    &receipt.address,
+                                    name,
+                                    cmd.clone(),
+                                    &fv,
+                                    &[],
+                                    &keys,
+                                    Some(occupied_by_own_reference),
+                                )
+                                .await;
+                        }
+                        let mut candidates = Vec::new();
+                        for origin in [17102, 17113] {
+                            let key = mako_service::market_reference::document_key(
+                                origin, recipient, issuer, original,
+                            );
+                            let owners = self
+                                .store
+                                .as_process_registry()
+                                .lookup_correlated(self.tenant_id, &key)
+                                .await?;
+                            candidates.extend(
+                                owners
+                                    .into_iter()
+                                    .filter(|id| {
+                                        id.workflow_id.name.as_ref()
+                                            == mako_gpke::datenabruf::WORKFLOW_NAME
+                                    })
+                                    .map(|_| key.clone()),
+                            );
+                        }
+                        if register_correction {
+                            let Some(at) =
+                                crate::orchestrator::metering_complaint::register_correction_end(
+                                    msg,
+                                )
+                                .filter(|_| *validation_passed)
+                            else {
+                                return Ok(IngestOutcome::Skipped {
+                                    workflow_name: name,
+                                    reason: "invalid_reading_delivery",
+                                });
+                            };
+                            let source = crate::orchestrator::metering_complaint::register_source(
+                                issuer,
+                                recipient,
+                                original,
+                                location_id.as_str(),
+                                at,
+                            );
+                            let owners = self
+                                .store
+                                .as_process_registry()
+                                .lookup_correlated(self.tenant_id, &source)
+                                .await?;
+                            if owners.len() != 1 || !candidates.is_empty() {
+                                return Ok(IngestOutcome::Skipped {
+                                    workflow_name: name,
+                                    reason: if owners.is_empty() {
+                                        "unverified_metering_original"
+                                    } else {
+                                        "ambiguous_market_reference"
+                                    },
+                                });
+                            }
+                            keys.push(location_id.as_str());
+                            return self
+                                .spawn_or_resume_keyed::<GpkeMesswerteLieferungWorkflow>(
+                                    inbound,
+                                    &receipt.address,
+                                    name,
+                                    cmd.clone(),
+                                    &fv,
+                                    &[],
+                                    &keys,
+                                    Some(occupied_by_own_reference),
+                                )
+                                .await;
+                        }
+                        let [key] = candidates.as_slice() else {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: name,
+                                reason: if candidates.is_empty() {
+                                    "process_not_found"
+                                } else {
+                                    "ambiguous_market_reference"
+                                },
+                            });
+                        };
+                        let command = mako_gpke::DatenabrufCommand::ReceiveReadings {
+                            original: original.into(),
+                            recipient: recipient.into(),
+                            document: number.into(),
+                            values: Box::new(cmd.clone()),
+                        };
+                        keys.push(&receipt.address);
+                        return self
+                            .resume_by_key_indexing::<GpkeDatenabrufWorkflow>(
+                                inbound,
+                                key,
+                                mako_gpke::datenabruf::WORKFLOW_NAME,
+                                command,
+                                &[],
+                                &keys,
+                            )
+                            .await;
+                    }
+                    if pid == 13015 {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: name,
+                            reason: "no_correlation_key",
+                        });
+                    }
+                    if !malo_id.as_str().is_empty() {
+                        keys.push(malo_id.as_str());
+                    }
+                    self.spawn_or_resume_keyed::<GpkeMesswerteLieferungWorkflow>(
                         inbound,
-                        malo_id.as_str(),
-                        "gpke-messwerte",
+                        &receipt.address,
+                        name,
                         cmd,
                         &fv,
                         &[],
-                        mako_engine::workflow::OccupiesBusinessKey::occupies_business_key,
+                        &keys,
+                        Some(occupied_by_own_reference),
                     )
                     .await
                 } else {
@@ -1173,7 +1610,20 @@ impl EdifactIngestDispatcher {
             // nothing.
             "gpke-berechnungsformel" => {
                 let cmd = adapters::gpke_berechnungsformel_registry().dispatch(raw, &fv)?;
-                let key = adapters::berechnungsformel_referenz(msg).unwrap_or_default();
+                let mako_gpke::berechnungsformel::FormelCommand::ReceiveAntwort {
+                    sender,
+                    receiver,
+                    reference,
+                    ..
+                } = &cmd
+                else {
+                    unreachable!("the adapter builds a formula response");
+                };
+                let key = mako_gpke::berechnungsformel::issued_formula_key(
+                    receiver.as_str(),
+                    sender.as_str(),
+                    reference,
+                );
                 self.resume_by_key::<mako_gpke::berechnungsformel::GpkeBerechnungsformelWorkflow>(
                     inbound,
                     &key,
@@ -1191,12 +1641,39 @@ impl EdifactIngestDispatcher {
             "gpke-datenabruf" => {
                 if mako_gpke::datenabruf::ORDRSP_ABLEHNUNG_PIDS.contains(&pid) {
                     let cmd = adapters::gpke_datenabruf_registry().dispatch(raw, &fv)?;
-                    let order_ref = extract_order_ref_from_msg(msg);
-                    self.resume_by_key::<GpkeDatenabrufWorkflow>(
+                    let original_pid = match pid {
+                        19007 => 17004,
+                        19102 => 17102,
+                        19114 => 17113,
+                        _ => unreachable!("checked Datenabruf rejection PID"),
+                    };
+                    let Some(order_ref) =
+                        crate::orchestrator::market_reference::header_order_reference(msg, "ON")
+                            .and_then(|number| {
+                                crate::orchestrator::market_reference::answered_order_key(
+                                    msg,
+                                    original_pid,
+                                    number,
+                                )
+                            })
+                    else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: "gpke-datenabruf",
+                            reason: "no_correlation_key",
+                        });
+                    };
+                    let name = "gpke-datenabruf";
+                    let receipt = match self.market_document_receipt(msg, name).await? {
+                        Ok(r) => r,
+                        Err(outcome) => return Ok(outcome),
+                    };
+                    self.resume_by_key_indexing::<GpkeDatenabrufWorkflow>(
                         inbound,
                         &order_ref,
-                        "gpke-datenabruf",
+                        name,
                         cmd,
+                        &[],
+                        &[&receipt.address, &receipt.contents],
                     )
                     .await
                 } else {
@@ -1234,6 +1711,59 @@ impl EdifactIngestDispatcher {
                         .into_iter()
                         .filter(|l| !l.is_empty())
                         .collect();
+                    if pid == 17113 {
+                        let name = mako_gpke::datenabruf_msb::WORKFLOW_NAME;
+                        if !matches!(
+                            &cmd,
+                            mako_gpke::DatenabrufMsbCommand::ReceiveAnfrage {
+                                validation_passed: true,
+                                ..
+                            }
+                        ) {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: name,
+                                reason: "unverified_metering_original",
+                            });
+                        }
+                        let Some(complaint) = crate::orchestrator::metering_complaint::parse(msg)
+                        else {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: name,
+                                reason: "unverified_metering_original",
+                            });
+                        };
+                        if !crate::orchestrator::metering_complaint::has_original(
+                            &self.store,
+                            self.tenant_id,
+                            &complaint,
+                            mako_service::market_reference::Direction::Outbound,
+                        )
+                        .await?
+                        {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: name,
+                                reason: "unverified_metering_original",
+                            });
+                        }
+                        let receipt = match self.market_document_receipt(msg, name).await? {
+                            Ok(r) => r,
+                            Err(outcome) => return Ok(outcome),
+                        };
+                        let mut correlated = extra;
+                        correlated.extend([key.as_str(), receipt.contents.as_str()]);
+                        return self
+                            .spawn_or_resume_keyed::<GpkeDatenabrufMsbWorkflow>(
+                                inbound,
+                                &receipt.address,
+                                name,
+                                cmd,
+                                &fv,
+                                &frist,
+                                &correlated,
+                                Some(occupied_by_own_reference),
+                            )
+                            .await;
+                    }
                     self.spawn_or_resume_keyed::<GpkeDatenabrufMsbWorkflow>(
                         inbound,
                         &key,
@@ -1359,19 +1889,40 @@ impl EdifactIngestDispatcher {
             "gpke-konfiguration-aenderung"
                 if mako_gpke::konfiguration_aenderung::ist_auftrag(pid) =>
             {
-                let cmd = adapters::gpke_konfiguration_auftrag_registry().dispatch(raw, &fv)?;
-                let mako_gpke::KonfigurationAenderungCommand::ReceiveAuftrag { auftrag, .. } = &cmd
+                let mut cmd = adapters::gpke_konfiguration_auftrag_registry().dispatch(raw, &fv)?;
+                let mako_gpke::KonfigurationAenderungCommand::ReceiveAuftrag { auftrag, .. } =
+                    &mut cmd
                 else {
                     unreachable!("the adapter builds ReceiveAuftrag");
                 };
-                let key = if auftrag.dokumentennummer.is_empty() {
-                    String::new()
-                } else {
-                    mako_gpke::konfiguration_aenderung::auftrag_key(
-                        auftrag.absender.as_str(),
-                        &auftrag.dokumentennummer,
-                    )
+                let (Some((sender, receiver)), Some(number)) = (
+                    adapters::message_parties(msg),
+                    adapters::document_number(msg),
+                ) else {
+                    return Ok(IngestOutcome::Skipped {
+                        workflow_name: "gpke-konfiguration-aenderung",
+                        reason: "no_correlation_key",
+                    });
                 };
+                if pid == 17131 {
+                    let Some((location, backend_values)) =
+                        crate::orchestrator::market_reference::configuration_offer_terms(
+                            &self.store,
+                            self.tenant_id,
+                            msg,
+                            mako_service::market_reference::Direction::Outbound,
+                        )
+                        .await?
+                    else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: "gpke-konfiguration-aenderung",
+                            reason: "process_not_found",
+                        });
+                    };
+                    auftrag.lokation = Some(location);
+                    auftrag.backend_values = backend_values;
+                }
+                let key = mako_gpke::konfiguration_aenderung::auftrag_key(sender, receiver, number);
                 let lokation = auftrag.lokation.clone().unwrap_or_default();
                 let extra: Vec<&str> = [lokation.as_str()]
                     .into_iter()
@@ -1395,52 +1946,271 @@ impl EdifactIngestDispatcher {
                     &fv,
                     &frist,
                     &extra,
-                    Some(|s| !s.is_terminal()),
+                    Some(occupied_by_own_reference),
                 )
                 .await
             }
             "gpke-konfiguration-aenderung" => {
-                // ORDRSP responses (17102/17113) and IFTSTA Bestellungsantwort/
-                // -beendigung (21043/21044) both resume the process by MaLo.
-                if mako_gpke::konfiguration_aenderung::ORDRSP_PIDS.contains(&pid)
-                    || mako_gpke::konfiguration_aenderung::IFTSTA_PIDS.contains(&pid)
-                {
-                    let cmd =
-                        adapters::gpke_konfiguration_aenderung_registry().dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
-                    self.resume_by_key::<GpkeKonfigurationAenderungWorkflow>(
-                        inbound,
-                        malo_id.as_str(),
-                        "gpke-konfiguration-aenderung",
-                        cmd,
-                    )
-                    .await
-                } else {
-                    Ok(IngestOutcome::Skipped {
+                let Some(key) = adapters::configuration_order_reply_key(msg) else {
+                    return Ok(IngestOutcome::Skipped {
                         workflow_name: "gpke-konfiguration-aenderung",
-                        reason: "pid_not_in_dispatch_table",
-                    })
-                }
+                        reason: "no_correlation_key",
+                    });
+                };
+                let cmd = adapters::gpke_konfiguration_aenderung_registry().dispatch(raw, &fv)?;
+                self.resume_by_key::<GpkeKonfigurationAenderungWorkflow>(
+                    inbound,
+                    &key,
+                    "gpke-konfiguration-aenderung",
+                    cmd,
+                )
+                .await
             }
             wf_name => unknown_workflow_skip(wf_name, pid),
         }
     }
+    /// E03 refers to an issued change. Z88 is an independently addressed clearing request.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the two quality workflows supply their own command and deadline label"
+    )]
+    async fn receive_quality_document<W: Workflow>(
+        &self,
+        inbound: Inbound<'_>,
+        msg: &AnyMessage,
+        pid: u32,
+        command: W::Command,
+        name: &'static str,
+        window: &'static str,
+        fv: &FormatVersion,
+    ) -> Result<IngestOutcome, EngineError>
+    where
+        W::Command: Clone,
+        W::State: serde::Serialize,
+    {
+        let missing = IngestOutcome::Skipped {
+            workflow_name: name,
+            reason: "no_correlation_key",
+        };
+        let AnyMessage::Utilmd(u) = msg else {
+            return Ok(missing);
+        };
+        let [tx] = u.transactions() else {
+            return Ok(missing);
+        };
+        if tx.vorgangsnummer().is_none_or(|id| id.trim().is_empty()) {
+            return Ok(missing);
+        }
+        let receipt = match self.market_document_receipt(msg, name).await? {
+            Ok(r) => r,
+            Err(outcome) => return Ok(outcome),
+        };
+        let location = extract_malo_from_msg(msg);
+        let mut keys = vec![receipt.contents.as_str()];
+        if !location.as_str().is_empty() {
+            keys.push(location.as_str());
+        }
+        match u.bgm().map(|b| b.document_code.as_ref()) {
+            Some("E03") => {
+                let key = addressed_reply_key(msg, "E03", |sender, receiver, tx| {
+                    mako_gpke::utilmd_transaction_key(pid, sender, receiver, tx)
+                });
+                let key = if pid == 55555 {
+                    let Some(confirmation) =
+                        crate::orchestrator::market_reference::individual_order_key(u, &key)
+                    else {
+                        return Ok(missing);
+                    };
+                    confirmation
+                } else {
+                    key
+                };
+                keys.push(&receipt.address);
+                let due = antwort_due_at(pid, inbound.received_at);
+                self.resume_by_key_indexing::<W>(
+                    inbound,
+                    &key,
+                    name,
+                    command,
+                    &[(window, due)],
+                    &keys,
+                )
+                .await
+            }
+            Some("Z88")
+                if !msg
+                    .segments()
+                    .iter()
+                    .any(|s| s.tag == "RFF" && s.component_str(0, 0) == Some("TN")) =>
+            {
+                let due = if pid == 55555 {
+                    mako_fristen::deadline_at_werktage(
+                        inbound.received_at,
+                        mako_fristen::antwort::STAMMDATEN_BESTELLUNG_WERKTAGE,
+                        mako_fristen::HolidayCalendar::BdewMaKo,
+                    )
+                } else {
+                    antwort_due_at(pid, inbound.received_at)
+                };
+                self.spawn_or_resume_keyed::<W>(
+                    inbound,
+                    &receipt.address,
+                    name,
+                    command,
+                    fv,
+                    &[(window, due)],
+                    &keys,
+                    Some(occupied_by_own_reference),
+                )
+                .await
+            }
+            _ => Ok(missing),
+        }
+    }
 }
 
-/// The `SG6 RFF+TN` Referenz Vorgangsnummer of a UTILMD's first Vorgang — the
-/// request's `SG4 IDE+24` an answer restates; empty when it carries none.
+/// The one original `SG6 RFF+TN` on a single-transaction UTILMD answer.
 fn referenz_vorgangsnummer(msg: &AnyMessage) -> &str {
-    match msg {
-        AnyMessage::Utilmd(u) => u
-            .transactions()
-            .first()
-            .and_then(|t| {
-                t.references
-                    .iter()
-                    .find(|r| r.qualifier == edi_energy::utilmd_codes::rff::REFERENZ_VORGANGSNUMMER)
-            })
-            .and_then(|r| r.reference.as_deref())
-            .unwrap_or_default(),
-        _ => "",
+    let AnyMessage::Utilmd(message) = msg else {
+        return "";
+    };
+    adapters::original_utilmd_transaction(message).unwrap_or_default()
+}
+
+/// A reply echoes the original SG4 IDE in its sole SG6 RFF+TN and reverses the parties.
+fn addressed_reply_key(
+    msg: &AnyMessage,
+    category: &str,
+    key: impl FnOnce(&str, &str, &str) -> String,
+) -> String {
+    let AnyMessage::Utilmd(u) = msg else {
+        return String::new();
+    };
+    if u.bgm().is_none_or(|bgm| bgm.document_code != category) {
+        return String::new();
+    }
+    let Some((sender, receiver)) = adapters::message_parties(msg) else {
+        return String::new();
+    };
+    let reference = referenz_vorgangsnummer(msg);
+    if reference.trim().is_empty() {
+        return String::new();
+    }
+    key(receiver, sender, reference)
+}
+
+#[cfg(test)]
+mod master_data_reply_tests {
+    use super::*;
+    use mako_gpke::stammdatenaenderung::{RUECKMELDUNG_ROUTED_ELSEWHERE, STAMMDATEN_PAIRS};
+
+    #[test]
+    fn each_strom_quality_response_names_its_issued_change() {
+        let local = "9900357000004";
+        let peer = "9900555000005";
+        let registry = edi_energy::ReleaseRegistry::global();
+        for &(change, reply, _) in STAMMDATEN_PAIRS {
+            if RUECKMELDUNG_ROUTED_ELSEWHERE
+                .iter()
+                .any(|&(p, _)| p == reply)
+            {
+                continue;
+            }
+            let profile = registry
+                .profiles_for(edi_energy::MessageType::Utilmd)
+                .filter(|p| p.anwendungsfall(reply).is_some())
+                .max_by_key(|p| p.valid_from())
+                .unwrap();
+            let wire = profile
+                .skeleton_interchange(
+                    profile.anwendungsfall(reply).unwrap(),
+                    &edi_energy::profile::SkeletonParties {
+                        sender: peer.to_owned(),
+                        receiver: local.to_owned(),
+                    },
+                )
+                .unwrap();
+            let wire = String::from_utf8(wire).unwrap();
+            let set = |wire: &str, segment: &str, value: &str| {
+                let (head, rest) = wire
+                    .split_once(segment)
+                    .unwrap_or_else(|| panic!("{change}/{reply} lacks {segment}: {wire}"));
+                let (_, tail) = rest.split_once('\'').unwrap();
+                format!("{head}{segment}{value}'{tail}")
+            };
+            let transaction = format!("CHANGE-{change}");
+            let tree = if reply == 55692 {
+                "E_0408".to_owned()
+            } else {
+                crate::edifact_renderer::column_fixed_codeliste(profile.release(), reply)
+                    .unwrap_or_else(|| panic!("{change}/{reply} needs a decision tree"))
+            };
+            let wire = set(&wire, "RFF+TN:", &transaction);
+            let decision = format!("STS+E01++A01:{tree}'");
+            let wire = if wire.contains("STS+E01++") {
+                set(&wire, "STS+E01++", &format!("A01:{tree}"))
+            } else {
+                let (head, after) = wire.split_once("STS+7").unwrap();
+                let (reason, tail) = after.split_once('\'').unwrap();
+                format!("{head}STS+7{reason}'{decision}{tail}")
+            };
+            let fv = FormatVersion::parse("FV2026-10-01").unwrap();
+            let parse = |wire: &str| edi_energy::parse(wire.as_bytes()).unwrap();
+            let key = |msg: &AnyMessage| {
+                addressed_reply_key(msg, "E03", |sender, receiver, tx| {
+                    mako_gpke::utilmd_transaction_key(reply, sender, receiver, tx)
+                })
+            };
+            let original = mako_gpke::utilmd_transaction_key(reply, local, peer, &transaction);
+            let mut valid = parse(&wire);
+            assert_eq!(key(&valid), original, "{change}/{reply}");
+            let adapter =
+                adapters::gpke_stammdaten_registry(time::macros::datetime!(2026-10-01 09:00 UTC));
+            if reply == 55692 {
+                let parties = |role: &str| {
+                    edi_energy::profile::PartnerContext::from_roles(
+                        Some(role.into()),
+                        Some("NB".into()),
+                    )
+                };
+                assert!(adapter.dispatch(&valid, &fv).is_err());
+                for (role, expected) in [("MSB", "E_0409"), ("ÜNB", "E_0572")] {
+                    valid.set_partner_context(parties(role));
+                    assert!(adapter.dispatch(&valid, &fv).is_err());
+                    let mut matching = parse(&wire.replace(&tree, expected));
+                    matching.set_partner_context(parties(role));
+                    assert!(
+                        adapter.dispatch(&matching, &fv).is_ok(),
+                        "{role}/{expected}"
+                    );
+                }
+                valid.set_partner_context(parties("LF"));
+            }
+            assert!(
+                adapter.dispatch(&valid, &fv).is_ok(),
+                "{change}/{reply} {tree}"
+            );
+            assert!(
+                adapter
+                    .dispatch(&parse(&wire.replace(&tree, "E_1001")), &fv)
+                    .is_err(),
+                "{change}/{reply} wrong tree"
+            );
+            let misplaced = wire
+                .replace(&decision, "")
+                .replace("UNT+", &format!("{decision}UNT+"));
+            assert!(
+                adapter.dispatch(&parse(&misplaced), &fv).is_err(),
+                "{change}/{reply} misplaced status"
+            );
+            for other in [
+                wire.replace("RFF+TN:", "RFF+ACW:"),
+                wire.replace(peer, "9908888000001"),
+                wire.replace(local, "9908888000001"),
+                wire.replace(&transaction, "WRONG"),
+            ] {
+                assert_ne!(key(&parse(&other)), original, "{change}/{reply}");
+            }
+        }
     }
 }

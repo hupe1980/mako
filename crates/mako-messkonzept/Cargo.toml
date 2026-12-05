@@ -12,6 +12,7 @@ keywords     = ["mako", "bdew", "messkonzept", "lokationsbuendel", "netzanschlus
 categories   = ["science"]
 
 [dependencies]
+billing = { workspace = true }
 eeg-billing  = { workspace = true }
 grid-billing = { workspace = true }
 rubo4e       = { workspace = true }

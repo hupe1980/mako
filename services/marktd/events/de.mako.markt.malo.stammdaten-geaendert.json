@@ -1,0 +1,203 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "object_id": {
+      "type": "string"
+    },
+    "objekt": {
+      "type": "string"
+    },
+    "pid": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "patch": {
+      "$ref": "#/$defs/MarketPatch"
+    }
+  },
+  "required": [
+    "object_id",
+    "objekt",
+    "pid",
+    "patch"
+  ],
+  "title": "MasterDataChanged",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "MarketPatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "netzebene": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bilanzierungsgebiet": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gasqualitaet": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "energierichtung": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bilanzierungsmethode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "regelzone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fallgruppe": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "abwicklungsmodell": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nutzung": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verbrauchsart": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "zugeordneter_msb": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fernsteuerbar": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "steuerkanal": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "ist_fernschaltbar": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "konfigurationsprodukte": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/ConfigurationProduct"
+          }
+        }
+      },
+      "description": "The market-data patch carried by the engine and its resulting registry publication."
+    },
+    "ConfigurationProduct": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "_typ": {
+          "$ref": "#/$defs/ProductKind"
+        },
+        "_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "produktcode": {
+          "type": "string"
+        },
+        "marktpartner": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProductPartner"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "leistungskurvendefinition": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "_typ",
+        "produktcode"
+      ]
+    },
+    "ProductKind": {
+      "type": "string",
+      "enum": [
+        "KONFIGURATIONSPRODUKT"
+      ]
+    },
+    "ProductPartner": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "_typ": {
+          "$ref": "#/$defs/PartnerKind"
+        },
+        "_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rollencodenummer": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "_typ",
+        "rollencodenummer"
+      ]
+    },
+    "PartnerKind": {
+      "type": "string",
+      "enum": [
+        "MARKTTEILNEHMER"
+      ]
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.markt.malo.stammdaten-geaendert.json"
+}

@@ -32,9 +32,7 @@ CREATE TABLE invoic_receipts (
     -- `invoic_dlq_process` below.
     process_id              UUID        NOT NULL,
 
-    -- The EDIFACT INVOIC message reference (BGM 1004) — the business key makod
-    -- routes an answer command by, so a re-dispatch that has only the receipt
-    -- row still needs it. A receipt without one could never be answered.
+    -- A payment decision carries the original document number and process ID.
     invoice_ref             TEXT        NOT NULL,
     -- The Rechnungsnummer the document states — the duplicate check reads it.
     rechnungsnummer         TEXT,
@@ -78,6 +76,8 @@ CREATE TABLE invoic_receipts (
     comdis_ref              TEXT,
     erste_runde_antwort     JSONB,
     erste_runde_dispatched_at TIMESTAMPTZ,
+    CHECK (runde = 1 OR (pid = 31009 AND
+        (erste_runde_antwort->>'antwort_codeliste' IN ('E_0264','E_0270','E_0273')) IS TRUE)),
     CONSTRAINT invoic_zweite_runde_hat_comdis CHECK ((runde = 2) = (comdis_ref IS NOT NULL)),
 
     -- Plausibility outcome.
@@ -139,7 +139,7 @@ COMMENT ON TABLE invoic_receipts IS
     'Written before REMADV/COMDIS dispatch (persist-before-dispatch).';
 
 COMMENT ON COLUMN invoic_receipts.invoice_ref IS
-    'EDIFACT INVOIC message reference (BGM 1004) — the business key makod routes the answer command by.';
+    'Original INVOIC document number (BGM DE1004) sent with the process ID.';
 
 -- The business key the ingest upserts on.
 CREATE UNIQUE INDEX invoic_receipts_tenant_process

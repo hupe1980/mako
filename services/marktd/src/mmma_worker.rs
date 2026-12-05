@@ -28,7 +28,8 @@
 
 use std::sync::Arc;
 
-use crate::events::MarktEvent;
+use crate::events::records::{ImportCommodity, ImportFailed, ImportSucceeded};
+use crate::events::{MarketExtensions, MarktEvent};
 use rust_decimal::Decimal;
 use std::str::FromStr;
 use tokio_util::sync::CancellationToken;
@@ -230,15 +231,15 @@ pub async fn run_import_cycle(
         match fetch_result {
             Err(e) => {
                 warn!(year, month, error = %e, "MMMA import: Gas fetch failed");
-                emit_event(
+                emit_failure(
                     event_tx,
                     tenant,
-                    mako_events::markt::MMMA_IMPORT_FAILED,
-                    serde_json::json!({
-                        "commodity": "gas",
-                        "year": year, "month": month,
-                        "error": e,
-                    }),
+                    &ImportFailed {
+                        commodity: ImportCommodity::Gas,
+                        year,
+                        month,
+                        error: &e,
+                    },
                 )
                 .await;
                 results.push(ImportResult {
@@ -252,15 +253,15 @@ pub async fn run_import_cycle(
             Ok(body) => match parse_gas_prices(&body, year, month) {
                 Err(e) => {
                     warn!(year, month, error = %e, "MMMA import: Gas parse failed");
-                    emit_event(
+                    emit_failure(
                         event_tx,
                         tenant,
-                        mako_events::markt::MMMA_IMPORT_FAILED,
-                        serde_json::json!({
-                            "commodity": "gas",
-                            "year": year, "month": month,
-                            "error": e,
-                        }),
+                        &ImportFailed {
+                            commodity: ImportCommodity::Gas,
+                            year,
+                            month,
+                            error: &e,
+                        },
                     )
                     .await;
                     results.push(ImportResult {
@@ -289,16 +290,16 @@ pub async fn run_import_cycle(
                             )
                             .await?;
                         }
-                        let evt = import_event(
+                        let evt = import_success(
                             tenant,
-                            mako_events::markt::MMMA_IMPORT_SUCCESS,
-                            serde_json::json!({
-                                "commodity": "gas",
-                                "year": year, "month": month,
-                                "count": prices.len(),
-                                "source": "the-api",
-                            }),
-                        );
+                            &ImportSucceeded {
+                                commodity: ImportCommodity::Gas,
+                                year,
+                                month,
+                                count: prices.len(),
+                                source: "the-api",
+                            },
+                        )?;
                         crate::outbox::enqueue(&mut tx, &evt).await?;
                         tx.commit().await
                     }
@@ -340,15 +341,15 @@ pub async fn run_import_cycle(
         match fetch_result {
             Err(e) => {
                 warn!(year, month, error = %e, "MMM import: Strom fetch failed");
-                emit_event(
+                emit_failure(
                     event_tx,
                     tenant,
-                    mako_events::markt::MMMA_IMPORT_FAILED,
-                    serde_json::json!({
-                        "commodity": "strom",
-                        "year": year, "month": month,
-                        "error": e,
-                    }),
+                    &ImportFailed {
+                        commodity: ImportCommodity::Strom,
+                        year,
+                        month,
+                        error: &e,
+                    },
                 )
                 .await;
                 results.push(ImportResult {
@@ -362,15 +363,15 @@ pub async fn run_import_cycle(
             Ok(body) => match parse_strom_prices(&body, year, month) {
                 Err(e) => {
                     warn!(year, month, error = %e, "MMM import: Strom parse failed");
-                    emit_event(
+                    emit_failure(
                         event_tx,
                         tenant,
-                        mako_events::markt::MMMA_IMPORT_FAILED,
-                        serde_json::json!({
-                            "commodity": "strom",
-                            "year": year, "month": month,
-                            "error": e,
-                        }),
+                        &ImportFailed {
+                            commodity: ImportCommodity::Strom,
+                            year,
+                            month,
+                            error: &e,
+                        },
                     )
                     .await;
                     results.push(ImportResult {
@@ -394,16 +395,16 @@ pub async fn run_import_cycle(
                             )
                             .await?;
                         }
-                        let evt = import_event(
+                        let evt = import_success(
                             tenant,
-                            mako_events::markt::MMMA_IMPORT_SUCCESS,
-                            serde_json::json!({
-                                "commodity": "strom",
-                                "year": year, "month": month,
-                                "count": prices.len(),
-                                "source": "bdew-csv",
-                            }),
-                        );
+                            &ImportSucceeded {
+                                commodity: ImportCommodity::Strom,
+                                year,
+                                month,
+                                count: prices.len(),
+                                source: "bdew-csv",
+                            },
+                        )?;
                         crate::outbox::enqueue(&mut tx, &evt).await?;
                         tx.commit().await
                     }
@@ -443,32 +444,32 @@ pub async fn run_import_cycle(
     results
 }
 
-/// An import event, its Sparte taken from the commodity it names.
-fn import_event(tenant: &str, event_type: &str, data: serde_json::Value) -> MarktEvent {
-    // Every import event names its commodity; that *is* the Sparte, so a
-    // subscriber that only settles Strom is not woken by the THE Gas import.
-    let sparte = match data.get("commodity").and_then(serde_json::Value::as_str) {
-        Some("gas") => Some("GAS".to_owned()),
-        Some("strom") => Some("STROM".to_owned()),
-        _ => None,
-    };
-    crate::events::markt_event(
+fn import_success(tenant: &str, data: &ImportSucceeded<'_>) -> Result<MarktEvent, sqlx::Error> {
+    crate::events::typed_market_event(
         tenant,
-        event_type,
-        "marktd/mmma-worker".to_owned(),
+        "marktd/mmma-worker",
         data,
-        crate::events::MarketExtensions {
-            marktsparte: sparte,
+        MarketExtensions {
+            marktsparte: Some(data.commodity.market_sparte().to_owned()),
             ..Default::default()
         },
     )
+    .map_err(|e| sqlx::Error::Encode(Box::new(e)))
 }
 
-/// Persist a failed import's event. It announces no write of its own, so it
-/// commits alone.
-async fn emit_event(sink: &EventSink<'_>, tenant: &str, event_type: &str, data: serde_json::Value) {
-    let evt = import_event(tenant, event_type, data);
+/// A failed import has no business write, so its event commits alone.
+async fn emit_failure(sink: &EventSink<'_>, tenant: &str, data: &ImportFailed<'_>) {
     let enqueued = async {
+        let evt = crate::events::typed_market_event(
+            tenant,
+            "marktd/mmma-worker",
+            data,
+            MarketExtensions {
+                marktsparte: Some(data.commodity.market_sparte().to_owned()),
+                ..Default::default()
+            },
+        )
+        .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
         let mut tx = sink.pool.begin().await?;
         crate::outbox::enqueue(&mut tx, &evt).await?;
         tx.commit().await
@@ -477,7 +478,7 @@ async fn emit_event(sink: &EventSink<'_>, tenant: &str, event_type: &str, data: 
     // Background worker: no HTTP request to fail, so an enqueue failure is
     // logged at error level.
     if let Err(e) = enqueued {
-        tracing::error!(error = %e, event_type, "mmma-worker: durable enqueue failed");
+        tracing::error!(error = %e, "mmma-worker: failed to enqueue the import failure");
     }
 }
 

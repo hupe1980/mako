@@ -1,10 +1,7 @@
-import { useQuery } from "@tanstack/react-query";
 import { useId } from "react";
-import { useRolle } from "../app/rollen";
-import { proben } from "../data/probe";
 import { Notice } from "../design/Panel";
 import { eintrag, useT } from "../i18n";
-import type { Entscheidungsprobe } from "./entscheidungsprobe";
+import { type Entscheidungsprobe, useMarketPreview } from "./entscheidungsprobe";
 import { QuickLook } from "./QuickLook";
 
 /**
@@ -17,29 +14,25 @@ export function FreigabeVorschau({ probe }: { probe: Entscheidungsprobe }) {
   const t = useT();
   const k = t.freigabeVorschau;
   const id = useId();
-  const { rolle } = useRolle();
-  const nachricht = useQuery({
-    queryKey: [rolle, "makod", "probe", probe.command, probe.body_sha256],
-    queryFn: () => proben(probe.command ?? "", probe.payload, probe.marktrolle ?? undefined),
-    enabled: probe.urteil === "besteht" && Boolean(probe.command),
-    retry: false,
-  });
+  const nachricht = useMarketPreview(probe);
+  const refused = nachricht.data?.urteil === "abgelehnt";
+  const reason = refused ? nachricht.data?.grund : probe.grund?.text;
   return (
     <section aria-labelledby={id} className="flex flex-col gap-2">
       <h4 id={id} className="m-0 text-caption font-semibold text-text-2">
         {k.titel}
       </h4>
       <p
-        className={`m-0 text-body ${probe.urteil === "abgelehnt" ? "text-critical" : "text-text"}`}
+        className={`m-0 text-body ${refused || probe.urteil === "abgelehnt" ? "text-critical" : "text-text"}`}
       >
-        {eintrag(k.urteil, probe.urteil)}
+        {refused ? k.nachrichtAbgelehnt : eintrag(k.urteil, probe.urteil)}
         {probe.grund && t.codes[probe.grund.code] && <> — {t.codes[probe.grund.code]}</>}
       </p>
-      {probe.grund && (
+      {reason && (
         <details>
           <summary className="cursor-default text-caption">{t.refusal.details}</summary>
           <span lang="en" className="text-callout">
-            {probe.grund.text}
+            {reason}
           </span>
         </details>
       )}

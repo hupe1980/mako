@@ -42,6 +42,7 @@ pub mod error;
 pub mod lokationsbuendel;
 #[cfg(feature = "makod-client")]
 pub mod makod_client;
+pub mod market_patch;
 #[cfg(feature = "marktd-client")]
 pub mod marktd_client;
 pub mod referenzreihen;

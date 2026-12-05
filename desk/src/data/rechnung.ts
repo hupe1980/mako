@@ -78,6 +78,16 @@ export interface OffenerSchritt {
   detail: string;
 }
 
+export function needsMmmEvidence(open: unknown[]): boolean {
+  return open.some(
+    (entry) =>
+      typeof entry === "object" &&
+      entry !== null &&
+      "code" in entry &&
+      entry.code === "mmm_evidence_required",
+  );
+}
+
 /**
  * The open Prüfschritte of a held invoice, read from invoicd's `offen` —
  * `{ ebene: { ebene: "position", position }, pruefschritt, detail }`. An entry

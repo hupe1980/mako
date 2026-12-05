@@ -3,7 +3,7 @@
 //!
 //! | Inbound PID | Process | Answered with | Frist | EBD |
 //! |---|---|---|---|---|
-//! | **35003** | Werteanfrage (REQOTE) | QUOTES 15003 | 5 WT | `E_0252` |
+//! | **35003** | Werteanfrage (REQOTE) | QUOTES 15003 / IFTSTA 21033 | 5 WT | `E_0252` |
 //! | **17007** | Bestellung von Werten | ORDRSP 19011/19012 | 2 WT | `E_0256` |
 //! | **39002** | Stornierung der Bestellung | ORDRSP 19013/19014 | 2 WT | `E_0257` |
 //! | **17008** | Abbestellung von Werten | ORDRSP 19011/19012 | 2 WT | `E_0254` |
@@ -81,7 +81,7 @@ pub struct EsaModuleConfig {
 
 /// The WiM Teil 2 Kap. 4 PIDs an **MSB** deployment answers.
 ///
-/// 35003 is included: it owes a QUOTES within 5 Werktage. It is answered by an
+/// 35003 is included: it owes an offer or refusal within 5 Werktage. It is answered by an
 /// operator (see the module docs), but an unanswered Werteanfrage is a breach
 /// either way, so it must reach the queue.
 pub const ESA_ANSWERED_PIDS: &[u32] = &[
@@ -96,6 +96,8 @@ pub const ESA_ANSWERED_PIDS: &[u32] = &[
 pub struct EsaOrderPayload {
     pub process_id: uuid::Uuid,
     pub pid: u32,
+    /// BGM of the incoming REQOTE, ORDERS or ORDCHG to answer.
+    pub request_document: String,
     /// Meldepunkt the subscription is for (MaLo-ID, ZPB, NeLo- or Tranchen-ID).
     pub lokations_id: String,
     /// Messlokation, where the process knows one — the dated MSB assignment is
@@ -141,16 +143,12 @@ pub struct EsaOrderPayload {
 impl EsaOrderPayload {
     /// Extract the fields from a `de.mako.engine.process.initiated` event.
     ///
-    /// `None` when the PID is not one this module answers or the event carries
-    /// no process id — both mean „not for us" rather than „malformed".
+    /// Requires matching envelope and payload PIDs, a process ID and the original receipt time.
     #[must_use]
     pub fn parse(event: &serde_json::Value) -> Option<Self> {
         let data = &event["data"];
-        let pid = event
-            .get("makopid")
-            .and_then(|v| v.as_u64())
-            .or_else(|| data.get("pid")?.as_u64())? as u32;
-        if !ESA_ANSWERED_PIDS.contains(&pid) {
+        let pid = u32::try_from(data["pid"].as_u64()?).ok()?;
+        if !ESA_ANSWERED_PIDS.contains(&pid) || event["makopid"].as_u64() != Some(u64::from(pid)) {
             return None;
         }
         let process_id: uuid::Uuid = event["subject"].as_str()?.parse().ok()?;
@@ -162,6 +160,10 @@ impl EsaOrderPayload {
             .to_owned();
         Some(Self {
             process_id,
+            request_document: data["request_document"]
+                .as_str()
+                .filter(|v| !v.trim().is_empty())?
+                .to_owned(),
             pid,
             lokations_id,
             melo_id: str_field(data, &["melo_id"]),
@@ -199,14 +201,11 @@ impl EsaOrderPayload {
                 .get("juengste_lieferung")
                 .and_then(|v| v.as_str())
                 .and_then(parse_date),
-            received_at: event
-                .get("time")
-                .and_then(|v| v.as_str())
-                .and_then(|s| {
-                    time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
-                        .ok()
-                })
-                .unwrap_or_else(time::OffsetDateTime::now_utc),
+            received_at: time::OffsetDateTime::parse(
+                event["time"].as_str()?,
+                &time::format_description::well_known::Rfc3339,
+            )
+            .ok()?,
         })
     }
 
@@ -968,32 +967,9 @@ fn answer_body(
     antwortcode: &str,
     reason: Option<&String>,
 ) -> serde_json::Value {
-    let mut body = serde_json::json!({
-        "malo_id": payload.lokations_id,
-        "auto_stp": true,
-    });
-    if payload.pid == mako_fristen::antwort::ESA_WERTEANFRAGE_PID {
-        // The QUOTES carries no Antwortcode; the code's own wording is the
-        // Begründung, and `anfrage-ablehnen` requires one.
-        body["reason"] = serde_json::Value::String(reason.map_or_else(
-            || {
-                mako_pruefung::codes::lookup(mako_pruefung::codes::EBD_ESA_ANFRAGE, antwortcode)
-                    .map_or_else(
-                        || format!("E_0252 {antwortcode}"),
-                        |c| format!("E_0252 {antwortcode}: {}", c.bedeutung),
-                    )
-            },
-            |text| format!("E_0252 {antwortcode}: {text}"),
-        ));
-    } else {
-        body["antwort_code"] = serde_json::Value::String(antwortcode.to_owned());
-    }
-    // A subscription is the (Meldepunkt, Messprodukt) pair — without the
-    // product the command cannot say which of several subscriptions at this
-    // location it answers.
-    if !payload.messprodukt.is_empty() {
-        body["messprodukt"] = serde_json::Value::String(payload.messprodukt.clone());
-    }
+    let mut body = answer_address(payload);
+    body["auto_stp"] = true.into();
+    body["antwort_code"] = antwortcode.into();
     if let Some(text) = reason
         && payload.pid != mako_fristen::antwort::ESA_WERTEANFRAGE_PID
     {
@@ -1002,10 +978,9 @@ fn answer_body(
     body
 }
 
-/// What every ESA answer is addressed by: the location and, where the order
-/// named one, the Messprodukt that tells several subscriptions apart.
+/// The addressed subscription and the outstanding business document, shared by automatic and reviewed answers.
 fn answer_address(payload: &EsaOrderPayload) -> serde_json::Value {
-    let mut body = serde_json::json!({ "malo_id": payload.lokations_id });
+    let mut body = serde_json::json!({ "malo_id": payload.lokations_id, "process_id":payload.process_id, "esa_mp_id":payload.esa_mp_id, "request_document":payload.request_document });
     if !payload.messprodukt.is_empty() {
         body["messprodukt"] = serde_json::Value::String(payload.messprodukt.clone());
     }
@@ -1018,10 +993,7 @@ fn answer_address(payload: &EsaOrderPayload) -> serde_json::Value {
 /// resolves DE 1082 from the process's own Abo mode, so the code cannot travel
 /// under a tree that does not publish it.
 ///
-/// The Werteanfrage refusal is different in kind: the QUOTES 15003 has **no
-/// `AJT`**, so an `E_0252` code has no segment to ride at all. Its wording goes
-/// into `FTX+ACB` — the only free text the message has, and what UC 4.1 Nr. 2
-/// means by „informiert der MSB den ESA über die Gründe".
+/// The Werteanfrage refusal carries its E_0252 code in IFTSTA 21033 SG15 STS.
 async fn post_answer(
     makod: &mako_markt::makod_client::MakodClient,
     payload: &EsaOrderPayload,
@@ -1040,7 +1012,12 @@ async fn post_answer(
         melo_id: (!payload.melo_id.is_empty()).then(|| payload.melo_id.clone()),
         payload: body,
     };
-    let idem = format!("esa-order-{idem_kind}-{}", payload.process_id);
+    let idem = format!(
+        "esa-{idem_kind}-{}-{}-{}",
+        payload.process_id,
+        payload.pid,
+        hex::encode(payload.request_document.as_bytes())
+    );
     makod.post_command(&idem, &cmd).await.inspect_err(|e| {
         warn!(
             process_id = %payload.process_id,
@@ -1088,7 +1065,7 @@ async fn enqueue(
     vorschlag: Vorschlag,
 ) -> anyhow::Result<()> {
     let window = mako_fristen::antwort::operator_window(payload.pid, payload.received_at);
-    let entry = ApprovalQueueEntry::pending(
+    let mut entry = ApprovalQueueEntry::pending(
         payload.process_id,
         payload.pid as i32,
         Some(payload.lokations_id.clone()),
@@ -1100,14 +1077,11 @@ async fn enqueue(
         cfg.tenant.clone(),
         "esa-module",
     );
+    entry.request_document = Some(payload.request_document.clone());
     let address = answer_address(payload);
-    // The Werteanfrage refusal carries no Antwortcode (the QUOTES 15003 has no
-    // `AJT`; its Begründung rides `FTX+ACB`), so no tree is recorded for it.
     let entry = match entscheidungsbaum(payload.pid) {
-        Some(baum) if payload.pid != mako_fristen::antwort::ESA_WERTEANFRAGE_PID => {
-            entry.with_ebd(baum)
-        }
-        _ => entry,
+        Some(tree) => entry.with_ebd(tree),
+        None => entry,
     };
     let entry = if payload.pid == mako_fristen::antwort::ESA_WERTEANFRAGE_PID {
         let ablehnen = mako_markt::commands::WIM_WERTEBESTELLUNG_ANFRAGE_ABLEHNEN;
@@ -1117,7 +1091,7 @@ async fn enqueue(
                 .with_approve_command(ablehnen, Some("MSB"))
                 .with_answer_payload(body),
             // Approving an Angebot leads to the command API; rejecting sends
-            // the refusal with the operator's Begründung.
+            // IFTSTA with the operator’s E_0252 code.
             Vorschlag::Zustimmung(_) | Vorschlag::Keiner => entry
                 .with_reject_command(ablehnen, Some("MSB"))
                 .with_reject_payload(address),
@@ -1147,6 +1121,8 @@ mod tests {
 
     fn event(pid: u32, extra: serde_json::Value) -> serde_json::Value {
         let mut data = serde_json::json!({
+            "pid": pid,
+            "request_document": "CURRENT-ORDER",
             "malo_id": "51238696012",
             "melo_id": "DE0001234567890123456789012345678",
             "esa_mp_id": "9905550000005",
@@ -1445,9 +1421,21 @@ mod tests {
         assert_eq!(p.abonnement, None);
     }
 
-    /// Every PID this module answers has a command, including the
-    /// Werteanfrage — whose refusal is `wim.wertebestellung.anfrage-ablehnen`
-    /// rather than an ORDRSP, because `E_0252` codes have no `AJT` to ride.
+    #[test]
+    fn an_esa_refusal_keeps_the_request_and_sends_only_the_published_code() {
+        let p = EsaOrderPayload::parse(&event(
+            35_003,
+            serde_json::json!({"request_document":"RFQ-2"}),
+        ))
+        .unwrap();
+        let body = answer_body(&p, "A02", Some(&String::from("operator note")));
+        assert_eq!(body["request_document"], "RFQ-2");
+        assert_eq!(body["esa_mp_id"], p.esa_mp_id);
+        assert_eq!(body["process_id"], p.process_id.to_string());
+        assert_eq!(body["antwort_code"], "A02");
+        assert!(body.get("reason").is_none());
+    }
+
     #[test]
     fn every_answered_pid_has_a_command() {
         for pid in ESA_ANSWERED_PIDS {

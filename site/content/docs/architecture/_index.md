@@ -149,7 +149,7 @@ The pure, zero-I/O crates domain logic lives in:
 | `mako-markt` | Market data domain and record types | `MaloId`, `MeloId`, `MarktpartnerId`, `VersorgungsStatus` |
 | `mako-fristen` | The German market calendar | `heute`/`berlin_date`/`berlin_midnight`; `add_werktage`, `deadline_at_werktage`; `antwort`/`meldung`/`vorlauf` per-PID windows |
 | `grid-billing` | NNE/KA/MMM/MSB grid settlement | `settle_nne`, `SettlementResult` with `CalculationTrace`; `reverse()`; opt-in `bo4e` → `into_rechnung()` |
-| `energy-billing` | Multi-product retail billing (LF) | `Product` (13 categories) through `BillingEngine`; §14a loads, Strom-/Energiesteuer, HT/NT, §41a EPEX; optional `eeg` and `bo4e` features |
+| `energy-billing` | Multi-product retail billing (LF) | `Product` (13 categories) through `BillingEngine`; §14a loads, Strom-/Energiesteuer, HT/NT, §41a EPEX; optional `bo4e` and `en16931` features |
 | `eeg-billing` | EEG/KWKG feed-in settlement (NB) | `calculate_settlement`, 10 schemes, §51/§52 rules; opt-in `bo4e` → §14 UStG Gutschrift as BO4E `Rechnung` |
 | `mako-messkonzept` | The Messkonzept of a Netzanschluss | `Netzanschluss::lokationsbuendel` (each Lokation with the source requiring it), `Netzanschluss::decisions` (§ 14a module, feed-in mode, iMSys, a further household — euros from `grid-billing`/`eeg-billing`), `Change::between`, `Catalogue::matching`, `structures` (BDEW Codeliste) |
 | `mako-invoic` | The INVOIC settle/dispute process, shared by GPKE, WiM, GaBi Gas and GeLi Gas | `InvoicFamily`, `InvoicWorkflow<F>` |
@@ -196,7 +196,6 @@ graph TD
     billing --> eeg
     billing --> energy
     billing --> grid
-    eeg --> energy
     eeg --> einsd
     grid --> netzbilanzd
     grid --> invoicd
@@ -272,7 +271,7 @@ All **14** daemons share one operational model:
 
 Ports, market roles and per-daemon design live in the
 [Services section](@/docs/services/_index.md). `makod` is the protocol gateway
-the rest sits behind: EDIFACT ↔ BO4E, 85 workflows over 501 Prüfidentifikatoren,
+the rest sits behind: EDIFACT ↔ BO4E, 84 workflows over 494 Prüfidentifikatoren,
 AS4 ingest and the deadline scheduler.
 
 | Daemon | Port | Role in the mesh |
@@ -334,6 +333,8 @@ report.
 
 ### `mako-service` — Service SDK
 
+[Build a custom service](@/docs/guide/custom-service.md) with its own routes, PostgreSQL writes and signed webhook delivery.
+
 ```mermaid
 graph TD
     A["makod :8080"] & B["marktd :8180"] & C["processd :8580"] & D["invoicd :8280"]
@@ -393,6 +394,7 @@ struct Productd;
 impl Daemon for Productd {
     type Config = ProductdConfig;   // impls ServiceConfig: database() + bind_addr()
     const NAME: &'static str = "productd";
+    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     async fn migrate(pool: &PgPool) -> anyhow::Result<()> { /* sqlx::migrate! */ }
 
@@ -564,14 +566,14 @@ registered for the `[deployment] rollen` that need it:
 | `mako_gpke::GpkeModule` | GPKE UTILMD, INVOIC 31001/31002/31005/31006, ORDERS Sperrung Strom 17115–17117, Konfiguration 17134/17135/19001/19002, PARTIN 37000–37006 |
 | `mako_wim::WimModule` | WiM in both Sparten — 55039/55042/55051/55168 and the Gas twins, Geräteübernahme, INSRPT, INVOIC 31009/31003/31004, ESA Wertebestellung |
 | `mako_geli_gas::GeliGasModule` | GeLi Gas 44001–44024, ORDERS Sperrung Gas 17115–17117, PARTIN 37008–37014, INVOIC 31011 |
-| `mako_gabi_gas::GaBiGasModule` | INVOIC 31007/31008/31010, REMADV 33001, COMDIS 29001, MSCONS 13013 Allokationsliste |
+| `mako_gabi_gas::GaBiGasModule` | INVOIC 31007/31008/31010 with outgoing payment advice, MSCONS 13013 Allokationsliste |
 | `mako_mabis::MabisModule` | MaBiS — Summenzeitreihen, IFTSTA Datenstatus, Clearinglisten, the ZP lifecycle |
 | `mako_emob::EmobModule` | NZR-EMob / Modell 2 — UTILMD 55238–55243 |
 | `mako_redispatch::RedispatchModule` | Redispatch 2.0 XML routing and IFTSTA 21037/21038 |
 
-PIDs 44022–44024 route by which side of the exchange the deployment is on: any
-`Nb` role receives 44022 in `geli-gas-stornierung`, any `Lf` role receives
-44023/44024 in `geli-gas-stornierung-lf`. The
+For 44022, the addressed GNB or Altlieferant decides the withdrawal on its
+original request. The requesting LF receives 44023/44024 in
+`geli-gas-lf-anmeldung`. The
 [PID Reference](@/docs/regulatory/pid-reference.md) is the complete table.
 
 `EdifactIngestDispatcher` is called by AS4 inbound (`as4_ingest`), REST ingest

@@ -7,7 +7,7 @@
 //!    AS4): `makod --check-config --json` must refuse it — no Rolle, no
 //!    identity — so the run demonstrably starts from nothing.
 //! 2. **Vorschlag** — the fixture interview „Lieferant Strom und Gas“
-//!    answered, `mako_service::einrichtung::vorschlag` proposes makod.toml
+//!    answered, `mako_service::setup::vorschlag` proposes makod.toml
 //!    against the empty deployment's report, and the proposal is applied as
 //!    the operator applies it: appended to the file.
 //! 3. **Prüfung** — `makod --check-config --json` must report the deployment
@@ -28,10 +28,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use mako_service::einrichtung::befragung::{
-    Antworten, BilanzkreisAntwort, Rolle, RolleAntwort, Sparte,
-};
-use mako_service::einrichtung::{Antwort, DienstBericht, Einrichtung, vorschlag};
+use mako_service::setup::interview::{Antworten, BilanzkreisAntwort, Rolle, RolleAntwort, Sparte};
+use mako_service::setup::{Antwort, DienstBericht, Einrichtung, vorschlag};
 
 /// What a new operator is promised: a green checklist and a passing
 /// Probelauf within half an hour.

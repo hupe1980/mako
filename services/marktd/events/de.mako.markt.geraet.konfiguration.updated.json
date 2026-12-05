@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "geraet_id": {
+      "type": "string"
+    },
+    "zaehler_id": {
+      "type": "string"
+    },
+    "count": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "geraet_id",
+    "zaehler_id",
+    "count"
+  ],
+  "title": "DeviceConfigurationChanged",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.markt.geraet.konfiguration.updated.json"
+}

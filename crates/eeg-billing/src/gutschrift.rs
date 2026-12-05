@@ -108,8 +108,7 @@ fn cents(a: Amount) -> Result<Decimal, billing::Error> {
 
 /// Map the built [`Document`] to the BO4E Gutschrift.
 ///
-/// EEG feed-in is electricity billed per kWh, so the mapping is small: no BDEW
-/// Artikelnummer, one unit. The per-position `legal_basis` (`§21 EEG 2023`, …) and
+/// Metered positions are in kWh and fixed amounts are per item. The per-position `legal_basis` (`§21 EEG 2023`, …) and
 /// the party MP-IDs ride as round-trip-preserved extension data BO4E has no field
 /// for. Every amount is the document's own, derived once at two decimals
 /// (EN 16931 BR-DEC); nothing is rounded here.
@@ -204,7 +203,11 @@ fn position_to_bo4e(
     };
     let positions_menge = Some(bo::Menge {
         wert: Some(q.abs()),
-        einheit: Some(bo::Mengeneinheit::Kwh), // EEG feed-in is always kWh
+        einheit: Some(if line.quantity().unit() == "C62" {
+            bo::Mengeneinheit::Stueck
+        } else {
+            bo::Mengeneinheit::Kwh
+        }),
         ..Default::default()
     });
     let einzelpreis = Some(bo::Preis {
@@ -379,6 +382,49 @@ mod tests {
         assert_eq!(pos.positions_menge.as_ref().unwrap().wert, Some(dec!(100)));
         assert_eq!(pos.einzelpreis.as_ref().unwrap().wert, Some(dec!(-0.025)));
         assert_eq!(pos.gesamtpreis.as_ref().unwrap().wert, Some(dec!(-2.50)));
+    }
+
+    #[test]
+    fn capacity_and_fixed_deductions_retain_the_settled_amount() {
+        let output = calculate_settlement(&SettleInput {
+            scheme: SettlementScheme::FlexibilitySurcharge {
+                rate_eur_per_kw_year: dec!(100),
+            },
+            leistung_kwp: Some(dec!(120)),
+            ..SettleInput::default()
+        });
+        assert_eq!(output.settlement_eur, Some(dec!(1000)));
+        let mut adjusted = output;
+        adjusted.positions.push(crate::SettlePosition {
+            description: "Betragskorrektur".into(),
+            legal_basis: String::new(),
+            kwh: Decimal::ZERO,
+            rate_ct_kwh: Decimal::ZERO,
+            eur: dec!(-50),
+        });
+        // A rate reduction already included in the energy rate is a zero-euro audit line.
+        adjusted.positions.push(crate::SettlePosition {
+            description: "Im anzulegenden Wert berücksichtigt".into(),
+            legal_basis: String::new(),
+            kwh: dec!(100),
+            rate_ct_kwh: dec!(-0.2),
+            eur: Decimal::ZERO,
+        });
+        let (r, doc) = settlement_to_gutschrift_with_document(
+            &adjusted,
+            VatStatus::Regelbesteuerung,
+            &header(),
+        )
+        .unwrap();
+        assert_eq!(doc.tax_exclusive_total().to_decimal(), dec!(950));
+        let positions = r.rechnungspositionen.unwrap();
+        for (line, amount) in positions.iter().zip([dec!(1000), dec!(-50), Decimal::ZERO]) {
+            assert_eq!(
+                line.positions_menge.as_ref().unwrap().einheit,
+                Some(bo::Mengeneinheit::Stueck)
+            );
+            assert_eq!(line.gesamtpreis.as_ref().unwrap().wert, Some(amount));
+        }
     }
 
     #[test]

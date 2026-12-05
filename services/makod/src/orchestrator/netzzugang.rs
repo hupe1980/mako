@@ -53,6 +53,14 @@ pub const NETZZUGANG_MESSAGE_TYPE: &str = "NetzzugangAntrag";
 /// is published, so the operator submits the request via the NB Webportal.
 pub const CE_TYPE_UEBERMITTLUNGSBEDARF: &str = mako_events::mako::NETZZUGANG_UEBERMITTLUNGSBEDARF;
 
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(transparent)]
+pub(crate) struct GridAccessSubmission<'a>(&'a NetzzugangAntrag);
+
+impl mako_service::EventPayload for GridAccessSubmission<'_> {
+    const TYPE: &'static str = CE_TYPE_UEBERMITTLUNGSBEDARF;
+}
+
 /// Delivers [`NETZZUGANG_MESSAGE_TYPE`] outbox messages to the ERP webhook.
 #[derive(Clone)]
 pub struct NetzzugangSender {
@@ -143,14 +151,12 @@ impl NetzzugangSender {
             // The message id is the CloudEvent id, so an ERP deduplicating on
             // `webhook-id` deduplicates on what makod calls the message, and
             // every retry of it is the same event.
-            let ce = mako_service::CloudEvent::new(
+            let ce = mako_service::CloudEvent::typed(
                 mako_service::source("makod", &antrag.tenant),
-                CE_TYPE_UEBERMITTLUNGSBEDARF,
                 antrag.id.to_string(),
-                serde_json::to_value(&antrag).map_err(|e| {
-                    EngineError::Deserialization(format!("netzzugang CloudEvent data: {e}"))
-                })?,
+                &GridAccessSubmission(&antrag),
             )
+            .map_err(|e| EngineError::Serialization(format!("netzzugang CloudEvent data: {e}")))?
             .with_id(msg.message_id.to_string());
             // durable: this runs inside the engine's outbox worker, which
             // retries the `NetzzugangAntrag` message until this returns Ok.

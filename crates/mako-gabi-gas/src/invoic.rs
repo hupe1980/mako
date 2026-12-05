@@ -28,8 +28,8 @@
 //! an invoice this platform is the one that **sends** the REMADV, and no
 //! REMADV PID routes here.
 //!
-//! COMDIS 29001 does: it is the invoicer refusing *our* REMADV, which is
-//! genuinely inbound for a payer.
+//! COMDIS AHB 1.0h ch. 9, p. 6 lists NB → LF and MSB → LF/NB/ESA.
+//! Neither a capacity user nor a market area manager receives that notice.
 //!
 //! # Regulatory basis
 //!
@@ -37,7 +37,6 @@
 //! - **INVOIC AHB 1.0** — the invoice message format
 //! - **COMDIS AHB 1.0** — Ablehnung eines Zahlungsavis
 
-use mako_engine::types::Pruefidentifikator;
 use mako_invoic::{InvoicFamily, InvoicWorkflow};
 
 /// GaBi Gas billing Prüfidentifikatoren.
@@ -47,15 +46,8 @@ pub const GABI_GAS_INVOIC_PIDS: &[u32] = &[
     31008, // Aggreg. MMM-Rechnung Gas, selbst ausgestellt (NB → MGV)
 ];
 
-/// COMDIS Prüfidentifikator for an inbound Ablehnung of our REMADV (payer role).
-pub const GABI_GAS_COMDIS_ABLEHNUNG_PID: Pruefidentifikator = mako_invoic::COMDIS_ABLEHNUNG_PID;
-
 /// Workflow key used for PID router registration.
 pub const WORKFLOW_NAME: &str = "gabi-gas-invoic";
-
-/// Resume-path workflow name for COMDIS messages, used in startup adapter
-/// validation.
-pub const COMDIS_RESUME_PATH: &str = "gabi-gas-invoic";
 
 /// Deadline label for the settlement response window.
 pub const SETTLEMENT_WINDOW_LABEL: &str = "gabi-gas-invoic-settlement-deadline";
@@ -68,7 +60,7 @@ impl InvoicFamily for GaBiGasInvoic {
     const DEADLINE_LABEL: &'static str = SETTLEMENT_WINDOW_LABEL;
     const INVOIC_PIDS: &'static [u32] = GABI_GAS_INVOIC_PIDS;
     const SENDS_INVOIC: bool = false;
-    const ANSWERS_COMDIS: bool = true;
+    const CORRECTNESS_INVOICE_PIDS: &'static [u32] = &[];
 }
 
 /// The GaBi Gas billing workflow (PIDs 31010, 31007, 31008).

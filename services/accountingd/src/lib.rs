@@ -24,6 +24,8 @@
 //! | `sperr` | the §§ 41f/41g EnWG disconnection sequence |
 //! | `unmatched` | bank lines no account claimed, until an operator assigns them |
 
+mod events;
+
 pub mod booking;
 pub mod clients;
 pub mod config;

@@ -130,8 +130,7 @@ pub struct Abrechnungsposition {
     pub eur: rust_decimal::Decimal,
 }
 
-/// `explain_settlement`'s answer: the newest receipt for the month and its
-/// positions as stored.
+/// The selected monthly receipt and its stored positions.
 #[derive(Debug, Serialize, JsonSchema, utoipa::ToSchema)]
 pub struct AbrechnungsErklaerung {
     pub tr_id: String,
@@ -324,7 +323,7 @@ pub async fn list_plants_without_mastr(pool: &PgPool, tenant: &str) -> ApiResult
     })
 }
 
-/// The newest receipt for a plant and month, with its positions as stored.
+/// The selected receipt for a plant and month, or the latest when no ID is given.
 ///
 /// # Errors
 ///
@@ -336,6 +335,7 @@ pub async fn explain_settlement(
     tr_id: &str,
     billing_year: i16,
     billing_month: i16,
+    receipt_id: Option<uuid::Uuid>,
 ) -> ApiResult<AbrechnungsErklaerung> {
     use sqlx::Row as _;
     month_in_range(billing_month)?;
@@ -346,13 +346,14 @@ pub async fn explain_settlement(
           billing_days_fraction, settled_at \
          FROM settlement_receipts \
          WHERE tr_id = $1 AND tenant = $2 \
-           AND billing_year = $3 AND billing_month = $4 \
-         ORDER BY settled_at DESC LIMIT 1",
+           AND billing_year = $3 AND billing_month = $4 AND ($5::uuid IS NULL OR id = $5) \
+         ORDER BY ketten_folge DESC LIMIT 1",
     )
     .bind(tr_id)
     .bind(tenant)
     .bind(billing_year)
     .bind(billing_month)
+    .bind(receipt_id)
     .fetch_optional(pool)
     .await
     .map_err(ApiError::internal)?;
@@ -440,6 +441,15 @@ pub struct SettlementsQuery {
     pub month: Option<i16>,
     /// At most this many receipts (default 24, at most 200).
     pub limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+struct ExplainQuery {
+    /// Receipt whose positions to show. Omit for the latest in the period.
+    #[param(value_type = Option<String>, format = Uuid)]
+    receipt_id: Option<uuid::Uuid>,
 }
 
 /// Refuse a caller the Cedar action does not admit.
@@ -554,12 +564,13 @@ async fn rest_list_settlements(
     path = "/api/v1/anlagen/{tr_id}/settlements/{year}/{month}/erklaerung",
     tag = "settlements",
     params(
+        ExplainQuery,
         ("tr_id" = String, Path, description = "TechnischeRessource ID of the plant"),
         ("year" = i16, Path, description = "Abrechnungsjahr"),
         ("month" = i16, Path, description = "Abrechnungsmonat, 1–12"),
     ),
     responses(
-        (status = 200, description = "The newest receipt for the month with its positions", body = AbrechnungsErklaerung),
+        (status = 200, description = "The selected receipt for the month with its positions", body = AbrechnungsErklaerung),
         (status = 400, description = "A month outside 1–12", body = ApiError),
         (status = 403, description = "Cedar `read-settlement` refused", body = ApiError),
         (status = 404, description = "`settlement_not_found`", body = ApiError),
@@ -571,9 +582,10 @@ async fn rest_explain_settlement(
     Extension(pool): Extension<PgPool>,
     Extension(cfg): Extension<Arc<EinsdConfig>>,
     Path((tr_id, year, month)): Path<(String, i16, i16)>,
+    Query(query): Query<ExplainQuery>,
 ) -> ApiResult<Json<AbrechnungsErklaerung>> {
     authorize(&enforcer, &claims, READ_SETTLEMENT, &cfg.tenant)?;
-    explain_settlement(&pool, &cfg.tenant, &tr_id, year, month)
+    explain_settlement(&pool, &cfg.tenant, &tr_id, year, month, query.receipt_id)
         .await
         .map(Json)
 }

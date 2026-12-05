@@ -19,9 +19,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use mako_service::cloudevent::EventPayload;
 use sqlx::{PgPool, Row};
 use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -47,28 +47,62 @@ pub struct WorkerRuntime {
 /// cap was waiting, never that the cap was all there was.
 const DEADLINE_ALERT_LIMIT: i64 = 200;
 
-/// Emit one `de.mako.obs.*` CloudEvent, HMAC-signed when configured. Returns `true`
-/// when the event reached the outbound webhook.
-///
-/// The deadline sweep stamps `deadline_alerted_at` from the outcome, so this
-/// awaits the POST: a spawned emit let a downed webhook target lose the
-/// warning permanently while the row was marked as alerted.
-///
-/// `subject` is the business subject the event concerns (a process id for the
-/// per-process deadline alert); `None` for the tenant-level parity alert, which
-/// has no single subject.
-async fn emit_obs_event(
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[schemars(extend("additionalProperties" = false))]
+pub(crate) struct DeadlineAlert {
+    #[schemars(with = "String", extend("format" = "uuid"))]
+    process_id: Uuid,
+    pid: i32,
+    family: String,
+    workflow_name: String,
+    malo_id: Option<String>,
+    partner_mp_id: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schemars(with = "String", extend("format" = "date-time"))]
+    due_at: OffsetDateTime,
+    hours_remaining: f64,
+    breached: bool,
+    deadline_risk: String,
+    deadline_source: Option<String>,
+    tenant: String,
+}
+
+impl EventPayload for DeadlineAlert {
+    const TYPE: &'static str = mako_events::obs::DEADLINE_APPROACHING;
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[schemars(extend("additionalProperties" = false))]
+pub(crate) struct ParityAlert<'a> {
+    tenant: &'a str,
+    window_days: i32,
+    threshold_pp: f64,
+    affiliate: crate::obs::domain::ParityGroup,
+    third_party: crate::obs::domain::ParityGroup,
+    gap_pp: Option<f64>,
+    frist_gap_pp: Option<f64>,
+    favours: Option<&'static str>,
+    min_sample: i64,
+    gap_convention: &'static str,
+    basis: &'static str,
+}
+
+impl EventPayload for ParityAlert<'_> {
+    const TYPE: &'static str = mako_events::obs::STP_PARITY_ALERT;
+}
+
+async fn emit_obs_event<P: EventPayload>(
     rt: &WorkerRuntime,
-    ce_type: &'static str,
     subject: Option<String>,
-    data: serde_json::Value,
-) -> bool {
+    data: &P,
+) -> Result<bool, sqlx::Error> {
     let source = mako_service::source("processd", &rt.tenant);
-    let ce = match subject {
-        Some(s) => mako_service::CloudEvent::new(source, ce_type, s, data),
-        None => mako_service::CloudEvent::new_subjectless(source, ce_type, data)
-            .with_partition_key(&rt.tenant),
-    };
+    let mut ce =
+        mako_service::CloudEvent::typed(source, subject.as_deref().unwrap_or_default(), data)
+            .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+    if subject.is_none() {
+        ce = ce.without_subject().with_partition_key(&rt.tenant);
+    }
     // durable: re-derived until delivered — a deadline alert is stamped only
     // after delivery and the parity alert is recomputed every sweep.
     match mako_service::post_ce_with_retry(
@@ -79,10 +113,10 @@ async fn emit_obs_event(
     )
     .await
     {
-        Ok(()) => true,
+        Ok(()) => Ok(true),
         Err(e) => {
-            warn!(%e, ce_type, "processd obs: outbound CloudEvent emit failed");
-            false
+            warn!(%e, ce_type = P::TYPE, "processd obs: outbound CloudEvent emit failed");
+            Ok(false)
         }
     }
 }
@@ -205,33 +239,21 @@ pub async fn sweep_deadlines(rt: &WorkerRuntime) -> Result<SweepOutcome, sqlx::E
         )]
         let hours_remaining =
             ((deadline_at - now).whole_minutes() as f64 / 60.0 * 10.0).round() / 10.0;
-        let data = serde_json::json!({
-            "process_id":     process_id.to_string(),
-            "pid":            row.try_get::<i32, _>("pid").ok(),
-            "family":         row.try_get::<String, _>("family").ok(),
-            "workflow_name":  row.try_get::<String, _>("workflow_name").ok(),
-            "malo_id":        row.try_get::<Option<String>, _>("malo_id").ok().flatten(),
-            "partner_mp_id":  row.try_get::<Option<String>, _>("partner_mp_id").ok().flatten(),
-            "due_at":         deadline_at.format(&Rfc3339).unwrap_or_default(),
-            "hours_remaining": hours_remaining,
-            "breached":       deadline_at <= now,
-            "deadline_risk":  row.try_get::<String, _>("deadline_risk").ok(),
-            // The Fundstelle travels with the alert, so a recipient — an
-            // operator or agentd's deadline specialist — can name the
-            // Festlegung rather than trusting an instant.
-            "deadline_source": row.try_get::<Option<String>, _>("deadline_source").ok().flatten(),
-            "tenant":         row.try_get::<String, _>("tenant").ok(),
-        });
-        // Only a delivered alert may be stamped — otherwise a downed webhook
-        // target silently consumes the warning and it is never re-emitted.
-        if emit_obs_event(
-            rt,
-            mako_events::obs::DEADLINE_APPROACHING,
-            Some(process_id.to_string()),
-            data,
-        )
-        .await
-        {
+        let data = DeadlineAlert {
+            process_id,
+            pid: row.try_get("pid")?,
+            family: row.try_get("family")?,
+            workflow_name: row.try_get("workflow_name")?,
+            malo_id: row.try_get("malo_id")?,
+            partner_mp_id: row.try_get("partner_mp_id")?,
+            due_at: deadline_at,
+            hours_remaining,
+            breached: deadline_at <= now,
+            deadline_risk: row.try_get("deadline_risk")?,
+            deadline_source: row.try_get("deadline_source")?,
+            tenant: row.try_get("tenant")?,
+        };
+        if emit_obs_event(rt, Some(process_id.to_string()), &data).await? {
             alerted.push(process_id);
         } else {
             outcome.undelivered += 1;
@@ -345,31 +367,30 @@ pub async fn sweep_parity(rt: &WorkerRuntime) -> Result<bool, sqlx::Error> {
         return Ok(false);
     }
 
-    Ok(emit_obs_event(
+    emit_obs_event(
         rt,
-        mako_events::obs::STP_PARITY_ALERT,
         None,
-        serde_json::json!({
-            "tenant":        rt.tenant,
-            "window_days":   rt.parity_window_days,
-            "threshold_pp":  rt.parity_threshold_pp,
-            "affiliate":     comparison.affiliate,
-            "third_party":   comparison.third_party,
-            "gap_pp":        comparison.gap_pp,
-            "frist_gap_pp":  comparison.frist_gap_pp,
-            "favours":       comparison.favours(),
-            "min_sample":    crate::obs::domain::PARITY_MIN_SAMPLE,
-            "gap_convention": "gap_pp = (affiliate completion rate − third-party completion \
+        &ParityAlert {
+            tenant: &rt.tenant,
+            window_days: rt.parity_window_days,
+            threshold_pp: rt.parity_threshold_pp,
+            affiliate: comparison.affiliate,
+            third_party: comparison.third_party,
+            gap_pp: comparison.gap_pp,
+            frist_gap_pp: comparison.frist_gap_pp,
+            favours: comparison.favours(),
+            min_sample: crate::obs::domain::PARITY_MIN_SAMPLE,
+            gap_convention: "gap_pp = (affiliate completion rate − third-party completion \
                                rate) × 100, and frist_gap_pp the same over the share answered \
                                inside the published Antwortfrist. Positive means the affiliate \
                                fared better; either alone crossing the threshold raises this \
                                alert.",
-            "basis": "§ 7a Abs. 5 EnWG Gleichbehandlung, over the Lieferanten processes the \
+            basis: "§ 7a Abs. 5 EnWG Gleichbehandlung, over the Lieferanten processes the \
                       network arm answers. The threshold is the operator's own escalation \
                       policy; no BNetzA publication sets a numeric parity limit.",
-        }),
+        },
     )
-    .await)
+    .await
 }
 
 /// The tenant this sweep is scoped by, or a refusal.

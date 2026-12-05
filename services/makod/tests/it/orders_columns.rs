@@ -80,6 +80,7 @@ fn every_mabis_anforderung_renders_a_sendable_column() {
         let out = W::handle(
             &Default::default(),
             AnforderungCommand::SendAnforderung {
+                document: "ORD-4711".into(),
                 kind,
                 vorgang,
                 receiver: MarktpartnerCode::new(receiver),
@@ -110,7 +111,7 @@ fn every_mabis_anforderung_renders_a_sendable_column() {
         },
     );
     assert!(
-        t.contains("BGM+Z19+ANF-4711") && t.contains("IMD++Z01") && t.contains("CCI+Z02"),
+        t.contains("BGM+Z19+ORD-4711") && t.contains("IMD++Z01") && t.contains("CCI+Z02"),
         "{t}"
     );
 
@@ -200,6 +201,7 @@ fn the_uebersicht_2_anforderungen_render_their_columns() {
         W::handle(
             &Default::default(),
             AnforderungCommand::SendAnforderung {
+                document: "ORD-4711".into(),
                 kind,
                 vorgang,
                 receiver: MarktpartnerCode::new(receiver),
@@ -228,7 +230,7 @@ fn the_uebersicht_2_anforderungen_render_their_columns() {
         },
     ));
     assert!(
-        t.contains("BGM+BK+ANF-4712")
+        t.contains("BGM+BK+ORD-4711")
             && t.contains("IMD++Z01")
             && t.contains("DTM+203:202611302300?+00:303")
             && t.contains("LOC+237+11XBK-STD------Y")
@@ -317,8 +319,8 @@ fn a_profil_reklamation_renders_a_sendable_17211() {
             pid: Pruefidentifikator::new(13_011).expect("valid"),
             sender: MarktpartnerCode::new(NB),
             receiver: MarktpartnerCode::new(LF),
-            bilanzierungsmonat: BillingPeriod::new("2026-10"),
-            version: 1,
+            valid_from_month: Some(BillingPeriod::new("202610")),
+            version: Some(mako_mabis::SzrVersion::new("20261001120000+00").expect("version")),
             message_ref: MessageRef::new("MSCONS-UNH-1"),
             dokumentennummer: "PROFIL-0815".to_owned(),
             validation_passed: true,

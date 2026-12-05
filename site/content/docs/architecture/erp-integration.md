@@ -3,13 +3,12 @@ title = "ERP Integration"
 description = "Integrate your ERP with mako over CloudEvents 1.0 webhooks, the Command API and typed BO4E market data — HMAC signatures, idempotency keys, topology."
 weight = 10
 +++
-`makod` handles EDIFACT, BDEW process rules, AS4 delivery and regulatory
-deadlines; contract data, billing logic and master data live in the ERP. The
-contract between them is **BO4E** — the ERP never sees EDIFACT format versions
-or segment codes, so a new BDEW format version leaves its payloads unchanged.
+`makod` handles EDIFACT, AS4 delivery and market deadlines. The ERP receives
+versioned CloudEvents for workflow outcomes. Market-data APIs and invoice events
+carry typed BO4E documents.
 
 ```
-ERP  ←─────────── BO4E JSON ───────────→  makod
+ERP  ←────── CloudEvents / commands ──────→  makod
                 (ErpAdapter / POST /api/v1/commands)
                         ↕
               EDIFACT / AS4 / BDEW network
@@ -72,23 +71,23 @@ Body (CloudEvents 1.0 structured-mode JSON):
 {
   "specversion": "1.0",
   "id": "01932a4f-7b3e-4c5d-8f6a-9e0b1c2d3e4f",
-  "source": "urn:mako:makod:tenant:9900357000004",
+  "source": "urn:mako:makod:tenant:02cfc94c-2411-4452-a11c-8a5dcc6552a3",
   "type": "de.mako.engine.aperak.accepted",
   "time": "2026-10-01T10:15:00+02:00",
   "subject": "018f3a2b-...",
-  "dataschema": "https://raw.githubusercontent.com/BO4E/BO4E-Schemas/v202607.1.0/src/bo4e_schemas/bo/Marktlokation.json",
+  "dataschema": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.engine.aperak.accepted.json",
   "datacontenttype": "application/json",
   "makoconvid": "...",
   "makocausationid": "...",
-  "makopid": 55001,
+  "makopid": 29002,
   "data": {
-    "_typ": "MARKTLOKATION",
-    "_version": "202501",
-    "marktlokationsId": "51238696799",
-    "sparte": "STROM",
-    "bilanzierungsmethode": "SLP",
-    "energierichtung": "VERBRAUCH",
-    "netzbetreibercodenr": "9900357000004"
+    "pid": 29002,
+    "message_ref": "ACK-1127",
+    "bezug_message_ref": "SW-1042",
+    "error_code": null,
+    "sender": "9900357000004",
+    "receiver": "9900992000003",
+    "process_resolved": true
   }
 }
 ```
@@ -123,7 +122,7 @@ with `200 OK` without re-processing.
 
 | Direction | Mechanism | Description |
 |-----------|-----------|-------------|
-| makod → ERP | `--erp-webhook-url` / `WebhookErpAdapter` | POST BO4E JSON on every process event |
+| makod → ERP | `--erp-webhook-url` / `WebhookErpAdapter` | POST a structured CloudEvent for each process notice |
 | ERP → makod | `POST /api/v1/commands` | Initiate a MaKo process (Lieferbeginn, Gerätewechsel, …) |
 | ERP → makod | `PUT /admin/malo/{malo_id}` | Push MaLo master data to the local cache |
 | ERP → makod | `PUT /admin/partners/{mp_id}` | Register or update a trading-partner endpoint |
@@ -327,7 +326,7 @@ receipt's dispatch stamp and delivered to the endpoint `default`
 |---|---|---|
 | `specversion` | `"1.0"` | Always |
 | `id` | `<idempotency_key>` | Stable dedup key — persist in ERP |
-| `source` | `"urn:mako:makod:tenant:<tenant_id>"` | Operator MP-ID |
+| `source` | `"urn:mako:makod:tenant:<tenant_id>"` | Tenant isolation key |
 | `type` | `"de.mako.<domain>.<action>"` | See event type table below |
 | `time` | RFC 3339 with timezone offset | Wall-clock time of domain event |
 | `subject` | `<process_id>` UUID | The mako process that fired the event |
@@ -354,21 +353,21 @@ receipt's dispatch stamp and delivered to the endpoint `default`
 
 **`data` field:**
 
-A BO4E object, or the notice's own fields where none applies (the APERAK, CONTRL and failure notices).
+The [event catalogue](@/docs/reference/events.md) links the native schema for each notice. Invoice notices embed the BO4E `Rechnung`.
 
 **Event type → CloudEvents `type` mapping:**
 
-| CloudEvents `type` | Trigger | Primary BO4E payload |
+| CloudEvents `type` | Trigger | Payload |
 |---|---|---|
-| `de.mako.engine.process.initiated` | New inbound UTILMD received | `Marktlokation` |
+| `de.mako.engine.process.initiated` | A market workflow opens | The PID and its workflow fields, such as the MaLo and requested supply date |
 | `de.mako.engine.aperak.accepted` | A counterparty's APERAK Anerkennungsmeldung arrived — written by the ingest door for every received APERAK; an APERAK carries no Prüfidentifikator and is never routed to a workflow, `pid` 29002 here only labels the Ausprägung | `{pid, message_ref, bezug_message_ref, sender, receiver, process_resolved}`; `bezug_message_ref` (`RFF+ACE`, else `RFF+ACW`) names our message. When `RFF+ACE`, `RFF+TN` or `RFF+ACW` is a correlation key of exactly one process, the event stands under that process (`process_resolved: true`); otherwise under a process id of its own |
 | `de.mako.engine.aperak.rejected` | A counterparty's APERAK Fehlermeldung (29001, or one naming an `ERC`) arrived | as `aperak.accepted`, plus `error_code` (the first `ERC`, also in `makoerc`) |
-| `de.mako.engine.antwortfrist.abgelaufen` | The counterparty let the business Antwortfrist lapse | `Marktlokation` |
+| `de.mako.engine.antwortfrist.abgelaufen` | The counterparty let the business Antwortfrist lapse | Deadline label and ID, with the due instant or the supplier-change context |
 | `de.mako.engine.contrl.received` | A counterparty's CONTRL arrived | `{message_ref, interchange_ref, accepted, action_code, sender, receiver, process_resolved}`; `accepted` is `UCI` DE 0083 = `7` „Übertragung bestätigt", `4` is the rejection (CONTRL MIG 2.0b, UCI); attached to a process as the APERAK is, from the `UCI` interchange reference or a `UCM` message reference |
 | `de.mako.engine.process.answered` | The gMSB received a decision and still owes its LF/NB notices. | MeLo, peer MP-ID, `answer_context`, `antwortcode` and `codeliste`. [Event schema](https://hupe1980.github.io/mako/schemas/events/v1/de.mako.engine.process.answered.json) |
-| `de.mako.engine.process.completed` | A process ended on an answer — Bestätigung **or** Ablehnung. Read the verdict, never the type: `data.accepted`, `data.outcome` (`"accepted"` / `"rejected"`) and the response PID in `makopid` (`check-process-verdict` refuses a consumer that reads none). `data.antwortcode` / `data.codeliste` carry the answer's code | `Marktlokation` + `Vertrag` |
+| `de.mako.engine.process.completed` | A workflow ended. Read its verdict from `data.outcome`, `data.accepted` and the response PID in `makopid`. A confirmed Gas cancellation (44023) has `accepted: true` and `outcome: "cancelled"`. | The workflow result, such as the supplier decision, delivered meter readings or invoice outcome |
 | `de.mako.engine.process.failed` | A Marktnachricht of the process was given up — its delivery budget ran out or the failure is permanent — so the counterparty never received it | `{reason, undelivered_message_id, undelivered_message_type, recipient, pid?}`; `reason` is also `makofailreason` |
-| `de.mako.engine.malo.identified` | MaLo-ID lookup resolved | `Marktlokation` |
+| `de.mako.engine.malo.identified` | MaLo-ID lookup resolved | `tx_id`, `malo_id`, `nb_mp_id`, `sender_market_partner_id`, `tenant_id` |
 | `de.mako.engine.abmeldeanfrage.beantwortet` | The LFA answered the NB's Anfrage zur Beendigung der Zuordnung (55010/55011/55012), or its 09:00 window lapsed — a Zustimmung per GPKE Teil 2 Kap. 2.1.2 Nr. 4. `processd` resumes the Anmeldung decision on it | `{pid, malo_id, grid_operator, lfa_mp_id, anmeldung_process_id, zustimmung, fristablauf}` plus `antwortcode`, `grund` and `zuordnungsende` when the LFA named them |
 | `de.mako.engine.dead-letter.recorded` | A message went to the dead-letter queue — an inbound one the door could not route or process, or an outbound one whose delivery budget ran out. Written in the same transaction as the record, so each record yields one; a notice that itself exhausts its budget is recorded without another | `{dead_letter_id, reason, detail, rejected_at}` plus `pid`, `message_ref`, `message_type`, `sender`, `receiver` where the message named them |
 | `de.mako.vpp.dispatch.confirmed` | MSB positively confirmed a WiM Steuerungsauftrag (PID 55168) of type `Konfiguration` — triggers VPP auto-billing in `billingd` | `{tx_id, location_id, location_type, max_power_kw, execution_time_from, execution_time_until, command_type, sender_mp_id, produkt_code}` |
@@ -737,7 +736,7 @@ struct MySapAdapter { client: SapHttpClient }
 
 impl ErpAdapter for MySapAdapter {
     async fn notify(&self, event: ErpEvent) -> Result<(), ErpAdapterError> {
-        // event.payload contains the BO4E object (same as CloudEvents `data`).
+        // event.payload contains the workflow record from CloudEvents `data`.
         let malo: MyMalo = serde_json::from_value(event.payload)
             .map_err(ErpAdapterError::payload)?;
 

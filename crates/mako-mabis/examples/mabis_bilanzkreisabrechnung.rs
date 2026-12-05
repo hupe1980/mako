@@ -28,12 +28,20 @@
 //! cargo run --example mabis_bilanzkreisabrechnung -p mako-mabis
 //! ```
 
+mod checked_assessment {
+    use mako_mabis::bilanzkreisabrechnung as domain;
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/examples/support/assessment.rs"
+    ));
+}
+use checked_assessment::assessment;
 use mako_engine::process::RunOptions;
 use mako_engine::{
     builder::EngineBuilder,
     event_store::{EventStore, InMemoryEventStore},
     ids::TenantId,
-    outbox::{InMemoryOutboxStore, OutboxMessage, OutboxStore},
+    outbox::InMemoryOutboxStore,
     projection::ProjectionRunner,
     registry::{InMemoryProcessRegistry, ProcessRegistry, RegistryKey},
     snapshot::InMemorySnapshotStore,
@@ -151,6 +159,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     process
         .run(
             BillingCommand::ReceiveIftsta {
+                evidence: None,
                 pid: Pruefidentifikator::new(21_003)?,
                 version: v(1),
                 datenstatus: Some(Datenstatus::Abrechnungsdaten),
@@ -166,13 +175,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("[2/5] The NB checks version 1 and rejects it.");
     let pruef_envs = process
         .run(
-            BillingCommand::SendPruefmitteilung {
-                version: v(1),
-                pid: Pruefidentifikator::new(21_005)?,
-                antwortcode: "A02".into(),
-                grund: Some("Summe weicht um 12 kWh von der eigenen Aggregation ab".into()),
-                message_ref: MessageRef::new("IFTSTA-PM-V1"),
-            },
+            assessment(v(1), 21_005, "E_0062", "A02", "IFTSTA-PM-V1"),
             RunOptions::system(),
         )
         .await?;
@@ -196,30 +199,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     println!("  → unchanged, exactly as Kap. 3.8.3 requires.");
 
-    // The outbound Prüfmitteilung goes on the wire through the outbox.
-    let pruef_env = &pruef_envs[0];
-    ctx.outbox_store()
-        .enqueue(&[OutboxMessage::new(
-            process.stream_id().clone(),
-            pruef_env.process_id,
-            pruef_env.tenant_id,
-            pruef_env.correlation_id,
-            pruef_env.conversation_id,
-            pruef_env.event_id,
-            "IFTSTA",
-            biko.as_str(),
-            serde_json::json!({
-                "pid":                 21_005,
-                "message_ref":         "IFTSTA-PM-V1",
-                "bilanzierungsmonat":  "2026-01",
-                "version":             1,
-                "positiv":             false,
-            }),
-        )])
-        .await?;
     println!(
         "  [outbox] Prüfmitteilung queued ({} pending)",
-        ctx.outbox_store().len().await?
+        ctx.event_store().outbox_messages().await.len()
     );
 
     let snapped = process
@@ -256,6 +238,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     process
         .run(
             BillingCommand::ReceiveIftsta {
+                evidence: None,
                 pid: Pruefidentifikator::new(21_003)?,
                 version: v(2),
                 datenstatus: Some(Datenstatus::Pruefdaten),
@@ -269,19 +252,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     process
         .run(
-            BillingCommand::SendPruefmitteilung {
-                version: v(2),
-                pid: Pruefidentifikator::new(21_005)?,
-                antwortcode: "A03".into(),
-                grund: None,
-                message_ref: MessageRef::new("IFTSTA-PM-V2"),
-            },
+            assessment(v(2), 21_005, "E_0062", "A03", "IFTSTA-PM-V2"),
             RunOptions::system(),
         )
         .await?;
     process
         .run(
             BillingCommand::ReceiveIftsta {
+                evidence: None,
                 pid: Pruefidentifikator::new(21_003)?,
                 version: v(2),
                 datenstatus: Some(Datenstatus::Abrechnungsdaten),
@@ -404,16 +382,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     println!();
-    println!("  [+] Guard: outbox delivery and drain...");
-    let pending = ctx.outbox_store().pending_now(10).await?;
-    assert_eq!(pending.len(), 1, "expected one pending Prüfmitteilung");
-    ctx.outbox_store()
-        .acknowledge(pending[0].message_id)
-        .await?;
-    println!(
-        "  ✓ Outbox drained ({} remaining)",
-        ctx.outbox_store().len().await?
-    );
+    let issued = ctx.event_store().outbox_messages().await;
+    assert_eq!(issued.len(), 2, "one Prüfmitteilung for each version");
+    assert!(issued.iter().all(|m| m.message_type.as_ref() == "IFTSTA"));
 
     println!();
     println!("══════════════════════════════════════════════════════════════════");

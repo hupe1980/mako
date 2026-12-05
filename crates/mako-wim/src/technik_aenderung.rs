@@ -196,6 +196,10 @@ pub enum TechnikAenderungEvent {
     OrderRedelivered,
     /// ORDERS technical change request sent.
     AuftragGesendet {
+        /// The MP-ID sending the 17011.
+        sender: MarktpartnerCode,
+        /// Role of the sender on this order.
+        besteller: mako_pruefung::codes::TechnikBesteller,
         /// ORDERS Prüfidentifikator.
         orders_pid: Pruefidentifikator,
         /// Recipient GLN (MSB or NB).
@@ -537,6 +541,10 @@ impl TechnikAenderungState {
 pub enum TechnikAenderungCommand {
     /// Send an ORDERS technical change request.
     SendAuftrag {
+        /// The MP-ID sending the 17011.
+        sender: MarktpartnerCode,
+        /// Role of the sender on this order.
+        besteller: mako_pruefung::codes::TechnikBesteller,
         /// ORDERS PID.
         orders_pid: Pruefidentifikator,
         /// Recipient GLN.
@@ -831,6 +839,7 @@ impl Workflow for WimTechnikAenderungWorkflow {
                 recipient,
                 location_id,
                 message_ref,
+                ..
             } => TechnikAenderungState::AuftragGesendet(AuftragData {
                 orders_pid: *orders_pid,
                 recipient: recipient.clone(),
@@ -919,6 +928,8 @@ impl Workflow for WimTechnikAenderungWorkflow {
         let state = state.offen();
         match command {
             TechnikAenderungCommand::SendAuftrag {
+                sender,
+                besteller,
                 orders_pid,
                 recipient,
                 location_id,
@@ -935,6 +946,8 @@ impl Workflow for WimTechnikAenderungWorkflow {
                     )));
                 }
                 let event = TechnikAenderungEvent::AuftragGesendet {
+                    sender: sender.clone(),
+                    besteller,
                     orders_pid,
                     recipient: recipient.clone(),
                     location_id: location_id.clone(),
@@ -948,6 +961,7 @@ impl Workflow for WimTechnikAenderungWorkflow {
                     serde_json::from_value(payload)
                         .map_err(|e| WorkflowError::rejected(format!("ORDERS {orders_pid}: {e}")))?
                 };
+                body.sender = Some(sender.as_str().into());
                 body.pid = Some(orders_pid.as_u32());
                 body.location = location_id.or(body.location);
                 body.message_ref = Some(message_ref.as_str().to_owned());
@@ -1169,6 +1183,8 @@ mod tests {
 
     fn auftrag(pid: u32, gesendet_am: time::OffsetDateTime) -> TechnikAenderungCommand {
         TechnikAenderungCommand::SendAuftrag {
+            sender: MarktpartnerCode::new("9900357000004"),
+            besteller: mako_pruefung::codes::TechnikBesteller::Netzbetreiber,
             orders_pid: Pruefidentifikator::new(pid).expect("valid PID"),
             recipient: MarktpartnerCode::new("9900000000003"),
             location_id: None,
@@ -1512,6 +1528,8 @@ mod verlauf_tests {
     #[test]
     fn verlauf_states_the_messages_and_only_the_messages() {
         let auftrag = TechnikAenderungEvent::AuftragGesendet {
+            sender: MarktpartnerCode::new("9900357000004"),
+            besteller: mako_pruefung::codes::TechnikBesteller::Netzbetreiber,
             orders_pid: pid(17_011),
             recipient: MarktpartnerCode::new("9900000000001"),
             location_id: None,

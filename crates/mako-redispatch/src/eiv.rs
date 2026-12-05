@@ -105,6 +105,8 @@ pub struct Sendung {
     pub empfaenger: String,
     /// When it was handed over for sending (RFC 3339, UTC).
     pub gesendet_at: String,
+    /// Digest of the parsed market document.
+    pub digest: String,
 }
 
 /// One `Reason` of an `AcknowledgementDocument`.
@@ -377,7 +379,13 @@ fn sendung_handle(
                 Ok(vec![SendungEvent::Gesendet(sendung)].into())
             }
             // The same document again is the same sending.
-            other if other.sendung().is_some_and(|s| s.mrid == sendung.mrid) => Ok(vec![].into()),
+            other
+                if other
+                    .sendung()
+                    .is_some_and(|s| s.mrid == sendung.mrid && s.digest == sendung.digest) =>
+            {
+                Ok(vec![].into())
+            }
             other => Err(WorkflowError::rejected(format!(
                 "{dokument}: this process already carries document {:?}",
                 other.sendung().map(|s| s.mrid.as_str()).unwrap_or_default()
@@ -620,6 +628,15 @@ sendung_workflow!(
 /// The activation answered by a person — `ActivationDocument` `A96` from the
 /// DP, answered with the Rückmeldung zur Umsetzbarkeit (`A41`).
 pub mod abruf {
+    /// Address of one A96 revision (BDEW `ActivationDocument` FB 1.1f, p. 7).
+    #[must_use]
+    pub fn order_key(sender: &str, receiver: &str, document: &str, version: u16) -> String {
+        format!(
+            "redispatch-aco:{}",
+            serde_json::json!([sender, receiver, document, version])
+        )
+    }
+
     /// Stable workflow name.
     pub const WORKFLOW_NAME: &str = "redispatch-eiv-abruf";
     /// The window for the Rückmeldung zur Umsetzbarkeit. **Operator-configured**:
@@ -651,6 +668,10 @@ pub struct AbrufEingang {
     /// The `ActivationDocument`'s `DocumentIdentification` — the source
     /// document the decision is about.
     pub mrid: String,
+    /// The original A96 `DocumentVersion`.
+    pub version: u16,
+    /// Digest of the parsed market document.
+    pub digest: String,
     /// The DP's MP-ID (`SenderIdentification`).
     pub sender: String,
     /// The EIV's MP-ID (`ReceiverIdentification`).
@@ -672,6 +693,8 @@ pub struct Freigabe {
     pub freigegeben_von: String,
     /// When (RFC 3339, UTC).
     pub freigegeben_at: String,
+    /// Digest of the parsed market document.
+    pub digest: String,
 }
 
 /// Everything an activation process holds.
@@ -924,6 +947,7 @@ const RUECKMELDUNG: &str = "ActivationDocument (Rückmeldung zur Umsetzbarkeit)"
 
 fn rueckmeldung_sendung(akte: &AbrufAkte, freigabe: &Freigabe) -> Sendung {
     Sendung {
+        digest: freigabe.digest.clone(),
         mrid: freigabe.rueckmeldung_mrid.clone(),
         dokumenttyp: abruf::RUECKMELDUNG_DOKUMENTTYP.to_owned(),
         sender: akte.eingang.empfaenger.clone(),
@@ -998,7 +1022,11 @@ fn abruf_handle(
                 Ok(vec![AbrufEvent::AbrufEmpfangen(eingang)].into())
             }
             // A repeat of the same file is the same activation.
-            other if other.akte().is_some_and(|a| a.eingang.mrid == eingang.mrid) => {
+            other
+                if other.akte().is_some_and(|a| {
+                    a.eingang.mrid == eingang.mrid && a.eingang.digest == eingang.digest
+                }) =>
+            {
                 Ok(vec![].into())
             }
             _ => Err(WorkflowError::rejected(format!(
@@ -1025,9 +1053,9 @@ fn abruf_handle(
                 Ok(vec![AbrufEvent::RueckmeldungGesendet(freigabe)].into())
             }
             AbrufState::Freigegeben(a) | AbrufState::Bestaetigt { akte: a, .. }
-                if a.freigabe
-                    .as_ref()
-                    .is_some_and(|f| f.rueckmeldung_mrid == freigabe.rueckmeldung_mrid) =>
+                if a.freigabe.as_ref().is_some_and(|f| {
+                    f.rueckmeldung_mrid == freigabe.rueckmeldung_mrid && f.digest == freigabe.digest
+                }) =>
             {
                 Ok(vec![].into())
             }
@@ -1131,6 +1159,7 @@ mod tests {
     fn sendung(typ: &str) -> Sendung {
         Sendung {
             mrid: "PRSD-1".into(),
+            digest: "plan".into(),
             dokumenttyp: typ.into(),
             sender: "9900000000003".into(),
             empfaenger: "9900000000010".into(),
@@ -1288,6 +1317,8 @@ mod tests {
     fn eingang() -> AbrufEingang {
         AbrufEingang {
             mrid: "ACO-1".into(),
+            digest: "activation".into(),
+            version: 1,
             sender: "9900000000010".into(),
             empfaenger: "9900000000003".into(),
             ressourcen: vec!["C1234567890".into()],
@@ -1298,6 +1329,7 @@ mod tests {
 
     fn freigabe(von: &str) -> Freigabe {
         Freigabe {
+            digest: "response".into(),
             rueckmeldung_mrid: "ACR-1".into(),
             freigegeben_von: von.into(),
             freigegeben_at: "2026-11-21T09:35:00Z".into(),

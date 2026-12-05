@@ -1,0 +1,164 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Request ID (UUID).",
+      "default": "00000000-0000-0000-0000-000000000000",
+      "format": "uuid"
+    },
+    "tenant": {
+      "type": "string",
+      "description": "Tenant identifier — data-isolation key written to every database row. Typically the operator's BDEW- or DVGW-Codenummer, but any stable unique string is valid.",
+      "default": ""
+    },
+    "antrag_typ": {
+      "$ref": "#/$defs/NetzzugangAntragTyp",
+      "description": "§20b use case."
+    },
+    "aktion": {
+      "$ref": "#/$defs/NetzzugangAktion",
+      "description": "Action within the use case."
+    },
+    "netzanschluss_id": {
+      "type": "string",
+      "description": "The Netzanschluss the request concerns (operator-scoped identifier)."
+    },
+    "nb_mp_id": {
+      "type": "string",
+      "description": "MP-ID of the responsible Netzbetreiber."
+    },
+    "antragsteller_ref": {
+      "type": "string",
+      "description": "Requester on whose behalf the request is made (Anschlussnehmer /\nAnschlussnutzer / §20-Anspruchsberechtigter) — opaque reference, no PII."
+    },
+    "status": {
+      "$ref": "#/$defs/NetzzugangStatus",
+      "description": "Lifecycle state.",
+      "default": "erfasst"
+    },
+    "payload": {
+      "description": "Canonical request payload delivered to the platform.",
+      "default": null
+    },
+    "platform_ref": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Reference assigned by the platform, once known.",
+      "default": null
+    },
+    "created_at": {
+      "type": "string",
+      "description": "When the request was recorded (UTC).",
+      "default": "1970-01-01T00:00:00Z",
+      "format": "date-time"
+    },
+    "submitted_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "When the request was first marked `uebermittelt`; `None` before that.",
+      "default": null,
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "id",
+    "tenant",
+    "antrag_typ",
+    "aktion",
+    "netzanschluss_id",
+    "nb_mp_id",
+    "antragsteller_ref",
+    "status",
+    "payload",
+    "platform_ref",
+    "created_at",
+    "submitted_at"
+  ],
+  "description": "A §20b EnWG Netzzugangsplattform request (Antrag) and its lifecycle state.\n\nThe platform itself does not exist yet (no BNetzA Festlegung under §20b\nAbs. 3 as of 2026-07); the record is transport-agnostic: the payload is the\ncanonical JSON the adapter delivers, `platform_ref` is the platform's\nreference once one is assigned.",
+  "title": "NetzzugangAntrag",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "NetzzugangAntragTyp": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "zaehlpunktanordnung",
+          "description": "§20b Abs. 2 Nr. 1 — Zählpunktanordnung (umgangssprachlich Messkonzept)\nhinter einem Netzanschluss."
+        },
+        {
+          "type": "string",
+          "const": "verrechnungskonzept",
+          "description": "§20b Abs. 2 Nr. 2 — Verrechnungskonzept (Verrechnungsformel) hinter\neinem Netzanschluss."
+        },
+        {
+          "type": "string",
+          "const": "energy_sharing_vereinbarung",
+          "description": "§20b Abs. 2 Nr. 3 — Registrierung einer Energy-Sharing-Vereinbarung\nnach §42c EnWG."
+        }
+      ],
+      "description": "Use case of a §20b EnWG Netzzugangsplattform request (Abs. 2 Nr. 1–3)."
+    },
+    "NetzzugangAktion": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "bestellung",
+          "description": "Erstmalige Bestellung."
+        },
+        {
+          "type": "string",
+          "const": "aenderung",
+          "description": "Änderung."
+        },
+        {
+          "type": "string",
+          "const": "abbestellung",
+          "description": "Abbestellung."
+        },
+        {
+          "type": "string",
+          "const": "registrierung",
+          "description": "Registrierung (§42c-Vereinbarung only)."
+        }
+      ],
+      "description": "Action on a §20b request. `Registrierung` applies only to\n[`NetzzugangAntragTyp::EnergySharingVereinbarung`]; the other two use cases\ncarry the statutory Bestellung/Änderung/Abbestellung triple."
+    },
+    "NetzzugangStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "erfasst",
+          "description": "Recorded; not yet delivered."
+        },
+        {
+          "type": "string",
+          "const": "uebermittelt",
+          "description": "Delivered to the platform endpoint or handed to the operator."
+        },
+        {
+          "type": "string",
+          "const": "bestaetigt",
+          "description": "Confirmed by the platform / Netzbetreiber."
+        },
+        {
+          "type": "string",
+          "const": "abgelehnt",
+          "description": "Rejected by the platform / Netzbetreiber."
+        },
+        {
+          "type": "string",
+          "const": "fehlgeschlagen",
+          "description": "Delivery failed permanently."
+        }
+      ],
+      "description": "Lifecycle state of a §20b request as tracked by the projection.\n\n`Erfasst` on command acceptance, `Uebermittelt` once the makod outbox\nsender delivered it (to the platform endpoint or, while none exists, to the\noperator's ERP webhook for manual submission via the NB Webportal),\n`Bestaetigt`/`Abgelehnt` when the answer arrives, `Fehlgeschlagen` when\ndelivery exhausted its retries."
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.engine.netzzugang.uebermittlungsbedarf.json"
+}

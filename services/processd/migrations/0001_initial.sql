@@ -31,6 +31,7 @@ CREATE TABLE approval_queue (
     id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
     process_id  UUID        NOT NULL,
     pid         INTEGER     NOT NULL,
+    request_document TEXT CHECK (btrim(request_document) <> '' AND length(request_document) <= 35),
     malo_id     TEXT,
     reason      TEXT        NOT NULL,
     status      TEXT        NOT NULL CHECK (status IN ('Pending','Approved','Rejected','Expired')),
@@ -54,6 +55,9 @@ CREATE TABLE approval_queue (
     dispatch_due_at TIMESTAMPTZ,
     confirmation_accepted_at TIMESTAMPTZ,
     last_dispatch_failure TIMESTAMPTZ,
+    last_dispatch_failure_reason TEXT CHECK (last_dispatch_failure_reason IN
+        ('command_refused', 'service_unavailable', 'handoff_unconfirmed')),
+    CHECK ((last_dispatch_failure IS NULL) = (last_dispatch_failure_reason IS NULL)),
     CHECK (approved_dispatch IS NOT NULL OR
            (dispatch_due_at IS NULL AND confirmation_accepted_at IS NULL)),
     CHECK (approved_dispatch IS NULL OR dispatch_due_at IS NOT NULL OR confirmation_accepted_at IS NOT NULL),
@@ -92,16 +96,17 @@ CREATE TABLE approval_queue (
     -- written with the claim. A proposal's fate is read off it — the body the
     -- proposal was checked for against the one that went out — never off a
     -- client's report. NULL while pending and for a decision with no message.
-    gesendet_sha256 TEXT,
-    UNIQUE (process_id, tenant)
+    gesendet_sha256 TEXT
 );
 
 COMMENT ON TABLE approval_queue IS
     'Market processes this deployment could not answer automatically, from any '
-    'compiled role. One row per process awaiting an operator decision, carrying '
+    'compiled role. One row per held decision, carrying '
     'the makod command to dispatch and the business Frist it must be dispatched '
     'within. A background worker expires Pending rows past expires_at.';
 
+CREATE UNIQUE INDEX aq_decision ON approval_queue
+    (tenant, process_id, (COALESCE(pid::text || ':' || request_document, '')));
 CREATE INDEX aq_tenant_status ON approval_queue (tenant, status, expires_at);
 CREATE INDEX aq_due_dispatch ON approval_queue (tenant, dispatch_due_at, id) WHERE dispatch_due_at IS NOT NULL;
 CREATE INDEX aq_process_id    ON approval_queue (process_id);
@@ -352,7 +357,7 @@ CREATE TABLE process_projections (
     pid                 INTEGER     NOT NULL,
     family              TEXT        NOT NULL DEFAULT '',
     workflow_name       TEXT        NOT NULL DEFAULT '',
-    -- 'initiated' | 'running' | 'antwortfrist_abgelaufen' | 'completed' | 'rejected' | 'failed'
+    -- 'initiated' | 'running' | 'antwortfrist_abgelaufen' | 'completed' | 'rejected' | 'failed' | 'cancelled'
     -- Written by ProcessState::as_str; `terminal_state_sql_matches_domain`
     -- pins the SQL literals against the enum.
     state               TEXT        NOT NULL DEFAULT 'initiated',
@@ -449,7 +454,7 @@ CREATE INDEX pp_deadline     ON process_projections (deadline_at)
 -- The predicate must stay TERMINAL_STATE_SQL's list.
 CREATE INDEX pp_open_frist   ON process_projections
     (tenant, (COALESCE(deadline_at, 'infinity'::timestamptz)), process_id)
-    WHERE state NOT IN ('completed', 'rejected', 'failed');
+    WHERE state NOT IN ('completed', 'rejected', 'failed', 'cancelled');
 -- Deadline sweep: open, not-yet-alerted rows ordered by deadline.
 CREATE INDEX pp_deadline_unalerted ON process_projections (deadline_at)
     WHERE deadline_at IS NOT NULL AND deadline_alerted_at IS NULL;
@@ -676,6 +681,7 @@ CREATE INDEX so_iftsta_open   ON sperr_orders (tenant, iftsta_faellig_am)
 -- from process_projections.deadline_at, so it has one source. Only codes are
 -- stored: a counterparty's free text never reaches a case.
 CREATE TABLE klaerfaelle (
+    approval_id UUID REFERENCES approval_queue(id),
     id              UUID        PRIMARY KEY,
     tenant          TEXT        NOT NULL,
     -- The message the signal concerns; `process:<id>` for a refusal, a lapse
@@ -722,8 +728,8 @@ CREATE UNIQUE INDEX klaerfaelle_key ON klaerfaelle (tenant, partner_mp_id, messa
     NULLS NOT DISTINCT WHERE state = 'open';
 CREATE INDEX klaerfaelle_open ON klaerfaelle (tenant, opened_at) WHERE state = 'open';
 -- A Freigabe has one originating case, including after its inbox entry closes.
-CREATE UNIQUE INDEX klaerfaelle_decision_process ON klaerfaelle (tenant, process_id)
-    WHERE partner_mp_id IS NULL AND 'operator_decision' = ANY(origins);
+CREATE UNIQUE INDEX klaerfaelle_decision ON klaerfaelle (tenant, approval_id)
+    WHERE approval_id IS NOT NULL;
 
 -- Every step taken on a case, by the authenticated principal: assign,
 -- resolve and dispatch each append a row; a dispatch journals the proposed

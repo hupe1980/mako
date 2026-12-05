@@ -139,7 +139,7 @@ pub use profile::{
     Bilanzierungsverfahren, ERSTLIEFERUNG_WERKTAGE, MabisProfilWorkflow, PROFIL_PIDS,
     ProfilCommand, ProfilData, ProfilEvent, ProfilState, Profilart, REKLAMATION_EBD,
     REKLAMATION_PID, ReklamationEingang, WORKFLOW_NAME as PROFIL_WORKFLOW_NAME,
-    all_pids as profil_pids, reklamation_key,
+    all_pids as profil_pids, issued_profile_key,
 };
 pub use summenzeitreihe::{
     MABIS_SLOT, SlotResolutionError, SumInterval, Summenzeitreihe, SummenzeitreiheBuilder,
@@ -348,13 +348,8 @@ impl mako_engine::builder::EngineModule for MabisModule {
         //
         // All six route to `mabis-billing` so they correlate with their
         // settlement stream by conversation ID. Their *direction* is not
-        // uniform: 21000/21001/21005 are this participant's own outbound
-        // Prüfmitteilungen, 21002 is the BIKO's Abweisung, and **both** 21003
-        // and 21004 carry a Datenstatus — 21003 to the NB/ÜNB, 21004 to the
-        // BKV. See `bilanzkreisabrechnung` for the table.
-        //
-        // PID 21006 does not exist. PID 21007 is WiM Strom Teil 1 / WiM Gas and
-        // is registered in `mako-wim` (`wim-device-change`).
+        // uniform: 21000/21001/21005 assess the original MSCONS while
+        // 21002–21004 carry a BIKO rejection or status assignment.
         for &pid in bilanzkreisabrechnung::IFTSTA_PIDS {
             router.register(pid, "mabis-billing");
         }

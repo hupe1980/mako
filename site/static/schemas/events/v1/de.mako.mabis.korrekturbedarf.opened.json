@@ -1,0 +1,51 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "pruefmitteilung_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "bilanzierungsgebiet_id": {
+      "type": "string"
+    },
+    "period_from": {
+      "type": "string",
+      "format": "date"
+    },
+    "period_to": {
+      "type": "string",
+      "format": "date"
+    },
+    "version": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "sender_mp_id": {
+      "type": "string"
+    },
+    "pid": {
+      "type": "integer",
+      "format": "int32"
+    },
+    "begruendung": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "pruefmitteilung_id",
+    "bilanzierungsgebiet_id",
+    "period_from",
+    "period_to",
+    "version",
+    "sender_mp_id",
+    "pid",
+    "begruendung"
+  ],
+  "title": "CorrectionOpened",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.mabis.korrekturbedarf.opened.json"
+}

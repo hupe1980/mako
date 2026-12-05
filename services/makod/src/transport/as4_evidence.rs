@@ -229,6 +229,10 @@ impl As4Evidence {
             return Ok(None);
         }
         let binding = match (msg.workflow_name.as_ref(), pid) {
+            (mako_geli_gas::WORKFLOW_NAME, Some(44_007)) => (msg.process_id, 44_007),
+            (mako_geli_gas::LF_ANMELDUNG_WORKFLOW_NAME, Some(pid @ (44_001 | 44_004 | 44_016))) => {
+                (msg.process_id, pid as u32)
+            }
             (mako_gpke::nb_lieferende::WORKFLOW_NAME, Some(55_007))
                 if msg.payload["document_code"] == mako_gpke::nb_lieferende::BGM_ANKUENDIGUNG =>
             {
@@ -458,6 +462,54 @@ impl As4Evidence {
         let options = RunOptions::system()
             .received_at(leg.received_at)
             .receipt_key(Some(&receipt_key));
+        if leg.pid == 44_007 {
+            let history = self.store.load(&msg.stream_id).await?;
+            let cause = history
+                .iter()
+                .find(|e| {
+                    e.event_id == leg.cause_event_id
+                        && e.process_id == msg.process_id
+                        && e.tenant_id == self.tenant
+                        && e.workflow_id.name.as_ref() == mako_geli_gas::WORKFLOW_NAME
+                        && e.event_type.as_ref() == "GasSupplierChangeGnbProcessInitiated"
+                })
+                .ok_or_else(|| {
+                    EngineError::store("missing originating Gas decommissioning order")
+                })?;
+            let data = &cause.payload["data"];
+            let tx = msg.payload["vorgangsnummer"]
+                .as_str()
+                .ok_or_else(|| EngineError::store("missing 44007 IDE"))?;
+            if data["pruefidentifikator"] != 44007
+                || data["receiver"] != leg.recipient
+                || data["message_ref"] != tx
+                || data["sender"] != msg.payload["sender"]
+                || leg.recipient != msg.recipient.as_ref()
+                || leg.outbox_id != msg.message_id
+            {
+                return Err(EngineError::store(
+                    "the receipt disagrees with its addressed 44007",
+                ));
+            }
+            Process::<mako_geli_gas::GeliGasSupplierChangeWorkflow, _>::from_stream(
+                self.store.clone(),
+                msg.stream_id.clone(),
+                msg.process_id,
+                self.tenant,
+                cause.workflow_id.clone(),
+            )
+            .with_rolle(Some("GNB".into()))
+            .run(
+                mako_geli_gas::GasSupplierChangeCommand::RecordDecommissionDelivery {
+                    transaction: MessageRef::new(tx),
+                    recipient: MarktpartnerCode::new(leg.recipient.as_str()),
+                    at: leg.received_at,
+                },
+                options,
+            )
+            .await?;
+            return Ok(());
+        }
         if matches!(
             msg.workflow_name.as_ref(),
             mako_gpke::generation_assignment::WORKFLOW_NAME
@@ -660,7 +712,7 @@ impl As4Evidence {
     async fn apply_first_sender_receipt(&self, msg: &OutboxMessage) -> Result<(), EngineError> {
         if let Some((parent, pid)) = self.delivery_owner(msg)?
             && (msg.workflow_name.as_ref() == mako_gpke::generation_assignment::WORKFLOW_NAME
-                || matches!(pid, 21_029 | 17_009 | 35_001 | 55_007))
+                || matches!(pid, 21_029 | 17_009 | 35_001 | 44_007 | 55_007))
         {
             let leg = self
                 .outbox_delivery_leg(msg, parent, pid)
@@ -802,6 +854,12 @@ impl As4Evidence {
             .find(|event| {
                 let data = &event.payload["data"];
                 match (pid, event.event_type.as_ref()) {
+                    (44_001 | 44_004 | 44_007 | 44_016, "GasSupplierChangeInitiated") => {
+                        data["pruefidentifikator"] == pid
+                            && data["sender"] == binding.sender
+                            && data["receiver"] == binding.recipient
+                            && data["message_ref"] == binding.message_id
+                    }
                     (55_607, "GenerationSupplierAssignmentReceived") => {
                         data["sender"] == binding.sender
                             && data["receiver"] == binding.recipient

@@ -67,7 +67,7 @@ async fn app() -> axum::Router {
         deadline_store: store.as_deadline_store(),
         policy: Arc::new(mako_service::policy::PolicyReport::default()),
         einrichtung: Arc::new(makod::einrichtung_api::EinrichtungState {
-            einrichtung: Arc::new(mako_service::einrichtung::Einrichtung {
+            einrichtung: Arc::new(mako_service::setup::Einrichtung {
                 dienst: "makod".to_owned(),
                 version: env!("CARGO_PKG_VERSION").to_owned(),
                 bereit: true,

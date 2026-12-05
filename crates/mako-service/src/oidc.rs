@@ -873,8 +873,8 @@ impl OidcConfig {
     /// production block without its issuer, its audience, or naming the demo
     /// issuer is blocking.
     #[must_use]
-    pub fn befunde(&self, pfad: &str) -> Vec<crate::befund::Befund> {
-        use crate::befund::{Befund, Bereich};
+    pub fn befunde(&self, pfad: &str) -> Vec<crate::findings::Befund> {
+        use crate::findings::{Befund, Bereich};
         let mut out = Vec::new();
         match self.mode {
             OidcMode::Demo => out.push(

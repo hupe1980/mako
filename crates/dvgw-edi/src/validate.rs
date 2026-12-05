@@ -262,21 +262,18 @@ fn check_family_references(m: &DvgwMessage, out: &mut Vec<DvgwIssue>) {
             .with_suggestion("add RFF+ANX:<clearing number>'"),
         );
     }
-    // NOMINT 4.6 §2: the `SG1` RFF-DTM group is `D`, its `DTM+9` `R` — a
-    // re-nomination names the original and when it was processed.
-    if m.message_type == DvgwMessageType::Nomint
-        && m.original_nomination_ref().is_some()
-        && m.original_nomination_datetime.is_none()
-    {
+    // NOMINT 4.6 ch. 4 p. 26 reserves this SG1 for network-to-network forwarding.
+    let forwarded = m.pruefidentifikator.map(Pruefidentifikator::as_u32) == Some(70_034);
+    let mentions_original =
+        m.original_nomination_ref().is_some() || m.original_nomination_datetime.is_some();
+    if (forwarded && m.forwarded_original().is_none()) || (!forwarded && mentions_original) {
         out.push(
             DvgwIssue::new(
                 Severity::Error,
-                "RFF+AGO names the original nomination but its DTM+9 \
-                 (Bearbeitungsdatum/-zeit) is missing — NOMINT marks it Erforderlich",
+                "only a 70034 has one SG1 RFF+AGO followed by DTM+9",
             )
             .with_rule("DVGW-RFF-AGO-DTM")
-            .with_segment("DTM")
-            .with_suggestion("add DTM+9:<CCYYMMDDHHMM>:203' after RFF+AGO"),
+            .with_segment("RFF"),
         );
     }
     // SSQNOT 5.7 §4 Hinweis [500]: 70096 only for Zeiträume before 1.10.2015.

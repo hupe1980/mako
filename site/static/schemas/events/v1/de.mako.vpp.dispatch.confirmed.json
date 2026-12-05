@@ -1,0 +1,56 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "tx_id": {
+      "type": "string"
+    },
+    "location_id": {
+      "type": "string"
+    },
+    "location_type": {
+      "type": "string"
+    },
+    "execution_time_from": {
+      "type": "string"
+    },
+    "execution_time_until": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "max_power_kw": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command_type": {
+      "type": "string"
+    },
+    "sender_mp_id": {
+      "type": "string"
+    },
+    "produkt_code": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "tx_id",
+    "location_id",
+    "location_type",
+    "execution_time_from",
+    "execution_time_until",
+    "max_power_kw",
+    "command_type",
+    "sender_mp_id",
+    "produkt_code"
+  ],
+  "title": "DispatchConfirmed",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vpp.dispatch.confirmed.json"
+}

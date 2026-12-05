@@ -63,6 +63,14 @@
           "format": "int16",
           "minimum": -32768,
           "maximum": 32767
+        },
+        "receipt_id": {
+          "description": "Receipt whose positions to show; omit for the latest in the period.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
         }
       }
     },
@@ -1773,6 +1781,13 @@
                 "null"
               ]
             },
+            "payout_hold_reason": {
+              "description": "A tax or document evidence code that holds automatic payment.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "faelligkeitsdatum": {
               "description": "§ 26 Abs. 1 EEG 2023: the payment's due date.",
               "type": [
@@ -1806,6 +1821,11 @@
                 "string",
                 "null"
               ]
+            },
+            "rated_charges": {
+              "description": "Immutable rated-charge@1 lines issued against this receipt, in booking order.",
+              "type": "array",
+              "items": true
             }
           },
           "required": [

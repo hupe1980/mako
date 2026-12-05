@@ -11,6 +11,13 @@ use crate::parse::Document;
 pub fn validate(doc: &Document, result: &mut ValidationResult) {
     match doc {
         Document::Activation(d) => {
+            // ActivationDocument FB 1.1f, p. 7: an ACR/AAR identifies the ACO and its version.
+            let reply = d.document_type.v != ActivationDocType::RedispatchActivation;
+            if d.order_identification.is_some() != reply || d.order_identification_version.is_some() != reply {
+                result.errors.push(ValidationError::Semantic(
+                    "OrderIdentification and OrderIdentificationVersion must both be present on A41/A42 and absent on A96".to_owned(),
+                ));
+            }
             // ACO (A96) and ACR (A41) documents must carry at least one time series.
             match d.document_type.v {
                 ActivationDocType::RedispatchActivation | ActivationDocType::ActivationResponse => {
@@ -23,6 +30,29 @@ pub fn validate(doc: &Document, result: &mut ValidationResult) {
                 }
                 // AAR (A42) may have zero time series (tender reduction).
                 ActivationDocType::TenderReduction => {}
+            }
+        }
+        Document::Acknowledgement(d) => {
+            use crate::documents::acknowledgement::AckReasonCode::{FullyAccepted, FullyRejected, SyntaxError};
+            // AcknowledgementDocument FB 1.0g, pp. 5–7, 9 and 14.
+            let business_reference = d.receiving_document_identification.is_some()
+                && d.receiving_document_type.is_some() && d.date_time_receiving_document.is_some();
+            let valid_reference = match &d.receiving_payload_name {
+                Some(name) => !name.v.trim().is_empty() && d.receiving_document_identification.is_none()
+                    && d.receiving_document_type.is_none() && d.receiving_document_version.is_none()
+                    && d.date_time_receiving_document.is_none(),
+                None => business_reference,
+            };
+            if !valid_reference {
+                result.errors.push(ValidationError::Semantic("an acknowledgement requires either the original document ID, type and creation time or its unreadable file name".into()));
+            }
+            let accepted = d.reasons.iter().filter(|r| r.code.v == FullyAccepted).count();
+            let rejected = d.reasons.iter().filter(|r| r.code.v == FullyRejected).count();
+            if !matches!((accepted, rejected, d.reasons.len()), (1, 0, 1) | (0, 1, 2..)) {
+                result.errors.push(ValidationError::Semantic("an acknowledgement requires A01 or A02 with a rejection reason".into()));
+            }
+            if d.reasons.iter().any(|r| r.code.v == SyntaxError && r.text.as_ref().is_none_or(|t| t.trim().is_empty())) {
+                result.errors.push(ValidationError::Semantic("Z12 requires ReasonText describing the syntax error".into()));
             }
         }
         Document::Kostenblatt(d)
@@ -116,7 +146,7 @@ pub fn validate(doc: &Document, result: &mut ValidationResult) {
                         .to_string(),
                 ));
             }
-        // Acknowledgement, StatusRequest, Kaskade: no additional semantic rules.
+        // StatusRequest and Kaskade have no further checks here.
         _ => {}
     }
 }

@@ -1,0 +1,113 @@
+{
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "trigger": {
+          "type": "string",
+          "const": "manual"
+        },
+        "record_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "vpp_id": {
+          "type": "string"
+        },
+        "malo_id": {
+          "type": "string"
+        },
+        "lf_mp_id": {
+          "type": "string"
+        },
+        "total_flexibility_kwh": {
+          "type": "string"
+        },
+        "total_netto_eur": {
+          "type": "string"
+        },
+        "total_brutto_eur": {
+          "type": "string"
+        },
+        "dispatch_count": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "rechnung": {
+          "$ref": "https://raw.githubusercontent.com/BO4E/BO4E-Schemas/v202607.1.0/src/bo4e_schemas/bo/Rechnung.json"
+        }
+      },
+      "required": [
+        "trigger",
+        "record_id",
+        "vpp_id",
+        "malo_id",
+        "lf_mp_id",
+        "total_flexibility_kwh",
+        "total_netto_eur",
+        "total_brutto_eur",
+        "dispatch_count",
+        "rechnung"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "trigger": {
+          "type": "string",
+          "const": "auto"
+        },
+        "record_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "vpp_id": {
+          "type": "string"
+        },
+        "malo_id": {
+          "type": "string"
+        },
+        "aggregator_mp_id": {
+          "type": "string"
+        },
+        "tx_id": {
+          "type": "string"
+        },
+        "sr_id": {
+          "type": "string"
+        },
+        "flexibility_kwh": {
+          "type": "string"
+        },
+        "total_netto_eur": {
+          "type": "string"
+        },
+        "total_brutto_eur": {
+          "type": "string"
+        },
+        "rechnung": {
+          "$ref": "https://raw.githubusercontent.com/BO4E/BO4E-Schemas/v202607.1.0/src/bo4e_schemas/bo/Rechnung.json"
+        }
+      },
+      "required": [
+        "trigger",
+        "record_id",
+        "vpp_id",
+        "malo_id",
+        "aggregator_mp_id",
+        "tx_id",
+        "sr_id",
+        "flexibility_kwh",
+        "total_netto_eur",
+        "total_brutto_eur",
+        "rechnung"
+      ]
+    }
+  ],
+  "title": "VppSettlement",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vpp.settlement.berechnet.json"
+}

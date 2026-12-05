@@ -1160,6 +1160,22 @@ impl<'a, 'd> Ctx<'a, 'd> {
         let Some(text) = self.conditions.get(id) else {
             return Truth::Neutral;
         };
+        // UTILTS AHB 1.1 ch. 5, p. 10: only an A99 period in this
+        // transaction owes its FTX+ACB. Another SG5 cannot owe it here.
+        if self.ahb.message_type == "UTILTS"
+            && id == "2005"
+            && text.contains("wenn im selben SG5 STS+E01 im DE9013 der Code A99")
+        {
+            let Some(group) = self.res.enclosing(self.structure, instance, "SG5") else {
+                return UnknownKind::Undetermined.record(id, causes);
+            };
+            let tx = &self.res.instances[group];
+            return Truth::from(self.segments[tx.first..tx.last].iter().any(|s| {
+                s.tag == "STS"
+                    && s.component_str(0, 0) == Some("E01")
+                    && s.component_str(2, 0) == Some("A99")
+            }));
+        }
         let Some(per) = super::conditions::ProSegment::parse(text) else {
             return Truth::Neutral;
         };
@@ -1309,6 +1325,21 @@ impl<'a, 'd> Ctx<'a, 'd> {
         }
     }
 
+    /// Two sibling LOC groups are alternatives within one list member (UTILMD AHB Strom 2.2 ch. 13.8 p. 895).
+    fn presence_scope(&self, text: &str, scope: Scope) -> Scope {
+        if self.ahb.message_type == "UTILMD"
+            && matches!(
+                text,
+                "Wenn SG5 LOC+Z16 (Marktlokation) nicht vorhanden"
+                    | "Wenn SG5 LOC+Z21 (Tranche) nicht vorhanden"
+            )
+        {
+            Scope::Group("SG4".to_owned())
+        } else {
+            scope
+        }
+    }
+
     fn prerequisite_truth(&self, id: &str, instance: InstanceId, causes: &mut Causes) -> Truth {
         let Some(text) = self.conditions.get(id) else {
             return UnknownKind::Unreadable.record(id, causes);
@@ -1344,6 +1375,7 @@ impl<'a, 'd> Ctx<'a, 'd> {
                 alternatives,
                 negate,
             } => {
+                let scope = self.presence_scope(text, scope);
                 let found = self.contains_patterns(
                     instance,
                     &scope,
@@ -1598,6 +1630,12 @@ fn ahb_checks(
                             .with_segment_group(group.clone())
                             .with_context_entry("nr", trigger_nr.to_owned())
                             .with_context_entry("segment_name", node.name.clone()),
+                        ))),
+                        Requirement::Required if profile.ahb.group_cardinality(statuses).is_some_and(|expected| count != expected) => issues.push(at_parent(tag_issue(
+                            ValidationIssue::new(ValidationSeverity::Error, format!("{group} has {count} occurrences in this parent; AHB status {} fixes the count", statuses.join(" | ")))
+                                .with_rule_id(format!("AHB-{pid}-{group}-{trigger_nr}-CARDINALITY"))
+                                .with_segment_group(group.clone())
+                                .with_context_entry("nr", trigger_nr.to_owned())
                         ))),
                         Requirement::Forbidden if count > 0 => issues.push(at_parent(tag_issue(
                             ValidationIssue::new(

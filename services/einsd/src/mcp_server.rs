@@ -291,6 +291,9 @@ pub struct ExplainSettlementParams {
     pub billing_year: i16,
     /// Billing month 1–12.
     pub billing_month: i16,
+    /// Receipt whose positions to show; omit for the latest in the period.
+    #[schemars(with = "Option<String>", extend("format" = "uuid"))]
+    pub receipt_id: Option<uuid::Uuid>,
 }
 
 // ── Output types ──────────────────────────────────────────────────────────────
@@ -394,7 +397,7 @@ impl EinsdMcpHandler {
     }
 
     #[tool(
-        description = "Monthly settlement history for a plant, optionally narrowed to one Abrechnungsjahr and/or Abrechnungsmonat. Returns settlement amount, model, kWh, status (with error_detail when nothing was paid), due date and Gutschrift number for each receipt; corrections are marked.",
+        description = "Monthly settlement history for a plant, optionally narrowed to one Abrechnungsjahr and/or Abrechnungsmonat. Returns settlement amount, kWh, status, due date, Gutschrift number and immutable rated-charge lines for each receipt.",
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<Abrechnungen>()
     )]
@@ -1004,7 +1007,7 @@ impl EinsdMcpHandler {
             "annual_quota_kwh": kontingent.to_string(),
             "ytd_fed_in_kwh": ytd.to_string(),
             "remaining_quota_kwh": verbleibend.to_string(),
-            "exhaustion_pct": eeg_billing::RoundMoney::round_kfm(&ausschoepfung, 1).to_string(),
+            "exhaustion_pct": billing::Rounding::HalfAwayFromZero.round(ausschoepfung, 1).to_string(),
             "alert": if ausschoepfung >= Decimal::from(90) {
                 "CRITICAL: the quota is over 90 % used — further kWh are paid at the Marktwert, or nothing at all on a Marktprämie"
             } else if ausschoepfung >= Decimal::from(75) {
@@ -1244,6 +1247,7 @@ compliance reporting.",
                 &params.tr_id,
                 params.billing_year,
                 params.billing_month,
+                params.receipt_id,
             )
             .await,
         )
@@ -1906,12 +1910,14 @@ mod contract_tests {
             settlement_eur: Some(dec!(65.88564)),
             status: "calculated".to_owned(),
             error_detail: None,
+            payout_hold_reason: None,
             faelligkeitsdatum: Some(date!(2026 - 10 - 15)),
             settled_at: datetime!(2026-10-02 08:00 UTC),
             gutschrift_nummer: Some("GS-EEG-TR-1-2026-09".to_owned()),
             is_correction: false,
             correction_of: None,
             correction_reason: None,
+            rated_charges: Vec::new(),
         };
         let abgelehnt = SettlementReceipt {
             id: uuid::Uuid::max(),
@@ -1926,6 +1932,7 @@ mod contract_tests {
             is_correction: true,
             correction_of: Some(uuid::Uuid::nil()),
             correction_reason: Some("MSCONS-Korrektur".to_owned()),
+            rated_charges: Vec::new(),
             ..original
         };
         let original = SettlementReceipt {
@@ -1938,12 +1945,14 @@ mod contract_tests {
             settlement_eur: Some(dec!(65.88564)),
             status: "calculated".to_owned(),
             error_detail: None,
+            payout_hold_reason: None,
             faelligkeitsdatum: Some(date!(2026 - 10 - 15)),
             settled_at: datetime!(2026-10-02 08:00 UTC),
             gutschrift_nummer: Some("GS-EEG-TR-1-2026-09".to_owned()),
             is_correction: false,
             correction_of: None,
             correction_reason: None,
+            rated_charges: Vec::new(),
         };
         let v = holds(
             "list_settlements",

@@ -611,6 +611,7 @@ impl LfAnfragePayload {
             uet_lieferanmeldung: str_field("uet_lieferanmeldung"),
             naechstmoeglicher_termin: str_field("naechstmoeglicher_termin"),
             bilanzierungsbeginn: str_field("bilanzierungsbeginn"),
+            balancing_end: str_field("balancing_end"),
             // `SG12 NAD+Z09` / `NAD+VY` — the customer the request names and
             // the Neulieferant behind it. `E_0624` Prüfschritt 50 compares the
             // first against the contract holder.

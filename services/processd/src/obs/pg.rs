@@ -12,7 +12,7 @@ use crate::obs::{
 
 /// Terminal `state` literals as they appear in SQL. Pinned to
 /// [`ProcessState::is_terminal`] by `terminal_state_sql_matches_domain`.
-pub const TERMINAL_STATE_SQL: &str = "'completed','rejected','failed'";
+pub const TERMINAL_STATE_SQL: &str = "'completed','rejected','failed','cancelled'";
 
 /// The columns every projection read selects, in the order `row_to_projection`
 /// expects them. One constant so a column added to the table cannot reach one
@@ -56,13 +56,13 @@ const UPSERT_SQL: &str = r"INSERT INTO process_projections
        eingriff, answer_context, answered_at, market_reference, completed_at, updated_at)
   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,
           $21, $22,
-          CASE WHEN $5 IN ('completed','rejected','failed') THEN $13 ELSE NULL END,
+          CASE WHEN $5 IN ('completed','rejected','failed','cancelled') THEN $13 ELSE NULL END,
           now())
   ON CONFLICT (process_id) DO UPDATE SET
       state                  = CASE
-                                   WHEN process_projections.state IN ('completed','rejected','failed')
+                                   WHEN process_projections.state IN ('completed','rejected','failed','cancelled')
                                    THEN process_projections.state
-                                   WHEN EXCLUDED.state NOT IN ('completed','rejected','failed') AND EXCLUDED.last_event_at < process_projections.last_event_at
+                                   WHEN EXCLUDED.state NOT IN ('completed','rejected','failed','cancelled') AND EXCLUDED.last_event_at < process_projections.last_event_at
                                    THEN process_projections.state
                                    ELSE EXCLUDED.state
                                END,
@@ -117,7 +117,7 @@ const UPSERT_SQL: &str = r"INSERT INTO process_projections
       -- The terminal event's own time, set once and never overwritten: a
       -- replay of the event log then reproduces it, which now() would not.
       completed_at   = CASE
-                           WHEN EXCLUDED.state IN ('completed','rejected','failed')
+                           WHEN EXCLUDED.state IN ('completed','rejected','failed','cancelled')
                                 AND process_projections.completed_at IS NULL
                            THEN EXCLUDED.last_event_at
                            ELSE process_projections.completed_at
@@ -141,6 +141,7 @@ const KPI_SQL: &str = r"SELECT
       COUNT(*) FILTER (WHERE state = 'completed')         AS total_completed,
       COUNT(*) FILTER (WHERE state = 'rejected')          AS total_rejected,
       COUNT(*) FILTER (WHERE state = 'failed')            AS total_failed,
+      COUNT(*) FILTER (WHERE state = 'cancelled')         AS total_cancelled,
       COUNT(*) FILTER (WHERE state = 'antwortfrist_abgelaufen')    AS total_antwortfrist_abgelaufen,
       COUNT(*) FILTER (WHERE deadline_at IS NOT NULL)     AS total_with_frist,
       COUNT(*) FILTER (
@@ -168,7 +169,7 @@ const EINGRIFF_SQL: &str = r"SELECT
       COUNT(*) FILTER (WHERE eingriff = 'person')             AS person
   FROM process_projections
   WHERE pid = $1
-    AND state IN ('completed','rejected','failed')
+    AND state IN ('completed','rejected','failed','cancelled')
     AND completed_at IS NOT NULL
     AND (completed_at AT TIME ZONE 'Europe/Berlin')::date >= $2
     AND (completed_at AT TIME ZONE 'Europe/Berlin')::date <= $3
@@ -409,6 +410,7 @@ impl ProcessProjectionRepository for PgProcessProjectionRepository {
             total_completed: count("total_completed").unsigned_abs(),
             total_rejected: count("total_rejected").unsigned_abs(),
             total_failed: count("total_failed").unsigned_abs(),
+            total_cancelled: count("total_cancelled").unsigned_abs(),
             total_antwortfrist_abgelaufen: count("total_antwortfrist_abgelaufen").unsigned_abs(),
             total_frist_breached: breached.unsigned_abs(),
             total_with_frist: with_frist.unsigned_abs(),
@@ -662,6 +664,7 @@ mod tests {
             ProcessState::Completed,
             ProcessState::Rejected,
             ProcessState::Failed,
+            ProcessState::Cancelled,
             ProcessState::AntwortfristAbgelaufen,
         ] {
             let filter = format!("state = '{}'", s.as_str());
@@ -670,10 +673,6 @@ mod tests {
                 "the KPI report does not count {s:?} under its stored literal"
             );
         }
-        assert!(
-            !KPI_SQL.contains("'cancelled'"),
-            "the KPI report still names the retired `cancelled` literal"
-        );
     }
 
     /// The KPI bucket is keyed on `started_at`, never `updated_at`.

@@ -79,19 +79,18 @@ const MAX_POSITIONS_PER_RUN: usize = 1_000;
 /// The event and the write it describes commit together; the subscription
 /// worker fans it out to every matching webhook endpoint with at-least-once
 /// semantics, signing and dead-lettering, and the retention window prunes it.
-async fn emit(
+async fn emit<P: mako_service::EventPayload>(
     conn: &mut sqlx::PgConnection,
     cfg: &NetzbilanzConfig,
-    ce_type: &'static str,
     draft_id: uuid::Uuid,
-    payload: serde_json::Value,
+    payload: &P,
 ) -> Result<(), sqlx::Error> {
-    let ce = mako_service::CloudEvent::new(
+    let ce = mako_service::CloudEvent::typed(
         mako_service::source("netzbilanzd", &cfg.tenant),
-        ce_type,
         draft_id.to_string(),
         payload,
-    );
+    )
+    .map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
     mako_service::outbox::enqueue(conn, &ce).await
 }
 
@@ -264,22 +263,17 @@ pub async fn draft_positions(
         emit(
             &mut tx,
             cfg,
-            mako_events::netzbilanz::INVOIC_DRAFTED,
             id,
-            serde_json::json!({
-                "draft_id": id,
-                "tenant": cfg.tenant,
-                "malo_id": position.malo_id,
-                "rechnungsnummer": rechnungsnummer,
-                "pid": settled.pid,
-                "check_outcome": pg::outcome_str(settled.report.outcome),
-                // What the ERP books: the gross, and what is left to collect
-                // after any Abschläge. They differ whenever the invoice settles
-                // payments already received, and an ERP given only one of them
-                // books the wrong figure.
-                "brutto_eur": settled.settlement.steuer.brutto_eur().to_string(),
-                "zu_zahlen_eur": settled.zu_zahlen_eur.to_string(),
-            }),
+            &crate::events::Drafted::Original {
+                draft_id: id.to_string(),
+                tenant: &cfg.tenant,
+                malo_id: &position.malo_id,
+                rechnungsnummer: &rechnungsnummer,
+                pid: settled.pid,
+                check_outcome: pg::outcome_str(settled.report.outcome),
+                brutto_eur: settled.settlement.steuer.brutto_eur().to_string(),
+                zu_zahlen_eur: settled.zu_zahlen_eur.to_string(),
+            },
         )
         .await
         .map_err(ApiError::from)?;
@@ -633,14 +627,13 @@ pub async fn dispatch_draft(
     emit(
         &mut tx,
         &cfg,
-        mako_events::netzbilanz::INVOIC_DISPATCHED,
         id,
-        serde_json::json!({
-            "draft_id": id,
-            "tenant": cfg.tenant,
-            "dispatch_ref": outcome.dispatch_ref,
-            "rechnungsnummer": outcome.rechnungsnummer,
-        }),
+        &crate::events::Dispatched {
+            draft_id: id.to_string(),
+            tenant: &cfg.tenant,
+            dispatch_ref: &outcome.dispatch_ref,
+            rechnungsnummer: &outcome.rechnungsnummer,
+        },
     )
     .await
     .map_err(ApiError::from)?;
@@ -1071,14 +1064,13 @@ pub async fn post_dispatch_batch(
                     emit(
                         &mut tx,
                         &cfg,
-                        mako_events::netzbilanz::INVOIC_DISPATCHED,
                         id,
-                        serde_json::json!({
-                            "draft_id": id,
-                            "tenant": cfg.tenant,
-                            "dispatch_ref": outcome.dispatch_ref,
-                            "rechnungsnummer": outcome.rechnungsnummer,
-                        }),
+                        &crate::events::Dispatched {
+                            draft_id: id.to_string(),
+                            tenant: &cfg.tenant,
+                            dispatch_ref: &outcome.dispatch_ref,
+                            rechnungsnummer: &outcome.rechnungsnummer,
+                        },
                     )
                     .await?;
                     tx.commit().await
@@ -1310,15 +1302,14 @@ pub async fn post_storno(
     emit(
         &mut tx,
         &cfg,
-        mako_events::netzbilanz::INVOIC_DRAFTED,
         storno_id,
-        serde_json::json!({
-            "draft_id": storno_id,
-            "tenant": cfg.tenant,
-            "rechnungsart": "STORNORECHNUNG",
-            "original_draft_id": id,
-            "rechnungsnummer": rechnungsnummer,
-        }),
+        &crate::events::Drafted::Adjustment {
+            draft_id: storno_id.to_string(),
+            tenant: &cfg.tenant,
+            rechnungsart: crate::events::Adjustment::Cancellation,
+            original_draft_id: id.to_string(),
+            rechnungsnummer: &rechnungsnummer,
+        },
     )
     .await
     .map_err(ApiError::from)?;
@@ -1551,15 +1542,14 @@ pub async fn post_korrektur(
     emit(
         &mut tx,
         &cfg,
-        mako_events::netzbilanz::INVOIC_DRAFTED,
         korrektur_id,
-        serde_json::json!({
-            "draft_id": korrektur_id,
-            "tenant": cfg.tenant,
-            "rechnungsart": "KORREKTURRECHNUNG",
-            "original_draft_id": id,
-            "rechnungsnummer": rechnungsnummer,
-        }),
+        &crate::events::Drafted::Adjustment {
+            draft_id: korrektur_id.to_string(),
+            tenant: &cfg.tenant,
+            rechnungsart: crate::events::Adjustment::Correction,
+            original_draft_id: id.to_string(),
+            rechnungsnummer: &rechnungsnummer,
+        },
     )
     .await
     .map_err(ApiError::from)?;
@@ -1684,9 +1674,12 @@ pub async fn mark_paid(
     emit(
         &mut tx,
         &cfg,
-        mako_events::netzbilanz::INVOIC_PAID,
         id,
-        serde_json::json!({ "draft_id": id, "tenant": cfg.tenant, "remadv_ref": req.remadv_ref }),
+        &crate::events::Paid {
+            draft_id: id.to_string(),
+            tenant: &cfg.tenant,
+            remadv_ref: &req.remadv_ref,
+        },
     )
     .await
     .map_err(ApiError::from)?;
@@ -1748,14 +1741,13 @@ pub async fn mark_disputed(
     emit(
         &mut tx,
         &cfg,
-        mako_events::netzbilanz::INVOIC_DISPUTED,
         id,
-        serde_json::json!({
-            "draft_id": id,
-            "tenant": cfg.tenant,
-            "erc_code": req.erc_code,
-            "reason": req.reason,
-        }),
+        &crate::events::Disputed {
+            draft_id: id.to_string(),
+            tenant: &cfg.tenant,
+            erc_code: &req.erc_code,
+            reason: &req.reason,
+        },
     )
     .await
     .map_err(ApiError::from)?;
@@ -1836,7 +1828,7 @@ pub async fn post_remadv_webhook(
         .map_err(ApiError::Internal)?
         .map(|row| row.status);
 
-    let (applied, ce_type, terminal) = match body.ce_type.as_str() {
+    let (applied, event, terminal) = match body.ce_type.as_str() {
         mako_events::invoic::RECEIPT_SETTLED => {
             let remadv_ref = body
                 .data
@@ -1847,7 +1839,16 @@ pub async fn post_remadv_webhook(
                 pg::mark_paid(&mut tx, &cfg.tenant, id, remadv_ref)
                     .await
                     .map_err(ApiError::Internal)?,
-                mako_events::netzbilanz::INVOIC_PAID,
+                mako_service::CloudEvent::typed(
+                    mako_service::source("netzbilanzd", &cfg.tenant),
+                    id.to_string(),
+                    &crate::events::Paid {
+                        draft_id: id.to_string(),
+                        tenant: &cfg.tenant,
+                        remadv_ref,
+                    },
+                )
+                .map_err(ApiError::internal)?,
                 "paid",
             )
         }
@@ -1866,7 +1867,17 @@ pub async fn post_remadv_webhook(
                 pg::mark_disputed(&mut tx, &cfg.tenant, id, erc, reason)
                     .await
                     .map_err(ApiError::Internal)?,
-                mako_events::netzbilanz::INVOIC_DISPUTED,
+                mako_service::CloudEvent::typed(
+                    mako_service::source("netzbilanzd", &cfg.tenant),
+                    id.to_string(),
+                    &crate::events::Disputed {
+                        draft_id: id.to_string(),
+                        tenant: &cfg.tenant,
+                        erc_code: erc,
+                        reason,
+                    },
+                )
+                .map_err(ApiError::internal)?,
                 "disputed",
             )
         }
@@ -1887,15 +1898,9 @@ pub async fn post_remadv_webhook(
         }
         return Err(ApiError::NotFound);
     }
-    emit(
-        &mut tx,
-        &cfg,
-        ce_type,
-        id,
-        serde_json::json!({ "draft_id": id, "tenant": cfg.tenant }),
-    )
-    .await
-    .map_err(ApiError::from)?;
+    mako_service::outbox::enqueue(&mut tx, &event)
+        .await
+        .map_err(ApiError::from)?;
     tx.commit().await.map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT)
 }

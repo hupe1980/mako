@@ -25,6 +25,7 @@ pub struct Netzbilanzd;
 impl Daemon for Netzbilanzd {
     type Config = NetzbilanzConfig;
     const NAME: &'static str = "netzbilanzd";
+    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     async fn migrate(_cfg: &Self::Config, pool: &PgPool) -> anyhow::Result<()> {
         sqlx::migrate!("./migrations")
@@ -52,7 +53,7 @@ impl Daemon for Netzbilanzd {
         if let Err(e) = cfg.check_auth_posture() {
             out.push(
                 mako_service::Befund::aus_fehler("oidc", e)
-                    .bereich(mako_service::befund::Bereich::Zugriff),
+                    .bereich(mako_service::findings::Bereich::Zugriff),
             );
         }
         out.extend(cfg.subscriptions.befunde());
@@ -141,7 +142,7 @@ impl Daemon for Netzbilanzd {
             .merge(mako_service::openapi::serve(openapi_document(doc)))
             // Read-only: GET /admin/einrichtung (Cedar `read-config`) and
             // GET /api/v1/policy (Cedar `read-policy`), from the boot report.
-            .merge(mako_service::einrichtung::router(ctx.einrichtung.clone()))
+            .merge(mako_service::setup::router(ctx.einrichtung.clone()))
             .merge(mcp_server::router(mcp_state, shutdown))
             .layer(Extension(mako_service::oidc::ExpectedTenant(
                 cfg.tenant.clone(),

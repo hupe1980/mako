@@ -101,10 +101,11 @@ async fn run(
     .with_rolle(Some("MSB".into()));
     let process = mako_engine::process::Process::<WimPreisanfrageWorkflow, _>::from_identity(
         state.store.clone(),
-        identity,
+        identity.clone(),
     );
     let current = process.state().await?;
     let is_new = matches!(current, PreisanfrageState::New);
+    let mut keys = Vec::new();
     let cmd = match action {
         OfferAction::Elect(request) => {
             PreisanfrageCommand::ElectBillingOffer(BillingOfferElection {
@@ -134,14 +135,27 @@ async fn run(
                 .ok_or_else(|| {
                     DispatchError::InvalidPayload(format!("no QUOTES profile for {date}"))
                 })?;
-            let offer = edi_energy::builders::BillingOffer::parse(
+            let offer = edi_energy::builders::QuotationDocument::parse(
                 &request.message,
                 profile,
-                &own,
-                supplier.as_str(),
+                15002,
+                (&own, supplier.as_str()),
                 location.as_str(),
+                None,
+                Some("LF"),
             )
             .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+            keys.push(mako_engine::event_store::CorrelationEntry {
+                tenant_id: state.tenant_id,
+                process_id,
+                identity,
+                tag: crate::orchestrator::market_reference::billing_offer_key(
+                    &own,
+                    supplier.as_str(),
+                    location.as_str(),
+                    offer.document_id(),
+                ),
+            });
             PreisanfrageCommand::IssueBillingOffer(offer)
         }
     };
@@ -151,7 +165,9 @@ async fn run(
     process
         .run(
             cmd,
-            befehls_optionen()?.snapshot(&state.snapshot_store, state.snapshot_interval),
+            befehls_optionen()?
+                .correlations(&keys)
+                .snapshot(&state.snapshot_store, state.snapshot_interval),
         )
         .await?;
     Ok(if is_new {

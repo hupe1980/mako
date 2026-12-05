@@ -21,6 +21,7 @@
 //! impl Daemon for MyService {
 //!     type Config = MyConfig;
 //!     const NAME: &'static str = "myservice";
+//!     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 //!
 //!     async fn build(cfg: std::sync::Arc<MyConfig>, ctx: ServiceContext) -> anyhow::Result<Router> {
 //!         // spawn workers on ctx.shutdown; build the domain router with ctx.pool …
@@ -86,8 +87,8 @@ pub struct ServiceContext {
     pub shutdown: CancellationToken,
     /// The report the runner built from the loaded config at boot — the
     /// findings, the policy and the identities. Serve it with
-    /// [`crate::einrichtung::router`].
-    pub einrichtung: Arc<crate::einrichtung::Einrichtung>,
+    /// [`crate::setup::router`].
+    pub einrichtung: Arc<crate::setup::Einrichtung>,
 }
 
 impl ServiceContext {
@@ -131,6 +132,9 @@ pub trait Daemon: Send + 'static {
     /// Service name — the config prefix (`NAME.toml` / `NAME_…` env vars), the
     /// tracing target, and the pool's `application_name`.
     const NAME: &'static str;
+
+    /// The application package version reported at startup and by the setup API.
+    const VERSION: &'static str;
 
     /// Apply schema (`sqlx::migrate!`, `outbox::ensure_schema`, …) before the
     /// router is built. Only called when the daemon has a database. `pool` is
@@ -179,22 +183,22 @@ pub trait Daemon: Send + 'static {
     ///
     /// Return **every** finding, not the first: a config with two defects
     /// reports both. Each names the setting's path, and where a document fixes
-    /// the rule, the document ([`crate::befund::Befund`]). A
-    /// [`crate::befund::Schwere::Blockiert`] refuses the boot; a
-    /// [`crate::befund::Schwere::Warnung`] is logged at every boot. The runner
+    /// the rule, the document ([`crate::findings::Befund`]). A
+    /// [`crate::findings::Schwere::Blockiert`] refuses the boot; a
+    /// [`crate::findings::Schwere::Warnung`] is logged at every boot. The runner
     /// calls it from `--check-config`, `--print-config` and before
     /// [`Daemon::build`] at boot, from one place, and serves the same list at
     /// `GET /admin/einrichtung`, so what refuses a boot and what an operator is
     /// shown cannot disagree. Never refuse with an error value here —
     /// `cargo xtask check-config-findings` refuses a `bail!` or `anyhow!` in a
     /// `validate`.
-    fn validate(_cfg: &Self::Config) -> Vec<crate::befund::Befund> {
+    fn validate(_cfg: &Self::Config) -> Vec<crate::findings::Befund> {
         Vec::new()
     }
 
     /// The identities this config acts as, for the deployment checklist's
     /// cross-daemon comparison. Default: none.
-    fn parteien(_cfg: &Self::Config) -> Vec<crate::einrichtung::Partei> {
+    fn parteien(_cfg: &Self::Config) -> Vec<crate::setup::Partei> {
         Vec::new()
     }
 
@@ -447,7 +451,7 @@ async fn serve_all(
 /// [`Daemon::parteien`] — what `--check-config`, `GET /admin/einrichtung`,
 /// `--print-config` and boot all read, from this one function.
 #[must_use]
-pub fn einrichtung<D: Daemon>(cfg: &D::Config) -> crate::einrichtung::Einrichtung {
+pub fn setup_report<D: Daemon>(cfg: &D::Config) -> crate::setup::Einrichtung {
     #[cfg_attr(
         not(feature = "oidc"),
         expect(unused_mut, reason = "only the `[oidc]` findings extend the list")
@@ -457,30 +461,34 @@ pub fn einrichtung<D: Daemon>(cfg: &D::Config) -> crate::einrichtung::Einrichtun
     if let Some(oidc) = cfg.oidc() {
         befunde.extend(oidc.befunde("oidc"));
     }
-    crate::einrichtung::Einrichtung::neu(D::NAME, befunde, D::policy(cfg), D::parteien(cfg))
+    crate::setup::Einrichtung::neu(
+        D::NAME,
+        D::VERSION,
+        befunde,
+        D::policy(cfg),
+        D::parteien(cfg),
+    )
 }
 
-/// [`einrichtung`], refused when a finding blocks and with every warning
+/// [`setup_report`], refused when a finding blocks and with every warning
 /// logged — what `--print-config` and boot both run, so the two cannot
 /// disagree.
 ///
 /// # Errors
 ///
-/// Every blocking finding, as a [`crate::befund::Verweigerung`].
-pub fn validate_config<D: Daemon>(
-    cfg: &D::Config,
-) -> anyhow::Result<crate::einrichtung::Einrichtung> {
-    let e = einrichtung::<D>(cfg);
-    crate::befund::log(D::NAME, &e.befunde);
+/// Every blocking finding, as a [`crate::findings::Verweigerung`].
+pub fn validate_config<D: Daemon>(cfg: &D::Config) -> anyhow::Result<crate::setup::Einrichtung> {
+    let e = setup_report::<D>(cfg);
+    crate::findings::log(D::NAME, &e.befunde);
     if e.bereit {
         Ok(e)
     } else {
         let blockiert = e
             .befunde
             .into_iter()
-            .filter(crate::befund::Befund::ist_blockiert)
+            .filter(crate::findings::Befund::ist_blockiert)
             .collect();
-        Err(anyhow::Error::new(crate::befund::Verweigerung(blockiert))
+        Err(anyhow::Error::new(crate::findings::Verweigerung(blockiert))
             .context(format!("{} config is invalid", D::NAME)))
     }
 }
@@ -496,12 +504,13 @@ pub fn check_config<D: Daemon>(
     json: bool,
 ) -> (String, bool) {
     let e = match geladen {
-        Ok(cfg) => einrichtung::<D>(&cfg),
-        Err(err) => crate::einrichtung::Einrichtung::neu(
+        Ok(cfg) => setup_report::<D>(&cfg),
+        Err(err) => crate::setup::Einrichtung::neu(
             D::NAME,
+            D::VERSION,
             err.problems()
                 .iter()
-                .map(crate::befund::Befund::aus_config_problem)
+                .map(crate::findings::Befund::aus_config_problem)
                 .collect(),
             crate::policy::PolicyReport::default(),
             Vec::new(),
@@ -622,7 +631,7 @@ pub async fn build_for_test_on<D: Daemon>(
 async fn build_with<D: Daemon>(
     cfg: D::Config,
     pool: Option<PgPool>,
-    einrichtung: crate::einrichtung::Einrichtung,
+    einrichtung: crate::setup::Einrichtung,
 ) -> anyhow::Result<axum::Router> {
     let shutdown = CancellationToken::new();
     let ctx = ServiceContext {
@@ -864,6 +873,7 @@ mod listener_tests {
     impl Daemon for TwoPorts {
         type Config = Cfg;
         const NAME: &'static str = "two-ports";
+        const VERSION: &'static str = env!("CARGO_PKG_VERSION");
         async fn build(_cfg: Arc<Cfg>, _ctx: ServiceContext) -> anyhow::Result<Router> {
             Ok(Router::new())
         }
@@ -933,7 +943,7 @@ mod einrichtung_tests {
     use axum::Router;
 
     use super::{Daemon, ServiceConfig, ServiceContext};
-    use crate::befund::{Befund, Schwere};
+    use crate::findings::{Befund, Schwere};
 
     #[derive(serde::Deserialize)]
     struct Cfg {
@@ -955,6 +965,7 @@ mod einrichtung_tests {
     impl Daemon for Zwei {
         type Config = Cfg;
         const NAME: &'static str = "zwei";
+        const VERSION: &'static str = "7.2.1";
         fn validate(cfg: &Cfg) -> Vec<Befund> {
             let mut out = Vec::new();
             if cfg.von > cfg.bis {
@@ -982,7 +993,8 @@ mod einrichtung_tests {
     /// boot refusal, in the report and in `--check-config`.
     #[test]
     fn a_config_with_two_defects_reports_both() {
-        let e = super::einrichtung::<Zwei>(&zwei_defekte());
+        let e = super::setup_report::<Zwei>(&zwei_defekte());
+        assert_eq!(e.version, "7.2.1");
         assert!(!e.bereit);
         let pfade: Vec<&str> = e.befunde.iter().map(|b| b.pfad.as_str()).collect();
         assert_eq!(pfade, ["bis", "quelle"]);
@@ -1013,6 +1025,7 @@ mod einrichtung_tests {
         impl Daemon for Warnt {
             type Config = Cfg;
             const NAME: &'static str = "warnt";
+            const VERSION: &'static str = env!("CARGO_PKG_VERSION");
             fn validate(_cfg: &Cfg) -> Vec<Befund> {
                 vec![Befund::warnung("x", "bald")]
             }
@@ -1036,7 +1049,7 @@ mod einrichtung_tests {
         std::fs::remove_dir_all(&dir).ok();
         let (json, bereit) = super::check_config::<Zwei>(geladen, true);
         assert!(!bereit);
-        let e: crate::einrichtung::Einrichtung = serde_json::from_str(&json).unwrap();
+        let e: crate::setup::Einrichtung = serde_json::from_str(&json).unwrap();
         assert!(e.befunde.iter().any(|b| b.pfad == "bis"), "{json}");
     }
 
@@ -1067,7 +1080,7 @@ mod einrichtung_tests {
                when { context.principal_tenant == context.resource_tenant };"#,
         )
         .unwrap();
-        let app = crate::einrichtung::router(Arc::new(super::einrichtung::<Zwei>(&zwei_defekte())))
+        let app = crate::setup::router(Arc::new(super::setup_report::<Zwei>(&zwei_defekte())))
             .layer(Extension(crate::oidc::ExpectedTenant("t1".to_owned())))
             .layer(Extension(Arc::new(cedar)))
             .layer(Extension(verifier));

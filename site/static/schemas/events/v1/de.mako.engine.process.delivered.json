@@ -1,8 +1,6 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ProcessDeliveredData",
-  "description": "Delivery of the gMSB’s announcement to the addressed wMSB. The event time is the original receipt.",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "pid": {
       "type": "integer",
@@ -34,7 +32,6 @@
       "type": "string"
     }
   },
-  "additionalProperties": false,
   "required": [
     "pid",
     "melo_id",
@@ -46,5 +43,8 @@
     "sparte",
     "document_number"
   ],
+  "description": "Delivery of the gMSB’s announcement to the addressed wMSB. The event time is the original receipt.",
+  "title": "ProcessDeliveredData",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.engine.process.delivered.json"
 }

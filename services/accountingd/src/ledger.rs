@@ -10,14 +10,15 @@
 //!
 //! ## The model
 //!
-//! Every money movement is one balanced entry with exactly two legs:
+//! Each money movement is one balanced entry:
 //!
 //! - the customer/counterparty **Kontokorrent** — one leaf account per
 //!   Marktlokation (`Kontokorrent:<lf_mp>:<malo>`, [`AccountKind::Asset`]). Its
 //!   signed net *is* `accounts.balance_ct`: a debit balance means the
 //!   customer owes, a credit balance means they are owed (EEG operators, refunds).
 //! - a **general-ledger** contra account, one per `entry_type`
-//!   ([`Chart`]) — Erlöse, Bank, Mahnerlöse, EEG-Aufwand.
+//!   ([`Chart`]) — Erlöse, Bank, Mahnerlöse, EEG-Aufwand. An EEG purchase records
+//!   its VAT on a separate clearing account.
 //!
 //! The Kontokorrent posting carries two dimensions — `korrelation` (the
 //! originating CloudEvent) and `akteur` (who booked it); the entry type is the
@@ -282,6 +283,8 @@ impl Chart {
     pub const VERZUGSPAUSCHALEN: &'static str = "Ertrag:Verzugspauschalen";
     /// EEG feed-in expense (Aufwand) — the contra for EEG Gutschrift / Marktprämie.
     pub const EEG_AUFWAND: &'static str = "Aufwand:EEG-Einspeiseverguetung";
+    /// VAT shown on EEG self-billing documents, held separately from statutory support.
+    pub const EEG_VAT: &'static str = "Aktiva:EEG-Umsatzsteuer";
     /// Refund payable — the contra when a Jahresabschluss books a customer refund.
     pub const ERSTATTUNG: &'static str = "Passiva:Verbindlichkeiten:Erstattungen";
     /// SKR 03 1718 / SKR 04 3272 — **Erhaltene Anzahlungen**, the contra for the
@@ -292,13 +295,14 @@ impl Chart {
     pub const KONTOKORRENT: &'static str = "Kontokorrent";
 
     /// Every GL account with its kind, opened at boot.
-    pub const GL: [(&'static str, AccountKind); 8] = [
+    pub const GL: [(&'static str, AccountKind); 9] = [
         (Self::BANK, AccountKind::Asset),
         (Self::ERLOESE, AccountKind::Income),
         (Self::MAHNERLOESE, AccountKind::Income),
         (Self::ZINSERTRAG, AccountKind::Income),
         (Self::VERZUGSPAUSCHALEN, AccountKind::Income),
         (Self::EEG_AUFWAND, AccountKind::Expense),
+        (Self::EEG_VAT, AccountKind::Asset),
         (Self::ERSTATTUNG, AccountKind::Liability),
         (Self::ANZAHLUNGEN, AccountKind::Liability),
     ];
@@ -416,6 +420,9 @@ pub struct PostEntry {
     pub entry_type: String,
     /// Signed minor units: positive increases the receivable, negative reduces it.
     pub amount_ct: i64,
+    /// Signed debit to the EEG VAT clearing account, in cents.
+    #[serde(default)]
+    pub eeg_vat_ct: i64,
     /// The idempotency key, ≤ 128 bytes — a CloudEvent id, a bank transaction
     /// id, or a deterministic string (`mahngebuehr:{case}:{stufe}`).
     pub idempotency: String,
@@ -449,6 +456,7 @@ impl PostEntry {
             mp_id: mp_id.into(),
             entry_type: entry_type.into(),
             amount_ct,
+            eeg_vat_ct: 0,
             idempotency: idempotency.into(),
             booking_date,
             value_date: booking_date,
@@ -515,39 +523,53 @@ impl PostEntry {
                 ENTRY_TYPES.join(", ")
             )));
         };
-        if self.amount_ct == 0 {
+        if self.eeg_vat_ct != 0
+            && !matches!(
+                self.entry_type.as_str(),
+                "EEG_GUTSCHRIFT" | "EEG_MARKTPRAEMIE"
+            )
+        {
+            return Err(LedgerError::refused(
+                "an EEG VAT posting requires an EEG receipt".to_owned(),
+            ));
+        }
+        if self.amount_ct == 0 && self.eeg_vat_ct == 0 {
             return Err(LedgerError::refused(format!(
                 "refusing to post a zero-amount entry ({})",
                 self.entry_type
             )));
         }
-        let amount = Eur::from_minor(i128::from(self.amount_ct.unsigned_abs()))
-            .map_err(|e| LedgerError::refused(format!("amount: {e}")))?;
-        let customer_side = if self.amount_ct > 0 {
-            Side::Debit
-        } else {
-            Side::Credit
-        };
-        let kontokorrent = Chart::kontokorrent(&self.mp_id, &self.malo_id);
-        let mut customer = match customer_side {
-            Side::Debit => Posting::debit(kontokorrent.as_str(), amount, EUR),
-            Side::Credit => Posting::credit(kontokorrent.as_str(), amount, EUR),
-        };
-        if let Some(correlation) = &self.correlation {
-            customer = customer.dimension(axis::KORRELATION, correlation.as_str());
-        }
-        if let Some(actor) = &self.actor {
-            customer = customer.dimension(axis::AKTEUR, actor.as_str());
-        }
-        let gl = match customer_side {
-            Side::Debit => Posting::credit(contra, amount, EUR),
-            Side::Credit => Posting::debit(contra, amount, EUR),
-        };
+        let customer = Chart::kontokorrent(&self.mp_id, &self.malo_id);
+        let gross = i128::from(self.amount_ct);
+        let vat = i128::from(self.eeg_vat_ct);
         let mut entry = Entry::new(self.idempotency.as_str(), self.booking_date)
             .value_date(self.value_date)
-            .kind(self.entry_type.as_str())
-            .posting(customer)
-            .posting(gl);
+            .kind(self.entry_type.as_str());
+        for (account, signed) in [
+            (customer.as_str(), gross),
+            (contra, -gross - vat),
+            (Chart::EEG_VAT, vat),
+        ] {
+            if signed == 0 {
+                continue;
+            }
+            let amount = Eur::from_minor(signed.abs())
+                .map_err(|e| LedgerError::refused(format!("amount: {e}")))?;
+            let mut posting = if signed > 0 {
+                Posting::debit(account, amount, EUR)
+            } else {
+                Posting::credit(account, amount, EUR)
+            };
+            if account == customer {
+                if let Some(correlation) = &self.correlation {
+                    posting = posting.dimension(axis::KORRELATION, correlation.as_str());
+                }
+                if let Some(actor) = &self.actor {
+                    posting = posting.dimension(axis::AKTEUR, actor.as_str());
+                }
+            }
+            entry = entry.posting(posting);
+        }
         if let Some(document) = &self.document {
             entry = entry.document(
                 Document::new("beleg", document.as_str())
@@ -1420,16 +1442,27 @@ mod tests {
     #[tokio::test]
     async fn eeg_gutschrift_credits_the_operator() {
         let ledger = test_ledger().await;
-        ledger
-            .post(&post(
-                "EEG_GUTSCHRIFT",
-                -25000,
-                "eeg-1",
-                date!(2026 - 03 - 31),
-            ))
-            .await
-            .expect("eeg");
-        assert_eq!(ledger.balance_ct(LF, MALO).await.unwrap(), -25000);
+        let mut receipt = post("EEG_GUTSCHRIFT", -11900, "eeg-1", date!(2026 - 03 - 31));
+        receipt.eeg_vat_ct = 1900;
+        ledger.post(&receipt).await.expect("credit");
+        let balance = async |account: &str| {
+            ct(ledger
+                .books
+                .balance(account, EUR, &BalanceQuery::all())
+                .await
+                .unwrap()
+                .net())
+        };
+        assert_eq!(ledger.balance_ct(LF, MALO).await.unwrap(), -11900);
+        assert_eq!(balance(Chart::EEG_AUFWAND).await, 10000);
+        assert_eq!(balance(Chart::EEG_VAT).await, 1900);
+        // Equal gross after a change of treatment moves only the two GL accounts.
+        let mut change = post("EEG_GUTSCHRIFT", 0, "eeg-2", date!(2026 - 03 - 31));
+        change.eeg_vat_ct = -1900;
+        ledger.post(&change).await.expect("tax correction");
+        assert_eq!(ledger.balance_ct(LF, MALO).await.unwrap(), -11900);
+        assert_eq!(balance(Chart::EEG_AUFWAND).await, 11900);
+        assert_eq!(balance(Chart::EEG_VAT).await, 0);
     }
 
     #[tokio::test]

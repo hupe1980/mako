@@ -9861,6 +9861,9 @@ export interface Api {
             year: number;
             month: number;
           };
+          query?: {
+            receipt_id?: string;
+          };
         };
         responses: {
           200: {
@@ -29940,6 +29943,14 @@ export interface EinsdSettlementReceipt {
   gutschrift_nummer?: string | null;
   id: string;
   is_correction: boolean;
+  /**
+   * A tax or document evidence code that holds automatic payment.
+   */
+  payout_hold_reason?: string | null;
+  /**
+   * Immutable rated-charge@1 lines issued against this receipt, in booking order.
+   */
+  rated_charges?: unknown[];
   settled_at: Instant;
   settlement_eur?: Decimal | null;
   settlement_model: string;
@@ -29974,8 +29985,7 @@ export interface EinsdCorrectionSettleRequest {
   reason_detail?: string | null;
 }
 /**
- * `explain_settlement`'s answer: the newest receipt for the month and its
- * positions as stored.
+ * The selected monthly receipt and its stored positions.
  */
 export interface EinsdAbrechnungsErklaerung {
   billing_days_fraction?: Decimal | null;
@@ -30099,8 +30109,7 @@ export interface EinsdEinspeiser {
   mastr_akteur_id?: string | null;
   name: string;
   /**
-   * `KLEINUNTERNEHMER` (§ 19 UStG, 0 %) or `REGELBESTEUERUNG`
-   * (§ 12 Abs. 1 UStG, 19 %).
+   * Purchase VAT declaration: `KLEINUNTERNEHMER`, `REGELBESTEUERUNG`, `REVERSE_CHARGE` or `UNDECLARED`.
    */
   ust_status: string;
   zahlungsempfaenger?: string | null;
@@ -30145,9 +30154,8 @@ export interface EinsdUpsertEinspeiser {
   mastr_akteur_id?: string | null;
   name: string;
   /**
-   * Omitted keeps the stored value on an update and defaults to
-   * `REGELBESTEUERUNG` on a create — the § 19 election is a declaration, and
-   * silence is not one.
+   * Omit to keep the declaration. New operators start as `UNDECLARED`.
+   * `REVERSE_CHARGE` holds payment for verified generator and purchaser reseller evidence.
    */
   ust_status?: string | null;
   zahlungsempfaenger?: string | null;
@@ -30857,8 +30865,8 @@ export interface MakodCommandAccepted {
   /**
    * The reference of the message this command filed (`UNH` DE 0062), when
    * the command files one whose reference is fixed at acceptance —
-   * `mabis.summenzeitreihe.uebermitteln`. It is what the counterparty's
-   * answer names, so a caller records it rather than a placeholder.
+   * `mabis.summenzeitreihe.uebermitteln`. The BIKO identifies
+   * the original separately by its point, month and Erstellungszeitpunkt.
    */
   message_ref?: string | null;
   /**
@@ -33791,6 +33799,10 @@ export interface ProcessdOperatorAnswer {
    * `ZF9+<Grund der Privilegierung>` ([`enfg_werte`]).
    */
   enfg?: string | null;
+  /**
+   * Complete commercial QUOTES offer or IFTSTA refusal, from UNH through UNT.
+   */
+  nachricht?: string | null;
   /**
    * Complete Messlokation master data for a 55169/44169 assignment confirmation.
    */

@@ -62,9 +62,20 @@ async fn dispatch(
     let stammdaten = stammdaten(&lb, gueltig_ab)?;
 
     let pid = Pruefidentifikator::new(body.pid).map_err(DispatchError::InvalidPayload)?;
+    let nb = state.own_mp_id(&["NB"], "")?;
+    let transaction = super::vorgangsnummer::neu("T");
+    let reply_pid = mako_gpke::stammdatenaenderung::rueckmeldung_pid_for(body.pid)
+        .ok_or_else(|| DispatchError::InvalidPayload("unknown Änderung PID".into()))?;
+    let reply_key = mako_gpke::utilmd_transaction_key(
+        reply_pid,
+        &nb,
+        body.empfaenger_mp_id.trim(),
+        &transaction,
+    );
     let domain_cmd = mako_gpke::StammdatenCommand::SendAenderung {
+        vorgangsnummer: transaction,
         pid,
-        sender: MarktpartnerCode::new(state.own_mp_id(&["NB"], "")?),
+        sender: MarktpartnerCode::new(nb),
         receiver: MarktpartnerCode::new(body.empfaenger_mp_id.trim()),
         location_id: malo_id.clone(),
         aenderungsdatum: format!(
@@ -103,7 +114,7 @@ async fn dispatch(
         WorkflowId::new(WORKFLOW_NAME, latest_format_version()),
         domain_cmd,
         &[(RUECKMELDUNG_WINDOW_LABEL, due_at)],
-        &[malo_id.as_str()],
+        &[malo_id.as_str(), &reply_key],
     )
     .await?;
     Ok(DispatchOutcome::Spawned { process_id })
@@ -289,6 +300,7 @@ mod tests {
         let out = GpkeStammdatenaenderungWorkflow::handle(
             &StammdatenState::New,
             mako_gpke::StammdatenCommand::SendAenderung {
+                vorgangsnummer: "CHANGE-TX".to_owned(),
                 pid: Pruefidentifikator::new(55_173).expect("pid"),
                 sender: MarktpartnerCode::new("9900259000001"),
                 receiver: MarktpartnerCode::new("9900259000002"),

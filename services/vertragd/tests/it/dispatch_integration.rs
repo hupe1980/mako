@@ -13,6 +13,7 @@
     reason = "a test connects straight to its throwaway container; pool sizing and lifetimes are a deployment concern"
 )]
 
+mod konto;
 mod supply;
 
 use sqlx::PgPool;

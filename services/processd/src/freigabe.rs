@@ -97,6 +97,9 @@ pub struct Freigabe {
     pub id: String,
     /// The market process the decision answers.
     pub process_id: String,
+    /// Business document awaiting this decision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_document: Option<String>,
     /// BDEW Prüfidentifikator of the inbound message.
     pub pid: i32,
     /// The Marktlokation (the location for an ESA order), where there is one.
@@ -127,6 +130,12 @@ pub struct Freigabe {
     /// The same for rejecting — a held E/G Ablehnung is overridden by the
     /// Bestätigung.
     pub fakten_ablehnen: Vec<Fakt>,
+    /// The approval command accepts a separate operator note.
+    #[serde(default)]
+    pub bemerkung_freigeben: bool,
+    /// The refusal command accepts a separate operator note.
+    #[serde(default)]
+    pub bemerkung_ablehnen: bool,
     /// Approving sends a market message.
     pub kann_freigeben: bool,
     /// Rejecting sends a market message.
@@ -142,6 +151,9 @@ pub struct Freigabe {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(extend("format" = "date-time"))]
     pub last_delivery_failure: Option<String>,
+    /// Category of the failed handoff, safe to show alongside its timestamp.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_delivery_failure_reason: Option<crate::pg::approval::DeliveryFailure>,
     /// The business Antwortfrist less an hour of headroom, RFC 3339 in UTC.
     #[schemars(extend("format" = "date-time"))]
     pub expires_at: String,
@@ -201,6 +213,12 @@ fn fakten(pid: i32, command: Option<&str>, frozen: Option<&serde_json::Value>) -
                 bedeutung: bedeutung.to_owned(),
             };
             let (bezeichnung, werte) = match feld {
+                "nachricht"
+                    if command == mako_markt::commands::WIM_PREISANFRAGE_ANFRAGE_ABLEHNEN =>
+                {
+                    ("IFTSTA", Vec::new())
+                }
+                "nachricht" => ("QUOTES", Vec::new()),
                 "versorgungsart" => (
                     "Versorgungsart (SG10 CCI+Z36)",
                     vec![
@@ -324,8 +342,7 @@ impl Freigabe {
     /// Steuerungsauftrag and the REQOTE Preisanfrage freeze only what the
     /// answer is *addressed* by (`melo_id`, `tx_id`) so it can be dispatched
     /// at all. A held answer is one whose frozen body carries the decision —
-    /// its Antwortcode, or the Begründung of a refusal that has no code (the
-    /// ESA Werteanfrage, `reason`).
+    /// its Antwortcode or a reason where the command carries one.
     #[must_use]
     pub fn art_von(entry: &ApprovalQueueEntry) -> FreigabeArt {
         match &entry.answer_payload {
@@ -363,6 +380,7 @@ impl Freigabe {
             id: entry.id.to_string(),
             process_id: entry.process_id.to_string(),
             pid: entry.pid,
+            request_document: entry.request_document.clone(),
             malo_id: entry.malo_id.clone(),
             marktrolle: entry.marktrolle.clone(),
             grund: entry.reason.clone(),
@@ -383,6 +401,11 @@ impl Freigabe {
                 entry.reject_command.as_deref(),
                 entry.reject_payload.as_ref(),
             ),
+            bemerkung_freigeben: approve_command.is_some_and(crate::pg::approval::accepts_note),
+            bemerkung_ablehnen: entry
+                .reject_command
+                .as_deref()
+                .is_some_and(crate::pg::approval::accepts_note),
             kann_freigeben: approve_command.is_some(),
             kann_ablehnen: entry.reject_command.is_some(),
             pending_delivery: entry.dispatch_due_at.map(|_| {
@@ -394,6 +417,7 @@ impl Freigabe {
             }),
             notice_deadline: entry.followup_deadline.map(rfc3339),
             last_delivery_failure: entry.last_dispatch_failure.map(rfc3339),
+            last_delivery_failure_reason: entry.last_dispatch_failure_reason,
             status: entry.status,
             expires_at: rfc3339(entry.expires_at),
             created_at: rfc3339(entry.created_at),

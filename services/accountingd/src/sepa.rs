@@ -365,7 +365,8 @@ pub struct Pain008Run {
 }
 
 /// Summary of one `PmtInf` block inside a [`Pain008Run`].
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Pain008GroupInfo {
     /// Scheme of the block: `"CORE"` or `"B2B"`. One `PmtInf` carries exactly
     /// one, because the two are different rulebooks with different refund rights.

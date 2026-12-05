@@ -202,7 +202,7 @@ impl NetzbilanzConfig {
                      Summenzeitreihe aggregates is read from edmd, so the filing cannot be \
                      built without it",
                 )
-                .bereich(mako_service::befund::Bereich::Erreichbarkeit),
+                .bereich(mako_service::findings::Bereich::Erreichbarkeit),
             );
         }
         out
@@ -237,7 +237,7 @@ impl NetzbilanzConfig {
         vec![
             befund
                 .quelle(quelle)
-                .bereich(mako_service::befund::Bereich::Konfiguration),
+                .bereich(mako_service::findings::Bereich::Konfiguration),
         ]
     }
 
@@ -248,8 +248,8 @@ impl NetzbilanzConfig {
     /// Every blocking finding.
     pub fn check_mabis(
         &self,
-    ) -> Result<Vec<mako_service::Befund>, mako_service::befund::Verweigerung> {
-        mako_service::befund::als_ergebnis(self.mabis_befunde())
+    ) -> Result<Vec<mako_service::Befund>, mako_service::findings::Verweigerung> {
+        mako_service::findings::als_ergebnis(self.mabis_befunde())
     }
 
     /// Whether `[mcp]` carries a usable API key — primary or named.

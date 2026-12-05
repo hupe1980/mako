@@ -729,26 +729,23 @@ pub async fn post_compute(
         .await
         .map_err(ApiError::Internal)?;
 
-    let ce = mako_service::CloudEvent::new(
+    let ce = mako_service::CloudEvent::typed(
         mako_service::source("netzbilanzd", &cfg.tenant),
-        mako_events::netzbilanz::KOSTENBLATT_COMPUTED,
         activation_id.to_string(),
-        serde_json::json!({
-            "record_id": record_id,
-            "activation_id": activation_id,
-            "tr_id": req.tr_id,
-            "malo_id": req.malo_id,
-            "period_year": req.period_year,
-            "period_month": req.period_month,
-            "dispatch_kwh": dispatch_kwh.to_string(),
-            "einsatzkosten_eur": einsatzkosten.to_string(),
-            "dispatch_source": source,
-            // How much of the activation window the series spanned. A
-            // figure summed from half a window is short by half, and the
-            // kWh alone cannot say so.
-            "coverage_pct": coverage_pct.map(|p| p.to_string()),
-        }),
-    );
+        &crate::events::CostSheetComputed {
+            record_id: record_id.to_string(),
+            activation_id: activation_id.to_string(),
+            tr_id: req.tr_id.to_string(),
+            malo_id: req.malo_id.to_string(),
+            period_year: req.period_year,
+            period_month: req.period_month,
+            dispatch_kwh: dispatch_kwh.to_string(),
+            einsatzkosten_eur: einsatzkosten.to_string(),
+            dispatch_source: source.to_string(),
+            coverage_pct: coverage_pct.map(|p| p.to_string()),
+        },
+    )
+    .map_err(ApiError::internal)?;
     mako_service::outbox::enqueue(&mut tx, &ce)
         .await
         .map_err(ApiError::from)?;

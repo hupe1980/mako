@@ -1067,7 +1067,7 @@ pub struct SettleInput {
     /// (§19 Kleinunternehmer `E`/0 % vs. Regelbesteuerung `S`/19 %). Read from
     /// `einspeiser.ust_status`: the § 19 election is made by the person, so it is
     /// never per plant and never inferred from plant size.
-    pub vat_status: eeg_billing::ust::VatStatus,
+    pub vat_status: Result<eeg_billing::ust::VatStatus, &'static str>,
     /// Whether the plant is registered in MaStR (Marktstammdatenregister).
     ///
     /// - `false` + EEG 2023  → Pflichtzahlung €10/kW/month (§52 Abs. 1 Nr. 11 EEG 2023)
@@ -1201,9 +1201,12 @@ pub struct SettleResult {
     pub einspeisemenge_kwh: Option<Decimal>,
     pub settlement_eur: Option<Decimal>,
     pub status: String,
-    /// §14 UStG Gutschrift number (present only for a billable settlement).
+    /// A calculated entitlement whose tax or document evidence needs review before payout.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub payout_hold_reason: Option<&'static str>,
+    /// Number of the electricity purchase document.
     pub gutschrift_nummer: Option<String>,
-    /// USt shown on the Gutschrift (0 for §12 Abs. 3 / §19).
+    /// VAT on the electricity purchase document, zero for a § 19 UStG exemption.
     pub gutschrift_steuer_eur: Option<Decimal>,
     /// Brutto (net + USt) on the Gutschrift.
     pub gutschrift_brutto_eur: Option<Decimal>,
@@ -2058,9 +2061,7 @@ pub fn build_settle_input(
         _ => anlage.wind_korrekturfaktor,
     };
 
-    // The Umsatzsteuerstatus is the operator's declared status. An unknown token
-    // aborts the settlement rather than falling back to a plant-shaped guess.
-    let vat_status = einspeiser.vat_status()?;
+    let vat_status = einspeiser.vat_status();
 
     Ok(SettleInput {
         tr_id: anlage.tr_id.clone(),
@@ -2245,27 +2246,10 @@ async fn refresh_cumulative_counters(
     Ok(())
 }
 
-/// Run the settlement calculation and persist the result.
-///
-/// Delegates all formula logic to the [`eeg_billing`] crate.
-///
-/// ## §52 EEG 2023 Pflichtzahlungen
-///
-/// The violations arrive on the input, derived by [`crate::sect52`]. For a plant
-/// under the pre-2023 regime they are discarded: there the breach reduces the
-/// Vergütung itself (`SanktionAlt`) and no separate Pflichtzahlung exists.
-///
-/// ## §25/§26 billing_days_fraction
-///
-/// When the plant was commissioned in the current billing month, the settlement
-/// is prorated to the days with entitlement (commissioning day to end of month).
-/// Assemble the §14 UStG Gutschrift for a billable EEG settlement.
-///
-/// Returns `(rechnung_json, gutschrift_nummer, steuer_eur, brutto_eur)`. All `None`
-/// when document assembly fails — the failure is logged and the settlement is stored
-/// without a document rather than blocked, because the payout obligation still exists.
+/// Build the purchase document and its VAT and gross totals. A missing document holds the payout.
 fn build_gutschrift(
     input: &SettleInput,
+    vat: eeg_billing::ust::VatStatus,
     output: &eeg_billing::SettleOutput,
 ) -> (
     Option<serde_json::Value>,
@@ -2276,12 +2260,6 @@ fn build_gutschrift(
     use eeg_billing::gutschrift::{GutschriftHeader, settlement_to_gutschrift_with_document};
 
     let (year, month) = (input.billing_year, input.billing_month);
-    // The feed-in Gutschrift VAT is the operator's declared status (§19
-    // Kleinunternehmer `E`/0 % or Regelbesteuerung `S`/19 %) — masterdata, not a
-    // guess from plant size. §12 Abs. 3 UStG is a hardware-supply rate and never
-    // applies to the feed-in.
-    let vat = input.vat_status;
-
     let nummer = format!("GS-EEG-{}-{year:04}-{month:02}", input.tr_id);
     // The settled month, first to last day. A month the calendar does not have
     // leaves the period off rather than inventing one.
@@ -2312,17 +2290,7 @@ fn build_gutschrift(
 
     match settlement_to_gutschrift_with_document(output, vat, &header) {
         Ok((rechnung, doc)) => {
-            // The outbound gate. `eeg-billing` checks its own emissions in
-            // tests, but this Gutschrift is assembled from a settlement run's
-            // runtime values — the entitlement, the VAT status, the levy
-            // layers — and no fixture covers the arithmetic for arbitrary
-            // amounts. It is the document the Anlagenbetreiber is paid against.
-            //
-            // A non-conformant one is dropped rather than stored, which is the
-            // same degradation this function already applies to an assembly
-            // failure: the settlement is recorded, the document is not, and the
-            // warning names what to fix. Storing one whose totals disagree
-            // would put a defective payment document into the record instead.
+            // The posted gross and its VAT must come from the same validated document.
             if let Err(e) = mako_markt::bo4e::ensure_conformant(&rechnung) {
                 tracing::warn!(
                     tr_id = %input.tr_id, error = %e,
@@ -2359,6 +2327,7 @@ struct ReceiptRow<'a> {
     einspeisemenge_kwh: Option<Decimal>,
     settlement_eur: Option<Decimal>,
     status: &'a str,
+    payout_hold_reason: Option<&'static str>,
     pflichtzahlung_eur: Option<Decimal>,
     faelligkeitsdatum: Option<Date>,
     verlaengerungsanspruch_qh: i64,
@@ -2448,9 +2417,9 @@ async fn persist_receipt(
                pflichtzahlung_eur, faelligkeitsdatum,
                verlaengerungsanspruch_qh, billing_days_fraction, positions_json,
                is_correction, correction_of, correction_reason,
-               rechnung_json, gutschrift_nummer, marktwert_vorlaeufig, policy_json)
+               rechnung_json, gutschrift_nummer, marktwert_vorlaeufig, policy_json, payout_hold_reason)
           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
-                  $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+                  $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
           ON CONFLICT (tr_id, tenant, billing_year, billing_month) WHERE is_correction = false DO UPDATE
           SET settlement_model          = EXCLUDED.settlement_model,
               einspeisemenge_kwh        = EXCLUDED.einspeisemenge_kwh,
@@ -2468,6 +2437,7 @@ async fn persist_receipt(
               rechnung_json             = EXCLUDED.rechnung_json,
               gutschrift_nummer         = EXCLUDED.gutschrift_nummer,
               policy_json               = EXCLUDED.policy_json,
+              payout_hold_reason        = EXCLUDED.payout_hold_reason,
               settled_at                = now()
           RETURNING id, ketten_folge",
     )
@@ -2492,6 +2462,7 @@ async fn persist_receipt(
     .bind(row.gutschrift_nummer.clone())
     .bind(row.marktwert_vorlaeufig)
     .bind(row.policy_json.clone())
+    .bind(row.payout_hold_reason)
     .fetch_one(&mut *conn)
     .await
     .context("persist settlement")?;
@@ -2775,6 +2746,7 @@ pub async fn run_settlement(
                 einspeisemenge_kwh: input.einspeisemenge_kwh,
                 settlement_eur: Some(Decimal::ZERO),
                 status: STATUS,
+                payout_hold_reason: None,
                 pflichtzahlung_eur: None,
                 faelligkeitsdatum: None,
                 verlaengerungsanspruch_qh: 0,
@@ -2800,6 +2772,7 @@ pub async fn run_settlement(
             einspeisemenge_kwh: input.einspeisemenge_kwh,
             settlement_eur: Some(Decimal::ZERO),
             status: STATUS.to_owned(),
+            payout_hold_reason: None,
             // Förderung ended → nothing to bill, so no Gutschrift is issued.
             gutschrift_nummer: None,
             gutschrift_steuer_eur: None,
@@ -3292,24 +3265,45 @@ pub async fn run_settlement(
     )
     .ok();
 
-    // ── §14 UStG Gutschrift (Gutschriftverfahren) ───────────────────────────────
-    // For a billable settlement the NB *issues* the settlement document to the
-    // Anlagenbetreiber. The amount alone is not a legal document — VAT law requires
-    // a Gutschrift with the per-rate breakdown. We build it here so the ledger and
-    // the SEPA payout downstream reference an actual document, and persist it in
-    // `rechnung_json`.
-    //
-    // The gate is whether there is a payment to document, not the status: a §52
-    // Abs. 2 EEG 2021 plant is paid the Monatsmarktwert and a §52 Abs. 3 one 80 %
-    // of its ordinary Vergütung, both under `Sanctioned`, and both are turnover
-    // that needs its §14 UStG document. `NoData` and `PriceMissing` have no
-    // amount at all and issue none.
+    let payable = !gehalten && settlement_eur.is_some_and(|e| !e.is_zero());
+    let premium = crate::models::ist_marktpraemie(&input.settlement_model);
+    let purchase = matches!(
+        input.settlement_model.as_str(),
+        VERGUETUNG | AUSFALLVERGUETUNG | crate::models::POST_EEG_SPOT
+    );
+    let compensation = input.einspeisemanagement_kwh.is_some_and(|v| !v.is_zero());
     let (rechnung_json, gutschrift_nummer, gutschrift_steuer_eur, gutschrift_brutto_eur) =
-        if !gehalten && output.settlement_eur.is_some_and(|e| e > Decimal::ZERO) {
-            build_gutschrift(&input, &output)
+        if payable
+            && purchase
+            && !compensation
+            && let Ok(vat) = input.vat_status
+        {
+            build_gutschrift(&input, vat, &output)
         } else {
             (None, None, None, None)
         };
+    // BMF UStAE 2.5(4), (5), (18), pp. 51–55: a power purchase and a market
+    // premium have different VAT treatment; a mixed entitlement needs evidence per part.
+    let payout_hold_reason = if payable && (compensation || !(purchase || premium)) {
+        Some("component_tax_review")
+    } else if payable
+        && purchase
+        && let Err(reason) = input.vat_status
+    {
+        Some(reason)
+    } else if payable
+        && purchase
+        && gutschrift_brutto_eur
+            .zip(gutschrift_steuer_eur)
+            .is_none_or(|(gross, tax)| {
+                Some(gross - tax)
+                    != settlement_eur.map(|net| billing::Rounding::HalfAwayFromZero.round(net, 2))
+            })
+    {
+        Some("self_billing_document_invalid")
+    } else {
+        None
+    };
 
     let Persisted { id, ketten_folge } = persist_receipt(
         &mut *conn,
@@ -3318,6 +3312,7 @@ pub async fn run_settlement(
             einspeisemenge_kwh: effective_kwh.or(input.einspeisemenge_kwh),
             settlement_eur,
             status,
+            payout_hold_reason,
             pflichtzahlung_eur,
             faelligkeitsdatum,
             verlaengerungsanspruch_qh,
@@ -3381,14 +3376,15 @@ pub async fn run_settlement(
             let verguetung = settlement_eur
                 .filter(|_| {
                     !gehalten
+                        && payout_hold_reason.is_none()
                         && output.status == SettlementStatus::Calculated
                         && ist_sect19_abs1_anspruch(&input.settlement_model)
                 })
-                .map(|eur| eeg_billing::RoundMoney::round_kfm(&eur, 2));
+                .map(|eur| billing::Rounding::HalfAwayFromZero.round(eur, 2));
             record_sect52_monat(
                 &mut *conn,
                 &input,
-                eeg_billing::RoundMoney::round_kfm(&kumuliert, 2),
+                billing::Rounding::HalfAwayFromZero.round(kumuliert, 2),
                 verguetung,
             )
             .await?
@@ -3468,6 +3464,7 @@ pub async fn run_settlement(
         einspeisemenge_kwh: effective_kwh.or(input.einspeisemenge_kwh),
         settlement_eur,
         status: status.to_owned(),
+        payout_hold_reason,
         gutschrift_nummer,
         gutschrift_steuer_eur,
         gutschrift_brutto_eur,
@@ -3602,8 +3599,8 @@ pub fn receipt_status(status: eeg_billing::SettlementStatus) -> &'static str {
 }
 
 /// Statuses of a receipt that represent a settlement actually having happened
-/// — each states the period's amount, a zero included, and each is announced
-/// to accountingd (`handlers::enqueue_settlement_ce`).
+/// — each states the period's entitlement, including a legal zero. A payout
+/// hold keeps the calculated amount in the receipt until its evidence is available.
 ///
 /// `price_missing` and `no_data` are the opposite: they record that the run
 /// found nothing to settle with. Treating them as settled meant a plant settled
@@ -3909,6 +3906,9 @@ pub struct SettlementReceipt {
     /// Why a settlement that paid nothing did not — the developer text beside
     /// `status`.
     pub error_detail: Option<String>,
+    /// A tax or document evidence code that holds automatic payment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payout_hold_reason: Option<String>,
     /// § 26 Abs. 1 EEG 2023: the payment's due date.
     #[schemars(with = "Option<String>", extend("format" = "date"))]
     #[schema(value_type = Option<String>, format = Date)]
@@ -3923,6 +3923,9 @@ pub struct SettlementReceipt {
     #[schema(value_type = Option<String>, format = Uuid)]
     pub correction_of: Option<Uuid>,
     pub correction_reason: Option<String>,
+    /// Immutable rated-charge@1 lines issued against this receipt, in booking order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rated_charges: Vec<serde_json::Value>,
 }
 
 pub async fn list_settlement_receipts(
@@ -3939,9 +3942,13 @@ pub async fn list_settlement_receipts(
     // combinations without concatenating SQL.
     sqlx::query_as::<_, SettlementReceipt>(
         r"SELECT id, tr_id, billing_year, billing_month, settlement_model,
-                 einspeisemenge_kwh, settlement_eur, status, error_detail, faelligkeitsdatum,
-                 settled_at, gutschrift_nummer, is_correction, correction_of, correction_reason
-          FROM settlement_receipts
+                 einspeisemenge_kwh, settlement_eur, status, error_detail, payout_hold_reason, faelligkeitsdatum,
+                 settled_at, gutschrift_nummer, is_correction, correction_of, correction_reason,
+                 ARRAY(SELECT d.doc FROM feed_in_ratings r,
+                                  jsonb_array_elements(r.documents) WITH ORDINALITY AS d(doc, ord)
+                       WHERE r.tenant = s.tenant AND r.receipt_id = s.id
+                       ORDER BY r.receipt_sequence, d.ord) AS rated_charges
+          FROM settlement_receipts s
           WHERE tr_id = $1 AND tenant = $2
             AND ($3::smallint IS NULL OR billing_year  = $3)
             AND ($4::smallint IS NULL OR billing_month = $4)

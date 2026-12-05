@@ -41,7 +41,7 @@ fn production_sources() -> Vec<(String, String)> {
 /// No `/api/v1` route is mounted with a plain `.route(…)`, so none can be
 /// missing from the document. `GET /api/v1/openapi.json` itself is
 /// `mako_service::openapi::serve`'s, `GET /api/v1/policy`
-/// `mako_service::einrichtung::router`'s, and `/api/v1/iceberg` meterstore's
+/// `mako_service::setup::router`'s, and `/api/v1/iceberg` meterstore's
 /// nested catalog facade.
 #[test]
 fn no_api_route_bypasses_the_openapi_router() {

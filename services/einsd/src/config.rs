@@ -264,7 +264,7 @@ impl EinsdConfig {
     /// Every finding that keeps einsd from running as documented: a removed
     /// key, or a posture that serves payment obligations unauthenticated.
     pub fn validate(&self) -> Vec<mako_service::Befund> {
-        use mako_service::befund::{Befund, Bereich};
+        use mako_service::findings::{Befund, Bereich};
         let mut out = Vec::new();
         if let Some(old) = &self.beihilfevorbehalt.politik {
             out.push(

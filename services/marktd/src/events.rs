@@ -4,6 +4,8 @@ use mako_service::CloudEvent;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub(crate) mod records;
+
 pub type InboundMakoEvent = CloudEvent<EngineExtensions>;
 pub type MarktEvent = CloudEvent<MarketExtensions>;
 
@@ -54,6 +56,26 @@ pub struct MarketExtensions {
     pub traceparent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tracestate: Option<String>,
+}
+
+pub(crate) fn typed_market_event<P: mako_service::EventPayload>(
+    tenant: &str,
+    subject: impl Into<String>,
+    payload: &P,
+    extensions: MarketExtensions,
+) -> Result<MarktEvent, serde_json::Error> {
+    let mut event = markt_event(
+        tenant,
+        P::TYPE,
+        subject,
+        serde_json::to_value(payload)?,
+        extensions,
+    );
+    event.dataschema = Some(P::DATASCHEMA.map_or_else(
+        || mako_service::cloudevent::schema_url(P::TYPE),
+        str::to_owned,
+    ));
+    Ok(event)
 }
 
 /// Build a market publication. Explicit Sparte has priority over the payload.
@@ -186,7 +208,7 @@ fn stricter(local: Option<String>, upstream: Option<String>, levels: &[&str]) ->
 fn marktrole_from_workflow(workflow_name: Option<&str>) -> Option<String> {
     let name = workflow_name.filter(|s| !s.is_empty())?;
     let role = if name.ends_with("-lf") || name.contains("-lf-") {
-        // "-lf" suffix:  gpke-sperrung-lf, geli-gas-stornierung-lf, …
+        // "-lf" suffix:  gpke-sperrung-lf, geli-gas-sperrung-lf, …
         // "-lf-" infix:  gpke-lf-anmeldung, gpke-lf-abmeldung, …
         "LF"
     } else if name.starts_with("wim-") {
@@ -343,7 +365,7 @@ mod tests {
             Some("LF".into())
         );
         assert_eq!(
-            marktrole_from_workflow(Some("geli-gas-stornierung-lf")),
+            marktrole_from_workflow(Some("geli-gas-sperrung-lf")),
             Some("LF".into())
         );
         assert_eq!(

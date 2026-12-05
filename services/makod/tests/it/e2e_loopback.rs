@@ -23,7 +23,7 @@ pub(super) fn viu_registry() -> makod::party_registry::MpIdRegistry {
     hosted_registry(OWN_NB, OWN_LF)
 }
 
-fn hosted_registry(nb: &str, lf: &str) -> makod::party_registry::MpIdRegistry {
+pub(super) fn hosted_registry(nb: &str, lf: &str) -> makod::party_registry::MpIdRegistry {
     use makod::config::PartyConfig;
     makod::party_registry::MpIdRegistry::from_config(&[
         PartyConfig {
@@ -59,6 +59,7 @@ pub(super) fn local_sender(
     let mut pid_router = mako_engine::pid_router::PidRouter::new();
     // 55001 — Anmeldung Lieferbeginn (LF → NB), spawn-capable on the NB side.
     pid_router.register(55001, "gpke-supplier-change");
+    pid_router.register(44007, mako_geli_gas::WORKFLOW_NAME);
     pid_router.register(55002, "gpke-lf-anmeldung");
     pid_router.register(55037, "gpke-zuordnungsmeldung");
     pid_router.register(55240, mako_emob::EmobZuordnungsendeWorkflow::WORKFLOW_NAME);
@@ -288,6 +289,7 @@ async fn a_local_lieferbeginn_confirmation_requires_its_matching_recipient_commi
     payload["sender"] = nb.into();
     payload["receiver"] = lf.into();
     payload["malo"] = malo.into();
+    payload["referenz_vorgangsnummer"] = "SUPPLIER-TX".into();
     let mut msg = support::outbox_message("UTILMD", lf, payload);
     msg.tenant_id = tenant;
     msg.workflow_name = "gpke-supplier-change".into();
@@ -305,7 +307,7 @@ async fn a_local_lieferbeginn_confirmation_requires_its_matching_recipient_commi
         .as_process_registry()
         .register_correlated(
             tenant,
-            malo,
+            &mako_gpke::utilmd_transaction_key(55_001, lf, nb, "SUPPLIER-TX"),
             process,
             ProcessIdentity::new(
                 process,

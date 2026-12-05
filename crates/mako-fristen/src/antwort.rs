@@ -279,9 +279,8 @@ pub const ERSTEINBAU_ANTWORT_WERKTAGE: u32 = 3;
 /// The MSB's window to answer an Anfrage einer Konfiguration with a QUOTES
 /// Angebot or an IFTSTA Ablehnung, in Werktage (GPKE Teil 3 SD Prozessschritt 2).
 ///
-/// **Not a WiM Preisanfrage window.** REQOTE 35004 opens the GPKE Teil 3
-/// Konfigurationsprozess, where the MSB answers in two Werktagen; folding it
-/// into the WiM family gave it five and hid three days of breach.
+/// REQOTE 35004 opens the GPKE Teil 3 Konfigurationsprozess. Applying the
+/// five-Werktag WiM window would postpone its deadline by three Werktage.
 pub const KONFIGURATIONSANGEBOT_WERKTAGE: u32 = 2;
 
 /// The Neuanlage answer window, in Werktage after the ÜT.
@@ -1173,7 +1172,8 @@ pub const WIM: &[AntwortObligation] = &[
         trigger_pid: 35_005,
         name: "Anfrage Angebot Änderung Technik (REQOTE)",
         answered_by: "MSB",
-        antwort_pids: (15_005, 15_005),
+        // IFTSTA AHB 2.1 ch. 6.8 pp. 36–38, E_0278 (NB) or E_0281 (LF).
+        antwort_pids: (15_005, 21_033),
         ebd: None,
         frist: FristShape::EndOfWerktag(TECHNIKAENDERUNG_ANGEBOT_WERKTAGE),
         family: Family::Wim,
@@ -1217,21 +1217,9 @@ pub const WIM: &[AntwortObligation] = &[
         trigger_pid: ESA_WERTEANFRAGE_PID,
         name: "Anfrage von Werten (ESA)",
         answered_by: "MSB",
-        // One PID carries both the Angebot and the Ablehnung, and what tells
-        // them apart is the **prices**: `SG31 PRI` is Muss inside the
-        // `SG27 LIN` block of a priced offer, and a 15003 that prices nothing
-        // is the MSB declining. Never the Bindungsfrist — QUOTES AHB 1.1a Kap. 4.3
-        // makes `DTM+273` Muss on the only 15003 use case it publishes, so a
-        // refusal carries one too.
-        antwort_pids: (15_003, 15_003),
-        // The MSB's own tree here is `E_0252` („Anfrage prüfen"), but its codes
-        // never reach the wire: the QUOTES 15003 has **no `AJT` segment at
-        // all**, so the priced offer is the agreement and a refusal states its
-        // grounds in `FTX+ACB`. (`E_0253` is a different tree on the other side
-        // of the relationship — the *ESA's* look at the offer — and the EBD
-        // publishes it without a diagram: „derzeit ist für diese Entscheidung
-        // kein Entscheidungsbaum notwendig, da keine Antwort gegeben wird".)
-        ebd: None,
+        // QUOTES AHB 1.1a ch. 4.3 pp. 15–19; IFTSTA AHB 2.1 ch. 6.8 pp. 36–38.
+        antwort_pids: (15_003, 21_033),
+        ebd: Some("E_0252"),
         frist: FristShape::EndOfWerktag(ESA_ANGEBOT_WERKTAGE),
         family: Family::Wim,
         source: "WiM Strom Teil 2 Kap. 4.1.2 Nr. 2 — 5 Werktage",
@@ -2178,8 +2166,8 @@ mod tests {
     fn the_esa_werteanfrage_has_its_own_window_and_is_not_a_preisanfrage() {
         let o = antwort_obligation(ESA_WERTEANFRAGE_PID).expect("published in WiM Teil 2");
         assert_eq!(o.frist, FristShape::EndOfWerktag(ESA_ANGEBOT_WERKTAGE));
-        assert_eq!(o.antwort_pids, (15_003, 15_003));
-        assert_eq!(o.ebd, None, "E_0253 is published without a tree");
+        assert_eq!(o.antwort_pids, (15_003, 21_033));
+        assert_eq!(o.ebd, Some("E_0252"));
         // Its window comes from Teil 2, not from the Teil 1 Preisanfrage
         // chapters — two processes may share a *length* (35002 is also 5 WT)
         // without sharing an obligation.
@@ -2243,6 +2231,17 @@ mod tests {
             Some(FristShape::EndOfWerktag(5)),
             "35005 asks for an Angebot — 5 WT (AWH Änderung der Technik Kap. 2.1.2 Nr. 2), not the Beauftragung's 10"
         );
+        for (request, offer) in [
+            (35_002, 15_002),
+            (35_003, 15_003),
+            (35_004, 15_004),
+            (35_005, 15_005),
+        ] {
+            assert_eq!(
+                antwort_obligation(request).unwrap().antwort_pids,
+                (offer, 21_033)
+            );
+        }
         // 35004 opens the GPKE Teil 3 Konfigurationsprozess, so it lives in
         // the GPKE table with **2** Werktage — not in the WiM family at five.
         let o = antwort_obligation(35_004).expect("published");

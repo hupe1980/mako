@@ -5,11 +5,11 @@ template = "home.html"
 
 [extra]
 translated_from = "templates/index.html"
-source_sha256 = "5a00a323a55fe0cfbb49b2070a5d948b1fa95e796d71d900cc75d502ef5a294d"
+source_sha256 = "0c3b69a5b8dc59bca66cb49a9715b0772c111accd580f56e7aacf94d806b84d6"
 
 eyebrow = "Rust · MIT oder Apache-2.0 · BDEW EDI@Energy"
 hero_title = "Marktkommunikation und Abrechnung<br>für Strom und Gas."
-hero_sub = """Prüfe eine EDIFACT-Nachricht gegen ihr BDEW-Profil. Verfolge einen Lieferantenwechsel von der Anmeldung bis zur Antwort. Im Desk siehst du, welche Regel einen Befund auslöst, und entscheidest, ob du die vorgeschlagene Antwort sendest."""
+hero_sub = """Prüfe eine EDIFACT-Nachricht gegen ihr BDEW-Profil. Verfolge einen Lieferantenwechsel von der Anmeldung bis zur automatischen Bestätigung. Braucht ein Fall deine Entscheidung, siehst du im Desk den Befund und die zugehörige Regel."""
 
 scope_label = "Umfang"
 scope_note = """Welche Prüfidentifikatoren ein Workflow verarbeitet, zeigt dir die [PID-Referenz](@/docs/regulatory/pid-reference.md). Die aktuellen Zahlen findest du auf der [englischen Startseite](@/_index.md)."""
@@ -79,9 +79,7 @@ link = "edmd · makod →"
 [[extra.roles]]
 abbr = "ESA"
 name = "Energieserviceanbieter"
-text = """Bestellt Messwerte über die Wertebestellung nach § 34 MsbG, bietet eigene \
-Messprodukte an und rechnet die Leistung gegen das Angebot ab, das das Gegenüber angenommen \
-hat."""
+text = """Fragt beim Messstellenbetreiber ein Angebot an, bestellt die Messwerte und prüft die Rechnung anhand des angenommenen Angebots."""
 path = "@/docs/services/makod.md"
 lang = "en"
 link = "makod — ESA-Nachrichten →"

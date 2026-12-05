@@ -9,7 +9,7 @@ dynamic tariffs, Abschläge and Storno. Pure and synchronous, with no rate
 hard-coded and money in fixed-point `Amount`, never `f64`; a missing input is a
 refusal, never a zero. Payments, ledger and dunning are the caller's.
 
-`Product::rate` returns a `RatedPeriod`. Inspect the unrounded positions and their evidence digests with `charges()`, then call `into_invoice()` to settle VAT, advances and the gross minimum. The net amount retains its full decimal precision until settlement.
+`Product::rate` returns a `RatedPeriod`. Inspect the unrounded positions and their evidence digests with `charges()`, then call `into_invoice()` to settle VAT, advances and the gross minimum. Calendar proration preserves exact terminating amounts and rounds recurring fractions once at decimal working precision. A nonzero share below the supported range is refused.
 
 `BillingPosition::debit` and `credit` return an error if the exact product of quantity and unit price exceeds decimal precision.
 
@@ -61,7 +61,7 @@ a key it does not define; `build_engine()` routes it to its providers.
 | `WAERME` | `HeatProvider` | AVBFernwärmeV § 24 Preisgleitklausel, CO2KostAufG, § 14 WPG |
 | `WASSER` | `WaterProvider` | Trinkwasser 7 % USt, gesplittete Abwassergebühr |
 | `SOLAR` | `SolarProvider` | § 42a Abs. 4 EnWG Mieterstrom-Preisdeckel, § 42b EnWG GGV, § 9 Abs. 1 Nr. 3 StromStG |
-| `EEG` | `EegProvider` | LF-side Gutschrift; delegates to `eeg-billing` with feature `eeg` |
+| `EEG` | `EegProvider` | Supplier-side feed-in credit at the configured rate |
 | `EINSPEISUNG` | `EinspeisungProvider` | Direktvermarktung: Marktwert minus Gebühr |
 | `HEMS`, `EMOBILITY`, `ENERGIEDIENSTLEISTUNG` | `HemsProvider`, `EmobilityProvider`, `ServiceProvider` | subscriptions, sessions, per-event fees |
 | `SHARING` | `ElectricityProvider` + `EnergyShareProvider` | § 42c EnWG sharing credit on the shared allocation |
@@ -76,7 +76,6 @@ states no Umsatzsteuer.
 
 | Feature | Enables |
 |---|---|
-| `eeg` | `EegProvider` delegates to `eeg_billing::calculate_settlement` |
 | `bo4e` | `Invoice::to_rechnung()` / `to_rechnung_json()` |
 | `en16931` | `Invoice::to_en16931(&profile, seller, buyer)`, the semantic model `en16931-formats` renders |
 

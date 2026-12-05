@@ -18,7 +18,7 @@ const SOURCES: &[(&str, &str)] = &[
 /// No `/api/v1` route is mounted with a plain `.route(…)`, so none can be
 /// missing from the document. `GET /api/v1/openapi.json` itself is
 /// `mako_service::openapi::serve`'s, `GET /api/v1/policy`
-/// `mako_service::einrichtung::router`'s, and `/api/v1/oversight` agentplane's,
+/// `mako_service::setup::router`'s, and `/api/v1/oversight` agentplane's,
 /// nested under `plane::oversight::MOUNT` and described by agentplane's own
 /// document.
 #[test]

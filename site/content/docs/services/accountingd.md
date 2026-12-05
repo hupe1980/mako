@@ -51,7 +51,7 @@ graph TB
 
 ## Ledger
 
-accountingd opens a `doubleentry/3` ledger in its database's `ledger` schema. An incompatible header stops startup and preserves the journal. The [`doubleentry` crate](https://github.com/hupe1980/doubleentry) provides balanced entries, an append-only RFC 6962 SHA-256 Merkle log with `O(log n)`
+accountingd opens a `doubleentry/4` ledger in its database's `ledger` schema. An incompatible header stops startup and preserves the journal. The [`doubleentry` crate](https://github.com/hupe1980/doubleentry) provides balanced entries, an append-only RFC 6962 SHA-256 Merkle log with `O(log n)`
 proofs, monthly periods from 2015-01 sealed in order, open-item clearing, and
 triggers that refuse every change to the log. accountingd owns the chart of
 accounts
@@ -938,6 +938,8 @@ Revoke a mandate (§ 58 ZAG) with `DELETE /api/v1/sepa/mandates/{mandate_id}`.
 
 ### pain.001 — EEG payout (§ 25 EEG 2023)
 
+The webhook accepts EEG receipts from `urn:mako:einsd:tenant:{tenant}`. A different source returns `403 eeg_source_mismatch`. A malformed amount returns `422` before accountingd opens the plant account. Reusing an event ID with a changed receipt returns `409`.
+
 **The Netzbetreiber pays, the Anlagenbetreiber is paid.** § 19 Abs. 1 EEG 2023:
 Betreiber von Anlagen „haben für den in diesen Anlagen erzeugten Strom gegen den
 Netzbetreiber einen Anspruch auf 1. die Marktprämie nach § 20, 2. eine
@@ -953,7 +955,7 @@ a legal entity of its own. Without `nb_mp_id` an EEG receipt is refused
 `503 eeg_debtor_not_configured`. The payout confirmation and a Rückzahlung book
 on the account the receipt credited.
 
-einsd announces every settlement receipt as `de.mako.eeg.verguetung.berechnet` or
+einsd announces each payable receipt as `de.mako.eeg.verguetung.berechnet` or
 `de.mako.eeg.marktpraemie.berechnet` — a zero included — carrying `receipt_id`,
 `korrektur_von` (the receipt a § 147 AO correction supersedes), the period and
 `ketten_folge`. A period — plant (`tr_id`), billing year and month — is one
@@ -966,7 +968,9 @@ accountingd records each in `eeg_belege` and applies two rules
 
 - **The ledger books what a receipt changes.** The first receipt credits its
   amount, a correction the difference to the current receipt (a lower one
-  debits), a receipt overtaken by a later one nothing. The receipt and its
+  debits), a receipt overtaken by a later one nothing. Electricity purchases
+  credit the gross amount, booking document VAT separately from EEG expense.
+  A pure Marktprämie credits its net entitlement. The receipt and its
   booking draft commit in one transaction.
 - **A payout pays what is outstanding:** the current receipt less what was
   already paid or ordered for the chain — every order not `RJCT`/`CANC`, plus

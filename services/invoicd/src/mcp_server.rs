@@ -495,7 +495,7 @@ impl InvoicdMcpHandler {
     /// the invoice (`POST /api/v1/receipts/{id}/feststellungen`) — which walks
     /// it again in place.
     #[tool(
-        description = "INVOIC receipts held Offen (the Entscheidungsbaum reached a Prüfschritt no record answers; no REMADV was sent), the nearest Zahlungsziel first, at most 200. `offen` lists each unanswered Prüfschritt with its Ebene/Positionsnummer and the missing fact. Prüfschritt 310 is answered by recording a Leistungsnachweis for `bestellung_ref` (POST /api/v1/leistungsnachweise); 310/320/330/80, and in the second round after a COMDIS 29001 (E_0266) Prüfschritt 1 `einwaende_entkraeftet`, by a statement on the receipt (POST /api/v1/receipts/{id}/feststellungen) — both walk the invoice again.",
+        description = "INVOIC receipts held Offen (the Entscheidungsbaum reached a Prüfschritt no record answers; no REMADV was sent), the nearest Zahlungsziel first, at most 200. `offen` lists each unanswered Prüfschritt with its Ebene/Positionsnummer and the missing fact. Prüfschritt 310 is answered by recording a Leistungsnachweis for `bestellung_ref` (POST /api/v1/leistungsnachweise); 310/320/330/80, and in the second round after a COMDIS 29001 (E_0266/E_0276/E_0277) Prüfschritt 1 `einwaende_entkraeftet`, by a statement on the receipt (POST /api/v1/receipts/{id}/feststellungen) — both walk the invoice again.",
         annotations(read_only_hint = true, open_world_hint = false),
         output_schema = rmcp::handler::server::tool::schema_for_output::<GehalteneRechnungen>()
     )]

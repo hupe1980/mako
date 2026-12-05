@@ -125,7 +125,6 @@ pub mod msbg;
 pub mod netzebene;
 pub mod redispatch;
 pub mod regulatory;
-pub mod rounding;
 pub mod sect18;
 pub mod sect19;
 pub mod stromsteuer;
@@ -161,7 +160,6 @@ pub use regulatory::{
     SECT19_ABS3_LETZTER_TAG,
     SECT19_ABS3_UEBERGANG_ENDE,
 };
-pub use rounding::{RoundMoney, round_money};
 pub use stromsteuer::{
     STROMSTEUER_REGELSATZ_CT_PER_KWH, STROMSTEUER_SERIE, SatzZeile, stromsteuer_for_year,
 };

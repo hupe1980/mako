@@ -49,7 +49,7 @@ use crate::invoice::Invoice;
 use crate::position::{BillingPosition, BillingWarning, WarningSeverity};
 use crate::provider::BillingProvider;
 use crate::quantities::Quantities;
-use crate::rates::RoundMoney;
+use billing::Rounding::HalfAwayFromZero;
 
 /// The composition root for multi-product invoice generation.
 #[derive(Default)]
@@ -324,7 +324,7 @@ pub(crate) fn finish_invoice(
             let gap_netto = if divisor.is_zero() {
                 gap_brutto
             } else {
-                (gap_brutto / divisor).round_kfm(5)
+                HalfAwayFromZero.round(gap_brutto / divisor, 5)
             };
 
             // Only the Tax positions are recomputed: the top-up widens the

@@ -27,7 +27,7 @@
 //!
 //! The rates live in § 7 itself. There is no Anlage to § 7.
 
-use grid_billing::RoundMoney;
+use billing::Rounding::HalfAwayFromZero;
 use rust_decimal::Decimal;
 use rust_decimal::dec;
 use time::Date;
@@ -714,7 +714,7 @@ pub fn jahreshoechstbetrag_vollbenutzungsstunden(kalenderjahr: i32) -> Option<u3
 #[must_use]
 pub fn jahreskontingent_kwh(kwk_leistung_kw: Decimal, kalenderjahr: i32) -> Option<Decimal> {
     let stunden = jahreshoechstbetrag_vollbenutzungsstunden(kalenderjahr)?;
-    Some((kwk_leistung_kw * Decimal::from(stunden)).round_kfm(3))
+    Some(HalfAwayFromZero.round(kwk_leistung_kw * Decimal::from(stunden), 3))
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────

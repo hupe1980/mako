@@ -179,6 +179,23 @@ pub struct AhbProfile {
     pub anwendungsfaelle: Vec<Anwendungsfall>,
 }
 
+impl AhbProfile {
+    /// A fixed per-Vorgang group count stated in every branch of this row.
+    pub(super) fn group_cardinality(&self, statuses: &[String]) -> Option<usize> {
+        let [status] = statuses else { return None };
+        let conditions = status.strip_prefix("Muss ")?;
+        if conditions.contains(['⊻', '∨', '(', ')']) {
+            return None;
+        }
+        conditions.split('∧').find_map(|operand| {
+            let id = operand.trim().strip_prefix('[')?.strip_suffix(']')?;
+            (self.conditions.get(id)?.as_str()
+                == "Segmentgruppe ist genau zweimal je SG4 IDE anzugeben")
+                .then_some(2)
+        })
+    }
+}
+
 /// One column of the AHB — the Prüfschablone of one Anwendungsfall.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Anwendungsfall {

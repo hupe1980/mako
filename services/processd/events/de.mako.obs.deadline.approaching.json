@@ -1,0 +1,72 @@
+{
+  "type": "object",
+  "properties": {
+    "process_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "pid": {
+      "type": "integer",
+      "format": "int32"
+    },
+    "family": {
+      "type": "string"
+    },
+    "workflow_name": {
+      "type": "string"
+    },
+    "malo_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "partner_mp_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "due_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "hours_remaining": {
+      "type": "number",
+      "format": "double"
+    },
+    "breached": {
+      "type": "boolean"
+    },
+    "deadline_risk": {
+      "type": "string"
+    },
+    "deadline_source": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tenant": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "process_id",
+    "pid",
+    "family",
+    "workflow_name",
+    "malo_id",
+    "partner_mp_id",
+    "due_at",
+    "hours_remaining",
+    "breached",
+    "deadline_risk",
+    "deadline_source",
+    "tenant"
+  ],
+  "additionalProperties": false,
+  "title": "DeadlineAlert",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.obs.deadline.approaching.json"
+}

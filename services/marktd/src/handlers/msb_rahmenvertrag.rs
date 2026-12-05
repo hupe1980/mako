@@ -75,26 +75,29 @@ pub async fn upsert_msb_rv(
         Ok(out) => out,
         Err(e) => return e.into_response(),
     };
-    let evt = crate::events::markt_event(
+    let evt = match crate::events::typed_market_event(
         &tenant,
-        mako_events::markt::MSB_RAHMENVERTRAG_UPDATED,
         id.to_string(),
-        serde_json::json!({
-            "id": id,
-            "sparte": rec.sparte.to_string(),
-            "nb_mp_id": &*rec.nb_mp_id,
-            "msb_mp_id": &*rec.msb_mp_id,
-            "fassung": rec.effective_fassung(),
-            "status": rec.status,
-            "version": version,
-            "valid_from": rec.valid_from,
-            "valid_to": rec.valid_to,
-            "signed_at": rec.signed_at.and_then(|t| {
-                t.format(&time::format_description::well_known::Rfc3339).ok()
+        &crate::events::records::MeteringContractUpdated {
+            id: id.to_string(),
+            sparte: rec.sparte.to_string(),
+            nb_mp_id: rec.nb_mp_id.to_string(),
+            msb_mp_id: rec.msb_mp_id.to_string(),
+            fassung: rec.effective_fassung(),
+            status: rec.status,
+            version,
+            valid_from: rec.valid_from.to_string(),
+            valid_to: rec.valid_to.map(|d| d.to_string()),
+            signed_at: rec.signed_at.and_then(|t| {
+                t.format(&time::format_description::well_known::Rfc3339)
+                    .ok()
             }),
-        }),
+        },
         Default::default(),
-    );
+    ) {
+        Ok(event) => event,
+        Err(error) => return mako_service::ApiError::internal(error).into_response(),
+    };
     if let Err(e) = crate::outbox::enqueue(&mut tx, &evt).await {
         return ApiError::internal(anyhow::Error::from(e).context(format!(
             "msb_rv: durable enqueue for MSB-Rahmenvertrag {id}"

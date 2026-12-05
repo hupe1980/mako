@@ -1,0 +1,1104 @@
+{
+  "anyOf": [
+    {
+      "$ref": "#/$defs/SupplierOutcome"
+    },
+    {
+      "$ref": "#/$defs/EogOutcome"
+    },
+    {
+      "$ref": "#/$defs/AddressedMalo"
+    },
+    {
+      "$ref": "#/$defs/Announcement"
+    },
+    {
+      "$ref": "#/$defs/MasterDataOutcome"
+    },
+    {
+      "$ref": "#/$defs/ReadingDelivery"
+    },
+    {
+      "$ref": "#/$defs/BalancingAuthorization"
+    },
+    {
+      "$ref": "#/$defs/MeterOperatorAssigned"
+    },
+    {
+      "$ref": "#/$defs/MeterOrderRefused"
+    },
+    {
+      "$ref": "#/$defs/InvoiceOutcome"
+    }
+  ],
+  "title": "ProcessCompleted",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "SupplierOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "malo_id": {
+          "type": "string"
+        },
+        "process_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "grid_operator": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "new_supplier": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "old_supplier": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "accepted": {
+          "type": "boolean"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "ohne_antwort": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lfa_lieferende": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "displaced_assignments": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/DisplacedSupplier"
+          }
+        },
+        "confirmed_tranche": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConfirmedTranche"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "antwortcode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "codeliste": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "pid",
+        "malo_id",
+        "process_date",
+        "accepted",
+        "outcome"
+      ]
+    },
+    "DisplacedSupplier": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "supplier": {
+          "type": "string"
+        },
+        "location": {
+          "type": "string"
+        },
+        "tranche": {
+          "type": "boolean"
+        },
+        "start": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "supplier",
+        "location",
+        "tranche",
+        "start"
+      ]
+    },
+    "ConfirmedTranche": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "parent": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "basis": {
+          "type": "string"
+        },
+        "percentage": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "parent",
+        "id",
+        "basis",
+        "percentage"
+      ]
+    },
+    "EogOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "malo_id": {
+          "type": "string"
+        },
+        "new_supplier": {
+          "type": "string"
+        },
+        "grid_operator": {
+          "type": "string"
+        },
+        "process_date": {
+          "type": "string"
+        },
+        "eog_art": {
+          "type": "string"
+        },
+        "transaktionsgrund": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "haushaltskunde": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "bilanzkreis": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ohne_antwort": {
+          "type": "boolean"
+        },
+        "kunde_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "antwortcode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "codeliste": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "pid",
+        "malo_id",
+        "new_supplier",
+        "grid_operator",
+        "process_date",
+        "eog_art",
+        "transaktionsgrund",
+        "haushaltskunde",
+        "bilanzkreis",
+        "ohne_antwort",
+        "kunde_name"
+      ]
+    },
+    "AddressedMalo": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sparte": {
+          "type": "string"
+        },
+        "own_role": {
+          "type": "string"
+        },
+        "own_mp_id": {
+          "type": "string"
+        },
+        "partner_mp_id": {
+          "type": "string"
+        },
+        "answer_context": {
+          "type": "string"
+        },
+        "market_reference": {
+          "$ref": "#/$defs/MarketReference"
+        },
+        "malo_id": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "antwortcode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "codeliste": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "pid",
+        "sparte",
+        "own_role",
+        "own_mp_id",
+        "partner_mp_id",
+        "answer_context",
+        "market_reference",
+        "malo_id"
+      ]
+    },
+    "MarketReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "document": {
+          "type": "string",
+          "description": "BGM document number.",
+          "minLength": 1,
+          "maxLength": 35
+        },
+        "transaction": {
+          "type": "string",
+          "description": "Original CNI or IDE, absent for a single-transaction ORDERS or ORDRSP.",
+          "minLength": 1,
+          "maxLength": 35
+        },
+        "sender": {
+          "$ref": "#/$defs/MarketParty",
+          "description": "Party sending the original."
+        },
+        "receiver": {
+          "$ref": "#/$defs/MarketParty",
+          "description": "Party the original addresses."
+        },
+        "direction": {
+          "$ref": "#/$defs/Direction",
+          "description": "Direction of the original from this deployment."
+        },
+        "pruefidentifikator": {
+          "type": "string",
+          "description": "Prüfidentifikator when the message carries one.",
+          "pattern": "^[0-9]{5}$"
+        }
+      },
+      "required": [
+        "document",
+        "sender",
+        "receiver",
+        "direction"
+      ],
+      "description": "The document, transaction and addressed parties of the original message.",
+      "if": {
+        "required": [
+          "pruefidentifikator"
+        ],
+        "properties": {
+          "pruefidentifikator": {
+            "pattern": "^(17|19)[0-9]{3}$"
+          }
+        }
+      },
+      "else": {
+        "required": [
+          "transaction"
+        ]
+      }
+    },
+    "MarketParty": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "MP-ID on the original message.",
+          "pattern": "^[0-9]{13}$"
+        },
+        "role": {
+          "type": "string",
+          "description": "Market role on the original message.",
+          "minLength": 2,
+          "maxLength": 8
+        }
+      },
+      "required": [
+        "id",
+        "role"
+      ],
+      "description": "A participant addressed in one market role."
+    },
+    "Direction": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "inbound",
+          "description": "Received by this deployment."
+        },
+        {
+          "type": "string",
+          "const": "outbound",
+          "description": "Sent by this deployment."
+        }
+      ],
+      "description": "Direction from the perspective of the local party."
+    },
+    "Announcement": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "melo_id": {
+          "type": "string"
+        },
+        "sparte": {
+          "type": "string"
+        },
+        "own_role": {
+          "type": "string"
+        },
+        "partner_mp_id": {
+          "type": "string"
+        },
+        "empfaengerrolle": {
+          "type": "string"
+        },
+        "answer_context": {
+          "type": "string"
+        },
+        "own_mp_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sender_mp_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "market_reference": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MarketReference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "antwortcode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "codeliste": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "pid",
+        "melo_id",
+        "sparte",
+        "own_role",
+        "partner_mp_id",
+        "empfaengerrolle",
+        "answer_context"
+      ]
+    },
+    "MasterDataOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "malo_id": {
+          "type": "string"
+        },
+        "objekt": {
+          "type": "string"
+        },
+        "aenderungsdatum": {
+          "type": "string"
+        },
+        "stammdaten_patch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MarketPatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "accepted": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "outcome": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "antwortcode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "codeliste": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "pid",
+        "malo_id",
+        "objekt",
+        "aenderungsdatum",
+        "stammdaten_patch"
+      ]
+    },
+    "MarketPatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "netzebene": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bilanzierungsgebiet": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gasqualitaet": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "energierichtung": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bilanzierungsmethode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "regelzone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fallgruppe": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "abwicklungsmodell": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nutzung": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verbrauchsart": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "zugeordneter_msb": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fernsteuerbar": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "steuerkanal": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "ist_fernschaltbar": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "konfigurationsprodukte": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/ConfigurationProduct"
+          }
+        }
+      },
+      "description": "The market-data patch carried by the engine and its resulting registry publication."
+    },
+    "ConfigurationProduct": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "_typ": {
+          "$ref": "#/$defs/ProductKind"
+        },
+        "_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "produktcode": {
+          "type": "string"
+        },
+        "marktpartner": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProductPartner"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "leistungskurvendefinition": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "_typ",
+        "produktcode"
+      ]
+    },
+    "ProductKind": {
+      "type": "string",
+      "enum": [
+        "KONFIGURATIONSPRODUKT"
+      ]
+    },
+    "ProductPartner": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "_typ": {
+          "$ref": "#/$defs/PartnerKind"
+        },
+        "_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rollencodenummer": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "_typ",
+        "rollencodenummer"
+      ]
+    },
+    "PartnerKind": {
+      "type": "string",
+      "enum": [
+        "MARKTTEILNEHMER"
+      ]
+    },
+    "ReadingDelivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "malo_id": {
+          "type": "string"
+        },
+        "sender": {
+          "type": "string"
+        },
+        "message_ref": {
+          "type": "string"
+        },
+        "sparte": {
+          "type": "string"
+        },
+        "mscons_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bestellung_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "brennwert_kwh_per_m3": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "zustandszahl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gasqualitaet": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reads": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReadingInterval"
+          }
+        },
+        "zaehlerstaende": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MeterIndex"
+          }
+        },
+        "antwortcode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "codeliste": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "pid",
+        "malo_id",
+        "sender",
+        "message_ref",
+        "sparte",
+        "mscons_version",
+        "reads",
+        "zaehlerstaende"
+      ]
+    },
+    "ReadingInterval": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dtm_from": {
+          "type": "string"
+        },
+        "dtm_to": {
+          "type": "string"
+        },
+        "quantity_kwh": {
+          "type": "string"
+        },
+        "quality": {
+          "type": "string"
+        },
+        "obis_code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "melo_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "herkunft": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "dtm_from",
+        "dtm_to",
+        "quantity_kwh",
+        "quality",
+        "obis_code",
+        "melo_id",
+        "herkunft"
+      ]
+    },
+    "MeterIndex": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        },
+        "quality": {
+          "type": "string"
+        },
+        "obis_code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "melo_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "herkunft": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "at",
+        "value",
+        "quality",
+        "obis_code",
+        "melo_id",
+        "herkunft"
+      ]
+    },
+    "BalancingAuthorization": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "serie": {
+          "type": "string"
+        },
+        "vorgang": {
+          "type": "string"
+        },
+        "bkv_mp_id": {
+          "type": "string"
+        },
+        "lf_mp_id": {
+          "type": "string"
+        },
+        "bilanzkreis": {
+          "type": "string"
+        },
+        "bilanzierungsgebiet": {
+          "type": "string"
+        },
+        "zeitreihentyp": {
+          "type": "string"
+        },
+        "datum": {
+          "type": "string"
+        },
+        "nachrichtendatum": {
+          "type": "string"
+        },
+        "antwortcode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "codeliste": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "pid",
+        "serie",
+        "vorgang",
+        "bkv_mp_id",
+        "lf_mp_id",
+        "bilanzkreis",
+        "bilanzierungsgebiet",
+        "zeitreihentyp",
+        "datum",
+        "nachrichtendatum"
+      ]
+    },
+    "MeterOperatorAssigned": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "melo_id": {
+          "type": "string"
+        },
+        "msb_mp_id": {
+          "type": "string"
+        },
+        "zuordnungsbeginn": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "zuordnung_stunde": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "sparte": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "antwortcode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "codeliste": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "pid",
+        "melo_id",
+        "msb_mp_id",
+        "zuordnungsbeginn",
+        "zuordnung_stunde",
+        "sparte",
+        "outcome"
+      ]
+    },
+    "MeterOrderRefused": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "bestellbezug": {
+          "type": "string"
+        },
+        "msbn_mp_id": {
+          "type": "string"
+        },
+        "accepted": {
+          "type": "boolean"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "antwortcode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "codeliste": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "pid",
+        "bestellbezug",
+        "msbn_mp_id",
+        "accepted",
+        "outcome"
+      ]
+    },
+    "InvoiceOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "invoice_ref": {
+          "type": "string"
+        },
+        "workflow": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "antwortcode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "codeliste": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "pid",
+        "invoice_ref",
+        "workflow",
+        "outcome"
+      ]
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.engine.process.completed.json"
+}

@@ -39,10 +39,9 @@ pub enum ProcessState {
     /// `de.mako.engine.process.completed` whose verdict is negative — an Ablehnung
     /// such as a 55003/55080 answering an Anmeldung.
     Rejected,
-    /// `de.mako.engine.process.failed` received — unrecoverable failure.
-    ///
-    /// Not `Cancelled`: nothing in mako emits a cancellation, and that name puts
-    /// unrecoverable failures in a bucket the STP rate reads as a normal ending.
+    /// The counterparty confirmed withdrawal of the original request.
+    Cancelled,
+    /// The process failed permanently.
     Failed,
 }
 
@@ -66,6 +65,9 @@ impl ProcessState {
             | mako_events::mako::PROCESS_ANSWERED => Some(Self::Running),
             mako_events::mako::APERAK_REJECTED => Some(Self::Rejected),
             mako_events::mako::ANTWORTFRIST_ABGELAUFEN => Some(Self::AntwortfristAbgelaufen),
+            mako_events::mako::PROCESS_COMPLETED if data["outcome"] == "cancelled" => {
+                Some(Self::Cancelled)
+            }
             mako_events::mako::PROCESS_COMPLETED => Some(if verdict_is_negative(data) {
                 Self::Rejected
             } else {
@@ -90,6 +92,7 @@ impl ProcessState {
             Self::Completed => "completed",
             Self::Rejected => "rejected",
             Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
         }
     }
 
@@ -101,13 +104,14 @@ impl ProcessState {
     }
 
     /// Every state, for exhaustive guards.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Initiated,
         Self::Running,
         Self::AntwortfristAbgelaufen,
         Self::Completed,
         Self::Rejected,
         Self::Failed,
+        Self::Cancelled,
     ];
 
     /// `true` for terminal states that will receive no further events.
@@ -117,7 +121,10 @@ impl ProcessState {
     /// completes normally afterwards.
     #[must_use]
     pub fn is_terminal(self) -> bool {
-        matches!(self, Self::Completed | Self::Rejected | Self::Failed)
+        matches!(
+            self,
+            Self::Completed | Self::Rejected | Self::Failed | Self::Cancelled
+        )
     }
 
     /// `true` when the process ended without doing what it set out to do.
@@ -126,7 +133,7 @@ impl ProcessState {
     /// numerator is completions alone.
     #[must_use]
     pub fn is_unsuccessful_ending(self) -> bool {
-        matches!(self, Self::Rejected | Self::Failed)
+        matches!(self, Self::Rejected | Self::Failed | Self::Cancelled)
     }
 }
 
@@ -349,6 +356,7 @@ pub struct KpiReport {
     pub total_completed: u64,
     pub total_rejected: u64,
     pub total_failed: u64,
+    pub total_cancelled: u64,
     /// Processes currently in [`ProcessState::AntwortfristAbgelaufen`] — the
     /// lapse the workflow itself reported.
     pub total_antwortfrist_abgelaufen: u64,
@@ -457,7 +465,10 @@ impl EingriffReport {
 // ── § 7a Abs. 5 EnWG parity ──────────────────────────────────────────────────
 
 /// One side of a parity comparison: the affiliate group or the third-party one.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[schemars(extend("additionalProperties" = false))]
 pub struct ParityGroup {
     pub total: i64,
     pub completed: i64,
@@ -619,6 +630,10 @@ mod tests {
             read(serde_json::json!({ "accepted": false })),
             Some(ProcessState::Rejected)
         );
+        assert_eq!(
+            read(serde_json::json!({ "pid": 44023, "outcome": "cancelled", "accepted": true })),
+            Some(ProcessState::Cancelled)
+        );
         // Two keys that disagree are not a confirmation.
         assert_eq!(
             read(serde_json::json!({ "accepted": true, "outcome": "rejected" })),
@@ -703,7 +718,7 @@ mod tests {
         for s in ProcessState::ALL {
             assert_eq!(ProcessState::from_str_exact(s.as_str()), Some(s));
         }
-        assert_eq!(ProcessState::from_str_exact("cancelled"), None);
+        assert_eq!(ProcessState::from_str_exact("withdrawn"), None);
         assert_eq!(ProcessState::from_str_exact(""), None);
     }
 
@@ -712,6 +727,7 @@ mod tests {
     fn a_lapsed_antwortfrist_is_not_terminal() {
         assert!(!ProcessState::AntwortfristAbgelaufen.is_terminal());
         assert!(ProcessState::Failed.is_terminal());
+        assert!(ProcessState::Cancelled.is_terminal());
     }
 
     /// No deadline is not the same as plenty of time.

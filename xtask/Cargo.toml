@@ -12,6 +12,7 @@ mako-fristen = { workspace = true }
 # and the readers cannot disagree about what a series is.
 mako-events = { workspace = true }
 mako-markt = { workspace = true }
+mako-pruefung = { workspace = true, features = ["role-mabis", "role-emob"] }
 # `setup` folds the daemons' `--check-config --json` reports with the very
 # checklist makod serves, so the terminal and the Desk cannot disagree.
 mako-service = { workspace = true }

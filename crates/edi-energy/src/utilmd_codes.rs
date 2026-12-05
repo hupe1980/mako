@@ -40,9 +40,8 @@ pub const BGM_MABIS_ZP_LIFECYCLE: &str = "Z07";
 
 /// `BGM` DE 1001 `Z05` — **Clearingliste**.
 ///
-/// Every `MaBiS` Clearingliste and every answer to one carries it (UTILMD AHB
-/// Strom 2.2 Kap. 13.4), in place of the `E01`/`E02`/`E44` an ordinary Vorgang
-/// uses.
+/// UTILMD AHB Strom 2.2, chapters 13.2, 13.7 and 13.11. The DZÜ list and its
+/// answer carry `Z37` (chapter 13.8, p. 892).
 pub const BGM_CLEARINGLISTE: &str = "Z05";
 
 /// `SG8 SEQ+Z22` — Daten der Summenzeitreihe.

@@ -1108,8 +1108,7 @@ pub struct SettleOutput {
 
 /// A single billing component of a settlement calculation.
 ///
-/// Each position represents one regulatory charge line:
-/// `net_eur = kwh × rate_ct_kwh / 100`.
+/// One regulated metered charge, capacity payment or fixed adjustment.
 ///
 /// Convert to a [`billing::Line`] for invoice generation via [`.to_line()`].
 ///
@@ -1129,7 +1128,7 @@ pub struct SettlePosition {
     /// Rate in ct/kWh. May be negative (e.g. `PostEegSpot` at negative EPEX).
     pub rate_ct_kwh: Decimal,
 
-    /// Net amount in EUR (`kwh × rate_ct_kwh / 100`, rounded to 5dp).
+    /// Net entitlement in EUR at the settlement scale (5 decimal places).
     ///
     /// Positive = NB owes Anlagenbetreiber (typical).
     /// Negative = Anlagenbetreiber owes NB (post-EEG at negative EPEX).
@@ -1140,9 +1139,8 @@ impl SettlePosition {
     /// Convert this position to a [`billing::Line`] for a
     /// [`billing::Document`] (Gutschrift, settlement receipt).
     ///
-    /// The line is `kwh` KWH (EN 16931 BT-130, UN/ECE Rec 20) at the exact
-    /// rate in EUR/kWh, `rate_ct_kwh / 100`: the document derives BT-131 from
-    /// that product and rounds it once at its own scale. `billing` refuses a
+    /// A metered line carries its exact kWh and EUR/kWh. A capacity amount or
+    /// fixed adjustment carries one unit at its settled amount. `billing` refuses a
     /// negative price (BR-27) and carries direction in the quantity's sign, so a
     /// negative rate — post-EEG at negative EPEX, where the plant owes the NB —
     /// is the negated quantity at the rate's magnitude; the net is the same
@@ -1157,15 +1155,23 @@ impl SettlePosition {
         use billing::{Line, Price, Quantity, UnitPrice};
 
         let rate_eur = self.rate_ct_kwh / Decimal::ONE_HUNDRED;
-        let kwh = if rate_eur.is_sign_negative() {
-            -self.kwh
+        // Only state kWh when the metered product explains the settled entitlement.
+        let metered = billing::exact::mul(self.kwh, rate_eur)
+            .is_ok_and(|amount| billing::Rounding::HalfAwayFromZero.round(amount, 5) == self.eur);
+        let (quantity, unit, price) = if metered {
+            (self.kwh, "KWH", rate_eur)
         } else {
-            self.kwh
+            (Decimal::ONE, "C62", self.eur)
+        };
+        let signed_quantity = if price.is_sign_negative() {
+            -quantity
+        } else {
+            quantity
         };
         let mut line = Line::new(
             &self.description,
-            Quantity::new(kwh, "KWH"),
-            UnitPrice::new(Price::new(rate_eur.abs())),
+            Quantity::new(signed_quantity, unit),
+            UnitPrice::new(Price::new(price.abs())),
         )
         .with_label("legal_basis", self.legal_basis.as_str());
 

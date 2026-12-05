@@ -52,7 +52,7 @@ fn utilmd(pid: u32) -> String {
 /// 55062 carries `CCI+++ZB4` / `CAV` DE 7111 and `CCI+6`; the Deaktivierung
 /// 55063 does not and takes the series of the recorded activation — the
 /// adapter refuses either without one rather than guessing (UTILMD AHB Strom
-/// 2.2 Kap. 13.1, S. 1100).
+/// 2.2 Kap. 13.1, S. 835–836).
 fn utilmd_mit_serie(pid: u32, serie: Option<(&str, &str)>) -> String {
     let wire =
         super::support::profile_wire(edi_energy::MessageType::Utilmd, pid, SENDER_MP, OWN_MP);
@@ -64,18 +64,8 @@ fn utilmd_mit_serie(pid: u32, serie: Option<(&str, &str)>) -> String {
     }
 }
 
-/// A minimal ORDERS interchange announcing `pid`.
-///
-/// `function` is BGM DE1225: `9` = original (Bestellung), `1` = cancellation
-/// (Abbestellung). The adapter reads it to decide the Abonnement direction.
-fn orders(pid: u32, function: &str) -> String {
-    let wire =
-        super::support::profile_wire(edi_energy::MessageType::Orders, pid, SENDER_MP, OWN_MP);
-    if function == "1" {
-        wire.replace(&format!("DOK{pid}'"), &format!("DOK{pid}+1'"))
-    } else {
-        wire
-    }
+fn orders(pid: u32) -> String {
+    super::support::profile_wire(edi_energy::MessageType::Orders, pid, SENDER_MP, OWN_MP)
 }
 
 /// Dispatch `edi` as `pid` on `workflow` and return the outcome.
@@ -288,7 +278,7 @@ async fn the_aauez_answer_trees_resolve_and_an_unpublished_code_does_not() {
 #[tokio::test]
 async fn every_anforderung_pid_reaches_its_arm() {
     for &pid in mako_mabis::ANFORDERUNG_PIDS {
-        let outcome = dispatch(&orders(pid, "9"), "mabis-anforderung", pid).await;
+        let outcome = dispatch(&orders(pid), "mabis-anforderung", pid).await;
         assert!(
             !was_dropped(&outcome),
             "Anforderung {pid} was silently dropped — the ingest arm does not cover it"
@@ -298,25 +288,22 @@ async fn every_anforderung_pid_reaches_its_arm() {
 
 #[tokio::test]
 async fn an_abbestellung_reaches_the_arm_and_is_decided_by_the_domain() {
-    // BGM function `1` marks a cancellation, and the adapter reads it (verified
-    // at the unit level). What this test can assert end-to-end is only that the
-    // message reaches its arm.
-    //
-    // The refusal itself is *not* observable here. `handle` checks AHB
-    // validation before the Abonnement rule, and these PIDs have no profile
-    // entry, so a hand-built interchange fails MIG validation first and
-    // legitimately spawns a `ValidationFailed` process — the Abbestellung branch
-    // is never reached. That ordering is correct (an invalid message should not
-    // be reasoned about further), which is why the one-shot refusal is pinned by
-    // `anforderung::tests::an_inbound_abbestellung_on_a_one_shot_code_is_rejected`
-    // against the workflow directly, where validation can be held true.
-    //
-    // Once 17201–17208 gain AHB profiles this becomes assertable end to end.
-    let outcome = dispatch(&orders(17205, "1"), "mabis-anforderung", 17205).await;
-    assert!(
-        !was_dropped(&outcome),
-        "a cancellation must still reach its arm: {outcome:?}"
-    );
+    let wire = orders(17207).replace("IMD++Z01'", "IMD++Z02'");
+    assert!(wire.contains("IMD++Z02'"));
+    let msg = edi_energy::parse(wire.as_bytes()).unwrap();
+    let command = makod::orchestrator::adapters::mabis_anforderung_registry()
+        .dispatch(
+            &msg,
+            &mako_engine::version::FormatVersion::new("FV2026-10-01"),
+        )
+        .unwrap();
+    assert!(matches!(
+        command,
+        mako_mabis::AnforderungCommand::ReceiveAnforderung {
+            vorgang: mako_mabis::anforderung::AbonnementVorgang::Abbestellung,
+            ..
+        }
+    ));
 }
 
 #[tokio::test]
@@ -336,35 +323,27 @@ async fn every_listenabgleich_list_reaches_its_arm() {
     }
 }
 
-/// The answers to the NB's own lists (55066 / 55202) reach the arm that
-/// resumes the list; the answers to the ÜNB's lists (55196 / 55224) are owed
-/// to a ÜNB and stay coverage gaps here.
+/// An addressed correction to an unknown list is an orphan for every distributor.
 #[tokio::test]
-async fn listenabgleich_replies_resume_the_nbs_list_and_the_uenbs_stay_gaps() {
-    for familie in mako_mabis::LISTEN_FAMILIEN {
+async fn each_list_reply_requires_its_issued_list() {
+    for family in mako_mabis::LISTEN_FAMILIEN {
         let outcome = dispatch(
-            &utilmd(familie.antwort),
+            &utilmd(family.antwort),
             "mabis-listenabgleich",
-            familie.antwort,
+            family.antwort,
         )
         .await;
-        let reason = match outcome {
-            IngestOutcome::Skipped { reason, .. } => reason,
-            other => panic!("{}: no list was sent, got {other:?}", familie.antwort),
-        };
-        if familie.baeume("NB").is_some() {
-            assert!(
-                !reason.starts_with("pid_not_in_"),
-                "{} answers the NB's list and reaches its arm: {reason}",
-                familie.antwort
-            );
-        } else {
-            assert_eq!(
-                reason, "pid_not_in_listenabgleich_for_this_role",
-                "{} is owed to a ÜNB",
-                familie.antwort
-            );
-        }
+        assert!(
+            matches!(
+                outcome,
+                IngestOutcome::Skipped {
+                    reason: "process_not_found",
+                    ..
+                }
+            ),
+            "{}: {outcome:?}",
+            family.antwort
+        );
     }
 }
 
@@ -380,7 +359,7 @@ async fn the_three_workflows_do_not_claim_each_others_pids() {
     ];
     for (pid, workflow) in cases {
         let edi = if (17000..18000).contains(&pid) {
-            orders(pid, "9")
+            orders(pid)
         } else {
             utilmd(pid)
         };
@@ -393,7 +372,7 @@ async fn the_three_workflows_do_not_claim_each_others_pids() {
 }
 
 /// The Deaktivierung 55063 carries no `SG8 SEQ+Z22` / `SG10` (UTILMD AHB
-/// Strom 2.2 Kap. 13.1, S. 1100): its series is the one the MaBiS-ZP was
+/// Strom 2.2 Kap. 13.1, S. 835–836): its series is the one the MaBiS-ZP was
 /// activated for. Without a recorded activation it is refused by name.
 #[tokio::test]
 async fn a_deaktivierung_takes_the_series_of_its_activation() {
@@ -440,6 +419,11 @@ async fn a_deaktivierung_takes_the_series_of_its_activation() {
     process
         .run(
             mako_mabis::ZpLifecycleCommand::ReceiveAnfrage {
+                original: mako_mabis::zp_lifecycle::ZpRequestReference {
+                    document: "DOC-1".into(),
+                    transaction: "TX-1".into(),
+                    related_point: None,
+                },
                 pid: Pruefidentifikator::const_new(55_062),
                 serie: mako_mabis::ZpSerie::LieferantensummenzeitreiheNb,
                 vorgang: mako_mabis::ZpVorgang::Aktivierung,

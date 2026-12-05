@@ -1,8 +1,6 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ZuordnungBeendet",
-  "description": "The `data` of `de.mako.vertrag.zuordnung.beendet`.",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "vertrag_id": {
       "type": "string",
@@ -12,23 +10,23 @@
       "type": "string"
     },
     "customer_id": {
-      "description": "The Kunde the contract is with — the customer number of the portfolio\nroute.",
       "type": "string",
+      "description": "The Kunde the contract is with — the customer number of the portfolio\nroute.",
       "format": "uuid"
     },
     "erp_contract_id": {
-      "description": "The caller's contract reference, where the contract was created with one.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "The caller's contract reference, where the contract was created with one."
     },
     "bestellreferenz": {
-      "description": "The front end's order reference, where the contract came from an order.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "The front end's order reference, where the contract came from an order."
     },
     "komp_id": {
       "type": "string",
@@ -44,39 +42,45 @@
       ]
     },
     "lieferbeginn": {
-      "description": "The day supply begins, as the contract holds it.",
       "type": "string",
+      "description": "The day supply begins, as the contract holds it.",
       "format": "date"
     },
     "zuordnungsende": {
-      "description": "The Zuordnungsende the Netzbetreiber stated (`DTM+93`), now the\ncomponent's Lieferende.",
       "type": "string",
+      "description": "The Zuordnungsende the Netzbetreiber stated (`DTM+93`), now the\ncomponent's Lieferende.",
       "format": "date"
     },
     "grund": {
-      "description": "`SG4 STS+7` — why the Zuordnung ended.",
-      "type": "string"
+      "type": "string",
+      "description": "`SG4 STS+7` — why the Zuordnung ended."
     },
     "wechsel": {
-      "description": "`true` when another supplier takes the Marktlokation (`E03` Wechsel).",
-      "type": "boolean"
+      "type": "boolean",
+      "description": "`true` when another supplier takes the Marktlokation (`E03` Wechsel)."
     },
     "netzbetreiber": {
-      "description": "The Netzbetreiber that sent the 55037 / 44037.",
-      "type": "string"
+      "type": "string",
+      "description": "The Netzbetreiber that sent the 55037 / 44037."
     }
   },
   "required": [
     "vertrag_id",
     "vertrags_nr",
     "customer_id",
+    "erp_contract_id",
+    "bestellreferenz",
     "komp_id",
     "sparte",
+    "malo_id",
     "lieferbeginn",
     "zuordnungsende",
     "grund",
     "wechsel",
     "netzbetreiber"
   ],
+  "description": "The `data` of `de.mako.vertrag.zuordnung.beendet`.",
+  "title": "ZuordnungBeendet",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.zuordnung.beendet.json"
 }

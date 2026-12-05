@@ -30,16 +30,17 @@ pub fn bo4e_version(rechnung: &rubo4e::current::Rechnung) -> &'static str {
 /// A row in `invoic_receipts`.
 #[derive(Debug)]
 pub struct ReceiptRow {
+    /// Market answer persisted with its findings before the first dispatch attempt.
+    pub answer: Option<serde_json::Value>,
     /// Workflow process ID from the CloudEvent `subject`.
     pub process_id: Uuid,
-    /// EDIFACT INVOIC message reference (BGM 1004) — the key `makod` routes the
-    /// answer command by.
+    /// Original INVOIC document number (BGM DE1004) sent with the process ID.
     pub invoice_ref: String,
     /// Invoice number, when the document states one.
     pub rechnungsnummer: Option<String>,
     /// BDEW Prüfidentifikator.
     pub pid: i16,
-    /// GLN of the party that issued the invoice.
+    /// MP-ID of the invoice issuer.
     pub sender_mp_id: String,
     /// GLN of the receiver.
     pub receiver_gln: String,
@@ -77,10 +78,11 @@ const UPSERT_SQL: &str = r"INSERT INTO invoic_receipts
             (process_id, invoice_ref, rechnungsnummer, pid, sender_mp_id,
              receiver_gln, malo_id, rechnung, bo4e_version, outcome, findings,
              pay_by, received_at, checked_at, dispatched_at, tenant,
-             bestellung_ref, rechnungstyp, offen, initial_event_handled)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$10 = 'Offen')
+             bestellung_ref, rechnungstyp, offen, initial_event_handled, antwort)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$10 = 'Offen',$21)
           ON CONFLICT (tenant, process_id) DO UPDATE SET
             initial_event_handled = invoic_receipts.initial_event_handled OR EXCLUDED.initial_event_handled,
+            antwort         = EXCLUDED.antwort,
             outcome         = EXCLUDED.outcome,
             offen           = EXCLUDED.offen,
             bestellung_ref  = COALESCE(EXCLUDED.bestellung_ref, invoic_receipts.bestellung_ref),
@@ -93,8 +95,15 @@ const UPSERT_SQL: &str = r"INSERT INTO invoic_receipts
             -- MaLo must not erase the one already recorded.
             malo_id         = COALESCE(EXCLUDED.malo_id, invoic_receipts.malo_id),
             rechnungsnummer = COALESCE(EXCLUDED.rechnungsnummer, invoic_receipts.rechnungsnummer)
-          WHERE invoic_receipts.received_at = EXCLUDED.received_at
-            AND ($20 OR NOT invoic_receipts.initial_event_handled)";
+          WHERE (invoic_receipts.received_at, invoic_receipts.invoice_ref, invoic_receipts.pid,
+                 invoic_receipts.sender_mp_id, invoic_receipts.receiver_gln, invoic_receipts.rechnung)
+                IS NOT DISTINCT FROM (EXCLUDED.received_at, EXCLUDED.invoice_ref, EXCLUDED.pid,
+                   EXCLUDED.sender_mp_id, EXCLUDED.receiver_gln, EXCLUDED.rechnung)
+            AND invoic_receipts.dispatched_at IS NULL
+            AND (invoic_receipts.antwort IS NULL OR
+                 (invoic_receipts.antwort = EXCLUDED.antwort AND invoic_receipts.outcome = EXCLUDED.outcome
+                  AND invoic_receipts.findings = EXCLUDED.findings))
+            AND (invoic_receipts.runde = $20 OR NOT invoic_receipts.initial_event_handled)";
 
 /// Insert or refresh a receipt, keyed on `(tenant, process_id)`.
 ///
@@ -104,7 +113,7 @@ const UPSERT_SQL: &str = r"INSERT INTO invoic_receipts
 /// the market answer when this fails: an answered invoice missing from the
 /// audit trail is the failure this table exists to prevent.
 pub async fn upsert_receipt(pool: &PgPool, row: &ReceiptRow) -> Result<(), sqlx::Error> {
-    match record_check(pool, row, true).await? {
+    match record_check(pool, row, Some(1)).await? {
         CheckWrite::Recorded => Ok(()),
         CheckWrite::Handled | CheckWrite::ConflictingOccurrence => Err(sqlx::Error::Protocol(
             "receipt differs from the original invoice occurrence".into(),
@@ -122,7 +131,7 @@ pub(crate) enum CheckWrite {
 pub(crate) async fn record_check(
     pool: &PgPool,
     row: &ReceiptRow,
-    recheck: bool,
+    recheck_round: Option<i16>,
 ) -> Result<CheckWrite, sqlx::Error> {
     let written = sqlx::query(UPSERT_SQL)
         .bind(row.process_id)
@@ -144,18 +153,26 @@ pub(crate) async fn record_check(
         .bind(row.bestellung_ref.as_deref())
         .bind(row.rechnungstyp.as_deref())
         .bind(&row.offen)
-        .bind(recheck)
+        .bind(recheck_round)
+        .bind(row.answer.as_ref())
         .execute(pool)
         .await?;
     if written.rows_affected() == 1 {
         return Ok(CheckWrite::Recorded);
     }
     let same: bool = sqlx::query_scalar(
-        "SELECT received_at = $3 FROM invoic_receipts WHERE tenant = $1 AND process_id = $2",
+        "SELECT (received_at, invoice_ref, pid, sender_mp_id, receiver_gln, rechnung)
+              IS NOT DISTINCT FROM ($3, $4, $5, $6, $7, $8)
+           FROM invoic_receipts WHERE tenant = $1 AND process_id = $2",
     )
     .bind(&row.tenant)
     .bind(row.process_id)
     .bind(row.received_at)
+    .bind(&row.invoice_ref)
+    .bind(row.pid)
+    .bind(&row.sender_mp_id)
+    .bind(&row.receiver_gln)
+    .bind(&row.rechnung)
     .fetch_one(pool)
     .await?;
     Ok(if same {
@@ -249,20 +266,25 @@ pub async fn conclude(
     pool: &PgPool,
     tenant: &str,
     process_id: Uuid,
+    round: i16,
     dispatched_at: Option<OffsetDateTime>,
     event: &mako_service::CloudEvent,
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let (receipt, round): (Uuid, i16) = sqlx::query_as(
+    let (receipt, sent): (Uuid, bool) = sqlx::query_as(
         "UPDATE invoic_receipts SET initial_event_handled = true,
                 dispatched_at = COALESCE(dispatched_at, $3)
-          WHERE tenant = $1 AND process_id = $2 RETURNING id, runde",
+          WHERE tenant = $1 AND process_id = $2 AND runde = $4 RETURNING id, dispatched_at IS NOT NULL",
     )
     .bind(tenant)
     .bind(process_id)
     .bind(dispatched_at)
+    .bind(round)
     .fetch_one(&mut *tx)
     .await?;
+    if sent && dispatched_at.is_none() {
+        return tx.commit().await;
+    }
     let occurrence = format!("{round}/{}/{}", event.ce_type, dispatched_at.is_some());
     let event = event
         .clone()
@@ -275,44 +297,30 @@ pub async fn mark_dispatched(
     executor: impl sqlx::PgExecutor<'_>,
     tenant: &str,
     process_id: Uuid,
+    round: i16,
     dispatched_at: OffsetDateTime,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE invoic_receipts SET dispatched_at = $1 \
-         WHERE tenant = $3 AND process_id = $2",
+        "UPDATE invoic_receipts SET dispatched_at = COALESCE(dispatched_at, $1) \
+         WHERE tenant = $3 AND process_id = $2 AND runde = $4",
     )
     .bind(dispatched_at)
     .bind(process_id)
     .bind(tenant)
+    .bind(round)
     .execute(executor)
     .await?;
     Ok(())
 }
 
-/// Record the answer payload a receipt's market answer carries, before it is
-/// sent — the one a re-dispatch sends again.
-///
-/// # Errors
-///
-/// Returns `sqlx::Error` on database failure.
-pub async fn store_antwort(
-    pool: &PgPool,
-    tenant: &str,
-    process_id: Uuid,
-    antwort: &serde_json::Value,
-) -> Result<i16, sqlx::Error> {
-    sqlx::query_scalar("UPDATE invoic_receipts SET antwort = $1 WHERE tenant = $2 AND process_id = $3 RETURNING runde")
-        .bind(antwort)
-        .bind(tenant)
-        .bind(process_id)
-        .fetch_one(pool)
-        .await
-}
-
 /// What a re-dispatch needs: the answer's routing key and the outcome that
 /// decides which command to send.
-#[derive(Debug)]
+#[derive(Debug, sqlx::FromRow)]
 pub struct DispatchTarget {
+    pub sender_mp_id: String,
+    pub pay_by: Option<OffsetDateTime>,
+    pub findings_count: i32,
+    pub round: i16,
     pub process_id: Uuid,
     pub pid: i16,
     pub outcome: String,
@@ -333,33 +341,14 @@ pub async fn dispatch_target(
     id: Uuid,
     tenant: &str,
 ) -> Result<Option<DispatchTarget>, sqlx::Error> {
-    /// `(process_id, pid, outcome, invoice_ref, dispatched_at, antwort)`
-    type Row = (
-        Uuid,
-        i16,
-        String,
-        Option<String>,
-        Option<OffsetDateTime>,
-        Option<serde_json::Value>,
-    );
-    let row: Option<Row> = sqlx::query_as(
-        r"SELECT process_id, pid, outcome, invoice_ref, dispatched_at, antwort
-          FROM invoic_receipts WHERE id = $1 AND tenant = $2",
+    sqlx::query_as(
+        "SELECT process_id, pid, outcome, invoice_ref, sender_mp_id, pay_by, jsonb_array_length(findings) AS findings_count, dispatched_at IS NOT NULL AS already_dispatched,
+                antwort, runde AS round FROM invoic_receipts WHERE id=$1 AND tenant=$2",
     )
     .bind(id)
     .bind(tenant)
     .fetch_optional(pool)
-    .await?;
-    Ok(row.map(
-        |(process_id, pid, outcome, invoice_ref, dispatched_at, antwort)| DispatchTarget {
-            process_id,
-            pid,
-            outcome,
-            invoice_ref,
-            already_dispatched: dispatched_at.is_some(),
-            antwort,
-        },
-    ))
+    .await
 }
 
 /// Close a dispute after operator negotiation, recording who closed it.

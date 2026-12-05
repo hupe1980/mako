@@ -55,9 +55,9 @@
 //!         println!("  {:?} {:?}", qty.value, qty.period);
 //!     }
 //!     if msg.message_type == DvgwMessageType::Nomint {
-//!         // RFF+AGO — the nomination a re-nomination corrects. A NOMRES has no
+//!         // RFF+AGO — the original NOMINT on a 70034. A NOMRES has no
 //!         // such reference and is paired on the business key instead.
-//!         println!("  korrigiert {:?}", msg.original_nomination_ref());
+//!         println!("  original {:?}", msg.original_nomination_ref());
 //!     }
 //!
 //!     let report = DvgwPlatform::validate_message(&msg);

@@ -73,11 +73,7 @@ struct OriginOfCallback {
     causation_event_id: mako_engine::ids::EventId,
 }
 
-/// The `MaloIdentified` ERP notification for a positive answer.
-///
-/// Typed ([`MaloIdentifiedPayload`]) and with no `payload_schema`: it names the
-/// transaction and the MaLo it resolved to, which is not a BO4E object, so the
-/// CloudEvent carries no `dataschema` an ERP would validate it against.
+/// The ERP adapter binds this lookup result to its native event schema.
 fn malo_identified_entry(
     payload: MaloIdentifiedPayload,
     origin: OriginOfCallback,

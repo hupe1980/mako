@@ -178,16 +178,25 @@ pub const NEUANLAGE_ANTWORTEN: &[(u32, u32, bool)] = &[
 /// The PIDs of [`NEUANLAGE_ANTWORTEN`].
 pub const NEUANLAGE_ANTWORT_PIDS_LF: &[u32] = &[55_602, 55_603, 55_604, 55_605];
 
-/// Correlation key under which the LF's Anmeldung neue Marktlokation is found
-/// by the NB's answer: the `SG4 IDE+24` Vorgangsnummer it carried, which every
-/// answer restates in `SG6 RFF+TN` (Muss on 55602–55605, S. 99, 114).
-///
-/// The Marktlokation is no key: the Anmeldung names it only „Wenn bekannt"
-/// (Bedingung `[165]`, S. 98, 112) and the Bestätigung names the one the NB
-/// identified.
+/// Address of a UTILMD transaction by its process PID, parties and IDE (UTILMD AHB Strom 2.2 ch. 8–9).
 #[must_use]
-pub fn neuanlage_vorgang_key(vorgangsnummer: &str) -> String {
-    format!("lf-neuanlage-vorgang:{vorgangsnummer}")
+pub fn utilmd_transaction_key(pid: u32, sender: &str, receiver: &str, transaction: &str) -> String {
+    format!(
+        "gpke-utilmd-transaction:{}",
+        serde_json::json!([pid, sender, receiver, transaction])
+    )
+}
+
+/// Original request and decision for the LF's ordinary supplier-change replies.
+#[must_use]
+pub fn original_supplier_request(reply: u32) -> Option<(u32, bool)> {
+    match reply {
+        55002 | 55003 => Some((55001, reply == 55002)),
+        55005 | 55006 => Some((55004, reply == 55005)),
+        55017 | 55018 => Some((55016, reply == 55017)),
+        55078 | 55080 => Some((55077, reply == 55078)),
+        _ => None,
+    }
 }
 
 /// The Anfrage-PIDs whose `SG4 STS+7` Ergänzung is a **Geschäftsvorfall**.
@@ -512,6 +521,8 @@ pub enum LfAnmeldungCommand {
     ///    the structured domain payload. The AS4 sender serialises this to
     ///    wire-format EDIFACT and delivers it to the NB via AS4.
     InitiateAnmeldung {
+        /// The outbound SG4 IDE+24 used to match the counterparty’s reply.
+        vorgangsnummer: String,
         /// Outbound request PID (55001, 55004, 55016, or 55077).
         pid: Pruefidentifikator,
         /// Our own market-partner ID (the Lieferant, from `--tenant-id`).
@@ -707,6 +718,7 @@ impl Workflow for GpkeLfAnmeldungWorkflow {
         let state = state.offen();
         match command {
             LfAnmeldungCommand::InitiateAnmeldung {
+                vorgangsnummer,
                 pid,
                 sender,
                 receiver,
@@ -720,6 +732,11 @@ impl Workflow for GpkeLfAnmeldungWorkflow {
             } => {
                 if !matches!(state, LfAnmeldungState::New) {
                     return Err(WorkflowError::invalid_state("New", state.label()));
+                }
+                if vorgangsnummer.trim().is_empty() {
+                    return Err(WorkflowError::rejected(
+                        "the request requires an SG4 IDE+24",
+                    ));
                 }
                 if !ANFRAGE_PIDS_LF.contains(&pid.as_u32()) {
                     return Err(WorkflowError::rejected(format!(
@@ -848,6 +865,7 @@ impl Workflow for GpkeLfAnmeldungWorkflow {
                         pid: pid.as_u32(),
                         sender: sender.as_str().to_owned(),
                         receiver: Some(receiver.as_str().to_owned()),
+                        vorgangsnummer: Some(vorgangsnummer),
                         malo: Some(location_id.as_str().to_owned()),
                         process_date: Some(process_date),
                         // SG4 STS Transaktionsgrund (E01 Ein-/Auszug, E03 Wechsel).
@@ -882,15 +900,17 @@ impl Workflow for GpkeLfAnmeldungWorkflow {
                 response_ref,
                 antwort,
             } => {
-                if !matches!(state, LfAnmeldungState::Pending(_)) {
+                let LfAnmeldungState::Pending(original) = state else {
                     return Err(WorkflowError::invalid_state("Pending", state.label()));
-                }
-                if !ANTWORT_PIDS_LF.contains(&response_pid.as_u32()) {
+                };
+                if original_supplier_request(response_pid.as_u32())
+                    != Some((original.pruefidentifikator.as_u32(), accepted))
+                {
                     return Err(WorkflowError::rejected(format!(
-                        "expected an LF Antwort PID (55002/55003, 55005/55006, 55017, 55018, 55078, 55080), got {response_pid}",
+                        "reply {response_pid} cannot give this decision for request {}",
+                        original.pruefidentifikator
                     )));
                 }
-
                 Ok(WorkflowOutput::with_outbox(
                     vec![LfAnmeldungEvent::AntwortReceived {
                         response_pid,
@@ -1156,6 +1176,7 @@ mod tests {
             _ => (Some(ANMELDUNG_ERZEUGEND_GRUND.to_owned()), None),
         };
         LfAnmeldungCommand::InitiateAnmeldung {
+            vorgangsnummer: "SUPPLIER-TX".to_owned(),
             transaktionsgrund_ergaenzung: erg,
             tranchengroesse: None,
             pid: Pruefidentifikator::new(pid).unwrap(),
@@ -1195,6 +1216,7 @@ mod tests {
             unreachable!()
         };
         LfAnmeldungCommand::InitiateAnmeldung {
+            vorgangsnummer: "SUPPLIER-TX".to_owned(),
             pid: p,
             sender,
             receiver,
@@ -1303,6 +1325,7 @@ mod tests {
             unreachable!("make_initiate builds an InitiateAnmeldung")
         };
         LfAnmeldungCommand::InitiateAnmeldung {
+            vorgangsnummer: "SUPPLIER-TX".to_owned(),
             pid,
             sender,
             receiver,

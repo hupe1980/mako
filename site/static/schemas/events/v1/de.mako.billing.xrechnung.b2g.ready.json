@@ -1,0 +1,47 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "billing_record_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "malo_id": {
+      "type": "string"
+    },
+    "lf_mp_id": {
+      "type": "string"
+    },
+    "portal": {
+      "type": "string"
+    },
+    "reference": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "xrechnung_xml": {
+      "type": "string"
+    },
+    "standard": {
+      "type": "string"
+    },
+    "regulatory": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "billing_record_id",
+    "malo_id",
+    "lf_mp_id",
+    "portal",
+    "reference",
+    "xrechnung_xml",
+    "standard",
+    "regulatory"
+  ],
+  "title": "XrechnungReady",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.billing.xrechnung.b2g.ready.json"
+}

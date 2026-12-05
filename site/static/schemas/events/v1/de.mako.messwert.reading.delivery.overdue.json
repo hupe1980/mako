@@ -1,0 +1,53 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "malo_id": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    },
+    "last_interval_end": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "hours_silent": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "coverage_pct": {
+      "type": "number",
+      "format": "double"
+    },
+    "interval_count": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "window_from": {
+      "type": "string"
+    },
+    "legal_basis": {
+      "type": "string"
+    },
+    "recommended_action": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "malo_id",
+    "state",
+    "last_interval_end",
+    "hours_silent",
+    "coverage_pct",
+    "interval_count",
+    "window_from",
+    "legal_basis",
+    "recommended_action"
+  ],
+  "title": "DeliveryOverdue",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.messwert.reading.delivery.overdue.json"
+}

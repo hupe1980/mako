@@ -165,6 +165,15 @@ impl AbmeldungsanfrageStand {
     }
 }
 
+/// The distribution grid operator's Stilllegung order for one addressed supplier.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GasDecommissioning {
+    /// Source record authorizing the distribution-grid decommissioning.
+    pub distribution_grid_order: String,
+    /// SG4 DTM+159 when balancing takes place (UTILMD AHB Gas 1.2 ch. 5.4, p. 37).
+    pub balancing_end: Option<String>,
+}
+
 /// The day the 44011 was received and its reported exclusive end boundary.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GasFreigabe {
@@ -443,6 +452,16 @@ pub fn response_pid_for(anfrage_pid: u32, accepted: bool) -> Option<Pruefidentif
 /// Business data recorded at process initiation and carried through every state.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct GasSupplierChangeData {
+    /// First evidenced delivery of the GNB's 44007.
+    #[serde(
+        default,
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub decommission_delivered_at: Option<OffsetDateTime>,
+    /// The addressed 44022 and its operator decision, if received.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withdrawals: Vec<crate::withdrawal::WithdrawalCase>,
     /// Process variant (derived from the Anfrage PID).
     pub variant: GasProcessVariant,
     /// Marktlokation EIC code.
@@ -487,6 +506,18 @@ pub struct GasSupplierChangeData {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum GasSupplierChangeEvent {
+    /// The recipient received the 44022.
+    WithdrawalReceived {
+        /// The addressed withdrawal.
+        request: crate::withdrawal::Withdrawal,
+        /// Incoming UNH reference.
+        message_ref: MessageRef,
+    },
+    /// The operator decided the 44022.
+    WithdrawalDecided {
+        /// The operator’s decision.
+        decision: crate::withdrawal::Decision,
+    },
     /// Process initiated by a valid inbound UTILMD G Anfrage (responder role).
     Initiated {
         /// Classified process variant.
@@ -560,10 +591,19 @@ pub enum GasSupplierChangeEvent {
         message_ref: MessageRef,
         /// BDEW Prüfidentifikator of the outbound Anfrage.
         pruefidentifikator: Pruefidentifikator,
+        /// The operator order and balancing end for a 44007.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decommissioning: Option<GasDecommissioning>,
         /// On an Abmeldungsanfrage 44010: the Anmeldung it serves and the
         /// Neulieferant.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         abmeldungsanfrage: Option<AbmeldungsanfrageStand>,
+    },
+    /// The addressed LF received the GNB's 44007.
+    DecommissionDelivered {
+        /// Authenticated delivery time.
+        #[serde(with = "time::serde::rfc3339")]
+        at: OffsetDateTime,
     },
     /// GNB received the Antwort to its initiated Anfrage.
     GnbAntwortErhalten {
@@ -633,11 +673,14 @@ pub enum GasSupplierChangeEvent {
 impl EventPayload for GasSupplierChangeEvent {
     fn event_type(&self) -> &'static str {
         match self {
+            Self::WithdrawalReceived { .. } => "GasWithdrawalReceived",
+            Self::WithdrawalDecided { .. } => "GasWithdrawalDecided",
             Self::Initiated { .. } => "GasSupplierChangeInitiated",
             Self::ValidationPassed { .. } => "GasSupplierChangeValidationPassed",
             Self::AntwortGesendet { .. } => "GasSupplierChangeAntwortGesendet",
             Self::GnbProcessInitiated { .. } => "GasSupplierChangeGnbProcessInitiated",
             Self::GnbAntwortErhalten { .. } => "GasSupplierChangeGnbAntwortErhalten",
+            Self::DecommissionDelivered { .. } => "GasDecommissionDelivered",
             Self::Activated => "GasSupplierChangeActivated",
             Self::SchweigenWirksam { .. } => "GasSupplierChangeSchweigenWirksam",
             Self::MeldungGesendet { .. } => "GasSupplierChangeMeldungGesendet",
@@ -649,6 +692,20 @@ impl EventPayload for GasSupplierChangeEvent {
 
     fn verlauf(&self) -> Option<Verlauf> {
         match self {
+            Self::WithdrawalReceived { message_ref, .. } => Some(Verlauf {
+                richtung: Richtung::Eingang,
+                pid: Some(44_022),
+                message_ref: Some(message_ref.as_str().into()),
+            }),
+            Self::WithdrawalDecided { decision } => Some(Verlauf {
+                richtung: Richtung::Ausgang,
+                pid: Some(if *decision == crate::withdrawal::Decision::Confirm {
+                    44_023
+                } else {
+                    44_024
+                }),
+                message_ref: None,
+            }),
             Self::Initiated {
                 message_ref,
                 pruefidentifikator,
@@ -682,6 +739,7 @@ impl EventPayload for GasSupplierChangeEvent {
             }),
             Self::ValidationPassed { .. }
             | Self::Activated
+            | Self::DecommissionDelivered { .. }
             | Self::SchweigenWirksam { .. }
             | Self::MeldepflichtVerstrichen { .. }
             | Self::DeadlineExpired { .. } => None,
@@ -756,10 +814,14 @@ pub enum GasSupplierChangeState {
     GnbPending(GasSupplierChangeData),
     /// Gas supply relationship is active (Lieferbeginn Gas 44001 only).
     Active(GasSupplierChangeData),
+    /// An addressed 44022 withdrew the unanswered original.
+    Withdrawn(GasSupplierChangeData),
     /// Process completed successfully (all variants except Lieferbeginn Active).
     Completed(GasSupplierChangeData),
     /// Process rejected — validation failure or negative Antwort.
     Rejected {
+        /// Original addressed process when a business refusal was sent.
+        answered: Option<Box<GasSupplierChangeData>>,
         /// Human-readable rejection reason.
         reason: String,
     },
@@ -795,7 +857,7 @@ impl mako_engine::workflow::OccupiesBusinessKey for GasSupplierChangeState {
             // `New` never started; `Completed` and `Rejected` are terminal. A
             // Gas Lieferbeginn the GNB rejected must not retire the MaLo — the
             // corrected Anmeldung is a normal GeLi Gas flow.
-            Self::New | Self::Completed(_) | Self::Rejected { .. } => false,
+            Self::New | Self::Withdrawn(_) | Self::Completed(_) | Self::Rejected { .. } => false,
         }
     }
 }
@@ -806,6 +868,7 @@ impl GasSupplierChangeState {
     pub fn status_str(&self) -> &'static str {
         match self {
             Self::New => "New",
+            Self::Withdrawn(_) => "Withdrawn",
             Self::Initiated(_) => "Initiated",
             Self::ValidationPassed(_) => "ValidationPassed",
             Self::AntwortGesendet { .. } => "AntwortGesendet",
@@ -834,10 +897,25 @@ impl GasSupplierChangeState {
             | Self::ValidationPassed(d)
             | Self::GnbPending(d)
             | Self::Active(d)
+            | Self::Withdrawn(d)
             | Self::Completed(d) => Some(d),
             Self::AntwortGesendet { data, .. } => Some(data),
             Self::FristAbgelaufen { offen, .. } => offen.data(),
-            Self::New | Self::Rejected { .. } => None,
+            Self::Rejected { answered, .. } => answered.as_deref(),
+            Self::New => None,
+        }
+    }
+
+    fn withdrawal_data_mut(&mut self) -> Option<&mut GasSupplierChangeData> {
+        match self {
+            Self::ValidationPassed(d)
+            | Self::AntwortGesendet { data: d, .. }
+            | Self::Active(d)
+            | Self::Completed(d)
+            | Self::Withdrawn(d) => Some(d),
+            Self::Rejected { answered, .. } => answered.as_deref_mut(),
+            Self::FristAbgelaufen { offen, .. } => offen.withdrawal_data_mut(),
+            Self::New | Self::Initiated(_) | Self::GnbPending(_) => None,
         }
     }
 
@@ -846,7 +924,7 @@ impl GasSupplierChangeState {
     pub fn is_terminal(&self) -> bool {
         matches!(
             self,
-            Self::Active(_) | Self::Completed(_) | Self::Rejected { .. }
+            Self::Active(_) | Self::Completed(_) | Self::Withdrawn(_) | Self::Rejected { .. }
         )
     }
 }
@@ -856,6 +934,20 @@ impl GasSupplierChangeState {
 /// Commands for the GeLi Gas supplier-change workflow.
 #[derive(Clone)]
 pub enum GasSupplierChangeCommand {
+    /// Bind an incoming 44022 to the original request.
+    ReceiveWithdrawal {
+        /// The addressed withdrawal.
+        request: crate::withdrawal::Withdrawal,
+        /// Incoming UNH reference.
+        message_ref: MessageRef,
+    },
+    /// Answer the current withdrawal on its original request.
+    DecideWithdrawal {
+        /// IDE of the 44022.
+        transaction: String,
+        /// The operator’s decision.
+        decision: crate::withdrawal::Decision,
+    },
     /// Send the 44038s held by this confirmed Anmeldung.
     SendAufhebungen,
     /// Inbound UTILMD G Anfrage received (responder role — GNB or LFA).
@@ -994,9 +1086,20 @@ pub enum GasSupplierChangeCommand {
         /// Marktlokation (`SG6 RFF+Z18`), the `SG8` groups and the `SG12`
         /// Marktlokationsanschrift a 44013 makes Muss.
         stammdaten: Stammdaten,
+        /// A 44007 requires the operator’s distribution-grid decommissioning order.
+        decommissioning: Option<GasDecommissioning>,
         /// What only an Abmeldungsanfrage 44010 carries — Muss on 44010 and
         /// refused on every other PID.
         abmeldungsanfrage: Option<Box<GnbAbmeldungsanfrage>>,
+    },
+    /// Bind the answer window to the first evidenced delivery of the issued 44007.
+    RecordDecommissionDelivery {
+        /// SG4 IDE of the 44007.
+        transaction: MessageRef,
+        /// LF named by the receipt.
+        recipient: MarktpartnerCode,
+        /// Signed AS4 or local recipient commit time.
+        at: OffsetDateTime,
     },
     /// GNB received the Antwort to its initiated Anfrage.
     ReceiveGnbAntwort {
@@ -1059,6 +1162,11 @@ fn window_open(label: &str, state: &GasSupplierChangeState) -> bool {
             .data()
             .and_then(|d| d.displacements.as_ref())
             .is_some_and(|d| !d.assignments.is_empty()),
+        RESPONSE_WINDOW_LABEL if matches!(state, GasSupplierChangeState::GnbPending(d) if d.variant == GasProcessVariant::AbmeldungNn) => {
+            state
+                .data()
+                .is_some_and(|d| d.decommission_delivered_at.is_some())
+        }
         RESPONSE_WINDOW_LABEL => matches!(
             state,
             GasSupplierChangeState::Initiated(_)
@@ -1222,7 +1330,9 @@ fn lapse(
         GasSupplierChangeState::GnbPending(data)
             if matches!(
                 data.variant,
-                GasProcessVariant::EogAnmeldung | GasProcessVariant::Abmeldungsanfrage
+                GasProcessVariant::EogAnmeldung
+                    | GasProcessVariant::Abmeldungsanfrage
+                    | GasProcessVariant::AbmeldungNn
             ) =>
         {
             GasSupplierChangeEvent::SchweigenWirksam { deadline_id, label }
@@ -1364,6 +1474,32 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
             other => other,
         };
         match event {
+            GasSupplierChangeEvent::WithdrawalReceived { request, .. } => {
+                let mut state = state;
+                if let Some(data) = state.withdrawal_data_mut() {
+                    data.withdrawals.push(crate::withdrawal::WithdrawalCase {
+                        request: request.clone(),
+                        decision: None,
+                    });
+                }
+                state
+            }
+            GasSupplierChangeEvent::WithdrawalDecided { decision } => {
+                let mut state = state;
+                if let Some(case) = state
+                    .withdrawal_data_mut()
+                    .and_then(|d| d.withdrawals.last_mut())
+                {
+                    case.decision = Some(decision.clone());
+                }
+                match (state, decision) {
+                    (
+                        GasSupplierChangeState::ValidationPassed(data),
+                        crate::withdrawal::Decision::Confirm,
+                    ) => GasSupplierChangeState::Withdrawn(data),
+                    (state, _) => state,
+                }
+            }
             GasSupplierChangeEvent::Initiated {
                 variant,
                 sender,
@@ -1376,6 +1512,8 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                 vorgang,
                 bilanzierungsmethode,
             } => GasSupplierChangeState::Initiated(GasSupplierChangeData {
+                decommission_delivered_at: None,
+                withdrawals: vec![],
                 displacements: None,
                 variant: *variant,
                 malo_id: malo_id.clone(),
@@ -1419,6 +1557,7 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                         }
                     } else {
                         GasSupplierChangeState::Rejected {
+                            answered: Some(Box::new(data)),
                             reason: reason
                                 .clone()
                                 .unwrap_or_else(|| "negative Antwort".to_owned()),
@@ -1438,8 +1577,11 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                 message_ref,
                 pruefidentifikator,
                 abmeldungsanfrage,
+                ..
             } => {
                 let data = GasSupplierChangeData {
+                    decommission_delivered_at: None,
+                    withdrawals: vec![],
                     displacements: None,
                     variant: *variant,
                     malo_id: malo_id.clone(),
@@ -1461,6 +1603,13 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                 }
             }
 
+            GasSupplierChangeEvent::DecommissionDelivered { at } => match state {
+                GasSupplierChangeState::GnbPending(mut data) => {
+                    data.decommission_delivered_at.get_or_insert(*at);
+                    GasSupplierChangeState::GnbPending(data)
+                }
+                other => other,
+            },
             GasSupplierChangeEvent::GnbAntwortErhalten {
                 accepted,
                 reason,
@@ -1485,6 +1634,7 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                         GasSupplierChangeState::Completed(data)
                     } else {
                         GasSupplierChangeState::Rejected {
+                            answered: None,
                             reason: reason
                                 .clone()
                                 .unwrap_or_else(|| "negative Antwort".to_owned()),
@@ -1559,6 +1709,7 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
             GasSupplierChangeEvent::MeldepflichtVerstrichen { .. } => state,
 
             GasSupplierChangeEvent::Rejected { reason } => GasSupplierChangeState::Rejected {
+                answered: None,
                 reason: reason.clone(),
             },
 
@@ -1588,6 +1739,24 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
         let lapsed = state;
         let state = state.offen();
         match command {
+            GasSupplierChangeCommand::ReceiveWithdrawal {
+                request,
+                message_ref,
+            } => crate::withdrawal::receive(state, request, message_ref),
+            GasSupplierChangeCommand::DecideWithdrawal {
+                transaction,
+                decision,
+            } => crate::withdrawal::decide(state, &transaction, decision),
+            GasSupplierChangeCommand::SendAntwort { .. }
+                if state
+                    .data()
+                    .and_then(|d| d.withdrawals.last())
+                    .is_some_and(|c| c.decision.is_none()) =>
+            {
+                Err(WorkflowError::rejected(
+                    "the original awaits the decision on its addressed withdrawal",
+                ))
+            }
             GasSupplierChangeCommand::ReceiveUtilmd {
                 pid,
                 sender,
@@ -1749,10 +1918,13 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                     .and_then(|f| f.fixed_term.clone());
                 let outbox_payload = UtilmdPayload {
                     pid: wire_pid,
-                    bilanzierungsende: fixed_term
-                        .as_ref()
-                        .filter(|_| wire_pid == 44_002 && bilanzierungsbeginn.is_some())
-                        .map(|term| term.end.clone()),
+                    bilanzierungsende: match wire_pid {
+                        44_002 if bilanzierungsbeginn.is_some() => {
+                            fixed_term.as_ref().map(|term| term.end.clone())
+                        }
+                        44_008 => v.balancing_end.clone(),
+                        _ => None,
+                    },
                     fixed_term,
                     sender: data.receiver.as_str().to_owned(),
                     receiver: Some(data.sender.as_str().to_owned()),
@@ -1881,6 +2053,7 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                 transaktionsgrund,
                 bilanzierungsbeginn,
                 stammdaten,
+                decommissioning,
                 abmeldungsanfrage,
             } => {
                 if !matches!(state, GasSupplierChangeState::New) {
@@ -1915,6 +2088,17 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                     }
                 }
 
+                if (variant == GasProcessVariant::AbmeldungNn) != decommissioning.is_some()
+                    || decommissioning.as_ref().is_some_and(|order| {
+                        order.distribution_grid_order.trim().is_empty()
+                            || transaktionsgrund.as_deref() != Some("Z33")
+                    })
+                {
+                    return Err(WorkflowError::validation(
+                        "44007 requires a distribution-grid decommissioning order and Z33",
+                    ));
+                }
+
                 let abmeldungsanfrage = abmeldungsanfrage_pruefen(
                     variant,
                     abmeldungsanfrage,
@@ -1930,7 +2114,11 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                     document_date: Some(document_date.clone()),
                     process_date: Some(process_date.clone()),
                     message_ref: Some(message_ref.as_str().to_owned()),
+                    vorgangsnummer: Some(message_ref.as_str().to_owned()),
                     transaktionsgrund,
+                    bilanzierungsende: decommissioning
+                        .as_ref()
+                        .and_then(|d| d.balancing_end.clone()),
                     bilanzierungsbeginn,
                     stammdaten,
                     ..UtilmdPayload::default()
@@ -1958,6 +2146,7 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                     process_date,
                     message_ref,
                     pruefidentifikator: pid,
+                    decommissioning,
                     abmeldungsanfrage: abmeldungsanfrage.map(|a| AbmeldungsanfrageStand {
                         anmeldung_process_id: a.anmeldung_process_id,
                         anmeldung_vorgangsnummer: a.anmeldung_vorgangsnummer,
@@ -1968,6 +2157,39 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                 Ok(WorkflowOutput::with_outbox(vec![event], outbox))
             }
 
+            GasSupplierChangeCommand::RecordDecommissionDelivery {
+                transaction,
+                recipient,
+                at,
+            } => {
+                let GasSupplierChangeState::GnbPending(data) = state else {
+                    if state.is_terminal() {
+                        return Ok(vec![].into());
+                    }
+                    return Err(WorkflowError::invalid_state(
+                        "GnbPending",
+                        state.status_str(),
+                    ));
+                };
+                if data.variant != GasProcessVariant::AbmeldungNn
+                    || data.receiver != recipient
+                    || data.message_ref != transaction
+                {
+                    return Err(WorkflowError::rejected(
+                        "the receipt must name the addressed 44007",
+                    ));
+                }
+                if data.decommission_delivered_at.is_some() {
+                    return Ok(vec![].into());
+                }
+                let due = mako_fristen::antwort::antwort_deadline(44_007, at)
+                    .ok_or_else(|| WorkflowError::rejected("missing 44007 answer deadline"))?;
+                Ok(WorkflowOutput::with_outbox_and_deadlines(
+                    vec![GasSupplierChangeEvent::DecommissionDelivered { at }],
+                    vec![],
+                    vec![PendingDeadline::new(RESPONSE_WINDOW_LABEL, due)],
+                ))
+            }
             GasSupplierChangeCommand::ReceiveGnbAntwort {
                 antwort_tag,
                 response_pid,
@@ -2266,6 +2488,24 @@ impl Projection for GasSupplierChangeProjection {
         }
 
         match event {
+            GasSupplierChangeEvent::WithdrawalReceived { .. } => {
+                if let GasSupplierChangeRecord::Active { status, .. } = record
+                    && *status == "ValidationPassed"
+                {
+                    *status = "WithdrawalPending";
+                }
+            }
+            GasSupplierChangeEvent::WithdrawalDecided { decision } => {
+                if let GasSupplierChangeRecord::Active { status, .. } = record
+                    && *status == "WithdrawalPending"
+                {
+                    *status = if decision == crate::withdrawal::Decision::Confirm {
+                        "Withdrawn"
+                    } else {
+                        "ValidationPassed"
+                    };
+                }
+            }
             GasSupplierChangeEvent::Initiated {
                 variant,
                 malo_id,
@@ -2330,6 +2570,7 @@ impl Projection for GasSupplierChangeProjection {
             // The Meldepflichten an Abmeldungsanfrage carries do not move its
             // status.
             GasSupplierChangeEvent::MeldungGesendet { .. }
+            | GasSupplierChangeEvent::DecommissionDelivered { .. }
             | GasSupplierChangeEvent::MeldepflichtVerstrichen { .. } => {}
             GasSupplierChangeEvent::DeadlineExpired { .. } => {
                 if let GasSupplierChangeRecord::Active { status, .. } = record {
@@ -2504,6 +2745,7 @@ mod tests {
             transaktionsgrund: match p {
                 44013 => Some("Z36".to_owned()),
                 44010 => Some("E03".to_owned()),
+                44007 => Some("Z33".to_owned()),
                 _ => None,
             },
             bilanzierungsbeginn: (p == 44013).then(|| "20250301".to_owned()),
@@ -2512,6 +2754,10 @@ mod tests {
             } else {
                 Stammdaten::default()
             },
+            decommissioning: (p == 44007).then(|| GasDecommissioning {
+                distribution_grid_order: "ORDER-7".into(),
+                balancing_end: None,
+            }),
             abmeldungsanfrage: (p == 44010).then(|| Box::new(abmeldungsanfrage(LFN))),
         }
     }
@@ -2744,6 +2990,43 @@ mod tests {
     // ── Abmeldung NN (44007) — initiator (GNB) ───────────────────────────────
 
     #[test]
+    fn only_delivery_to_the_addressed_lf_opens_the_decommissioning_window() {
+        let issued =
+            GeliGasSupplierChangeWorkflow::handle(&GasSupplierChangeState::New, gnb_cmd(44007))
+                .unwrap();
+        assert!(issued.deadlines.is_empty());
+        let state = apply_all(GasSupplierChangeState::New, &issued.events);
+        let window = deadline(RESPONSE_WINDOW_LABEL);
+        assert!(GeliGasSupplierChangeWorkflow::on_deadline(&window, &state).is_none());
+        let delivery = |recipient| GasSupplierChangeCommand::RecordDecommissionDelivery {
+            transaction: MessageRef::new("MSG-GNB-001"),
+            recipient,
+            at: RECEIVED_AT,
+        };
+        assert!(GeliGasSupplierChangeWorkflow::handle(&state, delivery(sender())).is_err());
+        let delivered =
+            GeliGasSupplierChangeWorkflow::handle(&state, delivery(receiver())).unwrap();
+        assert_eq!(delivered.deadlines.len(), 1);
+        assert_eq!(
+            Some(delivered.deadlines[0].due_at),
+            mako_fristen::antwort::antwort_deadline(44007, RECEIVED_AT)
+        );
+        let state = apply_all(state, &delivered.events);
+        assert!(
+            GeliGasSupplierChangeWorkflow::handle(&state, delivery(receiver()))
+                .unwrap()
+                .events
+                .is_empty()
+        );
+        let due = GeliGasSupplierChangeWorkflow::on_deadline(&window, &state).unwrap();
+        let lapsed = GeliGasSupplierChangeWorkflow::handle(&state, due).unwrap();
+        assert!(matches!(
+            lapsed.events.as_slice(),
+            [GasSupplierChangeEvent::SchweigenWirksam { .. }]
+        ));
+    }
+
+    #[test]
     fn abmeldung_nn_gnb_initiator_positive_completes() {
         let state = GasSupplierChangeState::default();
         let out = GeliGasSupplierChangeWorkflow::handle(&state, gnb_cmd(44007)).unwrap();
@@ -2904,6 +3187,7 @@ mod tests {
                 transaktionsgrund: None,
                 bilanzierungsbeginn: Some(" ".to_owned()),
                 stammdaten: Stammdaten::default(),
+                decommissioning: None,
                 abmeldungsanfrage: None,
             },
         )
@@ -3590,6 +3874,7 @@ mod tests {
                     transaktionsgrund: grund.map(ToOwned::to_owned),
                     bilanzierungsbeginn,
                     stammdaten,
+                    decommissioning: None,
                     abmeldungsanfrage: a.map(Box::new),
                 },
             )

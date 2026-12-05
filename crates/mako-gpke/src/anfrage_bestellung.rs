@@ -10,41 +10,8 @@
 //! | Bestellung zur Stammdatenänderung (Kap. 1.5.4) | 1 / 3 / 5 | Bestellung einer Änderung | IFTSTA 21047 Bearbeitungsstand | **10 WT** nach dem ÜT |
 //! | Stammdatenänderung vom MSB (Kap. 1.4.4) | 2 / 5 / 8 | Rückmeldung auf die Änderung 55553 | IFTSTA 21047 Bearbeitungsstand | **2 WT** nach dem ÜT |
 //!
-//! The message alone does not say which: only the presence of a preceding
-//! 55553 („Daten auf individuelle Bestellung", MSB → NB/LF/weiterer MSB)
-//! distinguishes them. [`mako_fristen::antwort`] therefore publishes the
-//! **tighter** of the two, exactly as it does for the Ersatz-/Grundversorgung —
-//! a queue sized by the looser window reports a lapsed Frist as still running.
-//!
-//! # Process overview
-//!
-//! ```text
-//! NB / LF / weiterer MSB ──── UTILMD 55555 ────► MSB (verantwortlich)
-//!                                                 ↓ IFTSTA 21047 Bearbeitungsstand
-//!                        ◄──── 2 WT (Rückmeldung) / 10 WT (Bestellung) ────
-//! ```
-//!
-//! # BGM and STS qualifier semantics
-//!
-//! PID 55555 always uses BGM qualifier `E03` (Änderungsmeldung).
-//! The `STS` segment (DE 9015 Bearbeitungsstatus) refines the request:
-//!
-//! | STS 9015 | Meaning |
-//! |----------|---------|
-//! | `E07`    | Anfrage bezieht sich auf einen aktiven / bestätigten Vorgang |
-//! | `E08`    | Anfrage bezieht sich auf einen noch nicht bestätigten Vorgang |
-//!
-//! The `SG4 IDE+24` DE 7402 Vorgangsnummer identifies the order whose data is
-//! being requested.  The `RFF+Z13` provides a correlating reference.
-//!
-//! # Regulatory basis
-//!
-//! - **BDEW UTILMD AHB Strom S2.1 / S2.2** (profiles `fv20251001`, `fv20261001`)
-//! - **BNetzA BK6-22-024 Anlage 1d** — GPKE Teil 4 Kap. 1.4.4 / 1.5.4. The
-//!   Festlegung has no numbered § 5 and no 24-hour window; the windows are the
-//!   2 and 10 Werktage in the table above.
-//! - **APERAK Frist: 45 Minuten** für eine UTILMD (APERAK AHB 1.1 Kap. 2.4.1, same as all GPKE
-//!   processes)
+//! In UTILMD Strom AHB 2.2 chapter 9.3.8, pp. 571, 578, BGM+E03 replies to the
+//! original 55553 IDE in SG6 RFF+TN. BGM+Z88 opens an independent clearing request.
 
 use mako_engine::envelope::{Richtung, Verlauf};
 use mako_engine::{
@@ -88,6 +55,8 @@ pub const ANFRAGE_WINDOW_LABEL: &str = "gpke-anfrage-bestellung-antwort";
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum AnfrageBestellungEvent {
+    /// The reviewed individual-order data sent to the addressed counterparty.
+    Issued(crate::abrechnungsdaten::IssuedTransaction),
     /// UTILMD PID 55555 received and accepted for processing.
     AnfrageErhalten {
         /// Must be 55555.
@@ -134,6 +103,7 @@ pub enum AnfrageBestellungEvent {
 impl EventPayload for AnfrageBestellungEvent {
     fn event_type(&self) -> &'static str {
         match self {
+            Self::Issued(_) => "AnfrageBestellungIssued",
             Self::AnfrageErhalten { .. } => "AnfrageBestellungErhalten",
             Self::ValidationPassed { .. } => "AnfrageBestellungValidationPassed",
             Self::ValidationFailed { .. } => "AnfrageBestellungValidationFailed",
@@ -144,6 +114,11 @@ impl EventPayload for AnfrageBestellungEvent {
 
     fn verlauf(&self) -> Option<Verlauf> {
         match self {
+            Self::Issued(original) => Some(Verlauf {
+                richtung: Richtung::Ausgang,
+                pid: Some(original.pid),
+                message_ref: Some(original.vorgangsnummer.clone()),
+            }),
             Self::AnfrageErhalten {
                 pruefidentifikator,
                 message_ref,
@@ -201,6 +176,8 @@ pub struct AnfrageData {
 #[serde(tag = "status", content = "data")]
 #[derive(Default)]
 pub enum AnfrageBestellungState {
+    /// The reviewed individual-order data sent to the addressed counterparty.
+    Issued(crate::abrechnungsdaten::IssuedTransaction),
     /// No events yet. Stream exists but process has not started.
     #[default]
     New,
@@ -240,7 +217,7 @@ impl mako_engine::workflow::OccupiesBusinessKey for AnfrageBestellungState {
         match self {
             // A lapsed window leaves the Vorgang open.
             Self::FristAbgelaufen { offen, .. } => offen.occupies_business_key(),
-            Self::Initiated(_) | Self::ValidationPassed(_) => true,
+            Self::Issued(_) | Self::Initiated(_) | Self::ValidationPassed(_) => true,
             Self::New | Self::ResponseDispatched(_) | Self::Rejected { .. } => false,
         }
     }
@@ -251,6 +228,7 @@ impl AnfrageBestellungState {
     #[must_use]
     pub fn status_str(&self) -> &'static str {
         match self {
+            Self::Issued(_) => "Issued",
             Self::New => "New",
             Self::Initiated(_) => "Initiated",
             Self::ValidationPassed(_) => "ValidationPassed",
@@ -278,11 +256,15 @@ impl AnfrageBestellungState {
 /// boundary (AS4 adapter). `Workflow::handle()` is pure — no I/O.
 #[derive(Clone)]
 pub enum AnfrageBestellungCommand {
+    /// The reviewed individual-order data sent to the addressed counterparty.
+    Issue(Box<mako_engine::payload::CompleteUtilmdPayload>),
     /// Inbound UTILMD PID 55555 received from the AS4 layer.
     ///
     /// The adapter constructs this command after extracting domain fields
     /// from the raw EDIFACT message and invoking AHB profile validation.
     ReceiveAnfrage {
+        /// Original SG4 IDE echoed by an E03 reply. A Z88 request stands alone.
+        original_transaction: Option<String>,
         /// Must be 55555.
         pid: Pruefidentifikator,
         /// GLN of the sender (LFN initiating the query).
@@ -377,6 +359,9 @@ impl Workflow for GpkeAnfrageBestellungWorkflow {
             other => other,
         };
         match event {
+            AnfrageBestellungEvent::Issued(original) => {
+                AnfrageBestellungState::Issued(original.clone())
+            }
             AnfrageBestellungEvent::AnfrageErhalten {
                 pruefidentifikator,
                 sender,
@@ -448,7 +433,24 @@ impl Workflow for GpkeAnfrageBestellungWorkflow {
         let lapsed = state;
         let state = state.offen();
         match command {
+            AnfrageBestellungCommand::Issue(original) => {
+                if !matches!(state, AnfrageBestellungState::New) || original.pid != 55553 {
+                    return Err(WorkflowError::rejected(
+                        "unexpected original for this process",
+                    ));
+                }
+                let queued = mako_engine::outbox::PendingOutbox::typed(
+                    &original.receiver,
+                    original.as_ref(),
+                );
+                Ok(WorkflowOutput::with_outbox(
+                    vec![AnfrageBestellungEvent::Issued((*original).into())],
+                    vec![queued],
+                ))
+            }
+
             AnfrageBestellungCommand::ReceiveAnfrage {
+                original_transaction,
                 pid,
                 sender,
                 receiver,
@@ -459,8 +461,25 @@ impl Workflow for GpkeAnfrageBestellungWorkflow {
                 validation_passed,
                 validation_errors,
             } => {
-                if !matches!(state, AnfrageBestellungState::New) {
-                    return Err(WorkflowError::invalid_state("New", state.status_str()));
+                let matches_original = match state {
+                    AnfrageBestellungState::New => original_transaction.is_none(),
+                    AnfrageBestellungState::Issued(original) => original.matches(
+                        pid.as_u32(),
+                        sender.as_str(),
+                        receiver.as_str(),
+                        original_transaction.as_deref(),
+                    ),
+                    _ => {
+                        return Err(WorkflowError::invalid_state(
+                            "New or Issued",
+                            state.status_str(),
+                        ));
+                    }
+                };
+                if !matches_original {
+                    return Err(WorkflowError::rejected(
+                        "quality document does not match the issued transaction",
+                    ));
                 }
                 if pid != ANFRAGE_PID {
                     return Err(WorkflowError::rejected(format!(
@@ -547,6 +566,7 @@ mod tests {
 
     fn receive_valid() -> AnfrageBestellungCommand {
         AnfrageBestellungCommand::ReceiveAnfrage {
+            original_transaction: None,
             pid: pid(),
             sender: sender(),
             receiver: receiver(),
@@ -561,6 +581,7 @@ mod tests {
 
     fn receive_invalid() -> AnfrageBestellungCommand {
         AnfrageBestellungCommand::ReceiveAnfrage {
+            original_transaction: None,
             pid: pid(),
             sender: sender(),
             receiver: receiver(),
@@ -658,6 +679,7 @@ mod tests {
     fn receive_wrong_pid_is_rejected() {
         let bad_pid = Pruefidentifikator::new(55001).unwrap();
         let cmd = AnfrageBestellungCommand::ReceiveAnfrage {
+            original_transaction: None,
             pid: bad_pid,
             sender: sender(),
             receiver: receiver(),

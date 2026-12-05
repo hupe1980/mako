@@ -5,7 +5,7 @@
 // lists none.
 
 import { useId, useRef, useState } from "react";
-import { Input, Label, Radio, RadioGroup, TextField } from "react-aria-components";
+import { Input, Label, Radio, RadioGroup, TextArea, TextField } from "react-aria-components";
 import type { Fakt } from "../data/gen/processd";
 import { readMasterData } from "../format/fakt";
 import { useT } from "../i18n";
@@ -69,6 +69,7 @@ export function FaktFelder({
   onChange: (feld: string, wert: string) => void;
   isDisabled?: boolean;
 }) {
+  const k = useT().freigabenAnsicht;
   return fakten.map((f) =>
     f.feld === "stammdaten" ? (
       <MasterDataFile
@@ -76,6 +77,24 @@ export function FaktFelder({
         disabled={isDisabled}
         onChange={(value) => onChange(f.feld, value)}
       />
+    ) : f.feld === "nachricht" ? (
+      <TextField
+        key={f.feld}
+        value={werte[f.feld] ?? ""}
+        onChange={(v) => onChange(f.feld, v)}
+        isRequired
+        isDisabled={isDisabled}
+        className="flex flex-col gap-1"
+      >
+        <Label className="text-caption text-text-2">
+          {f.bezeichnung === "IFTSTA" ? k.refusalDocument : k.quoteDocument}
+        </Label>
+        <TextArea
+          rows={5}
+          spellCheck={false}
+          className="focus-ring rounded-control border border-separator bg-surface p-2 font-mono text-body text-text"
+        />
+      </TextField>
     ) : f.werte.length ? (
       <RadioGroup
         key={f.feld}

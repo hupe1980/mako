@@ -46,7 +46,6 @@ pub(crate) async fn build_quantities(
 ) -> BillingResult<Quantities> {
     let (edmd, marktd, productd) = (&deps.edmd, &deps.marktd, &deps.productd);
     let mut q = Quantities {
-        eeg_gutschrift_eur: req.eeg_gutschrift_eur,
         ..Default::default()
     };
 
@@ -1025,12 +1024,7 @@ fn refuse_unapportionable_quantities(
 
 /// Bill one leg under its own statutory rates and its own share of the period.
 ///
-/// `is_last` marks the leg that carries the facts belonging to the **period**
-/// rather than to any one part of it: the advances § 40 Abs. 1 EnWG has the
-/// settling invoice deduct, and the EEG credit. Each is a single figure for the
-/// whole document, so it rides on exactly one leg — carried on every leg, a
-/// year of twelve advances split at a levy Stichtag deducts them twice over and
-/// refunds a customer who owes money.
+/// Advances belong to the whole invoice. Only the last leg deducts them.
 ///
 /// `share` is this leg's part of the quantities the caller stated once for the
 /// whole period. mako has no other source for them and [`TariffLeg`] has no
@@ -1081,8 +1075,6 @@ async fn bill_leg(
         } else {
             Vec::new()
         },
-        // A EUR credit for the whole period, not a per-leg price.
-        eeg_gutschrift_eur: is_last.then_some(req.eeg_gutschrift_eur).flatten(),
         ..req.clone()
     };
     dispatch_invoice(
@@ -1229,7 +1221,7 @@ pub(crate) async fn resolve_verbrauchshistorie(
     let bundesdurchschnitt_kwh = cfg.vergleichsgruppe_kwh_pro_jahr.map(|annual| {
         let days = Decimal::from((period_to - period_from).whole_days() + 1);
         let year_days = Decimal::from(time::util::days_in_year(period_from.year()));
-        energy_billing::round_money(annual * days / year_days, 0)
+        billing::Rounding::HalfAwayFromZero.round(annual * days / year_days, 0)
     });
 
     if vorjahr_kwh.is_none() && bundesdurchschnitt_kwh.is_none() {
@@ -2338,7 +2330,8 @@ mod sharing_allocation_tests {
             "9900357000004",
             &invoice.to_rechnung_json(),
             false,
-        );
+        )
+        .unwrap();
         let data = serde_json::to_value(&ce).expect("serialises")["data"].clone();
         let rechnung = &data["rechnung"];
         let contract = serde_json::json!({

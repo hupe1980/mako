@@ -521,6 +521,32 @@ impl UtilmdMessage {
         &self.references
     }
 
+    /// Returns the sole SG4 STS+E01 decision of a single-transaction message.
+    #[must_use]
+    pub fn single_answer(&self) -> Option<&crate::utilmd_codes::AntwortStatus> {
+        let [transaction] = self.transactions() else {
+            return None;
+        };
+        let segments = self.segments();
+        let start = segments.iter().position(|s| s.tag == "IDE")?;
+        let mut decisions = segments
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.tag == "STS" && s.component_str(0, 0) == Some("E01"));
+        let (decision, _) = decisions.next()?;
+        // UTILMD MIG Strom S2.2, SG4 Nos. 00018–00035: only DTM and STS precede this STS.
+        if segments[start].component_str(0, 0) != Some("24")
+            || decision <= start
+            || decisions.next().is_some()
+            || !segments[start + 1..decision]
+                .iter()
+                .all(|s| matches!(s.tag.as_ref(), "DTM" | "STS"))
+        {
+            return None;
+        }
+        transaction.antwort()
+    }
+
     /// SG4 — per-metering-point / per-process transaction groups.
     #[must_use]
     pub fn transactions(&self) -> &[UtilmdTransaction] {

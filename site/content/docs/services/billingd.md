@@ -47,7 +47,7 @@ billingd (HTTP service)
             ├── HeatProvider                 Fernwärme
             ├── WaterProvider                Trinkwasser 7 %; gesplittete Abwassergebühr
             ├── SolarProvider                Mieterstrom (§ 42a EnWG); GGV (§ 42b EnWG)
-            ├── EegProvider                  LF-side Gutschrift
+            ├── EegProvider                  configured supplier feed-in tariff
             ├── EinspeisungProvider          Direktvermarktung Marktwert
             ├── HemsProvider · EmobilityProvider · ServiceProvider
             ├── DynamicElectricityProvider   § 41a per-interval EPEX (iMSys guard)
@@ -442,7 +442,7 @@ billingd fetches the product assignment from vertragd (`GET
 
 Any input can be passed in the body instead — `tariff`, `meter`, `grid`,
 `gas_meter`, `waerme_meter`, `wasser_meter`, `solar_meter`, `eeg_meter`,
-`hems_meter`, `emobility_meter`, `service_meter`, `eeg_gutschrift_eur`:
+`hems_meter`, `emobility_meter` and `service_meter`:
 
 ```http
 POST /api/v1/billing/51238696012/calculate
@@ -659,7 +659,7 @@ profile whose rules ran — and on success emits
 included so the bases sum to the net.
 
 BO4E `steuerbetraege` come from `tax_subtotals_of` over the same lines and are
-derived, never stored. For domestic electricity reverse charge, billingd checks the issuer’s and recipient’s reseller evidence. The BMF describes both parties’ status and the USt 1 TH form. [BMF, 9 April 2026, section I, para. 1, pp. 1–2](https://www.bundesfinanzministerium.de/Content/DE/Downloads/BMF_Schreiben/Steuerarten/Umsatzsteuer/2026-04-09-Nachweis-USt-1-TH.html)
+derived, never stored. For domestic electricity reverse charge, billingd checks the issuer’s and recipient’s reseller evidence. The BMF describes both parties’ status and the USt 1 TH form. [BMF, 9 April 2026, section I, para. 1, pp. 1–2](https://www.bundesfinanzministerium.de/Content/DE/Downloads/BMF_Schreiben/Steuerarten/Umsatzsteuer/2026-04-09-Nachweis-USt-1-TH.pdf?__blob=publicationFile&v=4)
 
 Configure the issuer’s documents by MP-ID. Record the recipient’s `electricity_reseller_evidence` on the customer in vertragd. Each entry has a document reference and two inclusive dates.
 

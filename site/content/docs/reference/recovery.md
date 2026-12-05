@@ -44,6 +44,6 @@ Each held result includes `additional_receiver_contacts`. The rehearsal counts c
 
 The clean result gives elapsed milliseconds to reconciled business reads and to a cleared financial backlog. Compare those measurements with the objective for your own installation. The reported loss count covers the committed synthetic fixture. A repeated exercise can yield different timings and independently generated event IDs.
 
-The profile covers two PostgreSQL databases and local engine storage. For a deployment rehearsal, agree on the acceptable recovery point and the time to resume the first useful business operation before recording the result. [NIST, Recovery Point Objective](https://csrc.nist.gov/glossary/term/recovery_point_objective) · [NIST, Recovery Time Objective](https://csrc.nist.gov/glossary/term/recovery_time_objective)
+The profile covers two PostgreSQL databases and local engine storage. For a deployment rehearsal, agree on the acceptable recovery point and the time to resume the first useful business operation before recording the result. [NIST SP 800-34 Rev. 1, ch. 3.2.1, p. 17](https://doi.org/10.6028/NIST.SP.800-34r1)
 
 A production recovery also needs an inventory of its enabled stores, roles, keys, documents, external recipients and delivery evidence. Cloud writer takeover, standby promotion and a live market send each require separate evidence.

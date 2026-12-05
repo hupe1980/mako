@@ -18,11 +18,11 @@ use axum::{
     http::HeaderMap,
     routing::{get, post},
 };
-use mako_service::einrichtung::{
+use mako_service::policy::PolicyReport;
+use mako_service::setup::{
     Antwort, Antworten, Checkliste, Dienst, DienstBericht, Einrichtung, Vorschlag, abfragen,
     checkliste, vorschlag,
 };
-use mako_service::policy::PolicyReport;
 use mako_service::{ApiError, ApiResult};
 
 use crate::cedar_authz::CedarAuthorizer;
@@ -159,8 +159,8 @@ pub fn deployment(eigene: &Einrichtung, andere: Vec<DienstBericht>) -> Checklist
 
 #[cfg(test)]
 mod tests {
-    use mako_service::befund::{Befund, Bereich};
-    use mako_service::einrichtung::{Ampel, DienstStatus, Partei};
+    use mako_service::findings::{Befund, Bereich};
+    use mako_service::setup::{Ampel, DienstStatus, Partei};
 
     use super::*;
 
@@ -281,7 +281,13 @@ mod tests {
                 dienst: "processd".into(),
                 url: "http://127.0.0.1:8580".into(),
                 antwort: Antwort::Erreicht {
-                    einrichtung: Einrichtung::neu("processd", vec![], PolicyReport::new(), vec![]),
+                    einrichtung: Einrichtung::neu(
+                        "processd",
+                        env!("CARGO_PKG_VERSION"),
+                        vec![],
+                        PolicyReport::new(),
+                        vec![],
+                    ),
                 },
             },
             DienstBericht {
@@ -304,10 +310,9 @@ mod tests {
         ];
         let checkliste = deployment(&pruefung.einrichtung, andere);
         // The version moves with every release; the fixture names a fixed one.
-        let mut json = serde_json::to_string_pretty(&checkliste).unwrap().replace(
-            &format!("\"{}\"", mako_service::einrichtung::VERSION),
-            "\"1.0.0\"",
-        );
+        let mut json = serde_json::to_string_pretty(&checkliste)
+            .unwrap()
+            .replace(concat!("\"", env!("CARGO_PKG_VERSION"), "\""), "\"1.0.0\"");
         json.push('\n');
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -330,8 +335,8 @@ mod tests {
     /// proposal fixture is makod's answer (`BLESS_DESK_FIXTURE=1`).
     #[test]
     fn the_proposed_identities_pass_makods_own_checks() {
-        use mako_service::befund::Bereich;
-        use mako_service::einrichtung::befragung::{
+        use mako_service::findings::Bereich;
+        use mako_service::setup::interview::{
             BilanzkreisAntwort, DienstAntwort, Rolle, RolleAntwort, Sparte,
         };
 
@@ -394,7 +399,13 @@ mod tests {
             dienst: "processd".into(),
             url: "http://127.0.0.1:8580".into(),
             antwort: Antwort::Erreicht {
-                einrichtung: Einrichtung::neu("processd", vec![], PolicyReport::new(), vec![]),
+                einrichtung: Einrichtung::neu(
+                    "processd",
+                    env!("CARGO_PKG_VERSION"),
+                    vec![],
+                    PolicyReport::new(),
+                    vec![],
+                ),
             },
         }];
         let v = vorschlag(&antworten, &berichte(&vorher.einrichtung, andere));
@@ -452,7 +463,7 @@ mod tests {
     /// the deployment's only role.
     #[test]
     fn a_loaded_bkv_deployment_keeps_its_role_and_mp_id_in_the_proposal() {
-        use mako_service::befund::Bereich;
+        use mako_service::findings::Bereich;
 
         use crate::config::{As4Config, ConfigFile, EinrichtungConfig, MakodPolicy, PartyConfig};
 
@@ -536,6 +547,7 @@ mod tests {
     fn makod_folds_its_own_report_with_the_others() {
         let eigene = Einrichtung::neu(
             "makod",
+            env!("CARGO_PKG_VERSION"),
             vec![
                 Befund::warnung("as4.partner[0].signing_cert_pem_files[0]", "bald")
                     .bereich(Bereich::Zertifikate),
@@ -553,6 +565,7 @@ mod tests {
             antwort: Antwort::Erreicht {
                 einrichtung: Einrichtung::neu(
                     "processd",
+                    env!("CARGO_PKG_VERSION"),
                     vec![],
                     PolicyReport::new(),
                     vec![Partei {

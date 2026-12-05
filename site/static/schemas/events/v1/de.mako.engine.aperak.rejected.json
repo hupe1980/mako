@@ -1,0 +1,50 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "pid": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "message_ref": {
+      "type": "string"
+    },
+    "bezug_message_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "error_code": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sender": {
+      "type": "string"
+    },
+    "receiver": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "process_resolved": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "pid",
+    "message_ref",
+    "bezug_message_ref",
+    "error_code",
+    "sender",
+    "receiver",
+    "process_resolved"
+  ],
+  "title": "AperakNotice",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.engine.aperak.rejected.json"
+}

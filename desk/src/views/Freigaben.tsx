@@ -35,7 +35,7 @@ import { formatBusinessDate, formatInstant } from "../format/date";
 import { formatDecimal } from "../format/money";
 import { type Katalog, useT } from "../i18n";
 import { useVorschlaege } from "../inbox/quellen";
-import { useDarstellbar, useEntscheidungsprobe } from "./entscheidungsprobe";
+import { useDarstellbar, useEntscheidungsprobe, useMarketPreview } from "./entscheidungsprobe";
 import { Fragen, VorschlagKarte } from "./Fragen";
 
 export const ROW =
@@ -151,10 +151,21 @@ export function Entscheiden({
   const ding: Entscheidbar = { art: "freigabe", f };
   const gewaehlteAktion = gewaehlt ? aktion(ding, gewaehlt) : undefined;
   // What the choice would send, as processd rehearses it; its hash goes with the decision.
-  const probe = useEntscheidungsprobe(f, gewaehlt, code, codes, fakten, bemerkung);
+  const probe = useEntscheidungsprobe(
+    f,
+    gewaehlt,
+    code,
+    codes,
+    fakten,
+    gewaehlteAktion?.feld ? bemerkung : "",
+  );
   const koerper = probe.data?.body_sha256 ?? null;
+  const preview = useMarketPreview(probe.data);
+  const needsWire = gewaehlteAktion?.fakten?.some((fact) => fact.feld === "nachricht");
   const vollstaendig =
     probe.data?.urteil !== "abgelehnt" &&
+    preview.data?.urteil !== "abgelehnt" &&
+    (!needsWire || (Boolean(koerper) && preview.data?.urteil === "besteht")) &&
     Boolean(gewaehlteAktion?.bereit({ code, text: bemerkung, fakten }));
   // The gate's verdict on the waiting proposal: only a passed one is taken in
   // unchanged — and only for the body it was checked for.
@@ -373,7 +384,7 @@ export function Entscheiden({
               />
             )}
 
-            {gewaehlt && (
+            {gewaehlteAktion?.feld && (
               <TextField value={bemerkung} onChange={setBemerkung} className="flex flex-col gap-1">
                 <Label className="text-caption text-text-2">{k.bemerkung}</Label>
                 <TextArea

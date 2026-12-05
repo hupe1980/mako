@@ -16,7 +16,7 @@ use time::macros::datetime;
 use uuid::Uuid;
 
 use invoicd::pg::ReceiptRow;
-use invoicd::pg::receipts::{dispatch_target, store_antwort, upsert_receipt};
+use invoicd::pg::receipts::{dispatch_target, upsert_receipt};
 
 /// Container guard the test holds until it ends — dropping it removes the
 /// container (no leak, no external reaper).
@@ -58,6 +58,7 @@ async fn pg_pool() -> Option<(sqlx::PgPool, PgContainer)> {
 fn receipt(process_id: Uuid) -> ReceiptRow {
     ReceiptRow {
         process_id,
+        answer: None,
         invoice_ref: "INV-2026-000123".to_owned(),
         rechnungsnummer: Some("R-2026-000123".to_owned()),
         pid: 31002,
@@ -164,6 +165,13 @@ async fn a_redelivery_refreshes_the_check_and_keeps_the_malo() {
         .await
         .expect("first delivery");
 
+    let mut different = receipt(id);
+    different.sender_mp_id.clone_from(&different.receiver_gln);
+    assert!(upsert_receipt(&pool, &different).await.is_err());
+    different = receipt(id);
+    different.rechnung["unexpected_document"] = serde_json::json!(true);
+    assert!(upsert_receipt(&pool, &different).await.is_err());
+
     let mut second = receipt(id);
     second.malo_id = None;
     second.outcome = "Warn".to_owned();
@@ -231,14 +239,56 @@ async fn a_redispatch_finds_the_message_reference_and_pid() {
         "antwort_codeliste": "E_0406",
         "ablehnungsgrund": "Position 1 (Arbeitspreis): Einzelpreis 0,31200 EUR/kWh.",
     });
-    store_antwort(&pool, TENANT, process_id, &antwort)
+    let mut recorded = receipt(process_id);
+    recorded.answer = Some(antwort.clone());
+    recorded.findings = serde_json::json!(["original evidence"]);
+    upsert_receipt(&pool, &recorded).await.unwrap();
+    let mut competing = receipt(process_id);
+    competing.answer = Some(serde_json::json!({"different": true}));
+    competing.findings = serde_json::json!(["competing evidence"]);
+    assert!(upsert_receipt(&pool, &competing).await.is_err());
+    competing.answer.clone_from(&recorded.answer);
+    assert!(upsert_receipt(&pool, &competing).await.is_err());
+    invoicd::pg::receipts::mark_dispatched(&pool, TENANT, process_id, 1, OffsetDateTime::now_utc())
         .await
-        .expect("record the answer");
-    let target = dispatch_target(&pool, id, TENANT)
+        .unwrap();
+    competing.outcome = "Dispute".to_owned();
+    assert!(upsert_receipt(&pool, &competing).await.is_err());
+    let sent = dispatch_target(&pool, id, TENANT).await.unwrap().unwrap();
+    assert!(sent.already_dispatched);
+    assert_eq!(sent.outcome, "Ok");
+    assert_eq!(sent.antwort, Some(antwort));
+    let findings: serde_json::Value =
+        sqlx::query_scalar("SELECT findings FROM invoic_receipts WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(findings, recorded.findings);
+
+    let contested_id = Uuid::new_v4();
+    let mut left = receipt(contested_id);
+    let mut right = receipt(contested_id);
+    left.answer = Some(serde_json::json!({"decision": "left"}));
+    right.answer = Some(serde_json::json!({"decision": "right"}));
+    left.findings = serde_json::json!(["left"]);
+    right.findings = serde_json::json!(["right"]);
+    let (a, b) = tokio::join!(upsert_receipt(&pool, &left), upsert_receipt(&pool, &right));
+    assert_ne!(a.is_ok(), b.is_ok());
+    let winner = if a.is_ok() { left } else { right };
+    let pair: (serde_json::Value, serde_json::Value) = sqlx::query_as(
+        "SELECT findings, antwort FROM invoic_receipts WHERE tenant=$1 AND process_id=$2",
+    )
+    .bind(TENANT)
+    .bind(contested_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(pair.0, winner.findings);
+    assert_eq!(Some(pair.1), winner.answer);
+    upsert_receipt(&pool, &winner)
         .await
-        .expect("query")
-        .expect("found");
-    assert_eq!(target.antwort, Some(antwort));
+        .expect("identical retry");
 
     // Another tenant's id is not visible, whatever the row id.
     assert!(
@@ -357,14 +407,24 @@ async fn the_receipt_event_survives_an_erp_outage_and_is_delivered_once() {
         id.to_string(),
         serde_json::json!({ "process_id": id.to_string(), "dispatched": true }),
     );
-    invoicd::pg::receipts::conclude(&pool, TENANT, id, Some(OffsetDateTime::now_utc()), &ce)
+    invoicd::pg::receipts::conclude(&pool, TENANT, id, 1, Some(OffsetDateTime::now_utc()), &ce)
         .await
         .expect("conclude");
 
     let replay = ce.clone().with_id(Uuid::new_v4().to_string());
-    invoicd::pg::receipts::conclude(&pool, TENANT, id, Some(OffsetDateTime::now_utc()), &replay)
+    invoicd::pg::receipts::conclude(
+        &pool,
+        TENANT,
+        id,
+        1,
+        Some(OffsetDateTime::now_utc()),
+        &replay,
+    )
+    .await
+    .expect("repeated conclusion");
+    invoicd::pg::receipts::conclude(&pool, TENANT, id, 1, None, &replay)
         .await
-        .expect("repeated conclusion");
+        .expect("a late failed attempt cannot announce an outstanding answer");
 
     // The ERP answers 503 until it is back up.
     let up = Arc::new(AtomicBool::new(false));
@@ -436,9 +496,16 @@ async fn an_overdue_receipt_is_announced_once_with_its_event() {
         id.to_string(),
         serde_json::json!({ "process_id": id.to_string(), "dispatched": true }),
     );
-    invoicd::pg::receipts::conclude(&pool, TENANT, id, Some(OffsetDateTime::now_utc()), &settled)
-        .await
-        .expect("conclude");
+    invoicd::pg::receipts::conclude(
+        &pool,
+        TENANT,
+        id,
+        1,
+        Some(OffsetDateTime::now_utc()),
+        &settled,
+    )
+    .await
+    .expect("conclude");
 
     let first = invoicd::payment_overdue::check_and_enqueue(&pool, TENANT)
         .await

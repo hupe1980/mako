@@ -47,22 +47,22 @@ pub trait OutboundPayload: Serialize + DeserializeOwned {
 /// Fehlerbeschreibung present.
 pub const APERAK_PID_FEHLER: u32 = 29001;
 
-/// A verified 55607 keeps all dated AHB groups supplied by the NB.
+/// A reviewed UTILMD retains its exact transaction and all validated AHB groups.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct GenerationAssignmentPayload {
-    /// PID of both step 1 and step 3.
+pub struct CompleteUtilmdPayload {
+    /// Message PID.
     pub pid: u32,
-    /// NB.
+    /// Issuing participant.
     pub sender: String,
-    /// LFN.
+    /// Addressed participant.
     pub receiver: String,
     /// SG4 IDE+24.
     pub vorgangsnummer: String,
     /// Profile-validated UNH–UNT.
     pub nachricht: String,
 }
-impl OutboundPayload for GenerationAssignmentPayload {
+impl OutboundPayload for CompleteUtilmdPayload {
     const MESSAGE_TYPE: &'static str = "UTILMD";
 }
 
@@ -238,6 +238,9 @@ pub struct UtilmdPayload {
     /// MaBiS-Zählpunkt → `SG5 LOC+Z15`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mabis_zaehlpunkt: Option<String>,
+    /// Second Z15 of an NGZ/NZR assignment (55235–55237).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related_mabis_point: Option<String>,
     /// Overrides the per-PID `SG4 DTM` DE 2005 qualifier (55611).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dtm_qualifier: Option<String>,
@@ -284,6 +287,9 @@ pub struct UtilmdPayload {
     /// `SG4 SG6 RFF+TN` — the request's `IDE+24`, on every answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub referenz_vorgangsnummer: Option<String>,
+    /// SG6 RFF+ACW, original transaction on a cancellation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancelled_transaction: Option<String>,
     /// `SG4 SG6 RFF+Z60`, on a Bestätigung Anmeldung.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geplantes_produktpaket: Option<String>,
@@ -634,13 +640,11 @@ pub struct UtilmdMesslokation {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ListenPosition {
-    /// The disputed Marktlokation.
-    pub malo: String,
+    /// Address and balancing data of the disputed position.
+    #[serde(flatten)]
+    pub member: ListenMitglied,
     /// Its `STS+E01` code.
     pub antwort_code: String,
-    /// `IDE+24`; absent means minted from the list number and position.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vorgangsnummer: Option<String>,
     /// `SG6 RFF+TN`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub referenz_vorgangsnummer: Option<String>,
@@ -649,25 +653,27 @@ pub struct ListenPosition {
 /// One Marktlokation (or Tranche) of a Clearingliste the Netzbetreiber
 /// distributes, with its bilanzierungsrelevante Daten carried whole.
 ///
-/// UTILMD AHB Strom 2.2 Kap. 13.2 (S. 1114–1121) names, per `IDE+24`: the
-/// Bilanzierungsbeginn `DTM+158` (Muss) and -ende `DTM+159` (Soll `[14]`), the
-/// Marktlokation `SG5 LOC+Z16` and the Tranche `LOC+Z21`, and `SG8` blocks
-/// carrying the quantities, Regelzone, Bilanzkreis, Bilanzierungsgebiet and
-/// Zeitreihentyp. Those blocks are the sender's record; the AHB profile checks
-/// what renders.
+/// The 55065 includes the balancing period and energy quantity. The 55201
+/// carries the Ausfallarbeit instead (UTILMD AHB Strom 2.2, consolidated
+/// 29 June 2026, ch. 13.2 pp. 844–847 and ch. 13.11 pp. 914–915).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ListenMitglied {
-    /// `SG5 LOC+Z16` — the Marktlokation.
+    /// `SG5 LOC+Z16` — omitted for a DZÜ Tranche.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub malo: String,
     /// `SG5 LOC+Z21` — the Tranche, when the list names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tranche: Option<String>,
+    /// The DZÜ list's `STS+7` transaction reason (UTILMD AHB Strom 2.2, ch. 13.8 p. 894).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dzue_reason: Option<DzueReason>,
     /// `IDE+24`; absent means minted from the list number and position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vorgangsnummer: Option<String>,
-    /// `SG4 DTM+158` Bilanzierungsbeginn, the UTC instant `CCYYMMDDHHMM`.
-    pub bilanzierungsbeginn: String,
+    /// `SG4 DTM+158` for a 55065 member, in UTC `CCYYMMDDHHMM`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bilanzierungsbeginn: Option<String>,
     /// `SG4 DTM+159` Bilanzierungsende, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bilanzierungsende: Option<String>,
@@ -676,14 +682,19 @@ pub struct ListenMitglied {
     pub stammdaten: Stammdaten,
 }
 
+/// Reason a DZÜ list includes a member (UTILMD AHB Strom 2.2, ch. 13.8 p. 894).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum DzueReason {
+    /// Stammdaten (`ZP3`).
+    MasterData,
+    /// Werte (`ZP4`).
+    Values,
+}
+
 // ── MaloIdentified ────────────────────────────────────────────────────────────
 
-/// The payload of a `MaloIdentified` ERP notification: the MaLo-Identifikation
-/// answered a supplier's query, and the ERP continues the Anmeldung with it.
-///
-/// Not a BO4E object — it names the transaction and the MaLo it resolved to —
-/// so the entry carries no `payload_schema`, and the CloudEvent no
-/// `dataschema`.
+/// A supplier’s MaLo lookup result for continuing the Anmeldung.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaloIdentifiedPayload {
@@ -868,6 +879,9 @@ pub struct OrdersPayload {
     /// MaBiS `SG2 LOC+107` — the Bilanzierungsgebiet, beside the receiver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bilanzierungsgebiet: Option<String>,
+    /// ORDERS 17203 SG2 LOC+231 — requested Regelzone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regelzone: Option<String>,
     /// 17201 `SG30 CCI` — the Profilgruppe (`Z02`–`Z05`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profilgruppe: Option<String>,
@@ -1143,9 +1157,6 @@ pub struct QuotesPayload {
     /// `DTM+273` Bindungsfrist, in Tagen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bindungsfrist_tage: Option<u32>,
-    /// Ablehnungsgrund — present exactly on an Ablehnung der Anfrage.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
     /// `SG4 CUX`; absent means `EUR`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
@@ -1264,49 +1275,6 @@ impl OutboundPayload for IftstaPayload {
     const MESSAGE_TYPE: &'static str = "IFTSTA";
 }
 
-// ── INSRPT ────────────────────────────────────────────────────────────────────
-
-/// The payload of an `INSRPT` outbox entry.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InsrptPayload {
-    /// Prüfidentifikator → `BGM` DE 1004 and `RFF+Z13`.
-    pub pid: u32,
-    /// `SG8 LOC+172` — the Messlokation.
-    pub melo: String,
-    /// Sender MP-ID; absent, only a single-party deployment's MP-ID stands in.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sender: Option<String>,
-    /// Receiver MP-ID; absent means the outbox entry's recipient.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub receiver: Option<String>,
-    /// `UNH` DE 0062 source.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message_ref: Option<String>,
-    /// `DTM+137`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub document_date: Option<String>,
-    /// `SG7 LIN` Positionsnummer; absent means `1`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub position: Option<String>,
-    /// `SG7 STS+Z06` Gerätestatus; absent means `Z11` gestört.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status_code: Option<String>,
-    /// `SG5 CTA` name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub contact: Option<String>,
-    /// `SG5 COM` address.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub contact_comm: Option<String>,
-    /// `SG3 DOC` reference; absent means the PID under `21`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub doc_reference: Option<String>,
-}
-
-impl OutboundPayload for InsrptPayload {
-    const MESSAGE_TYPE: &'static str = "INSRPT";
-}
-
 // ── INVOIC ────────────────────────────────────────────────────────────────────
 
 /// The payload of an `INVOIC` outbox entry: the message itself, built and
@@ -1326,6 +1294,15 @@ impl OutboundPayload for InvoicPayload {
     const MESSAGE_TYPE: &'static str = "INVOIC";
 }
 
+/// A reviewed profile MSCONS supplied by the issuing Netzbetreiber.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent, deny_unknown_fields)]
+pub struct ProfileDeliveryPayload(pub InvoicPayload);
+
+impl OutboundPayload for ProfileDeliveryPayload {
+    const MESSAGE_TYPE: &'static str = "MSCONS";
+}
+
 /// An issuer COMDIS validated before the outbox write.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(transparent, deny_unknown_fields)]
@@ -1335,13 +1312,49 @@ impl OutboundPayload for ComdisPayload {
     const MESSAGE_TYPE: &'static str = "COMDIS";
 }
 
-/// An elected QUOTES market document and its validated envelope parties.
+/// A validated commercial QUOTES with its addressed market parties.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(transparent, deny_unknown_fields)]
-pub struct BillingOfferPayload(pub InvoicPayload);
+pub struct CompleteOfferPayload(pub InvoicPayload);
 
-impl OutboundPayload for BillingOfferPayload {
+impl OutboundPayload for CompleteOfferPayload {
     const MESSAGE_TYPE: &'static str = "QUOTES";
+}
+
+/// A reviewed INSRPT including the field evidence for each reported position.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent, deny_unknown_fields)]
+pub struct InspectionPayload(pub InvoicPayload);
+
+impl OutboundPayload for InspectionPayload {
+    const MESSAGE_TYPE: &'static str = "INSRPT";
+}
+
+/// A validated IFTSTA with its addressed market parties.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent, deny_unknown_fields)]
+pub struct ReviewedIftstaPayload(pub InvoicPayload);
+
+impl OutboundPayload for ReviewedIftstaPayload {
+    const MESSAGE_TYPE: &'static str = "IFTSTA";
+}
+
+/// An ORDERS checked against its binding profile.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent, deny_unknown_fields)]
+pub struct ReviewedOrderPayload(pub InvoicPayload);
+
+impl OutboundPayload for ReviewedOrderPayload {
+    const MESSAGE_TYPE: &'static str = "ORDERS";
+}
+
+/// A complete REQOTE with its addressed market parties.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent, deny_unknown_fields)]
+pub struct PriceRequestPayload(pub InvoicPayload);
+
+impl OutboundPayload for PriceRequestPayload {
+    const MESSAGE_TYPE: &'static str = "REQOTE";
 }
 
 // ── REMADV ────────────────────────────────────────────────────────────────────
@@ -1604,27 +1617,37 @@ pub fn undeclared_key(message_type: &str, payload: &serde_json::Value) -> Option
         text.contains("unknown field").then_some(text)
     }
     match message_type {
-        GenerationAssignmentPayload::MESSAGE_TYPE
-            if payload["pid"] == 55_607 && payload.get("nachricht").is_some() =>
-        {
-            refusal::<GenerationAssignmentPayload>(payload)
+        CompleteUtilmdPayload::MESSAGE_TYPE if payload.get("nachricht").is_some() => {
+            refusal::<CompleteUtilmdPayload>(payload)
         }
         UtilmdPayload::MESSAGE_TYPE => refusal::<UtilmdPayload>(payload),
         AperakPayload::MESSAGE_TYPE => refusal::<AperakPayload>(payload),
         MaloIdentifiedPayload::MESSAGE_TYPE => refusal::<MaloIdentifiedPayload>(payload),
+        ReviewedOrderPayload::MESSAGE_TYPE if payload.get("nachricht").is_some() => {
+            refusal::<ReviewedOrderPayload>(payload)
+        }
         OrdersPayload::MESSAGE_TYPE => refusal::<OrdersPayload>(payload),
+        PriceRequestPayload::MESSAGE_TYPE if payload.get("nachricht").is_some() => {
+            refusal::<PriceRequestPayload>(payload)
+        }
         ReqotePayload::MESSAGE_TYPE => refusal::<ReqotePayload>(payload),
         OrdchgPayload::MESSAGE_TYPE => refusal::<OrdchgPayload>(payload),
         OrdrspPayload::MESSAGE_TYPE => refusal::<OrdrspPayload>(payload),
-        BillingOfferPayload::MESSAGE_TYPE if payload.get("nachricht").is_some() => {
-            refusal::<BillingOfferPayload>(payload)
+        CompleteOfferPayload::MESSAGE_TYPE if payload.get("nachricht").is_some() => {
+            refusal::<CompleteOfferPayload>(payload)
         }
         ComdisPayload::MESSAGE_TYPE => refusal::<ComdisPayload>(payload),
         QuotesPayload::MESSAGE_TYPE => refusal::<QuotesPayload>(payload),
+        ReviewedIftstaPayload::MESSAGE_TYPE if payload.get("nachricht").is_some() => {
+            refusal::<ReviewedIftstaPayload>(payload)
+        }
         IftstaPayload::MESSAGE_TYPE => refusal::<IftstaPayload>(payload),
-        InsrptPayload::MESSAGE_TYPE => refusal::<InsrptPayload>(payload),
+        InspectionPayload::MESSAGE_TYPE => refusal::<InspectionPayload>(payload),
         InvoicPayload::MESSAGE_TYPE => refusal::<InvoicPayload>(payload),
         RemadvPayload::MESSAGE_TYPE => refusal::<RemadvPayload>(payload),
+        ProfileDeliveryPayload::MESSAGE_TYPE if payload.get("nachricht").is_some() => {
+            refusal::<ProfileDeliveryPayload>(payload)
+        }
         MsconsPayload::MESSAGE_TYPE => refusal::<MsconsPayload>(payload),
         _ => None,
     }
@@ -1723,13 +1746,16 @@ mod tests {
             ),
             (
                 "QUOTES",
-                serde_json::json!({ "pid": 15_003, "reason": "x" }),
+                serde_json::json!({ "pid": 15_003, "korrelation_ref": "RFQ-1" }),
             ),
             (
                 "IFTSTA",
                 serde_json::json!({ "pid": 21_047, "sts_code": "Z48" }),
             ),
-            ("INSRPT", serde_json::json!({ "pid": 23_001, "melo": "x" })),
+            (
+                "INSRPT",
+                serde_json::json!({"nachricht":"UNH","sender":"a","receiver":"b"}),
+            ),
             (
                 "INVOIC",
                 serde_json::json!({ "nachricht": "UNH", "sender": "a", "receiver": "b" }),

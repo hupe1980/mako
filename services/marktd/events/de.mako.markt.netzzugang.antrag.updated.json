@@ -1,0 +1,125 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "antrag_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "antrag_typ": {
+      "$ref": "#/$defs/NetzzugangAntragTyp"
+    },
+    "aktion": {
+      "$ref": "#/$defs/NetzzugangAktion"
+    },
+    "netzanschluss_id": {
+      "type": "string"
+    },
+    "nb_mp_id": {
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/NetzzugangStatus"
+    },
+    "platform_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "version": {
+      "type": "integer",
+      "format": "int64"
+    }
+  },
+  "required": [
+    "antrag_id",
+    "antrag_typ",
+    "aktion",
+    "netzanschluss_id",
+    "nb_mp_id",
+    "status",
+    "platform_ref",
+    "version"
+  ],
+  "title": "GridAccessUpdated",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "NetzzugangAntragTyp": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "zaehlpunktanordnung",
+          "description": "§20b Abs. 2 Nr. 1 — Zählpunktanordnung (umgangssprachlich Messkonzept)\nhinter einem Netzanschluss."
+        },
+        {
+          "type": "string",
+          "const": "verrechnungskonzept",
+          "description": "§20b Abs. 2 Nr. 2 — Verrechnungskonzept (Verrechnungsformel) hinter\neinem Netzanschluss."
+        },
+        {
+          "type": "string",
+          "const": "energy_sharing_vereinbarung",
+          "description": "§20b Abs. 2 Nr. 3 — Registrierung einer Energy-Sharing-Vereinbarung\nnach §42c EnWG."
+        }
+      ],
+      "description": "Use case of a §20b EnWG Netzzugangsplattform request (Abs. 2 Nr. 1–3)."
+    },
+    "NetzzugangAktion": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "bestellung",
+          "description": "Erstmalige Bestellung."
+        },
+        {
+          "type": "string",
+          "const": "aenderung",
+          "description": "Änderung."
+        },
+        {
+          "type": "string",
+          "const": "abbestellung",
+          "description": "Abbestellung."
+        },
+        {
+          "type": "string",
+          "const": "registrierung",
+          "description": "Registrierung (§42c-Vereinbarung only)."
+        }
+      ],
+      "description": "Action on a §20b request. `Registrierung` applies only to\n[`NetzzugangAntragTyp::EnergySharingVereinbarung`]; the other two use cases\ncarry the statutory Bestellung/Änderung/Abbestellung triple."
+    },
+    "NetzzugangStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "erfasst",
+          "description": "Recorded; not yet delivered."
+        },
+        {
+          "type": "string",
+          "const": "uebermittelt",
+          "description": "Delivered to the platform endpoint or handed to the operator."
+        },
+        {
+          "type": "string",
+          "const": "bestaetigt",
+          "description": "Confirmed by the platform / Netzbetreiber."
+        },
+        {
+          "type": "string",
+          "const": "abgelehnt",
+          "description": "Rejected by the platform / Netzbetreiber."
+        },
+        {
+          "type": "string",
+          "const": "fehlgeschlagen",
+          "description": "Delivery failed permanently."
+        }
+      ],
+      "description": "Lifecycle state of a §20b request as tracked by the projection.\n\n`Erfasst` on command acceptance, `Uebermittelt` once the makod outbox\nsender delivered it (to the platform endpoint or, while none exists, to the\noperator's ERP webhook for manual submission via the NB Webportal),\n`Bestaetigt`/`Abgelehnt` when the answer arrives, `Fehlgeschlagen` when\ndelivery exhausted its retries."
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.markt.netzzugang.antrag.updated.json"
+}

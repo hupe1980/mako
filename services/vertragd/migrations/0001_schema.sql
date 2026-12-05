@@ -955,3 +955,38 @@ ALTER TABLE aggregatorvertraege
         sr_id  WITH =,
         daterange(vertragsbeginn, vertragsende, '[)') WITH &&
     );
+
+CREATE TABLE konto_orders (
+    tenant TEXT NOT NULL,
+    reference TEXT NOT NULL,
+    account TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    PRIMARY KEY (tenant, reference)
+);
+
+CREATE TABLE konto_order_items (
+    tenant TEXT NOT NULL,
+    reference TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('suspend','resume')),
+    product TEXT NOT NULL,
+    component TEXT,
+    contract TEXT,
+    binding_id TEXT,
+    malo_id TEXT,
+    legal_evidence JSONB,
+    state TEXT NOT NULL CHECK (state IN ('held','rejected','completed','cancelled')),
+    reason TEXT,
+    original_reference TEXT,
+    original_item_id TEXT,
+    PRIMARY KEY (tenant, reference, item_id),
+    FOREIGN KEY (tenant, reference) REFERENCES konto_orders ON DELETE CASCADE,
+    FOREIGN KEY (tenant, original_reference, original_item_id) REFERENCES konto_order_items (tenant,reference,item_id),
+    CHECK ((original_reference IS NULL) = (original_item_id IS NULL)),
+    CHECK ((state = 'completed') = (original_reference IS NOT NULL)),
+    CHECK (state <> 'completed' OR action = 'resume'),
+    CHECK (state <> 'cancelled' OR action = 'suspend'),
+    CHECK (binding_id IS NULL OR (component IS NOT NULL AND contract IS NOT NULL AND malo_id IS NOT NULL))
+);
+CREATE INDEX konto_suspended_sites ON konto_order_items (tenant, product, component)
+    WHERE action='suspend' AND component IS NOT NULL;

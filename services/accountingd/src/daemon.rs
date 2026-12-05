@@ -46,6 +46,7 @@ pub struct Accountingd;
 impl Daemon for Accountingd {
     type Config = config::AccountingdConfig;
     const NAME: &'static str = "accountingd";
+    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     async fn migrate(cfg: &Self::Config, pool: &sqlx::PgPool) -> anyhow::Result<()> {
         sqlx::migrate!("./migrations")
@@ -88,7 +89,7 @@ impl Daemon for Accountingd {
     /// pain.001 version it writes must be usable before the first receipt
     /// does: a payout owed is never skipped for want of any of them.
     fn validate(cfg: &config::AccountingdConfig) -> Vec<mako_service::Befund> {
-        use mako_service::befund::{Befund, Bereich};
+        use mako_service::findings::{Befund, Bereich};
         let mut out = Vec::new();
         if let Err(e) = cfg.check_auth_posture() {
             out.push(Befund::aus_fehler("oidc", e).bereich(Bereich::Zugriff));
@@ -355,9 +356,7 @@ impl Daemon for Accountingd {
             .merge(mako_service::openapi::serve(doc))
             // ── Readiness and operator posture: GET /admin/einrichtung (Cedar
             // `read-config`) and GET /api/v1/policy (Cedar `read-policy`) ──────
-            .merge(mako_service::einrichtung::router(Arc::clone(
-                &ctx.einrichtung,
-            )))
+            .merge(mako_service::setup::router(Arc::clone(&ctx.einrichtung)))
             // ── CloudEvent ingest ──────────────────────────────────────────────────
             .route("/webhook", post(handlers::ingest_webhook))
             // Not `/metrics`: `mako_service::run` mounts that itself, and
@@ -476,23 +475,29 @@ impl Daemon for Accountingd {
                                 // the same key and `outbox::enqueue` is
                                 // `ON CONFLICT DO NOTHING`, so a replay drops
                                 // at the outbox.
-                                let ce = mako_service::CloudEvent::new(
-                                    mako_service::source("accountingd", &tenant_bg),
-                                    mako_events::accounting::ABSCHLAG_POSTED,
-                                    &acct.malo_id,
-                                    serde_json::json!({
-                                        "malo_id":      acct.malo_id,
-                                        "lf_mp_id":     acct.mp_id,
-                                        "amount_ct":    acct.abschlag_ct,
-                                        "amount_eur":   crate::handlers::format_ct_as_eur(acct.abschlag_ct),
-                                        "ust_satz":     acct.abschlag_ust_satz.to_string(),
-                                        "faellig_am":   today.to_string(),
-                                        "period_month": format!("{:04}-{:02}", today.year(), today.month() as u8),
-                                        "reference":    reference,
-                                    }),
-                                )
-                                .with_id(reference.clone());
                                 let announced = async {
+                                    let ce = mako_service::CloudEvent::typed(
+                                        mako_service::source("accountingd", &tenant_bg),
+                                        &acct.malo_id,
+                                        &crate::events::AdvancePosted {
+                                            malo_id: acct.malo_id.clone(),
+                                            lf_mp_id: acct.mp_id.clone(),
+                                            amount_ct: acct.abschlag_ct,
+                                            amount_eur: crate::handlers::format_ct_as_eur(
+                                                acct.abschlag_ct,
+                                            ),
+                                            ust_satz: acct.abschlag_ust_satz.to_string(),
+                                            faellig_am: today.to_string(),
+                                            period_month: format!(
+                                                "{:04}-{:02}",
+                                                today.year(),
+                                                today.month() as u8
+                                            ),
+                                            reference: reference.clone(),
+                                        },
+                                    )?
+                                    .with_id(reference.clone());
+
                                     let mut tx = pool_bg.begin().await?;
                                     mako_service::outbox::enqueue(&mut tx, &ce).await?;
                                     tx.commit().await?;
@@ -733,26 +738,22 @@ impl Daemon for Accountingd {
                                                 };
                                             if claimed {
                                                 if cfg_sepa.erp_webhook_url.is_some() {
-                                                    let ce = mako_service::CloudEvent::new(
-                                                        mako_service::source(
-                                                            "accountingd",
-                                                            &cfg_sepa.tenant,
-                                                        ),
-                                                        mako_events::accounting::PAYMENT_DUE,
-                                                        id.to_string(),
-                                                        serde_json::json!({
-                                                            "due_date": target_date.to_string(),
-                                                            "groups": batch.groups,
-                                                            "account_count": batch.entry_count,
-                                                            "total_ct": batch.total_ct,
-                                                            "document_path": format!("/api/v1/sepa/documents/pain008/{id}"),
-                                                        }),
-                                                    );
-                                                    match mako_service::outbox::enqueue(
-                                                        &mut tx, &ce,
-                                                    )
-                                                    .await
-                                                    {
+                                                    let queued = async {
+                                                        let ce = mako_service::CloudEvent::typed(
+                                                            mako_service::source("accountingd", &cfg_sepa.tenant),
+                                                            id.to_string(),
+                                                            &crate::events::CollectionDue {
+                                                                due_date: target_date.to_string(),
+                                                                groups: &batch.groups,
+                                                                account_count: batch.entry_count,
+                                                                total_ct: batch.total_ct,
+                                                                document_path: format!("/api/v1/sepa/documents/pain008/{id}"),
+                                                            },
+                                                        )?;
+                                                        mako_service::outbox::enqueue(&mut tx, &ce).await?;
+                                                        anyhow::Ok(())
+                                                    }.await;
+                                                    match queued {
                                                         Ok(()) => {
                                                             tracing::info!(
                                                                 count = batch.entry_count,

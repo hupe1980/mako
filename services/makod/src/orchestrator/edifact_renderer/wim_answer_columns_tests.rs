@@ -3,7 +3,7 @@
 //!
 //! - ORDRSP 19003/19004 Antwort Weiterverpflichtung — `DTM+Z02` verschobener
 //!   Abmeldetermin and `SG1 RFF+ON` the ORDERS 17002's `BGM` DE 1004 (ORDRSP
-//!   AHB 1.1b Kap. 4.11, S. 48–49).
+//!   AHB 1.1b Kap. 4.11, S. 49–50).
 //! - IFTSTA 21030/21031 Antwort auf die Vorabinformation — `SG15 RFF+ACW` /
 //!   `RFF+ADY` the 21029's `BGM` and `CNI`, and on 21030 `DTM+76` its
 //!   Umstellungszeitpunkt (IFTSTA AHB 2.1 Kap. 6.7, S. 33).
@@ -95,6 +95,7 @@ fn the_weiterverpflichtung_answers_name_the_orders_and_the_abmeldetermin() {
                 melo_id: MeLo::new(MELO),
                 verschobenes_zuordnungsende: "20270201".to_owned(),
                 message_ref: MessageRef::new("UNH-17002"),
+                content_digest: "order-content".into(),
                 dokumentennummer: "ORD-17002-4711".to_owned(),
                 validation_passed: true,
                 validation_errors: Vec::new(),

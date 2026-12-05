@@ -32,6 +32,7 @@ fn make_lf_anmeldung() -> Process<GpkeLfAnmeldungWorkflow, InMemoryEventStore> {
 /// Helper to build an `LfAnmeldungCommand::InitiateAnmeldung` with minimal valid data.
 fn initiate_cmd() -> LfAnmeldungCommand {
     LfAnmeldungCommand::InitiateAnmeldung {
+        vorgangsnummer: "SUPPLIER-TX".to_owned(),
         transaktionsgrund_ergaenzung: Some("ZW4".to_owned()),
         tranchengroesse: None,
         pid: Pruefidentifikator::new(55001).unwrap(),
@@ -156,7 +157,7 @@ async fn timeout_on_active_is_noop() {
     // NB accepts — transitions Pending → Active.
     p.run(
         LfAnmeldungCommand::HandleAntwort {
-            response_pid: Pruefidentifikator::new(55003).unwrap(),
+            response_pid: Pruefidentifikator::new(55002).unwrap(),
             accepted: true,
             reason: None,
             response_ref: MessageRef::new("NB-ACCEPT-001"),

@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.50.0"
+    "version": "0.51.0"
   },
   "paths": {
     "/api/v1/audit/gleichbehandlung": {
@@ -3441,6 +3441,13 @@
               "null"
             ],
             "description": "The Grundlage nach EnFG on a Strom 55014 — `ZG0`, `ZG1` or\n`ZF9+<Grund der Privilegierung>` ([`enfg_werte`])."
+          },
+          "nachricht": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Complete commercial QUOTES offer or IFTSTA refusal, from UNH through UNT."
           },
           "stammdaten": {
             "type": [

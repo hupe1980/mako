@@ -22,6 +22,7 @@ pub struct OrderChange<P> {
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 struct OrderId {
     #[schemars(with = "String", extend("format" = "uuid"))]
     id: Uuid,
@@ -42,6 +43,7 @@ pub enum OrderState {
 #[derive(Serialize, schemars::JsonSchema)]
 #[schemars(extend("if" = serde_json::json!({"properties":{"state":{"const":"completed"}}}),
     "then" = serde_json::json!({"required":["effective"]})))]
+#[schemars(deny_unknown_fields)]
 struct OrderItem {
     id: String,
     #[schemars(extend("const" = "add"))]
@@ -54,6 +56,7 @@ struct OrderItem {
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 struct OrderReason {
     code: ReasonCode,
 }
@@ -71,6 +74,7 @@ pub(super) enum ReasonCode {
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
+#[schemars(extend("propertyNames" = serde_json::json!({"pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*$"}), "additionalProperties" = serde_json::json!({"type": "object"})))]
 struct OrderExtensions<P> {
     #[serde(rename = "de.mako")]
     detail: NativeFact<P>,
@@ -79,6 +83,7 @@ struct OrderExtensions<P> {
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub(super) struct NativeFact<P> {
     #[serde(rename = "type")]
     pub(super) event_type: &'static str,

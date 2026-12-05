@@ -1,0 +1,244 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "receipt_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "ketten_folge": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "korrektur_von": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "tr_id": {
+      "type": "string"
+    },
+    "malo_id": {
+      "type": "string"
+    },
+    "billing_year": {
+      "type": "integer",
+      "format": "int16",
+      "minimum": -32768,
+      "maximum": 32767
+    },
+    "billing_month": {
+      "type": "integer",
+      "format": "int16",
+      "minimum": -32768,
+      "maximum": 32767
+    },
+    "settlement_model": {
+      "type": "string"
+    },
+    "einspeisemenge_kwh": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "decimal"
+    },
+    "settlement_eur": {
+      "type": "string",
+      "format": "decimal"
+    },
+    "status": {
+      "type": "string"
+    },
+    "gutschrift_nummer": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "gutschrift_steuer_eur": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "decimal"
+    },
+    "gutschrift_brutto_eur": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "decimal"
+    },
+    "bank_iban": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "bank_bic": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "zahlungsempfaenger": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "zahlungsempfaenger_anschrift": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Anschrift"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "pflichtzahlung_kumuliert_eur": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "decimal"
+    },
+    "sect52": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Sect52Monat"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "receipt_id",
+    "ketten_folge",
+    "korrektur_von",
+    "tr_id",
+    "malo_id",
+    "billing_year",
+    "billing_month",
+    "settlement_model",
+    "einspeisemenge_kwh",
+    "settlement_eur",
+    "status",
+    "gutschrift_nummer",
+    "gutschrift_steuer_eur",
+    "gutschrift_brutto_eur",
+    "bank_iban",
+    "bank_bic",
+    "zahlungsempfaenger",
+    "zahlungsempfaenger_anschrift",
+    "pflichtzahlung_kumuliert_eur",
+    "sect52"
+  ],
+  "title": "FeedInSettlement",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "Anschrift": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "town": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`TwnNm` — required whenever an address is given.",
+          "default": null
+        },
+        "country": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`Ctry` — ISO 3166-1 alpha-2, required whenever an address is given.",
+          "default": null
+        },
+        "street": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`StrtNm`.",
+          "default": null
+        },
+        "building_number": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`BldgNb`.",
+          "default": null
+        },
+        "post_code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`PstCd`.",
+          "default": null
+        },
+        "country_subdivision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`CtrySubDvsn` (Bundesland).",
+          "default": null
+        }
+      },
+      "required": [
+        "town",
+        "country",
+        "street",
+        "building_number",
+        "post_code",
+        "country_subdivision"
+      ],
+      "description": "The Zahlungsempfänger's postal address, in the structured ISO 20022\n`PstlAdr` form accountingd's pain.001 emits as `Cdtr/PstlAdr`.\n\nThe field names are accountingd's `sepa::AddressParts`, which reads this\nobject from the settlement event unchanged."
+    },
+    "Sect52Monat": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "anspruch_kumuliert_eur": {
+          "type": "string",
+          "description": "The running claim the month's receipt states.",
+          "format": "decimal"
+        },
+        "monat_eur": {
+          "type": "string",
+          "description": "What this month adds to the last settled month's running claim. Negative\nwhere Abs. 3 Satz 1 Nr. 1 reduces the claim „zurück bis zum Beginn\": the\ndifference is owed back to the operator.",
+          "format": "decimal"
+        },
+        "aufgerechnet_eur": {
+          "type": "string",
+          "description": "Set off against the month's § 19 Abs. 1 claim (Abs. 6 Satz 2).",
+          "format": "decimal"
+        },
+        "rest_eur": {
+          "type": "string",
+          "description": "Owed by the operator apart from the payout, due on the 15th of the\nfollowing month (Abs. 6 Satz 1).",
+          "format": "decimal"
+        }
+      },
+      "required": [
+        "anspruch_kumuliert_eur",
+        "monat_eur",
+        "aufgerechnet_eur",
+        "rest_eur"
+      ],
+      "description": "What one month adds to the § 52 claim, and how it is met."
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.eeg.marktpraemie.berechnet.json"
+}

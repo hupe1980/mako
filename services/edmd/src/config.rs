@@ -327,7 +327,7 @@ impl Config {
     /// without `allow_insecure_no_auth`, and `[policy] physische_loeschung =
     /// true`, which this build cannot honour.
     pub fn validate(&self) -> Vec<mako_service::Befund> {
-        use mako_service::befund::{Befund, Bereich};
+        use mako_service::findings::{Befund, Bereich};
         let mut out = Vec::new();
         // `OidcVerifier::disabled` admits every caller as `dev-admin` with all
         // roles, so an omitted `[oidc]` section leaves the whole API — GDPR

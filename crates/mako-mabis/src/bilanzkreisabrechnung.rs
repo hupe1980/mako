@@ -51,23 +51,17 @@
 //! | PID | Nachricht | Von → An | Rolle in this workflow |
 //! |----:|-----------|----------|------------------------|
 //! | 13003 | MSCONS Summenzeitreihe | ÜNB/NB/BIKO → … | the version itself |
-//! | 21000 | IFTSTA Prüfmitteilung | LF → NB/ÜNB | outbound, LF side |
-//! | 21001 | IFTSTA Prüfmitteilung | NB (benachbart) → NB (verantwortlich) | outbound, NZR |
-//! | 21002 | IFTSTA **Abweisung** einer Prüfmitteilung | BIKO → NB/ÜNB | inbound |
+//! | 21000 | IFTSTA Prüfmitteilung | LF → NB/ÜNB | assessment |
+//! | 21001 | IFTSTA Prüfmitteilung | NB (benachbart) → NB (verantwortlich) | assessment |
+//! | 21002 | IFTSTA **Abweisung** einer Summenzeitreihe | BIKO → NB/ÜNB | inbound |
 //! | 21003 | IFTSTA Datenstatus **und** Weiterleitung Prüfmitteilung | BIKO → NB/ÜNB | inbound |
 //! | 21004 | IFTSTA Datenstatus **und** Weiterleitung Prüfmitteilung | BIKO → BKV/NB | inbound |
-//! | 21005 | IFTSTA Prüfmitteilung | BKV/NB → BIKO | outbound |
+//! | 21005 | IFTSTA Prüfmitteilung | BKV/NB → BIKO | assessment |
 //!
-//! Two consequences the previous single-PID model could not express:
-//!
-//! - **21003 carries a Datenstatus just as 21004 does.** Which of the two you
-//!   receive follows from your role — 21003 addresses the NB/ÜNB, 21004 the
-//!   BKV (and the NB for the DZÜ). Treating 21004 as "the Datenstatus PID"
-//!   drops every Datenstatus an NB or ÜNB is sent.
-//! - **21000, 21001 and 21005 are outbound.** They are *this* participant's
-//!   Prüfmitteilung, not something that arrives. Registering them as inbound
-//!   status notifications silently discards the obligation to send one.
-//!
+//! 21000/21001/21005 assess the addressed MSCONS. The receiving party can
+//! issue that assessment; the original issuer can receive it. A BIKO assigns
+//! its Datenstatus in 21003/21004 and can separately refuse an assessment
+//! on 21004 in SG7 STS+Z13.
 //! # Regulatory basis
 //!
 //! - **BNetzA BK6-24-174 Anlage 3 (MaBiS)** — Kap. 2 (Tabelle 1), Kap. 3.8
@@ -92,6 +86,155 @@ use mako_pruefung::mabis::MabisAntwort;
 
 use crate::ids::MabisZaehlpunktId;
 use crate::zeitreihen::Zeitreihe;
+
+/// The addressed ZG-T11 triplet (IFTSTA AHB 2.1 ch. 5.2–5.3 pp. 9–13).
+#[must_use]
+pub fn series_reply_key(
+    direction: Richtung,
+    biko: &str,
+    participant: &str,
+    point: &str,
+    month: &str,
+    version: &str,
+) -> String {
+    mako_engine::registry::reference_tag(&serde_json::json!((
+        "mabis-series",
+        direction,
+        biko,
+        participant,
+        point,
+        month,
+        version,
+    )))
+}
+
+/// Resolve a BIKO reply against its original series and the recipient's role.
+/// IFTSTA AHB 2.1 ch. 5.2–5.3 pp. 9–13, EBD 4.3 ch. 7.6–7.69 pp. 436–532.
+#[must_use]
+pub fn series_status_matches(
+    series: Zeitreihe,
+    axis: Option<crate::ZpSerie>,
+    direction: Richtung,
+    pid: u32,
+    role: &str,
+    code: &str,
+    evidence: &StatusEvidence,
+) -> bool {
+    use crate::{
+        Familie::{Aauez, BgSzr, BkSzr, Dzue, Nzr},
+        Kategorie::{A, B},
+        ZpSerie,
+    };
+    let (refusal, trees, issuer, reader, assessment, objection) =
+        match (series.familie(), series.kategorie()) {
+            (Nzr, _) => ("E_0008", ["E_0066", "E_0067", ""], "NB", "NB", "", ""),
+            (BgSzr, Some(B)) => (
+                "E_0036",
+                ["E_0053", "E_0054", "E_0055"],
+                "ÜNB",
+                "NB",
+                "E_0062",
+                "E_0019",
+            ),
+            (BkSzr, Some(A)) => (
+                "E_0038",
+                ["E_0056", "E_0057", "E_0058"],
+                "NB",
+                "BKV",
+                "E_0063",
+                "E_0021",
+            ),
+            (BkSzr, Some(B)) => (
+                "E_0023",
+                ["E_0026", "E_0042", "E_0043"],
+                "ÜNB",
+                "BKV",
+                "E_0064",
+                "E_0025",
+            ),
+            (Dzue, _) => (
+                "E_0029",
+                ["E_0059", "E_0060", "E_0061"],
+                "ÜNB",
+                "NB",
+                "E_0065",
+                "E_0030",
+            ),
+            (Aauez, _) => match axis {
+                Some(ZpSerie::MonatlicheAauezBkvLf) => (
+                    "E_0073",
+                    ["E_0075", "E_0076", "E_0077"],
+                    "NB",
+                    "BKV",
+                    "E_0098",
+                    "E_0074",
+                ),
+                Some(ZpSerie::MonatlicheAauezBkvAnfNb) => (
+                    "E_0080",
+                    ["E_0082", "E_0083", "E_0084"],
+                    "NB",
+                    "BKV",
+                    "E_0099",
+                    "E_0081",
+                ),
+                _ => return false,
+            },
+            _ => return false,
+        };
+    if pid == IFTSTA_ABWEISUNG_PID {
+        return direction == Richtung::Ausgang
+            && role == issuer
+            && evidence.tree == refusal
+            && matches!(code, "A01" | "A02" | "A03" | "A04" | "A05")
+            && evidence.supplementary.is_empty();
+    }
+    let valid_leg = match (pid, direction, series.familie()) {
+        (21_004, Richtung::Ausgang, Nzr) => role == "NB",
+        (21_003, Richtung::Ausgang, f) if f != Nzr => role == issuer,
+        (21_004, Richtung::Eingang, f) if f != Nzr => role == reader,
+        _ => false,
+    };
+    let valid_code = match trees
+        .iter()
+        .position(|t| !t.is_empty() && *t == evidence.tree)
+    {
+        Some(0) => matches!(code, "A03" | "A06"),
+        Some(1) => match evidence.tree.as_str() {
+            "E_0060" => code == "A02",
+            "E_0067" => matches!(code, "A01" | "A04"),
+            _ => matches!(code, "A01" | "A02"),
+        },
+        Some(2) => {
+            matches!(code, "A01" | "A02" | "A04") || (code == "A03" && evidence.tree != "E_0061")
+        }
+        _ => false,
+    };
+    valid_leg
+        && valid_code
+        && evidence
+            .supplementary
+            .iter()
+            .all(|extra| match extra.category.as_str() {
+                "Z03" => {
+                    extra.tree == assessment
+                        && mako_pruefung::mabis::lookup(assessment, &extra.code).is_some_and(|c| {
+                            matches!(
+                                (extra.result.as_str(), c.cluster),
+                                ("Z07", mako_pruefung::Cluster::Zustimmung)
+                                    | ("Z08", mako_pruefung::Cluster::Ablehnung)
+                            )
+                        })
+                }
+                "Z13" => {
+                    pid == 21_004
+                        && extra.tree == objection
+                        && (extra.code == "A01"
+                            || (objection == "E_0025"
+                                && matches!(extra.code.as_str(), "A02" | "A03")))
+                }
+                _ => false,
+            })
+}
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -142,10 +285,7 @@ pub const IFTSTA_DATENSTATUS_PIDS: &[u32] = &[21_003, 21_004];
 /// 21005 BKV/NB → BIKO.
 pub const IFTSTA_PRUEFMITTEILUNG_PIDS: &[u32] = &[21_000, 21_001, 21_005];
 
-/// IFTSTA PID 21002 — the BIKO **rejects** a Prüfmitteilung.
-///
-/// Kap. 9.8.2 Nr. 2: a rejected Prüfmitteilung is not forwarded to the
-/// responsible party at all, so the check it carried never lands.
+/// IFTSTA 21002 rejects the original series version (IFTSTA AHB 2.1 ch. 5.2 pp. 8–9).
 pub const IFTSTA_ABWEISUNG_PID: u32 = 21_002;
 
 // ── Version ──────────────────────────────────────────────────────────────────
@@ -503,11 +643,94 @@ impl Pruefergebnis {
 
 // ── Version record ───────────────────────────────────────────────────────────
 
+/// Additional Prüfstatus or Abweisung of the assessment accompanying a Datenstatus (IFTSTA AHB 2.1 ch. 5.3 pp. 12–13).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AdditionalStatus {
+    /// SG7 STS DE 9015.
+    pub category: String,
+    /// SG7 STS DE 4405 when present.
+    pub result: String,
+    /// SG7 STS DE 9013.
+    pub code: String,
+    /// SG7 STS DE 1131.
+    pub tree: String,
+}
+
+/// Decision evidence from one status change at the BIKO.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StatusEvidence {
+    /// UTC status assignment time from DTM+334.
+    pub at: String,
+    /// Entscheidungsbaum giving the main decision.
+    pub tree: String,
+    /// Any additional decision in the same report.
+    pub supplementary: Vec<AdditionalStatus>,
+}
+
+/// The assessment of one addressed series version (IFTSTA AHB 2.1 ch. 5.1 and 5.3).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SeriesAssessment {
+    /// The published assessment PID.
+    pub pid: Pruefidentifikator,
+    /// SG4 RFF+AUU identifies the assessed version.
+    pub version: SzrVersion,
+    /// SG6 DTM+334 timestamps the decision.
+    pub at: String,
+    /// The SG7 status, its tree and its decision code.
+    pub status: AdditionalStatus,
+}
+
+impl SeriesAssessment {
+    fn matches(
+        &self,
+        series: Zeitreihe,
+        axis: Option<crate::ZpSerie>,
+        outgoing: bool,
+        role: &str,
+    ) -> bool {
+        use crate::{Familie, Kategorie, ZpSerie};
+        let (pid, assessor, recipient, tree) = match (series.familie(), series.kategorie()) {
+            (Familie::LfSzr, Some(Kategorie::A)) => (21_000, "LF", "NB", "E_0007"),
+            (Familie::LfSzr, Some(Kategorie::B)) => (21_000, "LF", "ÜNB", "E_0041"),
+            (Familie::LfAaszr, _) => (21_000, "LF", "NB", "E_0093"),
+            (Familie::Nzr, _) => (21_001, "NB", "NB", "E_0040"),
+            (Familie::BgSzr, Some(Kategorie::B)) => (21_005, "NB", "BIKO", "E_0062"),
+            (Familie::BkSzr, Some(Kategorie::A)) => (21_005, "BKV", "BIKO", "E_0063"),
+            (Familie::BkSzr, Some(Kategorie::B)) => (21_005, "BKV", "BIKO", "E_0064"),
+            (Familie::Dzue, _) => (21_005, "NB", "BIKO", "E_0065"),
+            (Familie::Aauez, _) => match axis {
+                Some(ZpSerie::MonatlicheAauezBkvLf) => (21_005, "BKV", "BIKO", "E_0098"),
+                Some(ZpSerie::MonatlicheAauezBkvAnfNb) => (21_005, "BKV", "BIKO", "E_0099"),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let Some(code) = mako_pruefung::mabis::lookup(tree, &self.status.code) else {
+            return false;
+        };
+        let (category, result) = match code.cluster {
+            mako_pruefung::Cluster::Abweisung => ("Z02", ""),
+            mako_pruefung::Cluster::Zustimmung => {
+                (if pid == 21_005 { "Z03" } else { "Z01" }, "Z07")
+            }
+            mako_pruefung::Cluster::Ablehnung => (if pid == 21_005 { "Z03" } else { "Z01" }, "Z08"),
+            _ => return false,
+        };
+        self.pid.as_u32() == pid
+            && self.status.tree == tree
+            && self.status.category == category
+            && self.status.result == result
+            && role == if outgoing { assessor } else { recipient }
+    }
+}
+
 /// One version of the Summenzeitreihe, and what has happened to it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VersionRecord {
     /// Ascending version number (Kap. 3.8.2).
     pub version: SzrVersion,
+    /// Direction of the original MSCONS.
+    pub direction: Richtung,
     /// Message reference of the MSCONS that carried it.
     pub message_ref: MessageRef,
     /// Whether it arrived inside the Erstaufschlag window (Kap. 3.8.3). The
@@ -515,14 +738,14 @@ pub struct VersionRecord {
     /// it decides whether the version starts as „Abrechnungsdaten" or needs a
     /// positive Prüfmitteilung to get there.
     pub im_erstaufschlag: bool,
-    /// Prüfmitteilung this participant has sent for this version, if any.
-    pub pruefergebnis: Option<Pruefergebnis>,
     /// Datenstatus the BIKO last assigned to this version, if any.
     pub datenstatus: Option<Datenstatus>,
-    /// Set when the BIKO rejected the Prüfmitteilung for this version
-    /// (IFTSTA 21002). A rejected Prüfmitteilung is never forwarded, so the
-    /// check has to be redone.
-    pub pruefmitteilung_abgewiesen: Option<String>,
+    /// Latest wire assessment of the version and its assigned time.
+    pub assessment: Option<SeriesAssessment>,
+    /// BIKO rejection of this series version (IFTSTA 21002).
+    pub series_rejection: Option<String>,
+    /// Assignment time and decisions in the latest BIKO report.
+    pub status_evidence: Option<StatusEvidence>,
 }
 
 // ── Domain events ────────────────────────────────────────────────────────────
@@ -532,7 +755,9 @@ pub struct VersionRecord {
 #[serde(tag = "type", content = "data")]
 pub enum BillingEvent {
     /// A version of the Summenzeitreihe arrived (MSCONS 13003).
-    SummenzeitreiheReceived {
+    SummenzeitreiheRecorded {
+        /// Direction of the original MSCONS.
+        direction: Richtung,
         /// MSCONS PID it arrived on (13003, 13020 or 13023).
         pid: Pruefidentifikator,
         /// Which Summenzeitreihe of Tabelle 1 this stream settles.
@@ -552,24 +777,22 @@ pub enum BillingEvent {
         /// EDIFACT message reference.
         message_ref: MessageRef,
     },
-    /// This participant sent a Prüfmitteilung for one version.
-    PruefmitteilungSent {
-        /// Version the check refers to (Kap. 3.8.3: a Prüfmitteilung „bezieht
-        /// sich immer auf eine Version einer Summenzeitreihe").
-        version: SzrVersion,
-        /// IFTSTA PID it went out on (21000 / 21001 / 21005).
-        pid: Pruefidentifikator,
-        /// Outcome.
-        ergebnis: Pruefergebnis,
-        /// Message reference of the dispatched IFTSTA.
+    /// A participant issued or received the addressed assessment.
+    SeriesAssessed {
+        /// Direction of the assessment.
+        direction: Richtung,
+        /// The published decision and its original version.
+        assessment: Box<SeriesAssessment>,
+        /// The IFTSTA UNH reference.
         message_ref: MessageRef,
     },
-    /// The BIKO rejected a Prüfmitteilung (IFTSTA 21002); it was never
-    /// forwarded to the responsible party.
-    PruefmitteilungAbgewiesen {
+    /// The BIKO rejected the series on IFTSTA 21002 (IFTSTA AHB 2.1 ch. 5.2 pp. 8–9).
+    SummenzeitreiheAbgewiesen {
+        /// Assignment time and decision.
+        evidence: Option<StatusEvidence>,
         /// IFTSTA PID it arrived on (21002).
         pid: Pruefidentifikator,
-        /// Version the rejected check referred to.
+        /// Version of the rejected series.
         version: SzrVersion,
         /// Rejection reason from the BIKO.
         grund: String,
@@ -578,6 +801,8 @@ pub enum BillingEvent {
     },
     /// The BIKO assigned a Datenstatus to one version (IFTSTA 21003 / 21004).
     DatenstatusReceived {
+        /// Assignment time and accompanying decisions.
+        evidence: Option<StatusEvidence>,
         /// Version the status refers to.
         version: SzrVersion,
         /// The status assigned.
@@ -599,9 +824,16 @@ pub enum BillingEvent {
 impl EventPayload for BillingEvent {
     fn event_type(&self) -> &'static str {
         match self {
-            Self::SummenzeitreiheReceived { .. } => "MabisSummenzeitreiheReceived",
-            Self::PruefmitteilungSent { .. } => "MabisPruefmitteilungSent",
-            Self::PruefmitteilungAbgewiesen { .. } => "MabisPruefmitteilungAbgewiesen",
+            Self::SummenzeitreiheRecorded {
+                direction: Richtung::Eingang,
+                ..
+            } => "MabisSummenzeitreiheReceived",
+            Self::SummenzeitreiheRecorded {
+                direction: Richtung::Ausgang,
+                ..
+            } => "MabisSummenzeitreiheIssued",
+            Self::SeriesAssessed { .. } => "MabisSeriesAssessed",
+            Self::SummenzeitreiheAbgewiesen { .. } => "MabisSummenzeitreiheAbgewiesen",
             Self::DatenstatusReceived { .. } => "MabisDatenstatusReceived",
             Self::ClearingGeschlossen { .. } => "MabisClearingGeschlossen",
         }
@@ -609,20 +841,29 @@ impl EventPayload for BillingEvent {
 
     fn verlauf(&self) -> Option<Verlauf> {
         match self {
-            Self::SummenzeitreiheReceived {
-                pid, message_ref, ..
-            }
-            | Self::PruefmitteilungAbgewiesen {
-                pid, message_ref, ..
+            Self::SummenzeitreiheRecorded {
+                direction,
+                pid,
+                message_ref,
+                ..
             } => Some(Verlauf {
-                richtung: Richtung::Eingang,
+                richtung: *direction,
                 pid: Some(pid.as_u32()),
                 message_ref: Some(message_ref.as_str().to_owned()),
             }),
-            Self::PruefmitteilungSent {
+            Self::SeriesAssessed {
+                direction,
+                assessment,
+                message_ref,
+            } => Some(Verlauf {
+                richtung: *direction,
+                pid: Some(assessment.pid.as_u32()),
+                message_ref: Some(message_ref.as_str().to_owned()),
+            }),
+            Self::SummenzeitreiheAbgewiesen {
                 pid, message_ref, ..
             } => Some(Verlauf {
-                richtung: Richtung::Ausgang,
+                richtung: Richtung::Eingang,
                 pid: Some(pid.as_u32()),
                 message_ref: Some(message_ref.as_str().to_owned()),
             }),
@@ -641,13 +882,10 @@ impl EventPayload for BillingEvent {
     /// 1131), else the tree it was resolved in.
     fn antwort(&self) -> Option<Antwortcode> {
         match self {
-            Self::PruefmitteilungSent { ergebnis, .. } => {
-                let a = ergebnis.antwort();
-                Some(Antwortcode::new(
-                    a.code.clone(),
-                    Some(a.ebd.clone().unwrap_or_else(|| a.tree.clone())),
-                ))
-            }
+            Self::SeriesAssessed { assessment, .. } => Some(Antwortcode::new(
+                assessment.status.code.clone(),
+                Some(assessment.status.tree.clone()),
+            )),
             _ => None,
         }
     }
@@ -690,21 +928,23 @@ impl BillingData {
         self.versionen
             .iter()
             .filter(|v| {
-                v.datenstatus
-                    .is_some_and(|d| d.ist_abrechnungsrelevant() || d.ist_abgerechnet())
+                v.series_rejection.is_none()
+                    && v.datenstatus
+                        .is_some_and(|d| d.ist_abrechnungsrelevant() || d.ist_abgerechnet())
             })
             .max_by_key(|v| &v.version)
     }
 
-    /// Versions this participant checked negatively and has not seen corrected
-    /// — the open Korrekturbedarf.
+    /// The highest version with an outstanding negative assessment.
     #[must_use]
     pub fn offener_korrekturbedarf(&self) -> Vec<&SzrVersion> {
         let hoechste = self.hoechste_version();
         self.versionen
             .iter()
             .filter(|v| {
-                matches!(v.pruefergebnis, Some(Pruefergebnis::Negativ { .. }))
+                v.assessment
+                    .as_ref()
+                    .is_some_and(|a| a.status.result != "Z07")
                     && Some(&v.version) == hoechste
             })
             .map(|v| &v.version)
@@ -775,6 +1015,15 @@ impl BillingState {
 /// `Workflow::handle()` is pure — no I/O, no EDIFACT parsing, no clock.
 #[derive(Clone)]
 pub enum BillingCommand {
+    /// Issue a series and retain its version in the same commit as the wire payload.
+    FileSummenzeitreihe {
+        /// The filed 13003 and its addressed parties.
+        payload: Box<mako_engine::payload::MsconsPayload>,
+        /// Series identified by the filer.
+        zeitreihe: Zeitreihe,
+        /// Calendar phase at submission.
+        im_erstaufschlag: bool,
+    },
     /// A version of the Summenzeitreihe arrived (MSCONS 13003).
     ///
     /// `im_erstaufschlag` comes from
@@ -812,37 +1061,26 @@ pub enum BillingCommand {
         /// EDIFACT message reference.
         message_ref: MessageRef,
     },
-    /// Send a Prüfmitteilung for one version (IFTSTA 21000 / 21001 / 21005).
-    ///
-    /// There is no Frist on this — see the module docs. It is refused once the
-    /// clearing window has closed, because a check that can no longer change
-    /// the settlement is not a check.
-    SendPruefmitteilung {
-        /// Version the check refers to.
-        version: SzrVersion,
-        /// IFTSTA PID to send on.
-        pid: Pruefidentifikator,
-        /// The **Antwortcode** the check landed on, as published by the tree
-        /// that decides this Summenzeitreihe (`A03` in `E_0062`, `A06` in
-        /// `E_0041`, …).
-        ///
-        /// A bare code and not a `Pruefergebnis`: which tree applies follows
-        /// from the series the stream settles, which only the workflow knows.
-        /// Resolving it here is what makes „positive check" and „negative
-        /// check" impossible to state without naming a code that exists.
-        antwortcode: String,
-        /// Free-text Erläuterung. Required for every code that is not the
-        /// tree's Zustimmung, and for any code whose Codeliste marks it as
-        /// needing one.
-        grund: Option<String>,
-        /// Message reference assigned to the outbound IFTSTA.
+    /// Apply a reviewed IFTSTA to its original MSCONS. An outgoing decision carries its wire.
+    AssessVersion {
+        /// The assessment's source role for sending, or the addressed role for receipt.
+        role: String,
+        /// The activated monthly AAÜZ leg, when applicable.
+        axis: Option<crate::ZpSerie>,
+        /// Parsed, scoped triplet and decision.
+        assessment: Box<SeriesAssessment>,
+        /// Populated only when issuing the IFTSTA.
+        wire: Option<Box<mako_engine::payload::InvoicPayload>>,
+        /// Message reference of the IFTSTA.
         message_ref: MessageRef,
     },
     /// An inbound MaBiS IFTSTA arrived (21002 / 21003 / 21004).
     ///
-    /// The PID decides what it means: 21002 rejects a Prüfmitteilung,
+    /// 21002 rejects the series,
     /// 21003 and 21004 both carry a Datenstatus.
     ReceiveIftsta {
+        /// Wire evidence for the assignment.
+        evidence: Option<StatusEvidence>,
         /// IFTSTA Prüfidentifikator.
         pid: Pruefidentifikator,
         /// Version the message refers to.
@@ -906,7 +1144,8 @@ impl Workflow for MabisBillingWorkflow {
 
     fn apply(state: Self::State, event: &Self::Event) -> Self::State {
         match event {
-            BillingEvent::SummenzeitreiheReceived {
+            BillingEvent::SummenzeitreiheRecorded {
+                direction,
                 zeitreihe,
                 mabis_zp,
                 bilanzierungsmonat,
@@ -917,12 +1156,14 @@ impl Workflow for MabisBillingWorkflow {
                 ..
             } => {
                 let record = VersionRecord {
+                    direction: *direction,
                     version: version.clone(),
                     message_ref: message_ref.clone(),
                     im_erstaufschlag: *im_erstaufschlag,
-                    pruefergebnis: None,
                     datenstatus: None,
-                    pruefmitteilung_abgewiesen: None,
+                    series_rejection: None,
+                    assessment: None,
+                    status_evidence: None,
                 };
                 match state {
                     BillingState::Offen(mut d) => {
@@ -945,26 +1186,30 @@ impl Workflow for MabisBillingWorkflow {
                 }
             }
 
-            BillingEvent::PruefmitteilungSent {
-                version, ergebnis, ..
-            } => mutate_version(state, version, |v| {
-                v.pruefergebnis = Some(ergebnis.clone());
-                // A fresh check supersedes an earlier Abweisung.
-                v.pruefmitteilung_abgewiesen = None;
-            }),
-
-            BillingEvent::PruefmitteilungAbgewiesen { version, grund, .. } => {
-                mutate_version(state, version, |v| {
-                    v.pruefergebnis = None;
-                    v.pruefmitteilung_abgewiesen = Some(grund.clone());
+            BillingEvent::SeriesAssessed { assessment, .. } => {
+                mutate_version(state, &assessment.version, |v| {
+                    v.assessment = Some((**assessment).clone());
                 })
             }
+            BillingEvent::SummenzeitreiheAbgewiesen {
+                version,
+                grund,
+                evidence,
+                ..
+            } => mutate_version(state, version, |v| {
+                v.series_rejection = Some(grund.clone());
+                v.status_evidence.clone_from(evidence);
+            }),
 
             BillingEvent::DatenstatusReceived {
                 version,
                 datenstatus,
+                evidence,
                 ..
-            } => mutate_version(state, version, |v| v.datenstatus = Some(*datenstatus)),
+            } => mutate_version(state, version, |v| {
+                v.datenstatus = Some(*datenstatus);
+                v.status_evidence.clone_from(evidence);
+            }),
 
             BillingEvent::ClearingGeschlossen { lauf } => match (lauf, state) {
                 (crate::fristen::Abrechnungslauf::Bka, BillingState::Offen(d)) => {
@@ -984,6 +1229,57 @@ impl Workflow for MabisBillingWorkflow {
         command: Self::Command,
     ) -> Result<WorkflowOutput<Self::Event>, WorkflowError> {
         match command {
+            BillingCommand::FileSummenzeitreihe {
+                payload,
+                zeitreihe,
+                im_erstaufschlag,
+            } => {
+                if !matches!(state, BillingState::New) {
+                    return Err(WorkflowError::rejected("this version is already filed"));
+                }
+                let (
+                    Some(13_003),
+                    Some(point),
+                    Some(month),
+                    Some(version),
+                    Some(issuer),
+                    Some(biko),
+                    Some(reference),
+                ) = (
+                    payload.pid,
+                    payload.mabis_zp_id.as_deref(),
+                    payload.balancing_period.as_deref(),
+                    payload.version.as_deref(),
+                    payload.sender_mp_id.as_deref(),
+                    payload.receiver_mp_id.as_deref(),
+                    payload.message_ref.as_deref(),
+                )
+                else {
+                    return Err(WorkflowError::validation("incomplete issued 13003"));
+                };
+                let event = BillingEvent::SummenzeitreiheRecorded {
+                    direction: Richtung::Ausgang,
+                    pid: Pruefidentifikator::const_new(13_003),
+                    zeitreihe,
+                    mabis_zp: MabisZaehlpunktId::new(point)
+                        .map_err(|e| WorkflowError::validation(e.to_string()))?,
+                    bilanzierungsmonat: BillingPeriod::new(month),
+                    version: SzrVersion::new(version)
+                        .map_err(|e| WorkflowError::validation(e.to_string()))?,
+                    im_erstaufschlag,
+                    absender: MarktpartnerCode::new(issuer),
+                    biko_id: BikoId::new(biko),
+                    message_ref: MessageRef::new(reference),
+                };
+                Ok(WorkflowOutput {
+                    events: vec![event],
+                    outbox: vec![mako_engine::outbox::PendingOutbox::typed(
+                        biko,
+                        payload.as_ref(),
+                    )],
+                    deadlines: vec![],
+                })
+            }
             BillingCommand::ReceiveSummenzeitreihe {
                 pid,
                 zeitreihe,
@@ -1044,7 +1340,8 @@ impl Workflow for MabisBillingWorkflow {
                 } else {
                     Vec::new()
                 };
-                let events = vec![BillingEvent::SummenzeitreiheReceived {
+                let events = vec![BillingEvent::SummenzeitreiheRecorded {
+                    direction: Richtung::Eingang,
                     pid,
                     zeitreihe,
                     mabis_zp,
@@ -1062,82 +1359,114 @@ impl Workflow for MabisBillingWorkflow {
                 ))
             }
 
-            BillingCommand::SendPruefmitteilung {
-                version,
-                pid,
-                antwortcode,
-                grund,
+            BillingCommand::AssessVersion {
+                role,
+                axis,
+                assessment,
+                wire,
                 message_ref,
             } => {
                 let data = open_data(state)?;
-                if !IFTSTA_PRUEFMITTEILUNG_PIDS.contains(&pid.as_u32()) {
-                    return Err(WorkflowError::validation(format!(
-                        "PID {} trägt keine Prüfmitteilung dieses Teilnehmers — \
-                         erwartet 21000, 21001 oder 21005",
-                        pid.as_u32()
-                    )));
-                }
-                if data.version(&version).is_none() {
-                    return Err(WorkflowError::validation(format!(
-                        "Prüfmitteilung zu {version}, die nie empfangen wurde \
-                         (Kap. 3.8.3: eine Prüfmitteilung bezieht sich immer auf eine Version)"
-                    )));
-                }
-                // The code is resolved against the tree that decides *this*
-                // series, so a code from another Codeliste cannot be stated at
-                // all: `A02` is „Energiemenge falsch" in `E_0062` and
-                // „Gewählter Zeitraum nicht zulässig" in `E_0041`.
-                let ergebnis = Pruefergebnis::aus_code(
-                    data.zeitreihe,
-                    &antwortcode,
-                    grund.as_deref().unwrap_or_default(),
-                )
-                .map_err(|e| WorkflowError::validation(e.to_string()))?;
-                if !ergebnis.ist_positiv() && grund.as_deref().unwrap_or_default().trim().is_empty()
+                let record = data
+                    .version(&assessment.version)
+                    .ok_or_else(|| WorkflowError::rejected("the assessed version is unknown"))?;
+                let outgoing = wire.is_some();
+                if (record.direction == Richtung::Eingang) != outgoing
+                    || !assessment.matches(data.zeitreihe, axis, outgoing, &role)
                 {
-                    return Err(WorkflowError::validation(
-                        "eine negative Prüfmitteilung ohne Grund ist nicht zustellbar",
-                    ));
-                }
-                if ergebnis.antwort().braucht_bemerkung
-                    && grund.as_deref().unwrap_or_default().trim().is_empty()
-                {
-                    return Err(WorkflowError::validation(format!(
-                        "{} verlangt eine Erläuterung (FTX+ACB)",
-                        ergebnis.antwort().code
+                    return Err(WorkflowError::rejected(format!(
+                        "{} / {} is not the assessed series’ addressed decision for {role}",
+                        assessment.status.tree, assessment.status.code
                     )));
                 }
-                Ok(vec![BillingEvent::PruefmitteilungSent {
-                    version,
-                    pid,
-                    ergebnis,
-                    message_ref,
-                }]
-                .into())
+                if let Some(prior) = &record.assessment {
+                    if prior == assessment.as_ref() {
+                        return Ok(WorkflowOutput::events(vec![]));
+                    }
+                    if prior.at >= assessment.at {
+                        return Err(WorkflowError::rejected(
+                            "an equal or newer assessment is already recorded",
+                        ));
+                    }
+                }
+                let outbox = wire
+                    .map(|p| {
+                        let payload = mako_engine::payload::ReviewedIftstaPayload(*p);
+                        mako_engine::outbox::PendingOutbox::typed(&payload.0.receiver, &payload)
+                    })
+                    .into_iter()
+                    .collect();
+                Ok(WorkflowOutput::with_outbox(
+                    vec![BillingEvent::SeriesAssessed {
+                        direction: if outgoing {
+                            Richtung::Ausgang
+                        } else {
+                            Richtung::Eingang
+                        },
+                        assessment,
+                        message_ref,
+                    }],
+                    outbox,
+                ))
             }
-
             BillingCommand::ReceiveIftsta {
+                evidence,
                 pid,
                 version,
                 datenstatus,
                 abweisungsgrund,
                 message_ref,
             } => {
-                let data = open_data(state)?;
-                if data.version(&version).is_none() {
-                    return Err(WorkflowError::validation(format!(
-                        "IFTSTA {} verweist auf {version}, die nie empfangen wurde",
-                        pid.as_u32()
-                    )));
+                let data = state.data().ok_or_else(|| {
+                    WorkflowError::invalid_state("filed or received series", state.status_str())
+                })?;
+                let record = data.version(&version).ok_or_else(|| {
+                    WorkflowError::validation(format!(
+                        "IFTSTA {pid} names an unknown version {version}"
+                    ))
+                })?;
+                if let (Some(prior), Some(incoming)) = (&record.status_evidence, &evidence) {
+                    if incoming.at < prior.at {
+                        return Err(WorkflowError::validation(
+                            "a newer BIKO assignment is already recorded",
+                        ));
+                    }
+                    if incoming.at == prior.at {
+                        return if incoming == prior
+                            && record.datenstatus == datenstatus
+                            && record.series_rejection == abweisungsgrund
+                        {
+                            Ok(vec![].into())
+                        } else {
+                            Err(WorkflowError::validation(
+                                "contradictory BIKO decision at the same instant",
+                            ))
+                        };
+                    }
                 }
                 let raw = pid.as_u32();
                 if raw == IFTSTA_ABWEISUNG_PID {
+                    if record.direction != Richtung::Ausgang || record.datenstatus.is_some() {
+                        return Err(WorkflowError::validation(
+                            "21002 must reject a filed version without a BIKO assignment",
+                        ));
+                    }
                     let grund = abweisungsgrund.ok_or_else(|| {
                         WorkflowError::validation(
-                            "IFTSTA 21002 (Abweisung der Prüfmitteilung): Grund ist erforderlich",
+                            "IFTSTA 21002 (Abweisung der Summenzeitreihe): Grund ist erforderlich",
                         )
                     })?;
-                    return Ok(vec![BillingEvent::PruefmitteilungAbgewiesen {
+                    if let Some(recorded) = &record.series_rejection {
+                        return if recorded == &grund {
+                            Ok(vec![].into())
+                        } else {
+                            Err(WorkflowError::validation(
+                                "contradictory rejection for the same version",
+                            ))
+                        };
+                    }
+                    return Ok(vec![BillingEvent::SummenzeitreiheAbgewiesen {
+                        evidence,
                         pid,
                         version,
                         grund,
@@ -1151,7 +1480,14 @@ impl Workflow for MabisBillingWorkflow {
                             "IFTSTA {raw} (Datenstatus): der Datenstatus-Code ist erforderlich"
                         ))
                     })?;
+                    if record.series_rejection.is_some() {
+                        return Err(WorkflowError::validation("the BIKO rejected this version"));
+                    }
+                    if evidence.is_none() && record.datenstatus == Some(ds) {
+                        return Ok(vec![].into());
+                    }
                     return Ok(vec![BillingEvent::DatenstatusReceived {
+                        evidence,
                         version,
                         datenstatus: ds,
                         pid,
@@ -1239,8 +1575,7 @@ pub struct BillingRecord {
     pub hoechste_version: Option<SzrVersion>,
     /// Datenstatus of the highest version, as last assigned by the BIKO.
     pub datenstatus: Option<Datenstatus>,
-    /// Versions for which this participant sent a negative Prüfmitteilung that
-    /// has not been superseded.
+    /// Versions with an outstanding negative Prüfmitteilung.
     pub offene_korrekturen: Vec<SzrVersion>,
     /// Total events applied.
     pub event_count: usize,
@@ -1273,7 +1608,7 @@ impl Projection for BillingProjection {
         record.event_count += 1;
 
         match event {
-            BillingEvent::SummenzeitreiheReceived {
+            BillingEvent::SummenzeitreiheRecorded {
                 zeitreihe,
                 bilanzierungsmonat,
                 version,
@@ -1294,17 +1629,15 @@ impl Projection for BillingProjection {
                     record.offene_korrekturen.clear();
                 }
             }
-            BillingEvent::PruefmitteilungSent {
-                version, ergebnis, ..
-            } => {
-                record.offene_korrekturen.retain(|v| *v != version);
-                if !ergebnis.ist_positiv() {
-                    record.offene_korrekturen.push(version);
+            BillingEvent::SeriesAssessed { assessment, .. } => {
+                record
+                    .offene_korrekturen
+                    .retain(|v| v != &assessment.version);
+                if assessment.status.result != "Z07" {
+                    record.offene_korrekturen.push(assessment.version);
                 }
             }
-            BillingEvent::PruefmitteilungAbgewiesen { version, .. } => {
-                record.offene_korrekturen.retain(|v| *v != version);
-            }
+            BillingEvent::SummenzeitreiheAbgewiesen { .. } => {}
             BillingEvent::DatenstatusReceived {
                 version,
                 datenstatus,
@@ -1329,8 +1662,16 @@ impl Projection for BillingProjection {
 
 #[cfg(test)]
 mod tests {
+    mod checked_assessment {
+        use crate::bilanzkreisabrechnung as domain;
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/examples/support/assessment.rs"
+        ));
+    }
     use super::*;
     use crate::zeitreihen::{Familie, Kategorie};
+    use checked_assessment::assessment;
 
     fn bg() -> Zeitreihe {
         Zeitreihe::new(Familie::BgSzr, Some(Kategorie::B)).expect("Tabelle-1 row")
@@ -1350,11 +1691,18 @@ mod tests {
     fn a_pruefmitteilung_states_its_code_and_a_series_states_none() {
         let ergebnis = Pruefergebnis::positiv(bg()).expect("the series has a tree");
         let expected = ergebnis.antwort().clone();
-        let sent = BillingEvent::PruefmitteilungSent {
-            version: v(1),
-            pid: Pruefidentifikator::new(21_000).expect("valid"),
-            ergebnis,
-            message_ref: MessageRef::new("IFTSTA-1"),
+        let BillingCommand::AssessVersion {
+            assessment,
+            message_ref,
+            ..
+        } = assessment(v(1), 21_005, "E_0062", "A03", "IFTSTA-1")
+        else {
+            unreachable!()
+        };
+        let sent = BillingEvent::SeriesAssessed {
+            direction: Richtung::Ausgang,
+            assessment,
+            message_ref,
         };
         let antwort = sent.antwort().expect("a Prüfmitteilung is an answer");
         assert_eq!(antwort.code, expected.code);
@@ -1371,7 +1719,8 @@ mod tests {
     #[test]
     fn verlauf_states_the_messages_and_nothing_else() {
         assert_eq!(
-            BillingEvent::PruefmitteilungAbgewiesen {
+            BillingEvent::SummenzeitreiheAbgewiesen {
+                evidence: None,
                 pid: Pruefidentifikator::new(IFTSTA_ABWEISUNG_PID).expect("valid"),
                 version: v(1),
                 grund: "x".to_owned(),
@@ -1520,13 +1869,7 @@ mod tests {
     #[test]
     fn pruefmitteilung_needs_a_version_that_arrived() {
         let state = run(vec![receive(1, true)]);
-        let cmd = BillingCommand::SendPruefmitteilung {
-            version: v(2),
-            pid: Pruefidentifikator::new(21_005).expect("valid"),
-            antwortcode: "A03".into(),
-            grund: None,
-            message_ref: MessageRef::new("PM-1"),
-        };
+        let cmd = assessment(v(2), 21_005, "E_0062", "A03", "PM-1");
         assert!(MabisBillingWorkflow::handle(&state, cmd).is_err());
     }
 
@@ -1534,13 +1877,7 @@ mod tests {
     fn an_inbound_pid_cannot_be_sent_as_a_pruefmitteilung() {
         let state = run(vec![receive(1, true)]);
         for pid in [21_002_u32, 21_003, 21_004] {
-            let cmd = BillingCommand::SendPruefmitteilung {
-                version: v(1),
-                pid: Pruefidentifikator::new(pid).expect("valid"),
-                antwortcode: "A03".into(),
-                grund: None,
-                message_ref: MessageRef::new("PM-1"),
-            };
+            let cmd = assessment(v(1), pid, "E_0062", "A03", "PM-1");
             assert!(
                 MabisBillingWorkflow::handle(&state, cmd).is_err(),
                 "{pid} is inbound"
@@ -1554,6 +1891,7 @@ mod tests {
         let state = run(vec![receive(1, true)]);
         for pid in IFTSTA_PRUEFMITTEILUNG_PIDS {
             let cmd = BillingCommand::ReceiveIftsta {
+                evidence: None,
                 pid: Pruefidentifikator::new(*pid).expect("valid"),
                 version: v(1),
                 datenstatus: Some(Datenstatus::Abrechnungsdaten),
@@ -1573,6 +1911,7 @@ mod tests {
             let state = run(vec![
                 receive(1, false),
                 BillingCommand::ReceiveIftsta {
+                    evidence: None,
                     pid: Pruefidentifikator::new(*pid).expect("valid"),
                     version: v(1),
                     datenstatus: Some(Datenstatus::Pruefdaten),
@@ -1592,6 +1931,7 @@ mod tests {
     fn a_datenstatus_message_without_a_code_is_refused() {
         let state = run(vec![receive(1, false)]);
         let cmd = BillingCommand::ReceiveIftsta {
+            evidence: None,
             pid: Pruefidentifikator::new(21_004).expect("valid"),
             version: v(1),
             datenstatus: None,
@@ -1608,74 +1948,39 @@ mod tests {
         let state = run(vec![
             receive(1, true),
             BillingCommand::ReceiveIftsta {
+                evidence: None,
                 pid: Pruefidentifikator::new(21_004).expect("valid"),
                 version: v(1),
                 datenstatus: Some(Datenstatus::Abrechnungsdaten),
                 abweisungsgrund: None,
                 message_ref: MessageRef::new("DS-1"),
             },
-            BillingCommand::SendPruefmitteilung {
-                version: v(1),
-                pid: Pruefidentifikator::new(21_005).expect("valid"),
-                antwortcode: "A02".into(),
-                grund: Some("Summe weicht um 12 kWh ab".into()),
-                message_ref: MessageRef::new("PM-1"),
-            },
+            assessment(v(1), 21_005, "E_0062", "A02", "PM-1"),
         ]);
         let v = state.data().unwrap().version(&v(1)).unwrap();
         assert_eq!(v.datenstatus, Some(Datenstatus::Abrechnungsdaten));
-        assert!(matches!(
-            v.pruefergebnis,
-            Some(Pruefergebnis::Negativ { .. })
-        ));
+        assert_eq!(v.assessment.as_ref().unwrap().status.result, "Z08");
     }
 
     #[test]
-    fn a_negative_pruefmitteilung_needs_a_reason() {
+    fn a_received_series_cannot_be_rejected_as_our_filing() {
         let state = run(vec![receive(1, true)]);
-        let cmd = BillingCommand::SendPruefmitteilung {
+        let rejection = BillingCommand::ReceiveIftsta {
+            evidence: None,
+            pid: Pruefidentifikator::new(IFTSTA_ABWEISUNG_PID).expect("valid"),
             version: v(1),
-            pid: Pruefidentifikator::new(21_005).expect("valid"),
-            antwortcode: "A02".into(),
-            grund: Some("   ".into()),
-            message_ref: MessageRef::new("PM-1"),
+            datenstatus: None,
+            abweisungsgrund: Some("MaBiS-ZP nicht aktiv".into()),
+            message_ref: MessageRef::new("AB-1"),
         };
-        assert!(MabisBillingWorkflow::handle(&state, cmd).is_err());
-    }
-
-    #[test]
-    fn an_abgewiesene_pruefmitteilung_clears_the_check() {
-        // Kap. 9.8.2 Nr. 2: a rejected Prüfmitteilung is never forwarded, so
-        // the responsible party never saw it — the check has to be redone.
-        let state = run(vec![
-            receive(1, true),
-            BillingCommand::SendPruefmitteilung {
-                version: v(1),
-                pid: Pruefidentifikator::new(21_005).expect("valid"),
-                antwortcode: "A03".into(),
-                grund: None,
-                message_ref: MessageRef::new("PM-1"),
-            },
-            BillingCommand::ReceiveIftsta {
-                pid: Pruefidentifikator::new(IFTSTA_ABWEISUNG_PID).expect("valid"),
-                version: v(1),
-                datenstatus: None,
-                abweisungsgrund: Some("MaBiS-ZP nicht aktiv".into()),
-                message_ref: MessageRef::new("AB-1"),
-            },
-        ]);
-        let v = state.data().unwrap().version(&v(1)).unwrap();
-        assert!(v.pruefergebnis.is_none(), "the check no longer stands");
-        assert_eq!(
-            v.pruefmitteilung_abgewiesen.as_deref(),
-            Some("MaBiS-ZP nicht aktiv")
-        );
+        assert!(MabisBillingWorkflow::handle(&state, rejection).is_err());
     }
 
     #[test]
     fn an_abweisung_without_a_reason_is_refused() {
         let state = run(vec![receive(1, true)]);
         let cmd = BillingCommand::ReceiveIftsta {
+            evidence: None,
             pid: Pruefidentifikator::new(IFTSTA_ABWEISUNG_PID).expect("valid"),
             version: v(1),
             datenstatus: None,
@@ -1688,6 +1993,7 @@ mod tests {
     #[test]
     fn the_highest_abrechnungsrelevante_version_settles() {
         let ds = |n: u32, s: Datenstatus| BillingCommand::ReceiveIftsta {
+            evidence: None,
             pid: Pruefidentifikator::new(21_004).expect("valid"),
             version: v(n),
             datenstatus: Some(s),
@@ -1802,6 +2108,7 @@ mod tests {
             },
         ]);
         let evt = BillingEvent::DatenstatusReceived {
+            evidence: None,
             version: v(1),
             datenstatus: Datenstatus::AbgerechneteDaten,
             pid: Pruefidentifikator::new(21_004).expect("valid"),
@@ -1841,13 +2148,7 @@ mod tests {
     fn korrekturbedarf_tracks_only_the_highest_version() {
         let state = run(vec![
             receive(1, true),
-            BillingCommand::SendPruefmitteilung {
-                version: v(1),
-                pid: Pruefidentifikator::new(21_005).expect("valid"),
-                antwortcode: "A02".into(),
-                grund: Some("Abweichung".into()),
-                message_ref: MessageRef::new("PM-1"),
-            },
+            assessment(v(1), 21_005, "E_0062", "A02", "PM-1"),
         ]);
         assert_eq!(state.data().unwrap().offener_korrekturbedarf(), vec![&v(1)]);
         // The correction arrives as a new version: the need is met.
@@ -1861,14 +2162,9 @@ mod tests {
     #[test]
     fn no_command_is_accepted_before_the_first_version() {
         for cmd in [
-            BillingCommand::SendPruefmitteilung {
-                version: v(1),
-                pid: Pruefidentifikator::new(21_005).expect("valid"),
-                antwortcode: "A03".into(),
-                grund: None,
-                message_ref: MessageRef::new("PM-1"),
-            },
+            assessment(v(1), 21_005, "E_0062", "A03", "PM-1"),
             BillingCommand::ReceiveIftsta {
+                evidence: None,
                 pid: Pruefidentifikator::new(21_004).expect("valid"),
                 version: v(1),
                 datenstatus: Some(Datenstatus::Pruefdaten),

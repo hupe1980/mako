@@ -152,9 +152,9 @@ pub(crate) struct HttpServerConfig<'a> {
     /// development instance from a durable one.
     pub volatile_mode: bool,
     /// The configuration findings and policy report built at boot.
-    pub einrichtung: Arc<mako_service::einrichtung::Einrichtung>,
+    pub einrichtung: Arc<mako_service::setup::Einrichtung>,
     /// `[[einrichtung.dienst]]`, asked by `GET /admin/einrichtung/deployment`.
-    pub einrichtung_dienste: Vec<mako_service::einrichtung::Dienst>,
+    pub einrichtung_dienste: Vec<mako_service::setup::Dienst>,
     /// The AS4 certificates' expiry, re-read while running; `None` without
     /// AS4.
     pub zertifikate: Option<Arc<crate::zertifikat_monitor::ZertifikatMonitor>>,

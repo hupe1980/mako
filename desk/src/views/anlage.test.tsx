@@ -51,6 +51,7 @@ const ANTWORT: Record<string, unknown> = {
     settlements: [
       {
         id: "s-2",
+        payout_hold_reason: "reseller_evidence_missing",
         tr_id: "TR-1",
         billing_year: 2026,
         billing_month: 10,
@@ -77,6 +78,12 @@ const ANTWORT: Record<string, unknown> = {
     count: 1,
     saturated: false,
     payouts: [
+      {
+        payout_id: "p-0",
+        billing_year: 2026,
+        billing_month: 10,
+        settled_at: "2026-11-02T08:00:00Z",
+      },
       {
         payout_id: "p-1",
         tr_id: "TR-1",
@@ -120,6 +127,8 @@ describe("the Anlage page", () => {
       "fetch",
       vi.fn(async (url: string, init?: RequestInit) => {
         const pfad = url.split("?")[0] ?? "";
+        if (pfad.endsWith("/erklaerung"))
+          expect(new URL(url, "http://desk.test").searchParams.get("receipt_id")).toBe("s-2");
         if (pfad in ANTWORT) return Response.json(ANTWORT[pfad]);
         if (url.startsWith("/svc/agentd/")) return Response.json([]);
         if (!init?.body) return Response.json({});
@@ -145,6 +154,7 @@ describe("the Anlage page", () => {
       ],
     );
     fireEvent.click(within(monate[1] as HTMLElement).getByRole("button"));
+    expect(await screen.findByText(/Prüfe die Wiederverkäufernachweise/)).toBeTruthy();
     const positionen = await screen.findByRole("list", { name: "Positionen der Abrechnung" });
     expect(within(positionen).getByRole("button", { name: /§ 21 EEG 2023/ })).toBeTruthy();
   });

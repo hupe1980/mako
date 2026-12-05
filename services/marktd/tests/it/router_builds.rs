@@ -68,7 +68,7 @@ async fn the_policy_and_the_findings_are_served() {
             .expect("the request is answered");
         assert_eq!(resp.status(), 200, "{path}");
     }
-    let e: mako_service::einrichtung::Einrichtung =
+    let e: mako_service::setup::Einrichtung =
         reqwest::get(format!("http://{addr}/admin/einrichtung"))
             .await
             .unwrap()

@@ -120,7 +120,7 @@ impl Periode {
         serde_json::json!({
             "specversion": "1.0",
             "id": ce_id,
-            "source": format!("urn:mako:einsd:{TENANT}"),
+            "source": mako_service::source("einsd", TENANT),
             "type": "de.mako.eeg.verguetung.berechnet",
             "subject": self.tr_id,
             "time": "2026-11-02T08:00:00Z",
@@ -133,7 +133,10 @@ impl Periode {
                 "malo_id": self.malo_id,
                 "billing_year": self.year,
                 "billing_month": self.month,
-                "settlement_model": "FIXED_TARIFF",
+                "settlement_model": "VERGUETUNG",
+                "gutschrift_nummer": "GS-TEST",
+                "gutschrift_steuer_eur": "0",
+                "gutschrift_brutto_eur": settlement_eur,
                 "settlement_eur": settlement_eur,
                 "status": "calculated",
                 "bank_iban": CREDITOR_IBAN,
@@ -176,6 +179,56 @@ async fn deliver(app: &axum::Router, ce: &serde_json::Value) {
     assert!(status.is_success(), "{status}: {body}");
 }
 
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn refused_settlements_leave_no_plant_account_or_payment() {
+    use axum::http::StatusCode;
+    let Some((app, pool, _pg)) = app(true).await else {
+        return;
+    };
+    let period = Periode::new();
+    let receipt = period.receipt("ce-unbookable", 1, Uuid::new_v4(), None, "1.00");
+    for source in [
+        mako_service::source("einsd", "other"),
+        mako_service::source("billingd", TENANT),
+    ] {
+        let mut ce = receipt.clone();
+        ce["source"] = source.into();
+        let (status, body) = call(&app, post_json("/webhook", &ce)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["code"], "eeg_source_mismatch");
+    }
+    for field in ["settlement_eur", "sect52"] {
+        let mut ce = receipt.clone();
+        let outside_ledger = rust_decimal::Decimal::MAX.to_string();
+        ce["data"][field] = if field == "sect52" {
+            serde_json::json!({"aufgerechnet_eur": outside_ledger})
+        } else {
+            outside_ledger.into()
+        };
+        let (status, body) = call(&app, post_json("/webhook", &ce)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+    for setoff in [
+        serde_json::json!({}),
+        serde_json::json!({"aufgerechnet_eur": null}),
+    ] {
+        let mut ce = receipt.clone();
+        ce["data"]["sect52"] = setoff;
+        let (status, body) = call(&app, post_json("/webhook", &ce)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM accounts WHERE tenant = $1 AND malo_id = $2")
+            .bind(TENANT)
+            .bind(&period.malo_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(count, 0);
+    assert!(period.orders(&pool).await.is_empty());
+}
+
 /// A receipt paid at 100,00 € and corrected to 110,00 € pays 10,00 € more.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
@@ -203,6 +256,45 @@ async fn a_higher_correction_pays_the_difference() {
         -11_000,
         "the ledger credits the period once, at its corrected amount"
     );
+}
+
+/// The bank pays the gross, the tax-only correction creates one recovery and offsets only VAT.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn electricity_vat_is_paid_and_recovered_at_the_document_amount() {
+    let (app, pool, _pg) = app(true).await.expect("PostgreSQL");
+    let p = Periode::new();
+    let original = Uuid::new_v4();
+    let mut credit = p.receipt("ce-vat", 1, original, None, "100.00");
+    credit["data"]["gutschrift_steuer_eur"] = "19.00".into();
+    credit["data"]["gutschrift_brutto_eur"] = "119.00".into();
+    deliver(&app, &credit).await;
+    let corrected = p.receipt("ce-vat-exempt", 2, Uuid::new_v4(), Some(original), "100.00");
+    deliver(&app, &corrected).await;
+    deliver(&app, &credit).await;
+    deliver(&app, &corrected).await;
+    assert_eq!(
+        p.orders(&pool)
+            .await
+            .iter()
+            .map(|o| o.0)
+            .collect::<Vec<_>>(),
+        [11900]
+    );
+    assert_eq!(balance_ct(&pool, &p.malo_id).await, -10000);
+    assert_eq!(
+        p.rueckforderung(&app).await.expect("recovery")["rueckforderung_ct"],
+        1900
+    );
+    let taxes: Vec<i64> = sqlx::query_scalar(
+        "SELECT vat_delta_ct FROM eeg_belege WHERE tenant=$1 AND tr_id=$2 ORDER BY ketten_folge",
+    )
+    .bind(TENANT)
+    .bind(&p.tr_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(taxes, [1900, -1900]);
 }
 
 /// A receipt paid at 100,00 € and corrected to 90,00 € pays nothing and
@@ -257,6 +349,15 @@ async fn a_replayed_receipt_pays_nothing() {
     let ce = p.receipt("ce-orig-3", 1, Uuid::new_v4(), None, "100.00");
     deliver(&app, &ce).await;
     deliver(&app, &ce).await;
+    for (field, changed) in [("settlement_eur", "110.00"), ("bank_iban", DEBTOR_IBAN)] {
+        let mut other = ce.clone();
+        other["data"][field] = changed.into();
+        if field == "settlement_eur" {
+            other["data"]["gutschrift_brutto_eur"] = changed.into();
+        }
+        let (status, body) = call(&app, post_json("/webhook", &other)).await;
+        assert_eq!(status, axum::http::StatusCode::CONFLICT, "{body}");
+    }
     let amounts: Vec<i64> = p.orders(&pool).await.into_iter().map(|o| o.0).collect();
     assert_eq!(amounts, vec![10_000]);
 }
@@ -641,6 +742,13 @@ impl Periode {
         let mut ce = self.receipt(ce_id, folge, Uuid::new_v4(), None, settlement_eur);
         ce["type"] = "de.mako.eeg.marktpraemie.berechnet".into();
         ce["data"]["settlement_model"] = "DIREKTVERMARKTUNG".into();
+        for field in [
+            "gutschrift_nummer",
+            "gutschrift_steuer_eur",
+            "gutschrift_brutto_eur",
+        ] {
+            ce["data"][field] = serde_json::Value::Null;
+        }
         ce
     }
 

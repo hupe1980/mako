@@ -1,0 +1,35 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "malo_id": {
+      "type": "string"
+    },
+    "obis_code": {
+      "type": "string"
+    },
+    "bestellung_ref": {
+      "type": "string"
+    },
+    "was_state": {
+      "type": "string"
+    },
+    "overdue_since": {
+      "type": "string"
+    },
+    "resumed_at": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "malo_id",
+    "obis_code",
+    "bestellung_ref",
+    "was_state",
+    "overdue_since",
+    "resumed_at"
+  ],
+  "title": "EsaDeliveryResumed",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.messwert.esa.typ2.delivery.resumed.json"
+}

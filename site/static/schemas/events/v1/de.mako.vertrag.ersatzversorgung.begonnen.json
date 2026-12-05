@@ -1,8 +1,6 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "EmergencySupplyStarted",
-  "description": "Ersatzversorgung starts on the component's Lieferbeginn without a checkout order.",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "profile": {
       "type": "string",
@@ -32,7 +30,6 @@
       "$ref": "#/$defs/ProductExtensions"
     }
   },
-  "additionalProperties": false,
   "required": [
     "profile",
     "state",
@@ -43,9 +40,13 @@
     "reason",
     "extensions"
   ],
+  "description": "Ersatzversorgung starts on the component's Lieferbeginn without a checkout order.",
+  "title": "EmergencySupplyStarted",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "SupplyProduct": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "id": {
           "type": "string",
@@ -57,7 +58,6 @@
           "pattern": "\\S"
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "number"
@@ -65,6 +65,7 @@
     },
     "EffectiveDate": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "date": {
           "type": "string",
@@ -75,7 +76,6 @@
           "const": "Europe/Berlin"
         }
       },
-      "additionalProperties": false,
       "required": [
         "date",
         "zone"
@@ -94,6 +94,7 @@
     },
     "EmergencyReason": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "code": {
           "type": "string",
@@ -123,11 +124,17 @@
       },
       "required": [
         "de.mako"
-      ]
+      ],
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*$"
+      },
+      "additionalProperties": {
+        "type": "object"
+      }
     },
     "NativeFact": {
-      "description": "Contract and market details of an Ersatzversorgung start.",
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "type": {
           "type": "string"
@@ -140,23 +147,23 @@
           "type": "string"
         },
         "customer_id": {
-          "description": "The Kunde the contract is with — the customer number of the portfolio\nroute.",
           "type": "string",
+          "description": "The Kunde the contract is with — the customer number of the portfolio\nroute.",
           "format": "uuid"
         },
         "erp_contract_id": {
-          "description": "The caller's contract reference, where the contract was created with one.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The caller's contract reference, where the contract was created with one."
         },
         "bestellreferenz": {
-          "description": "The front end's order reference, where the contract came from an order.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The front end's order reference, where the contract came from an order."
         },
         "komp_id": {
           "type": "string",
@@ -172,25 +179,25 @@
           ]
         },
         "lieferbeginn": {
-          "description": "The day supply begins, as the contract holds it.",
           "type": "string",
+          "description": "The day supply begins, as the contract holds it.",
           "format": "date"
         },
         "ende": {
-          "description": "The day the Ersatzversorgung ends at the latest: „spätestens aber drei\nMonate nach Beginn\" (§ 38 Abs. 4 Satz 1 EnWG).",
           "type": "string",
+          "description": "The day the Ersatzversorgung ends at the latest: „spätestens aber drei\nMonate nach Beginn\" (§ 38 Abs. 4 Satz 1 EnWG).",
           "format": "date"
         },
         "kunde_name": {
-          "description": "The household's name as the Netzbetreiber stated it (`NAD+Z67`, Kann)\nor as the contract's Kunde holds it; absent where neither names one.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The household's name as the Netzbetreiber stated it (`NAD+Z67`, Kann)\nor as the contract's Kunde holds it; absent where neither names one."
         },
         "quelle": {
-          "description": "`55013` when the Netzbetreiber's Zuordnung opened it, `api` when it\nwas created through the contract route.",
-          "type": "string"
+          "type": "string",
+          "description": "`55013` when the Netzbetreiber's Zuordnung opened it, `api` when it\nwas created through the contract route."
         }
       },
       "required": [
@@ -198,15 +205,21 @@
         "vertrag_id",
         "vertrags_nr",
         "customer_id",
+        "erp_contract_id",
+        "bestellreferenz",
         "komp_id",
         "sparte",
+        "malo_id",
         "lieferbeginn",
         "ende",
+        "kunde_name",
         "quelle"
-      ]
+      ],
+      "description": "Contract and market details of an Ersatzversorgung start."
     },
     "EnergyLocation": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "marktlokation": {
           "type": "string"

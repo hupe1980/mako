@@ -45,6 +45,8 @@ const freigabe = (id: string, created_at: string) => ({
   codes_ablehnen: null,
   fakten_freigeben: [],
   fakten_ablehnen: [],
+  bemerkung_freigeben: true,
+  bemerkung_ablehnen: true,
   kann_freigeben: true,
   kann_ablehnen: true,
   status: "Pending",

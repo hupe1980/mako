@@ -149,6 +149,7 @@ impl MockLfn {
             .nb_leg
             .run(
                 LfAnmeldungCommand::InitiateAnmeldung {
+                    vorgangsnummer: "SUPPLIER-TX".to_owned(),
                     transaktionsgrund_ergaenzung: Some("ZW4".to_owned()),
                     tranchengroesse: None,
                     pid: Pruefidentifikator::new(55001).unwrap(),
@@ -219,6 +220,7 @@ impl MockLfn {
             .lfa_leg
             .run(
                 LfAnmeldungCommand::InitiateAnmeldung {
+                    vorgangsnummer: "SUPPLIER-TX".to_owned(),
                     transaktionsgrund_ergaenzung: Some("ZW4".to_owned()),
                     tranchengroesse: None,
                     pid: Pruefidentifikator::new(55016).unwrap(),

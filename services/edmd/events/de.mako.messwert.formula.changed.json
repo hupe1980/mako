@@ -1,8 +1,6 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "FormulaRevision",
-  "description": "The dated formula computed by edmd and transmitted to the assigned MSBs.",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "virtual_malo_id": {
       "type": "string"
@@ -36,74 +34,79 @@
   "required": [
     "virtual_malo_id",
     "gueltig_ab",
+    "gueltig_bis",
     "status",
     "ergebnis_schritt",
     "bestandteile"
   ],
+  "description": "The dated formula computed by edmd and transmitted to the assigned MSBs.",
+  "title": "FormulaRevision",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "Bestandteil": {
-      "description": "One `SEQ+Z37` Bestandteil eines Rechenschritts, in the UTILTS terms a\nBerechnungsformel (Prüfidentifikator 25001) travels in — the shape makod\nrenders.",
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "schritt": {
-          "description": "`SEQ+Z37` DE 1050 — the Rechenschrittidentifikator.",
           "type": "integer",
           "format": "uint32",
-          "minimum": 0
+          "minimum": 0,
+          "description": "`SEQ+Z37` DE 1050 — the Rechenschrittidentifikator."
         },
         "operator": {
-          "description": "`CAV` under `CCI+++Z86` — `Z69` … `Z83`.",
-          "type": "string"
+          "type": "string",
+          "description": "`CAV` under `CCI+++Z86` — `Z69` … `Z83`."
         },
         "messlokation": {
-          "description": "`RFF+Z19` — the Messlokation it reads.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "`RFF+Z19` — the Messlokation it reads."
         },
         "schritt_ref": {
-          "description": "`RFF+Z23` — the Rechenschritt it reads.",
           "type": [
             "integer",
             "null"
           ],
           "format": "uint32",
-          "minimum": 0
+          "minimum": 0,
+          "description": "`RFF+Z23` — the Rechenschritt it reads."
         },
         "richtung": {
-          "description": "`CAV` under `CCI+++Z87` — `Z71` Verbrauch, `Z72` Erzeugung.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "`CAV` under `CCI+++Z87` — `Z71` Verbrauch, `Z72` Erzeugung."
         },
         "verlust_trafo": {
-          "description": "`CCI+++Z16` Verlustfaktor Trafo.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "`CCI+++Z16` Verlustfaktor Trafo."
         },
         "verlust_leitung": {
-          "description": "`CCI+++ZB2` Verlustfaktor Leitung.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "`CCI+++ZB2` Verlustfaktor Leitung."
         },
         "aufteilung": {
-          "description": "`CCI+++ZG6` Aufteilungsfaktor Energiemenge.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "`CCI+++ZG6` Aufteilungsfaktor Energiemenge."
         }
       },
       "required": [
         "schritt",
         "operator"
-      ]
+      ],
+      "description": "One `SEQ+Z37` Bestandteil eines Rechenschritts, in the UTILTS terms a\nBerechnungsformel (Prüfidentifikator 25001) travels in — the shape makod\nrenders."
     }
   },
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.messwert.formula.changed.json"

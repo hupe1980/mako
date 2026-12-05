@@ -12,7 +12,7 @@
 //!
 //! ```text
 //! ESA ──REQOTE 35003 Anfrage──────────────────────────────────────────▶ MSB
-//! ESA ◀─QUOTES 15003 Angebot / Ablehnung──── 5 WT nach ÜT der Anfrage ─ MSB
+//! ESA ◀─QUOTES 15003 Angebot / IFTSTA 21033 Ablehnung──── 5 WT nach ÜT der Anfrage ─ MSB
 //! ESA ──ORDERS 17007 Bestellung──────────── bis Ablauf der Bindungsfrist ▶ MSB
 //! ESA ◀─ORDRSP 19011 / 19012──────────── 2 WT nach ÜT der Bestellung ── MSB
 //!
@@ -76,6 +76,8 @@ pub const ANFRAGE_PID: Pruefidentifikator = Pruefidentifikator::const_new(35003)
 
 /// QUOTES — "Angebot zur Anfrage von Werten für ESA" (MSB → ESA), UC 4.1 Nr. 2.
 pub const ANGEBOT_PID: Pruefidentifikator = Pruefidentifikator::const_new(15003);
+/// IFTSTA AHB 2.1 ch. 6.8, pp. 36–38 — refusal of the ESA’s REQOTE 35003.
+pub const ANFRAGE_ABLEHNUNG_PID: Pruefidentifikator = Pruefidentifikator::const_new(21033);
 
 /// ORDERS — "Bestellung von Werten ESA" (ESA → MSB), UC 4.1 Nr. 3.
 pub const BESTELLUNG_PID: Pruefidentifikator = Pruefidentifikator::const_new(17007);
@@ -110,14 +112,7 @@ pub const WERTE_UEBERMITTLUNG_PID: Pruefidentifikator = Pruefidentifikator::cons
 
 /// IFTSTA — "WiM / Umsetzungsstatus (Bestellung WiM)" (MSB → ESA), UC 4.4 Nr. 1.
 ///
-/// The MSB-initiated Beendigung of a running value delivery (§60 MsbG). The
-/// termination status travels in SG15 `STS 4405 = 105` ("beendet"). This is the
-/// **only** IFTSTA Prüfidentifikator in the ESA Wertebestellung process — every
-/// other step is REQOTE/QUOTES/ORDERS/ORDCHG/ORDRSP.
-///
-/// Authoritative meaning per **IFTSTA AHB 2.0g** (Kap. 6.10 „Bestellung (WiM)",
-/// Kommunikation von MSB an ESA). Note: earlier profile metadata mislabelled
-/// 21042 as an EnFG Privilegierungsinformation — corrected against the AHB.
+/// MSB-initiated Beendigung, IFTSTA AHB 2.1 ch. 6.9, SG15 STS 4405 = 105.
 pub const BEENDIGUNG_MSB_PID: Pruefidentifikator = Pruefidentifikator::const_new(21042);
 
 /// SG15 `STS 4405` status value carried by [`BEENDIGUNG_MSB_PID`]: „beendet".
@@ -131,7 +126,7 @@ pub const INBOUND_PIDS: &[Pruefidentifikator] = &[
     STORNIERUNG_PID,
 ];
 
-/// PIDs an **ESA-role** deployment receives inbound (MSB → ESA).
+/// PIDs routed to an ESA from the PID alone. Shared 21033 also requires the addressed role and EBD.
 ///
 /// Disjoint from [`INBOUND_PIDS`], which is the MSB side, so an integrated
 /// deployment holding both roles registers both sets without a conflict.
@@ -148,6 +143,7 @@ pub const ESA_INBOUND_PIDS: &[Pruefidentifikator] = &[
 /// Every PID this workflow emits outbound (MSB → ESA).
 pub const OUTBOUND_PIDS: &[Pruefidentifikator] = &[
     ANGEBOT_PID,
+    ANFRAGE_ABLEHNUNG_PID,
     BESTAETIGUNG_PID,
     ABLEHNUNG_PID,
     STORNO_BESTAETIGUNG_PID,
@@ -254,10 +250,18 @@ pub enum WertebestellungEvent {
         gegenstand: Box<Bestellgegenstand>,
         /// Belegnummer of the inbound REQOTE — our QUOTES echoes it in `RFF+AAV`.
         document_number: String,
+        /// Digest of the original REQOTE business content.
+        #[serde(default)]
+        content_digest: String,
         /// UNH DE 0062 of this delivery.
         message_ref: MessageRef,
         /// AS4 acknowledgement that starts the 5 WT Angebot window.
         quittung: Zustellquittung,
+    },
+    /// The original request arrived under another transport reference.
+    RequestRedelivered {
+        /// UNH reference of the new delivery.
+        message_ref: MessageRef,
     },
     /// UC 4.1 Nr. 2 — QUOTES Angebot sent to the ESA.
     AngebotAbgegeben {
@@ -271,11 +275,19 @@ pub enum WertebestellungEvent {
     },
     /// UC 4.1 Nr. 2 — the request cannot be served; the process ends.
     AnfrageAbgelehnt {
+        /// Published E_0252 decision.
+        #[serde(default)]
+        antwort: Option<Antwortcode>,
         /// Reason communicated to the ESA.
         reason: String,
+        /// Digest retained after the request closes.
+        #[serde(default)]
+        request_digest: String,
     },
     /// UC 4.1 Nr. 3 — ORDERS Bestellung received.
     BestellungEingegangen {
+        /// Business document number from BGM DE 1004.
+        document_number: String,
         /// EDIFACT message reference.
         message_ref: MessageRef,
         /// `IMD+7081` the order carried — `Z01` Start Abo or `Z03` ohne Abo.
@@ -304,6 +316,8 @@ pub enum WertebestellungEvent {
     },
     /// UC 4.1 Nr. 5 — ORDCHG Stornierung received before delivery began.
     StornierungEingegangen {
+        /// Business document number from BGM DE 1004.
+        document_number: String,
         /// EDIFACT message reference.
         message_ref: MessageRef,
         /// AS4 acknowledgement that starts the 2 WT answer window.
@@ -327,6 +341,8 @@ pub enum WertebestellungEvent {
     },
     /// UC 4.3 Nr. 1 — ORDERS Abbestellung received while delivery is running.
     AbbestellungEingegangen {
+        /// Business document number from BGM DE 1004.
+        document_number: String,
         /// EDIFACT message reference.
         message_ref: MessageRef,
         /// Date on which delivery is to stop.
@@ -404,6 +420,7 @@ impl EventPayload for WertebestellungEvent {
     fn event_type(&self) -> &'static str {
         match self {
             Self::AnfrageEingegangen { .. } => "WertebestellungAnfrageEingegangen",
+            Self::RequestRedelivered { .. } => "WertebestellungRequestRedelivered",
             Self::AngebotAbgegeben { .. } => "WertebestellungAngebotAbgegeben",
             Self::AnfrageAbgelehnt { .. } => "WertebestellungAnfrageAbgelehnt",
             Self::BestellungEingegangen { .. } => "WertebestellungBestellungEingegangen",
@@ -425,7 +442,8 @@ impl EventPayload for WertebestellungEvent {
 
     fn antwort(&self) -> Option<Antwortcode> {
         match self {
-            Self::BestellungBestaetigt { antwort, .. }
+            Self::AnfrageAbgelehnt { antwort, .. }
+            | Self::BestellungBestaetigt { antwort, .. }
             | Self::BestellungAbgelehnt { antwort, .. }
             | Self::StornierungBestaetigt { antwort, .. }
             | Self::StornierungAbgelehnt { antwort, .. }
@@ -438,6 +456,7 @@ impl EventPayload for WertebestellungEvent {
     fn verlauf(&self) -> Option<Verlauf> {
         let (richtung, message_ref) = match self {
             Self::AnfrageEingegangen { message_ref, .. }
+            | Self::RequestRedelivered { message_ref }
             | Self::BestellungEingegangen { message_ref, .. }
             | Self::StornierungEingegangen { message_ref, .. }
             | Self::AbbestellungEingegangen { message_ref, .. } => {
@@ -449,7 +468,7 @@ impl EventPayload for WertebestellungEvent {
             | Self::AbbestellungBestaetigt { message_ref, .. }
             | Self::BeendetDurchMsb { message_ref, .. }
             | Self::WerteUebermittelt { message_ref, .. } => (Richtung::Ausgang, Some(message_ref)),
-            // Each refusal enqueues the QUOTES / ORDRSP answer to the ESA; the
+            // Each refusal enqueues the IFTSTA / ORDRSP answer to the ESA; the
             // event carries no reference of its own.
             Self::AnfrageAbgelehnt { .. }
             | Self::BestellungAbgelehnt { .. }
@@ -461,7 +480,14 @@ impl EventPayload for WertebestellungEvent {
         };
         Some(Verlauf {
             richtung,
-            pid: None,
+            pid: matches!(
+                self,
+                Self::AnfrageAbgelehnt {
+                    antwort: Some(_),
+                    ..
+                }
+            )
+            .then_some(ANFRAGE_ABLEHNUNG_PID.as_u32()),
             message_ref: message_ref.map(|r| r.as_str().to_owned()),
         })
     }
@@ -472,6 +498,9 @@ impl EventPayload for WertebestellungEvent {
 /// Business data carried from the Anfrage through the whole process.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WertebestellungData {
+    /// Digest of the original REQOTE, independent of its transport reference.
+    #[serde(default)]
+    pub request_digest: String,
     /// GLN of the ESA.
     pub esa: MarktpartnerCode,
     /// GLN of the MSB.
@@ -604,6 +633,9 @@ pub enum WertebestellungState {
     Abgelehnt {
         /// Reason.
         reason: String,
+        /// Digest retained after the request closes.
+        #[serde(default)]
+        request_digest: String,
     },
     /// A window lapsed while the process still waited in `offen`, and no
     /// Festlegung gives that lapse an outcome.
@@ -723,15 +755,13 @@ pub enum WertebestellungCommand {
         gegenstand: Box<Bestellgegenstand>,
         /// EDIFACT message reference.
         document_number: String,
+        /// Digest of the original REQOTE business content.
+        content_digest: String,
         /// UNH DE 0062 of this delivery.
         message_ref: MessageRef,
         /// AS4 acknowledgement of the inbound message.
         quittung: Zustellquittung,
-        /// Consent-registry gate, checked at the makod ingest boundary. `Some`
-        /// carries the Begründung of a blocked delivery (revoked consent or an
-        /// unestablished framework agreement) — the Anfrage is answered with a
-        /// QUOTES 15003 Ablehnung instead of proceeding. `None` allows it (an
-        /// active consent, self-assertion, or no gate configured).
+        /// E_0252 refusal code from the MSB consent check.
         consent_block: Option<String>,
     },
     /// UC 4.1 Nr. 2 — send QUOTES 15003 with a Bindungsfrist.
@@ -746,16 +776,7 @@ pub enum WertebestellungCommand {
         /// `DTM+469` — earliest start we can deliver from. Defaults to the
         /// ESA's Wunschtermin when the MSB can meet it.
         fruehester_start: Option<OffsetDateTime>,
-        /// The commercial terms — currency, per-Artikel-ID prices and the OBIS
-        /// registers the subscription will deliver.
-        ///
-        /// `SG4 CUX`, the `SG27 PIA+Z02` Artikel-IDs, the `SG31 PRI+CAL` prices
-        /// and one to 23 `PIA+5 …:SRW` OBIS-Kennzahlen are all **Muss** on the
-        /// 15003 (QUOTES AHB 1.1a Kap. 4.3). UC 4.1.1 has the ESA asking for „die
-        /// Übermittlung von Werten **und die damit verbundenen Kosten**", so an
-        /// offer that prices nothing is not an offer — and pricing is exactly
-        /// what distinguishes the Angebot from the Ablehnung, since `DTM+273`
-        /// is Muss on both.
+        /// Currency and article prices for the requested product. Backend offers also name the OBIS registers.
         angebot: Box<crate::esa::Angebot>,
         /// The MSB contact the ESA can reach about this offer.
         ansprechpartner: crate::esa_wertebestellung::Ansprechpartner,
@@ -768,11 +789,13 @@ pub enum WertebestellungCommand {
     },
     /// UC 4.1 Nr. 2 — refuse the Anfrage; the process ends.
     RejectAnfrage {
-        /// Reason communicated to the ESA.
-        reason: String,
+        /// Published E_0252 decision.
+        antwort_code: String,
     },
     /// UC 4.1 Nr. 3 — inbound ORDERS 17007 ordering delivery.
     ReceiveBestellung {
+        /// Business document number from BGM DE 1004.
+        document_number: String,
         /// Prüfidentifikator of the inbound message.
         pid: Pruefidentifikator,
         /// EDIFACT message reference.
@@ -799,6 +822,8 @@ pub enum WertebestellungCommand {
     /// the tree is `E_0256` for a Bestellung and `E_0254` for an Abbestellung,
     /// selected here by the `IMD+7081` the order carried.
     AnswerBestellung {
+        /// BGM of the particular incoming request being decided.
+        request_document: String,
         /// `AJT` DE 4465 — a code published by the tree the order's Abo mode
         /// selects (`A11` accepts, `A01`/`A04`–`A10` refuse in `E_0256`).
         antwort_code: String,
@@ -810,6 +835,8 @@ pub enum WertebestellungCommand {
     },
     /// UC 4.1 Nr. 5 — inbound ORDCHG 39002 cancelling a confirmed Bestellung.
     ReceiveStornierung {
+        /// Business document number from BGM DE 1004.
+        document_number: String,
         /// Prüfidentifikator of the inbound message.
         pid: Pruefidentifikator,
         /// EDIFACT message reference.
@@ -823,6 +850,8 @@ pub enum WertebestellungCommand {
     /// `A04` confirms, `A01`–`A03` refuse. Note that a started delivery is
     /// refused with **different codes** for the two Abo modes.
     AnswerStornierung {
+        /// BGM of the particular incoming request being decided.
+        request_document: String,
         /// `AJT` DE 4465 — a code published by `E_0257`.
         antwort_code: String,
         /// Reference of the outbound ORDRSP.
@@ -832,6 +861,8 @@ pub enum WertebestellungCommand {
     },
     /// UC 4.3 Nr. 1 — inbound ORDERS 17007 terminating a running delivery.
     ReceiveAbbestellung {
+        /// Business document number from BGM DE 1004.
+        document_number: String,
         /// Prüfidentifikator of the inbound message.
         pid: Pruefidentifikator,
         /// EDIFACT message reference.
@@ -848,6 +879,8 @@ pub enum WertebestellungCommand {
     /// required in four cases — most importantly when the order was a one-shot
     /// (`A01`), which is stornierbar rather than abbestellbar.
     AnswerAbbestellung {
+        /// BGM of the particular incoming request being decided.
+        request_document: String,
         /// `AJT` DE 4465 — a code published by `E_0254`.
         antwort_code: String,
         /// Reference of the outbound ORDRSP 19011/19012.
@@ -926,30 +959,46 @@ const fn default_start_abo() -> Abonnement {
     Abonnement::StartAbo
 }
 
-/// Format a datetime as `CCYYMMDD` for a DTM segment value (format code 102).
-/// The QUOTES 15003 Ablehnung der Anfrage: the reason (`FTX`) and no
-/// Bindungsfrist — its absence is what tells the ESA this is a rejection.
-fn quotes_ablehnung(
+pub(crate) fn request_refusal_code(
+    code: &str,
+) -> Result<&'static mako_pruefung::codes::AntwortCode, WorkflowError> {
+    mako_pruefung::codes::lookup(mako_pruefung::codes::EBD_ESA_ANFRAGE, code)
+        .filter(|entry| entry.ist_zustimmung() == Some(false))
+        .ok_or_else(|| WorkflowError::rejected(format!("unpublished E_0252 refusal {code:?}")))
+}
+
+/// IFTSTA AHB 2.1 ch. 6.8, pp. 36–38 ties the E_0252 refusal to the REQOTE's BGM.
+fn reject_request(
     msb: &MarktpartnerCode,
     esa: &MarktpartnerCode,
-    message_ref: Option<&str>,
-    lokations_id: &str,
-    korrelation_ref: Option<&str>,
-    reason: String,
-) -> PendingOutbox {
-    PendingOutbox::typed(
+    location: &str,
+    original: &str,
+    digest: String,
+    code: &str,
+) -> Result<WorkflowOutput<WertebestellungEvent>, WorkflowError> {
+    let code = request_refusal_code(code)?;
+    let tree = mako_pruefung::codes::EBD_ESA_ANFRAGE;
+    let outbox = PendingOutbox::typed(
         esa.as_str(),
-        &mako_engine::payload::QuotesPayload {
-            pid: Some(ANGEBOT_PID.as_u32()),
+        &mako_engine::payload::IftstaPayload {
+            pid: ANFRAGE_ABLEHNUNG_PID.as_u32(),
             sender: Some(msb.as_str().to_owned()),
             receiver: Some(esa.as_str().to_owned()),
-            message_ref: message_ref.map(str::to_owned),
-            location: Some(lokations_id.to_owned()),
-            korrelation_ref: korrelation_ref.map(str::to_owned),
-            reason: Some(reason),
+            melo: Some(location.to_owned()),
+            korrelation_ref: Some(original.to_owned()),
+            antwort_code: Some(code.code.to_owned()),
+            antwort_codeliste: Some(tree.to_owned()),
             ..Default::default()
         },
-    )
+    );
+    Ok(WorkflowOutput::with_outbox(
+        vec![WertebestellungEvent::AnfrageAbgelehnt {
+            antwort: Some(Antwortcode::new(code.code, Some(tree))),
+            reason: code.bedeutung.to_owned(),
+            request_digest: digest,
+        }],
+        vec![outbox],
+    ))
 }
 
 fn ccyymmdd(dt: OffsetDateTime) -> String {
@@ -998,12 +1047,17 @@ impl Workflow for WimWertebestellungWorkflow {
         // A lapsed window leaves the process waiting where it was; the next
         // event moves it on from there.
         let state = match state {
-            WertebestellungState::FristAbgelaufen { offen, .. } => *offen,
+            WertebestellungState::FristAbgelaufen { offen, .. }
+                if !matches!(event, WertebestellungEvent::RequestRedelivered { .. }) =>
+            {
+                *offen
+            }
             other => other,
         };
         use WertebestellungEvent as E;
         use WertebestellungState as S;
         match event {
+            E::RequestRedelivered { .. } => state,
             E::AnfrageEingegangen {
                 esa,
                 msb,
@@ -1011,9 +1065,11 @@ impl Workflow for WimWertebestellungWorkflow {
                 lokations_id,
                 gegenstand,
                 document_number,
+                content_digest,
                 message_ref: _,
                 ..
             } => S::AnfrageEingegangen(Box::new(WertebestellungData {
+                request_digest: content_digest.clone(),
                 esa: esa.clone(),
                 msb: msb.clone(),
                 ebene: *ebene,
@@ -1048,18 +1104,28 @@ impl Workflow for WimWertebestellungWorkflow {
                 }
                 other => other,
             },
-            E::AnfrageAbgelehnt { reason } | E::BestellungAbgelehnt { reason, .. } => {
-                S::Abgelehnt {
-                    reason: reason.clone(),
-                }
-            }
+            E::AnfrageAbgelehnt {
+                reason,
+                request_digest,
+                ..
+            } => S::Abgelehnt {
+                reason: reason.clone(),
+                request_digest: request_digest.clone(),
+            },
+            E::BestellungAbgelehnt { reason, .. } => S::Abgelehnt {
+                request_digest: state
+                    .data()
+                    .map(|d| d.request_digest.clone())
+                    .unwrap_or_default(),
+                reason: reason.clone(),
+            },
             E::BestellungEingegangen {
-                message_ref,
+                document_number,
                 abonnement,
                 ..
             } => match state {
                 S::AngebotAbgegeben { mut data, .. } => {
-                    let r = message_ref.as_str().to_owned();
+                    let r = document_number.clone();
                     data.bestellung_ref = Some(r.clone());
                     data.inbound_order_ref = Some(r);
                     data.gegenstand.abonnement = *abonnement;
@@ -1080,12 +1146,14 @@ impl Workflow for WimWertebestellungWorkflow {
                 }
                 other => other,
             },
-            E::StornierungEingegangen { message_ref, .. } => match state {
+            E::StornierungEingegangen {
+                document_number, ..
+            } => match state {
                 S::BestellungBestaetigt { mut data, .. } => {
                     // The Storno-Antwort references the *ORDCHG* in `RFF+ACW`
                     // (`ZG-T50`), not the ORDERS — a separate slot so the
                     // ORDERS reference survives for a later Abbestellung.
-                    data.stornierung_ref = Some(message_ref.as_str().to_owned());
+                    data.stornierung_ref = Some(document_number.clone());
                     S::StornierungEingegangen(data)
                 }
                 other => other,
@@ -1109,12 +1177,12 @@ impl Workflow for WimWertebestellungWorkflow {
                 other => other,
             },
             E::AbbestellungEingegangen {
+                document_number,
                 beendigung_zum,
-                message_ref,
                 ..
             } => match state {
                 S::BestellungBestaetigt { mut data, .. } => {
-                    data.inbound_order_ref = Some(message_ref.as_str().to_owned());
+                    data.inbound_order_ref = Some(document_number.clone());
                     data.offene_antwort_abo = Some(Abonnement::EndeAbo);
                     S::AbbestellungEingegangen {
                         data,
@@ -1228,7 +1296,12 @@ impl Workflow for WimWertebestellungWorkflow {
             // `AngebotAbgegeben` can never advance again, and a process that
             // cannot advance must release its business key.
             E::AngebotVerfallen => match state {
-                S::AngebotAbgegeben { bindungsfrist, .. } => S::Abgelehnt {
+                S::AngebotAbgegeben {
+                    bindungsfrist,
+                    data,
+                    ..
+                } => S::Abgelehnt {
+                    request_digest: data.request_digest,
                     reason: format!(
                         "Bindungsfrist des Angebots am {bindungsfrist} abgelaufen, ohne dass \
                          bestellt wurde"
@@ -1280,6 +1353,7 @@ impl Workflow for WimWertebestellungWorkflow {
         /// answered lands on an operator's desk instead.
         fn esa_process_initiated(
             pid: Pruefidentifikator,
+            request_document: &str,
             data: &WertebestellungData,
             beendigung_zum: Option<OffsetDateTime>,
         ) -> PendingOutbox {
@@ -1291,6 +1365,7 @@ impl Workflow for WimWertebestellungWorkflow {
                     "malo_id": data.lokations_id,
                     "lokations_id": data.lokations_id,
                     "esa_mp_id": data.esa.as_str(),
+                    "request_document": request_document,
                     "msb_mp_id": data.msb.as_str(),
                     "ebene": data.ebene,
                     // Half of the subscription's business key, and what
@@ -1414,12 +1489,22 @@ impl Workflow for WimWertebestellungWorkflow {
                 lokations_id,
                 gegenstand,
                 document_number,
+                content_digest,
                 message_ref,
                 quittung,
                 consent_block,
             } => {
                 if !matches!(state, S::New) {
-                    return Err(WorkflowError::invalid_state("New", state.label()));
+                    let original = match state {
+                        S::Abgelehnt { request_digest, .. } => Some(request_digest.as_str()),
+                        other => other.data().map(|d| d.request_digest.as_str()),
+                    };
+                    if !content_digest.is_empty() && original == Some(content_digest.as_str()) {
+                        return Ok(vec![E::RequestRedelivered { message_ref }].into());
+                    }
+                    return Err(WorkflowError::rejected(
+                        "the addressed 35003 already has different business contents",
+                    ));
                 }
                 require_pid(pid, ANFRAGE_PID, "Anfrage von Werten")?;
                 if lokations_id.trim().is_empty() {
@@ -1428,46 +1513,18 @@ impl Workflow for WimWertebestellungWorkflow {
                         ebene.as_str()
                     )));
                 }
-                // Consent gate (checked at ingest): a revoked consent or an
-                // unestablished framework agreement blocks the Anfrage. Answer
-                // with a QUOTES 15003 Ablehnung built from the command's parties
-                // (state is still New, so there is no `data` to draw from yet).
-                if let Some(reason) = consent_block {
-                    // QUOTES AHB 1.1a Kap. 4.3: `RFF+AAV` echoes the REQOTE's
-                    // Belegnummer — the Angebot's published
-                    // Zuordnungsschlüssel, and equally the Ablehnung's.
-                    let outbox = quotes_ablehnung(
+                gegenstand
+                    .validate(ebene)
+                    .map_err(|e| WorkflowError::rejected(e.to_string()))?;
+                if let Some(code) = consent_block {
+                    return reject_request(
                         &msb,
                         &esa,
-                        None,
                         &lokations_id,
-                        Some(&document_number),
-                        reason.clone(),
+                        &document_number,
+                        content_digest,
+                        &code,
                     );
-                    return Ok(WorkflowOutput::with_outbox(
-                        vec![E::AnfrageAbgelehnt { reason }],
-                        vec![outbox],
-                    ));
-                }
-                // The Messprodukt must be orderable at the level the Anfrage
-                // addresses. UC 4.1.1 lists a mis-addressed request among the
-                // Fehlerfälle, and answering it with an Angebot would commit
-                // the MSB to a delivery it cannot make.
-                if let Err(e) = gegenstand.validate(ebene) {
-                    let outbox = quotes_ablehnung(
-                        &msb,
-                        &esa,
-                        None,
-                        &lokations_id,
-                        Some(&document_number),
-                        e.to_string(),
-                    );
-                    return Ok(WorkflowOutput::with_outbox(
-                        vec![E::AnfrageAbgelehnt {
-                            reason: e.to_string(),
-                        }],
-                        vec![outbox],
-                    ));
                 }
                 let due = quittung.frist(ANGEBOT_FRIST_WT)?;
                 // The MSB owes an answer within 5 Werktage and `E_0252` decides
@@ -1475,7 +1532,9 @@ impl Workflow for WimWertebestellungWorkflow {
                 // Anfrage arrived.
                 let initiated = esa_process_initiated(
                     pid,
+                    &document_number,
                     &WertebestellungData {
+                        request_digest: content_digest.clone(),
                         esa: esa.clone(),
                         msb: msb.clone(),
                         ebene,
@@ -1503,6 +1562,7 @@ impl Workflow for WimWertebestellungWorkflow {
                         lokations_id,
                         gegenstand,
                         document_number,
+                        content_digest,
                         message_ref,
                         quittung,
                     }],
@@ -1546,14 +1606,9 @@ impl Workflow for WimWertebestellungWorkflow {
                 let bindungsfrist_tage = (bindungsfrist - gesendet_am).whole_days().max(1);
                 let start = fruehester_start
                     .unwrap_or_else(|| data.gegenstand.wunschtermin.midnight().assume_utc());
-                // An Angebot has to price something: `SG31 PRI` is Muss inside
-                // the `SG27 LIN` position block, and a 15003 that prices nothing
-                // is the Ablehnung — which `RejectAnfrage` sends instead.
-                if angebot.ist_leer() {
+                if !angebot.prices_product(&data.gegenstand.messprodukt) {
                     return Err(WorkflowError::rejected(
-                        "Angebot ohne Preisangabe — SG31 PRI und die OBIS-Kennzahlen sind Muss \
-                         auf der QUOTES 15003 (QUOTES AHB 1.1a Kap. 4.3); eine Anfrage ohne Angebot \
-                         wird mit RejectAnfrage abgelehnt",
+                        "Check the currency, article prices and units. Include OBIS registers for a backend product and omit them for a gateway product.",
                     ));
                 }
                 let artikel_ids: Vec<&str> = {
@@ -1610,7 +1665,7 @@ impl Workflow for WimWertebestellungWorkflow {
                 })
             }
 
-            C::RejectAnfrage { reason } => {
+            C::RejectAnfrage { antwort_code } => {
                 let Some(data) = state
                     .data()
                     .filter(|_| matches!(state, S::AnfrageEingegangen(_)))
@@ -1620,26 +1675,21 @@ impl Workflow for WimWertebestellungWorkflow {
                         state.label(),
                     ));
                 };
-                // Ablehnung der Anfrage is answered with QUOTES 15003 (the
-                // renderer derives the message reference from the event id).
-                // Ablehnung der Anfrage: QUOTES 15003 with the reason (FTX) and
-                // *no* Bindungsfrist — its absence is what tells the ESA this is
-                // a rejection, not an Angebot.
-                let outbox = quotes_ablehnung(
+                let original = data.anfrage_ref.as_deref().ok_or_else(|| {
+                    WorkflowError::rejected("the original REQOTE document is missing")
+                })?;
+                reject_request(
                     &data.msb,
                     &data.esa,
-                    None,
                     &data.lokations_id,
-                    data.anfrage_ref.as_deref(),
-                    reason.clone(),
-                );
-                Ok(WorkflowOutput::with_outbox(
-                    vec![E::AnfrageAbgelehnt { reason }],
-                    vec![outbox],
-                ))
+                    original,
+                    data.request_digest.clone(),
+                    &antwort_code,
+                )
             }
 
             C::ReceiveBestellung {
+                document_number,
                 pid,
                 message_ref,
                 abonnement,
@@ -1673,7 +1723,11 @@ impl Workflow for WimWertebestellungWorkflow {
                     let tree = crate::esa::EBD_ESA_BESTELLUNG;
                     let code = mako_pruefung::codes::lookup(tree, "A08")
                         .expect("A08 is published in E_0256");
-                    let outbox = esa_answer(ABLEHNUNG_PID, data, &message_ref, Some((tree, code)));
+                    let mut refused = data.clone();
+                    refused.inbound_order_ref = Some(document_number);
+                    refused.offene_antwort_abo = Some(abonnement);
+                    let outbox =
+                        esa_answer(ABLEHNUNG_PID, &refused, &message_ref, Some((tree, code)));
                     return Ok(WorkflowOutput::with_outbox(
                         vec![E::BestellungAbgelehnt {
                             reason,
@@ -1690,9 +1744,10 @@ impl Workflow for WimWertebestellungWorkflow {
                     .cloned()
                     .ok_or_else(|| WorkflowError::invalid_state("AngebotAbgegeben", "New"))?;
                 fuer_meldung.gegenstand.abonnement = abonnement;
-                let initiated = esa_process_initiated(pid, &fuer_meldung, None);
+                let initiated = esa_process_initiated(pid, &document_number, &fuer_meldung, None);
                 Ok(WorkflowOutput {
                     events: vec![E::BestellungEingegangen {
+                        document_number,
                         message_ref,
                         abonnement,
                         quittung,
@@ -1703,6 +1758,7 @@ impl Workflow for WimWertebestellungWorkflow {
             }
 
             C::AnswerBestellung {
+                request_document,
                 antwort_code,
                 message_ref,
                 reason,
@@ -1716,6 +1772,11 @@ impl Workflow for WimWertebestellungWorkflow {
                         state.label(),
                     ));
                 };
+                if data.inbound_order_ref.as_deref() != Some(request_document.as_str()) {
+                    return Err(WorkflowError::rejected(
+                        "the answer must identify the pending ESA document",
+                    ));
+                }
                 // The tree is chosen by the `IMD+7081` the order carried, since
                 // 19011/19012 answer both the Bestellung (`E_0256`) and the
                 // Beendigung (`E_0254`).
@@ -1748,6 +1809,7 @@ impl Workflow for WimWertebestellungWorkflow {
             }
 
             C::ReceiveStornierung {
+                document_number,
                 pid,
                 message_ref,
                 quittung,
@@ -1776,6 +1838,7 @@ impl Workflow for WimWertebestellungWorkflow {
                 let due = quittung.frist(ANTWORT_FRIST_WT)?;
                 let initiated = esa_process_initiated(
                     pid,
+                    &document_number,
                     state.data().ok_or_else(|| {
                         WorkflowError::invalid_state("BestellungBestaetigt", "New")
                     })?,
@@ -1783,6 +1846,7 @@ impl Workflow for WimWertebestellungWorkflow {
                 );
                 Ok(WorkflowOutput {
                     events: vec![E::StornierungEingegangen {
+                        document_number,
                         message_ref,
                         quittung,
                     }],
@@ -1792,6 +1856,7 @@ impl Workflow for WimWertebestellungWorkflow {
             }
 
             C::AnswerStornierung {
+                request_document,
                 antwort_code,
                 message_ref,
                 reason,
@@ -1805,6 +1870,11 @@ impl Workflow for WimWertebestellungWorkflow {
                         state.label(),
                     ));
                 };
+                if data.stornierung_ref.as_deref() != Some(request_document.as_str()) {
+                    return Err(WorkflowError::rejected(
+                        "the answer must identify the pending ESA document",
+                    ));
+                }
                 let tree = crate::esa::EBD_ESA_STORNIERUNG;
                 let (pid, code, zustimmung) = resolve_antwort(
                     tree,
@@ -1828,6 +1898,7 @@ impl Workflow for WimWertebestellungWorkflow {
             }
 
             C::ReceiveAbbestellung {
+                document_number,
                 pid,
                 message_ref,
                 beendigung_zum,
@@ -1848,9 +1919,15 @@ impl Workflow for WimWertebestellungWorkflow {
                     .cloned()
                     .ok_or_else(|| WorkflowError::invalid_state("BestellungBestaetigt", "New"))?;
                 fuer_meldung.gegenstand.abonnement = Abonnement::EndeAbo;
-                let initiated = esa_process_initiated(pid, &fuer_meldung, Some(beendigung_zum));
+                let initiated = esa_process_initiated(
+                    pid,
+                    &document_number,
+                    &fuer_meldung,
+                    Some(beendigung_zum),
+                );
                 Ok(WorkflowOutput {
                     events: vec![E::AbbestellungEingegangen {
+                        document_number,
                         message_ref,
                         beendigung_zum,
                         quittung,
@@ -1861,6 +1938,7 @@ impl Workflow for WimWertebestellungWorkflow {
             }
 
             C::AnswerAbbestellung {
+                request_document,
                 antwort_code,
                 message_ref,
                 reason,
@@ -1874,6 +1952,11 @@ impl Workflow for WimWertebestellungWorkflow {
                         state.label(),
                     ));
                 };
+                if data.inbound_order_ref.as_deref() != Some(request_document.as_str()) {
+                    return Err(WorkflowError::rejected(
+                        "the answer must identify the pending ESA document",
+                    ));
+                }
                 // `E_0254` publishes four refusals, so a Beendigung is not
                 // always confirmable — most notably `A01`, which says the order
                 // was a one-shot and must be storniert instead.

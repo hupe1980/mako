@@ -566,21 +566,21 @@ pub async fn post_pruefmitteilung(
                 .version
                 .format(&time::format_description::well_known::Rfc3339)
                 .unwrap_or_default();
-            let ce = mako_service::CloudEvent::new(
+            let ce = mako_service::CloudEvent::typed(
                 mako_service::source("netzbilanzd", &state.cfg.tenant),
-                mako_events::mabis::KORREKTURBEDARF_OPENED,
                 id.to_string(),
-                serde_json::json!({
-                    "pruefmitteilung_id": id.to_string(),
-                    "bilanzierungsgebiet_id": target.bilanzierungsgebiet_id,
-                    "period_from": target.period_from.to_string(),
-                    "period_to": target.period_to.to_string(),
-                    "version": version,
-                    "sender_mp_id": target.sender_mp_id,
-                    "pid": target.pid,
-                    "begruendung": target.begruendung,
-                }),
-            );
+                &crate::events::CorrectionOpened {
+                    pruefmitteilung_id: id.to_string(),
+                    bilanzierungsgebiet_id: target.bilanzierungsgebiet_id.to_string(),
+                    period_from: target.period_from.to_string(),
+                    period_to: target.period_to.to_string(),
+                    version,
+                    sender_mp_id: target.sender_mp_id.to_string(),
+                    pid: target.pid,
+                    begruendung: target.begruendung.clone(),
+                },
+            )
+            .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
             mako_service::outbox::enqueue(&mut tx, &ce).await?;
         }
         tx.commit().await?;

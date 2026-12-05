@@ -1,0 +1,106 @@
+{
+  "anyOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deadline_label": {
+          "type": "string"
+        },
+        "deadline_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "due_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "deadline_label",
+        "deadline_id",
+        "due_at"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deadline_label": {
+          "type": "string"
+        },
+        "deadline_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "malo": {
+          "type": "string"
+        },
+        "new_supplier": {
+          "type": "string"
+        },
+        "grid_operator": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deadline_label",
+        "deadline_id",
+        "pid",
+        "malo",
+        "new_supplier",
+        "grid_operator"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deadline_label": {
+          "type": "string"
+        },
+        "deadline_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "variant": {
+          "type": "string"
+        },
+        "malo_id": {
+          "type": "string"
+        },
+        "sender": {
+          "type": "string"
+        },
+        "receiver": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deadline_label",
+        "deadline_id",
+        "pid",
+        "variant",
+        "malo_id",
+        "sender",
+        "receiver"
+      ]
+    }
+  ],
+  "title": "DeadlineElapsed",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.engine.antwortfrist.abgelaufen.json"
+}

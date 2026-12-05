@@ -401,28 +401,23 @@ pub async fn assign(
     .await
     .map_err(|e| ApiError::internal(anyhow::Error::from(e)))?;
     let amount_ct = ledger_ct.abs();
-    let ce = mako_service::CloudEvent::new(
-        mako_service::source("accountingd", tenant),
-        if is_return {
-            mako_events::accounting::BANKRUECKLAST
-        } else {
-            mako_events::accounting::PAYMENT_IMPORTED
-        },
-        &account.malo_id,
-        serde_json::json!({
-            "malo_id":      account.malo_id,
-            "lf_mp_id":     account.mp_id,
-            "amount_ct":    amount_ct,
-            "amount_eur":   crate::handlers::format_ct_as_eur(amount_ct),
-            "is_return":    is_return,
-            "reference":    reference,
-            "bank_txn_id":  bank_txn_id,
-            "booking_date": today.to_string(),
-            "ledger_id":    ledger_id.to_string(),
-            // An operator chose the account; no rung of the ladder did.
-            "matched_by":   "manual",
-        }),
-    );
+    let ce = crate::events::BankBooking {
+        malo_id: account.malo_id.clone(),
+        lf_mp_id: account.mp_id.clone(),
+        amount_ct,
+        amount_eur: crate::handlers::format_ct_as_eur(amount_ct),
+        is_return,
+        reference,
+        bank_txn_id,
+        booking_date: today.to_string(),
+        ledger_id: ledger_id.to_string(),
+        matched_by: "manual".into(),
+        return_reason: None,
+        payment_info_id: None,
+        end_to_end_id,
+    }
+    .into_event(tenant)
+    .map_err(ApiError::internal)?;
     mako_service::outbox::enqueue(&mut tx, &ce)
         .await
         .map_err(ApiError::internal)?;

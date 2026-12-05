@@ -251,7 +251,7 @@ Two neighbouring references are *not* the PID and are easy to confuse with it:
 | Segment | Meaning |
 |---|---|
 | `RFF+ANX` | Clearingnummer (ALOCAT) |
-| `RFF+AGO` | Referenz auf die Original-Nominierung (NOMINT) — the chain a re-nomination corrects |
+| `RFF+AGO` | BGM document number of the original NOMINT for 70034 forwarding (NOMINT 4.6 ch. 4 p. 26) |
 
 ### 6.0 The cycle around one gas day
 
@@ -270,9 +270,8 @@ sequenceDiagram
     BKV->>FNB: NOMINT — nomination for D
     FNB-->>BKV: NOMRES — matching result
     Note right of FNB: 15:00 CET on D-1 — convention<br/>GasDay::nomres_deadline_utc()
-    opt re-nomination
-        BKV->>FNB: NOMINT with RFF+AGO → the nomination it corrects
-        FNB-->>BKV: NOMRES
+    opt forwarding between network operators
+        FNB->>NB: NOMINT 70034 with original document and processing time
     end
     FNB->>BKV: ALOCAT — the daily allocation
     Note right of FNB: due D+1 12:00 · §46 Ziff.1 KoV XV<br/>GasDay::taegliche_alocat_deadline_utc()
@@ -317,10 +316,15 @@ holds one gas day's record and one § 47 KoV XV deadline, so a key without the d
 would let the second day overwrite both of the first's, while a clearing case
 legitimately spans several days under one number.
 
-Nominations have no published tuple, because a NOMRES carries no reference back
-to the NOMINT it answers — its single `RFF` is the Prüfidentifikator. They are
-paired on the business key both messages carry: (Gastag, Ort, Bilanzkreis intern,
-Bilanzkreis extern).
+Clearing ALOCAT 70008–70010 and 70018–70020 reference a case opened outside
+makod. They enter the review queue with `clearing_case_evidence_required`;
+the operator checks the original Clearingfall before booking the allocation.
+[DVGW ALOCAT 5.11a, ch. 3.3 p. 26](https://www.dvgw-sc.de/medien/Dokumente_Datenaustausch/Nachrichtentypen/ALOCAT_5.11a_Stand_2024-04-02.pdf)
+
+A deciding NOMRES carries no original BGM. The Prüfidentifikator selects the
+nomination family, the parties reverse, and the gas day and all positions
+must match. Each position identifies the point, its direction and its internal
+and external Bilanzkreis. An ambiguous exchange requires review.
 
 ---
 
@@ -343,7 +347,7 @@ are returned as `Err`.
 | `DVGW-PID-DOCUMENT` | all | Error | `BGM` DE 1001 is the code the Anwendungsfall publishes (`DvgwDocument::for_pid`) |
 | `DVGW-PID-RETIRED` | SSQNOT | Warning | 70096 / `STS+A2G` only for Zeiträume before 1.10.2015 (Hinweise [500]/[501]) |
 | `DVGW-RFF-ANX` | ALOCAT Clearing | Error | Clearingnummer — the `D` group the six Clearing columns (70008–70010, 70018–70020) mark `Muss` |
-| `DVGW-RFF-AGO-DTM` | NOMINT | Error | `DTM+9` beside `RFF+AGO` |
+| `DVGW-RFF-AGO-DTM` | NOMINT | Error | Only 70034 carries one SG1 `RFF+AGO` followed by `DTM+9` |
 | `DVGW-NAD-MS` / `-MR` | all | Error | Absender / Empfänger |
 | `DVGW-LIN-REQUIRED` / `DVGW-LOC-REQUIRED` | all | Error | at least one Positionsnummer, a `LOC` group per position |
 | `DVGW-LOC-QUALIFIER` | all | Warning | `LOC` DE 3227 is one the family lists (`Z99`; `172`/`Z17`/`Z19`) |
@@ -377,7 +381,6 @@ let wire = MessageBuilder::new(DvgwDocument::NominierungTransportkunde)
     .pruefidentifikator(70030)
     .message_datetime(sent_at)
     .validity_period(gas_day)
-    .original_nomination("NOMINT00051", processed_at)   // RFF+AGO with its DTM+9
     .sender("9870009700005")
     .receiver_coded("4012345000023", "9")                // a GLN is coded under GS1
     .position(
@@ -452,7 +455,7 @@ Four properties of the dispatch:
   refused, not booked against today.
 - **Only the NOMINT initiates.** A NOMRES resumes the nomination it answers and
   is skipped when there is none. A received NOMINT opens the process on the
-  NB/MGV side (`ReceiveNomint`); a BKV tenant's own nomination opens it on the
+  NB/MGV side (`ReceiveNomint`); a forwarded 70034 records the original BGM and processing instant without opening a decision window. A BKV tenant's own nomination opens it on the
   sending side (`SendNomination`), whose positions — point, direction,
   Bilanzkreise, one rate per period — become the NOMINT in the outbox.
 - **A curtailment is detected from the numbers.** NOMRES has no status segment, so

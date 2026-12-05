@@ -1,0 +1,79 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "case_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "notice_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "malo_id": {
+      "type": "string"
+    },
+    "lf_mp_id": {
+      "type": "string"
+    },
+    "amount_due_ct": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "rechtsgrundlage": {
+      "type": "string"
+    },
+    "geplantes_sperrdatum": {
+      "type": "string",
+      "format": "date"
+    },
+    "zustellung": {
+      "type": "string"
+    },
+    "grund": {
+      "type": "string"
+    },
+    "voraussichtliche_kosten_ct": {
+      "$ref": "#/$defs/ExpectedCosts"
+    },
+    "abwendungsvereinbarung_angebot_faellig": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "case_id",
+    "notice_id",
+    "malo_id",
+    "lf_mp_id",
+    "amount_due_ct",
+    "rechtsgrundlage",
+    "geplantes_sperrdatum",
+    "zustellung",
+    "grund",
+    "voraussichtliche_kosten_ct",
+    "abwendungsvereinbarung_angebot_faellig"
+  ],
+  "title": "SuspensionAnnounced",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "ExpectedCosts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "unterbrechung": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "wiederherstellung": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "unterbrechung",
+        "wiederherstellung"
+      ]
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.accounting.sperrankuendigung.json"
+}

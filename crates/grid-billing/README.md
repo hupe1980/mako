@@ -5,9 +5,9 @@
 Deterministic German grid settlement for the network and metering side:
 Netznutzungsentgelt with Konzessionsabgabe and netzseitige Umlagen,
 Mehr-/Mindermengen, Messstellenbetrieb and the GeLi Gas Sperrprozess fees.
-Every function is pure and synchronous, money is `Decimal` range-checked as
-fixed-point EUR, and every position carries a `CalculationTrace` with the
-`LegalReference`s it applied. A settlement states what is owed and why; invoice
+Settlement is pure and synchronous. Monetary amounts use range-checked
+fixed-point EUR and `billing::Rounding::HalfAwayFromZero`. Every position
+records its calculation and legal references. A settlement states what is owed and why; invoice
 number, dates and Prüfidentifikator belong to the `InvoiceDocument` around it.
 
 ## Example

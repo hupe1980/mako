@@ -8,8 +8,6 @@
 //! ```text
 //! metering       — "What quantities are billable?"
 //!     ↓
-//! eeg-billing    — "What EEG remuneration applies?" (NB-side)
-//!     ↓
 //! energy-billing — "What does the customer's invoice look like?" (LF-side)
 //!     ↓
 //! accountingd    — Payments, Ledger, Dunning
@@ -54,7 +52,7 @@
 //! | `WAERME` | `HeatProvider` | §41 EnWG; AVBFernwärmeV §24; CO2KostAufG §3; §14 WPG |
 //! | `WASSER` | `WaterProvider` | AVBWasserV; §12 Abs. 2 Nr. 1 UStG (7 %); gesplittete Abwassergebühr |
 //! | `SOLAR` | `SolarProvider` | §42a Abs. 4 EnWG (Mieterstrom-Preisdeckel) / §42b EnWG (GGV) |
-//! | `EEG` | `EegProvider` (→ eeg-billing) | §§20–21 EEG 2023 |
+//! | `EEG` | `EegProvider` (configured supplier rate) | §§20–21 EEG 2023 |
 //! | `EINSPEISUNG` | `EinspeisungProvider` | §20 EEG 2023 |
 //! | `HEMS` | `HemsProvider` | — |
 //! | `EMOBILITY` | `EmobilityProvider` | §41a EnWG |
@@ -117,11 +115,11 @@ pub use quantities::{
 pub use rates::{
     BEHG_ERSTES_JAHR, BEHG_KORRIDOR_MAX_EUR_PER_T, BEHG_KORRIDOR_MIN_EUR_PER_T, BehgRegime,
     ENERGIESTEUER_GAS_SERIE, ERDGAS_UMRECHNUNGSFAKTOR_GJ_PER_MWH, RateRefusal, RegulatoryRates,
-    ResolvedRate, RoundMoney, STROMSTEUER_SERIE, SatzZeile, behg_ct_per_kwh_for_year,
+    ResolvedRate, STROMSTEUER_SERIE, SatzZeile, behg_ct_per_kwh_for_year,
     behg_ct_per_kwh_from_price, behg_eur_per_t_for_year, behg_rechtsgrundlage_for_year,
     co2kostaufg_preis_eur_per_t, energiesteuer_gas_for_year, erdgas_emissionsfaktor_kg_per_kwh,
-    mwst_rate_for_gas_waerme_period, mwst_rate_for_period, round_money,
-    steuer_stichtage_im_zeitraum, stromsteuer_for_year,
+    mwst_rate_for_gas_waerme_period, mwst_rate_for_period, steuer_stichtage_im_zeitraum,
+    stromsteuer_for_year,
 };
 pub use rating::{RatedCharge, RatedPeriod};
 pub use steuer::{

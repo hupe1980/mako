@@ -107,6 +107,7 @@ impl MockLfn {
             .process
             .run(
                 LfAnmeldungCommand::InitiateAnmeldung {
+                    vorgangsnummer: "SUPPLIER-TX".to_owned(),
                     transaktionsgrund_ergaenzung: Some("ZW4".to_owned()),
                     tranchengroesse: None,
                     pid: Pruefidentifikator::new(pid).unwrap(),

@@ -160,6 +160,11 @@ fn payload_types(src: &str) -> Vec<(usize, String, bool)> {
 /// that would make it an event payload after all.
 const REQUEST_BODY_TYPES: &[(&str, &str, &str)] = &[
     (
+        "crates/mako-mabis/src/listenabgleich.rs",
+        "Korrekturposition",
+        "makod correction command with flattened member data, never persisted in an event",
+    ),
+    (
         "crates/mako-redispatch/src/ausfallarbeit.rs",
         "Leistungslimitierung",
         "netzbilanzd Ausfallarbeit request input, internally tagged, so the runtime \

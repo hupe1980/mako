@@ -1,6 +1,6 @@
 //! `cargo xtask setup` — the deployment checklist in the terminal.
 //!
-//! Two sources, one fold (`mako_service::einrichtung::checkliste`, the one
+//! Two sources, one fold (`mako_service::setup::checkliste`, the one
 //! makod serves at `GET /admin/einrichtung/deployment`):
 //!
 //! - `--berichte <dir>`: one `<daemon>.json` per daemon, each the stdout of
@@ -17,7 +17,7 @@
 //! block or warn — instead of the checklist (`just doctor`).
 //!
 //! `--vorschlag <answers>` prints instead the configuration the setup
-//! interview's answers propose (`mako_service::einrichtung::vorschlag`, the
+//! interview's answers propose (`mako_service::setup::vorschlag`, the
 //! function behind makod's `POST /admin/einrichtung/vorschlag` and the Desk),
 //! marked against the reports of the other source; `<answers>` is the
 //! interview as TOML or JSON. With `--schreiben <dir>` each proposed file is
@@ -26,7 +26,7 @@
 
 use std::path::Path;
 
-use mako_service::einrichtung::{
+use mako_service::setup::{
     Antwort, Antworten, Checkliste, DienstBericht, DienstStatus, checkliste, lies, vorschlag,
 };
 
@@ -191,7 +191,7 @@ pub fn run(_root: &Path) -> bool {
 
 /// Print each proposed file as a diff, then every refused answer; write the
 /// files to `ziel` when given.
-fn vorschlag_zeigen(v: &mako_service::einrichtung::Vorschlag, ziel: Option<&Path>) -> bool {
+fn vorschlag_zeigen(v: &mako_service::setup::Vorschlag, ziel: Option<&Path>) -> bool {
     for d in &v.dateien {
         println!("{}", d.diff);
         if let Some(dir) = ziel {
@@ -226,9 +226,9 @@ fn vorschlag_zeigen(v: &mako_service::einrichtung::Vorschlag, ziel: Option<&Path
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mako_service::befund::{Befund, Bereich};
-    use mako_service::einrichtung::{Ampel, Einrichtung};
+    use mako_service::findings::{Befund, Bereich};
     use mako_service::policy::PolicyReport;
+    use mako_service::setup::{Ampel, Einrichtung};
 
     /// The reports a daemon printed, folded: a blocking finding is red, a
     /// daemon that printed nothing is kept with its stderr, not dropped.
@@ -238,6 +238,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let rot = Einrichtung::neu(
             "processd",
+            env!("CARGO_PKG_VERSION"),
             vec![
                 Befund::blockiert("lf.bilanzkreise[0]", "missing field `sparte`")
                     .bereich(Bereich::Bilanzierung),
@@ -297,6 +298,7 @@ mod tests {
             antwort: Antwort::Erreicht {
                 einrichtung: Einrichtung::neu(
                     "processd",
+                    env!("CARGO_PKG_VERSION"),
                     vec![Befund::blockiert("lf.bilanzkreise[0]", "x")],
                     PolicyReport::new(),
                     vec![],

@@ -455,16 +455,19 @@ pub async fn put_konfigurationsprodukte(
     {
         Ok(true) => {
             // Emit CloudEvent so ERP subscribers and processd see the update.
-            let evt = crate::events::markt_event(
+            let evt = match crate::events::typed_market_event(
                 &tenant,
-                mako_events::markt::SR_KONFIGURATIONSPRODUKT_UPDATED,
                 sr_id.clone(),
-                serde_json::json!({
-                    "sr_id": sr_id,
-                    "count": canonical.as_array().map(|a| a.len()).unwrap_or(0),
-                }),
+                &crate::events::records::ResourceProductsUpdated {
+                    sr_id: sr_id.clone(),
+                    count: canonical.as_array().map(|a| a.len()).unwrap_or(0),
+                    deleted_produktcode: None,
+                },
                 Default::default(),
-            );
+            ) {
+                Ok(event) => event,
+                Err(error) => return mako_service::ApiError::internal(error).into_response(),
+            };
             if let Err(e) = enqueue_and_commit(tx, &evt).await {
                 return ApiError::internal(
                     e.context(format!("device: durable enqueue for sr_id {sr_id}")),
@@ -551,17 +554,19 @@ pub async fn delete_konfigurationsprodukt(
     .await
     {
         Ok(_) => {
-            let evt = crate::events::markt_event(
+            let evt = match crate::events::typed_market_event(
                 &tenant,
-                mako_events::markt::SR_KONFIGURATIONSPRODUKT_UPDATED,
                 sr_id.clone(),
-                serde_json::json!({
-                    "sr_id": sr_id,
-                    "deleted_produktcode": produktcode,
-                    "count": new_list.as_array().map(|a| a.len()).unwrap_or(0),
-                }),
+                &crate::events::records::ResourceProductsUpdated {
+                    sr_id: sr_id.clone(),
+                    count: new_list.as_array().map(|a| a.len()).unwrap_or(0),
+                    deleted_produktcode: Some(produktcode.clone()),
+                },
                 Default::default(),
-            );
+            ) {
+                Ok(event) => event,
+                Err(error) => return mako_service::ApiError::internal(error).into_response(),
+            };
             if let Err(e) = enqueue_and_commit(tx, &evt).await {
                 return ApiError::internal(
                     e.context(format!("device: durable enqueue for sr_id {sr_id}")),
@@ -1100,17 +1105,19 @@ pub async fn put_geraet_konfigurationen(
         Ok(true) => {
             // Emit CloudEvent so edmd cert-expiry worker + processd §14a handler
             // receive configuration updates without polling.
-            let evt = crate::events::markt_event(
+            let evt = match crate::events::typed_market_event(
                 &tenant,
-                mako_events::markt::GERAET_KONFIGURATION_UPDATED,
                 geraet_id.clone(),
-                serde_json::json!({
-                    "geraet_id":  geraet_id,
-                    "zaehler_id": zaehler_id,
-                    "count":      count,
-                }),
+                &crate::events::records::DeviceConfigurationChanged {
+                    geraet_id: geraet_id.clone(),
+                    zaehler_id: zaehler_id.clone(),
+                    count,
+                },
                 Default::default(),
-            );
+            ) {
+                Ok(event) => event,
+                Err(error) => return mako_service::ApiError::internal(error).into_response(),
+            };
             if let Err(e) = enqueue_and_commit(tx, &evt).await {
                 return ApiError::internal(
                     e.context(format!("device: durable enqueue for geraet_id {geraet_id}")),

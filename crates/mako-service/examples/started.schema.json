@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:example:heartbeat:started:1",
+  "type": "object",
+  "properties": {
+    "run_id": { "type": "string", "format": "uuid" }
+  },
+  "required": ["run_id"],
+  "additionalProperties": false
+}

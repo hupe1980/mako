@@ -72,8 +72,8 @@ pub(super) fn render_utilmd(
 ) -> Result<RenderedInterchange, RenderError> {
     use edi_energy::utilmd_codes::{AntwortStatus, Transaktionsgrund, ergaenzung};
 
-    if p["pid"] == 55_607 && p.get("nachricht").is_some() {
-        let m: mako_engine::payload::GenerationAssignmentPayload = typed_payload(p)?;
+    if p.get("nachricht").is_some() {
+        let m: mako_engine::payload::CompleteUtilmdPayload = typed_payload(p)?;
         return finish_interchange(Ok(m.nachricht.into_bytes()), &m.sender, &m.receiver, msg);
     }
     let mt = "UTILMD";
@@ -83,7 +83,7 @@ pub(super) fn render_utilmd(
     // A **Listennachricht** is a different message shape: an `IDE+Z01` head
     // that is the Geschäftsvorfall, with one `IDE+24` member per disputed
     // Marktlokation under it. Rendered by its own path below.
-    if !u.positionen.is_empty() || !u.listenmitglieder.is_empty() {
+    if u.listennummer.is_some() || !u.positionen.is_empty() || !u.listenmitglieder.is_empty() {
         return render_utilmd_liste(&u, msg);
     }
 
@@ -368,6 +368,10 @@ pub(super) fn render_utilmd(
         .filter(|s| !s.is_empty())
     {
         tx = tx.referenz_vorgangsnummer(referenz);
+    }
+
+    if let Some(original) = &u.cancelled_transaction {
+        tx = tx.reference("ACW", original);
     }
 
     // `SG6 RFF+AAV` „Nummer der Anfrage" — Muss on the answers to a
@@ -708,38 +712,9 @@ pub(super) fn render_utilmd(
     // Stammdaten carried whole: every `SG5 LOC`, `SG6` segment, `SG8` block and
     // `SG12` segment as the sender holds them — the answer to a
     // Geschäftsdatenanfrage, and the Anmeldung EoG 55013 / 44013.
-    let mut tx = tx;
-    for lokation in &u.stammdaten.lokationen {
-        let typ = edi_energy::Lokationstyp::from_qualifier_code(&lokation.qualifier).ok_or_else(
-            || RenderError::MissingField {
-                message_type: mt.into(),
-                field: format!(
-                    "stammdaten.lokationen: {:?} is not a LOC DE 3227 qualifier",
-                    lokation.qualifier
-                )
-                .into(),
-            },
-        )?;
-        tx = match lokation.zeitraum_id {
-            Some(z) => tx.location_im_zeitraum(typ, &lokation.id, z),
-            None => tx.location(typ, &lokation.id),
-        };
-    }
-    for segment in &u.stammdaten.sg6 {
-        tx = tx.sg6_segment(&segment.tag, segment.elemente.clone());
-    }
-    for block in &u.stammdaten.bloecke {
-        let mut sg8 = match block.zeitraum_id {
-            Some(z) => tx.stammdaten_im_zeitraum(&block.seq, z),
-            None => tx.stammdaten(&block.seq),
-        };
-        for segment in &block.segmente {
-            sg8 = sg8.segment(&segment.tag, segment.elemente.clone());
-        }
-        tx = sg8.done();
-    }
-    for segment in &u.stammdaten.sg12 {
-        tx = tx.sg12_segment(&segment.tag, segment.elemente.clone());
+    let mut tx = append_stammdaten(tx, &u.stammdaten)?;
+    if let Some(point) = &u.related_mabis_point {
+        tx = tx.location(edi_energy::Lokationstyp::MabisZaehlpunkt, point);
     }
 
     // `SG5 LOC+Z17` — every Messlokation the Marktlokation's Energiemenge is
@@ -831,25 +806,50 @@ fn msb_of(v: Option<&ZugeordneterMsb>) -> Option<Msb<'_>> {
     })
 }
 
+fn append_stammdaten<S, R>(
+    mut tx: builders::UtilmdTransactionBuilder<S, R>,
+    data: &mako_engine::payload::Stammdaten,
+) -> Result<builders::UtilmdTransactionBuilder<S, R>, RenderError> {
+    for lokation in &data.lokationen {
+        let typ = edi_energy::Lokationstyp::from_qualifier_code(&lokation.qualifier).ok_or_else(
+            || RenderError::MissingField {
+                message_type: "UTILMD".into(),
+                field: format!(
+                    "stammdaten.lokationen: {:?} is not a LOC DE 3227 qualifier",
+                    lokation.qualifier
+                )
+                .into(),
+            },
+        )?;
+        tx = match lokation.zeitraum_id {
+            Some(z) => tx.location_im_zeitraum(typ, &lokation.id, z),
+            None => tx.location(typ, &lokation.id),
+        };
+    }
+    for segment in &data.sg6 {
+        tx = tx.sg6_segment(&segment.tag, segment.elemente.clone());
+    }
+    for block in &data.bloecke {
+        let mut sg8 = match block.zeitraum_id {
+            Some(z) => tx.stammdaten_im_zeitraum(&block.seq, z),
+            None => tx.stammdaten(&block.seq),
+        };
+        for segment in &block.segmente {
+            sg8 = sg8.segment(&segment.tag, segment.elemente.clone());
+        }
+        tx = sg8.done();
+    }
+    for segment in &data.sg12 {
+        tx = tx.sg12_segment(&segment.tag, segment.elemente.clone());
+    }
+
+    Ok(tx)
+}
+
 /// Render a **Listennachricht** — the MaBiS Clearinglisten and their answers.
 ///
-/// A different message shape from every other UTILMD: the `SG4 IDE+Z01` head
-/// *is* the Geschäftsvorfall and each `IDE+24` under it is a member rather than
-/// a Vorgang of its own („Das IDE+Z01 (Liste) definiert den Geschäftsvorfall.
-/// Alle aufgelisteten IDE+24 sind Bestandteil des Geschäftsvorfalls" — UTILMD
-/// AHB Strom 2.2 Kap. 13.4, Bedingung `[564]`).
-///
-/// | Where | Segment | Source |
-/// |---|---|---|
-/// | message | `BGM+Z05` Clearingliste, `DTM+157` Bilanzierungsmonat in `610` `CCYYMM` | Kap. 13.4 |
-/// | head | `IDE+Z01` Listennummer, `SG5 LOC+Z15` MaBiS-Zählpunkt (Muss), `SG6 RFF+Z13`, `SG6 RFF+TN` the answered list's number, `SG8 SEQ+Z22` + `RFF+AUU` Version der Zeitreihe (Muss) | Kap. 13.4 |
-/// | member | `IDE+24` Vorgangsnummer, `SG4 STS+E01` code + EBD (Muss), `SG5 LOC+Z16` Marktlokation (Muss) | Kap. 13.4 |
-///
-/// The head's own `STS+E01` and its members are **mutually exclusive**:
-/// Bedingung `[238]` marks the head status Muss „wenn SG4 IDE+24 (Vorgang)
-/// nicht vorhanden", and `[630]` says „wenn die Liste abgelehnt wird, ist kein
-/// Vorgang enthalten". A whole-list Ablehnung therefore takes the ordinary
-/// single-Vorgang path above, where its payload carries no `positionen`.
+/// The `IDE+Z01` head carries a whole-list refusal or introduces the `IDE+24` members
+/// (UTILMD AHB Strom 2.2, chapters 13.2, 13.7, 13.8 and 13.11).
 fn render_utilmd_liste(
     u: &UtilmdPayload,
     msg: &OutboxMessage,
@@ -888,8 +888,14 @@ fn render_utilmd_liste(
         .receiver(receiver)
         .pruefidentifikator(edifact_pid)
         .message_ref(message_ref)
-        // `BGM+Z05` — every Clearingliste and every answer to one.
-        .document_code(edi_energy::utilmd_codes::BGM_CLEARINGLISTE);
+        .document_code(
+            column_fixed_code(&release, pid, "BGM", None, "1001").ok_or_else(|| {
+                RenderError::MissingField {
+                    message_type: mt.into(),
+                    field: format!("no unique BGM for list PID {pid}").into(),
+                }
+            })?,
+        );
     if let Some(number) = &u.document_number {
         builder = builder.document_number(number);
     }
@@ -911,7 +917,7 @@ fn render_utilmd_liste(
     }
     // `SG1 RFF+AAV` „Nummer der Anfrage" — Muss on a list the Netzbetreiber
     // distributes: the `BGM` DE 1004 of the ORDERS that ordered it (UTILMD AHB
-    // Strom 2.2 Kap. 13.2, Bedingung `[503]`, S. 1110).
+    // Strom 2.2 Kap. 13.2, Bedingung `[503]`, S. 841).
     if let Some(anfrage) = u.anfrage_referenz.as_deref().filter(|s| !s.is_empty()) {
         builder = builder.rff(edi_energy::utilmd_codes::rff::NUMMER_DER_ANFRAGE, anfrage);
     }
@@ -926,89 +932,89 @@ fn render_utilmd_liste(
     if let Some(referenz) = u.referenz_listennummer.as_deref().filter(|s| !s.is_empty()) {
         head = head.referenz_vorgangsnummer(referenz);
     }
+    if let Some(code) = &u.antwort_code {
+        if !u.positionen.is_empty() || !u.listenmitglieder.is_empty() {
+            return Err(RenderError::MissingField {
+                message_type: mt.into(),
+                field: "a whole-list refusal excludes member positions".into(),
+            });
+        }
+        head = head.antwort(edi_energy::utilmd_codes::AntwortStatus::from_codeliste(
+            code,
+            required(&u.antwort_codeliste, "antwort_codeliste")?,
+        ));
+    }
     let mut builder = head.done();
 
     // ── The members ──────────────────────────────────────────────────────────
-    let codeliste = if u.positionen.is_empty() {
-        ""
-    } else {
-        required(&u.antwort_codeliste, "antwort_codeliste")?
-    };
-    for (i, pos) in u.positionen.iter().enumerate() {
-        let malo = Some(pos.malo.as_str())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| RenderError::MissingField {
-                message_type: mt.into(),
-                field: format!("positionen[{i}].malo").into(),
-            })?;
-        let code = Some(pos.antwort_code.as_str())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| RenderError::MissingField {
-                message_type: mt.into(),
-                field: format!("positionen[{i}].antwort_code").into(),
-            })?;
-        // `IDE+24` DE 7402 must be unique across every Vorgangsnummer ever
-        // sent, so it is minted from the list number and the position rather
-        // than reusing the Marktlokations-ID.
-        let vorgangsnummer = pos
+    let issued = u.listenmitglieder.iter().map(|member| (member, None));
+    let corrections = u.positionen.iter().map(|pos| (&pos.member, Some(pos)));
+    for (i, (record, correction)) in issued.chain(corrections).enumerate() {
+        let reference = record
             .vorgangsnummer
-            .as_deref()
-            .map_or_else(|| format!("{listennummer}-{}", i + 1), ToOwned::to_owned);
-        let mut member = builder
-            .transaction(vorgangsnummer)
-            .antwort(edi_energy::utilmd_codes::AntwortStatus::from_codeliste(
-                code, codeliste,
-            ))
-            .marktlokation(malo);
-        if let Some(referenz) = pos
-            .referenz_vorgangsnummer
-            .as_deref()
-            .filter(|s| !s.is_empty())
-        {
-            member = member.referenz_vorgangsnummer(referenz);
+            .clone()
+            .unwrap_or_else(|| format!("{listennummer}-{}", i + 1));
+        let mut member = builder.transaction(reference);
+        if let Some(start) = &record.bilanzierungsbeginn {
+            member = member.date(edi_energy::utilmd_codes::dtm::BILANZIERUNGSBEGINN, start);
         }
-        builder = member.stammdaten("Z01").rff("Z18", malo).done().done();
-    }
-
-    // A list this participant distributes: one `IDE+24` per Marktlokation (or
-    // Tranche) with its Bilanzierungszeitraum and its `SG8` blocks as the
-    // sender holds them (Kap. 13.2, S. 1114–1121).
-    for (i, mitglied) in u.listenmitglieder.iter().enumerate() {
-        let malo = Some(mitglied.malo.as_str())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| RenderError::MissingField {
+        if let Some(end) = &record.bilanzierungsende {
+            member = member.date(edi_energy::utilmd_codes::dtm::BILANZIERUNGSENDE, end);
+        }
+        if pid == 55_223 {
+            use edi_energy::utilmd_codes::{Transaktionsgrund, transaktionsgrund};
+            use mako_engine::payload::DzueReason;
+            let reason = match record.dzue_reason {
+                Some(DzueReason::MasterData) => transaktionsgrund::STAMMDATEN,
+                Some(DzueReason::Values) => transaktionsgrund::WERTE,
+                None => {
+                    return Err(RenderError::MissingField {
+                        message_type: mt.into(),
+                        field: format!("mitglieder[{i}].dzue_reason").into(),
+                    });
+                }
+            };
+            member = member.transaktionsgrund(Transaktionsgrund::bare(reason));
+        } else if record.dzue_reason.is_some() {
+            return Err(RenderError::MissingField {
                 message_type: mt.into(),
-                field: format!("listenmitglieder[{i}].malo").into(),
-            })?;
-        let vorgangsnummer = mitglied
-            .vorgangsnummer
-            .as_deref()
-            .map_or_else(|| format!("{listennummer}-{}", i + 1), ToOwned::to_owned);
-        let mut member = builder.transaction(vorgangsnummer).date(
-            edi_energy::utilmd_codes::dtm::BILANZIERUNGSBEGINN,
-            &mitglied.bilanzierungsbeginn,
-        );
-        if let Some(ende) = mitglied
-            .bilanzierungsende
-            .as_deref()
-            .filter(|s| !s.is_empty())
-        {
-            member = member.date(edi_energy::utilmd_codes::dtm::BILANZIERUNGSENDE, ende);
+                field: "dzue_reason applies only to PID 55223".into(),
+            });
         }
-        member = member.marktlokation(malo);
-        if let Some(tranche) = mitglied.tranche.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(pos) = correction {
+            member = member.antwort(edi_energy::utilmd_codes::AntwortStatus::from_codeliste(
+                &pos.antwort_code,
+                required(&u.antwort_codeliste, "antwort_codeliste")?,
+            ));
+            if let Some(reference) = &pos.referenz_vorgangsnummer {
+                member = member.referenz_vorgangsnummer(reference);
+            }
+        }
+        let tranche = record.tranche.as_deref().filter(|s| !s.is_empty());
+        let has_malo = !record.malo.trim().is_empty();
+        if matches!(pid, 55_223 | 55_224) && has_malo == tranche.is_some()
+            || !has_malo && tranche.is_none()
+        {
+            return Err(RenderError::MissingField {
+                message_type: mt.into(),
+                field: format!("member {i}: expected a Marktlokation or Tranche").into(),
+            });
+        }
+        if has_malo {
+            member = member.marktlokation(&record.malo);
+        }
+        if let Some(tranche) = tranche {
             member = member.location(edi_energy::Lokationstyp::Tranche, tranche);
         }
-        for block in &mitglied.stammdaten.bloecke {
-            let mut sg8 = member.stammdaten(&block.seq);
-            for segment in &block.segmente {
-                sg8 = sg8.segment(&segment.tag, segment.elemente.clone());
-            }
-            member = sg8.done();
+        if correction.is_some()
+            && matches!(pid, 55_066 | 55_202)
+            && record.stammdaten.bloecke.is_empty()
+        {
+            member = member.stammdaten("Z01").rff("Z18", &record.malo).done();
         }
+        member = append_stammdaten(member, &record.stammdaten)?;
         builder = member.done();
     }
-
     finish_interchange(builder.serialize(), sender, receiver, msg)
 }
 
@@ -1122,7 +1128,7 @@ fn column_fixed_transaktionsgrund(release: &edi_energy::Release, pid: u32) -> Op
 
 /// The `STS+E01` DE 1131 Codeliste the column of `pid` fixes, when it lists
 /// exactly one.
-fn column_fixed_codeliste(release: &edi_energy::Release, pid: u32) -> Option<String> {
+pub(crate) fn column_fixed_codeliste(release: &edi_energy::Release, pid: u32) -> Option<String> {
     column_fixed_code(release, pid, "STS", Some("E01"), "1131")
 }
 
@@ -1465,18 +1471,8 @@ fn ergaenzung_admitted(release: &edi_energy::Release, pid: u32, code: &str) -> b
         .any(|c| c == code)
 }
 
-/// What the pre-send AHB gate would say about a UTILMD a command is about to
-/// write for a process running under `format_version`: render `pending` as
-/// the outbox worker will, parse it back and validate it against its profile.
-///
-/// `Ok(findings)` — empty when the message passes. `Err` when it does not
-/// render or parse at all. A command door that runs this before the spawn
-/// refuses a request the gate would dead-letter, naming what is missing,
-/// instead of writing a message nobody can send.
-///
-/// # Errors
-///
-/// The render or parse failure, as text.
+/// Render the pending UTILMD and report its sending refusals for fixture assertions.
+#[cfg(test)]
 pub(crate) fn utilmd_ahb_findings(
     pending: &mako_engine::outbox::PendingOutbox,
     tenant_id: mako_engine::ids::TenantId,
@@ -1487,17 +1483,6 @@ pub(crate) fn utilmd_ahb_findings(
         .into_iter()
         .map(|e| e.message)
         .collect())
-}
-
-/// The UTILMD a command is about to write, rendered, and what its profile
-/// says about it — the one check [`utilmd_ahb_findings`] answers in words and
-/// a rehearsal (`POST /api/v1/probe/{command}`) answers per segment.
-pub(crate) struct UtilmdGateCheck {
-    /// The rendered interchange, as the gate parsed it.
-    pub bytes: Vec<u8>,
-    /// What keeps it from being sent — the profile's errors and every
-    /// Formatbedingung finding; empty when the message passes.
-    pub findings: Vec<edifact::ValidationIssue>,
 }
 
 /// Render `pending` as the outbox worker will render it for a process running
@@ -1517,7 +1502,7 @@ pub(crate) fn utilmd_gate_check(
     pending: &mako_engine::outbox::PendingOutbox,
     tenant_id: mako_engine::ids::TenantId,
     format_version: &mako_engine::version::FormatVersion,
-) -> Result<UtilmdGateCheck, String> {
+) -> Result<super::GateCheck, String> {
     use edi_energy::EdiEnergyMessage as _;
     use mako_engine::ids::{ConversationId, CorrelationId, EventId, ProcessId, StreamId};
     let process_id = ProcessId::new();
@@ -1535,10 +1520,12 @@ pub(crate) fn utilmd_gate_check(
     msg.format_version = Some(format_version.clone());
     let rendered = render_utilmd(&pending.payload, &msg).map_err(|e| e.to_string())?;
     let parsed = edi_energy::parse(&rendered.bytes).map_err(|e| e.to_string())?;
+    let profile_date = super::outbound_profile_date(&msg, mako_fristen::heute());
     let report = parsed
-        .validate_on_date(super::outbound_profile_date(&msg, mako_fristen::heute()))
+        .validate_on_date(profile_date)
         .map_err(|e| e.to_string())?;
-    Ok(UtilmdGateCheck {
+    Ok(super::GateCheck {
+        profile_date,
         findings: report.sending_refusals().cloned().collect(),
         bytes: rendered.bytes,
     })

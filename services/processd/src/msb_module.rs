@@ -10,7 +10,7 @@
 //! | **55051** | **44051** | Ende MSB | MSBA → NB | the **NB** | 7 WT | `E_0202` / `E_2005` |
 //! | **55039** | **44039** | Kündigung MSB | MSBN → **MSBA** | the **MSB** | 3 WT | `E_0200` / `E_2000` |
 //! | **55168** | **44168** | Verpflichtungsanfrage | NB → **gMSB** | the **MSB** | 1 WT | `E_0240` / `E_2006` |
-//! | **35001/35002/35005** | — | REQOTE | → MSB | the **MSB** | 4/5/5 WT | — |
+//! | **35001/35002/35004/35005** | — | Commercial REQOTE | → MSB | the **MSB** | 4/5/2/5 WT | — |
 //!
 //! The directions are not uniform, which is why the PID sets are two constants
 //! gated by separate Cargo features: a Kündigung MSB never reaches the NB at
@@ -70,9 +70,6 @@ pub struct MsbModuleConfig {
     /// Bestätigung itself; when `false`, it goes to the approval queue with its
     /// Frist attached.
     pub auto_accept: bool,
-    /// When `true`, an inbound REQOTE is answered with a QUOTES built from the
-    /// current `PreisblattMessung`. `[msb] auto_preisanfrage` in TOML.
-    pub auto_preisanfrage: bool,
     /// Base URL of `vertragd`, which owns the Messstellenverträge.
     ///
     /// The Kündigung MSB is a contract-layer process (WiM Teil 1 Kap. 2.1.3),
@@ -274,7 +271,6 @@ impl MsbModuleConfig {
         identitaet: &crate::config::Identitaet,
         tenant: &str,
         auto_accept: bool,
-        auto_preisanfrage: bool,
         vertragd_url: Option<String>,
         vertragd_api_key: Option<secrecy::SecretString>,
     ) -> Self {
@@ -282,7 +278,6 @@ impl MsbModuleConfig {
             identitaet: identitaet.clone(),
             tenant: tenant.to_owned(),
             auto_accept,
-            auto_preisanfrage,
             vertragd_url,
             vertragd_api_key,
         }
@@ -979,193 +974,86 @@ fn msb_wechsel_process_name(pid: u32) -> &'static str {
     }
 }
 
-// ── Preisanfrage REQOTE auto-response ──────────────────────────────────────────
+// ── Commercial REQOTE approval ────────────────────────────────────────────────
 
 /// PIDs for which the MSB must auto-respond with a QUOTES message.
 ///
-/// Single-sourced from `mako-wim`. A local copy here also listed 35003, which
-/// is the ESA Werteanfrage (answered by 15003 in `esa-wertebestellung`) — so a
-/// request for measurement values was answered with a PreisblattMessung quote.
 use mako_wim::preisanfrage::REQOTE_PIDS;
 
-/// Answer an inbound REQOTE Preisanfrage (PIDs 35001/35002/35004/35005,
-/// nMSB → aMSB) with a QUOTES built from the current `PreisblattMessung`.
-///
-/// ## Every branch ends somewhere
-///
-/// Answering HTTP 200 on a path that automated nothing lets the fan-out mark
-/// the event delivered while the five-Werktage window runs out with no queue
-/// row and no operator surface. Each outcome therefore has a distinct ending:
-///
-/// | Situation | Ending |
-/// |---|---|
-/// | `auto_preisanfrage = false` | approval-queue entry with the WiM Frist |
-/// | No active `PreisblattMessung` | approval-queue entry — an operator must quote |
-/// | `marktd` unreachable | `Err` → the caller answers 5xx and the fan-out redelivers |
-/// | `makod` dispatch failed | `Err` → same; the QUOTES has not gone out |
-/// | Quote dispatched | `Ok(true)` |
-///
-/// ## Returns
-///
-/// `Ok(true)` when the event was handled, `Ok(false)` when the PID is not a
-/// REQOTE Preisanfrage. `Err` means *retry*, never *decided*.
-///
-/// ## Regulatory basis
-///
-/// The answer window is per PID — 35001 → 4 WT, 35002 → 5 WT, 35005 → 5 WT —
-/// from [`mako_wim::preisanfrage::antwort_frist_werktage`].
+/// Prepare one commercial offer for the addressed request. Makod validates the completed QUOTES.
+#[must_use = "acknowledge the event only after the addressed request has been queued"]
 pub async fn handle_preisanfrage_reqote(
     event: &serde_json::Value,
-    cfg: &MsbModuleConfig,
-    marktd: &mako_markt::marktd_client::MarktdClient,
-    makod: &mako_markt::makod_client::MakodClient,
+    identity: &crate::config::Identitaet,
+    tenant: &str,
     queue: &PgApprovalQueue,
 ) -> anyhow::Result<bool> {
-    let pid = event["makopid"]
-        .as_u64()
-        .or_else(|| event["data"]["pid"].as_u64())
-        .unwrap_or(0) as u32;
-
-    if !REQOTE_PIDS.contains(&pid) {
+    let data = &event["data"];
+    let extension = event.get("makopid").and_then(serde_json::Value::as_u64);
+    let payload_pid = data["pid"].as_u64();
+    let relevant = |n: u64| {
+        u32::try_from(n)
+            .ok()
+            .is_some_and(|p| REQOTE_PIDS.contains(&p))
+    };
+    if !payload_pid.is_some_and(relevant) && !extension.is_some_and(relevant) {
         return Ok(false);
     }
-
-    // The subject is the makod process UUID. A non-UUID is a broken producer
-    // contract: acking it would drop the answer obligation silently.
-    let Ok(process_id) = event["subject"]
-        .as_str()
-        .unwrap_or("")
-        .parse::<uuid::Uuid>()
-    else {
-        anyhow::bail!(
-            "REQOTE (PID {pid}) CloudEvent subject {:?} is not a process UUID",
-            event["subject"]
-        );
-    };
-
-    let data = &event["data"];
-    let melo_id = data["melo_id"]
-        .as_str()
-        .or_else(|| data["location_id"].as_str())
-        .unwrap_or("")
-        .to_owned();
-    let nmsb_mp_id = data["sender"]
-        .as_str()
-        .or_else(|| data["nmsb_mp_id"].as_str())
-        .unwrap_or("")
-        .to_owned();
-
-    let received_at = event["time"]
-        .as_str()
-        .and_then(|s| {
-            time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()
-        })
-        .unwrap_or_else(time::OffsetDateTime::now_utc);
-
-    // Escalation is an approval-queue row carrying the WiM answer Frist and the
-    // command that sends the quote, so an operator can dispatch it from the
-    // queue rather than reconstructing it in the ERP.
-    let escalate = async |reason: String| -> anyhow::Result<bool> {
-        let window = mako_fristen::antwort::operator_window(pid, received_at);
-        let entry = ApprovalQueueEntry::pending(
-            process_id,
-            pid as i32,
-            None,
-            format!(
-                "{reason} (Antwortfrist {}: {})",
-                window.deadline, window.source
-            ),
-            window.expires_at,
-            cfg.tenant.clone(),
-            "msb-module",
-        )
-        .with_approve_command(
-            mako_markt::commands::WIM_PREISANFRAGE_ANGEBOT_SENDEN,
-            Some("MSB"),
-        )
-        // `makod` finds the Preisanfrage by its MeLo, which the row's MaLo
-        // column does not hold.
-        .with_answer_payload(serde_json::json!({ "melo_id": melo_id }));
-        queue.enqueue(&entry).await?;
-        warn!(
-            %process_id, pid, %melo_id, %nmsb_mp_id,
-            deadline = %window.deadline,
-            "processd MSB: REQOTE escalated to the approval queue"
-        );
-        Ok(true)
-    };
-
-    if !cfg.auto_preisanfrage {
-        return escalate(
-            "auto_preisanfrage disabled — the QUOTES is dispatched on operator approval".to_owned(),
-        )
-        .await;
-    }
-
-    // The Preisanfrage is WiM Strom Teil 1 (`mako_wim::preisanfrage`), so the
-    // Preisblatt is the one of this MSB's Strom MP-ID. Without exactly one, no
-    // Preisblatt is this MSB's to quote from.
-    let Some(msb_mp_id) = cfg.identitaet.msb_fuer(mako_markt::domain::Sparte::Strom) else {
-        return escalate(
-            "[identity] msb_mp_ids names no single Strom MP-ID (99…) — the \
-             PreisblattMessung to quote from cannot be chosen"
-                .to_owned(),
-        )
-        .await;
-    };
-
-    // A marktd outage is not a business finding: only a genuine *absence* of a
-    // PreisblattMessung may escalate. A transport error propagates so the
-    // fan-out redelivers.
-    let today = mako_fristen::heute();
-    let preisblatt = marktd
-        .get_preisblatt_messung(msb_mp_id, today)
-        .await
-        .map_err(|e| {
-            warn!(error = %e, msb_mp_id, %process_id,
-                  "processd MSB: PreisblattMessung lookup failed — fan-out will redeliver");
-            anyhow::anyhow!("marktd PreisblattMessung lookup failed: {e}")
-        })?;
-
-    let Some(preisblatt) = preisblatt else {
-        return escalate(format!(
-            "no PreisblattMessung is in force for aMSB {} on {today} — a QUOTES with no \
-             prices must not go out automatically",
-            msb_mp_id
-        ))
-        .await;
-    };
-
-    let cmd = mako_markt::makod_client::ForwardCommand {
-        command: mako_markt::commands::WIM_PREISANFRAGE_ANGEBOT_SENDEN.to_owned(),
-        marktrolle: Some("MSB".to_owned()),
-        malo_id: None,
-        melo_id: (!melo_id.is_empty()).then(|| melo_id.clone()),
-        payload: serde_json::json!({
-            "process_id": process_id,
-            "auto_response": true,
-            "source_pid": pid,
-            // Forward the Gueltigkeit so makod can build the QUOTES.
-            "preisblatt_gueltigkeit": preisblatt
-                .gueltigkeit
-                .as_ref()
-                .map(|g| serde_json::to_value(g).unwrap_or_default()),
-        }),
-    };
-    let resp = makod
-        .post_command(&format!("preisanfrage-angebot-{process_id}"), &cmd)
-        .await
-        .map_err(|e| {
-            warn!(error = %e, %process_id, pid,
-                  "processd MSB: QUOTES dispatch failed — fan-out will redeliver");
-            anyhow::anyhow!("makod QUOTES dispatch failed: {e}")
-        })?;
-
-    info!(
-        %process_id, pid, %melo_id, %nmsb_mp_id,
-        response_process_id = %resp.process_id,
-        "processd MSB: auto-dispatched QUOTES (wim.preisanfrage.angebot-senden)"
+    let pid = payload_pid
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or_else(|| anyhow::anyhow!("commercial REQOTE requires its payload PID"))?;
+    anyhow::ensure!(
+        extension.is_none_or(|n| n == u64::from(pid)),
+        "REQOTE PID disagrees with makopid"
     );
+    let required = |key: &str| {
+        data[key]
+            .as_str()
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| anyhow::anyhow!("REQOTE {pid} requires {key}"))
+    };
+    let receiver = required("own_mp_id")?;
+    if !identity.is_msb(receiver) {
+        return Ok(false);
+    }
+    let sender = required("partner_mp_id")?;
+    let document = required("request_document")?;
+    let location = required("location_id")?;
+    let process_id = event["subject"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("missing process subject"))?
+        .parse()?;
+    let received_at = time::OffsetDateTime::parse(
+        event["time"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("missing request receipt time"))?,
+        &time::format_description::well_known::Rfc3339,
+    )?;
+    let window = mako_fristen::antwort::operator_window(pid, received_at);
+    let offer = mako_markt::commands::WIM_PREISANFRAGE_ANGEBOT_SENDEN;
+    let address = serde_json::json!({ "location_id": location });
+    let entry = ApprovalQueueEntry::pending(
+        process_id,
+        pid as i32,
+        None,
+        format!("REQOTE {document} · {sender} → {receiver} · {location}"),
+        window.expires_at,
+        tenant.to_owned(),
+        "msb-module",
+    )
+    .with_answer_payload(address.clone());
+    let entry = if pid == 35_001 || !matches!(data["requester_role"].as_str(), Some("LF" | "NB")) {
+        entry.with_approve_command(offer, Some("MSB"))
+    } else {
+        entry
+            .with_commands(
+                offer,
+                mako_markt::commands::WIM_PREISANFRAGE_ANFRAGE_ABLEHNEN,
+                Some("MSB"),
+            )
+            .with_reject_payload(address)
+    };
+    queue.enqueue(&entry).await?;
     Ok(true)
 }
 
@@ -1644,7 +1532,7 @@ mod tests {
             msb: vec!["9900987654338".to_owned()],
             ..Default::default()
         };
-        MsbModuleConfig::for_state(&identitaet, "t", true, false, None, None)
+        MsbModuleConfig::for_state(&identitaet, "t", true, None, None)
     }
 
     /// A well-formed Anmeldung MSB the Vorlauf and Versicherung checks pass.

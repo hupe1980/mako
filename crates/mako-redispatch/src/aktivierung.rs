@@ -49,13 +49,8 @@
 //! | 21037 | NB (VNB)    | Kommunikationsprozesse Redispatch — Ansicht NB |
 //! | 21038 | BTR         | Kommunikationsprozesse Redispatch — Ansicht BTR |
 //!
-//! These PIDs are registered by [`crate::RedispatchModule`] into the `PidRouter`
-//! and route to this workflow via conversation-ID lookup.
-//!
-//! PIDs 21035 (GPKE Rückmeldung Lieferstelle → `gpke-supplier-change`),
-//! 21036 (`WiM` Strom Teil 1, unassigned) and 21040 (`AWH` Sperrprozesse Gas,
-//! unassigned) are **not** Redispatch PIDs and must not be registered here.
-//! See `site/content/docs/regulatory/pid-reference.md` for the authoritative PID ownership table.
+//! Each status names its assessed MSCONS in SG15 `RFF+ACW` (IFTSTA AHB 2.1,
+//! ch. 8, pp. 65–70, note `[523]`).
 //!
 //! # Regulatory basis
 //!
@@ -79,6 +74,32 @@ use serde::{Deserialize, Serialize};
 /// Stable workflow name — used in `ProcessRegistry` lookups and log output.
 pub const WORKFLOW_NAME: &str = "redispatch-aktivierung";
 
+/// A Redispatch EDIFACT document on its own wire family.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarketDocument {
+    /// Registered MSCONS, ORDERS or IFTSTA PID.
+    pub pid: u32,
+    /// NAD+MS.
+    pub sender: String,
+    /// NAD+MR.
+    pub receiver: String,
+    /// BGM DE 1004.
+    pub number: String,
+    /// UNH DE 0062.
+    pub message_ref: String,
+    /// Message content independent of the delivery reference.
+    pub digest: String,
+}
+
+/// The business document named by the two partners, the PID and the BGM number.
+#[must_use]
+pub fn document_key(pid: u32, sender: &str, receiver: &str, number: &str) -> String {
+    format!(
+        "redispatch-edifact:{}",
+        serde_json::json!([pid, sender, receiver, number])
+    )
+}
+
 /// Redispatch IFTSTA PIDs (IFTSTA AHB 2.1, PID 4.0):
 ///
 /// | PID   | Perspective | Description                                      |
@@ -91,10 +112,7 @@ pub const WORKFLOW_NAME: &str = "redispatch-aktivierung";
 /// respectively (see `site/content/docs/regulatory/pid-reference.md`).
 pub const IFTSTA_PIDS: &[u32] = &[21_037, 21_038];
 
-/// Redispatch MSCONS PIDs — time-series data delivery for Ausfallarbeit and EEG.
-///
-/// These MSCONS messages carry Redispatch 2.0 time-series data and are correlated
-/// with the Aktivierung process via conversation-ID (CI tag).
+/// Redispatch MSCONS PIDs for weather data and Ausfallarbeit.
 ///
 /// | PID   | Beschreibung                                       |
 /// |-------|----------------------------------------------------|
@@ -297,38 +315,10 @@ pub enum AktivierungEvent {
         /// Final aggregate response type.
         response_type: ResponseType,
     },
-    /// An `AcknowledgementDocument` was received for a sent document.
-    AckReceived {
-        /// MRID of the `AcknowledgementDocument`.
-        ack_mrid: String,
-        /// The acknowledged document's MRID.
-        acknowledged_mrid: String,
-        /// A01 accepted / A02 rejected.
-        reason_code: String,
-    },
-    /// A Redispatch MSCONS/ORDERS/ORDRSP market message was received
-    /// (audit record; no state transition).
-    MarketMessageReceived {
-        /// The message's Prüfidentifikator.
-        pid: u32,
-        /// Sender MP-ID.
-        sender: String,
-        /// Receiver MP-ID.
-        receiver: String,
-        /// EDIFACT message reference.
-        message_ref: String,
-    },
-    /// IFTSTA Vollzugsmeldung received (PID 21037 or 21038).
-    IftstaReceived {
-        /// IFTSTA Prüfidentifikator (21037 = NB view, 21038 = BTR view).
-        pid: u32,
-        /// GLN of the sender.
-        sender: String,
-        /// GLN of the receiver.
-        receiver: String,
-        /// EDIFACT message reference.
-        message_ref: String,
-    },
+    /// Incoming MSCONS time series or ORDERS request.
+    MarketMessageReceived(MarketDocument),
+    /// Incoming IFTSTA assessment.
+    IftstaReceived(MarketDocument),
     /// A registered deadline expired.
     DeadlineExpired {
         /// Unique ID of the expired deadline.
@@ -347,9 +337,8 @@ impl EventPayload for AktivierungEvent {
             Self::AarSent { .. } => "AktivierungAarSent",
             Self::AnbResponseReceived { .. } => "AktivierungAnbResponseReceived",
             Self::ResponseForwarded { .. } => "AktivierungResponseForwarded",
-            Self::AckReceived { .. } => "AktivierungAckReceived",
-            Self::MarketMessageReceived { .. } => "AktivierungMarketMessageReceived",
-            Self::IftstaReceived { .. } => "AktivierungIftstaReceived",
+            Self::MarketMessageReceived(_) => "AktivierungMarketMessageReceived",
+            Self::IftstaReceived(_) => "AktivierungIftstaReceived",
             Self::DeadlineExpired { .. } => "AktivierungDeadlineExpired",
         }
     }
@@ -373,16 +362,10 @@ impl EventPayload for AktivierungEvent {
                 xml(Richtung::Eingang, response_mrid)
             }
             Self::ResponseForwarded { upstream_mrid, .. } => xml(Richtung::Ausgang, upstream_mrid),
-            Self::AckReceived { ack_mrid, .. } => xml(Richtung::Eingang, ack_mrid),
-            Self::MarketMessageReceived {
-                pid, message_ref, ..
-            }
-            | Self::IftstaReceived {
-                pid, message_ref, ..
-            } => Some(Verlauf {
+            Self::MarketMessageReceived(doc) | Self::IftstaReceived(doc) => Some(Verlauf {
                 richtung: Richtung::Eingang,
-                pid: Some(*pid),
-                message_ref: Some(message_ref.clone()),
+                pid: Some(doc.pid),
+                message_ref: Some(doc.message_ref.clone()),
             }),
             Self::DeadlineExpired { .. } => None,
         }
@@ -433,6 +416,8 @@ pub enum AktivierungState {
     /// No events yet.
     #[default]
     New,
+    /// EDIFACT documents received for one Ausfallarbeit exchange.
+    MarketDocuments(std::collections::BTreeMap<String, String>),
     /// ACO received; response not yet sent.
     ActivationOrdered(AcoData),
     /// ACO cascaded to ANB (VNB role); awaiting response.
@@ -474,6 +459,7 @@ impl AktivierungState {
     pub fn label(&self) -> &'static str {
         match self {
             Self::New => "New",
+            Self::MarketDocuments(_) => "MarketDocuments",
             Self::ActivationOrdered(_) => "ActivationOrdered",
             Self::DispatchedToAnb(_) => "DispatchedToAnb",
             Self::Confirmed { .. } => "Confirmed",
@@ -565,42 +551,8 @@ pub enum AktivierungCommand {
         /// Final aggregate response type.
         response_type: ResponseType,
     },
-    /// Any other Redispatch EDIFACT market message received
-    /// (MSCONS 13020/13021/13022/13023/13026, ORDERS 17209–17211,
-    /// ORDRSP 19204/19301/19302). Audit-only — drives no transition, but
-    /// gives every registered PID a handler instead of a silent route.
-    ReceiveMarketMessage {
-        /// The message's Prüfidentifikator.
-        pid: u32,
-        /// Sender MP-ID.
-        sender: String,
-        /// Receiver MP-ID.
-        receiver: String,
-        /// EDIFACT message reference.
-        message_ref: String,
-    },
-    /// `AcknowledgementDocument` received for a document this process sent
-    /// (correlation-routed via `ReceivingDocumentIdentification`). Audit
-    /// record — the ACK deadline simply stops mattering once this lands.
-    ReceiveAck {
-        /// MRID of the `AcknowledgementDocument`.
-        ack_mrid: String,
-        /// The `ReceivingDocumentIdentification` it acknowledges.
-        acknowledged_mrid: String,
-        /// A01 accepted / A02 rejected.
-        reason_code: String,
-    },
-    /// IFTSTA Vollzugsmeldung received (PID 21037 or 21038).
-    ReceiveIftsta {
-        /// IFTSTA PID (21037 = NB view, 21038 = BTR view).
-        pid: u32,
-        /// Sender GLN.
-        sender: String,
-        /// Receiver GLN.
-        receiver: String,
-        /// EDIFACT message reference.
-        message_ref: String,
-    },
+    /// An addressed MSCONS, ORDERS or IFTSTA on the EDIFACT exchange.
+    ReceiveMarketDocument(MarketDocument),
     /// Deadline fired.
     TimeoutExpired {
         /// Unique ID of the expired deadline.
@@ -735,10 +687,19 @@ impl Workflow for AktivierungWorkflow {
                 other => other,
             },
 
-            // Audit-only events — do not drive state transitions.
-            AktivierungEvent::IftstaReceived { .. }
-            | AktivierungEvent::AckReceived { .. }
-            | AktivierungEvent::MarketMessageReceived { .. } => state,
+            AktivierungEvent::IftstaReceived(doc)
+            | AktivierungEvent::MarketMessageReceived(doc) => {
+                let mut documents = match state {
+                    AktivierungState::New => std::collections::BTreeMap::new(),
+                    AktivierungState::MarketDocuments(documents) => documents,
+                    other => return other,
+                };
+                documents.insert(
+                    document_key(doc.pid, &doc.sender, &doc.receiver, &doc.number),
+                    doc.digest.clone(),
+                );
+                AktivierungState::MarketDocuments(documents)
+            }
 
             // `handle` records a lapse only while its window was open.
             AktivierungEvent::DeadlineExpired { label, .. } => match state {
@@ -883,45 +844,35 @@ impl Workflow for AktivierungWorkflow {
                 ))),
             },
 
-            AktivierungCommand::ReceiveAck {
-                ack_mrid,
-                acknowledged_mrid,
-                reason_code,
-            } => Ok(vec![AktivierungEvent::AckReceived {
-                ack_mrid,
-                acknowledged_mrid,
-                reason_code,
-            }]
-            .into()),
-
             // MSCONS/ORDERS/ORDRSP: audit record in any state — every
             // registered PID has a handler.
-            AktivierungCommand::ReceiveMarketMessage {
-                pid,
-                sender,
-                receiver,
-                message_ref,
-            } => Ok(vec![AktivierungEvent::MarketMessageReceived {
-                pid,
-                sender,
-                receiver,
-                message_ref,
-            }]
-            .into()),
-
-            // IFTSTA is accepted in any non-terminal state — audit record only.
-            AktivierungCommand::ReceiveIftsta {
-                pid,
-                sender,
-                receiver,
-                message_ref,
-            } => Ok(vec![AktivierungEvent::IftstaReceived {
-                pid,
-                sender,
-                receiver,
-                message_ref,
-            }]
-            .into()),
+            AktivierungCommand::ReceiveMarketDocument(doc) => {
+                match state {
+                    AktivierungState::New => {}
+                    AktivierungState::MarketDocuments(seen) => {
+                        let key = document_key(doc.pid, &doc.sender, &doc.receiver, &doc.number);
+                        if let Some(recorded) = seen.get(&key) {
+                            if *recorded == doc.digest {
+                                return Ok(WorkflowOutput::events(Vec::new()));
+                            }
+                            return Err(WorkflowError::rejected(
+                                "the addressed EDIFACT document already exists with different content",
+                            ));
+                        }
+                    }
+                    _ => {
+                        return Err(WorkflowError::rejected(
+                            "an EDIFACT document requires an EDIFACT exchange",
+                        ));
+                    }
+                }
+                let event = match doc.pid {
+                    21_037 | 21_038 => AktivierungEvent::IftstaReceived(doc),
+                    13_021 | 13_022 | 17_209 => AktivierungEvent::MarketMessageReceived(doc),
+                    _ => return Err(WorkflowError::rejected("unknown Redispatch EDIFACT PID")),
+                };
+                Ok(vec![event].into())
+            }
 
             AktivierungCommand::TimeoutExpired { deadline_id, label } => {
                 if !window_open(&label, lapsed) {
@@ -984,12 +935,14 @@ mod tests {
     #[test]
     fn verlauf_states_the_messages_and_nothing_else() {
         assert_eq!(
-            AktivierungEvent::IftstaReceived {
+            AktivierungEvent::IftstaReceived(MarketDocument {
                 pid: 21037,
                 sender: "s".into(),
                 receiver: "r".into(),
+                number: "BGM".into(),
                 message_ref: "IFTSTA-1".into(),
-            }
+                digest: "digest".into()
+            })
             .verlauf(),
             Some(Verlauf {
                 richtung: Richtung::Eingang,
@@ -1080,63 +1033,6 @@ mod tests {
     }
 
     #[test]
-    fn ack_received_is_audit_only_and_accepted_in_any_state() {
-        for state in [
-            AktivierungState::New,
-            AktivierungState::ActivationOrdered(aco_data()),
-            AktivierungState::Confirmed {
-                data: aco_data(),
-                acr_mrid: "acr-001".into(),
-            },
-        ] {
-            let output = AktivierungWorkflow::handle(
-                &state,
-                AktivierungCommand::ReceiveAck {
-                    ack_mrid: "ack-001".into(),
-                    acknowledged_mrid: "aco-001".into(),
-                    reason_code: String::new(),
-                },
-            )
-            .unwrap();
-            assert!(matches!(
-                output.events.as_slice(),
-                [AktivierungEvent::AckReceived { .. }]
-            ));
-            // Audit-only: the ACK never changes the process state.
-            let before = format!("{state:?}");
-            let after = AktivierungWorkflow::apply(state, &output.events[0]);
-            assert_eq!(before, format!("{after:?}"));
-        }
-    }
-
-    #[test]
-    fn iftsta_accepted_in_any_state() {
-        for state in [
-            AktivierungState::New,
-            AktivierungState::ActivationOrdered(aco_data()),
-            AktivierungState::Confirmed {
-                data: aco_data(),
-                acr_mrid: "x".into(),
-            },
-        ] {
-            let output = AktivierungWorkflow::handle(
-                &state,
-                AktivierungCommand::ReceiveIftsta {
-                    pid: 21_037,
-                    sender: "s".into(),
-                    receiver: "r".into(),
-                    message_ref: "ref-1".into(),
-                },
-            )
-            .unwrap();
-            assert!(matches!(
-                output.events.as_slice(),
-                [AktivierungEvent::IftstaReceived { pid: 21037, .. }]
-            ));
-        }
-    }
-
-    #[test]
     fn duldungsfall_ignores_the_response_window_deadline() {
         // NB steers the resource itself — no counterparty response is
         // awaited, so the 5-minute window must not expire the process.
@@ -1178,24 +1074,38 @@ mod tests {
     }
 
     #[test]
-    fn market_messages_are_audited_in_any_state() {
-        let state = AktivierungState::Confirmed {
-            data: aco_data(),
-            acr_mrid: "ACR-1".into(),
+    fn edifact_replays_match_the_business_document_and_its_content() {
+        let doc = MarketDocument {
+            pid: 13_021,
+            sender: "sender".into(),
+            receiver: "receiver".into(),
+            number: "METEO1".into(),
+            message_ref: "UNH1".into(),
+            digest: "same".into(),
         };
-        let out = AktivierungWorkflow::handle(
-            &state,
-            AktivierungCommand::ReceiveMarketMessage {
-                pid: 13_020,
-                sender: "9900000000001".into(),
-                receiver: "9900000000002".into(),
-                message_ref: "MSG-1".into(),
-            },
-        )
-        .expect("audit accepted");
-        assert_eq!(out.events.len(), 1);
-        // No state transition.
-        let next = out.events.iter().fold(state, AktivierungWorkflow::apply);
-        assert!(matches!(next, AktivierungState::Confirmed { .. }));
+        let receive = |state: &AktivierungState, doc| {
+            AktivierungWorkflow::handle(state, AktivierungCommand::ReceiveMarketDocument(doc))
+        };
+        let output = receive(&AktivierungState::New, doc.clone()).unwrap();
+        let state = output
+            .events
+            .iter()
+            .fold(AktivierungState::New, AktivierungWorkflow::apply);
+        let retry = MarketDocument {
+            message_ref: "UNH2".into(),
+            ..doc.clone()
+        };
+        assert!(receive(&state, retry).unwrap().events.is_empty());
+        assert!(
+            receive(
+                &state,
+                MarketDocument {
+                    digest: "changed".into(),
+                    ..doc.clone()
+                }
+            )
+            .is_err()
+        );
+        assert!(receive(&AktivierungState::ActivationOrdered(aco_data()), doc).is_err());
     }
 }

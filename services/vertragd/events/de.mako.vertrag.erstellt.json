@@ -1,8 +1,6 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "SupplyCreated",
-  "description": "A supply contract on its creation date.",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "client_reference": {
       "type": [
@@ -31,7 +29,6 @@
       "$ref": "#/$defs/ProductExtensions"
     }
   },
-  "additionalProperties": false,
   "required": [
     "profile",
     "state",
@@ -40,9 +37,13 @@
     "sector",
     "extensions"
   ],
+  "description": "A supply contract on its creation date.",
+  "title": "SupplyCreated",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "SupplyProduct": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "id": {
           "type": "string",
@@ -54,7 +55,6 @@
           "pattern": "\\S"
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "number"
@@ -62,6 +62,7 @@
     },
     "EffectiveDate": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "date": {
           "type": "string",
@@ -72,7 +73,6 @@
           "const": "Europe/Berlin"
         }
       },
-      "additionalProperties": false,
       "required": [
         "date",
         "zone"
@@ -108,10 +108,17 @@
       },
       "required": [
         "de.mako"
-      ]
+      ],
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*$"
+      },
+      "additionalProperties": {
+        "type": "object"
+      }
     },
     "CreationDetail": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "type": {
           "type": "string",
@@ -134,6 +141,7 @@
     },
     "EnergyLocation": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "marktlokation": {
           "type": "string"

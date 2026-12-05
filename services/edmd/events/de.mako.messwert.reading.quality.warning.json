@@ -1,0 +1,309 @@
+{
+  "anyOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "malo_id": {
+          "type": "string"
+        },
+        "ingest_door": {
+          "type": "string"
+        },
+        "sparte": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "period_from": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date"
+        },
+        "period_to": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date"
+        },
+        "quality": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QualityEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "validation": {
+          "$ref": "#/$defs/ValidationFindings"
+        },
+        "legal_basis": {
+          "type": "string"
+        },
+        "recommended_action": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "malo_id",
+        "ingest_door",
+        "sparte",
+        "period_from",
+        "period_to",
+        "quality",
+        "validation",
+        "legal_basis",
+        "recommended_action"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "malo_id": {
+          "type": "string"
+        },
+        "grade": {
+          "type": "string"
+        },
+        "gaps_detected": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "outlier_count": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "coverage_pct": {
+          "type": "string"
+        },
+        "window_from": {
+          "type": "string"
+        },
+        "window_to": {
+          "type": "string"
+        },
+        "algorithm": {
+          "type": "string"
+        },
+        "trigger": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "malo_id",
+        "grade",
+        "gaps_detected",
+        "outlier_count",
+        "coverage_pct",
+        "window_from",
+        "window_to",
+        "algorithm",
+        "trigger"
+      ]
+    }
+  ],
+  "title": "QualityWarning",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "QualityEvidence": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QualityReport"
+        },
+        {
+          "$ref": "#/$defs/QualitySummary"
+        }
+      ]
+    },
+    "QualityReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "intervals_accepted": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "intervals_rejected": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "gaps_detected": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "Slots of the window no interval delivered."
+        },
+        "zero_run_length": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "The longest run of zeros the `ZERO_RUN` rule reported, in slots."
+        },
+        "outlier_intervals": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Instants flagged as statistical outliers (`SPIKE`, `SEASONAL`)."
+        },
+        "spike_intervals": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Instants whose average power exceeds the plant's physical capacity\n(`CAPACITY`). Not a statistical judgement — an impossibility."
+        },
+        "intervals_consistent": {
+          "type": "boolean",
+          "description": "The register's intervals form one series on one grid. `false` names a\nstructural defect — a slot delivered twice, a span off the grid — that\nkept the content rules from running at all."
+        },
+        "has_warnings": {
+          "type": "boolean"
+        },
+        "coverage_pct": {
+          "type": "string",
+          "description": "Delivered time inside the window over the window's length, in percent."
+        },
+        "grade": {
+          "type": "string",
+          "description": "Quality grade: \"A\" (clean) | \"B\" (warnings) | \"C\" (errors a substitute\nrepairs) | \"F\" (blocking)."
+        },
+        "interval_secs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Observed grid of the series, in seconds, when it is a fixed one."
+        },
+        "expected_intervals": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many slots the requested window holds on that grid — the\ndenominator `coverage_pct` alone cannot supply. `None` when the series\nhas no observable grid."
+        },
+        "algorithm": {
+          "type": "string",
+          "description": "The validation that produced the verdict, e.g. `vee::validation(STROM)`."
+        }
+      },
+      "required": [
+        "intervals_accepted",
+        "intervals_rejected",
+        "gaps_detected",
+        "zero_run_length",
+        "outlier_intervals",
+        "spike_intervals",
+        "intervals_consistent",
+        "has_warnings",
+        "coverage_pct",
+        "grade",
+        "interval_secs",
+        "expected_intervals",
+        "algorithm"
+      ],
+      "description": "Quality report returned in the ingest response and recorded per batch in\n`quality_assessments` (meterstore owns the readings and has no per-interval\n`quality_warnings` column).\n\nThe verdict is `metering::vee::validation`'s, run with the preset for the\nseries' Sparte over the window the caller asked about\n([`crate::domain::vee::validate_window`]). Outliers are its `SPIKE` rule —\na Hampel test over a sliding window, robust to the outliers it is looking\nfor — and its `SEASONAL` rule where one runs."
+    },
+    "QualitySummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "grade": {
+          "type": "string"
+        },
+        "coverage_pct": {
+          "type": "string"
+        },
+        "gaps_detected": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "outliers": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "expected_intervals": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "interval_secs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "has_warnings": {
+          "type": "boolean"
+        },
+        "blocks_billing": {
+          "type": "boolean"
+        },
+        "algorithm": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "grade",
+        "coverage_pct",
+        "gaps_detected",
+        "outliers",
+        "expected_intervals",
+        "interval_secs",
+        "has_warnings",
+        "blocks_billing",
+        "algorithm"
+      ]
+    },
+    "ValidationFindings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "issue_count": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "billing_block_count": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "issue_count",
+        "billing_block_count",
+        "rules"
+      ]
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.messwert.reading.quality.warning.json"
+}

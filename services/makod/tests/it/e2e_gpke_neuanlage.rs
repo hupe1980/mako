@@ -830,42 +830,73 @@ async fn a_55600_names_its_kunde() {
     }
 }
 
-/// The NB's Bestätigung finds the Lieferant's process by the Vorgangsnummer
-/// it restates in `SG6 RFF+TN` (Muss on 55603, S. 114) — the Anmeldung named
-/// no Marktlokation to find it by — and tells it the MaLo-ID the NB
-/// identified (`LOC+Z16`, Muss, S. 112), which the process reports on.
+/// Each Neuanlage answer resumes the LF's addressed transaction, including a refusal without a MaLo.
 #[tokio::test]
-async fn an_inbound_55603_resumes_the_lfs_process() {
-    let lf = LfNeuanlage::new().await;
-    let process_id = lf
-        .anmelden(&neue_erzeugende("ZW0"))
-        .await
-        .expect("the 55601 is written");
-    let nb = NeuanlageDoor::receiving(&lf.gesendet().await).await;
-    nb.bestaetigen(serde_json::json!({
-        "process_id": nb.process_id, "malo_id": IDENTIFIZIERT,
-        "antwort_code": "A18",
-        "messlokationen": [{ "melo_id": MELO, "msb": msb() }],
-        "malo_msb": msb(),
-    }))
-    .await
-    .expect("the 55603 is written");
-    let [antwort] = nb.antworten().await.try_into().expect("one answer");
-    match lf.empfangen(antwort.as_bytes()).await {
-        makod::ingest_dispatcher::IngestOutcome::Dispatched {
-            process_id: resumed,
-            ..
-        } => assert_eq!(resumed.to_string(), process_id),
-        other => panic!("the 55603 resumes the LF's process, got {other:?}"),
+async fn each_neuanlage_answer_resumes_the_addressed_lf_transaction() {
+    let consuming = serde_json::json!({
+        "pid": 55600, "nb_mp_id": NB_ID, "vertragsbeginn": "2026-12-01",
+        "bilanzkreis": BILANZKREIS, "haushaltskunde": true,
+        "kunde": { "vorname": "Erika", "nachname": "Mustermann",
+            "anschrift": { "strasse": "Hauptstraße", "hausnummer": "1",
+                "postleitzahl": "50667", "ort": "Köln", "landescode": "DE" } }
+    });
+    let producing = neue_erzeugende("ZW0");
+    for (original, pid, code, accepted) in [
+        (&consuming, 55602, "A09", true),
+        (&producing, 55603, "A18", true),
+        (&consuming, 55604, "A03", false),
+        (&producing, 55605, "A03", false),
+    ] {
+        let lf = LfNeuanlage::new().await;
+        let process_id = lf.anmelden(original).await.expect("issued Anmeldung");
+        let nb = NeuanlageDoor::receiving(&lf.gesendet().await).await;
+        let mut body = serde_json::json!({ "process_id": nb.process_id, "antwort_code": code });
+        if accepted {
+            body["malo_id"] = serde_json::json!(IDENTIFIZIERT);
+            body["messlokationen"] = serde_json::json!([{ "melo_id": MELO, "msb": msb() }]);
+            body["malo_msb"] = msb();
+            if pid == 55602 {
+                body["transaktionsgrund_ergaenzung"] = serde_json::json!("ZW7");
+            }
+            nb.bestaetigen(body).await.expect("acceptance issued");
+        } else {
+            makod::commands_api::dispatch_command(
+                &nb.state,
+                mako_engine::envelope::Akteur::System,
+                mako_markt::commands::GPKE_NEUANLAGE_ABLEHNEN,
+                &body,
+            )
+            .await
+            .expect("refusal issued");
+        }
+        let [answer] = nb.antworten().await.try_into().expect("one answer");
+        assert!(answer.contains(&format!("RFF+Z13:{pid}'")));
+        for crossed in [
+            answer.replace(NB_ID, "9900000000002"),
+            answer.replace(LF_ID, "4012345000016"),
+            answer.replace("RFF+TN:", "RFF+TN:OTHER"),
+        ] {
+            assert_ne!(crossed, answer);
+            assert!(matches!(
+                lf.empfangen(crossed.as_bytes()).await,
+                makod::ingest_dispatcher::IngestOutcome::Skipped { .. }
+            ));
+        }
+        assert!(lf.outbox("ProcessCompleted").await.is_empty());
+        assert!(matches!(lf.empfangen(answer.as_bytes()).await,
+            makod::ingest_dispatcher::IngestOutcome::Dispatched { process_id: resumed, .. }
+            if resumed.to_string() == process_id));
+        let [completed] = lf
+            .outbox("ProcessCompleted")
+            .await
+            .try_into()
+            .expect("one completion");
+        assert_eq!(completed.payload["pid"], pid);
+        assert_eq!(completed.payload["accepted"], accepted);
+        if accepted {
+            assert_eq!(completed.payload["malo_id"], IDENTIFIZIERT);
+        }
     }
-    let [completed] = lf
-        .outbox("ProcessCompleted")
-        .await
-        .try_into()
-        .expect("one completion");
-    assert_eq!(completed.payload["pid"], 55603);
-    assert_eq!(completed.payload["accepted"], true);
-    assert_eq!(completed.payload["malo_id"], IDENTIFIZIERT);
 }
 
 /// The Tranche the NB forms for Geschäftsvorfall 3 — a Marktlokations-ID

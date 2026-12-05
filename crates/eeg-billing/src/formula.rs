@@ -1,7 +1,7 @@
 //! Pure settlement formula — [`calculate_settlement`].
 
 use crate::EuroAmount;
-use grid_billing::RoundMoney;
+use billing::Rounding::HalfAwayFromZero;
 use rust_decimal::Decimal;
 use rust_decimal::dec;
 
@@ -323,7 +323,7 @@ fn calculate_with_capacity_blocks(input: &SettleInput, total_kwh: Decimal) -> Se
         if quantity.is_sign_negative() && !quantity.is_zero() {
             return Err(());
         }
-        billing::split(crate::round_money(quantity, 3), &weights, 3).map_err(|_| ())
+        billing::split(HalfAwayFromZero.round(quantity, 3), &weights, 3).map_err(|_| ())
     };
     let (Ok(block_kwh_split), Ok(negative_kwh_split)) = (
         split(total_kwh),
@@ -622,12 +622,12 @@ pub fn calculate_settlement(input: &SettleInput) -> SettleOutput {
             result.settlement_eur = Some(validated_eur(eur * fraction));
         }
         if let Some(kwh) = result.eligible_kwh {
-            result.eligible_kwh = Some((kwh * fraction).round_kfm(3));
+            result.eligible_kwh = Some(HalfAwayFromZero.round(kwh * fraction, 3));
         }
         // Annotate all positions with the fraction
         for p in &mut result.positions {
             p.eur = validated_eur(p.eur * fraction);
-            p.kwh = (p.kwh * fraction).round_kfm(3);
+            p.kwh = HalfAwayFromZero.round(p.kwh * fraction, 3);
         }
     }
 
@@ -665,7 +665,7 @@ pub fn calculate_settlement(input: &SettleInput) -> SettleOutput {
                 if let Some(k) =
                     resolve_wind_korrekturfaktor(*wind_korrekturfaktor, wind_standort.as_ref())
                 {
-                    (raw_aw * k).round_kfm(5)
+                    HalfAwayFromZero.round(raw_aw * k, 5)
                 } else {
                     raw_aw
                 }
@@ -739,7 +739,7 @@ pub fn calculate_settlement(input: &SettleInput) -> SettleOutput {
             }
             for p in &mut result.positions {
                 p.eur = validated_eur(p.eur * ratio);
-                p.kwh = (p.kwh * ratio).round_kfm(3);
+                p.kwh = HalfAwayFromZero.round(p.kwh * ratio, 3);
             }
 
             // Add excess position per scheme
@@ -998,7 +998,9 @@ fn calculate_settlement_inner(input: &SettleInput) -> SettleOutput {
                     }
                 })
                 .collect();
-            let reduced_eur = base.settlement_eur.map(|e| (e * dec!(0.80)).round_kfm(2));
+            let reduced_eur = base
+                .settlement_eur
+                .map(|e| HalfAwayFromZero.round(e * dec!(0.80), 2));
             return SettleOutput {
                 settlement_eur: reduced_eur,
                 eligible_kwh: base.eligible_kwh,
@@ -1330,7 +1332,7 @@ fn settle_normal_body(input: &SettleInput) -> SettleOutput {
             // statute allows, on the one scheme that exists because the
             // operator's Direktvermarkter dropped out.
             let rate_ct = if ist_ausfallverguetung {
-                (rate_ct * dec!(0.8)).round_kfm(2)
+                HalfAwayFromZero.round(rate_ct * dec!(0.8), 2)
             } else {
                 rate_ct
             };
@@ -1530,7 +1532,7 @@ fn settle_normal_body(input: &SettleInput) -> SettleOutput {
             let aw_ct = if let Some(k) =
                 resolve_wind_korrekturfaktor(*wind_korrekturfaktor, wind_standort.as_ref())
             {
-                (raw_aw_ct * k).round_kfm(5)
+                HalfAwayFromZero.round(raw_aw_ct * k, 5)
             } else {
                 raw_aw_ct
             };

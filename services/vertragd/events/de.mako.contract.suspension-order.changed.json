@@ -1,0 +1,239 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "profile": {
+      "type": "string",
+      "const": "order@1"
+    },
+    "client_reference": {
+      "type": "string"
+    },
+    "state": {
+      "$ref": "#/$defs/OrderState"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/OutcomeItem"
+      }
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Reason"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "extensions": {
+      "$ref": "#/$defs/Extensions"
+    }
+  },
+  "required": [
+    "profile",
+    "client_reference",
+    "state",
+    "items",
+    "extensions"
+  ],
+  "title": "Outcome",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "OrderState": {
+      "type": "string",
+      "enum": [
+        "held",
+        "rejected",
+        "completed",
+        "cancelled",
+        "failed",
+        "partial"
+      ]
+    },
+    "OutcomeItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "product": {
+          "$ref": "#/$defs/Product"
+        },
+        "action": {
+          "$ref": "#/$defs/Action"
+        },
+        "state": {
+          "$ref": "#/$defs/ItemState"
+        },
+        "suspension": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Suspension"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Reason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "product",
+        "action",
+        "state"
+      ]
+    },
+    "Product": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "Action": {
+      "type": "string",
+      "enum": [
+        "suspend",
+        "resume"
+      ]
+    },
+    "ItemState": {
+      "type": "string",
+      "enum": [
+        "held",
+        "rejected",
+        "completed",
+        "cancelled"
+      ]
+    },
+    "Suspension": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "earliest": {
+          "$ref": "#/$defs/Day"
+        },
+        "reviewer": {
+          "type": "string"
+        },
+        "decided_on": {
+          "type": "string",
+          "format": "date"
+        },
+        "evidence_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "earliest",
+        "reviewer",
+        "decided_on",
+        "evidence_digest"
+      ]
+    },
+    "Day": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "date": {
+          "type": "string",
+          "format": "date"
+        },
+        "zone": {
+          "type": "string",
+          "const": "Europe/Berlin"
+        }
+      },
+      "required": [
+        "date",
+        "zone"
+      ]
+    },
+    "Reason": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ReasonCode"
+        }
+      },
+      "required": [
+        "code"
+      ]
+    },
+    "ReasonCode": {
+      "type": "string",
+      "enum": [
+        "order.invalid",
+        "suspension.unknown-product",
+        "suspension.not-active",
+        "other"
+      ]
+    },
+    "Extensions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "de.mako": {
+          "$ref": "#/$defs/Findings"
+        }
+      },
+      "required": [
+        "de.mako"
+      ]
+    },
+    "Findings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Finding"
+          }
+        }
+      },
+      "required": [
+        "findings"
+      ]
+    },
+    "Finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "item": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "code"
+      ]
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.contract.suspension-order.changed.json",
+  "x-dataschema": "urn:open-utility-stack:order:1"
+}

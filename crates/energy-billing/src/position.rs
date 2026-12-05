@@ -17,7 +17,7 @@
 //! This makes every invoice amount reproducible and auditable without re-running
 //! the calculation, satisfying BNetzA §20 EnWG audit requirements.
 
-use crate::rates::RoundMoney;
+use billing::Rounding::HalfAwayFromZero;
 use rust_decimal::Decimal;
 use rust_decimal::dec;
 
@@ -106,7 +106,7 @@ impl PositionTrace {
         Self {
             formula: format!(
                 "{quantity:.3} {unit} × {unit_price_eur:.5} EUR/{unit} = {:.5} EUR",
-                gross.round_kfm(5)
+                HalfAwayFromZero.round(gross, 5)
             ),
             input_quantity: quantity,
             input_unit_price_eur: unit_price_eur,
@@ -131,7 +131,7 @@ impl PositionTrace {
         Self {
             formula: format!(
                 "{rate:.4} × {netto_base_eur:.5} EUR = {:.5} EUR",
-                gross.round_kfm(5)
+                HalfAwayFromZero.round(gross, 5)
             ),
             input_quantity: netto_base_eur,
             input_unit_price_eur: rate,
@@ -403,7 +403,7 @@ impl BillingPosition {
     /// [`Invoice::from_positions`]: crate::Invoice::from_positions
     #[must_use]
     pub fn rounded_to_cents(mut self) -> Self {
-        self.net_eur = self.net_eur.round_kfm(2);
+        self.net_eur = HalfAwayFromZero.round(self.net_eur, 2);
         self
     }
 
@@ -672,9 +672,9 @@ pub(crate) fn co2kostaufg_disclosures(
     period_to: time::Date,
 ) -> Result<Vec<BillingPosition>, crate::EngineError> {
     let (preis_eur_per_t, preis_quelle) = co2kostaufg_preis_fuer(period_from, period_to)?;
-    let emissionen_kg = (menge_kwh * emissionsfaktor_kg_per_kwh).round_kfm(2);
+    let emissionen_kg = HalfAwayFromZero.round(menge_kwh * emissionsfaktor_kg_per_kwh, 2);
     let emissionen_t = (emissionen_kg / dec!(1000)).normalize();
-    let bestandteil_netto_eur = (emissionen_t * preis_eur_per_t).round_kfm(2);
+    let bestandteil_netto_eur = HalfAwayFromZero.round(emissionen_t * preis_eur_per_t, 2);
     let info = |description: String, legal: &'static str| BillingPosition {
         description,
         legal_basis: Some(legal.to_owned()),
@@ -809,8 +809,9 @@ pub(crate) fn state_co2kostaufg_umsatzsteuer(
     for (i, rate) in pending {
         let Some(rate) = rate else { continue };
         let p = &mut positions[i];
-        let netto = (p.trace.input_quantity * p.trace.input_unit_price_eur).round_kfm(2);
-        let brutto = (netto * (Decimal::ONE + rate)).round_kfm(2);
+        let netto =
+            HalfAwayFromZero.round(p.trace.input_quantity * p.trace.input_unit_price_eur, 2);
+        let brutto = HalfAwayFromZero.round(netto * (Decimal::ONE + rate), 2);
         let prozent = (rate * dec!(100)).normalize();
         p.description = format!(
             "{}, {brutto} EUR mit Umsatzsteuer ({prozent} %)",

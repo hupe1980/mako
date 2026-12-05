@@ -1,19 +1,17 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "AusfuehrungNachStorno",
-  "description": "The `data` of `de.mako.sperr.ausfuehrung.nach-storno`.",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "order_id": {
       "type": "string",
       "format": "uuid"
     },
     "external_ref": {
-      "description": "The executing system's own reference, where the order carries one.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "The executing system's own reference, where the order carries one."
     },
     "malo_id": {
       "type": "string"
@@ -25,19 +23,19 @@
       "$ref": "#/$defs/OrderType"
     },
     "fertigstellung": {
-      "description": "The instant of the act as reported, RFC 3339.",
       "type": [
         "string",
         "null"
       ],
+      "description": "The instant of the act as reported, RFC 3339.",
       "format": "date-time"
     },
     "cancelled_at": {
-      "description": "When the order was withdrawn, RFC 3339.",
       "type": [
         "string",
         "null"
       ],
+      "description": "When the order was withdrawn, RFC 3339.",
       "format": "date-time"
     },
     "note": {
@@ -49,25 +47,32 @@
   },
   "required": [
     "order_id",
+    "external_ref",
     "malo_id",
     "lf_mp_id",
-    "order_type"
+    "order_type",
+    "fertigstellung",
+    "cancelled_at",
+    "note"
   ],
+  "description": "The `data` of `de.mako.sperr.ausfuehrung.nach-storno`.",
+  "title": "AusfuehrungNachStorno",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "OrderType": {
-      "description": "What the Netzbetreiber was asked to do — BGM 1001 on the ORDERS.",
       "oneOf": [
         {
-          "description": "`BGM+Z51` — Sperrung. Arrives as ORDERS **17115** (Sperrauftrag).",
           "type": "string",
-          "const": "sperrung"
+          "const": "sperrung",
+          "description": "`BGM+Z51` — Sperrung. Arrives as ORDERS **17115** (Sperrauftrag)."
         },
         {
-          "description": "`BGM+Z52` — Entsperrung. Arrives as ORDERS **17117** (Entsperrauftrag).",
           "type": "string",
-          "const": "entsperrung"
+          "const": "entsperrung",
+          "description": "`BGM+Z52` — Entsperrung. Arrives as ORDERS **17117** (Entsperrauftrag)."
         }
-      ]
+      ],
+      "description": "What the Netzbetreiber was asked to do — BGM 1001 on the ORDERS."
     }
   },
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.sperr.ausfuehrung.nach-storno.json"

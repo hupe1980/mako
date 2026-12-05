@@ -1119,7 +1119,7 @@ async fn async_main(
         return Ok(());
     }
 
-    mako_service::befund::log(einrichtung::DIENST, &pruefung.einrichtung.befunde);
+    mako_service::findings::log(einrichtung::DIENST, &pruefung.einrichtung.befunde);
     if !pruefung.einrichtung.bereit {
         let blockiert = pruefung
             .einrichtung
@@ -1129,7 +1129,7 @@ async fn async_main(
             .cloned()
             .collect();
         return Err(
-            anyhow::Error::new(mako_service::befund::Verweigerung(blockiert))
+            anyhow::Error::new(mako_service::findings::Verweigerung(blockiert))
                 .context("makod config is invalid"),
         );
     }

@@ -58,7 +58,7 @@
 
 use std::sync::Arc;
 
-use grid_billing::RoundMoney as _;
+use billing::Rounding::HalfAwayFromZero;
 use mako_service::{ApiError, http::Upstream};
 use rubo4e::current::{Leistungstyp, Mengeneinheit, Preisposition, Waehrungseinheit};
 use rust_decimal::{Decimal, dec};
@@ -295,7 +295,7 @@ pub fn vertragspreis_daten(
     }
     // The catalogue's Grundpreis is ct per day (`GRUNDPREIS × 365 / 100` is
     // EUR per year), so the EUR-per-year figure is stored in that unit.
-    let gp_ct_tag = (gp * Decimal::ONE_HUNDRED / dec!(365)).round_kfm(10);
+    let gp_ct_tag = HalfAwayFromZero.round(gp * Decimal::ONE_HUNDRED / dec!(365), 10);
     if hat("GRUNDPREIS") {
         preise.push(("GRUNDPREIS", gp_ct_tag));
     }
@@ -324,7 +324,7 @@ pub fn abweichungen(angebot: &Angebot, gezeigt: &Angezeigt) -> Vec<serde_json::V
         let (Some(gezeigt), Some(mako)) = (gezeigt, mako) else {
             return None;
         };
-        let gerundet = mako.round_kfm(gezeigt.scale());
+        let gerundet = HalfAwayFromZero.round(mako, gezeigt.scale());
         (gerundet != gezeigt).then(|| {
             serde_json::json!({
                 "zeile": name,
@@ -1040,21 +1040,21 @@ pub fn bepreise(e: &Eingaben<'_>) -> Result<Angebot, Ablehnung> {
     preise.push(ct(
         "NETZENTGELT_ARBEITSPREIS",
         "Netzentgelt Arbeitspreis",
-        nne_ap.round_kfm(4),
+        HalfAwayFromZero.round(nne_ap, 4),
         marktd("Preisblatt Netznutzung"),
     ));
     preise.push(Preiszeile {
         art: "NETZENTGELT_GRUNDPREIS",
         bezeichnung: "Netzentgelt Grundpreis".to_owned(),
         einheit: "EUR/Jahr",
-        wert: nne_gp.round_kfm(2).to_string(),
+        wert: HalfAwayFromZero.round(nne_gp, 2).to_string(),
         quelle: marktd("Preisblatt Netznutzung"),
     });
     preise.push(Preiszeile {
         art: "MESSSTELLENBETRIEB",
         bezeichnung: "Messstellenbetrieb".to_owned(),
         einheit: "EUR/Jahr",
-        wert: messung.round_kfm(2).to_string(),
+        wert: HalfAwayFromZero.round(messung, 2).to_string(),
         quelle: format!(
             "marktd Preisblatt Messung des grundzuständigen Messstellenbetreibers {} \
              (Netzbetreiber {nb}), gültig am {tag}",
@@ -1064,7 +1064,7 @@ pub fn bepreise(e: &Eingaben<'_>) -> Result<Angebot, Ablehnung> {
     preise.push(ct(
         "KONZESSIONSABGABE",
         "Konzessionsabgabe",
-        ka.round_kfm(4),
+        HalfAwayFromZero.round(ka, 4),
         marktd("Preisblatt Konzessionsabgabe"),
     ));
     preise.extend(zeilen_serie);
@@ -1080,14 +1080,14 @@ pub fn bepreise(e: &Eingaben<'_>) -> Result<Angebot, Ablehnung> {
     preise.push(ct(
         "ARBEITSPREIS_GESAMT_BRUTTO",
         "Arbeitspreis gesamt (brutto)",
-        ap_brutto.round_kfm(4),
+        HalfAwayFromZero.round(ap_brutto, 4),
         "Summe der Arbeitspreise dieses Angebots zuzüglich Umsatzsteuer".to_owned(),
     ));
     preise.push(Preiszeile {
         art: "GRUNDPREIS_GESAMT_BRUTTO",
         bezeichnung: "Grundpreis gesamt (brutto)".to_owned(),
         einheit: "EUR/Jahr",
-        wert: gp_brutto.round_kfm(2).to_string(),
+        wert: HalfAwayFromZero.round(gp_brutto, 2).to_string(),
         quelle: "Summe der Grundpreise dieses Angebots zuzüglich Umsatzsteuer".to_owned(),
     });
 
@@ -1106,7 +1106,7 @@ pub fn bepreise(e: &Eingaben<'_>) -> Result<Angebot, Ablehnung> {
         lieferbeginn_fruehestens: tag,
         preise,
         jahreskosten_brutto_eur: jahreskosten,
-        abschlag_monat_brutto_eur: (jahreskosten / dec!(12)).round_kfm(2),
+        abschlag_monat_brutto_eur: HalfAwayFromZero.round(jahreskosten / dec!(12), 2),
         gueltig_bis: e.gueltig_bis,
         vertriebsreferenz: a.vertriebspreis.as_ref().and_then(|v| v.referenz.clone()),
     })
@@ -1338,7 +1338,7 @@ pub async fn erstelle(
     }
     let body = FrozenOffer::from_points(&priced)?;
     if let Some(displayed) = request.displayed_annual_total_eur {
-        let actual = body.annual.round_kfm(displayed.scale());
+        let actual = HalfAwayFromZero.round(body.annual, displayed.scale());
         if actual != displayed {
             return Err(ApiError::unprocessable("the displayed annual total differs from the offer").with_code(code::ANGEZEIGT_ABWEICHEND)
             .with_fields(serde_json::json!({"abweichungen":[{"zeile":"jahreskosten_brutto_eur","angezeigt":displayed.to_string(),"mako":actual.to_string()}]})));

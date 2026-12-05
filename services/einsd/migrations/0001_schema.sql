@@ -53,8 +53,8 @@ CREATE TABLE einspeiser (
 
     -- § 19 UStG election. A declared property of the operator: plant size only
     -- *suggests* it (`VatStatus::default_for_plant`), it never decides it.
-    ust_status         TEXT        NOT NULL DEFAULT 'REGELBESTEUERUNG'
-                       CHECK (ust_status IN ('KLEINUNTERNEHMER', 'REGELBESTEUERUNG')),
+    ust_status         TEXT        NOT NULL DEFAULT 'UNDECLARED'
+                       CHECK (ust_status IN ('UNDECLARED', 'KLEINUNTERNEHMER', 'REGELBESTEUERUNG', 'REVERSE_CHARGE')),
 
     -- Payout account for every Gutschrift issued to this operator.
     bank_iban          TEXT,
@@ -520,6 +520,8 @@ CREATE TABLE settlement_receipts (
     settlement_model            TEXT        NOT NULL,
     einspeisemenge_kwh          NUMERIC(14, 3),
     settlement_eur              NUMERIC(14, 5),
+    payout_hold_reason           TEXT CHECK (payout_hold_reason IN
+        ('component_tax_review', 'self_billing_document_invalid', 'reseller_evidence_missing', 'purchase_vat_undeclared')),
     -- §26 Abs. 1 EEG: Fälligkeitsdatum = 15th of following month
     faelligkeitsdatum           DATE,
     -- §51a EEG: quarter-hours of Förderzeitraum extension accrued this period
@@ -577,6 +579,19 @@ CREATE TABLE settlement_receipts (
 
     settled_at                  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+CREATE TABLE feed_in_ratings (
+    tenant           TEXT NOT NULL,
+    tr_id            TEXT NOT NULL,
+    billing_year     SMALLINT NOT NULL,
+    billing_month    SMALLINT NOT NULL,
+    receipt_id       UUID NOT NULL REFERENCES settlement_receipts(id),
+    receipt_sequence BIGINT NOT NULL,
+    basis            JSONB NOT NULL,
+    documents        JSONB NOT NULL CHECK (jsonb_array_length(documents) BETWEEN 1 AND 2),
+    PRIMARY KEY (tenant, tr_id, billing_year, billing_month, receipt_sequence)
+);
+CREATE INDEX feed_in_ratings_receipt ON feed_in_ratings (tenant, receipt_id);
 
 CREATE UNIQUE INDEX sr_ketten_folge
     ON settlement_receipts (tenant, tr_id, billing_year, billing_month, ketten_folge);
@@ -1337,8 +1352,8 @@ CREATE TABLE enfg_ledger (
     tr_id           TEXT        NOT NULL,
     -- A RUECKZAHLUNG row is negative: § 13 Abs. 1 Satz 1 Nr. 1 EnFG reimburses
     -- the payments „abzüglich der Rückzahlungen nach § 26 Absatz 1 Satz 3" EEG.
-    quelle          TEXT        NOT NULL CHECK (quelle IN ('AUSZAHLUNG', 'AUFRECHNUNG', 'RUECKZAHLUNG')),
-    -- accountingd's payout_id or aufrechnung_id.
+    quelle          TEXT        NOT NULL CHECK (quelle IN ('AUSZAHLUNG', 'AUFRECHNUNG', 'RUECKZAHLUNG', 'BELEG_UMSATZSTEUER')),
+    -- Cash source ID or the immutable receipt ID and revision for document VAT.
     quelle_id       TEXT        NOT NULL,
     receipt_id      UUID        NOT NULL REFERENCES settlement_receipts (id),
     betrag_eur      NUMERIC(14, 5) NOT NULL,

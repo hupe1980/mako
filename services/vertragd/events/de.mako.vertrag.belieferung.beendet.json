@@ -1,7 +1,6 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "SupplyEnded",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "reason": {
       "anyOf": [
@@ -43,7 +42,6 @@
       "$ref": "#/$defs/ProductExtensions"
     }
   },
-  "additionalProperties": false,
   "required": [
     "previous_state",
     "profile",
@@ -53,9 +51,12 @@
     "sector",
     "extensions"
   ],
+  "title": "SupplyEnded",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "ProductReason": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "code": {
           "$ref": "#/$defs/ReasonCode"
@@ -84,6 +85,7 @@
     },
     "SupplyProduct": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "id": {
           "type": "string",
@@ -95,7 +97,6 @@
           "pattern": "\\S"
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "number"
@@ -103,6 +104,7 @@
     },
     "EffectiveDate": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "date": {
           "type": "string",
@@ -113,7 +115,6 @@
           "const": "Europe/Berlin"
         }
       },
-      "additionalProperties": false,
       "required": [
         "date",
         "zone"
@@ -149,10 +150,17 @@
       },
       "required": [
         "de.mako"
-      ]
+      ],
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*$"
+      },
+      "additionalProperties": {
+        "type": "object"
+      }
     },
     "SupplyEndDetail": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "type": {
           "type": "string",
@@ -170,7 +178,6 @@
           ]
         }
       },
-      "additionalProperties": false,
       "required": [
         "type",
         "vertrag_id",
@@ -179,6 +186,7 @@
     },
     "EnergyLocation": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "marktlokation": {
           "type": "string"

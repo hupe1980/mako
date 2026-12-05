@@ -43,7 +43,7 @@ const READS: &str = include_str!("../../src/reads.rs");
 /// grant.
 ///
 /// `read-policy` and `read-config` are checked by
-/// `mako_service::einrichtung::router`, which serves `GET /api/v1/policy` and
+/// `mako_service::setup::router`, which serves `GET /api/v1/policy` and
 /// `GET /admin/einrichtung` for every daemon from one handler each.
 const ENFORCED_BY_MIDDLEWARE: [&str; 3] = ["use-mcp", "read-policy", "read-config"];
 

@@ -57,6 +57,16 @@ use crate::{
     ids::{ConversationId, CorrelationId, ProcessId, ProcessIdentity, TenantId},
 };
 
+/// Bounded correlation tag of an ordered JSON tuple, including its workflow namespace.
+#[must_use]
+pub fn reference_tag(fields: &serde_json::Value) -> String {
+    use sha2::{Digest as _, Sha256};
+    format!(
+        "ref:{}",
+        hex::encode(Sha256::digest(fields.to_string().as_bytes()))
+    )
+}
+
 /// Maximum byte length for a [`RegistryKey`] routing key.
 ///
 /// Keys beyond this limit are rejected by [`RegistryKey::parse`] to
@@ -656,6 +666,16 @@ mod tests {
 
     fn tid() -> TenantId {
         TenantId::new()
+    }
+
+    #[test]
+    fn large_position_sets_keep_their_full_identity_within_a_correlation_tag() {
+        let indexed =
+            |tail: &str| reference_tag(&serde_json::json!(["positions", "x".repeat(256), tail]));
+        let first = indexed("first");
+        assert_eq!(first, indexed("first"));
+        assert_ne!(first, indexed("second"));
+        assert!(first.len() <= 128);
     }
 
     fn key(s: &str) -> RegistryKey {

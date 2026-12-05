@@ -84,8 +84,9 @@ actions in code and policy to each other in both directions.
 Sends the answer for a receipt whose automatic dispatch failed
 (`dispatched_at IS NULL`) — exactly the answer recorded at the check, with its
 Antwortcode, Entscheidungsbaum and German Ablehnungsgrund, which makod writes
-as the REMADV's `SG7 FTX+ABO`. `409` when already dispatched, `422` without a
-message reference or a recorded answer.
+as the REMADV's `SG7 FTX+ABO`. Retries use the original dispatch key for that
+round. `409` when already dispatched, `422` without a document number or a
+recorded answer.
 
 ### Deciding a held invoice
 
@@ -109,19 +110,29 @@ like any automatic verdict, or still `Offen` with what remains:
   the caller and the Begründung; a later statement for a step replaces the
   earlier one, and it wins over a Leistungsnachweis for that position.
 
-**The second round.** When the MSB answers our refusal with a COMDIS 29001
-(„Die Rechnung wird als korrekt angesehen", `E_0265` Prüfschritt 10), makod
-resumes the invoice's process by the Rechnungsnummer the COMDIS names (`DOC`
-DE 1004) and announces it as a `process.initiated` with PID 29001 for that
-process. invoicd keeps round one's answer and dispatch time
-(`erste_runde_*`), records the `comdis_ref`, and walks the invoice again under
-`E_0266`/`E_0276`/`E_0277` (EBD 4.3 Kap. 8.27.3, S. 634). Its Prüfschritt 1 —
-„Konnte der MSB alle Einwände des Rechnungsempfängers entkräften?" — is a
-judgement of the COMDIS, so the walk holds there until
-`feststellungen.einwaende_entkraeftet` is stated on the receipt: `false`
-refuses with `A25` (`AC1` for Preisblatt B), `true` walks every later step
-again on the facts as they now stand. A COMDIS for an invoice whose answer
-was no refusal that went out is dead-lettered.
+**COMDIS 29001.** The sender disputes the refusal of an invoice. SG2 DOC
+DE1004 identifies the original INVOIC document number (COMDIS AHB 1.0h,
+ch. 9, condition [505]). invoicd matches that number and the issuer to the
+receipt in the tenant’s process. A dispatched refusal for PID 31009 selects
+the second decision tree from the first answer:
+
+| First refusal | Second check | If objections stand |
+|---|---|---|
+| ESA `E_0264` | `E_0266` | `A25` |
+| Preisblatt B, LF `E_0270` | `E_0276` | `AC1` |
+| Preisblatt B, NB `E_0273` | `E_0277` | `AC1` |
+
+Record `einwaende_entkraeftet` on the held receipt. If the objections are
+resolved, the service checks the remaining steps against current evidence.
+Both rounds’ answers and dispatch times stay with the receipt (EBD 4.3,
+chs. 8.27.3, 9.3.3 and 9.4.3, pp. 634, 662 and 683).
+
+Review other families in `invoic_dlq`. Netznutzung (31001/31002) and sonstige
+Leistung (31011) have separate electricity and gas decisions. Their second
+trees are `E_0407`/`E_3036` and `E_0505`/`E_1009`, respectively (EBD 4.3,
+chs. 6.10.5, 13.22.3, 6.11.3 and 18.1.3, pp. 160, 763, 235 and 808).
+An unsupported or conflicting COMDIS preserves the original decision and sends
+no further REMADV.
 
 MCP `list_held_receipts` lists the held invoices with each open Prüfschritt
 (`offen`: Ebene, Positionsnummer, the missing fact) and the `bestellung_ref` a
@@ -152,10 +163,10 @@ dead-lettered — the tenant is an isolation key and never stands in for it.
 | 31002 | NN-Rechnung — Netznutzungsabrechnung (NB → LF) | Inbound | ⚡🔥 | ✅ |
 | 31003 | WiM-Rechnung — Abrechnung von Dienstleistungen im Messwesen (MSBA → NB · MSBA → MSBN) | Inbound | ⚡🔥 | ✅ |
 | 31004 | Stornorechnung — universal Storno (GPKE/MMM/WiM/Kapazität/AWH/GeLi) | Inbound | **Strom + Gas** | ✅ arithmetic-only (`check_storno`) |
-| 31005 | MMM-Rechnung Mehr-/Mindermengensaldo | Inbound | Strom | ✅ |
-| 31006 | MMM Mehrmenge, selbst ausgestellt (NB → LF) | Inbound | Strom | ✅ |
-| 31007 | GaBi Gas Aggreg. MMM-Rechnung (NB → MGV) | Inbound | Gas | ✅ + MMM-Preisprüfung |
-| 31008 | GaBi Gas selbst ausgest. Aggreg. MMM-Rechnung | Inbound | Gas | ✅ + MMM-Preisprüfung |
+| 31005 | MMM-Rechnung (NB → LF) | Inbound | Strom + Gas | `E_0801` |
+| 31006 | MMM, selbst ausgestellte Rechnung (NB → LF) | Inbound | Strom + Gas | `E_0801` |
+| 31007 | GaBi Gas Aggreg. MMM-Rechnung (NB → MGV) | Inbound | Gas | `E_0802` |
+| 31008 | GaBi Gas selbst ausgest. Aggreg. MMM-Rechnung | Inbound | Gas | `E_0802` |
 | 31009 | MSB-Rechnung (MSB → **NB / LF / ESA**, WiM) | Inbound | Strom | ✅ `PreisblattMessung` — or the accepted **Angebot** toward an ESA |
 | 31010 | Kapazitätsrechnung (NB → KN) | Inbound | Gas | ⛔ refused into `invoic_dlq` |
 | 31011 | Rechnung sonstige Leistung (NB → LF) — in practice the Sperr-/Entsperrkosten | Inbound | **Strom + Gas** | ✅ |
@@ -199,11 +210,12 @@ Prüfschritt 40 checks; both ride the process, as BO4E has no field for them.
 ### The answer names the tree the Use-Case publishes
 
 A REMADV Abweisung carries `SG7 AJT`: DE 4465 the code, DE 1082 the
-Entscheidungsbaum. Every invoice Use-Case has its own quartet:
+Entscheidungsbaum or its published codelist. The decision depends on the invoice and its recipient:
 
 | PID | Empfänger | Rechnung | Nicht-Zahlungsavis | erneut | Storno |
 |---|---|---|---|---|---|
-| 31001/31002/31005/31006 | LF | `E_0406` | `E_0452` | `E_0407` | `E_0459` |
+| 31005/31006, Strom + Gas | LF | `E_0801` | — | — | `E_0804` |
+| 31001/31002, Strom | LF | `E_0406` | `E_0452` | `E_0407` | `E_0459` |
 | 31009 | **ESA** (`IMD+7081` = `KON`) | `E_0264` | `E_0265` | `E_0266` | `E_0267` |
 | 31009 | NB, Messstellenbetrieb (`MSB`) | `E_0566` | `E_0567` | `E_0568` | `E_0569` |
 | 31009 | NB, **Preisblatt B** (`TEC`) | `E_0273` | `E_0274` | `E_0277` | `E_0275` |
@@ -211,8 +223,14 @@ Entscheidungsbaum. Every invoice Use-Case has its own quartet:
 | 31009 | LF, **Preisblatt B** (`TEC`) | `E_0270` | `E_0271` | `E_0276` | `E_0272` |
 | 31003 | NB / MSBN | `E_0259` | `E_0260` | — | `E_0261` |
 
-`mako_pruefung::codes::rechnungspruefung(pid, empfaenger, gegenstand)` is that
-table. The recipient's Marktrolle (`[identity] marktrolle`, configuration — not
+A DTM+137 after the original Berlin receipt date produces REMADV 33002 with
+`Z43`. Individual MMM (31005/31006) uses `GS_002`. Aggregate Gas MMM
+(31007/31008) uses `G_0080`. Other MMM invoices remain `Offen` with `mmm_evidence_required`. Review the contract
+period, grid-use and allocated quantities, and settlement price against the
+operator’s records (EBD 4.3 ch. 11.2.1 and 11.3.1, pp. 697–700 and 703–707; REMADV AHB 1.0a ch. 3.1.1,
+p. 10; PID overview 4.0, pp. 26 and 28).
+
+The recipient's Marktrolle (`[identity] marktrolle`, configuration — not
 inferred) narrows 31009's five Use-Cases to two, and `IMD+7081` decides: `TEC`
 is the MSB's **Preisblatt B** (AWH „Änderung der Technik an Lokationen", priced
 from PRICAT 27002), `MSB` / `KON` the Messstellenbetrieb and the ESA. An
@@ -296,7 +314,8 @@ Which price basis stage 8 uses is the routing table's decision, not the stage's:
 | Route | Basis | PIDs |
 |---|---|---|
 | `Netznutzung` | `PreisblattNetznutzung` of the sending NB | 31001, 31002, 31011 |
-| `NetznutzungMitMmmStrom` / `…Gas` | the same sheet, **plus** a Mehr-/Mindermengen settlement-price check against the BDEW Strom series resp. the Gas MGV's | 31005, 31006 / 31007, 31008 |
+| `MmmIndividual` | the sheet and the settlement-price series for the recipient’s Sparte | 31005, 31006 |
+| `NetznutzungMitMmmGas` | the sheet and the Gas MGV’s series | 31007, 31008 |
 | `Messung` | `PreisblattMessung`, plus every negative position matched to a contracted `AufAbschlag` name (WiM PRICAT 27001–27003) | 31003, 31009 |
 | `ArithmetikNur` | none — stages 1–6 only | 31004, and any `ist_storno` document |
 

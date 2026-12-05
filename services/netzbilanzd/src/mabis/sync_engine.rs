@@ -52,6 +52,7 @@ fn summenzeitreihe_command(summenzeitreihe: &Summenzeitreihe) -> serde_json::Val
             "mabis_zp_id": summenzeitreihe.mabis_zp_id,
             "bilanzierungsgebiet_id": summenzeitreihe.bilanzierungsgebiet_id.as_ref(),
             "obis_code": SUMMENZEITREIHE_OBIS_BEZUG,
+            "series": "Z95",
             "balancing_period": fmt_edifact_month(summenzeitreihe.period_from),
             "version": fmt_edifact_version(summenzeitreihe.version),
             "sender_mp_id": summenzeitreihe.sender_mp_id,
@@ -1193,21 +1194,21 @@ impl SyncEngine {
         let result = async {
             let mut tx = self.pool.begin().await?;
             let attempt_count = pg::mark_failed(&mut tx, run_id, error_msg).await?;
-            let ce = mako_service::CloudEvent::new(
+            let ce = mako_service::CloudEvent::typed(
                 mako_service::source("netzbilanzd", &self.cfg.tenant),
-                mako_events::mabis::SUBMISSION_FAILED,
                 run_id.to_string(),
-                serde_json::json!({
-                    "run_id": run_id.to_string(),
-                    "bilanzierungsgebiet_id": self.cfg.mabis.bilanzierungsgebiet_id,
-                    "period_from": period_from.to_string(),
-                    "period_to": period_to.to_string(),
-                    "abrechnungslauf": abrechnungslauf.as_str(),
-                    "phase": phase.as_str(),
-                    "attempt_count": attempt_count,
-                    "error": error_msg,
-                }),
-            );
+                &crate::events::SubmissionFailed {
+                    run_id: run_id.to_string(),
+                    bilanzierungsgebiet_id: self.cfg.mabis.bilanzierungsgebiet_id.to_string(),
+                    period_from: period_from.to_string(),
+                    period_to: period_to.to_string(),
+                    abrechnungslauf: (abrechnungslauf.as_str()).to_string(),
+                    phase: (phase.as_str()).to_string(),
+                    attempt_count,
+                    error: error_msg.to_string(),
+                },
+            )
+            .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
             mako_service::outbox::enqueue(&mut tx, &ce).await?;
             tx.commit().await
         }

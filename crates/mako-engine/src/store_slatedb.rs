@@ -2671,6 +2671,12 @@ impl SlateDbDeadLetterSink {
         let record = DeadLetterRecord {
             rejected_at: rejected_at.clone(),
             reason_label: label.to_owned(),
+            reason_code: match reason {
+                crate::dead_letter::DeadLetterReason::NotDispatchable { reason, .. } => {
+                    Some(reason.clone())
+                }
+                _ => None,
+            },
             reason_detail: detail,
         };
         let bytes = serde_json::to_vec(&record)
@@ -2776,6 +2782,9 @@ pub struct DeadLetterRecord {
     ///
     /// [`DeadLetterReason::label`]: crate::dead_letter::DeadLetterReason::label
     pub reason_label: String,
+    /// Stable dispatch refusal code, when the workflow supplies one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<String>,
     /// Human-readable description of the rejection.
     pub reason_detail: String,
 }
@@ -3106,6 +3115,26 @@ mod tests {
         )
         .unwrap_or_else(|e| panic!("`{}` is not RFC 3339: {e}", records[0].rejected_at));
         assert_eq!(at.offset(), time::UtcOffset::UTC);
+    }
+
+    #[tokio::test]
+    async fn dispatch_refusals_retain_the_machine_code_for_operator_reads() {
+        use crate::dead_letter::{AuditContext, DeadLetterReason, DeadLetterSink as _};
+        let store = make_store().await;
+        store
+            .as_dead_letter_sink(crate::ids::TenantId::new())
+            .reject(&DeadLetterReason::NotDispatchable {
+                workflow_name: "redispatch-aktivierung".into(),
+                reason: "invalid_redispatch_assessment".into(),
+                context: AuditContext::now().with_pid(crate::ids::Pid::new(21038)),
+            })
+            .await
+            .unwrap();
+        let records = store.list_dead_letters(1).await.unwrap();
+        assert_eq!(
+            records[0].reason_code.as_deref(),
+            Some("invalid_redispatch_assessment")
+        );
     }
 
     /// A refusal and its answer land in one write: the dead letter and the

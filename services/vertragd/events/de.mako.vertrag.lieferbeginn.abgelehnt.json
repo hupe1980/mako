@@ -1,6 +1,4 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "MarketRefusal",
   "anyOf": [
     {
       "$ref": "#/$defs/OrderChange"
@@ -12,9 +10,12 @@
   "x-dataschemas": {
     "order@1": "urn:open-utility-stack:order:1"
   },
+  "title": "MarketRefusal",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "OrderChange": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "profile": {
           "type": "string",
@@ -53,7 +54,6 @@
           "$ref": "#/$defs/OrderExtensions"
         }
       },
-      "additionalProperties": false,
       "required": [
         "profile",
         "client_reference",
@@ -66,6 +66,7 @@
     },
     "OrderId": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "id": {
           "type": "string",
@@ -90,6 +91,7 @@
     },
     "OrderItem": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "id": {
           "type": "string"
@@ -142,6 +144,7 @@
     },
     "EffectiveDate": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "date": {
           "type": "string",
@@ -152,7 +155,6 @@
           "const": "Europe/Berlin"
         }
       },
-      "additionalProperties": false,
       "required": [
         "date",
         "zone"
@@ -160,6 +162,7 @@
     },
     "OrderReason": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "code": {
           "$ref": "#/$defs/ReasonCode"
@@ -197,11 +200,17 @@
       },
       "required": [
         "de.mako"
-      ]
+      ],
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*$"
+      },
+      "additionalProperties": {
+        "type": "object"
+      }
     },
     "NativeFact": {
-      "description": "Contract, component and market response for a refused Lieferbeginn.",
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "type": {
           "type": "string"
@@ -214,23 +223,23 @@
           "type": "string"
         },
         "customer_id": {
-          "description": "The Kunde the contract is with — the customer number of the portfolio\nroute.",
           "type": "string",
+          "description": "The Kunde the contract is with — the customer number of the portfolio\nroute.",
           "format": "uuid"
         },
         "erp_contract_id": {
-          "description": "The caller's contract reference, where the contract was created with one.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The caller's contract reference, where the contract was created with one."
         },
         "bestellreferenz": {
-          "description": "The front end's order reference, where the contract came from an order.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The front end's order reference, where the contract came from an order."
         },
         "komp_id": {
           "type": "string",
@@ -246,30 +255,30 @@
           ]
         },
         "lieferbeginn": {
-          "description": "The day supply begins, as the contract holds it.",
           "type": "string",
+          "description": "The day supply begins, as the contract holds it.",
           "format": "date"
         },
         "antwortcode": {
-          "description": "The grid operator's Antwortcode, where its answer carried one.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The grid operator's Antwortcode, where its answer carried one."
         },
         "codeliste": {
-          "description": "The Entscheidungsbaum or Codeliste that defines `antwortcode`.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The Entscheidungsbaum or Codeliste that defines `antwortcode`."
         },
         "reason": {
-          "description": "The answer's text, where it carried one.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The answer's text, where it carried one."
         }
       },
       "required": [
@@ -277,13 +286,21 @@
         "vertrag_id",
         "vertrags_nr",
         "customer_id",
+        "erp_contract_id",
+        "bestellreferenz",
         "komp_id",
         "sparte",
-        "lieferbeginn"
-      ]
+        "malo_id",
+        "lieferbeginn",
+        "antwortcode",
+        "codeliste",
+        "reason"
+      ],
+      "description": "Contract, component and market response for a refused Lieferbeginn."
     },
     "EnergyLocation": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "marktlokation": {
           "type": "string"
@@ -294,8 +311,8 @@
       ]
     },
     "LieferbeginnAbgelehnt": {
-      "description": "Contract, component and market response for a refused Lieferbeginn.",
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "vertrag_id": {
           "type": "string",
@@ -305,23 +322,23 @@
           "type": "string"
         },
         "customer_id": {
-          "description": "The Kunde the contract is with — the customer number of the portfolio\nroute.",
           "type": "string",
+          "description": "The Kunde the contract is with — the customer number of the portfolio\nroute.",
           "format": "uuid"
         },
         "erp_contract_id": {
-          "description": "The caller's contract reference, where the contract was created with one.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The caller's contract reference, where the contract was created with one."
         },
         "bestellreferenz": {
-          "description": "The front end's order reference, where the contract came from an order.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The front end's order reference, where the contract came from an order."
         },
         "komp_id": {
           "type": "string",
@@ -337,40 +354,47 @@
           ]
         },
         "lieferbeginn": {
-          "description": "The day supply begins, as the contract holds it.",
           "type": "string",
+          "description": "The day supply begins, as the contract holds it.",
           "format": "date"
         },
         "antwortcode": {
-          "description": "The grid operator's Antwortcode, where its answer carried one.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The grid operator's Antwortcode, where its answer carried one."
         },
         "codeliste": {
-          "description": "The Entscheidungsbaum or Codeliste that defines `antwortcode`.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The Entscheidungsbaum or Codeliste that defines `antwortcode`."
         },
         "reason": {
-          "description": "The answer's text, where it carried one.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The answer's text, where it carried one."
         }
       },
       "required": [
         "vertrag_id",
         "vertrags_nr",
         "customer_id",
+        "erp_contract_id",
+        "bestellreferenz",
         "komp_id",
         "sparte",
-        "lieferbeginn"
-      ]
+        "malo_id",
+        "lieferbeginn",
+        "antwortcode",
+        "codeliste",
+        "reason"
+      ],
+      "description": "Contract, component and market response for a refused Lieferbeginn."
     }
   },
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.lieferbeginn.abgelehnt.json"

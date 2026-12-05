@@ -45,13 +45,6 @@ pub const ORDRSP_ABLEHNUNG_PIDS: &[u32] = &[19103, 19104];
 /// Geschäftsdatenanfrage). It closes the Anfrage it answers.
 pub const GDA_ANTWORT_PID: u32 = 55_194;
 
-/// The business key the MSB Gas's own 17104 runs under: the ORDERS' `BGM`
-/// DE 1004, which the answer names back in `SG6 RFF+AAV` „Nummer der Anfrage".
-#[must_use]
-pub fn anfrage_key(nummer: &str) -> String {
-    format!("geli-gas-datenabruf-anfrage:{nummer}")
-}
-
 /// Deadline label for the Gas data-request response window.
 ///
 /// On a 17103 it is due at [`mako_fristen::antwort::brennwert_zustandszahl_due`]:
@@ -73,6 +66,83 @@ pub const ANTWORT_WINDOW_LABEL: &str = "geli-gas-datenabruf-antwort";
 
 // ── Domain events ─────────────────────────────────────────────────────────────
 
+/// The original document and evidence expected in its answer.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub enum IssuedGasRequest {
+    /// LF request for two gas factors at one Messlokation.
+    Quality(GasQualityRequest),
+    /// MSB Gas request for the electricity Messlokation's master data.
+    MasterData {
+        /// BGM of ORDERS 17104.
+        document: String,
+        /// Electricity NB asked for the data.
+        recipient: MarktpartnerCode,
+        /// SG2 LOC+172 when the request identifies the point by its code.
+        point: Option<String>,
+    },
+}
+
+impl IssuedGasRequest {
+    fn recipient(&self) -> &MarktpartnerCode {
+        match self {
+            Self::Quality(q) => &q.recipient,
+            Self::MasterData { recipient, .. } => recipient,
+        }
+    }
+}
+
+/// The addressed gas quality request and its measurement period.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct GasQualityRequest {
+    /// BGM DE1004 of ORDERS 17103.
+    pub document: String,
+    /// GNB addressed by the LF.
+    pub recipient: MarktpartnerCode,
+    /// SG2 LOC+172 of the request.
+    pub metering_point: mako_engine::types::MeLo,
+    /// First requested Gastag.
+    pub from: time::Date,
+    /// Last requested Gastag.
+    pub through: time::Date,
+}
+
+impl GasQualityRequest {
+    /// MSCONS AHB 3.2 ch. 6.4.2 p. 50 and OBIS 2.5c ch. 4 p. 30.
+    fn covers_period(&self, readings: &[mako_engine::types::MeteredInterval]) -> bool {
+        use time::OffsetDateTime;
+        use time::format_description::well_known::Rfc3339;
+        let start = mako_fristen::tagesbeginn_utc(self.from, mako_fristen::Sparte::Gas);
+        let Some(next) = self.through.next_day() else {
+            return false;
+        };
+        let end = mako_fristen::tagesbeginn_utc(next, mako_fristen::Sparte::Gas);
+        let mut periods = [Vec::new(), Vec::new()];
+        for read in readings {
+            let group = match read.obis_code.as_deref() {
+                Some("7-0:52.0.22") => 0,
+                Some("7-0:54.0.16" | "7-0:54.0.20" | "7-0:54.0.22") => 1,
+                _ => return false,
+            };
+            let (Ok(from), Ok(to)) = (
+                OffsetDateTime::parse(&read.dtm_from, &Rfc3339),
+                OffsetDateTime::parse(&read.dtm_to, &Rfc3339),
+            ) else {
+                return false;
+            };
+            if read.melo_id.as_deref() != Some(self.metering_point.as_str()) || from >= to {
+                return false;
+            }
+            periods[group].push((from, to));
+        }
+        periods.iter_mut().all(|series| {
+            series.sort_unstable();
+            series.first().is_some_and(|p| p.0 == start)
+                && series.last().is_some_and(|p| p.1 == end)
+                && series.windows(2).all(|pair| pair[0].1 == pair[1].0)
+        })
+    }
+}
+
 /// Events emitted by the GeLi Gas Datenabruf workflow.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", content = "data")]
@@ -80,6 +150,8 @@ pub enum GeliGasDatenabrufEvent {
     /// ORDERS data request sent: `InitiateAnfrage` queues the outbound
     /// ORDERS beside this event.
     AnfrageGesendet {
+        /// Details needed to verify the quality reply.
+        request: IssuedGasRequest,
         /// BDEW Prüfidentifikator of the ORDERS sent (17103 or 17104).
         pid: Pruefidentifikator,
         /// Sender (our own LF or MSB Gas).
@@ -100,6 +172,15 @@ pub enum GeliGasDatenabrufEvent {
         /// EDIFACT message reference.
         message_ref: MessageRef,
     },
+    /// The addressed 13009 supplies both gas factors for the period ordered.
+    QualityDelivered {
+        /// BGM of the received MSCONS.
+        document: String,
+        /// Original ORDERS BGM.
+        original: String,
+        /// Gas quality readings with their metering point, interval and OBIS.
+        readings: Vec<mako_engine::types::MeteredInterval>,
+    },
     /// ORDRSP rejection received (NB → LF/MSB).
     AbgelehntErhalten {
         /// BDEW Prüfidentifikator (19103 or 19104).
@@ -109,12 +190,11 @@ pub enum GeliGasDatenabrufEvent {
         /// Message reference of the rejection.
         message_ref: MessageRef,
     },
-    /// MSCONS data delivery confirmed — marks the Datenabruf process as complete.
-    ///
-    /// Emitted by `NotifyDatenGeliefert` when the MSCONS carrier arrives and the
-    /// adapter signals that the requested data has been delivered. Transitions the
-    /// process from `AnfrageGesendet` to the terminal `DatenErhalten` state.
-    DatenGeliefert,
+    /// An addressed 55194 supplies the electricity metering point data.
+    MasterDataDelivered {
+        /// BGM of the UTILMD.
+        document: String,
+    },
     /// Deadline expired without a response.
     DeadlineExpired {
         /// Unique ID of the expired deadline.
@@ -130,15 +210,12 @@ impl EventPayload for GeliGasDatenabrufEvent {
             Self::AnfrageGesendet { .. } => "GeliGasDatenabrufAnfrageGesendet",
             Self::AnfrageErhalten { .. } => "GeliGasDatenabrufAnfrageErhalten",
             Self::AbgelehntErhalten { .. } => "GeliGasDatenabrufAbgelehnt",
-            Self::DatenGeliefert => "GeliGasDatenabrufDatenGeliefert",
+            Self::QualityDelivered { .. } => "GeliGasDatenabrufQualityDelivered",
+            Self::MasterDataDelivered { .. } => "GeliGasDatenabrufMasterDataDelivered",
             Self::DeadlineExpired { .. } => "GeliGasDatenabrufDeadlineExpired",
         }
     }
 
-    /// The ORDERS out or in and the ORDRSP Ablehnung in are messages.
-    /// `DatenGeliefert` is the adapter's signal that an MSCONS arrived; it
-    /// carries neither PID nor reference, and the MSCONS itself is recorded
-    /// by the process that received it.
     fn verlauf(&self) -> Option<Verlauf> {
         match self {
             Self::AnfrageGesendet {
@@ -158,7 +235,17 @@ impl EventPayload for GeliGasDatenabrufEvent {
                 pid: Some(pid.as_u32()),
                 message_ref: Some(message_ref.as_str().to_owned()),
             }),
-            Self::DatenGeliefert | Self::DeadlineExpired { .. } => None,
+            Self::QualityDelivered { document, .. } => Some(Verlauf {
+                richtung: Richtung::Eingang,
+                pid: Some(13009),
+                message_ref: Some(document.clone()),
+            }),
+            Self::MasterDataDelivered { document } => Some(Verlauf {
+                richtung: Richtung::Eingang,
+                pid: Some(55194),
+                message_ref: Some(document.clone()),
+            }),
+            Self::DeadlineExpired { .. } => None,
         }
     }
 }
@@ -176,6 +263,8 @@ pub enum GeliGasDatenabrufState {
     /// ORDERS sent or received; waiting for the NB's answer
     /// ([`ANTWORT_WINDOW_LABEL`]).
     AnfrageGesendet {
+        /// Outgoing quality order when the LF initiated the request.
+        request: Option<IssuedGasRequest>,
         /// PID of the initial ORDERS.
         pid: Pruefidentifikator,
         /// Sender of the ORDERS.
@@ -257,6 +346,8 @@ pub enum GeliGasDatenabrufCommand {
         receiver: MarktpartnerCode,
         /// EDIFACT message reference (generated at dispatch time).
         message_ref: MessageRef,
+        /// BGM DE 1004 of the outgoing request.
+        document_number: String,
         /// Messlokation the Brennwert is asked for — the ORDERS `LOC+172`
         /// carries „die ID der Messlokation" (ORDERS AHB 1.1b Kap. 4.1.3).
         messlokation: MeLo,
@@ -267,6 +358,32 @@ pub enum GeliGasDatenabrufCommand {
         /// the Gastag after it) — it sets the earliest day the NB may answer
         /// (GeLi Gas 3.0 Kap. 4.2).
         zeitspanne_bis: time::Date,
+    },
+    /// Queue the MSB Gas's reviewed ORDERS 17104.
+    IssueMasterData {
+        /// Original ORDERS BGM.
+        document: String,
+        /// Issuing MSB Gas.
+        sender: MarktpartnerCode,
+        /// Electricity NB asked for the data.
+        receiver: MarktpartnerCode,
+        /// SG2 LOC+172 when the request identifies a point by its code.
+        point: Option<String>,
+        /// Profile-checked ORDERS from UNH to UNT.
+        message: String,
+    },
+    /// Receive UTILMD 55194 for the MSB Gas's original request.
+    ReceiveMasterData {
+        /// SG6 RFF+AAV of the reply.
+        original: String,
+        /// Party answering the order.
+        issuer: String,
+        /// Party that issued the order.
+        recipient: String,
+        /// Metering points identified in the answer's SEQ+ZF3.
+        points: Vec<String>,
+        /// BGM of the UTILMD reply.
+        document: String,
     },
     /// Inbound ORDERS data request received.
     ReceiveAnfrage {
@@ -288,8 +405,19 @@ pub enum GeliGasDatenabrufCommand {
         /// Message reference.
         message_ref: MessageRef,
     },
-    /// Data successfully delivered via MSCONS — marks process as complete.
-    NotifyDatenGeliefert,
+    /// Validate the two gas factors against the issued 17103.
+    ReceiveQuality {
+        /// SG1 RFF+AGI of the MSCONS.
+        original: String,
+        /// Business document number of the MSCONS.
+        document: String,
+        /// NAD+MS.
+        issuer: String,
+        /// NAD+MR.
+        recipient: String,
+        /// Measurement series in SG9 and SG10.
+        readings: Vec<mako_engine::types::MeteredInterval>,
+    },
     /// Deadline expired.
     TimeoutExpired {
         /// Unique deadline ID.
@@ -340,10 +468,20 @@ impl Workflow for GeliGasDatenabrufWorkflow {
             other => other,
         };
         match event {
-            GeliGasDatenabrufEvent::AnfrageGesendet { pid, sender, .. }
-            | GeliGasDatenabrufEvent::AnfrageErhalten { pid, sender, .. } => {
+            GeliGasDatenabrufEvent::AnfrageGesendet {
+                pid,
+                sender,
+                request,
+                ..
+            } => GeliGasDatenabrufState::AnfrageGesendet {
+                pid: *pid,
+                sender: sender.clone(),
+                request: Some(request.clone()),
+            },
+            GeliGasDatenabrufEvent::AnfrageErhalten { pid, sender, .. } => {
                 if matches!(state, GeliGasDatenabrufState::New) {
                     GeliGasDatenabrufState::AnfrageGesendet {
+                        request: None,
                         pid: *pid,
                         sender: sender.clone(),
                     }
@@ -352,7 +490,10 @@ impl Workflow for GeliGasDatenabrufWorkflow {
                 }
             }
             GeliGasDatenabrufEvent::AbgelehntErhalten { .. } => GeliGasDatenabrufState::Abgelehnt,
-            GeliGasDatenabrufEvent::DatenGeliefert => GeliGasDatenabrufState::DatenErhalten,
+            GeliGasDatenabrufEvent::MasterDataDelivered { .. }
+            | GeliGasDatenabrufEvent::QualityDelivered { .. } => {
+                GeliGasDatenabrufState::DatenErhalten
+            }
             GeliGasDatenabrufEvent::DeadlineExpired { label, .. } => match state {
                 GeliGasDatenabrufState::AnfrageGesendet { .. } => {
                     GeliGasDatenabrufState::FristAbgelaufen {
@@ -379,6 +520,7 @@ impl Workflow for GeliGasDatenabrufWorkflow {
                 sender,
                 receiver,
                 message_ref,
+                document_number,
                 messlokation,
                 zeitspanne_von,
                 zeitspanne_bis,
@@ -388,7 +530,7 @@ impl Workflow for GeliGasDatenabrufWorkflow {
                         "the Zeitspanne begins {zeitspanne_von} after it ends {zeitspanne_bis}",
                     )));
                 }
-                if !ORDERS_ANFRAGE_PIDS.contains(&pid.as_u32()) {
+                if pid.as_u32() != 17103 {
                     return Err(WorkflowError::rejected(format!(
                         "expected a Gas Datenabruf ORDERS PID ({ORDERS_ANFRAGE_PIDS:?}), got {pid}",
                     )));
@@ -397,6 +539,13 @@ impl Workflow for GeliGasDatenabrufWorkflow {
                     return Err(WorkflowError::invalid_state("New", state.label()));
                 }
                 let event = GeliGasDatenabrufEvent::AnfrageGesendet {
+                    request: IssuedGasRequest::Quality(GasQualityRequest {
+                        document: document_number.clone(),
+                        recipient: receiver.clone(),
+                        metering_point: messlokation.clone(),
+                        from: zeitspanne_von,
+                        through: zeitspanne_bis,
+                    }),
                     pid,
                     sender: sender.clone(),
                     receiver: receiver.clone(),
@@ -410,6 +559,7 @@ impl Workflow for GeliGasDatenabrufWorkflow {
                         pid: Some(pid.as_u32()),
                         sender: Some(sender.as_str().to_owned()),
                         message_ref: Some(message_ref.as_str().to_owned()),
+                        document_id: Some(document_number),
                         location: Some(messlokation.as_str().to_owned()),
                         zeitspanne_von: Some(zeitspanne_von.to_string()),
                         zeitspanne_bis: Some(zeitspanne_bis.to_string()),
@@ -420,6 +570,73 @@ impl Workflow for GeliGasDatenabrufWorkflow {
                     vec![event],
                     vec![outbox],
                 ))
+            }
+            GeliGasDatenabrufCommand::IssueMasterData {
+                document,
+                sender,
+                receiver,
+                point,
+                message,
+            } => {
+                if !matches!(state, GeliGasDatenabrufState::New) {
+                    return Err(WorkflowError::invalid_state("New", state.label()));
+                }
+                let out = mako_engine::outbox::PendingOutbox::typed(
+                    receiver.as_str(),
+                    &mako_engine::payload::ReviewedOrderPayload(
+                        mako_engine::payload::InvoicPayload {
+                            sender: sender.to_string(),
+                            receiver: receiver.to_string(),
+                            nachricht: message,
+                        },
+                    ),
+                );
+                let event = GeliGasDatenabrufEvent::AnfrageGesendet {
+                    request: IssuedGasRequest::MasterData {
+                        document: document.clone(),
+                        recipient: receiver.clone(),
+                        point,
+                    },
+                    pid: Pruefidentifikator::const_new(17104),
+                    sender,
+                    receiver,
+                    message_ref: MessageRef::new(document),
+                };
+                Ok(WorkflowOutput::with_outbox(vec![event], vec![out]))
+            }
+            GeliGasDatenabrufCommand::ReceiveMasterData {
+                original,
+                issuer,
+                recipient,
+                points,
+                document,
+            } => {
+                let GeliGasDatenabrufState::AnfrageGesendet {
+                    sender,
+                    request:
+                        Some(IssuedGasRequest::MasterData {
+                            document: order,
+                            recipient: nb,
+                            point,
+                        }),
+                    ..
+                } = state
+                else {
+                    return Err(WorkflowError::rejected("no issued 17104"));
+                };
+                if order != &original
+                    || nb.as_str() != issuer
+                    || sender.as_str() != recipient
+                    || points.is_empty()
+                    || point
+                        .as_ref()
+                        .is_some_and(|p| points.as_slice() != [p.as_str()])
+                {
+                    return Err(WorkflowError::rejected(
+                        "55194 does not match the addressed 17104",
+                    ));
+                }
+                Ok(vec![GeliGasDatenabrufEvent::MasterDataDelivered { document }].into())
             }
             GeliGasDatenabrufCommand::ReceiveAnfrage {
                 pid,
@@ -453,8 +670,11 @@ impl Workflow for GeliGasDatenabrufWorkflow {
                         "expected a Gas Datenabruf ORDRSP rejection PID ({ORDRSP_ABLEHNUNG_PIDS:?}), got {pid}",
                     )));
                 }
-                if !matches!(state, GeliGasDatenabrufState::AnfrageGesendet { .. }) {
-                    return Ok(WorkflowOutput::events(vec![]));
+                if !matches!(state,GeliGasDatenabrufState::AnfrageGesendet{pid:order,request:Some(request),..} if matches!((order.as_u32(),pid.as_u32()), (17103,19103)|(17104,19104)) && request.recipient()==&sender)
+                {
+                    return Err(WorkflowError::rejected(
+                        "the ORDRSP does not answer an issued gas request",
+                    ));
                 }
                 Ok(vec![GeliGasDatenabrufEvent::AbgelehntErhalten {
                     pid,
@@ -463,14 +683,37 @@ impl Workflow for GeliGasDatenabrufWorkflow {
                 }]
                 .into())
             }
-            GeliGasDatenabrufCommand::NotifyDatenGeliefert => {
-                // Data was delivered via MSCONS — transition to DatenErhalten.
-                if matches!(state, GeliGasDatenabrufState::AnfrageGesendet { .. }) {
-                    Ok(vec![GeliGasDatenabrufEvent::DatenGeliefert].into())
-                } else {
-                    // Already resolved (Abgelehnt, DatenErhalten, DeadlineExpired) — no-op.
-                    Ok(WorkflowOutput::events(vec![]))
+            GeliGasDatenabrufCommand::ReceiveQuality {
+                original,
+                document,
+                issuer,
+                recipient,
+                readings,
+            } => {
+                let GeliGasDatenabrufState::AnfrageGesendet {
+                    pid,
+                    sender,
+                    request: Some(IssuedGasRequest::Quality(request)),
+                } = state
+                else {
+                    return Err(WorkflowError::rejected("no issued gas quality request"));
+                };
+                if pid.as_u32() != 17103
+                    || sender.as_str() != recipient
+                    || request.recipient.as_str() != issuer
+                    || request.document != original
+                    || !request.covers_period(&readings)
+                {
+                    return Err(WorkflowError::rejected(
+                        "gas quality data do not match the addressed request and measurement period",
+                    ));
                 }
+                Ok(vec![GeliGasDatenabrufEvent::QualityDelivered {
+                    original,
+                    document,
+                    readings,
+                }]
+                .into())
             }
             GeliGasDatenabrufCommand::TimeoutExpired { deadline_id, label } => {
                 if !window_open(&label, lapsed) {
@@ -500,6 +743,7 @@ mod tests {
                 pid: pid(17_103),
                 sender: MarktpartnerCode::new("9800000000004"),
                 receiver: MarktpartnerCode::new("9800000000011"),
+                document_number: "DOC-ORD-1".into(),
                 message_ref: MessageRef::new("ORD-1"),
                 messlokation: MeLo::new("DE00056266802AO6G56M11SN51G21M24S"),
                 zeitspanne_von: time::Date::from_calendar_date(2026, time::Month::October, 31)
@@ -519,6 +763,7 @@ mod tests {
                 pid: pid(17_103),
                 sender: MarktpartnerCode::new("9800000000004"),
                 receiver: MarktpartnerCode::new("9800000000011"),
+                document_number: "DOC-ORD-1".into(),
                 message_ref: MessageRef::new("ORD-1"),
                 messlokation: MeLo::new("DE00056266802AO6G56M11SN51G21M24S"),
                 zeitspanne_von: time::Date::from_calendar_date(2026, time::Month::October, 1)
@@ -583,6 +828,5 @@ mod tests {
                 message_ref: Some("ORD-2".to_owned()),
             })
         );
-        assert_eq!(GeliGasDatenabrufEvent::DatenGeliefert.verlauf(), None);
     }
 }

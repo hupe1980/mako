@@ -55,9 +55,9 @@ same MP-ID is refused (Allgemeine Festlegungen 6.1d Kap. 2.13) — the primary M
 Lieferant's Bilanzkreise per Sparte, the affiliated Lieferanten, the AS4 key
 material as paths, and where the other daemons run. The Rollen it offers are
 the type makod parses `[deployment] rollen` into
-(`mako_service::einrichtung::befragung::Rolle`), so every role makod loads —
+(`mako_service::setup::interview::Rolle`), so every role makod loads —
 `bkv-strom` among them — is one the interview names and the proposal keeps.
-From the answers `mako_service::einrichtung::vorschlag` proposes one file per
+From the answers `mako_service::setup::vorschlag` proposes one file per
 daemon:
 
 - every line marked against what the daemons report as loaded — new,

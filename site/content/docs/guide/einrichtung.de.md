@@ -5,7 +5,7 @@ weight = 4
 
 [extra]
 translated_from = "content/docs/guide/einrichtung.md"
-source_sha256 = "f525dceff003dcd5274c8bf8e67235927ba3a18f0d968dfd36834d581a18be3e"
+source_sha256 = "acaab13e0275ca4b916040e0301286349a525482777462c06851f259f9f45624"
 
 +++
 Jeder Daemon prüft seine eigene Konfiguration und meldet **jeden** Befund,
@@ -63,9 +63,9 @@ Festlegungen 6.1d Kap. 2.13) —, die primäre MP-ID, wo es mehrere
 gibt, die Bilanzkreise eines Lieferanten je Sparte, die verbundenen
 Lieferanten, das AS4-Schlüsselmaterial als Pfade und wo die anderen Daemons
 laufen. Die angebotenen Rollen sind der Typ, in den makod `[deployment] rollen`
-einliest (`mako_service::einrichtung::befragung::Rolle`). Jede Rolle, die makod
+einliest (`mako_service::setup::interview::Rolle`). Jede Rolle, die makod
 lädt — darunter `bkv-strom` —, nennt also auch die Befragung, und der Vorschlag
-behält sie. Aus den Antworten schlägt `mako_service::einrichtung::vorschlag`
+behält sie. Aus den Antworten schlägt `mako_service::setup::vorschlag`
 eine Datei je Daemon vor:
 
 - jede Zeile markiert gegen das, was die Daemons als geladen melden — neu,

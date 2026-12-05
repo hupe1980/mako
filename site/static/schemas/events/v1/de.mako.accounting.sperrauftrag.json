@@ -1,0 +1,43 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "malo_id": {
+      "type": "string"
+    },
+    "lf_mp_id": {
+      "type": "string"
+    },
+    "amount_due_ct": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "amount_eur": {
+      "type": "string"
+    },
+    "rechtsgrundlage": {
+      "type": "string"
+    },
+    "pid": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "process_id": {
+      "type": "string",
+      "format": "uuid"
+    }
+  },
+  "required": [
+    "malo_id",
+    "lf_mp_id",
+    "amount_due_ct",
+    "amount_eur",
+    "rechtsgrundlage",
+    "pid",
+    "process_id"
+  ],
+  "title": "SuspensionOrdered",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.accounting.sperrauftrag.json"
+}

@@ -7,7 +7,7 @@ use axum::{
     http::StatusCode,
     response::IntoResponse,
 };
-use energy_billing::RoundMoney;
+use billing::Rounding::HalfAwayFromZero;
 use mako_service::Json;
 use mako_service::oidc::Claims;
 use rust_decimal::Decimal;
@@ -487,27 +487,22 @@ pub(crate) fn rechnung_erstellt_ce(
     lf_mp_id: &str,
     rechnung: &serde_json::Value,
     is_correction: bool,
-) -> mako_service::CloudEvent {
-    mako_service::CloudEvent::new(
+) -> anyhow::Result<mako_service::CloudEvent> {
+    let rechnung: crate::events::InvoiceDocument = serde_json::from_value(rechnung.clone())?;
+    let schlussrechnung = !is_correction
+        && rechnung.rechnungstyp == Some(rubo4e::current::Rechnungstyp::Abschlussrechnung);
+    Ok(mako_service::CloudEvent::typed(
         mako_service::source("billingd", tenant),
-        mako_events::billing::RECHNUNG_ERSTELLT,
         malo_id,
-        serde_json::json!({
-            "record_id": record_id.to_string(),
-            "malo_id": malo_id,
-            "lf_mp_id": lf_mp_id,
-            "is_correction": is_correction,
-            // A Schlussrechnung (§ 40c Abs. 2 Satz 1 EnWG) owes a Guthaben back
-            // within two weeks (Abs. 3); accountingd raises its payout item from
-            // this flag. Read off the issued document, so the two cannot
-            // disagree; a Storno of one is not one.
-            "schlussrechnung": !is_correction
-                && rechnung.get("rechnungstyp").and_then(serde_json::Value::as_str)
-                    == Some("ABSCHLUSSRECHNUNG"),
-            "rechnung": rechnung
-        }),
-    )
-    .with_id(Uuid::new_v4().to_string())
+        &crate::events::InvoiceIssued {
+            record_id: record_id.to_string(),
+            malo_id,
+            lf_mp_id,
+            is_correction,
+            schlussrechnung,
+            rechnung,
+        },
+    )?)
 }
 
 #[cfg(test)]
@@ -523,7 +518,8 @@ mod rechnung_erstellt_tests {
             "9900357000004",
             &rechnung,
             is_correction,
-        );
+        )
+        .unwrap();
         serde_json::to_value(&ce).expect("serialises")["data"].clone()
     }
 
@@ -539,7 +535,8 @@ mod rechnung_erstellt_tests {
             "9900357000028",
             &serde_json::json!({}),
             false,
-        );
+        )
+        .unwrap();
         assert_eq!(event.source, "urn:mako:billingd:tenant:tenant-reference");
         assert_eq!(event.data["lf_mp_id"], "9900357000028");
     }

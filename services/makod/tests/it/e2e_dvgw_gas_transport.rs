@@ -126,6 +126,11 @@ UNZ+1+IC1'"
 
 /// NOMINT 4.6 §3.2 / NOMRES 4.7, sharing the business key that pairs them.
 fn nomination(carrier: &str, document: &str, pid: u32, gas_day: &str) -> String {
+    let forwarding = if pid == 70_034 {
+        "RFF+AGO:ORIGINAL01'DTM+9:201801042000:203'"
+    } else {
+        ""
+    };
     format!(
         "UNB+UNOA:3+{NB_MP}:502+{MGV_MP}:502+180104:2056+IC2'\
 UNH+1+{carrier}:D:07A:UN:DVGW17'\
@@ -133,7 +138,7 @@ BGM+{document}::332+NOMINT00052'\
 DTM+Z05:0:805'\
 DTM+137:201801042056:203'\
 DTM+Z01:{gas_day}:719'\
-RFF+Z13:{pid}'\
+RFF+Z13:{pid}'{forwarding}\
 NAD+MS+{NB_MP}::332'\
 NAD+MR+{MGV_MP}::332'\
 LIN+1'\
@@ -316,11 +321,21 @@ async fn every_registered_dvgw_pid_reaches_a_dispatch_arm() {
             ),
             dvgw_edi::DvgwMessageType::Nomint => (
                 "gabi-gas-nomination",
-                nomination("ORDERS", "01G", info.pid, GAS_DAY),
+                nomination(
+                    "ORDERS",
+                    dvgw_edi::DvgwDocument::for_pid(info.pid).unwrap().code(),
+                    info.pid,
+                    GAS_DAY,
+                ),
             ),
             dvgw_edi::DvgwMessageType::Nomres => (
                 "gabi-gas-nomination",
-                nomination("ORDRSP", "08G", info.pid, GAS_DAY),
+                nomination(
+                    "ORDRSP",
+                    dvgw_edi::DvgwDocument::for_pid(info.pid).unwrap().code(),
+                    info.pid,
+                    GAS_DAY,
+                ),
             ),
             // 70096 (RLM) is admitted for Zeiträume before 1.10.2015 only.
             dvgw_edi::DvgwMessageType::Ssqnot => (
@@ -445,6 +460,20 @@ async fn a_clearing_message_keys_on_its_clearingnummer() {
         clearing_key.to_string(),
         "a clearing correction must not merge into the stream it corrects"
     );
+}
+
+/// ALOCAT 5.11a ch. 3.3 p. 26 assigns these messages to an existing external case.
+#[tokio::test]
+async fn clearing_allocations_require_an_existing_clearing_case() {
+    for pid in [70_008, 70_009, 70_010, 70_018, 70_019, 70_020] {
+        let wire = alocat(pid, GAS_DAY, "CLR-A");
+        let result = dispatch(&wire, "gabi-gas-allocation", pid).await;
+        assert_eq!(
+            result.coverage_gap(),
+            Some(("gabi-gas-allocation", "clearing_case_evidence_required")),
+            "{pid}"
+        );
+    }
 }
 
 /// A Prüfidentifikator with no published Zuordnung is skipped loudly rather than
@@ -1197,4 +1226,183 @@ fn without_an_x5g_the_deadline_still_raises_the_notice() {
         out.outbox[0].message_type.as_ref(),
         "GabiFinalAllocationOverdue"
     );
+}
+
+/// NOMRES 4.7 ch. 3.3 pp. 24–27 identifies the deciding message by its own parties and positions.
+#[test]
+fn a_nomres_only_confirms_the_nomination_it_addresses() {
+    use mako_engine::{types::MessageRef, version::FormatVersion, workflow::Workflow as _};
+    use mako_gabi_gas::{GaBiGasNominationWorkflow as W, NominationCommand, NominationState};
+    let parse = |wire: &str| {
+        dvgw_edi::DvgwPlatform::default()
+            .parse(wire.as_bytes())
+            .unwrap()
+    };
+    let adapter = makod::adapters::gabi_gas_nomination_registry();
+    let fv = FormatVersion::new("FV2026-10-01");
+    for (request, request_type, response, response_type) in [
+        (70_030, "01G", 70_036, "08G"),
+        (70_031, "55G", 70_038, "20G"),
+        (70_032, "Y1G", 70_039, "Y2G"),
+        (70_033, "Y6G", 70_036, "08G"),
+    ] {
+        let wire = nomination_of("ORDERS", request_type, request, GAS_DAY, "100", None);
+        let parsed = parse(&wire);
+        let NominationCommand::ReceiveNomint {
+            gas_day, positions, ..
+        } = adapter.dispatch(&parsed, &fv).unwrap()
+        else {
+            panic!("expected a NOMINT")
+        };
+        let filed = W::handle(
+            &NominationState::New,
+            NominationCommand::SendNomination {
+                pruefidentifikator: request,
+                sender_eic: NB_MP.into(),
+                receiver_eic: MGV_MP.into(),
+                gas_day,
+                nomination_ref: MessageRef::new("NOM001"),
+                positions,
+            },
+        )
+        .unwrap();
+        let state = filed.events.iter().fold(NominationState::New, W::apply);
+        let reply = nomres_two_sided(response, GAS_DAY, "75", "100")
+            .replace("08G::332", &format!("{response_type}::332"));
+        let decide = |wire: &str| W::handle(&state, adapter.dispatch(&parse(wire), &fv).unwrap());
+        for wrong in [
+            reply.replace(MGV_MP, NB_MP),
+            reply.replace(NB_MP, MGV_MP),
+            reply.replace(GAS_DAY, GAS_DAY_2),
+            reply.replace("BK-CODE-2", "OTHER"),
+            reply.replace("ABCD1234", "OTHER"),
+        ] {
+            assert!(decide(&wrong).is_err(), "{request}/{response}: {wrong}");
+        }
+        let wrong = if response == 70_039 {
+            reply
+                .replace("70039", "70038")
+                .replace("Y2G::332", "20G::332")
+        } else {
+            reply
+                .replace(&response.to_string(), "70039")
+                .replace(&format!("{response_type}::332"), "Y2G::332")
+        };
+        assert!(decide(&wrong).is_err(), "{request}: wrong type");
+        assert!(decide(&reply).is_ok(), "{request}/{response}");
+    }
+}
+
+/// Only a filed BKV nomination can receive a deciding NOMRES.
+#[tokio::test]
+async fn the_filed_nomint_is_the_one_the_nomres_confirms() {
+    use mako_engine::{envelope::Akteur, outbox::OutboxStore as _};
+    use makod::commands_api::{DispatchOutcome, dispatch_command};
+    for (request, response, document) in [
+        (70030, 70036, "08G"),
+        (70031, 70038, "20G"),
+        (70032, 70039, "Y2G"),
+        (70033, 70036, "08G"),
+    ] {
+        let (state, dispatcher) = super::e2e_mabis_listen::state_for(NB_MP, "BKV").await;
+        let payload = serde_json::json!({"pruefidentifikator":request,"gastag":"2018-01-01","empfaenger":MGV_MP,"nomination_ref":"NOM001","positionen":[{"ort":"ABCD1234","richtung":"Z02","bilanzkreis_intern":"BK-CODE-1","bilanzkreis_extern":"BK-CODE-2","mengen":[{"von":"2018-01-01T05:00:00Z","bis":"2018-01-02T05:00:00Z","kwh_pro_h":"100"}]}]});
+        let DispatchOutcome::Spawned { process_id } =
+            dispatch_command(&state, Akteur::System, "gabi.nominierung.senden", &payload)
+                .await
+                .expect("issue nomination")
+        else {
+            panic!("expected a new filing");
+        };
+        let pending = state.store.pending_now(10).await.unwrap();
+        let actual =
+            makod::edifact_renderer::render_to_wire_bytes(&pending[0], &state.parties).unwrap();
+        let original = dvgw_edi::DvgwPlatform::default()
+            .parse(&actual.bytes)
+            .unwrap();
+        assert_eq!(original.pruefidentifikator.unwrap().as_u32(), request);
+        let (responder, incoming) = super::e2e_mabis_listen::state_for(MGV_MP, "MGV").await;
+        let received = incoming
+            .dispatch_dvgw(
+                &original,
+                "gabi-gas-nomination",
+                request,
+                time::OffsetDateTime::now_utc(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(received, IngestOutcome::Spawned { .. }),
+            "{received:?}"
+        );
+        let mut answer = serde_json::json!({"pruefidentifikator":response,"gastag":"2018-01-01","positionen":payload["positionen"],"nomres_ref":"REVIEWED1","entscheidung":"bestaetigt","nomination_sender":"9800001000003"});
+        assert!(
+            dispatch_command(
+                &responder,
+                Akteur::System,
+                "gabi.nominierung.beantworten",
+                &answer
+            )
+            .await
+            .is_err()
+        );
+        answer["nomination_sender"] = NB_MP.into();
+        let decision = dispatch_command(
+            &responder,
+            Akteur::System,
+            "gabi.nominierung.beantworten",
+            &answer,
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(decision, DispatchOutcome::Dispatched { .. }),
+            "{decision:?}"
+        );
+        let issued = responder
+            .store
+            .pending_now(20)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|m| m.message_type.as_ref() == "NOMRES")
+            .expect("NOMRES committed");
+        let rendered =
+            makod::edifact_renderer::render_to_wire_bytes(&issued, &responder.parties).unwrap();
+        let message = dvgw_edi::DvgwPlatform::default()
+            .parse(&rendered.bytes)
+            .unwrap();
+        assert_eq!(message.pruefidentifikator.unwrap().as_u32(), response);
+        let wire = nomres_two_sided(response, GAS_DAY, "75", "100")
+            .replace("08G::332", &format!("{document}::332"));
+        let decide = async |raw: String| {
+            let msg = dvgw_edi::DvgwPlatform::default()
+                .parse(raw.as_bytes())
+                .unwrap();
+            dispatcher
+                .dispatch_dvgw(
+                    &msg,
+                    "gabi-gas-nomination",
+                    response,
+                    time::OffsetDateTime::now_utc(),
+                    None,
+                )
+                .await
+        };
+        for wrong in [
+            wire.replace(MGV_MP, "9800001000003"),
+            wire.replace(NB_MP, "9800001000003"),
+            wire.replace("BK-CODE-2", "OTHER"),
+        ] {
+            assert!(!matches!(
+                decide(wrong).await,
+                Ok(IngestOutcome::Dispatched { .. })
+            ));
+        }
+        let actual = decide(wire).await;
+        assert!(
+            matches!(actual,Ok(IngestOutcome::Dispatched{process_id:id,..}) if id==process_id),
+            "{request}: {actual:?}"
+        );
+    }
 }

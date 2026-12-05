@@ -30,6 +30,8 @@ tracing = []
 slatedb = ["dep:slatedb"]
 
 [dependencies]
+hex.workspace = true
+sha2 = { version = "0.11", default-features = false }
 mako-fristen = { workspace = true }
 serde      = { workspace = true }
 serde_json = { workspace = true }

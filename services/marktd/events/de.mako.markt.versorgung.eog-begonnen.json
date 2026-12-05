@@ -1,0 +1,53 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "malo_id": {
+      "type": "string"
+    },
+    "gv_mp_id": {
+      "type": "string"
+    },
+    "nb_mp_id": {
+      "type": "string"
+    },
+    "sparte": {
+      "type": "string"
+    },
+    "eog_art": {
+      "type": "string"
+    },
+    "eog_seit": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date"
+    },
+    "bilanzkreis": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "haushaltskunde": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "malo_id",
+    "gv_mp_id",
+    "nb_mp_id",
+    "sparte",
+    "eog_art",
+    "eog_seit",
+    "bilanzkreis",
+    "haushaltskunde"
+  ],
+  "title": "EogStarted",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.markt.versorgung.eog-begonnen.json"
+}

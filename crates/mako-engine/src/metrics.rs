@@ -63,8 +63,10 @@ pub enum ProcessOutcome {
     Rejected,
     /// The process timed out before a response arrived (24h / 5 WD / 10 WD).
     Timeout,
-    /// The process was cancelled by the originating ERP before completion.
+    /// The originating party withdrew the process.
     Cancelled,
+    /// A permanent process failure.
+    Failed,
 }
 
 impl ProcessOutcome {
@@ -76,6 +78,7 @@ impl ProcessOutcome {
             Self::Rejected => "rejected",
             Self::Timeout => "timeout",
             Self::Cancelled => "cancelled",
+            Self::Failed => "failed",
         }
     }
 
@@ -85,6 +88,7 @@ impl ProcessOutcome {
         Self::Rejected,
         Self::Timeout,
         Self::Cancelled,
+        Self::Failed,
     ];
 }
 

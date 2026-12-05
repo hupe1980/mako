@@ -411,125 +411,10 @@ impl Negativpreis {
 
 // ── CloudEvent emission ───────────────────────────────────────────────────────
 
-/// Build a settlement CloudEvent for the transactional outbox.
-///
-/// Returns `Some(CloudEvent)` when the ERP webhook is configured (the event must
-/// then be `enqueue`d **inside the same transaction as the settlement write**, so
-/// it commits atomically and a background [`mako_service::outbox::OutboxWorker`]
-/// delivers it at-least-once). Returns `None` when no webhook is configured, so
-/// the caller skips the enqueue entirely.
-///
-/// CE types emitted:
-/// - `de.mako.eeg.verguetung.berechnet` — VERGUETUNG, MIETERSTROM, POST_EEG_SPOT,
-///   EIGENVERBRAUCH, KWKG_ZUSCHLAG, FLEXIBILITAET
-/// - `de.mako.eeg.marktpraemie.berechnet` — DIREKTVERMARKTUNG, AUSSCHREIBUNG
-///
-/// `bank_iban`, `bank_bic`, `zahlungsempfaenger` and
-/// `zahlungsempfaenger_anschrift` are the operator's payee as registered, so
-/// `accountingd` can generate a SEPA Credit Transfer pain.001 without a
-/// secondary DB lookup.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is a separate input of this operation; a parameter struct would exist for this one call"
-)]
-#[must_use]
-pub fn build_settlement_ce(
-    cfg: &EinsdConfig,
-    ce_type: &str,
-    tr_id: &str,
-    malo_id: &str,
-    result: &crate::pg::SettleResult,
-    year: i16,
-    month: i16,
-    bank_iban: Option<&str>,
-    bank_bic: Option<&str>,
-    zahlungsempfaenger: Option<&str>,
-    zahlungsempfaenger_anschrift: Option<&crate::pg_einspeiser::Anschrift>,
-) -> Option<mako_service::CloudEvent> {
-    // Gate on webhook configuration — no ERP endpoint means nothing to enqueue.
-    cfg.erp_webhook_url.as_deref()?;
-    let ce_id = uuid::Uuid::new_v4();
-
-    let ce = mako_service::CloudEvent::new(
-        mako_service::source("einsd", &cfg.tenant),
-        ce_type,
-        tr_id,
-        serde_json::json!({
-            // The receipt chain is the period — `tr_id`, `billing_year`,
-            // `billing_month` — and every receipt in it states the period's
-            // whole amount. accountingd pays and books the difference to what
-            // the chain already holds, in `ketten_folge` order, so a
-            // correction is never paid in full a second time.
-            "receipt_id": result.id,
-            "ketten_folge": result.ketten_folge,
-            "korrektur_von": result.korrektur_von,
-            "tr_id": tr_id,
-            "malo_id": malo_id,
-            "billing_year": year,
-            "billing_month": month,
-            "settlement_model": result.settlement_model,
-            "einspeisemenge_kwh": result.einspeisemenge_kwh,
-            "settlement_eur": result.settlement_eur,
-            "status": result.status,
-            // §14 UStG Gutschrift document facts — the settlement_eur is the net;
-            // downstream (accountingd) books the net credit but now references the
-            // issued document (number + USt + brutto), not just an amount.
-            "gutschrift_nummer": result.gutschrift_nummer,
-            "gutschrift_steuer_eur": result.gutschrift_steuer_eur,
-            "gutschrift_brutto_eur": result.gutschrift_brutto_eur,
-            // Bank routing fields — enables accountingd SCT Inst auto-payout
-            // without a secondary DB lookup. Absent for EIGENVERBRAUCH (no payout).
-            "bank_iban": bank_iban,
-            "bank_bic": bank_bic,
-            "zahlungsempfaenger": zahlungsempfaenger,
-            // The payee's structured `PstlAdr` (`town`, `country`, `street`,
-            // `building_number`, `post_code`, `country_subdivision`) —
-            // accountingd's `Cdtr/PstlAdr`. Null where none is registered.
-            "zahlungsempfaenger_anschrift": zahlungsempfaenger_anschrift,
-            // §52 Abs. 2 — the **cumulative** claim against the operator, not
-            // this month's increment: §52 charges per Kilowatt and Kalendermonat,
-            // so the figure grows while the breach subsists and a later receipt
-            // supersedes an earlier one. Named for that, because a consumer that
-            // sums twelve monthly events would charge the year twelve times over.
-            //
-            // Never netted into `settlement_eur`: the receipt and its Gutschrift
-            // state the whole § 19 Abs. 1 claim, and an elected set-off travels
-            // beside it as `sect52.aufgerechnet_eur`, which accountingd records
-            // as the Aufrechnung that pays that much of the claim.
-            "pflichtzahlung_kumuliert_eur": result.pflichtzahlung_kumuliert_eur,
-            // § 52 — what this month adds to that claim (`monat_eur`, negative
-            // where an Abs. 3 cure reduces it), the part set off against this
-            // receipt's § 19 Abs. 1 claim under `[policy] sect52_aufrechnung`
-            // (`aufgerechnet_eur`, Abs. 6 Satz 2) and the part owed apart from
-            // the payout (`rest_eur`, Abs. 6 Satz 1). Null where no claim runs.
-            "sect52": result.sect52,
-        }),
-    )
-    .with_id(ce_id.to_string());
-
-    Some(ce)
-}
-
-/// Enqueue the settlement ERP CloudEvent into the transactional outbox — the one
-/// place that decides the event **type** and the emission **gate**.
-///
-/// accountingd dispatches on the exact CE type, crediting the Massenkontokorrent
-/// and issuing the pain.001 payout for `de.mako.eeg.verguetung.berechnet` and
-/// `de.mako.eeg.marktpraemie.berechnet`. The REST and MCP settle paths both call this
-/// so neither can drift to a type accountingd ignores (a dead-letter payout).
-///
-/// The gate is a **decided** period ([`crate::pg::SETTLED_STATUSES`]), not a
-/// `calculated` one: accountingd keeps the last amount it was told for the
-/// period, so a re-settle or correction ending at `kein_anspruch`,
-/// `foerderung_beendet`, `sanctioned` or `jahreskontingent_erschoepft` has to
-/// reach it — at zero, or at the § 52 EEG 2021 reduced amount — or the earlier
-/// amount stays paid and is never claimed back. A run that decided nothing
-/// (`no_data`, `price_missing`, `fassung_nicht_tabelliert`) or held the payment
-/// (`gehalten`) states no amount, so it announces none.
+/// Enqueue a decided period's whole credit so accountingd can settle the difference in receipt order.
 ///
 /// # Errors
-/// Propagates the outbox insert error so the caller can roll back the
-/// settlement; refuses a decided receipt without an amount.
+/// A decided period without an amount, serialization failure or an outbox write failure.
 pub async fn enqueue_settlement_ce(
     tx: &mut sqlx::PgConnection,
     cfg: &EinsdConfig,
@@ -539,40 +424,57 @@ pub async fn enqueue_settlement_ce(
     year: i16,
     month: i16,
 ) -> anyhow::Result<()> {
-    if !crate::pg::SETTLED_STATUSES.contains(&result.status.as_str()) {
+    if result.payout_hold_reason.is_some()
+        || !crate::pg::SETTLED_STATUSES.contains(&result.status.as_str())
+    {
         return Ok(());
     }
-    if result.settlement_eur.is_none() {
-        anyhow::bail!(
-            "Anlage {}: receipt {} is {} but states no settlement_eur — a decided period \
-             without an amount cannot be announced",
-            result.tr_id,
-            result.id,
-            result.status
-        );
+    let settlement_eur = result.settlement_eur.ok_or_else(|| anyhow::anyhow!(
+        "Anlage {}: receipt {} is {} but states no settlement_eur — a decided period without an amount cannot be announced",
+        result.tr_id, result.id, result.status
+    ))?;
+    crate::rated_charges::record(tx, &cfg.tenant, anlage, einspeiser, result, settlement_eur)
+        .await?;
+    if cfg.erp_webhook_url.is_none() {
+        return Ok(());
     }
-    // de.mako.eeg.marktpraemie.berechnet — the gleitende/wettbewerbliche Marktprämie
-    // de.mako.eeg.verguetung.berechnet   — everything else (FiT, Mieterstrom, Post-EEG, Flex, KWKG)
-    let ce_type = if crate::models::ist_marktpraemie(&anlage.settlement_model) {
-        mako_events::eeg::MARKTPRAEMIE_BERECHNET
-    } else {
-        mako_events::eeg::VERGUETUNG_BERECHNET
+    let payload = crate::events::FeedInSettlement {
+        receipt_id: result.id,
+        ketten_folge: result.ketten_folge,
+        korrektur_von: result.korrektur_von,
+        tr_id: &result.tr_id,
+        malo_id: &anlage.malo_id,
+        billing_year: year,
+        billing_month: month,
+        settlement_model: &result.settlement_model,
+        einspeisemenge_kwh: result.einspeisemenge_kwh,
+        settlement_eur,
+        status: &result.status,
+        gutschrift_nummer: result.gutschrift_nummer.as_deref(),
+        gutschrift_steuer_eur: result.gutschrift_steuer_eur,
+        gutschrift_brutto_eur: result.gutschrift_brutto_eur,
+        bank_iban: einspeiser.bank_iban.as_deref(),
+        bank_bic: einspeiser.bank_bic.as_deref(),
+        zahlungsempfaenger: einspeiser.zahlungsempfaenger.as_deref(),
+        zahlungsempfaenger_anschrift: einspeiser.zahlungsempfaenger_anschrift.as_ref(),
+        pflichtzahlung_kumuliert_eur: result.pflichtzahlung_kumuliert_eur,
+        sect52: result.sect52,
     };
-    if let Some(ce) = build_settlement_ce(
-        cfg,
-        ce_type,
-        &result.tr_id,
-        &anlage.malo_id,
-        result,
-        year,
-        month,
-        einspeiser.bank_iban.as_deref(),
-        einspeiser.bank_bic.as_deref(),
-        einspeiser.zahlungsempfaenger.as_deref(),
-        einspeiser.zahlungsempfaenger_anschrift.as_ref(),
-    ) {
-        mako_service::outbox::enqueue(tx, &ce).await?;
-    }
+    let source = mako_service::source("einsd", &cfg.tenant);
+    let ce = if crate::models::ist_marktpraemie(&result.settlement_model) {
+        mako_service::CloudEvent::typed(
+            source,
+            &result.tr_id,
+            &crate::events::MarketPremium(payload),
+        )?
+    } else {
+        mako_service::CloudEvent::typed(
+            source,
+            &result.tr_id,
+            &crate::events::FeedInTariff(payload),
+        )?
+    };
+    mako_service::outbox::enqueue(tx, &ce).await?;
     Ok(())
 }
 
@@ -591,17 +493,17 @@ pub async fn enqueue_foerderung_alert_ce(
     foerderendedatum: time::Date,
     days_remaining: i64,
 ) -> Result<(), sqlx::Error> {
-    let ce = mako_service::CloudEvent::new(
+    let ce = mako_service::CloudEvent::typed(
         mako_service::source("einsd", &cfg.tenant),
-        mako_events::eeg::ANLAGE_FOERDERUNG_AUSLAUFEND,
         tr_id,
-        serde_json::json!({
-            "tr_id": tr_id,
-            "malo_id": malo_id,
-            "foerderendedatum": foerderendedatum.to_string(),
-            "days_remaining": days_remaining,
-        }),
-    );
+        &crate::events::SupportExpiring {
+            tr_id: tr_id.to_string(),
+            malo_id: malo_id.to_string(),
+            foerderendedatum: foerderendedatum.to_string(),
+            days_remaining,
+        },
+    )
+    .map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
     mako_service::outbox::enqueue(conn, &ce).await
 }
 
@@ -622,16 +524,16 @@ pub async fn enqueue_batch_due_ce(
     billing_month: i16,
     unsettled_count: usize,
 ) -> Result<(), sqlx::Error> {
-    let ce = mako_service::CloudEvent::new(
+    let ce = mako_service::CloudEvent::typed(
         mako_service::source("einsd", &cfg.tenant),
-        mako_events::eeg::SETTLEMENT_BATCH_DUE,
         format!("{billing_year:04}-{billing_month:02}"),
-        serde_json::json!({
-            "billing_year": billing_year,
-            "billing_month": billing_month,
-            "unsettled_plants": unsettled_count,
-        }),
-    );
+        &crate::events::BatchDue {
+            billing_year,
+            billing_month,
+            unsettled_plants: unsettled_count,
+        },
+    )
+    .map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
     let mut tx = pool.begin().await?;
     mako_service::outbox::enqueue(&mut tx, &ce).await?;
     tx.commit().await
@@ -1769,16 +1671,18 @@ pub async fn post_mastr_registrierung(
     // Enqueue the release signal in the same transaction (skipped when no ERP
     // endpoint is configured — nothing to deliver).
     if cfg.erp_webhook_url.is_some() {
-        let ce = mako_service::CloudEvent::new(
+        let ce = match mako_service::CloudEvent::typed(
             mako_service::source("einsd", &cfg.tenant),
-            mako_events::eeg::ANLAGE_MASTR_REGISTRIERT,
             tr_id.clone(),
-            serde_json::json!({
-                "tr_id": tr_id,
-                "mastr_nummer": req.mastr_nummer,
-                "mastr_datum": mastr_datum.to_string(),
-            }),
-        );
+            &crate::events::PlantRegistered {
+                tr_id: tr_id.to_string(),
+                mastr_nummer: req.mastr_nummer.to_string(),
+                mastr_datum: mastr_datum.to_string(),
+            },
+        ) {
+            Ok(event) => event,
+            Err(error) => return ApiError::internal(error).into_response(),
+        };
         if let Err(e) = mako_service::outbox::enqueue(&mut tx, &ce).await {
             tracing::error!(tr_id, error = %e, "einsd: MaStR registriert outbox enqueue failed");
             return ApiError::internal(e).into_response();
@@ -1985,6 +1889,12 @@ pub async fn post_batch_settle(
 
         while let Some(join_result) = join_set.join_next().await {
             match join_result {
+                Ok((_, _, Ok(result))) if result.payout_hold_reason.is_some() => {
+                    gehalten += 1;
+                    if results.len() < 100 {
+                        results.push(serde_json::json!({"tr_id":result.tr_id,"status":result.status,"payout_hold_reason":result.payout_hold_reason}));
+                    }
+                }
                 Ok((_tr_id, _model, Ok(result))) => match result.status.as_str() {
                     "calculated" | "foerderung_beendet" => {
                         settled += 1;
@@ -2319,7 +2229,11 @@ pub async fn post_switch_veraeusserungsform(
             // ── §21c EEG 2023: notify the NB of the switch by end of the calendar
             // month. de.mako.eeg.veraeusserungsform.gewechselt is enqueued in this tx and
             // the OutboxWorker forwards it to the GPKE handler (makod PID 55022/55023).
-            let ce = build_veraeusserungsform_ce(&cfg, &tr_id, new_model, &req.effective_date);
+            let ce = match build_veraeusserungsform_ce(&cfg, &tr_id, new_model, &req.effective_date)
+            {
+                Ok(event) => event,
+                Err(error) => return ApiError::internal(error).into_response(),
+            };
             let notification_sent = ce.is_some();
             if let Some(ce) = &ce {
                 if let Err(e) = mako_service::outbox::enqueue(&mut tx, ce).await {
@@ -2423,30 +2337,31 @@ pub fn fruehester_wechseltermin(heute: time::Date) -> Option<time::Date> {
 /// and its §21c notification commit atomically. The ERP webhook is expected to
 /// forward this to the GPKE process handler (makod, PID 55022 Wechsel Marktrollen /
 /// PID 55023 Wechselbestätigung).
-#[must_use]
+#[must_use = "enqueue the event when the marketing model changes"]
 fn build_veraeusserungsform_ce(
     cfg: &EinsdConfig,
     tr_id: &str,
     new_model: &str,
     effective_date: &str,
-) -> Option<mako_service::CloudEvent> {
-    cfg.erp_webhook_url.as_deref()?;
+) -> Result<Option<mako_service::CloudEvent>, serde_json::Error> {
+    if cfg.erp_webhook_url.is_none() {
+        return Ok(None);
+    }
     let ce_id = uuid::Uuid::new_v4();
-    let ce = mako_service::CloudEvent::new(
+    let ce = mako_service::CloudEvent::typed(
         mako_service::source("einsd", &cfg.tenant),
-        mako_events::eeg::VERAEUSSERUNGSFORM_GEWECHSELT,
         tr_id,
-        serde_json::json!({
-            "tr_id": tr_id,
-            "new_model": new_model,
-            "effective_date": effective_date,
-            "legal_basis": "§21c Abs. 1 EEG 2023",
-            "frist": "vor Beginn des dem Wechsel vorangegangenen Kalendermonats"
-        }),
-    )
+        &crate::events::SaleModelChanged {
+            tr_id: tr_id.to_string(),
+            new_model: new_model.to_string(),
+            effective_date: effective_date.to_string(),
+            legal_basis: "§21c Abs. 1 EEG 2023".to_string(),
+            frist: "vor Beginn des dem Wechsel vorangegangenen Kalendermonats".to_string(),
+        },
+    )?
     .with_id(ce_id.to_string());
 
-    Some(ce)
+    Ok(Some(ce))
 }
 
 // ── § 147 AO / GoBD — Correction Settlement ───────────────────────────────────────

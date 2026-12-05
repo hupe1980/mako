@@ -33,6 +33,12 @@ export function DeadLettersView() {
   const rows = q.data?.dead_letters ?? [];
   const d = t.deadLetters;
 
+  function reason(code: string | null | undefined) {
+    return code && Object.hasOwn(d.reasons, code)
+      ? d.reasons[code as keyof typeof d.reasons]
+      : undefined;
+  }
+
   const spalten: Spalte<Zeile>[] = [
     {
       id: "zeitpunkt",
@@ -45,13 +51,18 @@ export function DeadLettersView() {
       titel: d.spalteWas,
       rowHeader: true,
       className: "text-body text-text",
-      zelle: (z) => z.reason_detail,
+      zelle: (z) => reason(z.reason_code) ?? reason(z.reason_label) ?? d.unknown,
     },
     {
-      id: "kategorie",
-      titel: d.spalteKategorie,
-      className: "font-mono text-text-2",
-      zelle: (z) => z.reason_label,
+      id: "details",
+      titel: d.details,
+      zelle: (z) => (
+        <details className="text-caption text-text-2">
+          <summary className="focus-ring w-fit cursor-pointer">{d.details}</summary>
+          <p className="break-words">{z.reason_detail}</p>
+          <code>{z.reason_code ?? z.reason_label}</code>
+        </details>
+      ),
     },
   ];
 

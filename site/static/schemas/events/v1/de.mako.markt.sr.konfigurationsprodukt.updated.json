@@ -1,0 +1,27 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "sr_id": {
+      "type": "string"
+    },
+    "count": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "deleted_produktcode": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "sr_id",
+    "count"
+  ],
+  "title": "ResourceProductsUpdated",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.markt.sr.konfigurationsprodukt.updated.json"
+}

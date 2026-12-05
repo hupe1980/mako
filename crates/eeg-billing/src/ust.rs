@@ -39,7 +39,8 @@
 //!
 //! All other operators (whose turnover exceeds the §19 Umsatzgrenze, commercial
 //! operators, operators who opted into regular taxation) apply standard USt at
-//! **19 %** on the Einspeisevergütung / Marktprämie. The Netzbetreiber pays the
+//! **19 %** on the taxable electricity purchase. Market premiums are genuine grants
+//! outside the scope of VAT (BMF UStAE 2.5 Abs. 18, p. 55). The Netzbetreiber pays the
 //! gross amount (Netto + USt) and deducts the input tax.
 //!
 //! ## Usage in billing documents

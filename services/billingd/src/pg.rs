@@ -5,7 +5,7 @@
 )]
 
 use anyhow::Context as _;
-use energy_billing::RoundMoney;
+use billing::Rounding::HalfAwayFromZero;
 use rust_decimal::Decimal;
 use serde::Serialize;
 use sqlx::{PgPool, Row};
@@ -1002,8 +1002,8 @@ pub async fn check_billing_anomaly(
         lf_mp_id: lf_mp_id.to_owned(),
         latest_record_id: Some(latest_id),
         latest_brutto_eur: Some(latest),
-        rolling_avg_brutto_eur: Some(avg.round_kfm(2)),
-        deviation_pct: Some(deviation_pct.round_kfm(2)),
+        rolling_avg_brutto_eur: Some(HalfAwayFromZero.round(avg, 2)),
+        deviation_pct: Some(HalfAwayFromZero.round(deviation_pct, 2)),
         is_anomaly,
         sample_count: prior.len() as i64,
         threshold_pct: threshold,
@@ -1051,8 +1051,9 @@ pub async fn billing_summary(
     let records: i64 = row.try_get("records")?;
     // The stored columns are NUMERIC(16,5) — the scale the engine needs for
     // unit prices. A summary reports money, so it reports cents.
-    let total_brutto: Decimal = row.try_get::<Decimal, _>("total_brutto")?.round_kfm(2);
-    let total_netto: Decimal = row.try_get::<Decimal, _>("total_netto")?.round_kfm(2);
+    let total_brutto: Decimal =
+        HalfAwayFromZero.round(row.try_get::<Decimal, _>("total_brutto")?, 2);
+    let total_netto: Decimal = HalfAwayFromZero.round(row.try_get::<Decimal, _>("total_netto")?, 2);
     let billed_days: i64 = row.try_get("billed_days")?;
 
     // Per *month of supply*, not per record: a portfolio of annual invoices and
@@ -1060,7 +1061,10 @@ pub async fn billing_summary(
     // said "monthly" either way.
     const DAYS_PER_MONTH: i64 = 30;
     let avg_monthly = (billed_days > 0).then(|| {
-        (total_brutto / Decimal::from(billed_days) * Decimal::from(DAYS_PER_MONTH)).round_kfm(2)
+        HalfAwayFromZero.round(
+            total_brutto / Decimal::from(billed_days) * Decimal::from(DAYS_PER_MONTH),
+            2,
+        )
     });
 
     let cats = sqlx::query(
@@ -1090,7 +1094,7 @@ pub async fn billing_summary(
             Ok::<_, sqlx::Error>(serde_json::json!({
                 "category": r.try_get::<String, _>("category")?,
                 "records": r.try_get::<i64, _>("records")?,
-                "total_brutto_eur": r.try_get::<Decimal, _>("total_brutto")?.round_kfm(2).to_string(),
+                "total_brutto_eur": HalfAwayFromZero.round(r.try_get::<Decimal, _>("total_brutto")?, 2).to_string(),
             }))
         })
         .collect::<Result<_, _>>()?;
@@ -1679,7 +1683,7 @@ pub async fn risk_context(
     .context("risk estimated count")?;
 
     Ok(crate::risk::RiskContext {
-        rolling_avg_brutto_eur: rolling.map(|d| d.round_kfm(2)),
+        rolling_avg_brutto_eur: rolling.map(|d| HalfAwayFromZero.round(d, 2)),
         prev_period_to,
         recent_estimated_count,
     })

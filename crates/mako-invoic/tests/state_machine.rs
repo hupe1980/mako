@@ -41,7 +41,7 @@ impl InvoicFamily for BothRoles {
     ];
     const INVOIC_PIDS: &'static [u32] = &[31002, 31009];
     const SENDS_INVOIC: bool = true;
-    const ANSWERS_COMDIS: bool = true;
+    const CORRECTNESS_INVOICE_PIDS: &'static [u32] = &[31002, 31009];
 }
 
 /// A family that only ever receives invoices — the GaBi Gas shape.
@@ -52,18 +52,18 @@ impl InvoicFamily for PayerOnly {
     const DEADLINE_LABEL: &'static str = "test-payer-deadline";
     const INVOIC_PIDS: &'static [u32] = &[31010];
     const SENDS_INVOIC: bool = false;
-    const ANSWERS_COMDIS: bool = true;
+    const CORRECTNESS_INVOICE_PIDS: &'static [u32] = &[];
 }
 
-/// A family with no COMDIS leg — the GeLi Gas shape.
+/// A family with no correctness round.
 struct NoComdis;
 
 impl InvoicFamily for NoComdis {
     const WORKFLOW_NAME: &'static str = "test-no-comdis";
     const DEADLINE_LABEL: &'static str = "test-no-comdis-deadline";
-    const INVOIC_PIDS: &'static [u32] = &[31011];
+    const INVOIC_PIDS: &'static [u32] = &[31005];
     const SENDS_INVOIC: bool = true;
-    const ANSWERS_COMDIS: bool = false;
+    const CORRECTNESS_INVOICE_PIDS: &'static [u32] = &[];
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -86,6 +86,14 @@ fn payer() -> MarktpartnerCode {
 
 fn pid(p: u32) -> Pruefidentifikator {
     Pruefidentifikator::new(p).unwrap()
+}
+
+fn original_invoice() -> mako_invoic::InvoiceParties {
+    mako_invoic::InvoiceParties {
+        sender: issuer(),
+        recipient: payer(),
+        invoice_ref: MessageRef::new("INV-2026-001"),
+    }
 }
 
 fn receive(p: u32, validation_passed: bool) -> InvoicCommand {
@@ -424,7 +432,7 @@ async fn a_comdis_announces_the_second_round() {
     let ran = p
         .run(
             InvoicCommand::ReceiveComdis {
-                original: None,
+                original: original_invoice(),
                 comdis_ref: MessageRef::new("COMDIS-1"),
             },
             RunOptions::system(),
@@ -472,7 +480,7 @@ async fn a_comdis_reopens_the_answer_for_a_second_round() {
     // The issuer insists.
     p.run(
         InvoicCommand::ReceiveComdis {
-            original: None,
+            original: original_invoice(),
             comdis_ref: MessageRef::new("COMDIS-1"),
         },
         RunOptions::system(),
@@ -522,7 +530,7 @@ async fn the_second_round_may_refuse_again() {
     .unwrap();
     p.run(
         InvoicCommand::ReceiveComdis {
-            original: None,
+            original: original_invoice(),
             comdis_ref: MessageRef::new("COMDIS-1"),
         },
         RunOptions::system(),
@@ -559,6 +567,18 @@ async fn the_second_round_may_refuse_again() {
     // this is a second round.
     assert_eq!(abweisung.payload["antwort_codeliste"], "E_0266");
     assert_eq!(abweisung.payload["antwort_code"], "A25");
+    assert!(
+        p.run(
+            InvoicCommand::ReceiveComdis {
+                original: original_invoice(),
+                comdis_ref: MessageRef::new("COMDIS-2"),
+            },
+            RunOptions::system()
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(p.state().await.unwrap().label(), "Disputed");
 }
 
 #[tokio::test]
@@ -719,13 +739,13 @@ async fn a_payer_only_family_refuses_the_issuer_leg() {
 #[tokio::test]
 async fn a_family_without_comdis_refuses_one() {
     let p = process::<NoComdis>();
-    p.run(receive(31011, true), RunOptions::system())
+    p.run(receive(31005, true), RunOptions::system())
         .await
         .unwrap();
     let err = p
         .run(
             InvoicCommand::ReceiveComdis {
-                original: None,
+                original: original_invoice(),
                 comdis_ref: MessageRef::new("COM-1"),
             },
             RunOptions::system(),
@@ -733,24 +753,6 @@ async fn a_family_without_comdis_refuses_one() {
         .await
         .expect_err("this family publishes no COMDIS leg");
     assert!(format!("{err}").contains("COMDIS"), "{err}");
-}
-
-#[tokio::test]
-async fn a_comdis_refuses_our_payment_advice() {
-    let p = process::<BothRoles>();
-    p.run(receive(31002, true), RunOptions::system())
-        .await
-        .unwrap();
-    p.run(
-        InvoicCommand::ReceiveComdis {
-            original: None,
-            comdis_ref: MessageRef::new("COM-1"),
-        },
-        RunOptions::system(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(p.state().await.unwrap().label(), "ComdisRejected");
 }
 
 /// A COMDIS refuses a REMADV **we** sent, and we send one as the *payer*. The
@@ -764,7 +766,7 @@ async fn a_comdis_is_refused_in_the_issuers_states() {
     let err = p
         .run(
             InvoicCommand::ReceiveComdis {
-                original: None,
+                original: original_invoice(),
                 comdis_ref: MessageRef::new("COM-1"),
             },
             RunOptions::system(),
@@ -779,7 +781,7 @@ async fn a_comdis_is_refused_in_the_issuers_states() {
     assert!(
         p.run(
             InvoicCommand::ReceiveComdis {
-                original: None,
+                original: original_invoice(),
                 comdis_ref: MessageRef::new("COM-1"),
             },
             RunOptions::system()
@@ -789,10 +791,8 @@ async fn a_comdis_is_refused_in_the_issuers_states() {
     );
 }
 
-/// …and accepted in every payer state that has produced, or is about to
-/// produce, a REMADV.
 #[tokio::test]
-async fn a_comdis_is_accepted_in_every_payer_state() {
+async fn only_a_previously_disputed_invoice_accepts_a_correctness_notice() {
     for answer in [None, Some(true), Some(false)] {
         let p = process::<BothRoles>();
         p.run(receive(31002, true), RunOptions::system())
@@ -821,16 +821,23 @@ async fn a_comdis_is_accepted_in_every_payer_state() {
                 .unwrap(),
             None => RunOutcome::default(),
         };
-        p.run(
-            InvoicCommand::ReceiveComdis {
-                original: None,
-                comdis_ref: MessageRef::new("COM-1"),
-            },
-            RunOptions::system(),
-        )
-        .await
-        .expect("a payer can always have its REMADV refused");
-        assert_eq!(p.state().await.unwrap().label(), "ComdisRejected");
+        let before = p.state().await.unwrap().label();
+        let result = p
+            .run(
+                InvoicCommand::ReceiveComdis {
+                    original: original_invoice(),
+                    comdis_ref: MessageRef::new("COM-1"),
+                },
+                RunOptions::system(),
+            )
+            .await;
+        if answer == Some(false) {
+            result.unwrap();
+            assert_eq!(p.state().await.unwrap().label(), "ComdisRejected");
+        } else {
+            assert!(result.is_err());
+            assert_eq!(p.state().await.unwrap().label(), before);
+        }
     }
 }
 
@@ -841,7 +848,7 @@ async fn a_comdis_before_any_invoice_is_refused() {
     assert!(
         p.run(
             InvoicCommand::ReceiveComdis {
-                original: None,
+                original: original_invoice(),
                 comdis_ref: MessageRef::new("COM-1"),
             },
             RunOptions::system()
@@ -1012,11 +1019,11 @@ async fn the_second_payer_round_keeps_the_original_payment_date_and_closes_once(
         antwort: None,
     };
     let notice = |reference| InvoicCommand::ReceiveComdis {
-        original: Some(mako_invoic::InvoiceParties {
+        original: mako_invoic::InvoiceParties {
             sender: issuer(),
             recipient: payer(),
             invoice_ref: MessageRef::new(reference),
-        }),
+        },
         comdis_ref: MessageRef::new("COM-1"),
     };
     assert!(

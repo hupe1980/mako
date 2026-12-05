@@ -17,6 +17,7 @@ pub struct Outputd;
 impl Daemon for Outputd {
     type Config = config::OutputdConfig;
     const NAME: &'static str = "outputd";
+    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     async fn migrate(_cfg: &Self::Config, pool: &sqlx::PgPool) -> anyhow::Result<()> {
         sqlx::migrate!("./migrations")
@@ -31,7 +32,7 @@ impl Daemon for Outputd {
     }
 
     fn validate(cfg: &config::OutputdConfig) -> Vec<mako_service::Befund> {
-        use mako_service::befund::{Befund, Bereich};
+        use mako_service::findings::{Befund, Bereich};
         let mut out = Vec::new();
         if cfg.allow_insecure_no_auth {
             return out;
@@ -172,7 +173,7 @@ impl Daemon for Outputd {
             )
             // Read-only: GET /admin/einrichtung (Cedar `read-config`) and
             // GET /api/v1/policy (Cedar `read-policy`), from the boot report.
-            .merge(mako_service::einrichtung::router(ctx.einrichtung.clone()))
+            .merge(mako_service::setup::router(ctx.einrichtung.clone()))
             .layer(Extension(mako_service::oidc::ExpectedTenant(
                 cfg.tenant.clone(),
             )))

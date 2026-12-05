@@ -2,7 +2,36 @@
 
 Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.51.0] — 2026-12-05
+
+### Market communication
+
+- **Breaking.** Replay IFTSTA through `POST /edifact`. The stream-ID receive commands are removed. Independent WiM notices are filed by document. Each held ESA document has its own Desk decision and deadline.
+- **Breaking.** Redispatch acknowledgements match the sent document’s parties, type, ID, creation time and applicable version. An EIV activation response identifies the original A96 revision.
+- **Breaking.** Strom and Gas data-request replies identify the original ORDERS and parties. Metering cancellations match the delivery document, category and parties. Strom 13014 reports and GPKE Z88 clearing requests open independent processes. GPKE E03 replies identify the issued UTILMD transaction.
+- **Breaking.** WiM offers match the original REQOTE and parties. For 35001/35002/35004/35005 the Desk previews and sends the exact reviewed message with the operator’s identity in the audit header. The `[msb] auto_preisanfrage` setting is removed. Refusals for 35002–35005 use IFTSTA 21033.
+- **Breaking.** ESA offers match the requested product and price each Artikel-ID with its own unit. Only backend offers carry OBIS registers. In `makotest.build_quotes`, `product` takes the line qualifier and code, and `price` takes the article, amount, price type and unit.
+- **Breaking.** Invoice replies match issuer, payer and original document. COMDIS 29001 requires a previous refusal on 31001, 31002, 31009 or 31011. Gas 31011 issuers receive payment advice. Multi-invoice replies go to the dead-letter queue together.
+- Invoicd checks individual electricity and gas MMM invoices with E_0801 and aggregate Gas MMM with E_0802. A future invoice date produces a Z43 refusal. Missing contract, quantity or price evidence goes to operator review. Redelivery reuses the saved answer after an interrupted dispatch.
+- **Breaking.** Gas master-data answers take the received change’s `process_id`. Changes at one location can be answered independently.
+- GPKE Neuanlage replies, MaBiS list corrections, WiM technical orders, GaBi Gas allocation replies and Redispatch decisions match the original document and market parties. MaBiS 55201 carries Ausfallarbeit, while 55065 includes its balancing start.
+- **Breaking.** Answering WiM 17002 requires `marktrolle`. Orders at one MeLo have independent deadlines and can be selected by BGM. MaBiS correction commands identify the original by `pid`, `sender_mp_id` and `listennummer`. Bilanzierungsgebiets- and DZÜ-list corrections verify the settlement header and retain revised member values.
+- The BDEW validation gate checks the compiled answer catalogues. Gas registration and Ersatzversorgung include all published refusal codes in E_3007 and E_3008.
+- Redispatch 21037/21038 checks every status against its NB or BTR decision tree. The Desk shows the refusal reason and keeps the service diagnostic under Details.
+- **Breaking.** A GeLi Gas supplier cancels a delivered, unanswered request on its original process. Acceptance closes that process as cancelled. Refusal preserves its answer deadline.
+
+### Services and billing
+
+- Vertragd reads suspension sites from `order@1`, accepts additive fields on authenticated intake, withdraws an outstanding suspension for the matching site and holds an ambiguous resume for review.
+- Einsd records signed feed-in credits and VAT corrections. Accountingd pays the gross receipt and reports net support. The Desk shows the tax hold and positions for the selected receipt. Retail rating excludes statutory feed-in and prorates fees at full decimal precision.
+- Konto integrations remain held for physical suspensions without verified claim references and for external feed-in disbursement without a verified generator account and an agreed payer.
+- **Breaking.** Use `billing::Rounding::HalfAwayFromZero.round(value, places)` in place of `RoundMoney` and `round_money`. Accountingd requires a `doubleentry/4` journal and refuses an existing format 3 journal without modifying it. The workspace uses billing 0.19, doubleentry 0.11, en16931 0.12 and krafka 0.33.
+- **Breaking.** Each emitted CloudEvent has a versioned native schema. Fixed records reject undeclared fields. Declared extension maps retain their own limits.
+- The Desk shows incoming and outgoing business responses. A failed command records whether the receiver refused it, was unavailable or left delivery unconfirmed. Successful delivery clears the failure.
+
 ## [0.50.0] — 2026-12-04
+
+- The [mako-service SDK](https://crates.io/crates/mako-service/0.50.0) is available for external daemons. Its heartbeat example includes health checks, tenant-scoped reads and a transactional outbox.
 
 - **Breaking.** PRICAT Z32 price sheets (27002) check metering articles against the recipient, validity start and any gMSB/wMSB restriction. An off-midnight start bars sending. Missing party evidence produces an advisory. Rust callers can supply `PartnerContext::sender_msb_capacity`.
 - **Breaking.** PARTIN, UTILMD and ORDRSP require a postcode when the BDEW country list marks it as required.

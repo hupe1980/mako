@@ -158,46 +158,49 @@ fn gnb_initiated_anfrage_renders_to_parseable_utilmd() {
     assert_eq!(pid_of(&rendered.bytes), 44007);
 }
 
-/// The old type names must stay unrenderable, so a reintroduction fails loudly.
-///
-/// This is the actual regression: the names looked plausible and the producer
-/// compiled, but nothing downstream could act on them.
-/// **The GeLi Gas LF-Stornierung must reach the wire.**
-///
-/// UTILMD Gas 44022 (LFN/LFA → GNB, „Stornierung einer Anmeldung/Abmeldung",
-/// GeLi Gas 3.0). The outbox entry comes out of the workflow itself rather
-/// than being hand-built here: a payload written to one set of key names and a
-/// renderer reading another is the exact mismatch this file exists to catch,
-/// and only crossing the boundary with the producer's own output can see it.
+/// The cancellation names the original transaction (UTILMD AHB Gas 1.2 ch. 5.2, pp. 25–28).
 #[test]
 fn the_lf_stornierung_renders_to_parseable_utilmd() {
     use mako_engine::types::{MaLo, MarktpartnerCode, Pruefidentifikator};
     use mako_engine::workflow::Workflow;
-    use mako_geli_gas::{GeliGasLfStornierungWorkflow, LfStornierungCommand, LfStornierungState};
-
-    let out = GeliGasLfStornierungWorkflow::handle(
-        &LfStornierungState::New,
-        LfStornierungCommand::InitiateStornierung {
-            pid: Pruefidentifikator::const_new(44_022),
-            sender: MarktpartnerCode::new(LFN),
-            receiver: MarktpartnerCode::new(GNB),
-            malo: MaLo::new(MALO),
-            bgm_qualifier: "E01".to_owned(),
+    use mako_geli_gas::lf_anmeldung::GasDocument;
+    use mako_geli_gas::{
+        GeliGasLfAnmeldungCommand, GeliGasLfAnmeldungData, GeliGasLfAnmeldungState,
+        GeliGasLfAnmeldungWorkflow,
+    };
+    let original = GeliGasLfAnmeldungState::Pending(GeliGasLfAnmeldungData {
+        document: GasDocument {
+            number: "ORIGINAL-DOC".into(),
+            transaction: "ORIGINAL-TX".into(),
+        },
+        cancellation: None,
+        pruefidentifikator: Pruefidentifikator::const_new(44_001),
+        sender: MarktpartnerCode::new(LFN),
+        receiver: MarktpartnerCode::new(GNB),
+        malo_id: MaLo::new(MALO),
+        process_date: "20261231".into(),
+    });
+    let out = GeliGasLfAnmeldungWorkflow::handle(
+        &original,
+        GeliGasLfAnmeldungCommand::RequestCancellation {
+            document: GasDocument {
+                number: "DOC-1".into(),
+                transaction: "TX-1".into(),
+            },
         },
     )
-    .expect("the Stornierung is accepted");
-
+    .expect("the original accepts cancellation");
     let entry = out.outbox.first().expect("the Stornierung is sent");
     let msg = outbox(&entry.message_type, GNB, entry.payload.clone());
     let wire = render_to_wire_bytes(&msg, &registry()).expect("the 44022 must render as EDIFACT");
     let text = String::from_utf8_lossy(&wire.bytes);
 
     assert_eq!(pid_of(&wire.bytes), 44_022);
-    // `BGM` DE 1001 names the Anwendungsfall being cancelled, and `SG5 LOC+172`
-    // the Meldepunkt — UTILMD AHB Gas uses `172` for every Lokation.
-    assert!(text.contains("BGM+E01+"), "{text}");
-    assert!(text.contains("RFF+Z13:44022"), "{text}");
-    assert!(text.contains(&format!("LOC+172+{MALO}")), "{text}");
+    assert!(text.contains("BGM+E01+DOC-1'"), "{text}");
+    assert!(text.contains("IDE+24+TX-1'"), "{text}");
+    assert!(text.contains("RFF+ACW:ORIGINAL-TX'"), "{text}");
+    assert!(text.contains("STS+7++E05'"), "{text}");
+    assert!(!text.contains("LOC+"), "{text}");
 }
 
 #[test]
@@ -218,30 +221,28 @@ fn the_old_intent_only_type_names_have_no_renderer() {
 
 // ── INSRPT ────────────────────────────────────────────────────────────────────
 
-/// Validate the complete WiM Störungsmeldung against its AHB column.
-/// Parsing alone cannot establish that every mandatory segment is present.
+/// The mailed inspection result preserves the reviewed DOC and its TN predecessor.
 #[test]
-fn wim_stoerungsmeldung_renders_to_ahb_valid_insrpt() {
+fn wim_inspection_result_preserves_the_reviewed_doc_and_reference() {
     use edi_energy::EdiEnergyMessage as _;
-
+    let fixture =
+        include_str!("../../../../crates/edi-energy/tests/fixtures/insrpt/valid/pid_23012_zs1.edi");
+    let reviewed = fixture
+        .lines()
+        .filter(|l| !l.starts_with("UNB+") && !l.starts_with("UNZ+"))
+        .collect::<String>();
     let msg = outbox(
         "INSRPT",
-        LFN,
-        serde_json::json!({
-            "pid":           23001,
-            "melo":          "DE00056266802AO6G56M11SN51G21M24S",
-            "sender":        LFN,
-            "receiver":      LFN,
-            "document_date": "20261101",
-            "message_ref":   "MSG-INSRPT-1",
-        }),
+        "9900357000004",
+        serde_json::json!({"sender":"4012345000023","receiver":"9900357000004","nachricht":reviewed}),
     );
-
-    let rendered = render_to_wire_bytes(&msg, &registry())
-        .expect("INSRPT must have a renderer — mako-wim enqueues it");
-
-    assert_eq!(pid_of(&rendered.bytes), 23001);
-
+    let rendered = render_to_wire_bytes(&msg, &registry()).expect("reviewed INSRPT renders");
+    assert_eq!(pid_of(&rendered.bytes), 23012);
+    assert!(
+        std::str::from_utf8(&rendered.bytes)
+            .unwrap()
+            .contains("RFF+TN:REF23012'")
+    );
     let parsed = edi_energy::parse(&rendered.bytes).expect("rendered INSRPT must parse");
     let report = parsed
         .validate_on_date(time::macros::date!(2026 - 11 - 01))
@@ -668,6 +669,7 @@ fn a_bearbeitungsstand_renders_a_sendable_21047() {
         let out = W::handle(
             &AbrechnungsdatenState::default(),
             C::ReceiveRueckmeldung {
+                original_transaction: None,
                 pid: Pruefidentifikator::new(55_220).expect("valid"),
                 sender: MarktpartnerCode::new(LF),
                 receiver: MarktpartnerCode::new(NB),
@@ -927,6 +929,11 @@ fn a_mabis_zp_answer_renders_to_parseable_utilmd() {
     const ZP: &str = "DE0004096999000000000000000000009";
 
     let received = ZpLifecycleCommand::ReceiveAnfrage {
+        original: mako_mabis::zp_lifecycle::ZpRequestReference {
+            document: "DOC-1".into(),
+            transaction: "TX-1".into(),
+            related_point: None,
+        },
         pid: Pruefidentifikator::const_new(55_062),
         serie: mako_mabis::ZpSerie::NetzzeitreiheNachbarNb,
         vorgang: mako_mabis::zp_lifecycle::ZpVorgang::Aktivierung,
@@ -981,10 +988,11 @@ fn a_mabis_zp_answer_renders_to_parseable_utilmd() {
 fn a_mabis_korrekturliste_renders_as_a_list_with_its_positions() {
     use mako_engine::types::MarktpartnerCode;
     use mako_engine::workflow::Workflow;
+    use mako_mabis::listenabgleich::Korrekturposition;
     use mako_mabis::listenabgleich::{
         ListenabgleichCommand, ListenabgleichState, MabisListenabgleichWorkflow,
     };
-    use mako_pruefung::mabis::{Korrekturgrund, Korrekturposition};
+    use mako_pruefung::mabis::Korrekturgrund;
 
     const ZP: &str = "DE0004096999000000000000000000009";
     const MALO_2: &str = "51238696781";
@@ -992,6 +1000,7 @@ fn a_mabis_korrekturliste_renders_as_a_list_with_its_positions() {
     let opened = MabisListenabgleichWorkflow::handle(
         &ListenabgleichState::New,
         ListenabgleichCommand::ReceiveListe {
+            original_order: None,
             pid: mako_engine::types::Pruefidentifikator::const_new(55_065),
             mabis_zaehlpunkt: ZP.to_owned(),
             zeitreihen_version: "20270115T090000000".to_owned(),
@@ -1016,12 +1025,18 @@ fn a_mabis_korrekturliste_renders_as_a_list_with_its_positions() {
             positionen: vec![
                 Korrekturposition {
                     referenz_vorgangsnummer: Some("ORIGINAL-1".to_owned()),
-                    malo: MALO.to_owned(),
+                    member: mako_engine::payload::ListenMitglied {
+                        malo: MALO.to_owned(),
+                        ..Default::default()
+                    },
                     grund: Korrekturgrund::Entfallen,
                 },
                 Korrekturposition {
                     referenz_vorgangsnummer: Some("ORIGINAL-1".to_owned()),
-                    malo: MALO_2.to_owned(),
+                    member: mako_engine::payload::ListenMitglied {
+                        malo: MALO_2.to_owned(),
+                        ..Default::default()
+                    },
                     grund: Korrekturgrund::FalscheZuordnung,
                 },
             ],
@@ -1093,6 +1108,7 @@ fn a_mabis_gesamtablehnung_renders_to_parseable_utilmd() {
     let opened = MabisListenabgleichWorkflow::handle(
         &ListenabgleichState::New,
         ListenabgleichCommand::ReceiveListe {
+            original_order: None,
             pid: mako_engine::types::Pruefidentifikator::const_new(55_065),
             mabis_zaehlpunkt: "DE0004096999000000000000000000009".to_owned(),
             zeitreihen_version: "20270115T090000000".to_owned(),

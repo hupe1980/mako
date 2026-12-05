@@ -16,6 +16,7 @@ pub struct Portald;
 impl Daemon for Portald {
     type Config = PortaldConfig;
     const NAME: &'static str = "portald";
+    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     /// Every portal route serves one customer's consumption, ledger and
     /// invoices, and `vertragd` is the only thing that knows which customer.
@@ -47,7 +48,7 @@ impl Daemon for Portald {
                      `vertragd_url`, or set `allow_insecure_no_auth = true` to accept a \
                      deployment that serves them unauthorised.",
                 )
-                .bereich(mako_service::befund::Bereich::Zugriff),
+                .bereich(mako_service::findings::Bereich::Zugriff),
             );
         }
         out

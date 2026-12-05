@@ -32,7 +32,7 @@
 //! warned — the payment would be unlawful, and unlike a ceiling breach there is
 //! no legitimate reading under which it goes out anyway.
 
-use crate::rounding::RoundMoney;
+use billing::Rounding::HalfAwayFromZero;
 use rust_decimal::Decimal;
 use rust_decimal::dec;
 use time::Date;
@@ -164,7 +164,7 @@ pub fn settle_dezentrale_einspeisung(
     // fed in is a metered fact and stays positive, and a position whose stated
     // quantity times its stated unit price is the opposite of its stated net is
     // one the recipient's own arithmetic contradicts.
-    let reduced_eur = -(base_eur * faktor).round_kfm(6);
+    let reduced_eur = -HalfAwayFromZero.round(base_eur * faktor, 6);
     let net_eur = crate::billing::pos_net(input.einspeisung_kwh, reduced_eur);
 
     let mut positions = Vec::new();
@@ -195,7 +195,7 @@ pub fn settle_dezentrale_einspeisung(
                 (faktor * dec!(100)).normalize()
             ),
             kind: BillingPositionKind::DezentraleEinspeisung,
-            quantity: input.einspeisung_kwh.round_kfm(3),
+            quantity: HalfAwayFromZero.round(input.einspeisung_kwh, 3),
             unit: crate::types::QuantityUnit::Kwh,
             unit_price_eur: reduced_eur,
             net_eur,
@@ -243,20 +243,12 @@ pub fn settle_dezentrale_einspeisung(
         period: input.period,
         sender_mp_id: input.nb_mp_id.clone(),
         recipient_mp_id: input.anlagenbetreiber_mp_id.clone(),
-        total_eur: positions
-            .iter()
-            .map(|p| p.net_eur)
-            .sum::<Decimal>()
-            .round_kfm(2),
+        total_eur: HalfAwayFromZero.round(positions.iter().map(|p| p.net_eur).sum::<Decimal>(), 2),
         // The Entgelt für dezentrale Einspeisung is consideration for a service
         // the Anlagenbetreiber renders to the network (§18 StromNEV), settled by
         // Gutschrift. It is not a supply of energy, so §13b never reaches it.
         steuer: crate::umsatzsteuer::steuerausweis(
-            positions
-                .iter()
-                .map(|p| p.net_eur)
-                .sum::<Decimal>()
-                .round_kfm(2),
+            HalfAwayFromZero.round(positions.iter().map(|p| p.net_eur).sum::<Decimal>(), 2),
             crate::umsatzsteuer::Leistungsart::SonstigeLeistung,
             crate::umsatzsteuer::Wiederverkaeuferstatus::KEINER,
             input.period,

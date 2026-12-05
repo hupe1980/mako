@@ -354,11 +354,13 @@ impl MakodClient {
         if let Some(akteur) = akteur {
             req = req.header("Mako-Akteur", akteur.to_string());
         }
-        let resp = req
-            .json(cmd)
-            .send()
-            .await
-            .map_err(|e| MdmError::MakodSync(e.to_string()))?;
+        let resp = req.json(cmd).send().await.map_err(|error| {
+            if !adopt_existing_process && (error.is_connect() || error.is_timeout()) {
+                MdmError::MakodDelivery { status: None }
+            } else {
+                MdmError::MakodSync(error.to_string())
+            }
+        })?;
 
         if resp.status().is_success() {
             resp.json::<CommandAccepted>()
@@ -393,6 +395,11 @@ impl MakodClient {
                     .is_ok_and(|error| error["code"] == "confirmation_receipt_pending")
             {
                 return Err(MdmError::ConfirmationReceiptPending);
+            }
+            if !adopt_existing_process {
+                return Err(MdmError::MakodDelivery {
+                    status: Some(status),
+                });
             }
             warn!(status, %body, "makod POST /api/v1/commands failed");
             Err(MdmError::MakodSync(format!(

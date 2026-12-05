@@ -163,6 +163,8 @@ pub const WIM_STEUERUNGSAUFTRAG_ABLEHNEN: &str = "wim.steuerungsauftrag.ablehnen
 /// aMSB: answer an inbound REQOTE Preisanfrage (35001/35002/35004/35005) with the
 /// QUOTES Angebot (15001/15002/15004/15005).
 pub const WIM_PREISANFRAGE_ANGEBOT_SENDEN: &str = "wim.preisanfrage.angebot-senden";
+/// MSB refusal of REQOTE 35002, 35004 or 35005 on IFTSTA 21033.
+pub const WIM_PREISANFRAGE_ANFRAGE_ABLEHNEN: &str = "wim.preisanfrage.anfrage-ablehnen";
 
 // ── ESA Wertebestellung (WiM Kap. 4.1) ───────────────────────────────────────
 //
@@ -316,10 +318,15 @@ pub const GPKE_DATENABRUF_ABLEHNEN: &str = "gpke.datenabruf.ablehnen";
 pub const GPKE_DATENABRUF_WERTE_SENDEN: &str = "gpke.datenabruf.werte-senden";
 /// MSB / NB: answer a received GPKE Teil 3 ORDERS (17130, 17121, 17118,
 /// 17129, 17128, 17120, 17123) with ORDRSP 19132 / 19120 / 19127 / 19131 /
+/// Issue a configuration ORDERS and identify the original for its market response.
+pub const GPKE_CONFIGURATION_ORDER: &str = "gpke.configuration.order";
+
 /// 19130 / 19121 / 19124.
 pub const GPKE_KONFIGURATION_BEANTWORTEN: &str = "gpke.konfiguration.beantworten";
 /// LF / NB / MSB: send an Anforderung von Werten (ORDERS 17004) to the MSB.
 pub const GPKE_DATENABRUF_ANFORDERN: &str = "gpke.datenabruf.anfordern";
+/// Issue a reviewed electricity metering complaint (ORDERS 17113).
+pub const GPKE_READING_COMPLAINT: &str = "gpke.readings.complain";
 /// NB / LF: order an Änderung der Technik of a Messlokation (ORDERS 17011,
 /// `BGM+Z12`) from the MSB.
 pub const WIM_TECHNIK_AENDERUNG_BESTELLEN: &str = "wim.technik-aenderung.bestellen";
@@ -343,12 +350,7 @@ pub const EMOB_DEREGISTRATION_ANSWER: &str = "emob.deregistration.answer";
 
 // ── MaBiS Clearingverfahren ───────────────────────────────────────────────────
 
-/// Answer a `MaBiS` Clearingliste with a **Korrekturliste** — one entry per
-/// disputed `Marktlokation`, and an empty list when nothing was found.
-///
-/// The reply is obligatory either way: silence reads as acceptance of whatever
-/// the distributor filed, so „reconciled, nothing to correct" is a message and
-/// not an omission (BK6-24-174 Anlage 3, Clearingverfahren).
+/// Report disputed positions in a received `MaBiS` list. An empty assessment finishes locally.
 pub const MABIS_LISTE_KORRIGIEREN: &str = "mabis.liste.korrigieren";
 /// Refuse a `MaBiS` Clearingliste **entire** and demand a new one.
 ///
@@ -421,6 +423,7 @@ pub const DISPATCHED_BY_SERVICES: &[&str] = &[
     WIM_STEUERUNGSAUFTRAG_BESTAETIGEN,
     WIM_STEUERUNGSAUFTRAG_ABLEHNEN,
     WIM_PREISANFRAGE_ANGEBOT_SENDEN,
+    WIM_PREISANFRAGE_ANFRAGE_ABLEHNEN,
     GPKE_ABRECHNUNG_ANNEHMEN,
     GPKE_ABRECHNUNG_ABLEHNEN,
     WIM_RECHNUNG_ANNEHMEN,
@@ -459,8 +462,10 @@ pub const DISPATCHED_BY_SERVICES: &[&str] = &[
     WIM_TECHNIK_AENDERUNG_BEANTWORTEN,
     GPKE_DATENABRUF_ABLEHNEN,
     GPKE_DATENABRUF_WERTE_SENDEN,
+    GPKE_CONFIGURATION_ORDER,
     GPKE_KONFIGURATION_BEANTWORTEN,
     GPKE_DATENABRUF_ANFORDERN,
+    GPKE_READING_COMPLAINT,
     WIM_TECHNIK_AENDERUNG_BESTELLEN,
     WIM_GERAETEWECHSELABSICHT_ANZEIGEN,
     WIM_GERAETEUEBERNAHME_BESTELLEN,
@@ -512,6 +517,7 @@ pub const FREIGABE_ANTWORTEN: &[&str] = &[
     WIM_STEUERUNGSAUFTRAG_BESTAETIGEN,
     WIM_STEUERUNGSAUFTRAG_ABLEHNEN,
     WIM_PREISANFRAGE_ANGEBOT_SENDEN,
+    WIM_PREISANFRAGE_ANFRAGE_ABLEHNEN,
     WIM_WERTEBESTELLUNG_ANFRAGE_ABLEHNEN,
     WIM_WERTEBESTELLUNG_BESTELLUNG_BEANTWORTEN,
     WIM_WERTEBESTELLUNG_ABBESTELLUNG_BEANTWORTEN,
@@ -878,14 +884,14 @@ pub struct GeliKuendigungAnmelden {
 /// The body of [`GELI_STAMMDATEN_AENDERUNG_BEANTWORTEN`] — the Berechtigter's
 /// Antwort auf Änderung.
 ///
-/// The process is found by the Marktlokation; the Änderung it answers fixes
+/// The received transaction fixes
 /// the Antwort PID and the Codeliste the code must come from — `G_0016` for
 /// the 44115, which publishes `E15` alone (EBD 4.3 Kap. 13.10).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GeliStammdatenAenderungBeantworten {
-    /// The Marktlokation the Änderung named — `SG5 LOC+172`.
-    pub malo_id: String,
+    /// Process opened for the addressed Änderung.
+    pub process_id: uuid::Uuid,
     /// `SG4 STS+E01` DE 9013 — a code of the Antwort column's Codeliste.
     pub antwort_code: String,
 }

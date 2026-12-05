@@ -1,0 +1,24 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "tr_id": {
+      "type": "string"
+    },
+    "mastr_nummer": {
+      "type": "string"
+    },
+    "mastr_datum": {
+      "type": "string",
+      "format": "date"
+    }
+  },
+  "required": [
+    "tr_id",
+    "mastr_nummer",
+    "mastr_datum"
+  ],
+  "title": "PlantRegistered",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.eeg.anlage.mastr-registriert.json"
+}

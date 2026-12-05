@@ -104,7 +104,7 @@ impl InvoicFamily for WimInvoic {
     ];
     const INVOIC_PIDS: &'static [u32] = WIM_INVOIC_PIDS;
     const SENDS_INVOIC: bool = true;
-    const ANSWERS_COMDIS: bool = true;
+    const CORRECTNESS_INVOICE_PIDS: &'static [u32] = &[31009];
 }
 
 /// The WiM billing workflow (PIDs 31009, 31003, 31004).

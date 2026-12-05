@@ -410,7 +410,7 @@ pub(super) async fn dispatch_esa_werteanfrage(
         });
     }
 
-    // The MSB echoes the request document number in SG1 RFF+AAV.
+    // Both the offer and the refusal echo the request document number in RFF+AAV.
     let message_ref =
         crate::edifact_renderer::msg_ref_from_uuid(&format!("ESAWA{}", uuid::Uuid::new_v4()));
     let document_number = uuid::Uuid::new_v4().simple().to_string();
@@ -439,11 +439,6 @@ pub(super) async fn dispatch_esa_werteanfrage(
         mako_wim::esa_wertebestellung::WORKFLOW_NAME,
         latest_format_version(),
     );
-    let due_at = mako_fristen::deadline_at_werktage(
-        time::OffsetDateTime::now_utc(),
-        mako_wim::wertebestellung::ANGEBOT_FRIST_WT,
-        mako_fristen::HolidayCalendar::BdewMaKo,
-    );
     // Indexed under the subscription, the location *and* the REQOTE's
     // Belegnummer, in the spawn's own write. Only the opening REQOTE is keyed on
     // a location (`ZO-T17`); every answer from the QUOTES onwards references a
@@ -454,7 +449,7 @@ pub(super) async fn dispatch_esa_werteanfrage(
         state.tenant_id,
         workflow_id,
         domain_cmd,
-        &[(mako_wim::esa_wertebestellung::ANGEBOT_WINDOW_LABEL, due_at)],
+        &[],
         &[
             subscription_key.as_str(),
             location.as_str(),
@@ -515,7 +510,13 @@ pub(super) async fn dispatch_esa_bestellung(
     dispatch_to_identity::<EsaWertebestellungWorkflow, _>(
         state,
         identity,
-        &[message_ref.as_str()],
+        &[crate::orchestrator::market_reference::esa_document_key(
+            offer.esa.as_str(),
+            offer.msb.as_str(),
+            17007,
+            &message_ref,
+        )
+        .as_str()],
         || mako_wim::esa_wertebestellung::EsaWertebestellungCommand::SendBestellung {
             message_ref: MessageRef::new(message_ref.clone()),
             gesendet_am,
@@ -536,17 +537,33 @@ pub(super) async fn dispatch_esa_stornierung(
     // ÜT of the outbound ORDCHG — pinned once so the 2-WT answer window the pure
     // workflow arms is the same on every attempt.
     let gesendet_am = time::OffsetDateTime::now_utc();
-    dispatch_to_process_keyed::<mako_wim::esa_wertebestellung::EsaWertebestellungWorkflow, _>(
-        state,
-        &process_key,
-        mako_wim::esa_wertebestellung::WORKFLOW_NAME,
-        // The ORDRSP 19013/19014 Storno-Antwort echoes this ORDCHG's Belegnummer.
-        &[message_ref.as_str()],
-        || mako_wim::esa_wertebestellung::EsaWertebestellungCommand::SendStornierung {
+    use mako_wim::esa_wertebestellung::{EsaWertebestellungWorkflow, WORKFLOW_NAME};
+    let mut matches = esa_subscriptions(state, payload, &location, &process_key).await?;
+    if matches.len() > 1 {
+        return Err(DispatchError::AmbiguousProcess {
+            business_key: process_key,
+            count: matches.len(),
+        });
+    }
+    let (identity, subscription) = matches.pop().ok_or(DispatchError::ProcessNotFound {
+        business_key: process_key,
+        workflow_name: WORKFLOW_NAME,
+    })?;
+    let data = subscription
+        .data()
+        .ok_or_else(|| DispatchError::InvalidPayload("missing ESA order".into()))?;
+    let key = crate::orchestrator::market_reference::esa_document_key(
+        data.esa.as_str(),
+        data.msb.as_str(),
+        39002,
+        &message_ref,
+    );
+    dispatch_to_identity::<EsaWertebestellungWorkflow, _>(state, identity, &[&key], || {
+        mako_wim::esa_wertebestellung::EsaWertebestellungCommand::SendStornierung {
             message_ref: MessageRef::new(message_ref.clone()),
             gesendet_am,
-        },
-    )
+        }
+    })
     .await
 }
 
@@ -599,25 +616,29 @@ pub(super) fn esa_answer_reason(payload: &serde_json::Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// `wim.wertebestellung.anbieten` — MSB sends the QUOTES 15003 Angebot (UC 4.1
-/// Nr. 2).
-///
-/// UC 4.1.1: the ESA asks for „die Übermittlung von Werten **und die damit
-/// verbundenen Kosten**", and QUOTES AHB 1.1a Kap. 4.3 makes `SG4 CUX`, the
-/// `SG27 PIA+Z02` Artikel-IDs, the `SG31 PRI+CAL` prices and one to 23
-/// `PIA+5 …:SRW` OBIS-Kennzahlen **Muss**. So `preise` and `obis` are required
-/// here — an offer that prices nothing is not an offer, and there is no other
-/// way for the ESA to tell this message from an Ablehnung, `DTM+273` being Muss
-/// on both.
-///
-/// `bindungsfrist` (RFC3339) is optional and defaults to 14 days out;
-/// `waehrung` defaults to `EUR`.
+/// Select the one original REQOTE that this MSB still owes a quotation.
+async fn received_esa_request(
+    state: &CommandsApiState,
+    payload: &serde_json::Value,
+) -> Result<(ProcessIdentity, String, String), DispatchError> {
+    let (identity, current, document) = esa_answer_target(state, payload).await?;
+    if let mako_wim::wertebestellung::WertebestellungState::AnfrageEingegangen(data) =
+        current.offen()
+        && data.anfrage_ref.as_deref() == Some(document.as_str())
+    {
+        return Ok((identity, data.esa.as_str().into(), data.msb.as_str().into()));
+    }
+    Err(DispatchError::InvalidPayload(
+        "the decision must name the pending REQOTE document".into(),
+    ))
+}
+
+/// Send QUOTES 15003 for the received request. Currency defaults to EUR and validity to 14 days.
 pub(super) async fn dispatch_wim_wertebestellung_anbieten(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let location = extract_esa_location(payload)?;
-    let process_key = esa_process_key(payload, &location)?;
+    let (identity, esa, msb) = received_esa_request(state, payload).await?;
     // ÜT of the outbound QUOTES. The `DTM+273` Bindungsfrist is a **duration**
     // measured from it, so it is pinned here — once — and handed to the pure
     // workflow: a retried `handle` must render the same day count on the wire.
@@ -643,11 +664,15 @@ pub(super) async fn dispatch_wim_wertebestellung_anbieten(
     let message_ref =
         crate::edifact_renderer::msg_ref_from_uuid(&format!("MSBANG{}", uuid::Uuid::new_v4()));
     let document_number = uuid::Uuid::new_v4().simple().to_string();
-    let key = document_number.clone();
-    dispatch_to_process_keyed::<mako_wim::wertebestellung::WimWertebestellungWorkflow, _>(
+    let key = crate::orchestrator::market_reference::esa_document_key(
+        &esa,
+        &msb,
+        15003,
+        &document_number,
+    );
+    dispatch_to_identity::<mako_wim::wertebestellung::WimWertebestellungWorkflow, _>(
         state,
-        &process_key,
-        mako_wim::wertebestellung::WORKFLOW_NAME,
+        identity,
         &[key.as_str()],
         move || mako_wim::wertebestellung::WertebestellungCommand::SendAngebot {
             ansprechpartner,
@@ -694,7 +719,7 @@ fn parse_angebot(
             .and_then(|v| v.as_str())
             .ok_or_else(|| {
                 DispatchError::InvalidPayload(
-                    "preise[].artikel_id is required — SG27 PIA+Z02 is Muss inside the                      Positionsblock (QUOTES AHB 1.1a Kap. 4.3 condition [2042])"
+                    "preise[].artikel_id is required — SG27 PIA+Z02 is Muss inside the Positionsblock (QUOTES AHB 1.1a Kap. 4.3 condition [2042])"
                         .to_owned(),
                 )
             })?
@@ -708,34 +733,25 @@ fn parse_angebot(
                 )
             })?
             .to_owned();
-        let preistyp = match entry.get("art").and_then(|v| v.as_str()) {
-            Some(code) => Preistyp::from_pri_code(code).ok_or_else(|| {
-                DispatchError::InvalidPayload(format!(
-                    "preise[].art {code:?} is not a PRI DE 5387 code (Z01 Einrichtungs-,                      Z02 Transaktions-, Z03 Betriebspreis)"
-                ))
-            })?,
-            // Derived from the Artikel-ID's own suffix rather than defaulted.
-            None => match artikel_id.get(artikel_id.len().saturating_sub(2)..) {
-                Some("01") => Preistyp::Einrichtung,
-                Some("02") => Preistyp::Betrieb,
-                Some("03") => Preistyp::Transaktion,
-                _ => {
-                    return Err(DispatchError::InvalidPayload(format!(
-                        "preise[].art is required for Artikel-ID {artikel_id:?} — its last two                          digits are not one of 01/02/03, so the PRI DE 5387 code cannot be                          derived"
-                    )));
-                }
-            },
-        };
-        let einheit = entry
-            .get("einheit")
-            .and_then(|v| v.as_str())
-            .unwrap_or(match preistyp {
-                // Conditions [86]–[88]: `DAY` for the Betriebspreis,
-                // `H87` Stück for the other two.
-                Preistyp::Betrieb => "DAY",
-                Preistyp::Einrichtung | Preistyp::Transaktion => "H87",
-            })
-            .to_owned();
+        let preistyp = Preistyp::from_article(&artikel_id).ok_or_else(|| {
+            DispatchError::InvalidPayload(format!(
+                "Artikel-ID {artikel_id:?} requires a price suffix of 01, 02 or 03"
+            ))
+        })?;
+        if entry
+            .get("art")
+            .is_some_and(|code| code.as_str() != Some(preistyp.pri_code()))
+            || entry
+                .get("einheit")
+                .is_some_and(|unit| unit.as_str() != Some(preistyp.unit()))
+        {
+            return Err(DispatchError::InvalidPayload(format!(
+                "Artikel-ID {artikel_id:?} requires {} per {}",
+                preistyp.pri_code(),
+                preistyp.unit()
+            )));
+        }
+        let einheit = preistyp.unit().to_owned();
         preise.push(Preisposition {
             artikel_id,
             preistyp,
@@ -744,10 +760,9 @@ fn parse_angebot(
         });
     }
 
-    if preise.is_empty() || obis_kennzahlen.is_empty() {
+    if preise.is_empty() {
         return Err(DispatchError::InvalidPayload(
-            "preise und obis sind Pflicht auf einem Angebot — SG31 PRI und die              PIA+5 …:SRW OBIS-Kennzahlen sind Muss auf der QUOTES 15003              (QUOTES AHB 1.1a Kap. 4.3). Ohne Angebot: wim.wertebestellung.anfrage-ablehnen"
-                .to_owned(),
+            "a quoted article requires a price".into(),
         ));
     }
 
@@ -768,20 +783,18 @@ fn parse_angebot(
 }
 
 /// `wim.wertebestellung.anfrage-ablehnen` — MSB refuses the Werteanfrage
-/// (QUOTES 15003 Ablehnung). `reason` is required.
+/// with IFTSTA 21033 and its E_0252 code.
 pub(super) async fn dispatch_wim_wertebestellung_anfrage_ablehnen(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let location = extract_esa_location(payload)?;
-    let process_key = esa_process_key(payload, &location)?;
-    let reason = esa_answer_reason(payload)
-        .ok_or_else(|| DispatchError::InvalidPayload("reason is required".to_owned()))?;
-    dispatch_to_process::<mako_wim::wertebestellung::WimWertebestellungWorkflow, _>(
+    let (identity, _, _) = received_esa_request(state, payload).await?;
+    let antwort_code = esa_antwort_code(payload, mako_pruefung::codes::EBD_ESA_ANFRAGE)?;
+    dispatch_to_identity::<mako_wim::wertebestellung::WimWertebestellungWorkflow, _>(
         state,
-        &process_key,
-        mako_wim::wertebestellung::WORKFLOW_NAME,
-        move || mako_wim::wertebestellung::WertebestellungCommand::RejectAnfrage { reason },
+        identity,
+        &[],
+        move || mako_wim::wertebestellung::WertebestellungCommand::RejectAnfrage { antwort_code },
     )
     .await
 }
@@ -803,9 +816,55 @@ fn esa_antwort_code(payload: &serde_json::Value, tree: &str) -> Result<String, D
         .map(str::to_owned)
         .ok_or_else(|| {
             DispatchError::InvalidPayload(format!(
-                "antwort_code is required — an AJT DE 4465 code published by {tree}"
+                "antwort_code is required — a code published by {tree}"
             ))
         })
+}
+
+/// Resolve an operator decision using the issuing ESA and the process named by its notification.
+async fn esa_answer_target(
+    state: &CommandsApiState,
+    payload: &serde_json::Value,
+) -> Result<
+    (
+        ProcessIdentity,
+        mako_wim::wertebestellung::WertebestellungState,
+        String,
+    ),
+    DispatchError,
+> {
+    use mako_wim::wertebestellung::{WORKFLOW_NAME, WimWertebestellungWorkflow};
+    let text = |field: &str| {
+        payload[field]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                DispatchError::InvalidPayload(format!("{field} is required for an ESA answer"))
+            })
+    };
+    let process_id =
+        serde_json::from_value::<ProcessId>(payload["process_id"].clone()).map_err(|_| {
+            DispatchError::InvalidPayload("a valid process_id is required for an ESA answer".into())
+        })?;
+    let document = text("request_document")?.to_owned();
+    let location = extract_esa_location(payload)?;
+    let esa = text("esa_mp_id")?;
+    let msb = state.own_mp_id(&["MSB"], "")?;
+    let key = esa_process_key(payload, &location)?;
+    let id = find_correlated_identity(state, &key, WORKFLOW_NAME, Some(process_id)).await?;
+    let process = mako_engine::process::Process::<WimWertebestellungWorkflow, _>::from_identity(
+        state.store.clone(),
+        id.clone(),
+    );
+    let current = process.state().await?;
+    if !current.data().is_some_and(|d| {
+        d.esa.as_str() == esa && d.msb.as_str() == msb && d.lokations_id == location
+    }) {
+        return Err(DispatchError::InvalidPayload(
+            "ESA decision does not address the participants and location of this process".into(),
+        ));
+    }
+    Ok((id, current, document))
 }
 
 /// `wim.wertebestellung.bestellung-beantworten` — MSB answers the Bestellung
@@ -818,15 +877,15 @@ pub(super) async fn dispatch_wim_wertebestellung_bestellung_beantworten(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let location = extract_esa_location(payload)?;
-    let process_key = esa_process_key(payload, &location)?;
+    let (identity, _, request_document) = esa_answer_target(state, payload).await?;
     let antwort_code = esa_antwort_code(payload, mako_pruefung::codes::EBD_ESA_BESTELLUNG)?;
     let reason = esa_answer_reason(payload);
-    dispatch_to_process::<mako_wim::wertebestellung::WimWertebestellungWorkflow, _>(
+    dispatch_to_identity::<mako_wim::wertebestellung::WimWertebestellungWorkflow, _>(
         state,
-        &process_key,
-        mako_wim::wertebestellung::WORKFLOW_NAME,
+        identity,
+        &[],
         move || mako_wim::wertebestellung::WertebestellungCommand::AnswerBestellung {
+            request_document,
             antwort_code,
             message_ref: MessageRef::new(format!("MSB-RSP-{}", uuid::Uuid::new_v4())),
             reason,
@@ -841,15 +900,15 @@ pub(super) async fn dispatch_wim_wertebestellung_stornierung_beantworten(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let location = extract_esa_location(payload)?;
-    let process_key = esa_process_key(payload, &location)?;
+    let (identity, _, request_document) = esa_answer_target(state, payload).await?;
     let antwort_code = esa_antwort_code(payload, mako_pruefung::codes::EBD_ESA_STORNIERUNG)?;
     let reason = esa_answer_reason(payload);
-    dispatch_to_process::<mako_wim::wertebestellung::WimWertebestellungWorkflow, _>(
+    dispatch_to_identity::<mako_wim::wertebestellung::WimWertebestellungWorkflow, _>(
         state,
-        &process_key,
-        mako_wim::wertebestellung::WORKFLOW_NAME,
+        identity,
+        &[],
         move || mako_wim::wertebestellung::WertebestellungCommand::AnswerStornierung {
+            request_document,
             antwort_code,
             message_ref: MessageRef::new(format!("MSB-STO-{}", uuid::Uuid::new_v4())),
             reason,
@@ -868,15 +927,15 @@ pub(super) async fn dispatch_wim_wertebestellung_abbestellung_beantworten(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let location = extract_esa_location(payload)?;
-    let process_key = esa_process_key(payload, &location)?;
+    let (identity, _, request_document) = esa_answer_target(state, payload).await?;
     let antwort_code = esa_antwort_code(payload, mako_pruefung::codes::EBD_ESA_BEENDIGUNG)?;
     let reason = esa_answer_reason(payload);
-    dispatch_to_process::<mako_wim::wertebestellung::WimWertebestellungWorkflow, _>(
+    dispatch_to_identity::<mako_wim::wertebestellung::WimWertebestellungWorkflow, _>(
         state,
-        &process_key,
-        mako_wim::wertebestellung::WORKFLOW_NAME,
+        identity,
+        &[],
         move || mako_wim::wertebestellung::WertebestellungCommand::AnswerAbbestellung {
+            request_document,
             antwort_code,
             message_ref: MessageRef::new(format!("MSB-ABB-{}", uuid::Uuid::new_v4())),
             reason,
@@ -929,9 +988,14 @@ pub(super) async fn dispatch_esa_abbestellung(
         };
         let message_ref =
             crate::edifact_renderer::msg_ref_from_uuid(&format!("ESAAB{}", uuid::Uuid::new_v4()));
-        let index = message_ref.clone();
         let grund = grund.clone();
         let ist_abo = data.gegenstand.abonnement.ist_abo();
+        let index = crate::orchestrator::market_reference::esa_document_key(
+            data.esa.as_str(),
+            data.msb.as_str(),
+            if ist_abo { 17008 } else { 39002 },
+            &message_ref,
+        );
         let gesendet_am = time::OffsetDateTime::now_utc();
         let process_id = identity.process_id;
         let result = dispatch_to_identity::<EsaWertebestellungWorkflow, _>(

@@ -221,6 +221,70 @@ async fn approval_queue_enqueue_list_approve() {
 /// operator works it in — narrowed to one Marktrolle on request, and the
 /// Entscheidungsbaum recorded at enqueue reads back unchanged.
 #[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn held_esa_documents_have_independent_decisions_on_one_subscription() {
+    use processd::pg::approval::{ApprovalQueueEntry, PgApprovalQueue, QueueStatus};
+    let (pool, _pg) = pg_pool().await;
+    let queue = PgApprovalQueue::new(pool.clone());
+    let tenant = mako_service::oidc::demo::TENANT;
+    let process = Uuid::new_v4();
+    let now = time::OffsetDateTime::now_utc();
+    let entry = |pid, document: &str| {
+        let mut e = ApprovalQueueEntry::pending(
+            process,
+            pid,
+            None,
+            "review".into(),
+            now + time::Duration::days(1),
+            tenant.into(),
+            "esa-module",
+        );
+        e.request_document = Some(document.into());
+        e
+    };
+    let first = entry(17007, "ORDER1");
+    let second = entry(17007, "ORDER2");
+    let cancellation = entry(39002, "ORDER1");
+    let replay = entry(17007, "ORDER1");
+    queue.enqueue(&first).await.unwrap();
+    let (a, b) = tokio::join!(queue.enqueue(&second), queue.enqueue(&cancellation));
+    a.unwrap();
+    b.unwrap();
+    queue.enqueue(&replay).await.unwrap();
+    assert!(queue.find_by_id(replay.id, tenant).await.unwrap().is_none());
+    let mut cases = std::collections::BTreeSet::new();
+    for doc in [&first, &second, &cancellation] {
+        let case = processd::klaerfall::freigabe_case(&pool, tenant, doc.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(cases.insert(case));
+        let linked = processd::klaerfall::freigabe(&pool, tenant, case)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (linked.id, linked.request_document.as_ref()),
+            (doc.id, doc.request_document.as_ref())
+        );
+    }
+    queue
+        .claim(first.id, tenant, QueueStatus::Approved, "operator", None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        queue
+            .find_by_id(second.id, tenant)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        QueueStatus::Pending
+    );
+}
+
+#[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
 async fn approval_queue_lists_by_expires_at_and_keeps_its_ebd() {
     use processd::freigabe::{Freigabe, FreigabeArt};
@@ -1046,6 +1110,24 @@ async fn stand_in(app: axum::Router) -> String {
     format!("http://{addr}")
 }
 
+async fn deliver(service: &str, event: &serde_json::Value, secret: &[u8]) -> reqwest::StatusCode {
+    let id = event["id"].as_str().unwrap();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let body = event.to_string();
+    let signature = mako_service::webhook::sign(secret, id, now, body.as_bytes()).unwrap();
+    reqwest::Client::new()
+        .post(format!("{service}/webhook"))
+        .header("content-type", "application/json")
+        .header("webhook-id", id)
+        .header("webhook-timestamp", now)
+        .header("webhook-signature", signature)
+        .body(body)
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
 /// fristen-and-deadlines/SR-025. A confirmed LFZ handoff retains its source case and recipient across a retry.
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers PostgreSQL)"]
@@ -1057,24 +1139,6 @@ async fn only_the_addressed_signed_confirmation_resumes_its_lfz_handoff() {
     };
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
-
-    async fn deliver(service: &str, event: &Value, secret: &[u8]) -> StatusCode {
-        let id = event["id"].as_str().unwrap();
-        let now = time::OffsetDateTime::now_utc().unix_timestamp();
-        let body = event.to_string();
-        let signature = mako_service::webhook::sign(secret, id, now, body.as_bytes()).unwrap();
-        reqwest::Client::new()
-            .post(format!("{service}/webhook"))
-            .header("content-type", "application/json")
-            .header("webhook-id", id)
-            .header("webhook-timestamp", now)
-            .header("webhook-signature", signature)
-            .body(body)
-            .send()
-            .await
-            .unwrap()
-            .status()
-    }
 
     let (pool, _pg) = pg_pool().await;
     let calls = Arc::new(Mutex::new(Vec::new()));
@@ -1359,7 +1423,7 @@ async fn joint_tranche_approval_is_refused_in_preview_and_execution_without_clai
         .try_recv()
         .expect("the lawful rejection was dispatched");
     assert_eq!(command["command"], rejection["command"]);
-    assert_eq!(command["payload"]["antwort_code"], code);
+    assert_eq!(command["payload"], rejection["payload"]);
     let decided = queue
         .find_by_id(entry.id, demo::TENANT)
         .await
@@ -1582,7 +1646,10 @@ async fn a_held_strom_notice_resumes_with_its_original_operator_and_boundary() {
         routing::post,
     };
     use mako_service::Daemon as _;
-    use processd::pg::{PgApprovalQueue, approval::ApprovalQueueEntry};
+    use processd::pg::{
+        PgApprovalQueue,
+        approval::{ApprovalQueueEntry, DeliveryFailure},
+    };
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
 
@@ -1623,7 +1690,9 @@ async fn a_held_strom_notice_resumes_with_its_original_operator_and_boundary() {
                     }
                     2 => (
                         StatusCode::CONFLICT,
-                        Json(json!({"code":"duplicate_process","process_id":Uuid::new_v4()})),
+                        Json(
+                            json!({"code":"duplicate_process","message":"private upstream details","process_id":Uuid::new_v4()}),
+                        ),
                     ),
                     4 => (
                         StatusCode::PRECONDITION_FAILED,
@@ -1719,7 +1788,7 @@ async fn a_held_strom_notice_resumes_with_its_original_operator_and_boundary() {
         serde_json::to_value(processd::freigabe::Freigabe::from_entry(&row)).unwrap()["pending_delivery"].clone()
     };
     assert_eq!(stage().await, "confirmation");
-    let case = processd::klaerfall::freigabe_case(&pool, tenant, parent)
+    let case = processd::klaerfall::freigabe_case(&pool, tenant, entry.id)
         .await
         .unwrap()
         .unwrap();
@@ -1754,7 +1823,7 @@ async fn a_held_strom_notice_resumes_with_its_original_operator_and_boundary() {
             pool: Some(pool.clone()),
             http: reqwest::Client::new(),
             shutdown: shutdown.clone(),
-            einrichtung: Arc::new(mako_service::einrichtung::<processd::Processd>(&cfg)),
+            einrichtung: Arc::new(mako_service::setup_report::<processd::Processd>(&cfg)),
         };
         let _restarted = processd::Processd::build(Arc::new(cfg), ctx).await.unwrap();
         shutdown
@@ -1785,6 +1854,15 @@ async fn a_held_strom_notice_resumes_with_its_original_operator_and_boundary() {
     );
     assert!(view.last_delivery_failure.is_some());
     assert_eq!(
+        view.last_delivery_failure_reason,
+        Some(DeliveryFailure::CommandRefused)
+    );
+    assert!(
+        !serde_json::to_string(&view)
+            .unwrap()
+            .contains("private upstream details")
+    );
+    assert_eq!(
         view.notice_deadline.as_deref(),
         Some("2026-10-01T10:00:00Z")
     );
@@ -1796,10 +1874,14 @@ async fn a_held_strom_notice_resumes_with_its_original_operator_and_boundary() {
             .unwrap()
             .is_none()
     );
-    for (expected, attempts, failed) in [
-        (json!("supplier_notice"), 4, false),
-        (json!("supplier_notice"), 5, true),
-        (Value::Null, 6, false),
+    for (expected, attempts, failure) in [
+        (json!("supplier_notice"), 4, None),
+        (
+            json!("supplier_notice"),
+            5,
+            Some(DeliveryFailure::ServiceUnavailable),
+        ),
+        (Value::Null, 6, None),
     ] {
         let shutdown = restart().await;
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -1809,7 +1891,8 @@ async fn a_held_strom_notice_resumes_with_its_original_operator_and_boundary() {
                 );
                 if stage().await == expected
                     && calls.lock().unwrap().len() >= attempts
-                    && view.last_delivery_failure.is_some() == failed
+                    && view.last_delivery_failure_reason == failure
+                    && view.last_delivery_failure.is_some() == failure.is_some()
                 {
                     break;
                 }
@@ -1945,4 +2028,167 @@ async fn a_resent_decision_dispatches_once() {
     let body: serde_json::Value = resp.json().await.expect("a problem body");
     assert_eq!(body["code"], "idempotency_key_reuse", "{body}");
     assert_eq!(sent.load(Ordering::SeqCst), 1, "nothing more was sent");
+}
+
+#[cfg(feature = "role-msb")]
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn commercial_quotes_keep_the_request_receipt_and_prepare_only_the_addressed_offer() {
+    use processd::{
+        freigabe::Freigabe,
+        pg::approval::{OperatorAnswer, PgApprovalQueue, decision_body},
+    };
+    let (pool, _container) = pg_pool().await;
+    use mako_service::{mcp::conformance::Endpoint, oidc::demo};
+    let queue = PgApprovalQueue::new(pool.clone());
+    let mut cfg: processd::config::Config =
+        toml::from_str(include_str!("../../../../deploy/demo/processd.toml")).unwrap();
+    cfg.webhook.inbound_secret = Some("signed-offer".into());
+    let app = mako_service::build_for_test_on::<processd::Processd>(cfg, pool)
+        .await
+        .unwrap();
+    let service = stand_in(app.clone()).await;
+    let endpoint = Endpoint::serve(app, "/mcp").await;
+    let bearer = format!(
+        "Bearer {}",
+        demo::mint(&demo::Persona {
+            id: "metering",
+            name: "Metering",
+            sub: "metering",
+            roles: &["MSB"]
+        })
+    );
+    let receiver = "9900357000035";
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let tenant = demo::TENANT;
+    let receipt = "2026-11-02T08:30:00Z";
+    let received_at =
+        time::OffsetDateTime::parse(receipt, &time::format_description::well_known::Rfc3339)
+            .unwrap();
+    let notice = |process_id: Uuid, document: &str| {
+        use mako_engine::{
+            types::{MarktpartnerCode, MessageRef, Pruefidentifikator},
+            workflow::Workflow,
+        };
+        use mako_wim::preisanfrage::{
+            PreisanfrageCommand, PreisanfrageState, PriceRequestReference, WimPreisanfrageWorkflow,
+        };
+        let output = WimPreisanfrageWorkflow::handle(
+            &PreisanfrageState::New,
+            PreisanfrageCommand::ReceiveReqote {
+                requester_role: Some(mako_engine::marktrolle::Marktrolle::Lf),
+                original: PriceRequestReference {
+                    document: MessageRef::new(document),
+                    location: "51238696012".into(),
+                },
+                digest: document.into(),
+                received_at,
+                pid: Pruefidentifikator::const_new(35002),
+                sender: MarktpartnerCode::new("9900000000003"),
+                receiver: MarktpartnerCode::new(receiver),
+                message_ref: MessageRef::new("REQ"),
+                validation_passed: true,
+                validation_errors: vec![],
+            },
+        )
+        .unwrap();
+        let [message] = output.outbox.as_slice() else {
+            panic!("one initiation per request")
+        };
+        assert_eq!(&*message.message_type, "ProcessInitiated");
+        let mut event = mako_service::CloudEvent::new(
+            mako_service::source("marktd", tenant),
+            mako_events::mako::PROCESS_INITIATED,
+            process_id.to_string(),
+            message.payload.clone(),
+        )
+        .with_time(message.occurred_at.unwrap());
+        event.extensions.insert(
+            "makoworkflow".into(),
+            mako_wim::PREISANFRAGE_WORKFLOW_NAME.into(),
+        );
+        event
+            .extensions
+            .insert("makopid".into(), message.payload["pid"].clone());
+        serde_json::to_value(event).unwrap()
+    };
+    let mut event = notice(first, "RFQ-A");
+    use reqwest::StatusCode;
+    let handle =
+        async |message: &serde_json::Value| deliver(&service, message, b"signed-offer").await;
+    assert!(
+        !deliver(&service, &event, b"different-secret")
+            .await
+            .is_success()
+    );
+    let mut foreign = event.clone();
+    foreign["source"] = mako_service::source("marktd", "another-operator").into();
+    assert_eq!(handle(&foreign).await, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(handle(&event).await, StatusCode::OK);
+    assert_eq!(handle(&event).await, StatusCode::OK);
+    event = notice(second, "RFQ-B");
+    assert_eq!(handle(&event).await, StatusCode::OK);
+    event["makopid"] = serde_json::json!(35004);
+    assert_eq!(handle(&event).await, StatusCode::UNPROCESSABLE_ENTITY);
+    event["makopid"] = serde_json::json!(35002);
+    event["time"] = serde_json::json!("missing");
+    assert_eq!(handle(&event).await, StatusCode::BAD_REQUEST);
+    event["time"] = receipt.into();
+    event["data"]["own_mp_id"] = serde_json::json!("9900000000003");
+    assert_eq!(handle(&event).await, StatusCode::NO_CONTENT);
+    let rows = queue.list(tenant, None, Some("MSB"), 10).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    let window = mako_fristen::antwort::operator_window(35002, received_at);
+    for row in rows {
+        assert_eq!(
+            row.expires_at.unix_timestamp_nanos() / 1_000,
+            window.expires_at.unix_timestamp_nanos() / 1_000
+        );
+        let doc = if row.process_id == first {
+            "RFQ-A"
+        } else {
+            "RFQ-B"
+        };
+        assert!(row.reason.contains(doc));
+        let reject = row.reject_command.as_deref().expect("35002 can be refused");
+        let refusal = format!("UNH+1+IFTSTA:D:18A:UN:2.1'RFF+AAV:{doc}'UNT+3+1'");
+        let answer = OperatorAnswer {
+            nachricht: Some(refusal.clone()),
+            ..Default::default()
+        };
+        let rejected = decision_body(&row, reject, row.reject_payload.as_ref(), &answer).unwrap();
+        let reply = endpoint.post(&[("MCP-Protocol-Version", "2025-11-25"), ("Authorization", &bearer)],
+            &serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                "name":"rehearse_decision", "arguments":{"id":row.id,"freigeben":false,"nachricht":refusal}
+            }})).await;
+        let preview = &reply.message["result"]["structuredContent"];
+        assert_eq!(preview["urteil"], "besteht", "{}", reply.body);
+        assert_eq!(preview["payload"], rejected);
+        assert_eq!(rejected["nachricht"], refusal);
+        assert!(rejected.get("requester_role").is_none());
+        assert_eq!(rejected["process_id"], row.process_id.to_string());
+        let view = Freigabe::from_entry(&row);
+        assert!(view.fakten_freigeben.iter().any(|f| f.feld == "nachricht"));
+        let command = row.approve_command.as_deref().unwrap();
+        assert!(
+            decision_body(
+                &row,
+                command,
+                row.answer_payload.as_ref(),
+                &OperatorAnswer::default()
+            )
+            .is_err()
+        );
+        let message = format!("UNH+1+QUOTES:D:10A:UN:1.3c'RFF+AAV:{doc}'UNT+3+1'");
+        let answer = OperatorAnswer {
+            nachricht: Some(message.clone()),
+            ..Default::default()
+        };
+        let body = decision_body(&row, command, row.answer_payload.as_ref(), &answer).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"process_id":row.process_id,"location_id":"51238696012","nachricht":message})
+        );
+    }
 }

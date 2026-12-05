@@ -44,11 +44,11 @@ fn render_bytes(payload: serde_json::Value) -> Result<Vec<u8>, String> {
         .map_err(|e| e.to_string())
 }
 
-fn render(payload: serde_json::Value) -> Result<String, String> {
+pub(super) fn render(payload: serde_json::Value) -> Result<String, String> {
     render_bytes(payload).map(|wire| String::from_utf8(wire).expect("ASCII fixture"))
 }
 
-fn werteanfrage() -> serde_json::Value {
+pub(super) fn werteanfrage() -> serde_json::Value {
     serde_json::json!({
         "pid": 35003_u32,
         "sender": ESA,
@@ -59,6 +59,30 @@ fn werteanfrage() -> serde_json::Value {
         "contact": "Acme ESA Service",
         "contact_comm": "mako@acme-esa.example",
     })
+}
+
+#[test]
+fn the_esa_request_accepts_an_electricity_market_id_or_gs1_gln() {
+    let adapter = makod::adapters::wim_wertebestellung_registry(
+        time::macros::datetime!(2026-10-05 09:00 UTC),
+    );
+    let fv = mako_engine::version::FormatVersion::new("FV2026-10-01");
+    let wire = render(werteanfrage()).unwrap();
+    for (party, nad_code, unb_code, valid) in [
+        ("4012345000023", "9", "14", true),
+        ("9870123456789", "332", "502", false),
+        ("10XDE-EON-NETZ-C", "9", "14", false),
+    ] {
+        let changed = wire
+            .replace(&format!("{ESA}:500"), &format!("{party}:{unb_code}"))
+            .replace(
+                &format!("NAD+MS+{ESA}::293"),
+                &format!("NAD+MS+{party}::{nad_code}"),
+            );
+        let accepted = edi_energy::parse(changed.as_bytes())
+            .is_ok_and(|message| adapter.dispatch(&message, &fv).is_ok());
+        assert_eq!(accepted, valid, "{party}");
+    }
 }
 
 #[test]
@@ -203,7 +227,11 @@ fn the_msb_receives_the_complete_smgw_target_from_the_requested_line() {
 
     // Moving the delivery group to another LIN must not attach it to the order.
     let other_line = wire.replace("LIN+1+Z68", "LIN+1+Z67");
-    assert!(dispatch(&other_line).smgw.is_none());
+    assert!(
+        adapter
+            .dispatch(&edi_energy::parse(other_line.as_bytes()).unwrap(), &fv)
+            .is_err()
+    );
     let invalid_name = wire.replace("FTX+Z23+++", "FTX+Z23+++a:b:c:d:e:");
     assert!(dispatch(&invalid_name).smgw.is_none());
 

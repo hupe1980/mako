@@ -9,17 +9,16 @@
 //! [`AblehnungDerGesamtenListe`]: crate::codes::Cluster::AblehnungDerGesamtenListe
 //! [`KorrekturlisteWegenAblehnung`]: crate::codes::Cluster::KorrekturlisteWegenAblehnung
 //!
-//! Only the trees whose **prüfende Rolle** is one mako plays are catalogued —
-//! NB, LF and BKV. The BIKO, ÜNB and Redispatch-Betreiber trees are absent:
-//! shipping their codes would claim decisions this platform never makes.
+//! The MaBiS catalogue covers the receiving NB, LF and BKV. Redispatch also
+//! needs the BTR's published codes to validate incoming IFTSTA assessments.
 //!
-//! All of them are *receiving-side* checks. For Kategorie B the ÜNB is
+//! For Kategorie B the ÜNB is
 //! aggregationsverantwortlich, so it sends the BG-SZR the **NB** checks and the
 //! LF-SZR the **LF** checks, while the BK-SZR goes to the **BKV** — a role a
 //! Lieferant ordinarily holds for its own Bilanzkreis.
 //!
 //! Source: BDEW *Entscheidungsbaum-Diagramme und Codelisten* **4.3**
-//! (01.04.2026) Kap. 7 (MaBiS) and Kap. 16 (Redispatch-Ausfallarbeit);
+//! (corrected 23.06.2026) Kap. 7 (MaBiS) and Kap. 16 (Redispatch-Ausfallarbeit);
 //! BNetzA BK6-24-174 Anlage 3.
 
 use crate::codes::{AntwortCode, code};
@@ -428,6 +427,124 @@ pub const E_0070_CODES: &[AntwortCode] = &[
 // MaBiS-Zählpunkt — Aktivierung, Deaktivierung, Zuordnung
 // ═════════════════════════════════════════════════════════════════════════════
 
+macro_rules! zp_codes {
+    ($tree:literal; $($code:literal, $cluster:ident, $title:literal;)*) => {
+        &[$(code!($code, Some($tree), $cluster, $title)),*]
+    };
+}
+
+macro_rules! biko_deactivation {
+    ($tree:literal) => {
+        zp_codes!($tree;
+            "A01", Ablehnung, "Fristüberschreitung";
+            "A02", Ablehnung, "Gewählter Zeitpunkt nicht zulässig";
+            "A03", Ablehnung, "Bilanzierungsgebiet nicht gültig";
+            "A04", Ablehnung, "MaBiS-ZP bereits deaktiviert";
+            "A05", Ablehnung, "Deaktivierung, Zeitreihen vorhanden";
+            "A06", Zustimmung, "Deaktivierung durchgeführt";
+        )
+    };
+}
+
+// EBD 4.3 ch. 7.2.1, pp. 429–431.
+const E_0024_CODES: &[AntwortCode] = zp_codes!("E_0024";
+    "A01", Ablehnung, "Fristüberschreitung";
+    "A02", Ablehnung, "Gewählter Zeitpunkt nicht zulässig";
+    "A03", Ablehnung, "Bilanzierungsgebiet des verantwortlichen NB nicht gültig";
+    "A04", Ablehnung, "Bilanzierungsgebiet des benachbarten NB nicht gültig";
+    "A05", Ablehnung, "Regelzone falsch";
+    "A06", Ablehnung, "Keine Berechtigung";
+    "A07", Ablehnung, "Abweichender MaBiS-ZP bereits vorhanden";
+    "A08", Ablehnung, "Abweichende ID zum MaBiS-ZP bereits vorhanden";
+    "A09", Ablehnung, "ZRT Aktivierung nicht berechtigt";
+    "A10", Ablehnung, "OBIS nicht passend";
+    "A11", Ablehnung, "MaBiS-ZP bereits aktiviert";
+    "A12", Zustimmung, "Aktivierung durchgeführt";
+);
+
+// EBD 4.3 ch. 7.4.1, p. 434.
+const E_0009_CODES: &[AntwortCode] = zp_codes!("E_0009";
+    "A01", Ablehnung, "Fristüberschreitung";
+    "A02", Ablehnung, "Gewählter Zeitpunkt nicht zulässig";
+    "A03", Ablehnung, "MaBiS-ZP bereits deaktiviert";
+    "A04", Ablehnung, "Deaktivierung, Zeitreihen vorhanden";
+    "A05", Zustimmung, "Deaktivierung durchgeführt";
+);
+
+// EBD 4.3 ch. 7.20.1, pp. 459–460.
+const E_0015_CODES: &[AntwortCode] = zp_codes!("E_0015";
+    "A01", Ablehnung, "Fristüberschreitung";
+    "A02", Ablehnung, "Gewählter Zeitpunkt nicht zulässig";
+    "A03", Ablehnung, "Regelzone falsch";
+    "A04", Ablehnung, "Bilanzierungsgebiet nicht gültig";
+    "A05", Ablehnung, "Keine Berechtigung";
+    "A06", Ablehnung, "Abweichender MaBiS-ZP bereits vorhanden";
+    "A07", Ablehnung, "Abweichende ID zum MaBiS-ZP bereits vorhanden";
+    "A08", Ablehnung, "ZRT Aktivierung nicht berechtigt";
+    "A09", Ablehnung, "OBIS nicht passend";
+    "A10", Ablehnung, "MaBiS-ZP bereits aktiviert";
+    "A11", Zustimmung, "Aktivierung durchgeführt";
+);
+
+// EBD 4.3 ch. 7.21.1, p. 461.
+const E_0035_CODES: &[AntwortCode] = biko_deactivation!("E_0035");
+
+// EBD 4.3 ch. 7.28.1, pp. 473–474.
+const E_0034_CODES: &[AntwortCode] = zp_codes!("E_0034";
+    "A01", Ablehnung, "Fristüberschreitung";
+    "A02", Ablehnung, "Gewählter Zeitpunkt nicht zulässig";
+    "A03", Ablehnung, "Regelzone falsch";
+    "A04", Ablehnung, "Bilanzierungsgebiet nicht gültig";
+    "A05", Ablehnung, "Keine Berechtigung";
+    "A06", Ablehnung, "Abweichender MaBiS-ZP bereits vorhanden";
+    "A07", Ablehnung, "Abweichende ID zum MaBiS-ZP bereits vorhanden";
+    "A08", Ablehnung, "Bilanzkreis nicht gültig";
+    "A09", Ablehnung, "ZRT Aktivierung nicht berechtigt";
+    "A10", Ablehnung, "OBIS nicht passend";
+    "A11", Ablehnung, "MaBiS-ZP bereits aktiviert";
+    "A12", Zustimmung, "Aktivierung durchgeführt";
+);
+
+// EBD 4.3 ch. 7.29.1, p. 475.
+const E_0018_CODES: &[AntwortCode] = biko_deactivation!("E_0018");
+
+// EBD 4.3 ch. 7.36.1, pp. 481–483.
+const E_0011_CODES: &[AntwortCode] = zp_codes!("E_0011";
+    "A01", Ablehnung, "Fristüberschreitung";
+    "A02", Ablehnung, "Gewählter Zeitpunkt nicht zulässig";
+    "A03", Ablehnung, "Regelzone falsch";
+    "A04", Ablehnung, "Bilanzierungsgebiet nicht gültig";
+    "A05", Ablehnung, "Abweichender MaBiS-ZP bereits vorhanden";
+    "A06", Ablehnung, "Abweichende ID zum MaBiS-ZP bereits vorhanden";
+    "A07", Ablehnung, "Abweichender MaBiS-ZP bereits vorhanden";
+    "A08", Ablehnung, "Abweichende ID zum MaBiS-ZP bereits vorhanden";
+    "A09", Ablehnung, "Bilanzkreis nicht gültig";
+    "A10", Ablehnung, "ZRT Aktivierung nicht berechtigt";
+    "A11", Ablehnung, "OBIS nicht passend";
+    "A12", Ablehnung, "MaBiS-ZP bereits aktiviert";
+    "A13", Zustimmung, "Aktivierung durchgeführt";
+);
+
+// EBD 4.3 ch. 7.37.1, p. 484.
+const E_0012_CODES: &[AntwortCode] = biko_deactivation!("E_0012");
+
+// EBD 4.3 ch. 7.46.1, pp. 498–499.
+const E_0027_CODES: &[AntwortCode] = zp_codes!("E_0027";
+    "A01", Ablehnung, "Fristüberschreitung";
+    "A02", Ablehnung, "Gewählter Zeitpunkt nicht zulässig";
+    "A03", Ablehnung, "Regelzone falsch";
+    "A04", Ablehnung, "Bilanzierungsgebiet nicht gültig";
+    "A05", Ablehnung, "Abweichender MaBiS-ZP bereits vorhanden";
+    "A06", Ablehnung, "Abweichende ID zum MaBiS-ZP bereits vorhanden";
+    "A07", Ablehnung, "ZRT Aktivierung nicht berechtigt";
+    "A08", Ablehnung, "OBIS nicht passend";
+    "A09", Ablehnung, "MaBiS-ZP bereits aktiviert";
+    "A10", Zustimmung, "Aktivierung durchgeführt";
+);
+
+// EBD 4.3 ch. 7.47.1, p. 500.
+const E_0028_CODES: &[AntwortCode] = biko_deactivation!("E_0028");
+
 /// `E_0020` — MaBiS-ZP Aktivierung prüfen. Prüfende Rolle: **NB**.
 pub const EBD_ZP_AKTIVIERUNG: &str = "E_0020";
 /// `E_0010` — MaBiS-ZP Deaktivierung prüfen. Prüfende Rolle: **NB**.
@@ -755,34 +872,49 @@ pub const E_0902_CODES: &[AntwortCode] = &[
     ),
 ];
 
-/// `E_0901` — Gegenvorschlag prüfen.
-pub const E_0901_CODES: &[AntwortCode] = &[
-    code!(
-        "A01",
-        Some(EBD_GEGENVORSCHLAG),
-        Ablehnung,
-        "Ausfallarbeitszeitreihe wurde bereits bestätigt."
-    ),
-    code!(
-        "A02",
-        Some(EBD_GEGENVORSCHLAG),
-        Ablehnung,
-        "Fristüberschreitung"
-    ),
-    code!(
-        "A03",
-        Some(EBD_GEGENVORSCHLAG),
-        Ablehnung,
-        "Gegenvorschlag liegt bereits vor"
-    ),
-    code!(
-        "A04",
-        Some(EBD_GEGENVORSCHLAG),
-        Ablehnung,
-        "Energiemengen falsch / nicht plausibel"
-    ),
-    code!("A05", Some(EBD_GEGENVORSCHLAG), Zustimmung, "Zustimmung"),
-];
+/// BTR decisions under EBD 4.3 ch. 16.1.1 and 16.2.2, pp. 787 and 790.
+pub const EBD_BTR_AUSFALLARBEIT: &str = "E_0900";
+/// BTR decision on a counterproposal.
+pub const EBD_BTR_GEGENVORSCHLAG: &str = "E_0903";
+
+/// E_0900 publishes a code only for consent.
+pub const E_0900_CODES: &[AntwortCode] = &[code!(
+    "A01",
+    Some(EBD_BTR_AUSFALLARBEIT),
+    Zustimmung,
+    "Zustimmung"
+)];
+
+/// The NB and BTR counterproposal trees publish the same five answers.
+const fn counterproposal_codes(tree: &'static str) -> [AntwortCode; 5] {
+    [
+        code!(
+            "A01",
+            Some(tree),
+            Ablehnung,
+            "Ausfallarbeitszeitreihe wurde bereits bestätigt."
+        ),
+        code!("A02", Some(tree), Ablehnung, "Fristüberschreitung"),
+        code!(
+            "A03",
+            Some(tree),
+            Ablehnung,
+            "Gegenvorschlag liegt bereits vor"
+        ),
+        code!(
+            "A04",
+            Some(tree),
+            Ablehnung,
+            "Energiemengen falsch / nicht plausibel"
+        ),
+        code!("A05", Some(tree), Zustimmung, "Zustimmung"),
+    ]
+}
+
+/// NB counterproposal decisions.
+pub const E_0901_CODES: &[AntwortCode] = &counterproposal_codes(EBD_GEGENVORSCHLAG);
+/// BTR counterproposal decisions.
+pub const E_0903_CODES: &[AntwortCode] = &counterproposal_codes(EBD_BTR_GEGENVORSCHLAG);
 
 // ═════════════════════════════════════════════════════════════════════════════
 
@@ -1101,6 +1233,16 @@ pub const MABIS_TREES: &[(&str, &[AntwortCode])] = &[
     (EBD_LF_AACL, E_0096_CODES),
     (EBD_LF_AACL_EINZEL, E_0097_CODES),
     (EBD_DZUE_LISTE, E_0070_CODES),
+    ("E_0024", E_0024_CODES),
+    ("E_0009", E_0009_CODES),
+    ("E_0015", E_0015_CODES),
+    ("E_0035", E_0035_CODES),
+    ("E_0034", E_0034_CODES),
+    ("E_0018", E_0018_CODES),
+    ("E_0011", E_0011_CODES),
+    ("E_0012", E_0012_CODES),
+    ("E_0027", E_0027_CODES),
+    ("E_0028", E_0028_CODES),
     (EBD_ZP_AKTIVIERUNG, E_0020_CODES),
     (EBD_ZP_DEAKTIVIERUNG, E_0010_CODES),
     (EBD_ZP_ZUORDNUNG, E_0102_CODES),
@@ -1114,6 +1256,8 @@ pub const MABIS_TREES: &[(&str, &[AntwortCode])] = &[
     (EBD_LISTENINHALT_NB, E_0104_CODES),
     (EBD_AUSFALLARBEIT, E_0902_CODES),
     (EBD_GEGENVORSCHLAG, E_0901_CODES),
+    (EBD_BTR_AUSFALLARBEIT, E_0900_CODES),
+    (EBD_BTR_GEGENVORSCHLAG, E_0903_CODES),
 ];
 
 /// Resolve `code` **within** `ebd`.

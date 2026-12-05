@@ -48,6 +48,8 @@
 //! | `--webhook-secret` | `EDMD_WEBHOOK_SECRET` | *(optional)* |
 //! | `--inbound-secret` | `EDMD_INBOUND_SECRET` | *(optional)* |
 
+mod events;
+
 pub mod api;
 pub mod bundesland_cache;
 mod calendar;

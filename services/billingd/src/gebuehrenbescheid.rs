@@ -248,7 +248,7 @@ pub async fn speichern(
             &ctx.lf_mp_id,
             &rechnung_json,
             false,
-        );
+        )?;
         crate::handlers::issue_record(&mut *tx, cfg, id, &ce)
             .await
             .map_err(|e| crate::pg::InsertError::Other(anyhow::anyhow!("{e}")))?;

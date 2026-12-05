@@ -77,21 +77,6 @@ const SEND_ONLY_PIDS: &[(u32, &str, &str)] = &[
         "gpke-allokationsliste",
         "Anforderung bilanzierte Menge (NB → ÜNB) — dropped by ORDERS fv20261001, do not implement",
     ),
-    // ── MaBiS Listenabgleich replies addressed to the ÜNB ────────────────────
-    // The NB answers the ÜNB's Bilanzierungsgebietsclearingliste 55195 and
-    // DZÜ-Liste 55223 with these (Anwendungsübersicht 4.0 lfd. Nr. 7340 / 8170,
-    // NB an ÜNB). Their receiver is the ÜNB that distributed the list, and mako
-    // deploys no ÜNB. 55066 / 55202 resume the NB's own list (`SendListe`).
-    (
-        55196,
-        "mabis-listenabgleich",
-        "Antwort auf Bilanzierungsgebietsclearingliste (NB → ÜNB) — receiver is a ÜNB",
-    ),
-    (
-        55224,
-        "mabis-listenabgleich",
-        "Antwort auf DZÜ-Liste (NB → ÜNB) — receiver is a ÜNB",
-    ),
     // ── MaBiS ZP-lifecycle Weiterleitungen ───────────────────────────────────
     // Prozessschritt 4 is addressed to the **BKV**: „Der BIKO leitet nur den
     // nicht abgelehnten MaBiS-ZP an den BKV … weiter" (BK6-24-174 Anlage 3
@@ -126,7 +111,7 @@ const SEND_ONLY_PIDS: &[(u32, &str, &str)] = &[
 
 /// The most entries [`SEND_ONLY_PIDS`] may hold. Lower it with every entry a
 /// receiver removes; it never rises.
-const SEND_ONLY_CEILING: usize = 20;
+const SEND_ONLY_CEILING: usize = 5;
 
 #[test]
 fn send_only_pids_do_not_grow() {
@@ -164,6 +149,13 @@ fn fixture(pid: u32) -> Option<String> {
     let profile = edi_energy::ReleaseRegistry::global()
         .all_profiles()
         .iter()
+        // APERAK and CONTRL have internal profile identifiers that can overlap business PIDs.
+        .filter(|p| {
+            !matches!(
+                p.message_type(),
+                edi_energy::MessageType::Aperak | edi_energy::MessageType::Contrl
+            )
+        })
         .filter(|p| p.has_anwendungsfall(code))
         .max_by_key(|p| p.valid_from())?;
     let af = profile.anwendungsfall(pid)?;
@@ -172,7 +164,16 @@ fn fixture(pid: u32) -> Option<String> {
         receiver: OWN_MP.to_owned(),
     };
     // These columns name the EBD tree. The decision comes from the business case.
+    let zp_approval = |tree| mako_pruefung::mabis::codes::zustimmung(tree).map(|d| (tree, d.code));
     let decision = match pid {
+        // ORDRSP AHB 1.1b ch. 4.2 p. 15; EBD 4.3 ch. 11.1.1 p. 696.
+        55064 => zp_approval("E_0009"),
+        55204 => zp_approval("E_0071"),
+        55207 => zp_approval("E_0072"),
+        55210 => zp_approval("E_0078"),
+        55213 => zp_approval("E_0079"),
+        55237 => zp_approval("E_0102"),
+        19110 => Some(("G_0001", "Z34")),
         21039 => Some(("E_0472", "A01")),
         55239 => Some(("E_0510", "A01")),
         55241 => Some(("E_0511", "A99")),
@@ -181,8 +182,40 @@ fn fixture(pid: u32) -> Option<String> {
         55609 => Some(("E_0604", "A99")),
         _ => None,
     };
-    let bytes = if let Some((tree, code)) = decision {
-        let mut seed = profile.skeleton(af, &parties);
+    if decision.is_none() && !matches!(pid, 15003 | 35003) {
+        let wire = profile.skeleton_interchange(af, &parties).ok()?;
+        return Some(String::from_utf8_lossy(&wire).into_owned());
+    }
+    let mut seed = profile.skeleton(af, &parties);
+    if matches!(pid, 15003 | 35003) {
+        // The ESA selects a Kapitel 4.6 product. A priced offer also selects an article and register.
+        // REQOTE AHB 1.2 ch. 4.3 pp. 11–14; QUOTES AHB 1.1a ch. 4.3 pp. 19–24.
+        let segment = |tag: &'static str, elements: &[&[&str]]| {
+            edifact::Segment::new(
+                tag,
+                elements
+                    .iter()
+                    .map(|e| edifact::Element::of(e).into_owned())
+                    .collect(),
+            )
+        };
+        let mut line = vec![
+            segment("LIN", &[&["1"], &["Z67"]]),
+            segment("PIA", &[&["5"], &["9991000003056", "Z11"]]),
+        ];
+        if pid == 15003 {
+            line.extend([
+                segment("PIA", &[&["Z02"], &["9991000012300002", "Z09"]]),
+                segment("PIA", &[&["5"], &["1-1:1.29.0", "SRW"]]),
+                segment("PRI", &[&["CAL", "0.35", "", "Z03", "1", "DAY"]]),
+            ]);
+        }
+        let summary = seed
+            .iter()
+            .position(|s| s.tag == "UNS")
+            .expect("summary section");
+        seed.splice(summary..summary, line);
+    } else if let Some((tree, code)) = decision {
         // AHB Strom 2.2, chapter 8.7, pp. 146–147: ZW9 selects E_0604.
         let skeleton_tree = if matches!(pid, 55608 | 55609) {
             let case = seed
@@ -194,27 +227,34 @@ fn fixture(pid: u32) -> Option<String> {
         } else {
             tree
         };
-        let sts = seed
-            .iter_mut()
-            .find(|seg| seg.tag == "STS" && seg.component_str(2, 1) == Some(skeleton_tree))
-            .expect("the profile carries the selected decision tree");
-        sts.elements[2] = edifact::Element::of(&[code, tree]).into_owned();
+        if pid == 19110 {
+            let ajt = seed
+                .iter_mut()
+                .find(|seg| seg.tag == "AJT" && seg.component_str(1, 0) == Some(tree))
+                .expect("the 19110 column carries the G_0001 rejection list");
+            ajt.elements[0] = edifact::Element::of(&[code]).into_owned();
+        } else {
+            let sts = seed
+                .iter_mut()
+                .find(|seg| seg.tag == "STS" && seg.component_str(2, 1) == Some(skeleton_tree))
+                .expect("the profile carries the selected decision tree");
+            sts.elements[2] = edifact::Element::of(&[code, tree]).into_owned();
+        }
         // The affirmative answer supplies the LFN’s BK (GPKE Teil 2, chapter 2.4.2.3, step 2, p. 45).
         if pid == 55608 {
             let value = seed.iter_mut().find(|seg| seg.is("CAV", "ZV4")).unwrap();
             value.elements[0] =
                 edifact::Element::of(&["ZV4", "", "", "11XBK-EEG------Q"]).into_owned();
         }
-        let segments = profile.complete(&seed, af, &parties);
-        let message = edifact::segments_to_bytes(&segments).unwrap();
+    }
+    let segments = profile.complete(&seed, af, &parties);
+    let message = edifact::segments_to_bytes(&segments).unwrap();
+    let bytes =
         edi_energy::builders::InterchangeBuilder::new(&parties.sender, &parties.receiver, "1")
             .transmission("261001", "0700")
             .message(message)
             .build()
-            .unwrap()
-    } else {
-        profile.skeleton_interchange(af, &parties).ok()?
-    };
+            .unwrap();
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -468,138 +508,11 @@ const KNOWN_REFUSALS: &[(u32, &str, &str)] = &[
         "mabis-zp-lifecycle",
         "no recorded Aktivierung of the MaBiS-ZP",
     ),
-    // Skeleton values, not adapter requirements.
-    (
-        21002,
-        "mabis-billing",
-        "an Abweisung resumes a settlement a fresh store does not hold",
-    ),
-    (
-        21003,
-        "mabis-billing",
-        "skeleton STS+Z04 DE 4405 placeholder is no Datenstatus code",
-    ),
-    (
-        21004,
-        "mabis-billing",
-        "skeleton STS+Z04 DE 4405 placeholder is no Datenstatus code",
-    ),
-    (
-        55064,
-        "mabis-zp-lifecycle",
-        "skeleton STS code placeholder is no E_0009 code",
-    ),
-    (
-        55204,
-        "mabis-zp-lifecycle",
-        "skeleton STS code placeholder is no E_0071 code",
-    ),
-    (
-        55207,
-        "mabis-zp-lifecycle",
-        "skeleton STS code placeholder is no E_0072 code",
-    ),
-    (
-        55210,
-        "mabis-zp-lifecycle",
-        "skeleton STS code placeholder is no E_0078 code",
-    ),
-    (
-        55213,
-        "mabis-zp-lifecycle",
-        "skeleton STS code placeholder is no E_0079 code",
-    ),
-    (
-        55237,
-        "mabis-zp-lifecycle",
-        "skeleton STS code placeholder is no E_0102 code",
-    ),
-    (
-        29001,
-        "gabi-gas-invoic",
-        "the newest profile carrying 29001 is not COMDIS",
-    ),
-    (
-        29001,
-        "gpke-abrechnung",
-        "the newest profile carrying 29001 is not COMDIS",
-    ),
-    (
-        29001,
-        "wim-invoic",
-        "the newest profile carrying 29001 is not COMDIS",
-    ),
-    // No requester side: an answer with no open Anfrage to resume.
-    (
-        44138,
-        "geli-gas-stammdatenaenderung",
-        "Stammdatenanfrage answer, no requester side",
-    ),
-    (
-        44142,
-        "geli-gas-stammdatenaenderung",
-        "Stammdatenanfrage answer, no requester side",
-    ),
-    (
-        44151,
-        "geli-gas-stammdatenaenderung",
-        "Stammdatenanfrage answer, no requester side",
-    ),
-    (
-        44152,
-        "geli-gas-stammdatenaenderung",
-        "Stammdatenanfrage answer, no requester side",
-    ),
-    (
-        44157,
-        "geli-gas-stammdatenaenderung",
-        "Stammdatenanfrage answer, no requester side",
-    ),
-    (
-        44163,
-        "geli-gas-stammdatenaenderung",
-        "Stammdatenanfrage answer, no requester side",
-    ),
-    (
-        44167,
-        "geli-gas-stammdatenaenderung",
-        "Stammdatenanfrage answer, no requester side",
-    ),
-    (
-        44181,
-        "geli-gas-stammdatenaenderung",
-        "Stammdatenanfrage answer, no requester side",
-    ),
-    (
-        44182,
-        "geli-gas-stammdatenaenderung",
-        "Stammdatenanfrage answer, no requester side",
-    ),
     // An answer to an Anfrage or Änderungsmeldung mako does not send.
     (
         44021,
         "geli-gas-supplier-change",
         "answers a 44020 mako does not send",
-    ),
-    (
-        44145,
-        "geli-gas-stammdatenaenderung",
-        "Stammdatenanfrage answer, no requester side",
-    ),
-    (
-        44146,
-        "geli-gas-stammdatenaenderung",
-        "Stammdatenanfrage answer, no requester side",
-    ),
-    (
-        44149,
-        "geli-gas-stammdatenaenderung",
-        "Stammdatenanfrage answer, no requester side",
-    ),
-    (
-        44164,
-        "geli-gas-stammdatenaenderung",
-        "Stammdatenanfrage answer, no requester side",
     ),
 ];
 

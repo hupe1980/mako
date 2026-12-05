@@ -29,9 +29,8 @@
 //! ([`antwort_auf`]; ORDRSP AHB 1.1b Kap. 4.4–4.7): `SG1
 //! RFF+ON` the ORDERS' `BGM` DE 1004, `SG2 AJT` the code with „EBD Nr.", and
 //! `SG2 FTX+AAP` where the code needs the problem named (`[28]`, `[72]`–`[74]`).
-//! The Ablehnung der Reklamation einer Definition 19123 is refused by name:
-//! its column names the UTILTS that carried the Definition, which a received
-//! 17122 does not give this process.
+//! The recipient command refuses to issue a 19123 without the references to
+//! the UTILTS that carried the selected Definition.
 //!
 //! # Process families
 //!
@@ -68,7 +67,7 @@ use mako_engine::{
     error::WorkflowError,
     ids::DeadlineId,
     outbox::PendingOutbox,
-    types::{MaLo, MarktpartnerCode, MessageRef, Pruefidentifikator},
+    types::{MarktpartnerCode, MessageRef, Pruefidentifikator},
     workflow::{CommandPayload, EventPayload, PendingDeadline, Workflow, WorkflowOutput},
 };
 
@@ -161,7 +160,7 @@ pub fn ist_auftrag(pid: u32) -> bool {
 ///
 /// | ORDERS | ORDRSP | `BGM` | Trees |
 /// |---|---|---|---|
-/// | 17130 | 19132 | `Z73` / `Z74` | `E_0526` to a NB, `E_0527` to a MSB, `E_0533` to a LF |
+/// | 17130 / 17131 | 19132 | `Z73` / `Z74` | `E_0526` to a NB, `E_0527` to a MSB, `E_0533` to a LF |
 /// | 17123 | 19124 | `Z56` | `E_0523` from a NB, `E_0533` from a MSB |
 /// | 17120 | 19121 | `Z30` | `E_0523` |
 /// | 17121 | 19120 | `Z68` | `E_0526` |
@@ -180,11 +179,11 @@ pub fn antwort_auf(
 ) -> Option<(u32, &'static str, &'static [&'static str])> {
     use mako_pruefung::codes as c;
     match orders_pid {
-        17_130 => {
-            let bgm = match orders_bgm {
-                "Z74" => "Z74",
-                _ => "Z73",
-            };
+        17_130 | 17_131 => {
+            let bgm = if orders_pid == 17_131 { "Z74" } else { "Z73" };
+            if orders_bgm != bgm {
+                return None;
+            }
             Some((
                 19_132,
                 bgm,
@@ -235,11 +234,142 @@ pub fn antwort_auf(
     }
 }
 
-/// The key a received ORDERS runs under: the sender's MP-ID and its `BGM` DE
-/// 1004. The number is unique only per sender, hence the MP-ID.
+/// Correlates an issued configuration ORDERS with its addressed reply.
 #[must_use]
-pub fn auftrag_key(sender: &str, dokumentennummer: &str) -> String {
-    format!("konfiguration-auftrag:{sender}:{dokumentennummer}")
+pub fn issued_order_key(sender: &str, receiver: &str, number: &str) -> String {
+    serde_json::json!(["gpke-issued-configuration-order", sender, receiver, number]).to_string()
+}
+
+/// ORDERS AHB 1.1b pp. 58–59 and ORDRSP AHB 1.1b pp. 33–35.
+/// Identifies the UTILTS definition referenced by a complaint or its answer.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DefinitionReferences {
+    /// SG29 FTX+Z07/Z08 describes an overview; Z09/Z10 describes one definition.
+    pub overview: Option<bool>,
+    /// SG1 RFF+ACW, the UTILTS BGM DE1004.
+    pub document: Option<String>,
+    /// SG1 RFF+TN, the UTILTS IDE DE7402.
+    pub transaction: Option<String>,
+}
+
+impl DefinitionReferences {
+    fn matches_answer(&self, reply: &Self, code: &str, tree: &str) -> bool {
+        let document_required = match tree {
+            "E_0544" | "E_0545" | "E_0547" => matches!(code, "A01" | "A02" | "A03"),
+            "E_0546" => matches!(code, "A02" | "A03"),
+            _ => false,
+        };
+        let transaction_required = match tree {
+            "E_0548" | "E_0549" | "E_0551" => {
+                matches!(code, "A02" | "A03" | "A06" | "A07" | "A10" | "A11")
+            }
+            "E_0550" => matches!(code, "A02" | "A03" | "A06" | "A07"),
+            _ => false,
+        };
+        let matches_known = |original: &Option<String>, answer: &Option<String>| {
+            original
+                .as_ref()
+                .zip(answer.as_ref())
+                .is_none_or(|(a, b)| a == b)
+        };
+        (reply.document.is_some() == document_required)
+            && (reply.transaction.is_some() == transaction_required)
+            && matches_known(&self.document, &reply.document)
+            && matches_known(&self.transaction, &reply.transaction)
+    }
+}
+
+/// The local issuer and, where known, the addressed role select the response tree
+/// (Prüfidentifikatoren 4.0, lfd. Nr. 22180–23180).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct OrderRoles {
+    /// Configured role of the requester.
+    pub issuer: String,
+    /// Role of the respondent, if established by the order column or registry.
+    pub respondent: Option<String>,
+}
+
+impl OrderRoles {
+    fn admits_tree(&self, pid: u32, tree: &str, overview: Option<bool>) -> bool {
+        let issuer = self.issuer.as_str();
+        let receiver = self.respondent.as_deref();
+        match pid {
+            19123 => matches!(
+                (issuer, receiver, overview, tree),
+                ("LF", None | Some("NB"), Some(true), "E_0544")
+                    | ("LF", None | Some("NB"), Some(false), "E_0548")
+                    | ("NB", None | Some("LF"), Some(true), "E_0546")
+                    | ("NB", None | Some("LF"), Some(false), "E_0550")
+                    | ("MSB", None | Some("NB"), Some(true), "E_0545")
+                    | ("MSB", None | Some("NB"), Some(false), "E_0549")
+                    | ("MSB", None | Some("LF"), Some(true), "E_0547")
+                    | ("MSB", None | Some("LF"), Some(false), "E_0551")
+            ),
+            19124 => matches!(
+                (receiver, tree),
+                (None | Some("NB"), "E_0523") | (None | Some("MSB"), "E_0533")
+            ),
+            19130 => matches!(
+                (issuer, tree),
+                ("NB", "E_0552") | ("LF", "E_0553") | ("MSB", "E_0554")
+            ),
+            19131 => matches!(
+                (issuer, tree),
+                ("NB", "E_0538") | ("LF", "E_0540") | ("MSB", "E_0539")
+            ),
+            19132 => matches!(
+                (issuer, tree),
+                ("NB", "E_0526") | ("LF", "E_0533") | ("MSB", "E_0527")
+            ),
+            _ => true,
+        }
+    }
+
+    fn accepts_status(&self, order: u32, pid: u32, tree: Option<&str>) -> bool {
+        // A 21044 ends a configuration previously ordered by this NB or LF (GPKE Teil 3 ch. 1.3.6.1–2, pp. 75–78).
+        matches!(
+            (
+                pid,
+                order,
+                self.issuer.as_str(),
+                self.respondent.as_deref(),
+                tree
+            ),
+            (
+                21043,
+                17120 | 17123,
+                "LF",
+                None | Some("NB"),
+                Some("E_0526" | "E_0529")
+            ) | (
+                21043,
+                17123 | 17130,
+                "LF",
+                None | Some("MSB"),
+                Some("E_0536")
+            ) | (21043, 17121 | 17130, "NB", Some("MSB"), Some("E_0529"))
+                | (
+                    21043,
+                    17118 | 17130,
+                    "MSB",
+                    Some("MSB"),
+                    Some("E_0528" | "E_0529" | "E_0535" | "E_0536")
+                )
+                | (21044, 17130 | 17131, "NB" | "LF", Some("MSB"), None)
+        )
+    }
+}
+
+/// Correlates a received configuration ORDERS with its two parties and BGM number.
+#[must_use]
+pub fn auftrag_key(sender: &str, receiver: &str, number: &str) -> String {
+    serde_json::json!([
+        "gpke-received-configuration-order",
+        sender,
+        receiver,
+        number
+    ])
+    .to_string()
 }
 
 /// The window a received ORDERS `pid` opens for the recipient's answer, when a
@@ -320,12 +450,12 @@ pub enum KonfigurationAenderungEvent {
     AnfrageGesendet {
         /// ORDERS Prüfidentifikator (one of ORDERS_ANFRAGE_PIDS).
         orders_pid: Pruefidentifikator,
-        /// GLN of the recipient (NB or MSB).
-        recipient: MarktpartnerCode,
-        /// EIC/MaLo of the affected supply location.
-        malo: MaLo,
-        /// Message reference of the sent ORDERS.
-        message_ref: MessageRef,
+        /// The issued ORDERS, including both parties and its BGM number.
+        order: EingangAuftrag,
+        /// Market roles of the original ORDERS.
+        roles: OrderRoles,
+        /// Original UTILTS document or transaction named by a 17122.
+        definition: DefinitionReferences,
     },
     /// Receiving side: an ORDERS arrived; the recipient owes its answer.
     AuftragEingegangen {
@@ -356,8 +486,10 @@ pub enum KonfigurationAenderungEvent {
         ordrsp_pid: Pruefidentifikator,
         /// `true` = positive response (Bestätigung/Mitteilung); `false` = rejection.
         accepted: bool,
-        /// Optional plain-text reason (present on rejections).
-        reason: Option<String>,
+        /// Decision carried by SG2 AJT.
+        decision: mako_engine::envelope::Antwortcode,
+        /// Additional UTILTS reference named in a 19123.
+        definition: DefinitionReferences,
         /// Message reference of the inbound ORDRSP.
         message_ref: MessageRef,
     },
@@ -365,6 +497,8 @@ pub enum KonfigurationAenderungEvent {
     ZwischenstandErhalten {
         /// ORDRSP Prüfidentifikator.
         ordrsp_pid: Pruefidentifikator,
+        /// E_0595 decision on the ORDERS branch.
+        decision: mako_engine::envelope::Antwortcode,
         /// Message reference of the inbound ORDRSP.
         message_ref: MessageRef,
     },
@@ -401,13 +535,11 @@ impl EventPayload for KonfigurationAenderungEvent {
     fn verlauf(&self) -> Option<Verlauf> {
         match self {
             Self::AnfrageGesendet {
-                orders_pid,
-                message_ref,
-                ..
+                orders_pid, order, ..
             } => Some(Verlauf {
                 richtung: Richtung::Ausgang,
                 pid: Some(orders_pid.as_u32()),
-                message_ref: Some(message_ref.as_str().to_owned()),
+                message_ref: Some(order.message_ref.as_str().to_owned()),
             }),
             Self::AntwortErhalten {
                 ordrsp_pid,
@@ -417,6 +549,7 @@ impl EventPayload for KonfigurationAenderungEvent {
             | Self::ZwischenstandErhalten {
                 ordrsp_pid,
                 message_ref,
+                ..
             } => Some(Verlauf {
                 richtung: Richtung::Eingang,
                 pid: Some(ordrsp_pid.as_u32()),
@@ -447,6 +580,8 @@ impl EventPayload for KonfigurationAenderungEvent {
 
     fn antwort(&self) -> Option<mako_engine::envelope::Antwortcode> {
         match self {
+            Self::AntwortErhalten { decision, .. }
+            | Self::ZwischenstandErhalten { decision, .. } => Some(decision.clone()),
             Self::AntwortGesendet {
                 antwortcode,
                 codeliste,
@@ -467,12 +602,12 @@ impl EventPayload for KonfigurationAenderungEvent {
 pub struct AnfrageData {
     /// ORDERS Prüfidentifikator sent.
     pub orders_pid: Pruefidentifikator,
-    /// Recipient (NB or MSB) GLN.
-    pub recipient: MarktpartnerCode,
-    /// Affected MaLo.
-    pub malo: MaLo,
-    /// Message reference of the sent ORDERS.
-    pub message_ref: MessageRef,
+    /// Address and document number of the issued ORDERS.
+    pub order: EingangAuftrag,
+    /// Role of each party at issue.
+    pub roles: OrderRoles,
+    /// Original definition references carried by a complaint.
+    pub definition: DefinitionReferences,
 }
 
 /// An ORDERS as its recipient received it.
@@ -484,6 +619,9 @@ pub struct EingangAuftrag {
     pub empfaenger: MarktpartnerCode,
     /// The Lokation — the first `LOC` DE 3225, when the ORDERS names one.
     pub lokation: Option<String>,
+    /// SG29 LIN Z67 orders Typ-2 values from the MSB's backend.
+    #[serde(default)]
+    pub backend_values: bool,
     /// LF of this Marktlokation from the 17134 supplier group (ORDERS AHB 1.1b, pp. 103–104).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assigned_supplier: Option<MarktpartnerCode>,
@@ -560,6 +698,24 @@ pub enum KonfigurationAenderungState {
 }
 
 impl KonfigurationAenderungState {
+    /// MSCONS AHB 3.2 ch. 11.1–11.2 pp. 130–131 binds Typ-2 values to the confirmed ORDERS.
+    #[must_use]
+    pub fn expects_backend_values(
+        &self,
+        msb: &str,
+        recipient: &str,
+        location: &str,
+        document: &str,
+    ) -> bool {
+        matches!(self, Self::Beantwortet { anfrage, accepted: true, .. }
+            if matches!(anfrage.orders_pid.as_u32(), 17130 | 17131)
+                && anfrage.order.backend_values
+                && anfrage.order.absender.as_str() == recipient
+                && anfrage.order.empfaenger.as_str() == msb
+                && anfrage.order.lokation.as_deref() == Some(location)
+                && anfrage.order.dokumentennummer == document)
+    }
+
     /// Stable string label for the current variant.
     #[must_use]
     pub fn label(&self) -> &'static str {
@@ -611,14 +767,14 @@ pub enum KonfigurationAenderungCommand {
     SendAnfrage {
         /// ORDERS Prüfidentifikator (one of ORDERS_ANFRAGE_PIDS).
         orders_pid: Pruefidentifikator,
-        /// GLN of the recipient (NB or MSB).
-        recipient: MarktpartnerCode,
-        /// EIC/MaLo of the affected supply location.
-        malo: MaLo,
-        /// Message reference of the outbound ORDERS.
-        message_ref: MessageRef,
-        /// Optional structured payload for the ORDERS body.
-        payload: serde_json::Value,
+        /// The issued ORDERS, including both parties and its BGM number.
+        order: EingangAuftrag,
+        /// Market roles of the original ORDERS.
+        roles: OrderRoles,
+        /// Original UTILTS document or transaction named by a 17122.
+        definition: DefinitionReferences,
+        /// The validated ORDERS, from UNH to UNT.
+        message: String,
         /// When the ORDERS leaves — the Übertragungstag the counterparty's
         /// Antwortfrist counts from ([`mako_fristen::antwort::antwort_deadline`]).
         gesendet_am: time::OffsetDateTime,
@@ -649,10 +805,14 @@ pub enum KonfigurationAenderungCommand {
     ReceiveOrdrsp {
         /// ORDRSP Prüfidentifikator (one of ORDRSP_PIDS).
         ordrsp_pid: Pruefidentifikator,
-        /// `true` = positive; `false` = rejection or unresolved status.
-        accepted: bool,
-        /// Optional rejection reason.
-        reason: Option<String>,
+        /// Document category of the ORDRSP.
+        bgm: String,
+        /// SG2 AJT decision code.
+        code: String,
+        /// SG2 AJT decision tree.
+        tree: String,
+        /// Additional UTILTS references carried by 19123.
+        definition: DefinitionReferences,
         /// Message reference of the inbound ORDRSP.
         message_ref: MessageRef,
     },
@@ -663,6 +823,8 @@ pub enum KonfigurationAenderungCommand {
         /// IFTSTA Prüfidentifikator (21043 = Bestellungsantwort/-mitteilung,
         /// 21044 = Bestellungsbeendigung).
         pid: Pruefidentifikator,
+        /// SG15 STS decision tree on 21043.
+        tree: Option<String>,
         /// Message reference of the inbound IFTSTA.
         message_ref: MessageRef,
     },
@@ -722,12 +884,6 @@ fn window_open(label: &str, state: &KonfigurationAenderungState) -> bool {
     }
 }
 
-/// Rejection ORDRSP PIDs (NB/MSB rejects LF's request).
-const REJECTION_PIDS: &[u32] = &[19123, 19130];
-
-/// PIDs that represent intermediate status updates (not final responses).
-const ZWISCHENSTAND_PIDS: &[u32] = &[19133];
-
 impl Workflow for GpkeKonfigurationAenderungWorkflow {
     type State = KonfigurationAenderungState;
     type Event = KonfigurationAenderungEvent;
@@ -757,14 +913,14 @@ impl Workflow for GpkeKonfigurationAenderungWorkflow {
         match event {
             KonfigurationAenderungEvent::AnfrageGesendet {
                 orders_pid,
-                recipient,
-                malo,
-                message_ref,
+                order,
+                roles,
+                definition,
             } => KonfigurationAenderungState::AnfrageGesendet(AnfrageData {
                 orders_pid: *orders_pid,
-                recipient: recipient.clone(),
-                malo: malo.clone(),
-                message_ref: message_ref.clone(),
+                order: order.clone(),
+                roles: roles.clone(),
+                definition: definition.clone(),
             }),
             KonfigurationAenderungEvent::AuftragEingegangen { pid, auftrag } => {
                 KonfigurationAenderungState::AuftragEingegangen {
@@ -832,10 +988,10 @@ impl Workflow for GpkeKonfigurationAenderungWorkflow {
         match command {
             KonfigurationAenderungCommand::SendAnfrage {
                 orders_pid,
-                recipient,
-                malo,
-                message_ref,
-                payload,
+                order,
+                roles,
+                definition,
+                message,
                 gesendet_am,
             } => {
                 if !matches!(state, KonfigurationAenderungState::New) {
@@ -846,24 +1002,20 @@ impl Workflow for GpkeKonfigurationAenderungWorkflow {
                         "not a valid GPKE Konfigurationsänderung ORDERS PID: {orders_pid}",
                     )));
                 }
+                let body = mako_engine::payload::ReviewedOrderPayload(
+                    mako_engine::payload::InvoicPayload {
+                        sender: order.absender.as_str().into(),
+                        receiver: order.empfaenger.as_str().into(),
+                        nachricht: message,
+                    },
+                );
+                let outbox = vec![PendingOutbox::typed(order.empfaenger.as_str(), &body)];
                 let event = KonfigurationAenderungEvent::AnfrageGesendet {
                     orders_pid,
-                    recipient: recipient.clone(),
-                    malo: malo.clone(),
-                    message_ref: message_ref.clone(),
+                    order,
+                    roles,
+                    definition,
                 };
-                // The column's own fields come in `payload`, laid over the
-                // head at the top, where the renderer reads them.
-                let body = crate::outbound::mit_spalte(
-                    &mako_engine::payload::OrdersPayload {
-                        pid: Some(orders_pid.as_u32()),
-                        location: Some(malo.as_str().to_owned()),
-                        message_ref: Some(message_ref.as_str().to_owned()),
-                        ..Default::default()
-                    },
-                    &payload,
-                )?;
-                let outbox = vec![PendingOutbox::typed(recipient.as_str(), &body)];
                 // The counterparty's Antwortfrist, from the published row for
                 // this ORDERS; a PID no Festlegung quantifies registers nothing.
                 let frist: Vec<PendingDeadline> = antwortfrist(orders_pid.as_u32(), gesendet_am)
@@ -985,49 +1137,104 @@ impl Workflow for GpkeKonfigurationAenderungWorkflow {
                 ))
             }
 
-            KonfigurationAenderungCommand::ReceiveIftsta { pid, message_ref } => {
-                // IFTSTA Bestellungsantwort/-beendigung (21043/21044) is
-                // informational — accept in any state and record for audit.
+            KonfigurationAenderungCommand::ReceiveIftsta {
+                pid,
+                tree,
+                message_ref,
+            } => {
+                let (KonfigurationAenderungState::AnfrageGesendet(anfrage)
+                | KonfigurationAenderungState::Beantwortet {
+                    anfrage,
+                    accepted: true,
+                    ..
+                }) = state
+                else {
+                    return Err(WorkflowError::invalid_state(
+                        "issued configuration order",
+                        state.label(),
+                    ));
+                };
+                if !anfrage.roles.accepts_status(
+                    anfrage.orders_pid.as_u32(),
+                    pid.as_u32(),
+                    tree.as_deref(),
+                ) {
+                    return Err(WorkflowError::rejected(
+                        "the status has no matching issued configuration order",
+                    ));
+                }
                 Ok(vec![KonfigurationAenderungEvent::IftstaErhalten { pid, message_ref }].into())
             }
 
             KonfigurationAenderungCommand::ReceiveOrdrsp {
                 ordrsp_pid,
-                accepted,
-                reason,
+                bgm,
+                code,
+                tree,
+                definition,
                 message_ref,
             } => {
-                // Accept ORDRSP in AnfrageGesendet or (defensively) in terminal states
-                if state.is_terminal() {
-                    // Late-arriving ORDRSP after deadline — record as informational
-                    return Ok(WorkflowOutput::events(vec![]));
-                }
-                if !matches!(state, KonfigurationAenderungState::AnfrageGesendet(_)) {
+                let KonfigurationAenderungState::AnfrageGesendet(anfrage) = state else {
                     return Err(WorkflowError::invalid_state(
                         "AnfrageGesendet",
                         state.label(),
                     ));
+                };
+                let original = anfrage.orders_pid.as_u32();
+                let decision = mako_pruefung::codes::lookup(&tree, &code).ok_or_else(|| {
+                    WorkflowError::rejected(format!("unknown ORDRSP decision {code} in {tree}"))
+                })?;
+                let matches_order = match original {
+                    17133 => {
+                        ordrsp_pid.as_u32() == 19133
+                            && bgm == "Z91"
+                            && tree == mako_pruefung::codes::EBD_BESTELLUNG
+                            && !mako_pruefung::codes::E_0595_CLEARING_CODES.contains(&code.as_str())
+                    }
+                    17122 => {
+                        ordrsp_pid.as_u32() == 19123
+                            && bgm == "Z55"
+                            && anfrage.definition.matches_answer(&definition, &code, &tree)
+                    }
+                    _ => antwort_auf(original, &anfrage.order.bgm).is_some_and(
+                        |(pair, category, trees)| {
+                            pair == ordrsp_pid.as_u32()
+                                && bgm == category
+                                && trees.contains(&tree.as_str())
+                        },
+                    ),
+                };
+                if !matches_order
+                    || !anfrage.roles.admits_tree(
+                        ordrsp_pid.as_u32(),
+                        &tree,
+                        anfrage.definition.overview,
+                    )
+                {
+                    return Err(WorkflowError::rejected(
+                        "ORDRSP does not match the issued order PID, category, decision tree or definition",
+                    ));
                 }
-                if !ORDRSP_PIDS.contains(&ordrsp_pid.as_u32()) {
-                    return Err(WorkflowError::rejected(format!(
-                        "not a valid GPKE Konfigurationsänderung ORDRSP PID: {ordrsp_pid}",
-                    )));
-                }
-                // Intermediate status updates (e.g. 19133 Bearbeitungsstand)
-                // don't close the process — they're informational.
-                if ZWISCHENSTAND_PIDS.contains(&ordrsp_pid.as_u32()) {
+                let answer_code = mako_engine::envelope::Antwortcode {
+                    code,
+                    codeliste: Some(tree),
+                };
+                if ordrsp_pid.as_u32() == 19133 {
                     return Ok(vec![KonfigurationAenderungEvent::ZwischenstandErhalten {
                         ordrsp_pid,
+                        decision: answer_code,
                         message_ref,
                     }]
                     .into());
                 }
-                // Determine acceptance: rejection PIDs are always negative.
-                let is_accepted = accepted && !REJECTION_PIDS.contains(&ordrsp_pid.as_u32());
+                let accepted = decision.ist_zustimmung().ok_or_else(|| {
+                    WorkflowError::rejected("ORDRSP decision does not state acceptance")
+                })?;
                 Ok(vec![KonfigurationAenderungEvent::AntwortErhalten {
                     ordrsp_pid,
-                    accepted: is_accepted,
-                    reason,
+                    accepted,
+                    decision: answer_code,
+                    definition,
                     message_ref,
                 }]
                 .into())
@@ -1050,7 +1257,7 @@ impl Workflow for GpkeKonfigurationAenderungWorkflow {
 mod tests {
     use super::{
         ANTWORT_WINDOW_LABEL, GpkeKonfigurationAenderungWorkflow, KonfigurationAenderungCommand,
-        KonfigurationAenderungState, MaLo, MarktpartnerCode, MessageRef, Pruefidentifikator,
+        KonfigurationAenderungState, MarktpartnerCode, MessageRef, Pruefidentifikator,
         Workflow as _,
     };
     use super::{
@@ -1068,10 +1275,22 @@ mod tests {
         let sent = time::macros::datetime!(2026-10-07 10:00 UTC);
         let anfrage = |pid: u32| KonfigurationAenderungCommand::SendAnfrage {
             orders_pid: Pruefidentifikator::new(pid).expect("valid PID"),
-            recipient: MarktpartnerCode::new("9900000000003"),
-            malo: MaLo::new("51238696012"),
-            message_ref: MessageRef::new("ORDERS-1"),
-            payload: serde_json::json!({}),
+            order: super::EingangAuftrag {
+                absender: MarktpartnerCode::new("9900000000001"),
+                empfaenger: MarktpartnerCode::new("9900000000003"),
+                lokation: Some("51238696012".into()),
+                backend_values: false,
+                assigned_supplier: None,
+                dokumentennummer: "ORDER-1".into(),
+                bgm: "Z30".into(),
+                message_ref: MessageRef::new("ORDERS-1"),
+            },
+            roles: super::OrderRoles {
+                issuer: "LF".into(),
+                respondent: Some("NB".into()),
+            },
+            definition: super::DefinitionReferences::default(),
+            message: "ORDERS".into(),
             gesendet_am: sent,
         };
         let out = GpkeKonfigurationAenderungWorkflow::handle(
@@ -1185,10 +1404,22 @@ mod tests {
             &KonfigurationAenderungState::default(),
             KonfigurationAenderungCommand::SendAnfrage {
                 orders_pid: Pruefidentifikator::new(17_120).expect("valid PID"),
-                recipient: MarktpartnerCode::new("9900000000003"),
-                malo: MaLo::new("51238696012"),
-                message_ref: MessageRef::new("ORDERS-1"),
-                payload: serde_json::json!({}),
+                order: super::EingangAuftrag {
+                    absender: MarktpartnerCode::new("9900000000001"),
+                    empfaenger: MarktpartnerCode::new("9900000000003"),
+                    lokation: Some("51238696012".into()),
+                    backend_values: false,
+                    assigned_supplier: None,
+                    dokumentennummer: "ORDER-1".into(),
+                    bgm: "Z30".into(),
+                    message_ref: MessageRef::new("ORDERS-1"),
+                },
+                roles: super::OrderRoles {
+                    issuer: "LF".into(),
+                    respondent: Some("NB".into()),
+                },
+                definition: super::DefinitionReferences::default(),
+                message: "ORDERS".into(),
                 gesendet_am: sent,
             },
         )
@@ -1243,6 +1474,7 @@ mod tests {
                 KonfigurationAenderungCommand::ReceiveAuftrag {
                     pid: Pruefidentifikator::new(pid).expect("valid PID"),
                     auftrag: EingangAuftrag {
+                        backend_values: false,
                         assigned_supplier: None,
                         absender: MarktpartnerCode::new("9900000000003"),
                         empfaenger: MarktpartnerCode::new("9900555000005"),
@@ -1296,6 +1528,7 @@ mod tests {
         let offen = |pid: u32| KonfigurationAenderungState::AuftragEingegangen {
             pid: Pruefidentifikator::new(pid).expect("valid PID"),
             auftrag: EingangAuftrag {
+                backend_values: false,
                 assigned_supplier: None,
                 absender: MarktpartnerCode::new("9900000000003"),
                 empfaenger: MarktpartnerCode::new("9900555000005"),
@@ -1347,6 +1580,7 @@ mod tests {
         let offen = |pid: u32| KonfigurationAenderungState::AuftragEingegangen {
             pid: Pruefidentifikator::new(pid).expect("valid PID"),
             auftrag: EingangAuftrag {
+                backend_values: false,
                 assigned_supplier: None,
                 absender: MarktpartnerCode::new("9900000000003"),
                 empfaenger: MarktpartnerCode::new("9900555000005"),

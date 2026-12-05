@@ -63,18 +63,20 @@ fn pid_31011_routes_to_the_family() {
     );
 }
 
-/// Both roles ship — a GNB deployment issues the invoice, an LFG receives one —
-/// and the AWH process publishes no COMDIS leg.
+/// The LF can receive the 29001 on a 31011 (PID overview 4.0, p. 30, row 12760).
 #[test]
-fn both_roles_ship_and_there_is_no_comdis_leg() {
+fn both_roles_ship_and_31011_supports_a_correctness_notice() {
     const {
         assert!(mako_geli_gas::GeliGasSperrprozesseInvoic::SENDS_INVOIC);
-        assert!(!mako_geli_gas::GeliGasSperrprozesseInvoic::ANSWERS_COMDIS);
+        assert!(matches!(
+            mako_geli_gas::GeliGasSperrprozesseInvoic::CORRECTNESS_INVOICE_PIDS,
+            [31011]
+        ));
     }
 }
 
 #[tokio::test]
-async fn a_comdis_is_refused() {
+async fn a_correctness_notice_requires_a_prior_refusal() {
     let p = make_process();
     p.run(
         InvoicCommand::ReceiveInvoic {
@@ -98,14 +100,18 @@ async fn a_comdis_is_refused() {
     let err = p
         .run(
             InvoicCommand::ReceiveComdis {
-                original: None,
+                original: mako_invoic::InvoiceParties {
+                    sender: MarktpartnerCode::new("9900357000004"),
+                    recipient: MarktpartnerCode::new("4012345000023"),
+                    invoice_ref: MessageRef::new("INV-2026-001"),
+                },
                 comdis_ref: MessageRef::new("COM-1"),
             },
             RunOptions::system(),
         )
         .await
-        .expect_err("the AWH Sperrprozesse process publishes no COMDIS leg");
-    assert!(format!("{err}").contains("COMDIS"), "{err}");
+        .expect_err("a 31011 must be disputed before the issuer can send a correctness notice");
+    assert!(format!("{err}").contains("Disputed"), "{err}");
 }
 
 #[tokio::test]

@@ -1,0 +1,49 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "tenant": {
+      "type": "string"
+    },
+    "period_year": {
+      "type": "integer",
+      "format": "int32"
+    },
+    "period_month": {
+      "type": "integer",
+      "format": "uint8",
+      "minimum": 0,
+      "maximum": 255
+    },
+    "pending_count": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "days_until_deadline": {
+      "type": "integer",
+      "format": "uint8",
+      "minimum": 0,
+      "maximum": 255
+    },
+    "deadline": {
+      "type": "string",
+      "format": "date"
+    },
+    "action": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "tenant",
+    "period_year",
+    "period_month",
+    "pending_count",
+    "days_until_deadline",
+    "deadline",
+    "action"
+  ],
+  "title": "CostSheetDeadline",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.netzbilanz.kostenblatt.deadline-approaching.json"
+}

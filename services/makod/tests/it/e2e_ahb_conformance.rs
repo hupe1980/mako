@@ -780,6 +780,7 @@ async fn ahb_44022_geli_gas_stornierung_validates_and_dispatches() {
         sender: cmd_sender,
         receiver: cmd_receiver,
         vorgang_id: cmd_vorgang,
+        original_transaction,
         document_code: cmd_bgm,
         message_ref: cmd_ref,
         ..
@@ -816,11 +817,16 @@ async fn ahb_44022_geli_gas_stornierung_validates_and_dispatches() {
         "document_code must be the fixture's BGM DE 1001"
     );
 
+    assert_eq!(
+        original_transaction, "REF44022",
+        "SG6 RFF+ACW names the original transaction"
+    );
     let exec_cmd = GeliGasStornierungCommand::ReceiveUtilmd {
         pid: cmd_pid,
         sender: cmd_sender,
         receiver: cmd_receiver,
         vorgang_id: cmd_vorgang,
+        original_transaction,
         document_code: cmd_bgm,
         document_date: String::new(),
         message_ref: cmd_ref,
@@ -828,7 +834,6 @@ async fn ahb_44022_geli_gas_stornierung_validates_and_dispatches() {
         validation_errors: report.errors().iter().map(|e| format!("{e}")).collect(),
     };
 
-    // GNB (Gasnetzbetreiber) owns the GeLi Gas Stornierung process.
     let gnb_process: Process<GeliGasStornierungWorkflow, InMemoryEventStore> = Process::new(
         InMemoryEventStore::new(),
         TenantId::from_tenant(STORNO_GNB_ID),

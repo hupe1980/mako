@@ -57,12 +57,17 @@ never answered without a person's release. Which side an inbound document
 reaches is decided by its `ReceiverRole` (`eiv::an_eiv_adressiert`), and the
 two modules register disjoint workflows.
 
-XML documents route by document type through `RedispatchRouter`; an
-`AcknowledgementDocument` is correlated by `ReceivingDocumentIdentification`.
+XML documents route by document type through `RedispatchRouter`; a business
+acknowledgement matches the sent document’s parties, type, ID, creation time
+and applicable version (AcknowledgementDocument FB 1.0g, pp. 5–9). An A41
+identifies its A96 by document ID and version (ActivationDocument FB 1.1f, p. 7).
 Five EDIFACT PIDs route to `redispatch-aktivierung`: MSCONS **13021**
 (meteorologische Daten) and **13022** (Einzelzeitreihe Ausfallarbeit), ORDERS
 **17209** (Anforderung der Ausfallarbeit), IFTSTA **21037**/**21038** (Ansicht
-NB / BTR). 13020 and 13023 are MaBiS Summenzeitreihen owned by `mako-mabis`;
+NB / BTR). A 13022 with `RFF+AGI` names the request or earlier series it
+answers. Each IFTSTA status names its assessed MSCONS in `RFF+ACW` (MSCONS
+AHB 3.2 ch. 8.5.1 p. 111, IFTSTA AHB 2.1 ch. 8 pp. 65–70). The receiver checks
+each decision against its NB or BTR tree before recording the report. 13020 and 13023 are MaBiS Summenzeitreihen owned by `mako-mabis`;
 the trees `E_0901`/`E_0902` live in `mako_pruefung::mabis::ausfallarbeit`.
 
 `fristen` holds the sourced windows:

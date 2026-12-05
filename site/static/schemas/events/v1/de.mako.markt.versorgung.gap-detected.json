@@ -1,0 +1,42 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "malo_id": {
+      "type": "string"
+    },
+    "nb_mp_id": {
+      "type": "string"
+    },
+    "pid": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "sparte": {
+      "type": "string"
+    },
+    "gap_from": {
+      "type": "string",
+      "format": "date"
+    },
+    "gap_until": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date"
+    }
+  },
+  "required": [
+    "malo_id",
+    "nb_mp_id",
+    "pid",
+    "sparte",
+    "gap_from",
+    "gap_until"
+  ],
+  "title": "SupplyGap",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.markt.versorgung.gap-detected.json"
+}

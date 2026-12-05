@@ -1,11 +1,5 @@
-//! A MaLo write in marktd calls no other service.
-//!
-//! makod's MaLo-Ident cache follows marktd through the durable fan-out
-//! (`de.mako.markt.malo.updated`, enqueued in the write's transaction). A call from
-//! the handler after its commit could not be retried by anything: a makod that
-//! was down at that moment would keep answering counterparties from a stale
-//! record while marktd reported success. So the handler, and the state it
-//! reads, hold no makod client at all.
+//! Marktd records each MaLo change in its transactional outbox so makod can
+//! refresh its cache after an interruption.
 
 const MALO_HANDLER: &str = include_str!("../../src/handlers/malo.rs");
 const STATE: &str = include_str!("../../src/state.rs");
@@ -29,10 +23,10 @@ fn the_malo_handler_makes_no_call_to_makod() {
 }
 
 #[test]
-fn the_malo_handler_still_enqueues_the_event_makod_follows() {
+fn the_malo_write_enqueues_its_typed_event_in_the_transaction() {
     assert!(
-        MALO_HANDLER.contains("mako_events::markt::MALO_UPDATED")
-            && MALO_HANDLER.contains("outbox::enqueue"),
+        MALO_HANDLER.contains("crate::events::records::MaloUpdated { version }")
+            && MALO_HANDLER.contains("outbox::enqueue(&mut tx, &evt)"),
         "put_malo must enqueue de.mako.markt.malo.updated in its transaction — it is the only \
          way makod's cache learns of the change"
     );

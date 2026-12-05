@@ -133,7 +133,6 @@ pub use foerderdauer::{
     verguetungszeitraum_verlaengerung_qh, wind_onshore_korrekturfaktor_corrected_aw,
 };
 pub use formula::calculate_settlement;
-pub use grid_billing::{RoundMoney, round_money};
 pub use kwkg::{
     KwkAnlagenart, KwkAnspruchError, KwkAnspruchsgrundlage, KwkFoerderdauerInput,
     KwkLeistungsanteil, KwkVerwendung, KwkZuschlagInput, foerderdauer_vollbenutzungsstunden,

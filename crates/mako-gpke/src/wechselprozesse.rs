@@ -158,41 +158,6 @@ pub const AUFHEBUNG_LABEL: &str = "gpke-lieferbeginn-meldepflicht-55038";
 /// message, because it manufactures a false rejection.
 pub const UTILMD_ANFRAGE_PIDS: &[u32] = &[55001, 55004, 55077];
 
-/// IFTSTA GPKE Prüfidentifikatoren — PIDs 21024–21028, 21033, 21035.
-///
-/// These are the Vollzugsmeldung and Statusmeldung messages exchanged by LF,
-/// NB/LFA in the GPKE supplier-change (Wechsel) process (BK6-24-174, LFW24).
-/// All are routed to `"gpke-supplier-change"` for correlation via conversation
-/// ID (CI tag).
-///
-/// GPKE IFTSTA messages are informational: they confirm that a physical switch
-/// has been executed (Vollzugsmeldung) or report on process status.
-/// They do not drive state transitions in the supplier-change state machine
-/// but are recorded in the event log for audit purposes.
-///
-/// **AHB-authoritative routing (IFTSTA AHB fv20251001/fv20261001):**
-/// PIDs 21024–21028 are labeled "GPKE / Vollzugsmeldung" in the AHB.
-/// Earlier pid-reference.md entries attributing them to WiM Gas / GeLi Gas
-/// were incorrect. The AHB profile is the single source of truth.
-///
-/// | PID   | AHB-Name | Richtung |
-/// |-------|---|---|
-/// | 21024 | GPKE / Vollzugsmeldung Lieferantenwechsel | NB → LF |
-/// | 21025 | GPKE / Vollzugsmeldung Einzug | NB → LF |
-/// | 21026 | GPKE / Vollzugsmeldung Auszug | NB → LF |
-/// | 21027 | GPKE / Vollzugsmeldung Netznutzung | NB → LF |
-/// | 21028 | GPKE / Vollzugsmeldung | NB → LF |
-/// | 21033 | Ablehnung der Anfrage (GPKE Teil 3, Bestellung einer Konfiguration) | MSB → NB/LF |
-/// | 21035 | GPKE Teil 2 / Rückmeldung an Lieferstelle | MSB → LF |
-/// | 21045 | EnFG Informationen (GPKE Teil 4) | LF → NB |
-/// | 21047 | Bearbeitungsstandsmeldung (GPKE Teil 2/4) | NB → LF · NB → ÜNB · MSB → NB |
-pub const IFTSTA_PIDS: &[u32] = &[
-    21_024, 21_025, 21_026, 21_027, 21_028, 21_033,
-    21_035, // Rückmeldung an Lieferstelle (GPKE Teil 2, MSB → LF) — pid-reference.md
-    21_045, // EnFG Informationen (GPKE Teil 4, LF → NB)
-    21_047, // Bearbeitungsstandsmeldung (GPKE Teil 2/4) — pid-reference.md
-];
-
 // ── Domain events ─────────────────────────────────────────────────────────────
 
 /// Events emitted by the GPKE supplier-change workflow.
@@ -282,21 +247,6 @@ pub enum SupplierChangeEvent {
         /// Label identifying the deadline type.
         label: Box<str>,
     },
-    /// Received a GPKE IFTSTA Vollzugsmeldung or Statusmeldung (PIDs 21024–21028, 21033).
-    ///
-    /// These PIDs carry GPKE-domain completion confirmations (Vollzugsmeldungen)
-    /// and status notifications. Informational — does not drive state transitions;
-    /// recorded for audit purposes.
-    VollzugsmeldungReceived {
-        /// IFTSTA Prüfidentifikator (21024–21028 or 21033).
-        pid: Pruefidentifikator,
-        /// Sender party code (GLN).
-        sender: MarktpartnerCode,
-        /// Receiver party code (GLN).
-        receiver: MarktpartnerCode,
-        /// EDIFACT message reference.
-        message_ref: MessageRef,
-    },
 }
 
 /// Identifies the complete confirmation within its parent process and actor.
@@ -324,7 +274,6 @@ impl EventPayload for SupplierChangeEvent {
             Self::Activated => "SupplierChangeActivated",
             Self::Rejected { .. } => "SupplierChangeRejected",
             Self::DeadlineExpired { .. } => "SupplierChangeDeadlineExpired",
-            Self::VollzugsmeldungReceived { .. } => "SupplierChangeVollzugsmeldungReceived",
         }
     }
 
@@ -350,13 +299,6 @@ impl EventPayload for SupplierChangeEvent {
                 richtung: Richtung::Ausgang,
                 pid: Some(pid.as_u32()),
                 message_ref: None,
-            }),
-            Self::VollzugsmeldungReceived {
-                pid, message_ref, ..
-            } => Some(Verlauf {
-                richtung: Richtung::Eingang,
-                pid: Some(pid.as_u32()),
-                message_ref: Some(message_ref.as_str().to_owned()),
             }),
             Self::Activated | Self::DeadlineExpired { .. } => None,
             // `ValidationPassed` is emitted only beside the APERAK 312
@@ -752,25 +694,6 @@ pub enum SupplierChangeCommand {
         /// Label identifying the deadline type.
         label: Box<str>,
     },
-    /// Received a GPKE IFTSTA Vollzugsmeldung or Statusmeldung (PIDs 21024–21028, 21033).
-    ///
-    /// Constructed by the IFTSTA adapter in `makod` when an inbound AS4
-    /// IFTSTA message with a GPKE-domain PID arrives, or via the
-    /// `"gpke.vollzugsmeldung.empfangen"` REST command.
-    ReceiveVollzugsmeldung {
-        /// IFTSTA Prüfidentifikator (21024–21028 or 21033).
-        pid: Pruefidentifikator,
-        /// Sender party code (GLN).
-        sender: MarktpartnerCode,
-        /// Receiver party code (GLN).
-        receiver: MarktpartnerCode,
-        /// EDIFACT message reference.
-        message_ref: MessageRef,
-        /// Whether the IFTSTA message passed AHB validation.
-        validation_passed: bool,
-        /// Validation errors collected by the AHB validator.
-        validation_errors: Vec<String>,
-    },
 }
 
 impl CommandPayload for SupplierChangeCommand {}
@@ -1050,9 +973,6 @@ impl Workflow for GpkeSupplierChangeWorkflow {
                 }
                 other => other,
             },
-
-            // Informational GPKE Vollzugsmeldung/Statusmeldung — no state change.
-            SupplierChangeEvent::VollzugsmeldungReceived { .. } => state,
         }
     }
 
@@ -1575,25 +1495,6 @@ impl Workflow for GpkeSupplierChangeWorkflow {
                     Ok(WorkflowOutput::with_outbox(vec![event], outbox))
                 }
             }
-
-            SupplierChangeCommand::ReceiveVollzugsmeldung {
-                pid,
-                sender,
-                receiver,
-                message_ref,
-                ..
-            } => {
-                // GPKE Vollzugsmeldungen and Statusmeldungen are informational.
-                // Accept in any state (the process may be Active or Rejected
-                // when a late Vollzugsmeldung arrives) and record for audit.
-                Ok(vec![SupplierChangeEvent::VollzugsmeldungReceived {
-                    pid,
-                    sender,
-                    receiver,
-                    message_ref,
-                }]
-                .into())
-            }
         }
     }
 }
@@ -1704,8 +1605,7 @@ impl Projection for SupplierChangeProjection {
             SupplierChangeEvent::DeadlineExpired { .. } => {
                 record.status = "FristAbgelaufen";
             }
-            SupplierChangeEvent::AufhebungGesendet(_)
-            | SupplierChangeEvent::VollzugsmeldungReceived { .. } => {
+            SupplierChangeEvent::AufhebungGesendet(_) => {
                 // Informational — does not change the status label.
             }
         }

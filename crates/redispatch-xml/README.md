@@ -9,6 +9,8 @@ not redistributable. The process engine is
 [`mako-redispatch`](https://crates.io/crates/mako-redispatch); the EDIFACT
 IFTSTA leg is `edi-energy`'s.
 
+A business acknowledgement identifies the received document and its creation time. A technical rejection can identify an unreadable file by name. Activation responses A41 and A42 carry the original A96 order ID and version.
+
 ## Example
 
 ```rust,no_run

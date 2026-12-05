@@ -81,6 +81,7 @@ pub struct Billingd;
 impl Daemon for Billingd {
     type Config = config::BillingdConfig;
     const NAME: &'static str = "billingd";
+    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     async fn migrate(_cfg: &Self::Config, pool: &sqlx::PgPool) -> anyhow::Result<()> {
         // Run migrations (currently a single 0001_schema.sql).
@@ -103,7 +104,7 @@ impl Daemon for Billingd {
     }
 
     fn validate(cfg: &config::BillingdConfig) -> Vec<mako_service::Befund> {
-        use mako_service::befund::{Befund, Bereich};
+        use mako_service::findings::{Befund, Bereich};
         let mut out = cfg.validate();
         if let Err(e) = cfg.check_auth_posture() {
             out.push(Befund::aus_fehler("oidc", e).bereich(Bereich::Zugriff));
@@ -221,9 +222,7 @@ impl Daemon for Billingd {
         let app = Router::new()
             // Readiness and operator policy: GET /admin/einrichtung (Cedar
             // `read-config`) and GET /api/v1/policy (Cedar `read-policy`), read-only.
-            .merge(mako_service::einrichtung::router(Arc::clone(
-                &ctx.einrichtung,
-            )))
+            .merge(mako_service::setup::router(Arc::clone(&ctx.einrichtung)))
             .merge(api)
             .merge(mako_service::openapi::serve(doc))
             .layer(Extension(mako_service::oidc::ExpectedTenant(

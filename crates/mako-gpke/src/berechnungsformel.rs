@@ -108,6 +108,12 @@ impl FrozenFormula {
     }
 }
 
+/// Identifies the original 25001 by its sender, recipient and SG5 IDE+24.
+#[must_use]
+pub fn issued_formula_key(nb: &str, msb: &str, transaction: &str) -> String {
+    serde_json::json!(["gpke-issued-formula", nb, msb, transaction]).to_string()
+}
+
 /// Source of the sender's obligation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]

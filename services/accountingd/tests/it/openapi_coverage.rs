@@ -23,7 +23,7 @@ const SOURCES: &[(&str, &str)] = &[
 /// No `/api/v1` route is mounted with a plain `.route(…)`, so none can be
 /// missing from the document. `GET /api/v1/openapi.json` itself is
 /// `mako_service::openapi::serve`'s, and `GET /api/v1/policy`
-/// `mako_service::einrichtung::router`'s.
+/// `mako_service::setup::router`'s.
 #[test]
 fn no_api_route_bypasses_the_openapi_router() {
     let mut bypassing = Vec::new();

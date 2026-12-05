@@ -352,7 +352,6 @@ mod tests {
                         },
                     ],
                 }],
-                corrects: None,
             },
         )
         .expect("nominates");
@@ -380,12 +379,12 @@ mod tests {
         );
     }
 
-    /// A NOMINT with its re-nomination reference, from a payload that names
+    /// A forwarded NOMINT with its original reference, from a payload that names
     /// only what the column asks.
     #[test]
     fn a_nomint_renders_with_its_original_nomination() {
         let payload = serde_json::json!({
-            "pid": 70030,
+            "pid": 70034,
             "validity_period": { "start": "2026-03-01T05:00:00Z", "end": "2026-03-02T05:00:00Z" },
             "original_nomination": { "reference": "NOMINT00051", "processed_at": "2026-02-28T18:00:00Z" },
             "positions": [{
@@ -402,9 +401,9 @@ mod tests {
             wire.contains("UNH+") && wire.contains("+ORDERS:D:07A:UN:DVGW17'"),
             "{wire}"
         );
-        assert!(wire.contains("BGM+01G::332+"), "{wire}");
+        assert!(wire.contains("BGM+Y7G::332+"), "{wire}");
         assert!(
-            wire.contains("RFF+Z13:70030'RFF+AGO:NOMINT00051'DTM+9:202602281800:203'"),
+            wire.contains("RFF+Z13:70034'RFF+AGO:NOMINT00051'DTM+9:202602281800:203'"),
             "{wire}"
         );
         assert!(wire.contains("QTY+Z03:6782:KW1'"), "{wire}");

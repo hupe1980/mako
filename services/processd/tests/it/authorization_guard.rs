@@ -96,7 +96,7 @@ fn the_policy_grants_no_action_the_code_never_checks() {
     // `use-mcp` is the blanket gate the shared MCP middleware applies
     // (`mako_service::mcp_auth::McpAuth::authenticate`), one crate over;
     // `read-policy` and `read-config` are checked by
-    // `mako_service::einrichtung::router`.
+    // `mako_service::setup::router`.
     // `manage-subscription` and `read-events` are checked by the mounted
     // `mako_service::subscriptions` routes.
     let enforced_elsewhere: BTreeSet<String> = [

@@ -49,12 +49,9 @@ const UNWIRED: &[(&str, &str)] = &[
     ("AktivierungCommand", "SendAar"),
     ("AktivierungCommand", "RecordAnbResponse"),
     ("AktivierungCommand", "ForwardResponse"),
-    ("AllokationslisteCommand", "SendAnforderung"),
-    ("AnforderungCommand", "SendAnforderung"),
     ("AnfrageBestellungCommand", "DispatchResponse"),
     ("AnkuendigungZuordnungLfCommand", "ZuordnungBestaetigen"),
     ("BeendigungZuordnungCommand", "BeendenBestaetigen"),
-    ("DatenabrufCommand", "NotifyDatenGeliefert"),
     ("DeviceChangeCommand", "Complete"),
     ("GasSperrungLfCommand", "InitiateSperrung"),
     ("GasSperrungLfCommand", "SendStornierung"),
@@ -63,7 +60,6 @@ const UNWIRED: &[(&str, &str)] = &[
     ("GeliGasLfAnmeldungCommand", "Activate"),
     ("GeraeteubernahmeCommand", "DispatchAntwort"),
     ("GeraeteubernahmeCommand", "ConfirmTransfer"),
-    ("KonfigurationAenderungCommand", "SendAnfrage"),
     ("KonfigurationCommand", "NbSendsBeauftragung"),
     ("KuendigungCommand", "BeendenBestaetigen"),
     ("LfAbmeldungCommand", "BeendenBestaetigen"),
@@ -75,12 +71,9 @@ const UNWIRED: &[(&str, &str)] = &[
     ("mako_gpke::StammdatenCommand", "SendRueckmeldung"),
     ("mako_redispatch::StammdatenCommand", "SendAcknowledgement"),
     ("mako_redispatch::StammdatenCommand", "Forward"),
-    ("StoerungsmeldungCommand", "SendStoerungsmeldung"),
-    ("StoerungsmeldungCommand", "DispatchInformationsmeldung"),
     ("SupplierChangeCommand", "Activate"),
     ("WertebestellungCommand", "MarkLieferungBegonnen"),
     ("WertebestellungCommand", "BeendenDurchMsb"),
-    ("ZpLifecycleCommand", "SendAnfrage"),
     ("ZpLifecycleCommand", "SendAntwort"),
     ("ZpLifecycleCommand", "SendWeiterleitung"),
 ];
@@ -88,7 +81,7 @@ const UNWIRED: &[(&str, &str)] = &[
 /// The command enums the tree holds — the measured value, not a margin below
 /// it. Fewer means the
 /// `type Command = …` shape moved and the guard must be taught the new one.
-const MIN_COMMAND_ENUMS: usize = 72;
+const MIN_COMMAND_ENUMS: usize = 71;
 
 /// One command enum: where it is defined and its variants.
 #[derive(Debug)]

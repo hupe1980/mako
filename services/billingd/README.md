@@ -17,6 +17,8 @@ no grid topology, no EDIFACT and no customer master data.
 
 Read unrounded `rated-charge@1` documents in `rated_charges` on previews and billing records. Contract-rated lines identify the contract in `source_reference` as `mako:vertrag/<id>`. A supplier’s out-of-scope fee uses section `fees`. Municipal assessments use `energy.public-fee` and receive a separate Gebührenbescheid. A Storno reverses the booked lines. A replacement emits the difference from the previous valuation and keeps the booked VAT rate for each matching taxable line. A retry returns the existing replacement ID.
 
+A supplier feed-in tariff uses the rates in its product. Einsd settles the Netzbetreiber’s EEG obligation and sends its receipt directly to accountingd. Each entitlement has one issuer.
+
 A requested electricity reverse charge requires dated reseller evidence for both parties. Preview and issuance return `422 RESELLER_EVIDENCE_REQUIRED` with the affected parties and reasons when coverage is missing.
 
 ## Run

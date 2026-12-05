@@ -1,7 +1,6 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ProductTransition",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "profile": {
       "type": "string",
@@ -43,7 +42,6 @@
       "$ref": "#/$defs/ProductExtensions"
     }
   },
-  "additionalProperties": false,
   "required": [
     "profile",
     "state",
@@ -65,6 +63,8 @@
       "reason"
     ]
   },
+  "title": "ProductTransition",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "PreviousState": {
       "type": "string",
@@ -77,6 +77,7 @@
     },
     "ProductReason": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "code": {
           "$ref": "#/$defs/ReasonCode"
@@ -96,6 +97,7 @@
     },
     "SupplyProduct": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "id": {
           "type": "string",
@@ -107,7 +109,6 @@
           "pattern": "\\S"
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "number"
@@ -115,6 +116,7 @@
     },
     "EffectiveDate": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "date": {
           "type": "string",
@@ -125,7 +127,6 @@
           "const": "Europe/Berlin"
         }
       },
-      "additionalProperties": false,
       "required": [
         "date",
         "zone"
@@ -161,10 +162,17 @@
       },
       "required": [
         "de.mako"
-      ]
+      ],
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*$"
+      },
+      "additionalProperties": {
+        "type": "object"
+      }
     },
     "NativeFact": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "type": {
           "type": "string"
@@ -186,6 +194,7 @@
     },
     "EnergyLocation": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "marktlokation": {
           "type": "string"

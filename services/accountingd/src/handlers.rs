@@ -1005,14 +1005,12 @@ fn eeg_beleg_aus(
     ce: &serde_json::Value,
     ce_id: &str,
     art: crate::eeg_auszahlung::Art,
-    account_id: uuid::Uuid,
 ) -> Result<crate::eeg_auszahlung::Beleg, String> {
-    use rust_decimal::prelude::ToPrimitive as _;
     let data = ce.get("data").ok_or("the event carries no data")?;
     let text = |k: &str| {
         data.get(k)
             .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.trim().is_empty())
             .map(str::to_owned)
     };
     let pflicht = |k: &str| text(k).ok_or_else(|| format!("data.{k} is missing"));
@@ -1036,14 +1034,48 @@ fn eeg_beleg_aus(
     if !(1..=12).contains(&billing_month) {
         return Err("data.billing_month must be 1–12".into());
     }
-    let settlement: rust_decimal::Decimal = pflicht("settlement_eur")?
-        .parse()
-        .map_err(|_| "data.settlement_eur is not a decimal amount".to_owned())?;
-    // EUR → ct, kaufmännisch (DIN 1333).
-    let anspruch_ct = (settlement * rust_decimal::Decimal::ONE_HUNDRED)
-        .round_dp_with_strategy(0, rust_decimal::RoundingStrategy::MidpointAwayFromZero)
-        .to_i64()
-        .ok_or("data.settlement_eur is out of range")?;
+    let net = crate::guthaben::eur_to_ct(&pflicht("settlement_eur")?)
+        .ok_or("data.settlement_eur is outside the ledger's cent range or is not a decimal")?;
+    let document = [
+        "gutschrift_nummer",
+        "gutschrift_brutto_eur",
+        "gutschrift_steuer_eur",
+    ];
+    let has_document = document
+        .iter()
+        .any(|k| data.get(k).is_some_and(|v| !v.is_null()));
+    let model = pflicht("settlement_model")?;
+    let anspruch_ct = match (art, model.as_str(), has_document) {
+        (
+            crate::eeg_auszahlung::Art::Marktpraemie,
+            "DIREKTVERMARKTUNG" | "AUSSCHREIBUNG",
+            false,
+        ) => net,
+        (crate::eeg_auszahlung::Art::Verguetung, _, false) if net == 0 => 0,
+        (
+            crate::eeg_auszahlung::Art::Verguetung,
+            "VERGUETUNG" | "AUSFALLVERGUETUNG" | "POST_EEG_SPOT",
+            true,
+        ) => {
+            pflicht("gutschrift_nummer")?;
+            let cents = |field: &str| -> Result<i64, String> {
+                let value = pflicht(field)?;
+                let decimal = rust_decimal::Decimal::from_str_exact(&value).ok();
+                if decimal.is_none_or(|v| v.normalize().scale() > 2) {
+                    return Err(format!("data.{field} is not a document amount in cents"));
+                }
+                crate::guthaben::eur_to_ct(&value)
+                    .ok_or_else(|| format!("data.{field} is outside the ledger range"))
+            };
+            let gross = cents("gutschrift_brutto_eur")?;
+            let tax = cents("gutschrift_steuer_eur")?;
+            if gross.checked_sub(tax) != Some(net) || (tax != 0 && tax.signum() != net.signum()) {
+                return Err("The Gutschrift gross less VAT must equal the settled net".into());
+            }
+            gross
+        }
+        _ => return Err("The settlement model and tax document do not support this payout".into()),
+    };
     // The position einsd assigned in the write that recorded the receipt — the
     // chain's order. The event's `time` is einsd's clock, which two replicas
     // can skew, so it orders nothing.
@@ -1052,17 +1084,25 @@ fn eeg_beleg_aus(
         .and_then(serde_json::Value::as_i64)
         .filter(|f| *f > 0)
         .ok_or("data.ketten_folge is missing or not a positive integer — the receipt cannot be ordered in its chain")?;
+    // Object member order does not change a receipt. Redelivery must bind the full
+    // payload, including bank routing and any tax document evidence.
+    let mut payload = serde_json::json!([art.token(), data]);
+    payload.sort_all_objects();
+    let receipt_digest = *blake3::hash(payload.to_string().as_bytes()).as_bytes();
     Ok(crate::eeg_auszahlung::Beleg {
         source_ce_id: ce_id.to_owned(),
+        receipt_digest,
         art,
         receipt_id: uuid("receipt_id")?.ok_or("data.receipt_id is missing")?,
         korrektur_von: uuid("korrektur_von")?,
         tr_id: pflicht("tr_id")?,
         malo_id: pflicht("malo_id")?,
-        account_id,
         billing_year: smallint("billing_year")?,
         billing_month,
         anspruch_ct,
+        vat_ct: anspruch_ct
+            .checked_sub(net)
+            .ok_or("VAT is outside the ledger range")?,
         ketten_folge,
         bank_iban: text("bank_iban"),
         zahlungsempfaenger: text("zahlungsempfaenger"),
@@ -1094,19 +1134,20 @@ fn zahlungsempfaenger_anschrift(
 /// `data.sect52.aufgerechnet_eur` in ct — the § 52 Abs. 6 Satz 2 EEG 2023
 /// set-off einsd states beside the receipt's claim; 0 where it states none.
 fn sect52_aufgerechnet_ct(data: &serde_json::Value) -> Result<i64, String> {
-    use rust_decimal::prelude::ToPrimitive as _;
-    let wert = match data.get("sect52").and_then(|s| s.get("aufgerechnet_eur")) {
-        None | Some(serde_json::Value::Null) => return Ok(0),
-        Some(serde_json::Value::String(s)) => s.parse::<rust_decimal::Decimal>().ok(),
-        Some(serde_json::Value::Number(n)) => n.to_string().parse().ok(),
-        Some(_) => None,
+    let Some(setoff) = data.get("sect52").filter(|value| !value.is_null()) else {
+        return Ok(0);
+    };
+    let amount = match setoff.get("aufgerechnet_eur") {
+        Some(serde_json::Value::String(value)) => value.clone(),
+        Some(serde_json::Value::Number(value)) => value.to_string(),
+        _ => return Err("data.sect52 requires a decimal aufgerechnet_eur".into()),
+    };
+    if amount.starts_with('-') {
+        return Err("data.sect52.aufgerechnet_eur must be non-negative".into());
     }
-    .filter(|d| !d.is_sign_negative())
-    .ok_or("data.sect52.aufgerechnet_eur is not a non-negative decimal amount")?;
-    (wert * rust_decimal::Decimal::ONE_HUNDRED)
-        .round_dp_with_strategy(0, rust_decimal::RoundingStrategy::MidpointAwayFromZero)
-        .to_i64()
-        .ok_or_else(|| "data.sect52.aufgerechnet_eur is out of range".to_owned())
+    crate::guthaben::eur_to_ct(&amount).ok_or_else(|| {
+        "data.sect52.aufgerechnet_eur is outside the ledger's cent range or is not a decimal".into()
+    })
 }
 
 /// `de.mako.eeg.verguetung.berechnet` / `de.mako.eeg.marktpraemie.berechnet`: record the
@@ -1129,19 +1170,12 @@ async fn ingest_eeg_beleg(
     art: crate::eeg_auszahlung::Art,
     today: time::Date,
 ) -> axum::response::Response {
-    // The Marktlokation comes from `data.malo_id`, never from `subject`: einsd
-    // sets the subject to the Technische Ressource (`tr_id`). Keyed on the
-    // subject, the credit would open a phantom Kontokorrent the plant's real
-    // account never sees.
-    let Some(malo_id) = ce
-        .get("data")
-        .and_then(|d| d.get("malo_id"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-    else {
-        return ApiError::unprocessable("EEG settlement event carries no data.malo_id")
+    let expected = mako_service::source("einsd", &cfg.tenant);
+    if ce["source"].as_str() != Some(expected.as_str()) {
+        return ApiError::forbidden("EEG settlement source does not match this deployment")
+            .with_code("eeg_source_mismatch")
             .into_response();
-    };
+    }
     // § 19 Abs. 1 EEG 2023: the Anspruch is „gegen den Netzbetreiber", so the
     // plant account is the Netzbetreiber's. Unset, the receipt is refused with
     // a 503 and redelivered once the MP-ID is configured — never booked on the
@@ -1149,19 +1183,11 @@ async fn ingest_eeg_beleg(
     let Some(nb_mp_id) = cfg.eeg.nb_mp_id() else {
         return eeg_nb_fehlt().into_response();
     };
-    let account_id = match upsert_account(pool, malo_id, nb_mp_id, &cfg.tenant).await {
-        Ok(id) => id,
-        Err(e) => {
-            return ApiError::internal(e.context(format!(
-                "account upsert for MaLo {malo_id} — returning 500 so the sender redelivers"
-            )))
-            .into_response();
-        }
-    };
-    let beleg = match eeg_beleg_aus(ce, &ce_id, art, account_id) {
+    let beleg = match eeg_beleg_aus(ce, &ce_id, art) {
         Ok(b) => b,
         Err(m) => return ApiError::unprocessable(m).into_response(),
     };
+    let malo_id = beleg.malo_id.as_str();
 
     // The receipt and its staged booking commit together.
     let erfasst = async {
@@ -1175,6 +1201,9 @@ async fn ingest_eeg_beleg(
     .await;
     let erfasst = match erfasst {
         Ok(e) => e,
+        Err(e @ crate::eeg_auszahlung::ErfassFehler::ConflictingReplay) => {
+            return ApiError::conflict(e.to_string()).into_response();
+        }
         Err(e @ crate::eeg_auszahlung::ErfassFehler::FolgeVergeben { .. }) => {
             return ApiError::unprocessable(e.to_string()).into_response();
         }
@@ -1182,7 +1211,7 @@ async fn ingest_eeg_beleg(
             return ledger_failure(e.context("record EEG receipt")).into_response();
         }
     };
-    if erfasst.gutschrift_delta_ct != 0 {
+    if erfasst.has_booking {
         let booked = match crate::booking::book(ledger, pool, &cfg.tenant, &ce_id).await {
             Ok(crate::booking::Booked::Gebucht { .. }) => Ok(()),
             Ok(_) => Err(anyhow::anyhow!(
@@ -1485,11 +1514,6 @@ pub async fn import_payments(
                 // Announce the booking. `de.mako.accounting.bankruecklast` is what
                 // drives agentd's payment-reconciliation agent, and a returned
                 // direct debit is what that exists for.
-                let ce_type = if is_return {
-                    mako_events::accounting::BANKRUECKLAST
-                } else {
-                    mako_events::accounting::PAYMENT_IMPORTED
-                };
                 let amount_ct = entry.ledger_ct().abs();
                 let staged = stage_bank_row(&ledger, &pool, &cfg.tenant, &draft, |ledger_id| {
                     (
@@ -1502,27 +1526,22 @@ pub async fn import_payments(
                             payment_info_id: None,
                             end_to_end_id: entry.end_to_end_id.as_deref(),
                         },
-                        mako_service::CloudEvent::new(
-                            mako_service::source("accountingd", &cfg.tenant),
-                            ce_type,
-                            &malo_id,
-                            serde_json::json!({
-                                "malo_id":      malo_id,
-                                "lf_mp_id":     lf_mp_id,
-                                "amount_ct":    amount_ct,
-                                "amount_eur":   crate::handlers::format_ct_as_eur(amount_ct),
-                                "is_return":    is_return,
-                                "reference":    entry.reference.as_str(),
-                                "bank_txn_id":  bank_txn_id,
-                                "booking_date": date.to_string(),
-                                "ledger_id":    ledger_id.to_string(),
-                                // Which rung of the resolution ladder matched:
-                                // "iban" is the bank's own assertion, the
-                                // others are inferences a reconciliation agent
-                                // may want to review.
-                                "matched_by":   matched.matched_by,
-                            }),
-                        ),
+                        crate::events::BankBooking {
+                            malo_id: malo_id.clone(),
+                            lf_mp_id: lf_mp_id.clone(),
+                            amount_ct,
+                            amount_eur: crate::handlers::format_ct_as_eur(amount_ct),
+                            is_return,
+                            bank_txn_id: bank_txn_id.clone(),
+                            booking_date: date.to_string(),
+                            ledger_id: ledger_id.to_string(),
+                            matched_by: matched.matched_by.to_owned(),
+                            reference: entry.reference.clone(),
+                            return_reason: None,
+                            payment_info_id: None,
+                            end_to_end_id: None,
+                        }
+                        .into_event(&cfg.tenant),
                     )
                 })
                 .await;
@@ -1566,11 +1585,17 @@ async fn stage_bank_row<'a>(
     pool: &sqlx::PgPool,
     tenant: &str,
     draft: &crate::ledger::PostEntry,
-    row: impl FnOnce(Uuid) -> (crate::pg::BankImport<'a>, mako_service::CloudEvent),
+    row: impl FnOnce(
+        Uuid,
+    ) -> (
+        crate::pg::BankImport<'a>,
+        serde_json::Result<mako_service::CloudEvent>,
+    ),
 ) -> anyhow::Result<Uuid> {
     let mut tx = pool.begin().await?;
     let ledger_id = crate::booking::stage(&mut tx, ledger, tenant, draft).await?;
     let (log, ce) = row(ledger_id);
+    let ce = ce?;
     crate::pg::record_bank_import(&mut *tx, tenant, &log).await?;
     // A line kept as unmatched by an earlier import is booked now: it leaves
     // the list in the same commit.
@@ -1924,11 +1949,6 @@ async fn import_cash_entries(
                 Some(&description),
                 None,
             );
-            let ce_type = if is_return {
-                mako_events::accounting::BANKRUECKLAST
-            } else {
-                mako_events::accounting::PAYMENT_IMPORTED
-            };
             let amount_ct = ledger_ct.abs();
             let staged = stage_bank_row(ledger, pool, &cfg.tenant, &draft, |ledger_id| {
                 (
@@ -1941,29 +1961,22 @@ async fn import_cash_entries(
                         payment_info_id: batch_pmt_inf_id,
                         end_to_end_id,
                     },
-                    mako_service::CloudEvent::new(
-                        mako_service::source("accountingd", &cfg.tenant),
-                        ce_type,
-                        &malo_id,
-                        serde_json::json!({
-                            "malo_id":         malo_id,
-                            "lf_mp_id":        lf_mp_id,
-                            "amount_ct":       amount_ct,
-                            "amount_eur":      crate::sepa::ct_to_eur_str(amount_ct),
-                            "is_return":       is_return,
-                            "return_reason":   return_reason,
-                            "reference":       reference,
-                            "bank_txn_id":     bank_txn_id,
-                            "payment_info_id": batch_pmt_inf_id,
-                            "end_to_end_id":   end_to_end_id,
-                            "booking_date":    date.to_string(),
-                            "ledger_id":       ledger_id.to_string(),
-                            // Which rung of the resolution ladder matched:
-                            // "iban" is the bank's own assertion, the others are
-                            // inferences an agent may want to review.
-                            "matched_by":      matched.matched_by,
-                        }),
-                    ),
+                    crate::events::BankBooking {
+                        malo_id: malo_id.clone(),
+                        lf_mp_id: lf_mp_id.clone(),
+                        amount_ct,
+                        amount_eur: crate::handlers::format_ct_as_eur(amount_ct),
+                        is_return,
+                        bank_txn_id: bank_txn_id.clone(),
+                        booking_date: date.to_string(),
+                        ledger_id: ledger_id.to_string(),
+                        matched_by: matched.matched_by.to_owned(),
+                        reference: reference.to_owned(),
+                        return_reason: return_reason.map(str::to_owned),
+                        payment_info_id: batch_pmt_inf_id.map(str::to_owned),
+                        end_to_end_id: end_to_end_id.map(str::to_owned),
+                    }
+                    .into_event(&cfg.tenant),
                 )
             })
             .await;
@@ -3076,25 +3089,25 @@ pub async fn abwendung_angebot(
         (6, 18)
     };
 
-    let ce = mako_service::CloudEvent::new(
-        mako_service::source("accountingd", &cfg.tenant),
-        mako_events::accounting::ABWENDUNG_ANGEBOTEN,
-        &malo_id,
-        serde_json::json!({
-            "malo_id":         malo_id,
-            "lf_mp_id":        lf_mp_id,
-            "case_id":         id.to_string(),
-            "amount_due_ct":   verzug_ct,
-            "rechtsgrundlage": "§41g Abs. 1 EnWG",
-            "ratenzahlung": {
-                "zinsfrei":            true,
-                "min_laufzeit_monate": min_monate,
-                "max_laufzeit_monate": max_monate,
-                "weiterversorgung":    true,
-            },
-        }),
-    );
     let done = async {
+        let ce = mako_service::CloudEvent::typed(
+            mako_service::source("accountingd", &cfg.tenant),
+            &malo_id,
+            &crate::events::AgreementOffered {
+                malo_id: malo_id.clone(),
+                lf_mp_id,
+                case_id: id.to_string(),
+                amount_due_ct: verzug_ct,
+                rechtsgrundlage: "§41g Abs. 1 EnWG".into(),
+                ratenzahlung: crate::events::InstallmentTerms {
+                    zinsfrei: true,
+                    min_laufzeit_monate: min_monate,
+                    max_laufzeit_monate: max_monate,
+                    weiterversorgung: true,
+                },
+            },
+        )?;
+
         let mut tx = pool.begin().await?;
         let marked = crate::pg::mark_abwendung_angeboten(&mut *tx, id, &cfg.tenant).await?;
         if marked {
@@ -4845,17 +4858,17 @@ pub async fn settle_jahresabschluss(
     //    the outbox worker signs and delivers it after commit.
     if refund_pain001.is_some() && cfg.erp_webhook_url.is_some() {
         let refund_ct = -settlement_ct;
-        let ce = mako_service::CloudEvent::new(
+        let ce = mako_service::CloudEvent::typed(
             mako_service::source("accountingd", &cfg.tenant),
-            mako_events::accounting::ERSTATTUNG_FAELLIG,
             malo_id,
-            serde_json::json!({
-                "malo_id": malo_id,
-                "year": year,
-                "refund_ct": refund_ct,
-                "document_path": format!("/api/v1/sepa/documents/pain001/{run_id}"),
-            }),
+            &crate::events::RefundDue {
+                malo_id: malo_id.to_string(),
+                year,
+                refund_ct,
+                document_path: format!("/api/v1/sepa/documents/pain001/{run_id}"),
+            },
         )
+        .map_err(ApiError::internal)?
         .with_id(format!("{ce_id}:refund"))
         .extension("correlationid", ce_id.clone());
         if let Err(e) = mako_service::outbox::enqueue(&mut tx, &ce).await {
@@ -4873,26 +4886,26 @@ pub async fn settle_jahresabschluss(
     // notice it had happened. This is the completion signal, in the same
     // transaction as the settlement it reports, keyed on (MaLo, year) so the
     // idempotent re-run drops at the outbox.
-    let done = mako_service::CloudEvent::new(
+    let done = mako_service::CloudEvent::typed(
         mako_service::source("accountingd", &cfg.tenant),
-        mako_events::accounting::JAHRESABSCHLUSS_ABGESCHLOSSEN,
         malo_id,
-        serde_json::json!({
-            "malo_id":                 malo_id,
-            "lf_mp_id":                lf_mp_id,
-            "year":                    year,
-            "action":                  action,
-            "settlement_ct":           settlement_ct,
-            "settlement_eur":          format_ct_as_eur(settlement_ct),
-            "rechnung_sum_ct":         rechnung_sum,
-            "abschlag_net_ct":         abschlag_sum,
-            "zahlung_net_ct":          zahlung_sum,
-            "verzugsschaden_ct":       verzugsschaden_sum,
-            "sonstige_ct":             sonstige_sum,
-            "new_monthly_abschlag_ct": new_abschlag_ct,
-            "refund_issued":           refund_pain001.is_some(),
-        }),
+        &crate::events::YearClosed {
+            malo_id: malo_id.to_string(),
+            lf_mp_id: lf_mp_id.to_string(),
+            year,
+            action: action.to_string(),
+            settlement_ct,
+            settlement_eur: format_ct_as_eur(settlement_ct),
+            rechnung_sum_ct: rechnung_sum,
+            abschlag_net_ct: abschlag_sum,
+            zahlung_net_ct: zahlung_sum,
+            verzugsschaden_ct: verzugsschaden_sum,
+            sonstige_ct: sonstige_sum,
+            new_monthly_abschlag_ct: new_abschlag_ct,
+            refund_issued: refund_pain001.is_some(),
+        },
     )
+    .map_err(ApiError::internal)?
     .with_id(ce_id.clone());
     if let Err(e) = mako_service::outbox::enqueue(&mut tx, &done).await {
         tracing::error!(malo_id, error = %e, "accountingd: outbox enqueue (jahresabschluss) failed");
@@ -6478,20 +6491,24 @@ pub async fn put_eeg_payout_status(
 
     // Enqueue CloudEvent for RJCT / CANC so ERP can alert the operator.
     if matches!(req.status.as_str(), "RJCT" | "CANC") && cfg.erp_webhook_url.is_some() {
-        let ce = mako_service::CloudEvent::new(
+        let ce = mako_service::CloudEvent::typed(
             mako_service::source("accountingd", &cfg.tenant),
-            mako_events::accounting::EEG_PAYOUT_REJECTED,
             &malo_id,
-            serde_json::json!({
-                "payout_id":     payout_id.to_string(),
-                "malo_id":       malo_id,
-                "end_to_end_ref": e2e_ref,
-                "amount_ct":     amount_ct,
-                "payment_type":  payment_type,
-                "pain002_status": req.status,
-                "pain002_reason": req.reason_code,
-            }),
+            &crate::events::PayoutRejected {
+                payout_id: payout_id.to_string(),
+                malo_id: malo_id.clone(),
+                end_to_end_ref: e2e_ref,
+                amount_ct,
+                payment_type,
+                pain002_status: req.status,
+                pain002_reason: req.reason_code,
+                additional_info: None,
+            },
         );
+        let ce = match ce {
+            Ok(event) => event,
+            Err(error) => return ApiError::internal(error).into_response(),
+        };
         if let Err(e) = mako_service::outbox::enqueue(&mut tx, &ce).await {
             tracing::error!(malo_id, error = %e, "accountingd: outbox enqueue (eeg_payout_rejected) failed");
             return ApiError::internal(e).into_response();
@@ -6840,41 +6857,38 @@ async fn apply_pain002_status(
         };
 
         if status.is_rejected() && !schon_bezahlt {
-            let ce = mako_service::CloudEvent::new(
+            let ce = mako_service::CloudEvent::typed(
                 mako_service::source("accountingd", &cfg.tenant),
-                mako_events::accounting::EEG_PAYOUT_REJECTED,
                 &malo_id,
-                serde_json::json!({
-                    "payout_id":      payout_id.to_string(),
-                    "malo_id":        malo_id,
-                    "end_to_end_ref": reference,
-                    "amount_ct":      amount_ct,
-                    "payment_type":   payment_type,
-                    "pain002_status": status.as_code(),
-                    "pain002_reason": reason,
-                    "additional_info": additional_info,
-                }),
-            );
+                &crate::events::PayoutRejected {
+                    payout_id: payout_id.to_string(),
+                    malo_id: malo_id.clone(),
+                    end_to_end_ref: reference.to_owned(),
+                    amount_ct,
+                    payment_type,
+                    pain002_status: status.as_code().to_owned(),
+                    pain002_reason: reason.map(str::to_owned),
+                    additional_info: additional_info.map(str::to_owned),
+                },
+            )?;
             mako_service::outbox::enqueue(&mut tx, &ce).await?;
         }
         // Anything but a clean match is an operator decision: whether to
         // execute the transfer after `RVMC`, `RVNM` or `RVNA` is not ours.
         if verification.is_some_and(|v| v != VerificationOutcome::Match) {
-            let ce = mako_service::CloudEvent::new(
+            let ce = mako_service::CloudEvent::typed(
                 mako_service::source("accountingd", &cfg.tenant),
-                mako_events::accounting::PAYEE_VERIFICATION_MISMATCH,
                 &malo_id,
-                serde_json::json!({
-                    "payout_id":      payout_id.to_string(),
-                    "malo_id":        malo_id,
-                    "end_to_end_ref": reference,
-                    "amount_ct":      amount_ct,
-                    "vop_outcome":    vop_outcome,
-                    // On a close match this is the name the payee's PSP holds.
-                    "vop_name":       additional_info,
-                    "reason_code":    reason,
-                }),
-            );
+                &crate::events::PayeeVerificationMismatch {
+                    payout_id: payout_id.to_string(),
+                    malo_id: malo_id.to_string(),
+                    end_to_end_ref: reference.to_string(),
+                    amount_ct,
+                    vop_outcome: vop_outcome.map(str::to_owned),
+                    vop_name: additional_info.map(str::to_owned),
+                    reason_code: reason.map(str::to_owned),
+                },
+            )?;
             mako_service::outbox::enqueue(&mut tx, &ce).await?;
         }
         tx.commit().await?;
@@ -6936,23 +6950,22 @@ async fn apply_pain002_status(
     {
         // No compensating ledger entry: the collection never settled, so the
         // receivable was never reduced. See the handler's doc comment.
-        let ce = mako_service::CloudEvent::new(
+        let ce = mako_service::CloudEvent::typed(
             mako_service::source("accountingd", &cfg.tenant),
-            mako_events::accounting::SEPA_COLLECTION_REJECTED,
             malo_id,
-            serde_json::json!({
-                "malo_id":         malo_id,
-                "lf_mp_id":        collected.mp_id,
-                "mandate_id":      collected.mandate_id.map(|id| id.to_string()),
-                "mandatsref":      collected.mandatsref,
-                "end_to_end_id":   collected.end_to_end_id,
-                "payment_info_id": collected.payment_info_id,
-                "amount_ct":       collected.amount_ct,
-                "collection_date": collected.collection_date.to_string(),
-                "reason_code":     reason,
-                "additional_info": additional_info,
-            }),
-        );
+            &crate::events::CollectionRejected {
+                malo_id: malo_id.to_string(),
+                lf_mp_id: collected.mp_id.clone(),
+                mandate_id: collected.mandate_id.map(|id| id.to_string()),
+                mandatsref: collected.mandatsref.to_string(),
+                end_to_end_id: collected.end_to_end_id.to_string(),
+                payment_info_id: collected.payment_info_id.to_string(),
+                amount_ct: collected.amount_ct,
+                collection_date: collected.collection_date.to_string(),
+                reason_code: reason.map(str::to_owned),
+                additional_info: additional_info.map(str::to_owned),
+            },
+        )?;
         mako_service::outbox::enqueue(&mut tx, &ce).await?;
     }
 
@@ -7206,23 +7219,25 @@ pub async fn post_sepa_reversal(
         Ok(true) => {}
     }
     if let Some(malo_id) = entry.malo_id.as_deref() {
-        let ce = mako_service::CloudEvent::new(
+        let ce = match mako_service::CloudEvent::typed(
             mako_service::source("accountingd", &cfg.tenant),
-            mako_events::accounting::SEPA_REVERSAL_ISSUED,
             malo_id,
-            serde_json::json!({
-                "reversal_id":          reversal_id.to_string(),
-                "malo_id":              malo_id,
-                "lf_mp_id":             entry.mp_id,
-                "mandatsref":           entry.mandatsref,
-                "original_msg_id":      entry.msg_id,
-                "original_end_to_end_id": entry.end_to_end_id,
-                "original_amount_ct":   entry.amount_ct,
-                "reversed_amount_ct":   reversed_amount_ct,
-                "reason_code":          reason.as_code(),
-                "ledger_id":            ledger_entry_id.map(|id| id.to_string()),
-            }),
-        );
+            &crate::events::ReversalIssued {
+                reversal_id: reversal_id.to_string(),
+                malo_id: malo_id.to_string(),
+                lf_mp_id: entry.mp_id.clone(),
+                mandatsref: entry.mandatsref.to_string(),
+                original_msg_id: entry.msg_id.to_string(),
+                original_end_to_end_id: entry.end_to_end_id.to_string(),
+                original_amount_ct: entry.amount_ct,
+                reversed_amount_ct,
+                reason_code: (reason.as_code()).to_string(),
+                ledger_id: ledger_entry_id.map(|id| id.to_string()),
+            },
+        ) {
+            Ok(event) => event,
+            Err(error) => return ApiError::internal(error).into_response(),
+        };
         if let Err(e) = mako_service::outbox::enqueue(&mut tx, &ce).await {
             return ApiError::internal(e).into_response();
         }
@@ -7411,22 +7426,24 @@ pub async fn post_sepa_recall(
         Ok(id) => id,
         Err(e) => return ApiError::internal(e).into_response(),
     };
-    let ce = mako_service::CloudEvent::new(
+    let ce = match mako_service::CloudEvent::typed(
         mako_service::source("accountingd", &cfg.tenant),
-        mako_events::accounting::SEPA_RECALL_REQUESTED,
         &run.msg_id,
-        serde_json::json!({
-            "recall_id":       recall_id.to_string(),
-            "run_id":          req.run_id.to_string(),
-            "assignment_id":   recall.assignment_id,
-            "original_msg_id": run.msg_id,
-            "scope":           recall.scope,
-            "reason_code":     reason.as_code(),
-            "entry_count":     recall.entry_count,
-            "total_ct":        recall.total_ct,
-            "end_to_end_ids":  recalled_ids,
-        }),
-    );
+        &crate::events::RecallRequested {
+            recall_id: recall_id.to_string(),
+            run_id: req.run_id.to_string(),
+            assignment_id: recall.assignment_id.to_string(),
+            original_msg_id: run.msg_id.to_string(),
+            scope: recall.scope.to_string(),
+            reason_code: (reason.as_code()).to_string(),
+            entry_count: recall.entry_count,
+            total_ct: recall.total_ct,
+            end_to_end_ids: recalled_ids,
+        },
+    ) {
+        Ok(event) => event,
+        Err(error) => return ApiError::internal(error).into_response(),
+    };
     if let Err(e) = mako_service::outbox::enqueue(&mut tx, &ce).await {
         return ApiError::internal(e).into_response();
     }
@@ -7548,19 +7565,21 @@ pub async fn import_camt029(
         }
     }
 
-    let ce = mako_service::CloudEvent::new(
+    let ce = match mako_service::CloudEvent::typed(
         mako_service::source("accountingd", &cfg.tenant),
-        mako_events::accounting::SEPA_RECALL_RESOLVED,
         &recall.assignment_id,
-        serde_json::json!({
-            "recall_id":        recall.recall_id.to_string(),
-            "run_id":           recall.run_id.to_string(),
-            "assignment_id":    recall.assignment_id,
-            "status":           status,
-            "outcome":          doc.outcome.as_ref().map(|o| o.as_code().to_owned()),
-            "collections_closed": closed,
-        }),
-    );
+        &crate::events::RecallResolved {
+            recall_id: recall.recall_id.to_string(),
+            run_id: recall.run_id.to_string(),
+            assignment_id: recall.assignment_id.to_string(),
+            status: status.to_string(),
+            outcome: doc.outcome.as_ref().map(|o| o.as_code().to_owned()),
+            collections_closed: closed,
+        },
+    ) {
+        Ok(event) => event,
+        Err(error) => return ApiError::internal(error).into_response(),
+    };
     if let Err(e) = mako_service::outbox::enqueue(&mut tx, &ce).await {
         return ApiError::internal(e).into_response();
     }

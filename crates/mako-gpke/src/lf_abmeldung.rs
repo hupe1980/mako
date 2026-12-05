@@ -79,8 +79,11 @@ pub const BGM_BEENDIGUNG: &str = "Z90";
 /// RFF+TN` names the `SG4 IDE+24` of the Ankündigung that opened it
 /// (Bedingung `[60]`).
 #[must_use]
-pub fn vorgang_key(vorgangsnummer: &str) -> String {
-    format!("lf-abmeldung-vorgang:{vorgangsnummer}")
+pub fn vorgang_key(nb: &str, lf: &str, vorgangsnummer: &str) -> String {
+    format!(
+        "gpke-received-lieferende:{}",
+        serde_json::json!([nb, lf, vorgangsnummer])
+    )
 }
 
 // ── Domain events ─────────────────────────────────────────────────────────────

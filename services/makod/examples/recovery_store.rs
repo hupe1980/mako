@@ -37,6 +37,7 @@ enum Command {
 
 fn registration() -> LfAnmeldungCommand {
     LfAnmeldungCommand::InitiateAnmeldung {
+        vorgangsnummer: "SUPPLIER-TX".to_owned(),
         pid: Pruefidentifikator::new(mako_gpke::lf_anmeldung::ANMELDUNG_PID)
             .expect("published PID"),
         sender: MarktpartnerCode::new("9900357000028"),

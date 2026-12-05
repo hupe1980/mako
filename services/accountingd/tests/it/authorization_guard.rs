@@ -100,7 +100,7 @@ fn the_policy_grants_no_action_the_code_never_checks() {
     // than by a `cedar.check` in `handlers.rs`.
     used.insert("use-mcp".to_owned());
     // `read-policy` and `read-config` are checked by
-    // `mako_service::einrichtung::router`, the one handler for every daemon.
+    // `mako_service::setup::router`, the one handler for every daemon.
     used.insert("read-policy".to_owned());
     used.insert("read-config".to_owned());
     used.extend(mcp_tools().iter().filter_map(|t| {

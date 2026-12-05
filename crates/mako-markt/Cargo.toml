@@ -12,6 +12,8 @@ keywords         = ["energy", "mako", "bdew", "market-data", "bo4e"]
 categories       = ["data-structures"]
 
 [features]
+## JSON Schema for market-data records and embedded BO4E documents.
+json-schema = ["dep:schemars"]
 ## Enables `MakodClient` — the typed HTTP client for the `makod` admin and
 ## command APIs.  Pulls in `reqwest` (TLS, JSON).  Enable this only in
 ## binaries that call `makod` directly (e.g. `marktd`).

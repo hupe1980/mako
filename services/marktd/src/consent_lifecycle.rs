@@ -91,20 +91,20 @@ pub async fn end_consent(
 ) -> Result<(), sqlx::Error> {
     // One CloudEvent for every way the basis ends: a consumer's obligation does
     // not change with *why*, and the `grund` is what tells them apart.
-    let evt = crate::events::markt_event(
+    let evt = crate::events::typed_market_event(
         tenant,
-        mako_events::markt::EINWILLIGUNG_WIDERRUFEN,
         rec.id.to_string(),
-        serde_json::json!({
-            "einwilligung_id": rec.id,
-            "esa_mp_id": rec.esa_mp_id,
-            "anschlussnutzer_ref": rec.anschlussnutzer_ref,
-            "location_ids": rec.location_ids,
-            "grund": grund,
-            "valid_to": rec.valid_to.map(|d| d.to_string()),
-        }),
+        &crate::events::records::ConsentWithdrawn {
+            einwilligung_id: rec.id.to_string(),
+            esa_mp_id: rec.esa_mp_id.clone(),
+            anschlussnutzer_ref: rec.anschlussnutzer_ref.clone(),
+            location_ids: rec.location_ids.clone(),
+            grund: grund.to_owned(),
+            valid_to: rec.valid_to.map(|d| d.to_string()),
+        },
         Default::default(),
-    );
+    )
+    .map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
     crate::outbox::enqueue(&mut *conn, &evt).await?;
     for location_id in abbestellen {
         let cmd = ForwardCommand {

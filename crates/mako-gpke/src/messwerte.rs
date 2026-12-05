@@ -20,7 +20,7 @@
 //! | 13018 | Lastgang Messlokation, Netzkoppelpunkt, Netzlokation| MSB → LF      | GPKE Teil 4     |
 //! | 13019 | Energiemenge (Strom)                                | NB/MSB → LF   | GPKE Teil 2/4   |
 //! | 13025 | Lastgang Marktlokation, Tranche                     | MSB → LF      | GPKE Teil 4     |
-//! | 13027 | Werte nach Typ 2                                    | MSB → LF      | WiM Strom Teil 2|
+//! | 13027 | Werte nach Typ 2                                    | MSB → LF/NB/MSB      | WiM Strom Teil 2|
 //!
 //! ## Regulatory basis
 //!
@@ -71,9 +71,20 @@ pub const MSCONS_PIDS: &[u32] = &[
 
 // ── Domain data ───────────────────────────────────────────────────────────────
 
+/// Original metering document cancelled by a 13006.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CancelledDelivery {
+    /// Addressed original's local process.
+    pub process_id: mako_engine::ids::ProcessId,
+    /// Original MSCONS BGM in SG1 RFF+ACW.
+    pub document: String,
+}
+
 /// Data captured when an MSCONS message is received.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MesswerteLieferungData {
+    /// Original of a metering cancellation.
+    pub cancellation: Option<CancelledDelivery>,
     /// BDEW Prüfidentifikator of the inbound MSCONS.
     pub pruefidentifikator: Pruefidentifikator,
     /// GLN of the NB or MSB sender.
@@ -105,6 +116,8 @@ pub struct MesswerteLieferungData {
 pub enum MesswerteLieferungEvent {
     /// Inbound MSCONS message received; AHB validation not yet performed.
     MsconsDatenErhalten {
+        /// Original of a metering cancellation.
+        cancellation: Option<CancelledDelivery>,
         /// BDEW Prüfidentifikator.
         pruefidentifikator: Pruefidentifikator,
         /// GLN of the sending NB or MSB.
@@ -225,6 +238,8 @@ impl MesswerteLieferungState {
 pub enum MesswerteLieferungCommand {
     /// Inbound MSCONS received from NB or MSB.
     ReceiveMscons {
+        /// Verified original of a metering cancellation.
+        cancellation: Option<CancelledDelivery>,
         /// BDEW Prüfidentifikator of the inbound MSCONS.
         pid: Pruefidentifikator,
         /// GLN of the NB or MSB sender.
@@ -248,83 +263,12 @@ pub enum MesswerteLieferungCommand {
         validation_passed: bool,
         /// Human-readable validation errors (if any).
         validation_errors: Vec<String>,
-        /// `SG1 RFF+AGI` — the Belegnummer of the ORDERS that ordered these
-        /// values, on a **PID 13027** „Werte nach Typ 2" delivery.
-        ///
-        /// MSCONS AHB 3.2 Kap. 11.2 hint `[574]`: „Wert aus BGM DE1004 der ORDERS
-        /// mit der die Bestellung der Werte nach Typ 2 erfolgt ist". It is the
-        /// first hop of the PID overview's `EZ-03` routing and the only thing
-        /// on a value delivery that names the subscription it belongs to — a
-        /// Meldepunkt may carry several, since a subscription is the
-        /// (Meldepunkt, Messprodukt) pair.
-        ///
-        /// Carried through to `edmd` so a Typ-2 gap can be reported against the
-        /// subscription that is actually silent instead of being inferred from
-        /// whichever OBIS registers happened to stop.
+        /// SG1 RFF+AGI identifies the original Typ-2 ORDERS for the ERP (MSCONS AHB 3.2 ch. 11.2 p. 131).
         bestellung_ref: Option<String>,
     },
 }
 
 impl CommandPayload for MesswerteLieferungCommand {}
-
-/// Build the `ProcessCompleted` payload `edmd` consumes.
-///
-/// The key set mirrors the outbound MSB delivery in
-/// `mako_wim::wertebestellung` — `malo_id`, `sender`, `message_ref`, `sparte`
-/// and a `reads` array of `{dtm_from, dtm_to, quantity_kwh, quality,
-/// obis_code, melo_id}` — so the two directions of the same values are the
-/// same shape.
-///
-/// `malo_id` is present whether or not there are readings: `edmd` refuses an
-/// event without one before it looks at anything else, and a delivery whose
-/// intervals could not be decoded must still leave a receipt rather than
-/// vanish.
-///
-/// `sparte` is stated rather than left to `edmd`'s default because this crate
-/// is the Strom half of MSCONS ingest; the Gas PIDs are `mako-geli-gas`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is a separate input of this operation; a parameter struct would exist for this one call"
-)]
-fn erp_payload(
-    pid: Pruefidentifikator,
-    sender: &MarktpartnerCode,
-    location_id: &MaLo,
-    message_ref: &MessageRef,
-    reads: &[MeteredInterval],
-    zaehlerstaende: &[MeteredZaehlerstand],
-    bestellung_ref: Option<&str>,
-    document_date: &str,
-) -> serde_json::Value {
-    serde_json::json!({
-        "pid": pid.as_u32(),
-        "malo_id": location_id.as_str(),
-        "sender": sender.as_str(),
-        "message_ref": message_ref.as_str(),
-        "sparte": "STROM",
-        // The `DTM+137` Nachrichtendatum, for the Lastgang PIDs whose
-        // Versions-Tupel ends in it — what `edmd` orders deliveries by.
-        "mscons_version": mako_engine::types::messwesen_version(pid.as_u32(), document_date),
-        // `SG1 RFF+AGI` on a 13027 — which ESA subscription these values are.
-        "bestellung_ref": bestellung_ref,
-        "reads": reads
-            .iter()
-            .map(|r| serde_json::json!({
-                "dtm_from": r.dtm_from,
-                "dtm_to": r.dtm_to,
-                "quantity_kwh": r.quantity,
-                "quality": r.quality(),
-                "obis_code": r.obis_code,
-                "melo_id": r.melo_id,
-                "herkunft": r.herkunft(),
-            }))
-            .collect::<Vec<_>>(),
-        "zaehlerstaende": zaehlerstaende
-            .iter()
-            .map(MeteredZaehlerstand::payload)
-            .collect::<Vec<_>>(),
-    })
-}
 
 // ── Workflow ──────────────────────────────────────────────────────────────────
 
@@ -343,6 +287,7 @@ impl Workflow for GpkeMesswerteLieferungWorkflow {
     fn apply(state: Self::State, event: &Self::Event) -> Self::State {
         match event {
             MesswerteLieferungEvent::MsconsDatenErhalten {
+                cancellation,
                 pruefidentifikator,
                 sender,
                 location_id,
@@ -351,6 +296,7 @@ impl Workflow for GpkeMesswerteLieferungWorkflow {
                 reads,
                 zaehlerstaende,
             } => MesswerteLieferungState::DatenErhalten(MesswerteLieferungData {
+                cancellation: cancellation.clone(),
                 pruefidentifikator: *pruefidentifikator,
                 sender: sender.clone(),
                 location_id: location_id.clone(),
@@ -379,6 +325,7 @@ impl Workflow for GpkeMesswerteLieferungWorkflow {
     ) -> Result<WorkflowOutput<Self::Event>, WorkflowError> {
         match command {
             MesswerteLieferungCommand::ReceiveMscons {
+                cancellation,
                 pid,
                 sender,
                 location_id,
@@ -398,7 +345,12 @@ impl Workflow for GpkeMesswerteLieferungWorkflow {
                         "PID {pid} is not a handled MSCONS PID",
                     )));
                 }
-                let erp_payload = erp_payload(
+                if (pid.as_u32() == 13006) != cancellation.is_some() {
+                    return Err(WorkflowError::rejected(
+                        "a 13006 needs its verified original delivery",
+                    ));
+                }
+                let erp_payload = mako_engine::types::metering_delivery_payload(
                     pid,
                     &sender,
                     &location_id,
@@ -409,6 +361,7 @@ impl Workflow for GpkeMesswerteLieferungWorkflow {
                     &document_date,
                 );
                 let mut events = vec![MesswerteLieferungEvent::MsconsDatenErhalten {
+                    cancellation,
                     pruefidentifikator: pid,
                     sender,
                     location_id,
@@ -459,6 +412,7 @@ mod tests {
             let out = GpkeMesswerteLieferungWorkflow::handle(
                 &MesswerteLieferungState::New,
                 MesswerteLieferungCommand::ReceiveMscons {
+                    cancellation: None,
                     pid: Pruefidentifikator::new(pid).unwrap(),
                     sender: MarktpartnerCode::new("9900357000004"),
                     location_id: MaLo::new("51238696012"),
@@ -496,6 +450,7 @@ mod tests {
         let out = GpkeMesswerteLieferungWorkflow::handle(
             &MesswerteLieferungState::New,
             MesswerteLieferungCommand::ReceiveMscons {
+                cancellation: None,
                 pid: Pruefidentifikator::new(13_017).unwrap(),
                 sender: MarktpartnerCode::new("9900357000004"),
                 location_id: MaLo::new("DE0001234567890123456789012345678"),
@@ -519,6 +474,7 @@ mod tests {
     #[test]
     fn verlauf_states_the_inbound_mscons() {
         let erhalten = MesswerteLieferungEvent::MsconsDatenErhalten {
+            cancellation: None,
             pruefidentifikator: Pruefidentifikator::new(13_025).unwrap(),
             sender: MarktpartnerCode::new("9900357000004"),
             location_id: MaLo::new("51238696012"),

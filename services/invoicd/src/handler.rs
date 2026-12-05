@@ -147,11 +147,16 @@ pub async fn handle_webhook(
         .into_response();
     };
     match disposition {
-        Disposition::Check(route) => {
-            process_invoic(&state, route, process_id, data, received_at, false)
-                .await
-                .into_response()
-        }
+        Disposition::Check(route) => process_invoic(
+            &state,
+            route,
+            process_id,
+            data,
+            received_at,
+            CheckRun::Initial,
+        )
+        .await
+        .into_response(),
         // An INVOIC this service cannot answer is recorded where the operator
         // looks for INVOICs that need a human, not acknowledged and dropped.
         Disposition::Refuse(reason) => {
@@ -202,6 +207,83 @@ const RECHNUNGSTYP_ESA: &str = "KON";
 /// something else — instead of `E_0273`/`E_0270`.
 const RECHNUNGSTYP_TECHNIK: &str = "TEC";
 
+#[derive(Clone, Copy)]
+enum CheckRun {
+    Initial,
+    Held(Option<mako_pruefung::rechnung::RechnungsFamilie>),
+}
+
+/// Resume the stored decision before consulting changeable settlement evidence.
+async fn resume_receipt(
+    state: &HandlerState,
+    route: &PidRoute,
+    process_id: Uuid,
+    incoming: &Incoming,
+    received_at: OffsetDateTime,
+    recheck_round: Option<i16>,
+) -> Result<Option<StatusCode>, sqlx::Error> {
+    #[derive(sqlx::FromRow)]
+    struct Saved {
+        same_original: bool,
+        round: i16,
+        handled: bool,
+        dispatched: bool,
+        answer: Option<serde_json::Value>,
+        outcome: String,
+        findings_count: i32,
+    }
+    let previous: Option<Saved> = sqlx::query_as(
+        "SELECT (received_at, pid, invoice_ref, sender_mp_id, receiver_gln, rechnung)
+                  IS NOT DISTINCT FROM ($3, $4, $5, $6, $7, $8) AS same_original,
+                runde AS round, initial_event_handled AS handled, dispatched_at IS NOT NULL AS dispatched,
+                antwort AS answer, outcome, jsonb_array_length(findings) AS findings_count
+           FROM invoic_receipts WHERE tenant=$1 AND process_id=$2",
+    )
+    .bind(&state.tenant)
+    .bind(process_id)
+    .bind(received_at)
+    .bind(route.pid as i16)
+    .bind(&incoming.invoice_ref)
+    .bind(&incoming.sender_mp_id)
+    .bind(&incoming.receiver_gln)
+    .bind(&incoming.rechnung_json)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(saved) = previous else {
+        return Ok(None);
+    };
+    if !saved.same_original {
+        return Ok(Some(StatusCode::CONFLICT));
+    }
+    if saved.dispatched || saved.round != recheck_round.unwrap_or(1) {
+        return Ok(Some(StatusCode::NO_CONTENT));
+    }
+    let Some(payload) = saved.answer else {
+        return Ok((recheck_round.is_none() && saved.handled).then_some(StatusCode::NO_CONTENT));
+    };
+    Ok(Some(
+        deliver_answer(
+            state,
+            route,
+            saved.round,
+            payload,
+            PaymentEventCtx {
+                process_id,
+                pid: route.pid,
+                sender_mp_id: &incoming.sender_mp_id,
+                outcome: &saved.outcome,
+                pay_by: incoming
+                    .rechnung
+                    .faelligkeitsdatum
+                    .map(mako_fristen::berlin_date),
+                findings_count: saved.findings_count as usize,
+                dispatched: false,
+            },
+        )
+        .await,
+    ))
+}
+
 /// Check one INVOIC and answer it.
 ///
 /// Returns the status the webhook answers with: `204` for anything this service
@@ -214,7 +296,7 @@ async fn process_invoic(
     process_id: Uuid,
     data: &serde_json::Value,
     received_at: OffsetDateTime,
-    recheck: bool,
+    check: CheckRun,
 ) -> StatusCode {
     let pid = route.pid;
     let Some(eingangsdatum) =
@@ -230,11 +312,47 @@ async fn process_invoic(
         }
     };
 
+    let (second_family, recheck_round) = match check {
+        CheckRun::Initial => (None, None),
+        CheckRun::Held(family) => (family, Some(if family.is_some() { 2 } else { 1 })),
+    };
+    let round = recheck_round.unwrap_or(1);
+    let resume = async || {
+        resume_receipt(
+            state,
+            route,
+            process_id,
+            &incoming,
+            received_at,
+            recheck_round,
+        )
+        .await
+        .unwrap_or_else(|err| {
+            warn!(%err, %process_id, "invoicd: could not read the original invoice decision");
+            Some(StatusCode::SERVICE_UNAVAILABLE)
+        })
+    };
+    if let Some(status) = resume().await {
+        return status;
+    }
+    let mmm_tree = mako_pruefung::codes::mmm_invoice_tree(pid);
+    let mmm_date = mmm_tree
+        .and_then(|_| InvoicCheckEngine::mmm_future_issue_date(&incoming.rechnung, eingangsdatum));
+    let mmm_review = mmm_tree.filter(|_| mmm_date.is_none());
+    let checked = if let Some(finding) = mmm_date {
+        Ok(Checked {
+            report: CheckReport::from_findings(pid, &incoming.rechnung, vec![finding], None),
+            markt_antwort: None,
+            storno_antwort: None,
+        })
+    } else {
+        run_check(state, route, &incoming, process_id, second_family).await
+    };
     let Checked {
         report,
         markt_antwort,
         storno_antwort,
-    } = match run_check(state, route, &incoming, process_id).await {
+    } = match checked {
         Ok(c) => c,
         Err(missing) => {
             // Deliberately **not** dead-lettered. The DLQ is the operator's
@@ -257,13 +375,17 @@ async fn process_invoic(
     // A walk that reached a Prüfschritt no record answers has decided
     // nothing: the invoice is held for a person, whatever the plausibility
     // check says — neither a Zahlungsavis nor a refusal is sent on it.
-    let verdict = Verdict::aus(
-        &report,
-        state.auto_dispute_threshold_raw,
-        &incoming.rechnung,
-        markt_antwort.as_ref(),
-        storno_antwort.as_ref(),
-    );
+    let verdict = if mmm_review.is_some() {
+        Verdict::OFFEN
+    } else {
+        Verdict::aus(
+            &report,
+            state.auto_dispute_threshold_raw,
+            &incoming.rechnung,
+            markt_antwort.as_ref(),
+            storno_antwort.as_ref(),
+        )
+    };
     info!(
         %process_id, pid,
         outcome = verdict.label,
@@ -272,104 +394,17 @@ async fn process_invoic(
         "invoicd: INVOIC check complete"
     );
 
-    // ── § 147 AO / GoBD: persist before anything is sent ────────────────────
-    //
-    // A write failure aborts the dispatch. Answering an invoice that is not in
-    // the audit trail trades an eight-year obligation for a deadline measured
-    // in days; a 503 asks `marktd` to redeliver it.
-    let row = pg::ReceiptRow {
-        process_id,
-        invoice_ref: incoming.invoice_ref.clone(),
-        rechnungsnummer: incoming.rechnung.rechnungsnummer.clone(),
-        pid: pid as i16,
-        sender_mp_id: incoming.sender_mp_id.clone(),
-        receiver_gln: incoming.receiver_gln.clone(),
-        malo_id: incoming.malo_id.clone(),
-        rechnung: incoming.rechnung_json.clone(),
-        bo4e_version: pg::bo4e_version(&incoming.rechnung).to_owned(),
-        outcome: verdict.label.to_owned(),
-        findings: serde_json::to_value(&report.findings).unwrap_or_else(|_| serde_json::json!([])),
-        // Already the `date-time` the BO4E schema declares, so the TIMESTAMPTZ
-        // column takes it as it stands.
-        pay_by: incoming.rechnung.faelligkeitsdatum,
-        received_at,
-        checked_at,
-        dispatched_at: None,
-        tenant: state.tenant.clone(),
-        bestellung_ref: incoming.bestellung_ref.clone(),
-        rechnungstyp: incoming.rechnungstyp.clone(),
-        offen: serde_json::to_value(offene_schritte(
-            markt_antwort.as_ref(),
-            storno_antwort.as_ref(),
-        ))
-        .unwrap_or_else(|_| serde_json::json!([])),
-    };
-    match pg::receipts::record_check(&state.pool, &row, recheck).await {
-        Ok(pg::receipts::CheckWrite::Recorded) => {}
-        Ok(pg::receipts::CheckWrite::Handled) => return StatusCode::NO_CONTENT,
-        Ok(pg::receipts::CheckWrite::ConflictingOccurrence) => {
-            warn!(%process_id, pid, %received_at, "invoicd: receipt conflicts with the original occurrence");
-            return StatusCode::CONFLICT;
-        }
-        Err(err) => {
-            warn!(%err, %process_id, pid, "invoicd: receipt not persisted, requesting redelivery");
-            return StatusCode::SERVICE_UNAVAILABLE;
-        }
-    }
-
-    // ── Answer the market partner — or deliberately do not ──────────────────
-    //
-    // `E_0267` („Prüfen, **ob** Antwort auf Stornierung erforderlich") has a
-    // third outcome the other trees do not: **no message at all**. A Storno of
-    // an invoice this ESA had itself refused with a Nicht-Zahlungsavis, or had
-    // not answered yet, needs no answer — „dann ist auf die Stornorechnung
-    // keine Antwort zu senden" (Prüfschritt 80).
-    //
-    // The receipt is written and the ERP is told either way; only the market
-    // message is withheld. Sending one anyway answers a message the MSB is not
-    // waiting on, and now that REMADVs actually reach the wire that is a
-    // message the counterparty has to reconcile away.
-    // ── An open walk: held, nothing sent, nothing announced ──────────────────
-    //
-    // No answer is dispatched and no `de.mako.invoic.receipt.*` event enqueued —
-    // `settled` is what the ERP books a payment on. The receipt stays
-    // undispatched, so it is listed by `GET /api/v1/overdue-remadv` until a
-    // person states the missing facts and answers.
-    if verdict.label == Verdict::OFFEN.label {
-        warn!(
-            %process_id, pid,
-            offen = ?offene_pruefschritte(markt_antwort.as_ref(), storno_antwort.as_ref()),
-            "invoicd: the Entscheidungsbaum left Prüfschritte unanswered — invoice held, \
-             no REMADV sent"
-        );
-        return StatusCode::NO_CONTENT;
-    }
-
-    if let Some(mako_pruefung::esa::StornoAntwort::KeineAntwort { grund }) = storno_antwort {
-        info!(
-            %process_id, pid, grund,
-            "invoicd: Stornorechnung needs no answer (E_0267 Prüfschritt 80) —              receipt recorded, no REMADV sent"
-        );
-        return conclude_receipt(
-            state,
-            None,
-            &PaymentEventCtx {
-                process_id,
-                pid,
-                sender_mp_id: &incoming.sender_mp_id,
-                outcome: verdict.label,
-                pay_by: incoming.rechnung.faelligkeitsdatum_date(),
-                findings_count: report.findings.len(),
-                dispatched: false,
-            },
-        )
-        .await;
-    }
-
-    let (command, payload) = if verdict.dispute {
+    let answer = if verdict.label == Verdict::OFFEN.label
+        || matches!(
+            storno_antwort,
+            Some(mako_pruefung::esa::StornoAntwort::KeineAntwort { .. })
+        ) {
+        None
+    } else if verdict.dispute {
         let reason = dispute_reason(&report.findings);
         let mut answer = serde_json::json!({
             "invoice_ref": incoming.invoice_ref,
+            "process_id": process_id,
             "ablehnungsgrund": reason,
         });
         let empfaenger = rechnung_empfaenger(state.marktrolle, markt_antwort.as_ref());
@@ -423,49 +458,91 @@ async fn process_invoic(
                 );
             }
         }
-        (route.reject, answer)
+        Some(answer)
     } else {
-        (
-            route.accept,
-            serde_json::json!({ "invoice_ref": incoming.invoice_ref }),
-        )
+        Some(serde_json::json!({ "invoice_ref": incoming.invoice_ref, "process_id": process_id }))
     };
-    let dispatched_at = match dispatch(state, process_id, route, command, payload).await {
-        Ok(at) => at,
+
+    // ── § 147 AO / GoBD: persist before anything is sent ────────────────────
+    //
+    // A write failure aborts the dispatch. Answering an invoice that is not in
+    // the audit trail trades an eight-year obligation for a deadline measured
+    // in days; a 503 asks `marktd` to redeliver it.
+    let row = pg::ReceiptRow {
+        process_id,
+        answer,
+        invoice_ref: incoming.invoice_ref.clone(),
+        rechnungsnummer: incoming.rechnung.rechnungsnummer.clone(),
+        pid: pid as i16,
+        sender_mp_id: incoming.sender_mp_id.clone(),
+        receiver_gln: incoming.receiver_gln.clone(),
+        malo_id: incoming.malo_id.clone(),
+        rechnung: incoming.rechnung_json.clone(),
+        bo4e_version: pg::bo4e_version(&incoming.rechnung).to_owned(),
+        outcome: verdict.label.to_owned(),
+        findings: serde_json::to_value(&report.findings).unwrap_or_else(|_| serde_json::json!([])),
+        // Already the `date-time` the BO4E schema declares, so the TIMESTAMPTZ
+        // column takes it as it stands.
+        pay_by: incoming.rechnung.faelligkeitsdatum,
+        received_at,
+        checked_at,
+        dispatched_at: None,
+        tenant: state.tenant.clone(),
+        bestellung_ref: incoming.bestellung_ref.clone(),
+        rechnungstyp: incoming.rechnungstyp.clone(),
+        offen: if let Some(tree) = mmm_review {
+            serde_json::json!([{
+                "code": "mmm_evidence_required",
+                "decision_tree": tree,
+                "required": ["contract_period", "grid_use_quantity", "allocated_quantity", "settlement_price"]
+            }])
+        } else {
+            serde_json::to_value(offene_schritte(
+                markt_antwort.as_ref(),
+                storno_antwort.as_ref(),
+            ))
+            .unwrap_or_default()
+        },
+    };
+    match pg::receipts::record_check(&state.pool, &row, recheck_round).await {
+        Ok(pg::receipts::CheckWrite::Recorded) => {}
+        Ok(pg::receipts::CheckWrite::Handled) => {
+            return resume().await.unwrap_or(StatusCode::NO_CONTENT);
+        }
+        Ok(pg::receipts::CheckWrite::ConflictingOccurrence) => {
+            warn!(%process_id, pid, %received_at, "invoicd: receipt conflicts with the original occurrence");
+            return StatusCode::CONFLICT;
+        }
         Err(err) => {
-            warn!(%err, %process_id, "invoicd: could not persist the answer, requesting redelivery");
+            warn!(%err, %process_id, pid, "invoicd: receipt not persisted, requesting redelivery");
             return StatusCode::SERVICE_UNAVAILABLE;
         }
-    };
+    }
 
-    // Accepted or disputed: the ERP hears about every checked invoice. A
-    // dispute is the outcome an accounts-payable team most needs.
-    conclude_receipt(
-        state,
-        dispatched_at,
-        &PaymentEventCtx {
-            process_id,
-            pid,
-            sender_mp_id: &incoming.sender_mp_id,
-            outcome: verdict.label,
-            // The event carries the Zahlungsziel as a calendar date: BDEW
-            // INVOIC transmits it in `SG8 DTM+265` as DE 2379 `303`
-            // (`CCYYMMDDHHMMZZZ`), and a consumer comparing it against a Frist
-            // wants the date, not an offset it has to normalise first.
-            pay_by: incoming.rechnung.faelligkeitsdatum_date(),
-            findings_count: report.findings.len(),
-            dispatched: dispatched_at.is_some(),
-        },
-    )
-    .await
+    let event = PaymentEventCtx {
+        process_id,
+        pid,
+        sender_mp_id: &incoming.sender_mp_id,
+        outcome: verdict.label,
+        pay_by: incoming
+            .rechnung
+            .faelligkeitsdatum
+            .map(mako_fristen::berlin_date),
+        findings_count: report.findings.len(),
+        dispatched: false,
+    };
+    match row.answer {
+        Some(payload) => deliver_answer(state, route, round, payload, event).await,
+        None if verdict.label == Verdict::OFFEN.label => {
+            warn!(%process_id, pid, open = %row.offen, "invoicd: invoice held for missing evidence");
+            StatusCode::NO_CONTENT
+        }
+        // E_0267 Prüfschritt 80 concludes a cancellation without a market answer.
+        None => conclude_receipt(state, round, None, &event).await,
+    }
 }
 
-/// The MSB answered our refusal with a COMDIS 29001 — „Die Rechnung wird als
-/// korrekt angesehen" (`E_0265` Prüfschritt 10, EBD 4.3 Kap. 8.27.2, S. 632) —
-/// and the invoice is checked a second time under `E_0266` (Kap. 8.27.3,
-/// S. 634). Its Prüfschritt 1 asks whether the COMDIS rebutted every
-/// objection: a judgement, so the walk holds there until a person records it
-/// (`POST /api/v1/receipts/{id}/feststellungen`, `einwaende_entkraeftet`).
+/// COMDIS AHB 1.0h ch. 9, SG2 DOC [505] identifies the invoice whose refusal is disputed.
 async fn zweite_runde(
     state: &HandlerState,
     process_id: Uuid,
@@ -487,13 +564,15 @@ async fn zweite_runde(
         &state.tenant,
         process_id,
         comdis_ref,
+        data["invoice_ref"].as_str().unwrap_or_default(),
+        data["sender_mp_id"].as_str().unwrap_or_default(),
     )
     .await
     {
         Ok(pg::feststellungen::ZweiteRunde::Offen(gehalten)) => {
             match erneut_pruefen(state, &gehalten).await {
                 Ok(outcome) => {
-                    info!(%process_id, comdis_ref, outcome, "invoicd: second round (E_0266) walked");
+                    info!(%process_id, comdis_ref, outcome, "invoicd: second invoice round walked");
                     StatusCode::NO_CONTENT
                 }
                 Err(reason) => {
@@ -503,6 +582,12 @@ async fn zweite_runde(
             }
         }
         Ok(pg::feststellungen::ZweiteRunde::Beantwortet) => StatusCode::NO_CONTENT,
+        Ok(pg::feststellungen::ZweiteRunde::ConflictingReference) => {
+            dead_letter(state, process_id, pid, data, "COMDIS invoice, issuer or message reference conflicts with the original receipt").await
+        }
+        Ok(pg::feststellungen::ZweiteRunde::Unsupported { pid: original, first_tree }) => {
+            dead_letter(state, process_id, pid, data, &format!("Second-round review required for original PID {original}, first refusal tree {}. No REMADV dispatched.", first_tree.as_deref().unwrap_or("unknown"))).await
+        }
         Ok(pg::feststellungen::ZweiteRunde::KeinBeleg) => {
             dead_letter(
                 state,
@@ -735,6 +820,7 @@ async fn run_check(
     route: &PidRoute,
     inc: &Incoming,
     process_id: Uuid,
+    second: Option<mako_pruefung::rechnung::RechnungsFamilie>,
 ) -> Result<Checked, ReferenceDataUnavailable> {
     // ── The ESA's Stornorechnung: `E_0267` ───────────────────────────────────
     //
@@ -782,7 +868,14 @@ async fn run_check(
         // signal: the 4-Werktage answer window is owed whether or not mako
         // filed the offer, and treating an unfiled subscription as the LF case
         // gives away four Werktage that do not exist.
-        if inc.rechnungstyp.as_deref() == Some(RECHNUNGSTYP_ESA) || !agreed.is_empty() {
+        let esa = second.map_or_else(
+            || {
+                inc.rechnungstyp.as_deref() == Some(RECHNUNGSTYP_ESA)
+                    || (inc.rechnungstyp.is_none() && !agreed.is_empty())
+            },
+            |family| family == mako_pruefung::rechnung::ESA,
+        );
+        if route.pid == 31009 && esa {
             // The ÜT — the day the Übertragungsdatei was received — is what
             // every WiM Frist is measured from, and `E_0264` Prüfschritte 20
             // and 70 compare against it.
@@ -829,17 +922,14 @@ async fn run_check(
                     inc.eingangsdatum,
                     &check_config_for(state, inc),
                 ),
-                markt_antwort: Some(
-                    rechnungspruefung(
-                        state,
-                        process_id,
-                        mako_pruefung::rechnung::ESA,
-                        inc,
-                        &agreed,
-                        &fakten,
-                    )
-                    .await?,
-                ),
+                markt_antwort: Some(rechnungspruefung(
+                    state,
+                    second.is_some(),
+                    mako_pruefung::rechnung::ESA,
+                    inc,
+                    &agreed,
+                    &fakten,
+                )),
                 storno_antwort: None,
             });
         }
@@ -852,17 +942,22 @@ async fn run_check(
         // toward an NB (AWH „Prozesse zur Änderung der Technik an Lokationen"
         // Kap. 9.3/9.4). The walk is the same one the ESA family runs; only the
         // alphabet and two Kopf-Prüfschritte differ.
-        if let Some(familie) =
-            familie_fuer(route.pid, state.marktrolle, inc.rechnungstyp.as_deref())
+        if let Some(familie) = second
+            .or_else(|| familie_fuer(route.pid, state.marktrolle, inc.rechnungstyp.as_deref()))
             && familie != mako_pruefung::rechnung::ESA
         {
             let mut fakten = preisblatt_b_fakten(state, inc, process_id).await?;
             feststellungen_einlesen(state, inc, process_id, &mut fakten).await?;
             return Ok(Checked {
                 report: run_report(state, route, inc).await?,
-                markt_antwort: Some(
-                    rechnungspruefung(state, process_id, familie, inc, &agreed, &fakten).await?,
-                ),
+                markt_antwort: Some(rechnungspruefung(
+                    state,
+                    second.is_some(),
+                    familie,
+                    inc,
+                    &agreed,
+                    &fakten,
+                )),
                 storno_antwort: None,
             });
         }
@@ -878,29 +973,27 @@ async fn run_check(
 /// first (`E_0264`/`E_0270`/`E_0273`), or — once the MSB answered our refusal
 /// with a COMDIS 29001 — the second (`E_0266`/`E_0276`/`E_0277`), whose
 /// Prüfschritt 1 reads [`invoic_checker::EmpfaengerFakten::einwaende_entkraeftet`].
-///
-async fn rechnungspruefung(
+fn rechnungspruefung(
     state: &HandlerState,
-    process_id: Uuid,
+    second: bool,
     familie: mako_pruefung::rechnung::RechnungsFamilie,
     inc: &Incoming,
     agreed: &[(String, invoic_checker::amount::EuroAmount)],
     fakten: &invoic_checker::EmpfaengerFakten,
-) -> Result<mako_pruefung::esa::RechnungsAntwort, ReferenceDataUnavailable> {
-    let runde = pg::feststellungen::runde_of(&state.pool, &state.tenant, process_id).await?;
-    let walk = if runde == 2 {
+) -> mako_pruefung::esa::RechnungsAntwort {
+    let walk = if second {
         invoic_checker::antwort_auf_erneute_rechnung
     } else {
         invoic_checker::antwort_auf_rechnung
     };
-    Ok(walk(
+    walk(
         familie,
         &inc.rechnung,
         agreed,
         fakten,
         &check_config_for(state, inc),
         mako_pruefung::HolidayCalendar::BdewMaKo,
-    ))
+    )
 }
 
 /// What the recipient's own records contribute to a **Preisblatt-B** invoice.
@@ -1027,7 +1120,7 @@ pub async fn erneut_pruefen(
         gehalten.process_id,
         &gehalten.data,
         gehalten.received_at,
-        true,
+        CheckRun::Held(gehalten.second_family),
     )
     .await;
     if !status.is_success() {
@@ -1268,14 +1361,20 @@ async fn run_report(
             what: format!("the {series} Mehr-/Mindermengenpreise for {year}-{month:02}"),
             detail: e.to_string(),
         };
-    let prices = match route.check {
-        CheckKind::NetznutzungMitMmmStrom => state
+    use invoic_checker::EmpfaengerSparte as Sparte;
+    let sector = match route.check {
+        CheckKind::MmmIndividual => empfaenger_sparte(&inc.receiver_gln),
+        CheckKind::NetznutzungMitMmmGas => Some(Sparte::Gas),
+        _ => None,
+    };
+    let prices = match sector {
+        Some(Sparte::Strom) => state
             .marktd
             .get_mmm_strom(year, month)
             .await
             .map_err(|e| mmm_unavailable(e, "Strom"))?
             .map(|r| (r.mehr_ct_kwh, r.minder_ct_kwh)),
-        CheckKind::NetznutzungMitMmmGas => state
+        Some(Sparte::Gas) => state
             .marktd
             .get_mmma_gas(year, month, GAS_MGV)
             .await
@@ -1286,7 +1385,7 @@ async fn run_report(
     let Some((mehr, minder)) = prices else {
         if matches!(
             route.check,
-            CheckKind::NetznutzungMitMmmStrom | CheckKind::NetznutzungMitMmmGas
+            CheckKind::MmmIndividual | CheckKind::NetznutzungMitMmmGas
         ) {
             debug!(
                 pid,
@@ -1444,29 +1543,21 @@ impl Verdict {
     }
 }
 
-/// Send the answer command. Returns when it went out, for
-/// [`conclude_receipt`] to stamp as `dispatched_at`.
-///
-/// A failure leaves `dispatched_at NULL`, which is what
-/// `GET /api/v1/overdue-remadv` and the `mako_invoice_remadv_due` gauge
-/// watch — the invoice is checked and recorded, and an operator can re-dispatch
-/// it from the receipt.
-async fn dispatch(
+/// Dispatch the recorded answer with its round key and commit its ERP notification.
+async fn deliver_answer(
     state: &HandlerState,
-    process_id: Uuid,
     route: &PidRoute,
-    command: &str,
+    round: i16,
     payload: serde_json::Value,
-) -> Result<Option<OffsetDateTime>, sqlx::Error> {
-    // Record precisely the answer to dispatch and read its round in the same write.
-    let runde =
-        pg::receipts::store_antwort(&state.pool, &state.tenant, process_id, &payload).await?;
-    let key = if runde == 2 {
-        Uuid::new_v5(&process_id, &[route.salt, b"/E_0266"].concat())
+    mut event: PaymentEventCtx<'_>,
+) -> StatusCode {
+    let process_id = event.process_id;
+    let command = if event.outcome == "Dispute" {
+        route.reject
     } else {
-        Uuid::new_v5(&process_id, route.salt)
-    }
-    .to_string();
+        route.accept
+    };
+    let key = route.answer_key(process_id, round);
     let cmd = ForwardCommand {
         marktrolle: None,
         command: command.to_owned(),
@@ -1474,16 +1565,18 @@ async fn dispatch(
         melo_id: None,
         payload,
     };
-    match state.makod.post_command(&key, &cmd).await {
-        Ok(_) => Ok(Some(OffsetDateTime::now_utc())),
+    let at = match state.makod.post_command(&key, &cmd).await {
+        Ok(_) => Some(OffsetDateTime::now_utc()),
         Err(err) => {
             warn!(
                 %err, %process_id, pid = route.pid, command,
                 "invoicd: answer dispatch failed — receipt stays undispatched for re-dispatch"
             );
-            Ok(None)
+            None
         }
-    }
+    };
+    event.dispatched = at.is_some();
+    conclude_receipt(state, round, at, &event).await
 }
 
 /// Record an event that could not become a receipt.
@@ -1554,27 +1647,22 @@ pub struct PaymentEventCtx<'a> {
 /// stable, and the receipt upsert keeps what was recorded.
 pub async fn conclude_receipt(
     state: &HandlerState,
+    round: i16,
     dispatched_at: Option<OffsetDateTime>,
     ctx: &PaymentEventCtx<'_>,
 ) -> StatusCode {
-    let ce = mako_service::CloudEvent::new(
-        mako_service::source("invoicd", &state.tenant),
-        ce_type_for(ctx.outcome),
-        ctx.process_id.to_string(),
-        serde_json::json!({
-            "process_id":     ctx.process_id.to_string(),
-            "pid":            ctx.pid,
-            "sender_mp_id":   ctx.sender_mp_id,
-            "outcome":        ctx.outcome,
-            "pay_by":         ctx.pay_by.map(|d| d.to_string()),
-            "findings_count": ctx.findings_count,
-            "dispatched":     ctx.dispatched,
-        }),
-    );
+    let ce = match crate::events::receipt_event(&state.tenant, ctx) {
+        Ok(event) => event,
+        Err(error) => {
+            error!(%error, process_id = %ctx.process_id, "invoicd: cannot encode receipt");
+            return StatusCode::INTERNAL_SERVER_ERROR;
+        }
+    };
     match pg::receipts::conclude(
         &state.pool,
         &state.tenant,
         ctx.process_id,
+        round,
         dispatched_at,
         &ce,
     )
@@ -1589,18 +1677,6 @@ pub async fn conclude_receipt(
             );
             StatusCode::INTERNAL_SERVER_ERROR
         }
-    }
-}
-
-/// The CloudEvent type an outcome is announced under.
-///
-/// Shared with the outbox worker so a retried delivery carries the same type as
-/// the inline attempt would have.
-#[must_use]
-pub fn ce_type_for(outcome: &str) -> &'static str {
-    match outcome {
-        "Dispute" => mako_events::invoic::RECEIPT_DISPUTED,
-        _ => mako_events::invoic::RECEIPT_SETTLED,
     }
 }
 
@@ -1758,6 +1834,24 @@ fn abweichungsgrund(
                     detail: Some(b.detail.clone()),
                 })
                 .collect(),
+        });
+    }
+
+    if let Some(tree) = mako_pruefung::codes::mmm_invoice_tree(pid) {
+        let finding = findings
+            .iter()
+            .find(|f| f.kind == invoic_checker::FindingKind::InvoiceDateAfterReceipt)?;
+        return Some(mako_invoic::RemadvAntwort {
+            ebd: mako_pruefung::codes::lookup(tree, "Z43")?
+                .wire_codeliste()?
+                .to_owned(),
+            remadv_pid: mako_invoic::ABWEISUNG_PID,
+            befunde: vec![mako_invoic::RemadvBefund {
+                code: "Z43".to_owned(),
+                ebene: "kopf".to_owned(),
+                positionsnummer: None,
+                detail: Some(finding.message.clone()),
+            }],
         });
     }
 
@@ -2109,18 +2203,30 @@ mod tests {
     /// billed at any price pass a check that reports itself as complete.
     #[tokio::test]
     async fn unreadable_mmm_prices_are_not_unpublished_ones() {
-        let (state, server) = marktd_broken_under("/api/v1/mmm-preise").await;
-        let route = route_for(31005).expect("routed");
-        let err = run_report(&state, route, &an_invoice())
-            .await
-            .expect_err("the settlement prices are the basis of stage 6");
-        assert_eq!(err.upstream, "marktd");
-        assert!(
-            err.what.contains("Mehr-/Mindermengenpreise"),
-            "the operator is told which reference datum was missing, got {:?}",
-            err.what
-        );
-        server.abort();
+        for (receiver, path, sector) in [
+            ("9900357000004", "/api/v1/mmm-preise", "Strom"),
+            ("9870000000006", "/api/v1/mmma-preise/gas", "Gas"),
+        ] {
+            let (state, server) = marktd_broken_under(path).await;
+            for pid in [31005, 31006] {
+                let route = route_for(pid).expect("routed");
+                let invoice = Incoming {
+                    receiver_gln: receiver.to_owned(),
+                    ..an_invoice()
+                };
+                let err = run_report(&state, route, &invoice)
+                    .await
+                    .expect_err("the settlement prices are the basis of stage 6");
+                assert_eq!(err.upstream, "marktd");
+                assert!(
+                    err.what
+                        .contains(&format!("{sector} Mehr-/Mindermengenpreise")),
+                    "{}",
+                    err.what
+                );
+            }
+            server.abort();
+        }
     }
 
     /// The webhook asks for the event again rather than answering the invoice.
@@ -2275,7 +2381,7 @@ mod tests {
         // the LF branch would happily produce a verdict on an ESA invoice.
         let (state, server) = marktd_broken_under("/api/v1/esa/preise").await;
         let route = route_for(31009).expect("routed");
-        let Err(err) = run_check(&state, route, &an_invoice(), Uuid::nil()).await else {
+        let Err(err) = run_check(&state, route, &an_invoice(), Uuid::nil(), None).await else {
             panic!("the ESA-Angebot lookup decides the branch — it cannot be guessed");
         };
         assert_eq!(err.upstream, "marktd");
@@ -2299,7 +2405,7 @@ mod tests {
             rechnungstyp: Some(RECHNUNGSTYP_ESA.to_owned()),
             ..an_invoice()
         };
-        let Err(err) = run_check(&state, route, &invoice, Uuid::nil()).await else {
+        let Err(err) = run_check(&state, route, &invoice, Uuid::nil(), None).await else {
             panic!("an unanswered order lookup cannot pass Prüfschritt 40");
         };
         assert_eq!(err.upstream, "marktd");
@@ -2977,15 +3083,28 @@ mod tests {
     /// unmapped label would announce a dispute as a settlement.
     #[test]
     fn each_outcome_announces_the_matching_event() {
-        assert_eq!(
-            ce_type_for("Dispute"),
-            mako_events::invoic::RECEIPT_DISPUTED
-        );
-        for settled in ["Ok", "Warn", "AcceptedPartial", "Resolved"] {
+        for (outcome, expected) in [
+            ("Dispute", mako_events::invoic::RECEIPT_DISPUTED),
+            ("Ok", mako_events::invoic::RECEIPT_SETTLED),
+            ("Warn", mako_events::invoic::RECEIPT_SETTLED),
+            ("AcceptedPartial", mako_events::invoic::RECEIPT_SETTLED),
+            ("Resolved", mako_events::invoic::RECEIPT_SETTLED),
+        ] {
+            let ctx = PaymentEventCtx {
+                process_id: Uuid::new_v4(),
+                pid: 31002,
+                sender_mp_id: "sender",
+                outcome,
+                pay_by: None,
+                findings_count: 0,
+                dispatched: true,
+            };
+            let event = crate::events::receipt_event("tenant", &ctx).unwrap();
+            assert_eq!(event.ce_type, expected);
+            assert_eq!(event.data["outcome"], outcome);
             assert_eq!(
-                ce_type_for(settled),
-                mako_events::invoic::RECEIPT_SETTLED,
-                "{settled}"
+                event.dataschema,
+                Some(mako_service::cloudevent::schema_url(expected))
             );
         }
     }

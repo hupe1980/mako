@@ -53,6 +53,7 @@ fn anfrage() -> C {
         msb: mp("9900357000004"),
         ebene: Lokationsebene::Marktlokation,
         lokations_id: "51238696012".to_owned(),
+        content_digest: "request-content".into(),
         document_number: "REQ-1".to_owned(),
         message_ref: mref("REQ-1"),
         quittung: quittung(),
@@ -100,6 +101,7 @@ fn bestellung() -> C {
         abonnement: mako_wim::esa::Abonnement::StartAbo,
         pid: BESTELLUNG_PID,
         message_ref: mref("ORD-1"),
+        document_number: "ORD-1".into(),
         quittung: Zustellquittung::positive(datetime!(2026-03-09 09:00 UTC)),
         consent_block: None,
     }
@@ -107,7 +109,7 @@ fn bestellung() -> C {
 
 /// The Muss content of a QUOTES 15003 Angebot: `SG4 CUX`, an Artikel-ID with
 /// its `SG31 PRI+CAL` price, and the OBIS-Kennzahlen the subscription delivers.
-/// A 15003 without them is not an offer — it is the Ablehnung.
+/// IFTSTA 21033 carries a refusal.
 fn angebot_terms() -> Box<mako_wim::esa::Angebot> {
     Box::new(mako_wim::esa::Angebot {
         waehrung: Some("EUR".to_owned()),
@@ -124,6 +126,7 @@ fn angebot_terms() -> Box<mako_wim::esa::Angebot> {
 
 fn accept_bestellung() -> C {
     C::AnswerBestellung {
+        request_document: "ORD-1".into(),
         // `E_0256` A11 — „Bestellung ist angenommen“. The code's Cluster is
         // what puts the answer on 19011; there is no separate accept flag.
         antwort_code: "A11".to_owned(),
@@ -216,6 +219,7 @@ fn a_negative_zustellquittung_cannot_start_a_frist() {
         msb: mp("9900357000004"),
         ebene: Lokationsebene::Marktlokation,
         lokations_id: "51238696012".to_owned(),
+        content_digest: "request-content".into(),
         document_number: "REQ-NEG".to_owned(),
         message_ref: mref("REQ-NEG"),
         quittung: Zustellquittung::negative(datetime!(2026-03-02 09:00 UTC)),
@@ -284,6 +288,7 @@ fn a_bestellung_after_the_bindungsfrist_is_rejected() {
         abonnement: mako_wim::esa::Abonnement::StartAbo,
         pid: BESTELLUNG_PID,
         message_ref: mref("ORD-LATE"),
+        document_number: "ORD-LATE".into(),
         quittung: Zustellquittung::positive(datetime!(2026-03-17 09:00 UTC)),
         consent_block: None,
     };
@@ -315,6 +320,7 @@ fn stornierung_is_allowed_before_delivery_begins() {
         C::ReceiveStornierung {
             pid: STORNIERUNG_PID,
             message_ref: mref("CHG-1"),
+            document_number: "CHG-1".into(),
             quittung: quittung(),
         },
     )
@@ -340,6 +346,7 @@ fn stornierung_is_refused_once_delivery_has_begun() {
         C::ReceiveStornierung {
             pid: STORNIERUNG_PID,
             message_ref: mref("CHG-2"),
+            document_number: "CHG-2".into(),
             quittung: quittung(),
         },
     )
@@ -355,6 +362,7 @@ fn stornierung_is_refused_once_delivery_has_begun() {
         C::ReceiveAbbestellung {
             pid: ABBESTELLUNG_PID,
             message_ref: mref("ORD-END"),
+            document_number: "ORD-END".into(),
             beendigung_zum: datetime!(2026-04-01 00:00 UTC),
             quittung: quittung(),
         },
@@ -399,9 +407,11 @@ fn refused_stornierung_restores_the_confirmed_bestellung() {
         C::ReceiveStornierung {
             pid: STORNIERUNG_PID,
             message_ref: mref("CHG-3"),
+            document_number: "CHG-3".into(),
             quittung: quittung(),
         },
         C::AnswerStornierung {
+            request_document: "CHG-3".into(),
             // `E_0257` A02 — the Abo has already started delivering.
             antwort_code: "A02".to_owned(),
             message_ref: mref("RSP-STORNO"),
@@ -434,6 +444,7 @@ fn an_antwortcode_outside_the_tree_is_refused() {
     let err = W::handle(
         &state,
         C::AnswerBestellung {
+            request_document: "ORD-1".into(),
             antwort_code: "A02".to_owned(),
             message_ref: mref("RSP-NEG"),
             reason: None,
@@ -448,6 +459,7 @@ fn an_antwortcode_outside_the_tree_is_refused() {
     let out = W::handle(
         &state,
         C::AnswerBestellung {
+            request_document: "ORD-1".into(),
             antwort_code: "A09".to_owned(),
             message_ref: mref("RSP-NEG"),
             reason: None,
@@ -487,6 +499,7 @@ fn a_refused_abbestellung_leaves_the_delivery_running() {
         C::ReceiveAbbestellung {
             pid: ABBESTELLUNG_PID,
             message_ref: mref("ORD-AB"),
+            document_number: "ORD-AB".into(),
             beendigung_zum: datetime!(2026-04-01 00:00 UTC),
             quittung: quittung(),
         },
@@ -502,6 +515,7 @@ fn a_refused_abbestellung_leaves_the_delivery_running() {
     let out = W::handle(
         &state,
         C::AnswerAbbestellung {
+            request_document: "ORD-AB".into(),
             antwort_code: "A01".to_owned(),
             message_ref: mref("RSP-AB"),
             reason: None,
@@ -539,6 +553,7 @@ fn each_step_rejects_a_foreign_pid() {
         msb: mp("9900357000004"),
         ebene: Lokationsebene::Marktlokation,
         lokations_id: "51238696012".to_owned(),
+        content_digest: "request-content".into(),
         document_number: "REQ-X".to_owned(),
         message_ref: mref("REQ-X"),
         quittung: quittung(),
@@ -560,6 +575,7 @@ fn an_anfrage_without_a_location_id_is_rejected() {
         msb: mp("9900357000004"),
         ebene: Lokationsebene::Netzlokation,
         lokations_id: "  ".to_owned(),
+        content_digest: "request-content".into(),
         document_number: "REQ-Y".to_owned(),
         message_ref: mref("REQ-Y"),
         quittung: quittung(),
@@ -804,6 +820,7 @@ fn answer_bestellung_enqueues_ordrsp_confirm_or_reject() {
     let reject = drive_to_outbox(
         vec![anfrage(), angebot(), bestellung()],
         C::AnswerBestellung {
+            request_document: "ORD-1".into(),
             // `E_0256` A09 — die Gerätetechnik misst die Werte nicht.
             antwort_code: "A09".to_owned(),
             message_ref: mref("RSP-2"),
@@ -817,9 +834,9 @@ fn answer_bestellung_enqueues_ordrsp_confirm_or_reject() {
 }
 
 /// A revoked consent (gated at ingest) turns the Werteanfrage straight into a
-/// QUOTES 15003 Ablehnung — the process ends in `Abgelehnt`, no Angebot window.
+/// IFTSTA 21033 refusal — the process ends in `Abgelehnt`, no Angebot window.
 #[test]
-fn a_blocked_consent_rejects_the_anfrage_with_a_quotes_ablehnung() {
+fn a_revoked_consent_rejects_the_request_with_iftsta_21033() {
     let blocked = C::ReceiveAnfrage {
         gegenstand: gegenstand(),
         pid: ANFRAGE_PID,
@@ -827,20 +844,30 @@ fn a_blocked_consent_rejects_the_anfrage_with_a_quotes_ablehnung() {
         msb: mp("9900357000004"),
         ebene: Lokationsebene::Marktlokation,
         lokations_id: "51238696012".to_owned(),
+        content_digest: "request-content".into(),
         document_number: "REQ-BLOCKED".to_owned(),
         message_ref: mref("REQ-BLOCKED"),
         quittung: quittung(),
-        consent_block: Some("Einwilligung wurde widerrufen".to_owned()),
+        consent_block: Some("A04".into()),
     };
     let out = W::handle(&S::default(), blocked).unwrap();
     // No Angebot deadline is armed — the process is done.
     assert!(out.deadlines.is_empty(), "a blocked Anfrage arms no window");
-    let ob = out.outbox.into_iter().next().expect("Ablehnung sent");
-    assert_eq!(&*ob.message_type, "QUOTES");
+    use mako_engine::workflow::EventPayload as _;
     assert_eq!(
-        ob.payload["pid"].as_u64(),
-        Some(u64::from(ANGEBOT_PID.as_u32()))
+        out.events[0].antwort(),
+        Some(mako_engine::envelope::Antwortcode::new(
+            "A04",
+            Some("E_0252")
+        ))
     );
+    assert_eq!(out.events[0].verlauf().unwrap().pid, Some(21033));
+    let ob = out.outbox.into_iter().next().expect("Ablehnung sent");
+    assert_eq!(&*ob.message_type, "IFTSTA");
+    assert_eq!(ob.payload["korrelation_ref"], "REQ-BLOCKED");
+    assert_eq!(ob.payload["antwort_code"], "A04");
+    assert_eq!(ob.payload["antwort_codeliste"], "E_0252");
+    assert_eq!(ob.payload["pid"].as_u64(), Some(21033));
     // Folding the event lands the process in Abgelehnt.
     let state = W::apply(S::default(), &out.events[0]);
     assert_eq!(state.label(), "Abgelehnt");
@@ -861,12 +888,14 @@ fn a_blocked_consent_rejects_the_bestellung_with_an_ordrsp_ablehnung() {
         abonnement: mako_wim::esa::Abonnement::StartAbo,
         pid: BESTELLUNG_PID,
         message_ref: mref("ORD-BLOCKED"),
+        document_number: "BGM-BLOCKED".into(),
         quittung: Zustellquittung::positive(datetime!(2026-03-09 09:00 UTC)),
         consent_block: Some("Einwilligung wurde widerrufen".to_owned()),
     };
     let out = W::handle(&state, blocked).unwrap();
     let ob = out.outbox.into_iter().next().expect("Ablehnung sent");
     assert_eq!(&*ob.message_type, "ORDRSP");
+    assert_eq!(ob.payload["korrelation_ref"], "BGM-BLOCKED");
     assert_eq!(
         ob.payload["pid"].as_u64(),
         Some(u64::from(ABLEHNUNG_PID.as_u32()))
@@ -1075,6 +1104,7 @@ fn the_abbestellung_notification_carries_the_dates_e0254_needs() {
         C::ReceiveAbbestellung {
             pid: ABBESTELLUNG_PID,
             message_ref: mref("ESA-AB-1"),
+            document_number: "ESA-AB-1".into(),
             beendigung_zum: datetime!(2026-06-01 00:00 UTC),
             quittung: quittung(),
         },

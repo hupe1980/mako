@@ -6,6 +6,9 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
 use tracing::{info, warn};
 
+mod lifecycle;
+mod records;
+
 fn cloud_event_type(kind: &ErpEventType) -> &'static str {
     match kind {
         ErpEventType::ProcessInitiated => mako_events::mako::PROCESS_INITIATED,
@@ -597,9 +600,12 @@ impl mako_service::cloudevent::EventPayload for ProcessAnsweredData {
     const TYPE: &'static str = mako_events::mako::PROCESS_ANSWERED;
 }
 
-/// The ERP notification an outbox message announces; `None` for a message
-/// type that is no ERP notification.
-pub(crate) fn erp_event(
+/// Validate and map an ERP outbox notice. Other delivery channels return `None`.
+///
+/// # Errors
+/// A notice whose data or transport context fails its producer contract.
+#[must_use]
+pub fn erp_event(
     msg: &mako_engine::outbox::OutboxMessage,
 ) -> Option<Result<ErpEvent, ErpAdapterError>> {
     // Map message type to semantic ERP event type.  Skip messages
@@ -644,6 +650,13 @@ pub(crate) fn erp_event(
         None if event_type == ErpEventType::ProcessDelivered => {
             return Some(Err(ErpAdapterError::payload(
                 "delivery lacks its original receipt instant",
+            )));
+        }
+        None if event_type == ErpEventType::ProcessInitiated
+            && (mako_wim::preisanfrage::REQOTE_PIDS.contains(&pid) || pid == 35_003) =>
+        {
+            return Some(Err(ErpAdapterError::payload(
+                "price request lacks its original receipt time",
             )));
         }
         None if event_type == ErpEventType::ProcessInitiated
@@ -767,7 +780,10 @@ pub(crate) fn erp_event(
         data.remove("order_reference");
         data.insert("market_reference".into(), serde_json::json!(reference));
     }
-    let mut payload_schema = msg.payload_schema.as_deref().map(str::to_owned);
+    let mut payload_schema = match records::bind_native(&event_type, &mut payload) {
+        Ok(native) => native.or_else(|| msg.payload_schema.as_deref().map(str::to_owned)),
+        Err(error) => return Some(Err(ErpAdapterError::payload(error))),
+    };
     if event_type == ErpEventType::ProcessDelivered {
         if let Err(error) = serde_json::from_value::<ProcessDeliveredData>(payload.clone()) {
             return Some(Err(ErpAdapterError::payload(error.to_string())));
@@ -875,6 +891,9 @@ pub fn cloud_event_json(event: ErpEvent) -> Result<serde_json::Value, ErpAdapter
 /// own `ProcessCompleted` or `ProcessFailed`.
 fn terminal_outcome(event: &ErpEventType, data: &serde_json::Value) -> Option<ProcessOutcome> {
     match event {
+        ErpEventType::ProcessCompleted if data["outcome"] == "cancelled" => {
+            Some(ProcessOutcome::Cancelled)
+        }
         ErpEventType::ProcessCompleted
             if data["outcome"] == "rejected" || data["accepted"] == false =>
         {
@@ -882,7 +901,7 @@ fn terminal_outcome(event: &ErpEventType, data: &serde_json::Value) -> Option<Pr
         }
         ErpEventType::ProcessCompleted => Some(ProcessOutcome::Accepted),
         ErpEventType::AperakRejected { .. } => Some(ProcessOutcome::Rejected),
-        ErpEventType::ProcessFailed { .. } => Some(ProcessOutcome::Cancelled),
+        ErpEventType::ProcessFailed { .. } => Some(ProcessOutcome::Failed),
         _ => None,
     }
 }
@@ -956,7 +975,17 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("events");
         let schema = mako_service::cloudevent::event_schema::<super::ProcessAnsweredData>();
         let delivery = mako_service::cloudevent::event_schema::<super::ProcessDeliveredData>();
-        mako_service::cloudevent::compare_event_schemas(&dir, &[schema, delivery]).unwrap();
+        let mut contracts = super::records::schemas();
+        contracts.push(mako_service::cloudevent::event_schema::<
+            crate::orchestrator::netzzugang::GridAccessSubmission,
+        >());
+        contracts.extend([
+            schema,
+            delivery,
+            mako_service::cloudevent::event_schema::<crate::transport::as4_sender::EdifactOutbound>(
+            ),
+        ]);
+        mako_service::cloudevent::compare_event_schemas(&dir, &contracts).unwrap();
     }
 
     /// The CloudEvent `time` is when the occurrence happened: for a message
@@ -976,7 +1005,7 @@ mod tests {
             EventId::new(),
             "ProcessInitiated",
             "9900357000004",
-            serde_json::json!({}),
+            serde_json::json!({"pid":44001, "malo_id":"51238696012"}),
         );
         assert_eq!(
             super::erp_event(&msg).unwrap().unwrap().occurred_at,
@@ -987,7 +1016,7 @@ mod tests {
             super::erp_event(&msg).unwrap().is_err(),
             "an invoice needs its original transport receipt"
         );
-        msg.payload = serde_json::json!({"pid": 21029, "answer_context": "expected"});
+        msg.payload = serde_json::json!({"pid":21029,"melo_id":"meter","sparte":"STROM","own_role":"MSB","partner_mp_id":"9900357000004","empfaengerrolle":"MSB","answer_context":"expected"});
         assert_eq!(
             super::erp_event(&msg).unwrap().unwrap().occurred_at,
             msg.created_at
@@ -1026,6 +1055,34 @@ mod tests {
         let mut unsupported = event;
         unsupported.occurred_at = time::Date::MIN.midnight().assume_utc();
         assert!(super::cloud_event_json(unsupported).is_err());
+    }
+
+    #[test]
+    fn the_erp_notification_preserves_the_actor_class() {
+        use mako_engine::envelope::Eingriffsklasse;
+        use mako_engine::ids::{
+            ConversationId, CorrelationId, EventId, ProcessId, StreamId, TenantId,
+        };
+
+        let mut notice = mako_engine::outbox::OutboxMessage::new(
+            StreamId::new("process/t/p"),
+            ProcessId::new(),
+            TenantId::new(),
+            CorrelationId::new(),
+            ConversationId::new(),
+            EventId::new(),
+            "ProcessInitiated",
+            "9900357000004",
+            serde_json::json!({"pid": 44001, "malo_id": "51238696012"}),
+        );
+        for actor in Eingriffsklasse::ALL {
+            notice.akteur = actor;
+            let event = super::erp_event(&notice).unwrap().unwrap();
+            assert_eq!(
+                super::cloud_event_json(event).unwrap()["makoakteur"],
+                actor.as_str()
+            );
+        }
     }
 
     /// The outbox `message_type` is a bare string shared across crate
@@ -1086,6 +1143,11 @@ mod tests {
             "9900357000004",
             payload,
         );
+        let mut data = serde_json::json!({"pid": 31003, "invoice_ref": "RE1", "workflow": "wim-invoic", "outcome": "accepted"});
+        data.as_object_mut()
+            .unwrap()
+            .extend(msg.payload.as_object().unwrap().clone());
+        msg.payload = data;
         msg.antwort = antwort;
         super::erp_event(&msg)
             .expect("an ERP event")
@@ -1159,7 +1221,7 @@ mod tests {
             EventId::new(),
             "ProcessCompleted",
             "9900357000004",
-            serde_json::json!({ "pid": 55_002 }),
+            serde_json::json!({ "pid": 55_002, "malo_id":"51238696012", "process_date":"20261201", "new_supplier":"9900357000004", "accepted":true, "outcome":"accepted" }),
         );
         let event = super::erp_event(&msg)
             .expect("an ERP event")
@@ -1254,6 +1316,41 @@ mod terminal_outcome_tests {
     }
 
     #[test]
+    fn an_accepted_gas_cancellation_finishes_the_original_process_as_cancelled() {
+        use mako_engine::ids::{
+            ConversationId, CorrelationId, EventId, ProcessId, StreamId, TenantId,
+        };
+        let mut message = mako_engine::outbox::OutboxMessage::new(
+            StreamId::new("process/test/gas-cancellation"),
+            ProcessId::new(),
+            TenantId::new(),
+            CorrelationId::new(),
+            ConversationId::new(),
+            EventId::new(),
+            "ProcessCompleted",
+            "",
+            serde_json::json!({"pid":44023,"malo_id":"51238696012","process_date":"2026-12-01",
+                "accepted":true,"outcome":"cancelled","antwortcode":"E15","codeliste":"G_0004"}),
+        );
+        for supplier in [None, Some("9900357000004")] {
+            if let Some(mp_id) = supplier {
+                message.payload["new_supplier"] = mp_id.into();
+            }
+            let event = super::erp_event(&message).unwrap().unwrap();
+            assert_eq!(
+                terminal_outcome(&event.event_type, &event.payload),
+                Some(ProcessOutcome::Cancelled)
+            );
+            let envelope = super::cloud_event_json(event).unwrap();
+            assert_eq!(envelope["data"], message.payload);
+            assert_eq!(
+                envelope["dataschema"],
+                mako_service::cloudevent::schema_url(mako_events::mako::PROCESS_COMPLETED)
+            );
+        }
+    }
+
+    #[test]
     fn the_three_endings_map_to_their_outcomes() {
         assert_eq!(
             terminal_outcome(&ErpEventType::ProcessCompleted, &Null),
@@ -1266,11 +1363,11 @@ mod terminal_outcome_tests {
         assert_eq!(
             terminal_outcome(
                 &ErpEventType::ProcessFailed {
-                    reason: "regulatory timeout".into()
+                    reason: "unrecoverable dispatch error".into()
                 },
                 &Null
             ),
-            Some(ProcessOutcome::Cancelled)
+            Some(ProcessOutcome::Failed)
         );
     }
 
@@ -1320,7 +1417,7 @@ mod terminal_outcome_tests {
             EventId::new(),
             "ProcessCompleted",
             "",
-            serde_json::json!({"outcome":"rejected"}),
+            serde_json::json!({"pid":31003,"invoice_ref":"RE1","workflow":"wim-invoic","outcome":"rejected"}),
         );
         message.workflow_name = "emob-metrics".into();
         store.enqueue(&[message]).await.unwrap();

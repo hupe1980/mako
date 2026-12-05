@@ -10,9 +10,9 @@
 //! - [`error`] — shared [`ApiError`] / [`ApiResult`] with `IntoResponse`
 //! - [`cloudevent`] — canonical `CloudEvent` envelope + signed publisher
 //! - [`outbox`] — transactional outbox (persist-before-dispatch) + drain worker
-//! - [`befund`] — configuration findings ([`befund::Befund`]) every
+//! - [`findings`] — configuration findings ([`findings::Befund`]) every
 //!   [`Daemon::validate`] returns, all of them, with path and source
-//! - [`mod@einrichtung`] — a daemon's readiness report, `GET /admin/einrichtung`,
+//! - [`mod@setup`] — a daemon's readiness report, `GET /admin/einrichtung`,
 //!   and the deployment-wide checklist across daemons
 //! - [`policy`] — operator policy settings ([`policy::PolicyChoice`]), the
 //!   report the runner logs, exports and records, and `GET /api/v1/policy`
@@ -42,13 +42,12 @@
     reason = "pedantic categories this crate does not adopt; pedantic stays on for everything else"
 )]
 
-pub mod befund;
 pub mod builder;
 pub mod cloudevent;
 pub mod config;
 pub mod dates;
-pub mod einrichtung;
 pub mod error;
+pub mod findings;
 pub mod headers;
 pub mod health;
 pub mod http;
@@ -57,6 +56,7 @@ pub mod market_reference;
 pub mod mcp_snapshot;
 pub mod openapi;
 pub mod page;
+pub mod setup;
 
 #[cfg(feature = "mcp")]
 pub mod mcp;
@@ -99,7 +99,6 @@ pub mod metrics;
 #[cfg(feature = "rate-limit")]
 pub mod rate_limit;
 
-pub use befund::{Befund, Schwere};
 pub use builder::ServiceBuilder;
 pub use cloudevent::{
     CloudEvent, EventPayload, PublishError, post_ce_for_reply, post_ce_with_retry, source,
@@ -109,9 +108,10 @@ pub use config::{
     load_config_file,
 };
 pub use error::{ApiError, ApiResult, UpstreamFailure};
+pub use findings::{Befund, Schwere};
 pub use json::{DETAIL_SENTINEL, Json, Lenient, from_value as json_from_value, nur_json};
 pub use service::{
-    Daemon, Listener, ServiceConfig, ServiceContext, check_config, einrichtung, run, serve,
+    Daemon, Listener, ServiceConfig, ServiceContext, check_config, run, serve, setup_report,
     validate_config,
 };
 #[cfg(feature = "testing")]

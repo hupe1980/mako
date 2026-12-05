@@ -165,7 +165,7 @@ pub(super) fn render_reqote(
 /// |--------------|----------|----------------------------------------------|
 /// | `sender`     | no       | Sender MP-ID (overrides registry lookup)       |
 /// | `pid`        | no       | ORDERS Prüfidentifikator (e.g. 17134)        |
-/// | `orders_ref` | no       | UUID reference → 14-char UNH message ref     |
+/// | `message_ref` | no      | UUID reference → 14-char UNH message ref     |
 /// | `document_code` | no    | BGM DE 1001 (`Z14` on 17132)                 |
 /// | `document_id` | no      | BGM DE 1004 — the Anfrage-Nummer on 17132    |
 /// | `location`   | no       | `SG2 LOC+172`, opened by `NAD+DP`            |
@@ -284,6 +284,15 @@ pub(super) fn render_orders(
                 RestorationHours::IncludingOutsideWorkingHours => "Z54",
             }),
         };
+    }
+    // ORDERS AHB 1.1b ch. 4.2, pp. 23–24: a Gas subscription names its delivery month.
+    if pid == Some(17110) {
+        builder = builder
+            .document_date(super::ccyymmddhhmm(msg.created_at))
+            .document_code(mako_gabi_gas::mmma::BGM_ALLOKATIONSLISTE)
+            .document_id(required(&p.document_id, mt, "document_id")?)
+            .zeitintervall(required(&p.zeitintervall, mt, "zeitintervall")?)
+            .abonnement(required(&p.abonnement, mt, "abonnement")?);
     }
     // ── ESA Bestellung/Abbestellung (17007/17008) full conformance ───────────
     //
@@ -609,12 +618,13 @@ fn orders_spalte<S, R>(
                     "zeitintervall (CCYYMM)",
                 )?);
             }
-            // `SG2 LOC+107` Bilanzierungsgebiet on a 17203 ohne Abo.
             if pid == 17_203 && ohne_abo {
-                builder = builder.receiver_location(
-                    "107",
-                    required(&p.bilanzierungsgebiet, mt, "bilanzierungsgebiet (LOC+107)")?,
-                );
+                let (qualifier,zone)=match (&p.bilanzierungsgebiet,&p.regelzone) {
+                    (Some(area),None)=>("107",area),
+                    (None,Some(zone))=>("231",zone),
+                    _=>return Err(RenderError::InsufficientPayload{message_type:mt.into(),detail:"17203 requires one SG2 LOC+107 Bilanzierungsgebiet or LOC+231 Regelzone".into()})
+                };
+                builder = builder.receiver_location(qualifier, zone);
             }
             let mut position = builders::OrdersPosition::default();
             if pid == 17_201 {
@@ -1079,57 +1089,57 @@ pub(super) fn render_quotes(
     } else if pid == Some(15003) {
         builder = builder.document_id(msg.causation_event_id.as_uuid().simple().to_string());
     }
-    if let Some(d) = doc_date.as_deref() {
-        builder = builder.document_date(d);
-    }
+    builder =
+        builder.document_date(doc_date.unwrap_or_else(|| super::ccyymmddhhmm(msg.created_at)));
     // Echo the location so an ESA can correlate this answer to its process.
     if let Some(loc) = text(&p.location) {
         builder = builder.location(loc);
     }
-    // Bindungsfrist (Angebot only) — its presence distinguishes an Angebot from
-    // an Anfrage-Ablehnung on the ESA inbound side.
-    //
-    // `DTM+273` is a **duration**: DE 2380 „Zeitraum" (1 bis n) plus DE 2379
-    // ∈ {802 Monat, 803 Woche, 804 Tag}. The workflow hands over a day count.
+    // QUOTES AHB 1.1a ch. 4.3 gives DTM+273 as a duration.
     if let Some(tage) = p.bindungsfrist_tage
         && tage > 0
     {
         builder = builder.bindungsfrist(tage.to_string(), builders::DauerEinheit::Tag);
     }
-    // Ablehnungsgrund (Ablehnung der Anfrage) — free text.
-    if let Some(reason) = text(&p.reason) {
-        builder = builder.reason(reason);
-    }
-
-    // ── ESA Angebot (PID 15003) full-conformance content ─────────────────────
-    // 15003 mandates SG1 RFF, SG4 CUX, SG14 CTA/COM, SG27 LIN/PIA, SG31 PRI on
-    // top of the shared skeleton. Emit them (payload-supplied, sensible
-    // defaults) only for 15003, so the Geräteübernahme Angebote (15001/15002)
-    // that share this renderer stay untouched. An Ablehnung (reason set) carries
-    // no Angebot content.
     if pid == Some(15003) {
-        // Both answers name the original REQOTE in SG1 and its Meldepunkt under NAD+DP.
-        builder = builder.document_code("Z57").delivery_party();
-        if let Some(reference) = text(&p.korrelation_ref) {
-            builder = builder.reference("AAV", reference);
+        if p.bindungsfrist_tage.unwrap_or(0) == 0 {
+            return Err(RenderError::MissingField {
+                message_type: mt.into(),
+                field: "bindungsfrist_tage".into(),
+            });
         }
-    }
-    let is_angebot = pid == Some(15003) && p.reason.is_none();
-    if is_angebot {
+        super::required(&p.location, mt, "location")?;
+        let product = super::required(&p.messprodukt, mt, "messprodukt")?;
+        let product = mako_wim::esa::messprodukt(product).ok_or_else(|| {
+            RenderError::InsufficientPayload {
+                message_type: mt.into(),
+                detail: "unknown Kapitel 4.6 product".into(),
+            }
+        })?;
+        if p.preise.is_empty()
+            || p.artikel_ids.len() != p.preise.len()
+            || p.obis.is_empty() != (product.weg == mako_wim::esa::Uebertragungsweg::Smgw)
+        {
+            return Err(RenderError::InsufficientPayload {
+                message_type: mt.into(),
+                detail: "QUOTES 15003 requires one price per article and OBIS registers on the backend path".into(),
+            });
+        }
+        let reference = super::required(&p.korrelation_ref, mt, "korrelation_ref")?;
+        builder = builder
+            .document_code("Z57")
+            .delivery_party()
+            .reference("AAV", reference);
         builder = builder.currency(text(&p.currency).unwrap_or("EUR"));
-        // `DTM+469` — the earliest start the MSB can deliver from (Muss).
-        if let Some(start) = text(&p.fruehester_start) {
-            builder = builder.fruehester_start(esa_dtm303(mt, "fruehester_start", start)?);
-        }
+        let start = super::required(&p.fruehester_start, mt, "fruehester_start")?;
+        builder = builder.fruehester_start(esa_dtm303(mt, "fruehester_start", start)?);
         let contact = super::required(&p.contact, mt, "contact")?;
         let comm = super::required(&p.contact_comm, mt, "contact_comm")?;
         builder = builder.contact(contact, comm);
         // The Messprodukt is the one that was asked for — the Angebot prices
         // *that* product (condition [77]), so it is echoed rather than
         // defaulted to an OBIS-Kennzahl, which is a different PIA qualifier.
-        if let Some(messprodukt) = text(&p.messprodukt) {
-            builder = builder.product(messprodukt);
-        }
+        builder = builder.product(product.weg.lin_code(), product.code);
         for id in &p.artikel_ids {
             builder = builder.artikel_id(id);
         }
@@ -1138,15 +1148,30 @@ pub(super) fn render_quotes(
         }
         // `PRI+CAL` per Artikel-ID: Z01 Einrichtungs-, Z02 Transaktions-,
         // Z03 Betriebspreis, with H87 Stück / DAY Tag as the base unit.
-        for preis in &p.preise {
-            let betrag = preis.betrag.as_str();
-            let art = preis.art.as_deref().unwrap_or("Z01");
-            let einheit =
-                preis
+        let mut offered = Vec::new();
+        for (article, price) in p.artikel_ids.iter().zip(&p.preise) {
+            let mismatch = || RenderError::InsufficientPayload {
+                message_type: mt.into(),
+                detail: format!(
+                    "expected one matching price type and unit for Artikel-ID {article}"
+                )
+                .into(),
+            };
+            let kind = mako_wim::esa::Preistyp::from_article(article).ok_or_else(mismatch)?;
+            if offered.contains(&kind)
+                || price
+                    .art
+                    .as_deref()
+                    .is_some_and(|code| code != kind.pri_code())
+                || price
                     .einheit
                     .as_deref()
-                    .unwrap_or(if art == "Z03" { "DAY" } else { "H87" });
-            builder = builder.preis(betrag, art, einheit);
+                    .is_some_and(|unit| unit != kind.unit())
+            {
+                return Err(mismatch());
+            }
+            offered.push(kind);
+            builder = builder.preis(&price.betrag, kind.pri_code(), kind.unit());
         }
     }
 

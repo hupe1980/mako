@@ -1,50 +1,11 @@
-//! `cargo xtask validate-ebd-codes` — hold `mako-pruefung`'s Antwortcode
-//! catalogue against the BDEW *Entscheidungsbaum-Diagramme und Codelisten* PDF.
+//! Compare the compiled Antwortcode catalogues with the BDEW *Entscheidungsbaum-Diagramme und Codelisten*.
 //!
-//! # Why this check exists
+//! The same code can confirm in one tree and refuse in another. Check code membership
+//! in both directions for each implemented tree and compare the published Cluster where
+//! the document prints one. Codelisten tables without a Cluster establish membership only.
+//! [`KNOWN_UNCARRIED`] records published omissions and their reasons.
 //!
-//! A tree's answer code is two facts, not one: the code itself and the
-//! **Cluster** that says whether it agrees or refuses. The same code means
-//! opposite things in trees that run in the *same* process — `A01` is an
-//! Ablehnung in `E_0510` and a Zustimmung in `E_0511`/`E_0512`, and `E_0205`
-//! and `E_0208` overlap on `A01`–`A03` while disagreeing about what each means.
-//! A catalogue entry that names the wrong Cluster therefore answers a
-//! confirmation with a refusal, on the wire, silently: the code is valid, the
-//! tree publishes it, and every existing guard passes.
-//!
-//! Nothing else in the tree compares the catalogue to the document it was
-//! transcribed from: the guards around it check that a PID resolves to a tree
-//! and that a profile carries the column, and both take the catalogue's
-//! contents on trust.
-//!
-//! # What it checks
-//!
-//! For every `code!(…)` entry in `crates/mako-pruefung/src`:
-//!
-//! 1. the tree it names is a heading in the EBD document;
-//! 2. the tree publishes that code;
-//! 3. the Cluster mako assigns is the Cluster the document prints.
-//!
-//! A tree the document annotates with no `Cluster:` at all — the Codelisten
-//! tables of WiM Kap. 14, which print `Code / Nutzung / Name` instead of
-//! Prüfschritte — is checked for (1) and (2) only, and counted separately.
-//!
-//! And **the other direction**: every code the document publishes for a tree
-//! must be in mako's catalogue, or listed in [`KNOWN_UNCARRIED`] with a reason.
-//!
-//! The three checks above can only be as complete as the catalogue is, so a
-//! whole *branch* of a tree can be absent without producing a disagreement.
-//! Several trees split on their first Prüfschritt into branches that share no
-//! Antwortcode — not even the Zustimmung — and a catalogue carrying one of them
-//! answers the other from the wrong alphabet, on the happy path.
-//!
-//! # Source-gated, like every other regulatory check
-//!
-//! `regulatories/` is gitignored, so the PDF is absent in a fresh checkout and
-//! on CI. This check then **skips** rather than failing: it can only be as
-//! present as the document is. Run `cargo xtask sync-regulatories --download`
-//! to fetch it. Text extraction needs poppler's `pdftotext`; without it the
-//! check skips for the same reason.
+//! Requires the PDF from `cargo xtask sync-regulatories --download` and Poppler's `pdftotext`.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -57,26 +18,41 @@ const MIRROR_DIR: &str = "regulatories/bdew-mako";
 /// The catalogue's source, as `mako-pruefung`'s module docs cite it.
 const EBD_STEM: &str = "Entscheidungsbaum-Diagramme_und_Codelisten";
 
-/// `Cluster` variant → the wording the EBD prints after `Cluster:`.
-///
-/// The document's wording is the authority; the Rust identifier is mako's. A
-/// variant missing here is compared by its own name, which fails loudly rather
-/// than passing silently.
-const CLUSTER_WORDING: &[(&str, &str)] = &[
-    ("Zustimmung", "zustimmung"),
-    ("Ablehnung", "ablehnung"),
-    ("Abweisung", "abweisung"),
-    ("AenderungDerDaten", "anderung der daten"),
-    ("KeineAenderungDerDaten", "keine anderung der daten"),
-    ("AblehnungDerGesamtenListe", "ablehnung der gesamten liste"),
-];
+/// BDEW qualifies some names by level, e.g. Ablehnung auf Kopfebene.
+fn printed_cluster(printed: &str) -> Option<mako_pruefung::codes::Cluster> {
+    use mako_pruefung::codes::Cluster;
+    let printed = normalise(printed);
+    [
+        (
+            "ablehnung der gesamten liste",
+            Cluster::AblehnungDerGesamtenListe,
+        ),
+        (
+            "korrekturliste wegen ablehnung",
+            Cluster::KorrekturlisteWegenAblehnung,
+        ),
+        ("keine anderung der daten", Cluster::KeineAenderungDerDaten),
+        ("anderung der daten", Cluster::AenderungDerDaten),
+        ("zustimmung", Cluster::Zustimmung),
+        ("ablehnung", Cluster::Ablehnung),
+        ("abweisung", Cluster::Abweisung),
+        ("reklamation", Cluster::Reklamation),
+    ]
+    .into_iter()
+    .find_map(|(name, cluster)| {
+        (printed == name
+            || printed
+                .strip_prefix(name)
+                .is_some_and(|rest| rest.starts_with(' ')))
+        .then_some(cluster)
+    })
+}
 
-/// One catalogue entry, as written in the Rust source.
 struct Entry {
-    tree: String,
-    code: String,
-    cluster: String,
-    file: String,
+    tree: &'static str,
+    code: &'static str,
+    cluster: mako_pruefung::codes::Cluster,
+    file: &'static str,
 }
 
 pub fn run(workspace_root: &str) -> bool {
@@ -89,19 +65,22 @@ pub fn run(workspace_root: &str) -> bool {
         );
         return true;
     };
-    let Some(text) = layout_text(&pdf) else {
-        eprintln!(
-            "validate-ebd-codes: SKIPPED — `pdftotext` (poppler) is not on PATH, \
-             so {} cannot be read.",
-            pdf.display()
-        );
-        return true;
+    let text = match layout_text(&pdf) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("validate-ebd-codes: SKIPPED — pdftotext is unavailable");
+            return true;
+        }
+        Err(error) => {
+            eprintln!("validate-ebd-codes: {}: {error}", pdf.display());
+            return false;
+        }
     };
 
     let doc = parse_document(&text);
-    let entries = parse_catalogue(&root.join("crates/mako-pruefung/src"));
+    let entries = catalogue();
     if entries.is_empty() {
-        eprintln!("validate-ebd-codes: no `code!` entries found — the parser is broken");
+        eprintln!("validate-ebd-codes: no decision codes in the compiled catalogues");
         return false;
     }
 
@@ -110,17 +89,14 @@ pub fn run(workspace_root: &str) -> bool {
     // The catalogue indexed the way the completeness check below reads it.
     let mut by_tree: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for e in &entries {
-        by_tree
-            .entry(e.tree.as_str())
-            .or_default()
-            .insert(e.code.as_str());
+        by_tree.entry(e.tree).or_default().insert(e.code);
     }
     let mut clustered = 0usize;
-    let mut listed = 0usize;
+    let mut unlabelled = 0usize;
 
     for e in &entries {
-        trees_seen.insert(&e.tree);
-        let Some(tree) = doc.get(&e.tree) else {
+        trees_seen.insert(e.tree);
+        let Some(tree) = doc.get(e.tree) else {
             errors.push(format!(
                 "{}: tree {} is not a heading in {} — mako answers with a tree the \
                  document does not publish",
@@ -130,7 +106,7 @@ pub fn run(workspace_root: &str) -> bool {
             ));
             continue;
         };
-        if !tree.codes.contains(&e.code) {
+        if !tree.codes.contains(e.code) {
             errors.push(format!(
                 "{}: {} does not publish code {} — every code must come from the tree \
                  that answers with it",
@@ -138,23 +114,14 @@ pub fn run(workspace_root: &str) -> bool {
             ));
             continue;
         }
-        match tree.clusters.get(&e.code) {
-            // The Codelisten tables print no Cluster; code membership is all
-            // that can be checked there.
-            None => listed += 1,
+        match tree.clusters.get(e.code) {
+            // Without a printed cluster, the PDF establishes membership only.
+            None => unlabelled += 1,
             Some(printed) => {
                 clustered += 1;
-                let want = CLUSTER_WORDING
-                    .iter()
-                    .find(|(id, _)| *id == e.cluster)
-                    .map(|(_, w)| *w)
-                    .unwrap_or(e.cluster.as_str());
-                let got = normalise(printed);
-                // The document qualifies some clusters („Ablehnung auf
-                // Kopfebene"); the prefix is the cluster, the rest is the level.
-                if !got.starts_with(want) {
+                if printed_cluster(printed) != Some(e.cluster) {
                     errors.push(format!(
-                        "{}: {} {} is Cluster::{} in mako but „{}\" in the EBD — the \
+                        "{}: {} {} is Cluster::{:?} in mako but „{}\" in the EBD — the \
                          same code with the opposite meaning reaches the wire",
                         e.file, e.tree, e.code, e.cluster, printed
                     ));
@@ -200,7 +167,7 @@ pub fn run(workspace_root: &str) -> bool {
     if errors.is_empty() {
         println!(
             "validate-ebd-codes: {} code(s) across {} tree(s) agree with {} \
-             ({clustered} Cluster-annotated, {listed} from a Codelisten table)",
+             ({clustered} Cluster-annotated, {unlabelled} without a printed Cluster)",
             entries.len(),
             trees_seen.len(),
             pdf.file_name().unwrap_or_default().to_string_lossy(),
@@ -491,117 +458,29 @@ fn normalise(s: &str) -> String {
 
 // ── the catalogue ─────────────────────────────────────────────────────────────
 
-/// Read every `code!("A01", E_0510, Ablehnung, …)` under `dir`.
-///
-/// The `E_0510` argument is a module-scoped `const … = Some(EBD_X)` alias, and
-/// two modules use the *same* alias name for different trees
-/// (`EBD_ABMELDUNG` is `E_0609` in `codes` and `E_0512` in `emob`), so
-/// resolution is per file — exactly as Rust scopes it.
-fn parse_catalogue(dir: &Path) -> Vec<Entry> {
-    let mut out = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else {
-            continue;
-        };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.extension().is_some_and(|x| x == "rs") {
-                if let Ok(src) = std::fs::read_to_string(&p) {
-                    collect(&src, &p, &mut out);
-                }
+fn catalogue() -> Vec<Entry> {
+    use mako_pruefung::{codes::CODELISTEN, emob::codes::EMOB_TREES, mabis::codes::MABIS_TREES};
+
+    let mut entries = Vec::new();
+    for (file, tables) in [
+        ("crates/mako-pruefung/src/codes.rs", CODELISTEN),
+        ("crates/mako-pruefung/src/emob/codes.rs", EMOB_TREES),
+        ("crates/mako-pruefung/src/mabis/codes.rs", MABIS_TREES),
+    ] {
+        for &(tree, answers) in tables {
+            for answer in answers {
+                entries.push(Entry {
+                    tree,
+                    code: answer.code,
+                    cluster: answer.cluster,
+                    file,
+                });
             }
         }
     }
-    out
+    entries
 }
 
-fn collect(src: &str, path: &Path, out: &mut Vec<Entry>) {
-    // `pub const EBD_ABMELDUNG: &str = "E_0609";`
-    let mut names: BTreeMap<&str, &str> = BTreeMap::new();
-    for (i, _) in src.match_indices("const ") {
-        let line = &src[i..src[i..].find(';').map_or(src.len(), |e| i + e)];
-        if let Some((decl, val)) = line.split_once('=') {
-            if decl.contains(": &str") {
-                if let (Some(n), Some(v)) = (ident_after(decl, "const "), quoted(val)) {
-                    if is_tree_id(v) {
-                        names.insert(n, v);
-                    }
-                }
-            }
-        }
-    }
-    // `const E_0609: Option<&'static str> = Some(EBD_ABMELDUNG);`
-    let mut alias: BTreeMap<&str, &str> = BTreeMap::new();
-    for (i, _) in src.match_indices("const ") {
-        let line = &src[i..src[i..].find(';').map_or(src.len(), |e| i + e)];
-        if !line.contains("Option<&'static str>") {
-            continue;
-        }
-        let Some(n) = ident_after(line, "const ") else {
-            continue;
-        };
-        let target = line
-            .split_once("Some(")
-            .and_then(|(_, r)| r.split_once(')'))
-            .map(|(t, _)| t.trim());
-        let resolved = target.and_then(|t| names.get(t).copied());
-        if let Some(t) = resolved.or_else(|| is_tree_id(n).then_some(n)) {
-            alias.insert(n, t);
-        }
-    }
-
-    let file = path
-        .strip_prefix(std::env::current_dir().unwrap_or_default())
-        .unwrap_or(path)
-        .display()
-        .to_string();
-
-    for (i, _) in src.match_indices("code!(") {
-        let body = &src[i + "code!(".len()..];
-        let Some(close) = body.find(')') else {
-            continue;
-        };
-        let args: Vec<&str> = body[..close].split(',').map(str::trim).collect();
-        if args.len() < 3 {
-            continue;
-        }
-        let (Some(code), sym, cluster) = (quoted(args[0]), args[1], args[2]) else {
-            continue;
-        };
-        let tree = alias
-            .get(sym)
-            .copied()
-            .or_else(|| names.get(sym).copied())
-            .or_else(|| is_tree_id(sym).then_some(sym));
-        if let Some(tree) = tree {
-            out.push(Entry {
-                tree: tree.to_owned(),
-                code: code.to_owned(),
-                cluster: cluster.to_owned(),
-                file: file.clone(),
-            });
-        }
-    }
-}
-
-fn ident_after<'a>(s: &'a str, kw: &str) -> Option<&'a str> {
-    let r = s.split_once(kw)?.1.trim_start();
-    let end = r.find(|c: char| !c.is_alphanumeric() && c != '_')?;
-    (end > 0).then(|| &r[..end])
-}
-
-fn quoted(s: &str) -> Option<&str> {
-    let a = s.find('"')? + 1;
-    let b = s[a..].find('"')? + a;
-    Some(&s[a..b])
-}
-
-// ── the PDF ───────────────────────────────────────────────────────────────────
-
-/// The newest mirrored EBD PDF, preferring a konsolidierte Lesefassung.
 fn newest_ebd(dir: &Path) -> Option<PathBuf> {
     let mut hits: Vec<PathBuf> = std::fs::read_dir(dir)
         .ok()?
@@ -619,14 +498,55 @@ fn newest_ebd(dir: &Path) -> Option<PathBuf> {
     hits.pop()
 }
 
-fn layout_text(pdf: &Path) -> Option<String> {
-    let out = std::process::Command::new("pdftotext")
+fn layout_text(pdf: &Path) -> std::io::Result<String> {
+    let output = std::process::Command::new("pdftotext")
         .arg("-layout")
         .arg(pdf)
         .arg("-")
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        .output()?;
+    if !output.status.success() {
+        return Err(std::io::Error::other(
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ));
+    }
+    String::from_utf8(output.stdout).map_err(std::io::Error::other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::printed_cluster;
+    use mako_pruefung::codes::Cluster;
+
+    #[test]
+    fn an_unreadable_mirrored_document_fails_validation() {
+        if std::process::Command::new("pdftotext")
+            .arg("-v")
+            .output()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mirror = root.path().join(super::MIRROR_DIR);
+        std::fs::create_dir_all(&mirror).unwrap();
+        std::fs::write(mirror.join(format!("{}.pdf", super::EBD_STEM)), b"invalid").unwrap();
+        assert!(!super::run(root.path().to_str().unwrap()));
+    }
+
+    #[test]
+    fn the_whole_list_refusal_is_distinct_from_a_qualified_refusal() {
+        assert_eq!(
+            printed_cluster("Ablehnung der gesamten Liste"),
+            Some(Cluster::AblehnungDerGesamtenListe)
+        );
+        assert_eq!(
+            printed_cluster("Ablehnung auf Kopfebene"),
+            Some(Cluster::Ablehnung)
+        );
+        assert_eq!(
+            printed_cluster("Korrekturliste wegen Ablehnung"),
+            Some(Cluster::KorrekturlisteWegenAblehnung)
+        );
+        assert_eq!(printed_cluster("unbekannt"), None);
+    }
 }

@@ -18,6 +18,8 @@
 //! | `handlers` | see module docs |
 //! | `pg` | see module docs |
 
+mod events;
+
 pub mod behg;
 pub mod billingd;
 pub mod bo4e_angebot;

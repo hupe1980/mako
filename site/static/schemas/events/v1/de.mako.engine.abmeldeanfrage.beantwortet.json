@@ -1,0 +1,63 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "type": {
+      "type": "string"
+    },
+    "pid": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "malo_id": {
+      "type": "string"
+    },
+    "grid_operator": {
+      "type": "string"
+    },
+    "lfa_mp_id": {
+      "type": "string"
+    },
+    "anmeldung_process_id": {
+      "type": "string"
+    },
+    "zustimmung": {
+      "type": "boolean"
+    },
+    "fristablauf": {
+      "type": "boolean"
+    },
+    "antwortcode": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "grund": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "zuordnungsende": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "type",
+    "pid",
+    "malo_id",
+    "grid_operator",
+    "lfa_mp_id",
+    "anmeldung_process_id",
+    "zustimmung",
+    "fristablauf"
+  ],
+  "title": "SupplierAnswer",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.engine.abmeldeanfrage.beantwortet.json"
+}

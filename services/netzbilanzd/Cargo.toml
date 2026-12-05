@@ -40,6 +40,7 @@ sqlx            = { workspace = true, features = ["rust_decimal"] }
 tokio           = { version = "1", features = ["full"] }
 serde           = { workspace = true, features = ["derive"] }
 serde_json      = { workspace = true }
+schemars        = { workspace = true }
 rust_decimal    = { workspace = true }
 reqwest         = { workspace = true }
 time            = { workspace = true }

@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "nb_mp_id": {
+      "type": "string"
+    },
+    "version_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "valid_from": {
+      "type": "string",
+      "format": "date"
+    }
+  },
+  "required": [
+    "nb_mp_id",
+    "version_id",
+    "valid_from"
+  ],
+  "title": "PriceListPublished",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.markt.pricat.published.json"
+}

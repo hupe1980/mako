@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "tr_id": {
+      "type": "string"
+    },
+    "new_model": {
+      "type": "string"
+    },
+    "effective_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "legal_basis": {
+      "type": "string"
+    },
+    "frist": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "tr_id",
+    "new_model",
+    "effective_date",
+    "legal_basis",
+    "frist"
+  ],
+  "title": "SaleModelChanged",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.eeg.veraeusserungsform.gewechselt.json"
+}

@@ -63,6 +63,7 @@ pub struct Einsd;
 impl Daemon for Einsd {
     type Config = config::EinsdConfig;
     const NAME: &'static str = "einsd";
+    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     async fn migrate(_cfg: &Self::Config, pool: &PgPool) -> anyhow::Result<()> {
         sqlx::migrate!("./migrations")

@@ -88,6 +88,8 @@ pub enum WeiterverpflichtungEvent {
         /// RFF+ON`.
         #[serde(default)]
         dokumentennummer: String,
+        /// Digest of the business segments, independent of the delivery.
+        content_digest: String,
         /// Which Sparte the Use-Case runs in.
         ///
         /// ORDERS 17002 and its ORDRSP answers are Sparte-neutral AHBs — the
@@ -98,8 +100,19 @@ pub enum WeiterverpflichtungEvent {
         /// (`S_0061`/`S_0062` against `G_0072`/`G_0073`).
         sparte: Sparte,
     },
+    /// An unchanged order arrived under another delivery.
+    Redelivered {
+        /// UNH reference of the new delivery.
+        message_ref: MessageRef,
+    },
     /// The ORDRSP answer went out.
     AntwortGesendet {
+        /// Original ordering NB.
+        nb: MarktpartnerCode,
+        /// Original addressed MSBA.
+        msba: MarktpartnerCode,
+        /// Original ORDERS BGM echoed by SG1 RFF+ON.
+        dokumentennummer: String,
         /// 19003 (Bestätigung) or 19004 (Ablehnung).
         pruefidentifikator: Pruefidentifikator,
         /// `AJT` DE 4465 — `Z13`, `Z14` or `Z22`.
@@ -128,6 +141,7 @@ impl EventPayload for WeiterverpflichtungEvent {
     fn event_type(&self) -> &'static str {
         match self {
             Self::AuftragEmpfangen { .. } => "WimWeiterverpflichtungAuftragEmpfangen",
+            Self::Redelivered { .. } => "WimWeiterverpflichtungRedelivered",
             Self::AntwortGesendet { .. } => "WimWeiterverpflichtungAntwortGesendet",
             Self::Rejected { .. } => "WimWeiterverpflichtungRejected",
             Self::DeadlineExpired { .. } => "WimWeiterverpflichtungDeadlineExpired",
@@ -136,11 +150,13 @@ impl EventPayload for WeiterverpflichtungEvent {
 
     fn verlauf(&self) -> Option<Verlauf> {
         match self {
-            Self::AuftragEmpfangen { message_ref, .. } => Some(Verlauf {
-                richtung: Richtung::Eingang,
-                pid: None,
-                message_ref: Some(message_ref.as_str().to_owned()),
-            }),
+            Self::AuftragEmpfangen { message_ref, .. } | Self::Redelivered { message_ref } => {
+                Some(Verlauf {
+                    richtung: Richtung::Eingang,
+                    pid: Some(AUFTRAG_PID),
+                    message_ref: Some(message_ref.as_str().to_owned()),
+                })
+            }
             Self::AntwortGesendet {
                 pruefidentifikator, ..
             } => Some(Verlauf {
@@ -185,9 +201,11 @@ pub struct WeiterverpflichtungData {
     /// `UNH` reference of the inbound ORDERS.
     pub message_ref: MessageRef,
     /// `BGM` DE 1004 of the inbound ORDERS — `SG1 RFF+ON` of the answer
-    /// (ORDRSP AHB 1.1b Kap. 4.11, S. 48).
+    /// (ORDRSP AHB 1.1b Kap. 4.11, S. 49).
     #[serde(default)]
     pub dokumentennummer: String,
+    /// Digest that identifies a redelivery of the same business contents.
+    pub content_digest: String,
     /// The Sparte the Use-Case runs in — it picks the Entscheidungsbaum.
     pub sparte: Sparte,
 }
@@ -230,10 +248,8 @@ pub enum WeiterverpflichtungState {
     /// A window lapsed while the process still waited in `offen`, and no
     /// Festlegung gives that lapse an outcome.
     ///
-    /// WiM Teil 1 Kap. 2.5.2 Nr. 5 gives the MSBA its answer window on the Weiterverpflichtung and no consequence of missing it. The lapse is a Frist breach for the operator to act on,
-    /// not a rejection: every command `offen` accepts is still accepted — a
-    /// late answer is still an answer — and the next event moves the process
-    /// on from `offen`.
+    /// WiM Strom Teil 1 ch. 2.4.2 step 6, p. 35, and AWH WiM Gas 2.0 ch. 3.6.2 step 6, p. 33,
+    /// leave the answer due after the one-Werktag deadline.
     FristAbgelaufen {
         /// Label of the lapsed window.
         label: String,
@@ -292,6 +308,8 @@ pub enum WeiterverpflichtungCommand {
         message_ref: MessageRef,
         /// `BGM` DE 1004 of the ORDERS.
         dokumentennummer: String,
+        /// Digest of the business segments, independent of the delivery.
+        content_digest: String,
         /// `true` if the ORDERS passed AHB validation.
         validation_passed: bool,
         /// Validation issues, for the `Rejected` event.
@@ -361,19 +379,26 @@ impl Workflow for WimWeiterverpflichtungWorkflow {
         // A lapsed window leaves the process waiting where it was; the next
         // event moves it on from there.
         let state = match state {
-            WeiterverpflichtungState::FristAbgelaufen { offen, .. } => *offen,
+            WeiterverpflichtungState::FristAbgelaufen { offen, .. }
+                if !matches!(event, WeiterverpflichtungEvent::Redelivered { .. }) =>
+            {
+                *offen
+            }
             other => other,
         };
         match event {
+            WeiterverpflichtungEvent::Redelivered { .. } => state,
             WeiterverpflichtungEvent::AuftragEmpfangen {
                 melo_id,
                 nb,
                 msba,
                 verschobenes_zuordnungsende,
                 message_ref,
+                content_digest,
                 dokumentennummer,
                 sparte,
             } => WeiterverpflichtungState::AuftragEmpfangen(WeiterverpflichtungData {
+                content_digest: content_digest.clone(),
                 dokumentennummer: dokumentennummer.clone(),
                 sparte: *sparte,
                 melo_id: melo_id.clone(),
@@ -419,11 +444,28 @@ impl Workflow for WimWeiterverpflichtungWorkflow {
                 melo_id,
                 verschobenes_zuordnungsende,
                 message_ref,
+                content_digest,
                 dokumentennummer,
                 validation_passed,
                 validation_errors,
                 sparte,
             } => {
+                if let WeiterverpflichtungState::AuftragEmpfangen(previous)
+                | WeiterverpflichtungState::Beantwortet(previous) = state
+                {
+                    if validation_passed
+                        && pid.as_u32() == AUFTRAG_PID
+                        && !content_digest.is_empty()
+                        && content_digest == previous.content_digest
+                    {
+                        return Ok(
+                            vec![WeiterverpflichtungEvent::Redelivered { message_ref }].into()
+                        );
+                    }
+                    return Err(WorkflowError::rejected(
+                        "the addressed 17002 already has different business contents",
+                    ));
+                }
                 if !matches!(state, WeiterverpflichtungState::New) {
                     return Err(WorkflowError::invalid_state("New", state.label()));
                 }
@@ -445,6 +487,7 @@ impl Workflow for WimWeiterverpflichtungWorkflow {
                     msba,
                     verschobenes_zuordnungsende,
                     message_ref,
+                    content_digest,
                     dokumentennummer,
                     sparte,
                 }]
@@ -475,6 +518,11 @@ impl Workflow for WimWeiterverpflichtungWorkflow {
                         code.code, code.bedeutung
                     )));
                 }
+                if code.code == "Z13" && abweichender_termin.is_some() {
+                    return Err(WorkflowError::rejected(
+                        "Z13 confirms the requested date; a corrected date requires Z14",
+                    ));
+                }
                 let bestaetigt = code.ist_zustimmung().ok_or_else(|| {
                     WorkflowError::rejected(format!("{} sits off the agreement axis", code.code))
                 })?;
@@ -492,7 +540,7 @@ impl Workflow for WimWeiterverpflichtungWorkflow {
                     ));
                 }
 
-                // ORDRSP AHB 1.1b Kap. 4.11 (S. 48–49): `BGM+Z11`, `DTM+Z02`
+                // ORDRSP AHB 1.1b Kap. 4.11 (S. 49–50): `BGM+Z11`, `DTM+Z02`
                 // the day the MSBA is obliged to continue to (`[503]`) — the
                 // corrected one where the code names one (`[504]`), else the
                 // one asked for — `SG1 RFF+ON`, and `SG2 AJT` with the
@@ -525,6 +573,9 @@ impl Workflow for WimWeiterverpflichtungWorkflow {
 
                 Ok(WorkflowOutput::with_outbox(
                     vec![WeiterverpflichtungEvent::AntwortGesendet {
+                        nb: data.nb.clone(),
+                        msba: data.msba.clone(),
+                        dokumentennummer: data.dokumentennummer.clone(),
                         pruefidentifikator: Pruefidentifikator::new(antwort_pid)
                             .map_err(WorkflowError::rejected)?,
                         antwort_code: code.code.to_owned(),
@@ -579,6 +630,7 @@ impl Projection for WeiterverpflichtungProjection {
             .entry(envelope.stream_id.as_str().to_owned())
             .or_default();
         match event {
+            WeiterverpflichtungEvent::Redelivered { .. } => {}
             WeiterverpflichtungEvent::AuftragEmpfangen { melo_id, .. } => {
                 record.status = "AuftragEmpfangen";
                 record.melo_id = Some(melo_id.as_str().to_owned());
@@ -609,6 +661,7 @@ mod tests {
             melo_id: MeLo::new("DE0000000001234567890000000000001"),
             verschobenes_zuordnungsende: "20260501".to_owned(),
             message_ref: MessageRef::new("ORD-17002-1"),
+            content_digest: "order-content".into(),
             dokumentennummer: "ORD-17002-1".to_owned(),
             validation_passed: true,
             validation_errors: vec![],
@@ -751,8 +804,7 @@ mod tests {
         assert!(err.to_string().contains("E_0203"), "{err}");
     }
 
-    /// 17001 is the Geräteübernahme Bestellung and is a different process
-    /// entirely — the confusion that had 17002 spawning a Geräteübernahme.
+    /// An equipment purchase (17001) belongs to Geräteübernahme.
     #[test]
     fn the_geraeteubernahme_bestellung_is_not_a_weiterverpflichtung() {
         let mut cmd = auftrag_in(Sparte::Strom);
@@ -798,6 +850,9 @@ mod verlauf_tests {
     fn the_ordrsp_states_its_code_and_a_refused_order_states_none() {
         assert_eq!(
             WeiterverpflichtungEvent::AntwortGesendet {
+                nb: MarktpartnerCode::new("9900357000004"),
+                msba: MarktpartnerCode::new("4012345000023"),
+                dokumentennummer: "ORD-17002-1".into(),
                 pruefidentifikator: pid(19_003),
                 antwort_code: "Z13".into(),
                 antwort_ebd: "E_0203".into(),
@@ -815,6 +870,9 @@ mod verlauf_tests {
     #[test]
     fn verlauf_states_the_messages_and_only_the_messages() {
         let antwort = WeiterverpflichtungEvent::AntwortGesendet {
+            nb: MarktpartnerCode::new("9900357000004"),
+            msba: MarktpartnerCode::new("4012345000023"),
+            dokumentennummer: "ORD-17002-1".into(),
             pruefidentifikator: pid(19_003),
             antwort_code: "Z13".into(),
             antwort_ebd: "E_0203".into(),

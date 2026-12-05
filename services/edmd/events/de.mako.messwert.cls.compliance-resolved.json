@@ -1,0 +1,35 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "malo_id": {
+      "type": "string"
+    },
+    "device_id": {
+      "type": "string"
+    },
+    "issue_type": {
+      "type": "string"
+    },
+    "cert_serial": {
+      "type": "string"
+    },
+    "channel_id": {
+      "type": "string"
+    },
+    "resolved_at": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "malo_id",
+    "device_id",
+    "issue_type",
+    "cert_serial",
+    "channel_id",
+    "resolved_at"
+  ],
+  "title": "ClsResolved",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.messwert.cls.compliance-resolved.json"
+}

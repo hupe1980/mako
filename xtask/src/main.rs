@@ -67,7 +67,7 @@ Commands:
   api-catalog            Publish every committed services/<svc>/openapi.json under site/static/api/
                         and generate the reference page linking each (--check: refuse a stale one)
   event-catalog          Generate the event catalog page and the per-type JSON Schemas from
-                        mako_events (--check: refuse a stale page, schema or untyped ratchet)
+                        mako_events (--check: refuse an absent producer schema or stale site assets)
   check-outbox-notify    Hold each durable outbox's commit-coupled wake-up together: the
                         AFTER INSERT trigger, the channel it raises on, the worker's LISTEN
                         — and refuse an in-process notify on a producer path

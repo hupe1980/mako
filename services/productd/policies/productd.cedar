@@ -45,7 +45,7 @@
 //                           an import is a price change for every customer on
 //                           those products at once
 //
-// Readiness (shared `mako_service::einrichtung::router`):
+// Readiness (shared `mako_service::setup::router`):
 //   "read-policy"         — GET  /api/v1/policy — the posture report
 //   "read-config"         — GET  /admin/einrichtung — the configuration findings
 //

@@ -33,6 +33,7 @@ utoipa-axum  = { workspace = true }
 tokio        = { version = "1", features = ["full"] }
 serde        = { workspace = true, features = ["derive"] }
 serde_json   = { workspace = true }
+schemars     = { workspace = true }
 time         = { workspace = true }
 uuid         = { workspace = true, features = ["v4", "serde"] }
 rubo4e       = { workspace = true }

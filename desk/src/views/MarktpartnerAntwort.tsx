@@ -5,12 +5,7 @@ import { SourceChip } from "../design/SourceChip";
 import { antwortTeile } from "../format/antwort";
 import { useT } from "../i18n";
 
-/**
- * The Antwortcode the counterparty answered a process with, and the BDEW's
- * wording of it in the list the answer named — both as processd's read model
- * states them. A process nobody has answered yet shows nothing; a code
- * without a wording stands with its list, never with a guessed meaning.
- */
+/** Show the recorded answer code for either message direction, using the service's wording. */
 export function MarktpartnerAntwort({ processId }: { processId: string }) {
   const t = useT();
   const { rolle } = useRolle();

@@ -189,6 +189,7 @@ pub async fn feststellungen_of(
 /// A held receipt as the walk needs it to run again.
 #[derive(Debug)]
 pub struct GehalteneRechnung {
+    pub second_family: Option<mako_pruefung::rechnung::RechnungsFamilie>,
     pub received_at: time::OffsetDateTime,
     pub process_id: Uuid,
     pub pid: i16,
@@ -199,15 +200,25 @@ pub struct GehalteneRechnung {
 macro_rules! gehalten_select {
     () => {
         "SELECT process_id, received_at, pid, invoice_ref, sender_mp_id, receiver_gln,
-                malo_id, rechnung, bestellung_ref, rechnungstyp
+                malo_id, rechnung, bestellung_ref, rechnungstyp,
+                erste_runde_antwort->>'antwort_codeliste' AS first_tree
            FROM invoic_receipts
-          WHERE tenant = $1 AND outcome = 'Offen' AND dispatched_at IS NULL"
+          WHERE tenant = $1 AND dispatched_at IS NULL"
     };
 }
 
 fn gehalten(r: &sqlx::postgres::PgRow) -> Result<GehalteneRechnung, sqlx::Error> {
     use sqlx::Row as _;
+    let first_tree: Option<String> = r.try_get("first_tree")?;
     Ok(GehalteneRechnung {
+        second_family: first_tree
+            .as_deref()
+            .map(|tree| {
+                walked_family(tree).ok_or_else(|| {
+                    sqlx::Error::Protocol(format!("unrecognised first-round invoice tree {tree}"))
+                })
+            })
+            .transpose()?,
         received_at: r.try_get("received_at")?,
         process_id: r.try_get("process_id")?,
         pid: r.try_get("pid")?,
@@ -233,14 +244,17 @@ pub async fn gehaltene_rechnung(
     tenant: &str,
     id: Uuid,
 ) -> Result<Option<GehalteneRechnung>, sqlx::Error> {
-    sqlx::query(concat!(gehalten_select!(), " AND id = $2"))
-        .bind(tenant)
-        .bind(id)
-        .fetch_optional(pool)
-        .await?
-        .as_ref()
-        .map(gehalten)
-        .transpose()
+    sqlx::query(concat!(
+        gehalten_select!(),
+        " AND id = $2 AND outcome = 'Offen'"
+    ))
+    .bind(tenant)
+    .bind(id)
+    .fetch_optional(pool)
+    .await?
+    .as_ref()
+    .map(gehalten)
+    .transpose()
 }
 
 /// Every held receipt of `rechnungssteller_mp_id` billing against
@@ -257,7 +271,7 @@ pub async fn gehalten_fuer_bestellung(
 ) -> Result<Vec<GehalteneRechnung>, sqlx::Error> {
     sqlx::query(concat!(
         gehalten_select!(),
-        " AND sender_mp_id = $2 AND bestellung_ref = $3"
+        " AND sender_mp_id = $2 AND bestellung_ref = $3 AND outcome = 'Offen'"
     ))
     .bind(tenant)
     .bind(rechnungssteller_mp_id)
@@ -336,20 +350,11 @@ pub async fn outcome_of(
         .await
 }
 
-/// The round of the receipt of `process_id` — 1 when there is none yet.
-///
-/// # Errors
-///
-/// Propagates database errors.
-pub async fn runde_of(pool: &PgPool, tenant: &str, process_id: Uuid) -> Result<i16, sqlx::Error> {
-    Ok(sqlx::query_scalar(
-        "SELECT runde FROM invoic_receipts WHERE tenant = $1 AND process_id = $2",
-    )
-    .bind(tenant)
-    .bind(process_id)
-    .fetch_optional(pool)
-    .await?
-    .unwrap_or(1))
+fn walked_family(tree: &str) -> Option<mako_pruefung::rechnung::RechnungsFamilie> {
+    mako_pruefung::rechnung::FAMILIEN
+        .iter()
+        .copied()
+        .find(|f| f.rechnung == tree)
 }
 
 /// What a COMDIS 29001 found on the receipt it answers.
@@ -365,6 +370,13 @@ pub enum ZweiteRunde {
     /// The receipt is not a refusal that went out — a COMDIS 29001 refuses
     /// our Nicht-Zahlungsavis, and there is none.
     KeineAbweisung(String),
+    /// The addressed invoice, issuer or stored COMDIS differs.
+    ConflictingReference,
+    /// The original PID and first-round tree have no automated second walk.
+    Unsupported {
+        pid: i16,
+        first_tree: Option<String>,
+    },
 }
 
 /// Open the second round on the receipt of `process_id`: keep round 1's
@@ -379,20 +391,48 @@ pub async fn zweite_runde_eroeffnen(
     tenant: &str,
     process_id: Uuid,
     comdis_ref: &str,
+    invoice_ref: &str,
+    sender_mp_id: &str,
 ) -> Result<ZweiteRunde, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let row: Option<(Uuid, String, i16, Option<OffsetDateTime>)> = sqlx::query_as(
-        "SELECT id, outcome, runde, dispatched_at FROM invoic_receipts
-          WHERE tenant = $1 AND process_id = $2 FOR UPDATE",
+    #[derive(sqlx::FromRow)]
+    struct Original {
+        id: Uuid,
+        pid: i16,
+        outcome: String,
+        dispatched_at: Option<OffsetDateTime>,
+        comdis_ref: Option<String>,
+        matches_original: bool,
+        first_tree: Option<String>,
+    }
+    let row: Option<Original> = sqlx::query_as(
+        "SELECT id, pid, outcome, dispatched_at, comdis_ref,
+                invoice_ref=$3 AND sender_mp_id=$4 AS matches_original,
+                antwort->>'antwort_codeliste' AS first_tree FROM invoic_receipts
+          WHERE tenant=$1 AND process_id=$2 FOR UPDATE",
     )
     .bind(tenant)
     .bind(process_id)
+    .bind(invoice_ref)
+    .bind(sender_mp_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((id, outcome, runde, dispatched_at)) = row else {
+    let Some(Original {
+        id,
+        pid,
+        outcome,
+        dispatched_at,
+        comdis_ref: known,
+        matches_original,
+        first_tree,
+    }) = row
+    else {
         return Ok(ZweiteRunde::KeinBeleg);
     };
-    if runde == 2 {
+    if !matches_original || known.as_deref().is_some_and(|seen| seen != comdis_ref) {
+        return Ok(ZweiteRunde::ConflictingReference);
+    }
+    if known.is_some() {
         tx.commit().await?;
         return Ok(if dispatched_at.is_some() {
             ZweiteRunde::Beantwortet
@@ -402,6 +442,9 @@ pub async fn zweite_runde_eroeffnen(
     }
     if outcome != "Dispute" || dispatched_at.is_none() {
         return Ok(ZweiteRunde::KeineAbweisung(outcome));
+    }
+    if pid != 31009 || first_tree.as_deref().and_then(walked_family).is_none() {
+        return Ok(ZweiteRunde::Unsupported { pid, first_tree });
     }
     sqlx::query(
         "UPDATE invoic_receipts
@@ -425,8 +468,13 @@ async fn gehaltene_zweite(
     tenant: &str,
     id: Uuid,
 ) -> Result<ZweiteRunde, sqlx::Error> {
-    Ok(match gehaltene_rechnung(pool, tenant, id).await? {
-        Some(g) => ZweiteRunde::Offen(g),
+    let pending = sqlx::query(concat!(gehalten_select!(), " AND id = $2 AND runde = 2"))
+        .bind(tenant)
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(match pending {
+        Some(row) => ZweiteRunde::Offen(gehalten(&row)?),
         None => ZweiteRunde::Beantwortet,
     })
 }

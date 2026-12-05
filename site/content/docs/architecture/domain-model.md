@@ -94,7 +94,7 @@ whichever the profile declares, and demands a *plausible* code in each, since
 The PID is what everything else is keyed on: `mako_engine::PidRouter` routes it
 to a workflow, `mako_fristen::antwort` resolves its answer Frist, and
 `mako-pruefung` picks the decision tree the answer must come from. `makod`
-routes **501** PIDs across **85** workflows
+routes **494** PIDs across **84** workflows
 (`services/makod/tests/it/published_counts.rs` holds this page to the count).
 
 ### AHB and MIG
@@ -666,33 +666,20 @@ Two deliberate exceptions, both on inbound-only surfaces:
 
 ### Rounding is kaufmännisch (DIN 1333)
 
-`rust_decimal::Decimal::round_dp` rounds half **to even**, and so does
-`Decimal::round`. German commercial practice, the EN 16931 / XRechnung
-validation ecosystem and every BDEW settlement figure round half **away from
-zero** (DIN 1333) — the strategy
-`RoundingStrategy::MidpointAwayFromZero` names, and the one every
-`billing::Amount` operation already applies internally.
-
-The modes differ only at exact midpoints, which a three-decimal ct price
-against a whole-kWh quantity hits routinely — and a stated total and a consumer
-recomputing it from the positions must round the same way.
+Mako rounds monetary midpoints away from zero. Use the shared `billing` policy
+for a `Decimal` so a credit and its reversal round to equal amounts with
+opposite signs.
 
 ```rust
-dec!(12.345).round_dp(2)   // 12.34 — half to even
-dec!(12.345).round_kfm(2)  // 12.35 — half away from zero
+use billing::Rounding::HalfAwayFromZero;
+use rust_decimal::dec;
+
+assert_eq!(HalfAwayFromZero.round(dec!(12.345), 2), dec!(12.35));
+assert_eq!(HalfAwayFromZero.round(dec!(-12.345), 2), dec!(-12.35));
 ```
 
-Away from zero rather than literal half-up, so a Storno reverses to the same
-magnitude it booked: `round(-0.005) = -0.01` mirrors `round(0.005) = 0.01`.
-
-`cargo xtask check-rounding` refuses a bare `round_dp(`, a bare
-`Decimal::round()` — which rounds to an integer the same way, and is how a EUR
-amount reaches the ledger as cents — and any `RoundingStrategy` other than
-`MidpointAwayFromZero`, workspace-wide, tests included. `f64::round` is half
-away from zero already and is left alone. `grid_billing::RoundMoney::round_kfm(dp)`
-is the one helper over the explicit form — `eeg-billing` and `energy-billing`
-re-export it, and the guard refuses a second definition anywhere; a crate
-outside the billing stack states the strategy inline.
+`cargo xtask check-rounding` checks the rounding mode and refuses local
+money-rounding helpers.
 
 ## Dates and days
 

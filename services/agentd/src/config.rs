@@ -682,7 +682,7 @@ impl AgentdConfig {
     /// delivery, or an interval that would panic its detached worker.
     #[must_use]
     pub fn validate(&self) -> Vec<mako_service::Befund> {
-        use mako_service::befund::{Befund, Bereich};
+        use mako_service::findings::{Befund, Bereich};
         let mut out = Vec::new();
         if !self.allow_insecure_no_auth && self.oidc.is_none() {
             out.push(Befund::blockiert(
@@ -979,7 +979,7 @@ mod tests {
     #[test]
     fn production_security_and_worker_intervals_fail_closed() {
         let mut cfg = cfg_with_key("sk");
-        let error = mako_service::befund::als_ergebnis(cfg.validate())
+        let error = mako_service::findings::als_ergebnis(cfg.validate())
             .expect_err("OIDC is required")
             .to_string();
         assert!(error.contains("[oidc]"), "{error}");
@@ -993,7 +993,7 @@ mod tests {
         );
 
         cfg.allow_insecure_no_auth = true;
-        let error = mako_service::befund::als_ergebnis(cfg.validate())
+        let error = mako_service::findings::als_ergebnis(cfg.validate())
             .expect_err("a zero sweep interval would panic the worker")
             .to_string();
         assert!(error.contains("sweep_interval_secs"), "{error}");
@@ -1046,7 +1046,7 @@ url = "postgres://localhost/agentd"
 
         let cfg: AgentdConfig = toml::from_str(block)
             .expect("the documented example config must be one an operator can copy");
-        mako_service::befund::als_ergebnis(cfg.validate())
+        mako_service::findings::als_ergebnis(cfg.validate())
             .expect("the documented production config must pass startup security validation");
 
         // Spot-check the keys most likely to be swallowed by a table above

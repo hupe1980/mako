@@ -3,7 +3,7 @@
 //! One workflow hosts **both sides**. The deployment's Marktrolle decides which
 //! commands it issues:
 //!
-//! - **Störungsmelder (LF/NB):** [`StoerungsmeldungCommand::SendStoerungsmeldung`]
+//! - **Störungsmelder (LF/NB):** [`StoerungsmeldungCommand::Open`]
 //!   records the outbound 23001 and awaits the MSB's answer.
 //! - **MSB:** [`StoerungsmeldungCommand::ReceiveStoerungsmeldung`] ingests the
 //!   inbound 23001, then [`DispatchAntwort`] returns 23003/23004 and
@@ -177,6 +177,17 @@ pub enum Seite {
     Msb,
 }
 
+/// A notification issued to one participant for one reported location.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct IssuedInspectionNotice {
+    pid: Pruefidentifikator,
+    receiver: MarktpartnerCode,
+    location: String,
+    affected_meter: Option<String>,
+    document: MessageRef,
+    original: Option<String>,
+}
+
 /// Data captured when a Störungsmeldung opens the process.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct StoerungsmeldungData {
@@ -196,6 +207,9 @@ pub struct StoerungsmeldungData {
     pub document_date: String,
     /// EDIFACT message reference of the Störungsmeldung.
     pub message_ref: MessageRef,
+    /// SG3 DOC of the 23004 named by an ensuing 23008.
+    pub confirmation: Option<MessageRef>,
+    notices: Vec<IssuedInspectionNotice>,
     /// The Weiterleitungen an die betroffenen Marktlokationen that are still
     /// owed — 23011 after the Bestätigung, 23012 after dem Ergebnisbericht,
     /// each within einem Werktag (WiM Teil 2 Kap. 1.2 Nr. 4–6 / 9–11).
@@ -239,7 +253,9 @@ pub enum StoerungsmeldungEvent {
         /// Outbound message reference.
         message_ref: MessageRef,
     },
-    /// An accompanying INSRPT (23005/23009/23011/23012) crossed the wire.
+    /// An accompanying INSRPT was issued to the recipient at its location.
+    NoticeIssued(IssuedInspectionNotice),
+    /// An accompanying INSRPT (23005/23009/23011/23012) arrived.
     Informationsmeldung {
         /// PID.
         pruefidentifikator: Pruefidentifikator,
@@ -267,6 +283,7 @@ impl EventPayload for StoerungsmeldungEvent {
             Self::AntwortGesendet { .. } => "InsrptAntwortGesendet",
             Self::AntwortErhalten { .. } => "InsrptAntwortErhalten",
             Self::ErgebnisberichtGesendet { .. } => "InsrptErgebnisberichtGesendet",
+            Self::NoticeIssued(_) => "InsrptNoticeIssued",
             Self::Informationsmeldung { .. } => "InsrptInformationsmeldung",
             Self::DeadlineExpired { .. } => "InsrptDeadlineExpired",
         }
@@ -294,6 +311,7 @@ impl EventPayload for StoerungsmeldungEvent {
                 ..
             } => (Richtung::Eingang, Some(*pruefidentifikator), message_ref),
             Self::ErgebnisberichtGesendet { message_ref } => (Richtung::Ausgang, None, message_ref),
+            Self::NoticeIssued(n) => (Richtung::Ausgang, Some(n.pid), &n.document),
             Self::Informationsmeldung {
                 pruefidentifikator,
                 message_ref,
@@ -328,6 +346,8 @@ pub enum StoerungsmeldungState {
     /// No events yet.
     #[default]
     New,
+    /// Last standalone information document received about this fault or repair.
+    Information(Pruefidentifikator),
     /// Melder side: 23001 sent, awaiting the MSB's decision.
     StoerungsmeldungGesendet(Box<StoerungsmeldungData>),
     /// MSB side: 23001 received, the Antwort is owed.
@@ -360,6 +380,7 @@ impl StoerungsmeldungState {
     pub const fn label(&self) -> &'static str {
         match self {
             Self::New => "New",
+            Self::Information(_) => "Information",
             Self::StoerungsmeldungGesendet(_) => "StoerungsmeldungGesendet",
             Self::StoerungsmeldungEmpfangen(_) => "StoerungsmeldungEmpfangen",
             Self::Bestaetigt(_) => "Bestaetigt",
@@ -394,33 +415,111 @@ impl StoerungsmeldungState {
             | Self::Bestaetigt(d)
             | Self::Abgelehnt(d)
             | Self::Ergebnisbericht(d) => Some(d),
-            Self::New => None,
+            Self::New | Self::Information(_) => None,
         }
     }
 }
 
 // ── Domain commands ───────────────────────────────────────────────────────────
 
+/// An AHB-checked inspection document including its field readings and SG4 reference.
+#[derive(Debug, Clone)]
+pub struct ReviewedInspection {
+    pid: u32,
+    sender: String,
+    receiver: String,
+    location: String,
+    affected_meter: Option<String>,
+    document: MessageRef,
+    original: Option<String>,
+    wire: String,
+}
+
+impl ReviewedInspection {
+    /// Check the full document against its pinned INSRPT column.
+    ///
+    /// # Errors
+    /// Rejects inconsistent envelopes, missing field evidence and ambiguous transactions.
+    #[must_use = "only reviewed inspection documents may be issued"]
+    pub fn parse(
+        wire: String,
+        profile: &edi_energy::Profile,
+        pid: u32,
+    ) -> Result<Self, WorkflowError> {
+        let msg = edi_energy::builders::parse_profile_message(
+            &wire,
+            profile,
+            pid,
+            &edi_energy::profile::PartnerContext::default(),
+        )
+        .map_err(|error| WorkflowError::rejected(error.to_string()))?;
+        let edi_energy::AnyMessage::Insrpt(report) = msg else {
+            return Err(WorkflowError::rejected("expected INSRPT"));
+        };
+        let tx = report.transaction(pid).ok_or_else(|| {
+            WorkflowError::rejected("expected one addressed inspection transaction")
+        })?;
+        Ok(Self {
+            pid,
+            sender: tx.sender.into(),
+            receiver: tx.receiver.into(),
+            location: tx.location.into(),
+            affected_meter: tx.affected_meter.map(str::to_owned),
+            document: MessageRef::new(tx.transaction),
+            original: tx.original.map(str::to_owned),
+            wire,
+        })
+    }
+
+    /// The addressed SG2 parties, SG8 location and SG3 DOC number.
+    #[must_use]
+    pub fn address(&self) -> (&str, &str, &str, &str) {
+        (
+            &self.sender,
+            &self.receiver,
+            &self.location,
+            self.document.as_str(),
+        )
+    }
+
+    fn issued(
+        &self,
+        pid: u32,
+        sender: &str,
+        receiver: &str,
+        location: &str,
+        original: Option<&str>,
+    ) -> Result<PendingOutbox, WorkflowError> {
+        if self.pid != pid
+            || self.sender != sender
+            || self.receiver != receiver
+            || self.location != location
+            || self.original.as_deref() != original
+        {
+            return Err(WorkflowError::rejected(
+                "inspection report does not match the parties, location and original DOC",
+            ));
+        }
+        Ok(PendingOutbox::typed(
+            receiver,
+            &mako_engine::payload::InspectionPayload(mako_engine::payload::InvoicPayload {
+                sender: sender.into(),
+                receiver: receiver.into(),
+                nachricht: self.wire.clone(),
+            }),
+        ))
+    }
+}
+
 /// Commands for the INSRPT Störungsbehebung workflow.
 #[derive(Clone)]
 pub enum StoerungsmeldungCommand {
-    /// Melder side: dispatch a Störungsmeldung (23001) to the MSB.
-    SendStoerungsmeldung {
-        /// Prüfidentifikator (always 23001).
-        pid: Pruefidentifikator,
-        /// GLN of the receiving MSB.
-        msb_mp_id: MarktpartnerCode,
-        /// Messlokation the Störung concerns.
-        ///
-        /// The INSRPT AHB marks `LOC` mandatory, so a Störungsmeldung without
-        /// a Messlokation cannot be rendered into a valid interchange.
-        melo_id: MeLo,
-        /// Sparte, which selects both Fristen.
+    /// Issue the reviewed 23001 as the reporting party.
+    Open {
+        /// Reviewed request.
+        report: ReviewedInspection,
+        /// Electricity or gas market.
         sparte: Sparte,
-        /// Document date.
-        document_date: String,
-        /// Message reference of the outbound INSRPT.
-        message_ref: MessageRef,
     },
     /// MSB side: an inbound Störungsmeldung (23001) opens the process.
     ReceiveStoerungsmeldung {
@@ -446,35 +545,23 @@ pub enum StoerungsmeldungCommand {
     },
     /// MSB side: answer the Störungsmeldung with 23003 or 23004.
     DispatchAntwort {
-        /// 23003 (Ablehnung) or 23004 (Bestätigung).
-        pid: Pruefidentifikator,
-        /// `STS` code carried by the answer, where the ERP supplies one.
-        status_code: Option<String>,
-        /// Outbound message reference.
-        message_ref: MessageRef,
-        /// Dispatch instant, from which the Ergebnisfrist runs on a Bestätigung.
+        /// Approved answer including SG4 AAV to the original 23001.
+        report: ReviewedInspection,
+        /// Arrival instant used to open the result window.
         sent_at: OffsetDateTime,
-        /// Messtechnik at the Messlokation, sizing the Ergebnisfrist.
+        /// Meter technology used to size that window.
         messtechnik: Messtechnik,
     },
-    /// MSB side: close the Use-Case with the Ergebnisbericht (23008).
+    /// Issue the reviewed 23008 result after confirmation.
     DispatchErgebnisbericht {
-        /// Outbound message reference.
-        message_ref: MessageRef,
-        /// `STS` code carried by the report, where the ERP supplies one.
-        status_code: Option<String>,
+        /// Approved result including SG4 TN to the 23004.
+        report: ReviewedInspection,
     },
     /// MSB side: send an accompanying Informationsmeldung
     /// (23005/23009 both Sparten, 23011/23012 Strom).
     DispatchInformationsmeldung {
-        /// PID.
-        pid: Pruefidentifikator,
-        /// GLN of the receiving NB or Marktlokations-LF.
-        receiver: MarktpartnerCode,
-        /// Outbound message reference.
-        message_ref: MessageRef,
-        /// `STS` code carried by the message, where the ERP supplies one.
-        status_code: Option<String>,
+        /// Approved notification and any predecessor named in SG4.
+        report: ReviewedInspection,
     },
     /// Melder side: an inbound INSRPT answer (23003/23004/23008).
     ReceiveAntwort {
@@ -542,43 +629,6 @@ fn window_open(label: &str, state: &StoerungsmeldungState) -> bool {
     }
 }
 
-impl WimInsrptWorkflow {
-    /// The outbox payload for an outbound INSRPT of this process.
-    ///
-    /// Keys follow the `render_insrpt` contract: `melo` feeds the mandatory
-    /// `LOC+172`, without which the interchange parses but fails AHB validation.
-    fn outbox(
-        data: &StoerungsmeldungData,
-        pid: u32,
-        receiver: &MarktpartnerCode,
-        message_ref: &MessageRef,
-        status_code: Option<&str>,
-    ) -> PendingOutbox {
-        PendingOutbox::typed(
-            receiver.as_str(),
-            &mako_engine::payload::InsrptPayload {
-                pid,
-                melo: data.melo_id.as_str().to_owned(),
-                // The side this deployment is on sends: a multi-role
-                // deployment has no other way to tell which own MP-ID it is.
-                sender: Some(
-                    match data.seite {
-                        Seite::Melder => &data.melder_mp_id,
-                        Seite::Msb => &data.msb_mp_id,
-                    }
-                    .as_str()
-                    .to_owned(),
-                ),
-                receiver: Some(receiver.as_str().to_owned()),
-                document_date: Some(data.document_date.clone()),
-                message_ref: Some(message_ref.as_str().to_owned()),
-                status_code: status_code.map(str::to_owned),
-                ..Default::default()
-            },
-        )
-    }
-}
-
 impl Workflow for WimInsrptWorkflow {
     type State = StoerungsmeldungState;
     type Event = StoerungsmeldungEvent;
@@ -615,9 +665,11 @@ impl Workflow for WimInsrptWorkflow {
                 StoerungsmeldungState::StoerungsmeldungEmpfangen(d.clone())
             }
             StoerungsmeldungEvent::AntwortGesendet {
-                pruefidentifikator, ..
+                pruefidentifikator,
+                message_ref,
             } => match state {
                 StoerungsmeldungState::StoerungsmeldungEmpfangen(mut d) => {
+                    d.confirmation = Some(message_ref.clone());
                     if pruefidentifikator.as_u32() == 23_004 {
                         if d.sparte == Sparte::Strom {
                             d.weiterleitung_offen.push(23_011);
@@ -632,13 +684,15 @@ impl Workflow for WimInsrptWorkflow {
             StoerungsmeldungEvent::AntwortErhalten {
                 pruefidentifikator,
                 is_confirmation,
+                message_ref,
                 ..
             } => match state {
-                StoerungsmeldungState::StoerungsmeldungGesendet(d)
-                | StoerungsmeldungState::Bestaetigt(d) => {
+                StoerungsmeldungState::StoerungsmeldungGesendet(mut d)
+                | StoerungsmeldungState::Bestaetigt(mut d) => {
                     if pruefidentifikator.as_u32() == INSRPT_ERGEBNIS_PID {
                         StoerungsmeldungState::Ergebnisbericht(d)
                     } else if *is_confirmation {
+                        d.confirmation = Some(message_ref.clone());
                         StoerungsmeldungState::Bestaetigt(d)
                     } else {
                         StoerungsmeldungState::Abgelehnt(d)
@@ -656,27 +710,25 @@ impl Workflow for WimInsrptWorkflow {
                 }
                 other => other,
             },
-            // Accompanying messages decide nothing, but an outbound one
-            // discharges the Weiterleitung the window tracks.
-            StoerungsmeldungEvent::Informationsmeldung {
-                pruefidentifikator,
-                outbound: true,
-                ..
-            } => {
-                let pid = pruefidentifikator.as_u32();
-                match state {
-                    StoerungsmeldungState::Bestaetigt(mut d) => {
-                        d.weiterleitung_offen.retain(|p| *p != pid);
-                        StoerungsmeldungState::Bestaetigt(d)
-                    }
-                    StoerungsmeldungState::Ergebnisbericht(mut d) => {
-                        d.weiterleitung_offen.retain(|p| *p != pid);
-                        StoerungsmeldungState::Ergebnisbericht(d)
-                    }
-                    other => other,
+            StoerungsmeldungEvent::NoticeIssued(notice) => {
+                let mut state = state;
+                if let StoerungsmeldungState::Bestaetigt(data)
+                | StoerungsmeldungState::Ergebnisbericht(data) = &mut state
+                {
+                    data.weiterleitung_offen
+                        .retain(|pid| *pid != notice.pid.as_u32());
+                    data.notices.push(notice.clone());
                 }
+                state
             }
-            StoerungsmeldungEvent::Informationsmeldung { .. } => state,
+            StoerungsmeldungEvent::Informationsmeldung {
+                pruefidentifikator, ..
+            } => match state {
+                StoerungsmeldungState::New | StoerungsmeldungState::Information(_) => {
+                    StoerungsmeldungState::Information(*pruefidentifikator)
+                }
+                other => other,
+            },
             // `handle` records a lapse only for a window that was open, which
             // the Weiterleitung can be after the Use-Case ended.
             StoerungsmeldungEvent::DeadlineExpired { label, .. } => match state {
@@ -698,36 +750,30 @@ impl Workflow for WimInsrptWorkflow {
         let lapsed = state;
         let state = state.offen();
         match command {
-            StoerungsmeldungCommand::SendStoerungsmeldung {
-                pid,
-                msb_mp_id,
-                melo_id,
-                sparte,
-                document_date,
-                message_ref,
-            } => {
+            StoerungsmeldungCommand::Open { report, sparte } => {
                 if !matches!(state, StoerungsmeldungState::New) {
                     return Err(WorkflowError::invalid_state("New", state.label()));
                 }
-                if !INSRPT_ANFRAGE_PIDS.contains(&pid.as_u32()) {
-                    return Err(WorkflowError::rejected(format!(
-                        "expected INSRPT PID 23001 for Störungsmeldung, got {pid}",
-                    )));
-                }
+                let outbox = report.issued(
+                    23001,
+                    &report.sender,
+                    &report.receiver,
+                    &report.location,
+                    None,
+                )?;
                 let data = StoerungsmeldungData {
                     seite: Seite::Melder,
-                    pruefidentifikator: pid,
-                    // The Melder is this deployment; the renderer fills its own
-                    // MP-ID from the party registry.
-                    melder_mp_id: MarktpartnerCode::new(""),
-                    msb_mp_id: msb_mp_id.clone(),
-                    melo_id,
+                    pruefidentifikator: Pruefidentifikator::const_new(23001),
+                    melder_mp_id: MarktpartnerCode::new(report.sender),
+                    msb_mp_id: MarktpartnerCode::new(report.receiver),
+                    melo_id: MeLo::new(report.location),
                     sparte,
-                    document_date,
-                    message_ref: message_ref.clone(),
-                    weiterleitung_offen: Vec::new(),
+                    document_date: String::new(),
+                    message_ref: report.document,
+                    confirmation: None,
+                    notices: Vec::new(),
+                    weiterleitung_offen: vec![],
                 };
-                let outbox = Self::outbox(&data, pid.as_u32(), &msb_mp_id, &message_ref, None);
                 Ok(WorkflowOutput::with_outbox(
                     vec![StoerungsmeldungEvent::StoerungsmeldungGesendet(Box::new(
                         data,
@@ -735,7 +781,6 @@ impl Workflow for WimInsrptWorkflow {
                     vec![outbox],
                 ))
             }
-
             StoerungsmeldungCommand::ReceiveStoerungsmeldung {
                 pid,
                 melder_mp_id,
@@ -764,6 +809,8 @@ impl Workflow for WimInsrptWorkflow {
                     sparte,
                     document_date,
                     message_ref,
+                    confirmation: None,
+                    notices: Vec::new(),
                     weiterleitung_offen: Vec::new(),
                 };
                 Ok(WorkflowOutput::with_outbox_and_deadlines(
@@ -780,9 +827,7 @@ impl Workflow for WimInsrptWorkflow {
             }
 
             StoerungsmeldungCommand::DispatchAntwort {
-                pid,
-                status_code,
-                message_ref,
+                report,
                 sent_at,
                 messtechnik,
             } => {
@@ -792,18 +837,18 @@ impl Workflow for WimInsrptWorkflow {
                         state.label(),
                     ));
                 };
-                if !INSRPT_ENTSCHEIDUNGS_PIDS.contains(&pid.as_u32()) {
-                    return Err(WorkflowError::rejected(format!(
-                        "the Störungsmeldung is answered with INSRPT 23003 or 23004, got {pid}",
-                    )));
+                if !INSRPT_ENTSCHEIDUNGS_PIDS.contains(&report.pid) {
+                    return Err(WorkflowError::rejected("expected inspection decision"));
                 }
-                let outbox = Self::outbox(
-                    data,
-                    pid.as_u32(),
-                    &data.melder_mp_id,
-                    &message_ref,
-                    status_code.as_deref(),
-                );
+                let pid = Pruefidentifikator::new(report.pid).map_err(WorkflowError::rejected)?;
+                let outbox = report.issued(
+                    report.pid,
+                    data.msb_mp_id.as_str(),
+                    data.melder_mp_id.as_str(),
+                    data.melo_id.as_str(),
+                    Some(data.message_ref.as_str()),
+                )?;
+                let message_ref = report.document;
                 let events = vec![StoerungsmeldungEvent::AntwortGesendet {
                     pruefidentifikator: pid,
                     message_ref,
@@ -835,67 +880,111 @@ impl Workflow for WimInsrptWorkflow {
                 }
             }
 
-            StoerungsmeldungCommand::DispatchErgebnisbericht {
-                message_ref,
-                status_code,
-            } => {
+            StoerungsmeldungCommand::DispatchErgebnisbericht { report } => {
                 let StoerungsmeldungState::Bestaetigt(data) = state else {
                     return Err(WorkflowError::invalid_state("Bestaetigt", state.label()));
                 };
                 if data.seite != Seite::Msb {
                     return Err(WorkflowError::rejected(
-                        "only the MSB sends the Ergebnisbericht; this stream is the Melder's",
+                        "only the MSB issues an inspection result",
                     ));
                 }
-                let outbox = Self::outbox(
-                    data,
-                    INSRPT_ERGEBNIS_PID,
-                    &data.melder_mp_id,
-                    &message_ref,
-                    status_code.as_deref(),
-                );
+                let original = data.confirmation.as_ref().ok_or_else(|| {
+                    WorkflowError::rejected("result requires the confirmed inspection DOC")
+                })?;
+                let outbox = report.issued(
+                    23008,
+                    data.msb_mp_id.as_str(),
+                    data.melder_mp_id.as_str(),
+                    data.melo_id.as_str(),
+                    Some(original.as_str()),
+                )?;
+                let message_ref = report.document;
                 Ok(WorkflowOutput::with_outbox(
                     vec![StoerungsmeldungEvent::ErgebnisberichtGesendet { message_ref }],
                     vec![outbox],
                 ))
             }
 
-            StoerungsmeldungCommand::DispatchInformationsmeldung {
-                pid,
-                receiver,
-                message_ref,
-                status_code,
-            } => {
-                let Some(data) = state.data() else {
-                    return Err(WorkflowError::invalid_state(
-                        "an open Störungsmeldung",
-                        state.label(),
-                    ));
+            StoerungsmeldungCommand::DispatchInformationsmeldung { report } => {
+                let pid = report.pid;
+                let data = match (pid, state) {
+                    (
+                        23005 | 23011,
+                        StoerungsmeldungState::Bestaetigt(data)
+                        | StoerungsmeldungState::Ergebnisbericht(data),
+                    )
+                    | (23009 | 23012, StoerungsmeldungState::Ergebnisbericht(data)) => data,
+                    _ => {
+                        return Err(WorkflowError::rejected(
+                            "this inspection stage cannot issue the requested notification",
+                        ));
+                    }
                 };
-                if !INSRPT_INFORMATIONS_PIDS.contains(&pid.as_u32()) {
-                    return Err(WorkflowError::rejected(format!(
-                        "PID {pid} is not an INSRPT Informationsmeldung",
-                    )));
-                }
-                if data.seite != Seite::Msb {
+                if data.seite != Seite::Msb
+                    || (matches!(pid, 23011 | 23012) && data.sparte != Sparte::Strom)
+                {
                     return Err(WorkflowError::rejected(
-                        "only the MSB sends an Informationsmeldung; this stream is the Melder's",
+                        "this party or market cannot issue the inspection notification",
                     ));
                 }
-                let outbox = Self::outbox(
-                    data,
-                    pid.as_u32(),
-                    &receiver,
-                    &message_ref,
-                    status_code.as_deref(),
-                );
+                if report
+                    .affected_meter
+                    .as_deref()
+                    .is_some_and(|m| m != data.melo_id.as_str())
+                {
+                    return Err(WorkflowError::rejected(
+                        "the notice names another affected Messlokation",
+                    ));
+                }
+                let location = if matches!(pid, 23005 | 23009) {
+                    data.melo_id.as_str()
+                } else {
+                    report.location.as_str()
+                };
+                let notices = || {
+                    data.notices.iter().filter(|n| {
+                        n.receiver.as_str() == report.receiver && n.location == location
+                    })
+                };
+                if notices().any(|n| {
+                    n.document == report.document
+                        || (n.pid.as_u32() == pid && n.original == report.original)
+                }) {
+                    return Err(WorkflowError::rejected(
+                        "notification already issued for this recipient and location",
+                    ));
+                }
+                let original = match pid {
+                    23009 | 23012 => {
+                        let prior = if pid == 23009 { 23005 } else { 23011 };
+                        let predecessor = notices().find(|notice| {
+                            notice.pid.as_u32() == prior && notice.affected_meter==report.affected_meter
+                                && Some(notice.document.as_str()) == report.original.as_deref()
+                        }).ok_or_else(|| WorkflowError::rejected(
+                            "result does not name this recipient's original inspection notice",
+                        ))?;
+                        Some(predecessor.document.as_str())
+                    }
+                    _ => None,
+                };
+                let outbox = report.issued(
+                    pid,
+                    data.msb_mp_id.as_str(),
+                    &report.receiver,
+                    location,
+                    original,
+                )?;
+                let notice = IssuedInspectionNotice {
+                    pid: Pruefidentifikator::new(pid).map_err(WorkflowError::rejected)?,
+                    receiver: MarktpartnerCode::new(report.receiver),
+                    location: report.location,
+                    affected_meter: report.affected_meter,
+                    document: report.document,
+                    original: report.original,
+                };
                 Ok(WorkflowOutput::with_outbox(
-                    vec![StoerungsmeldungEvent::Informationsmeldung {
-                        pruefidentifikator: pid,
-                        counterparty: receiver,
-                        message_ref,
-                        outbound: true,
-                    }],
+                    vec![StoerungsmeldungEvent::NoticeIssued(notice)],
                     vec![outbox],
                 ))
             }
@@ -910,23 +999,27 @@ impl Workflow for WimInsrptWorkflow {
                         "PID {pid} is not a handled INSRPT response PID",
                     )));
                 }
-                if state.is_terminal() {
-                    return Ok(WorkflowOutput::events(vec![]));
-                }
-                // 23004 is the Bestätigung and 23008 the Ergebnisbericht that
-                // follows it. 23005/23009 are Informationsmeldungen the MSB
-                // sends alongside (Strom to the MSB of the Marktlokation, Gas to
-                // the NB) — they carry no decision, so reading one as a
-                // confirmation would close the process before the Störung is
-                // answered.
-                if INSRPT_INFORMATIONS_PIDS.contains(&pid.as_u32()) {
-                    return Ok(vec![StoerungsmeldungEvent::Informationsmeldung {
-                        pruefidentifikator: pid,
-                        counterparty: sender,
-                        message_ref,
-                        outbound: false,
-                    }]
-                    .into());
+                let expected = match state {
+                    StoerungsmeldungState::StoerungsmeldungGesendet(data)
+                        if INSRPT_ENTSCHEIDUNGS_PIDS.contains(&pid.as_u32()) =>
+                    {
+                        data
+                    }
+                    StoerungsmeldungState::Bestaetigt(data)
+                        if pid.as_u32() == INSRPT_ERGEBNIS_PID =>
+                    {
+                        data
+                    }
+                    _ => {
+                        return Err(WorkflowError::rejected(
+                            "the inspection has no open decision for this report",
+                        ));
+                    }
+                };
+                if expected.seite != Seite::Melder || expected.msb_mp_id != sender {
+                    return Err(WorkflowError::rejected(
+                        "inspection decision must come from the addressed MSB",
+                    ));
                 }
                 let is_confirmation = matches!(pid.as_u32(), 23_004 | INSRPT_ERGEBNIS_PID);
                 Ok(vec![StoerungsmeldungEvent::AntwortErhalten {
@@ -942,13 +1035,27 @@ impl Workflow for WimInsrptWorkflow {
                 pid,
                 sender,
                 message_ref,
-            } => Ok(vec![StoerungsmeldungEvent::Informationsmeldung {
-                pruefidentifikator: pid,
-                counterparty: sender,
-                message_ref,
-                outbound: false,
-            }]
-            .into()),
+            } => {
+                match (state, pid.as_u32()) {
+                    (StoerungsmeldungState::New, 23005 | 23011) => {}
+                    (StoerungsmeldungState::Information(previous), 23009)
+                        if previous.as_u32() == 23005 => {}
+                    (StoerungsmeldungState::Information(previous), 23012)
+                        if previous.as_u32() == 23011 => {}
+                    _ => {
+                        return Err(WorkflowError::rejected(
+                            "the inspection information does not follow its original notification",
+                        ));
+                    }
+                }
+                Ok(vec![StoerungsmeldungEvent::Informationsmeldung {
+                    pruefidentifikator: pid,
+                    counterparty: sender,
+                    message_ref,
+                    outbound: false,
+                }]
+                .into())
+            }
 
             StoerungsmeldungCommand::TimeoutExpired { deadline_id, label } => {
                 if !window_open(&label, lapsed) {
@@ -966,6 +1073,29 @@ mod tests {
 
     fn pid(n: u32) -> Pruefidentifikator {
         Pruefidentifikator::new(n).expect("valid PID")
+    }
+
+    fn reviewed(pid: u32, document: &str, original: &str) -> ReviewedInspection {
+        ReviewedInspection {
+            pid,
+            sender: "9900001000003".into(),
+            receiver: "9900001000001".into(),
+            location: "DE0001112223334445556667778889".into(),
+            affected_meter: None,
+            document: MessageRef::new(document),
+            original: Some(original.into()),
+            wire: "reviewed positions".into(),
+        }
+    }
+
+    fn opening() -> StoerungsmeldungCommand {
+        let mut report = reviewed(23001, "INS-1", "");
+        std::mem::swap(&mut report.sender, &mut report.receiver);
+        report.original = None;
+        StoerungsmeldungCommand::Open {
+            report,
+            sparte: Sparte::Strom,
+        }
     }
 
     fn now() -> OffsetDateTime {
@@ -1021,9 +1151,7 @@ mod tests {
             receive(Sparte::Strom, Messtechnik::KmeOhneRlm),
         );
         let antwort = |p: u32| StoerungsmeldungCommand::DispatchAntwort {
-            pid: pid(p),
-            status_code: None,
-            message_ref: MessageRef::new("INS-2"),
+            report: reviewed(p, "INS-2", "INS-1"),
             sent_at: now(),
             messtechnik: Messtechnik::KmeOhneRlm,
         };
@@ -1032,10 +1160,9 @@ mod tests {
         assert_eq!(bestaetigt.label(), "Bestaetigt");
         // The INSRPT reads back as its typed payload.
         use mako_engine::payload::OutboundPayload as _;
-        let typed = mako_engine::payload::InsrptPayload::from_payload(&out.outbox[0].payload)
+        let typed = mako_engine::payload::InspectionPayload::from_payload(&out.outbox[0].payload)
             .expect("an INSRPT payload");
-        assert_eq!(typed.pid, 23_004);
-        assert!(!typed.melo.is_empty());
+        assert_eq!(typed.0.nachricht, "reviewed positions");
         assert!(
             !bestaetigt.is_terminal(),
             "the Ergebnisbericht still follows"
@@ -1059,17 +1186,7 @@ mod tests {
     /// address it to.
     #[test]
     fn only_the_msb_side_sends_the_ergebnisbericht() {
-        let (gesendet, _) = run(
-            StoerungsmeldungState::default(),
-            StoerungsmeldungCommand::SendStoerungsmeldung {
-                pid: pid(23_001),
-                msb_mp_id: MarktpartnerCode::new("9900001000003"),
-                melo_id: MeLo::new("DE0001112223334445556667778889"),
-                sparte: Sparte::Strom,
-                document_date: "20260615".into(),
-                message_ref: MessageRef::new("INS-1"),
-            },
-        );
+        let (gesendet, _) = run(StoerungsmeldungState::default(), opening());
         let (bestaetigt, _) = run(
             gesendet,
             StoerungsmeldungCommand::ReceiveAntwort {
@@ -1083,8 +1200,7 @@ mod tests {
             WimInsrptWorkflow::handle(
                 &bestaetigt,
                 StoerungsmeldungCommand::DispatchErgebnisbericht {
-                    message_ref: MessageRef::new("INS-5"),
-                    status_code: None,
+                    report: reviewed(23008, "INS-5", "INS-2"),
                 },
             )
             .is_err()
@@ -1095,17 +1211,7 @@ mod tests {
     /// is the one that does.
     #[test]
     fn the_ergebnisbericht_closes_the_use_case_not_the_bestaetigung() {
-        let (state, _) = run(
-            StoerungsmeldungState::default(),
-            StoerungsmeldungCommand::SendStoerungsmeldung {
-                pid: pid(23_001),
-                msb_mp_id: MarktpartnerCode::new("9900001000003"),
-                melo_id: MeLo::new("DE0001112223334445556667778889"),
-                sparte: Sparte::Strom,
-                document_date: "20260615".into(),
-                message_ref: MessageRef::new("INS-1"),
-            },
-        );
+        let (state, _) = run(StoerungsmeldungState::default(), opening());
         let recv = |p: u32| StoerungsmeldungCommand::ReceiveAntwort {
             pid: pid(p),
             sender: MarktpartnerCode::new("9900001000003"),
@@ -1132,9 +1238,7 @@ mod tests {
         let (bestaetigt, out) = run(
             empfangen,
             StoerungsmeldungCommand::DispatchAntwort {
-                pid: pid(23_004),
-                status_code: None,
-                message_ref: MessageRef::new("INS-2"),
+                report: reviewed(23_004, "INS-2", "INS-1"),
                 sent_at: now(),
                 messtechnik: Messtechnik::KmeOhneRlm,
             },
@@ -1153,10 +1257,10 @@ mod tests {
         let (nach_23011, _) = run(
             bestaetigt.clone(),
             StoerungsmeldungCommand::DispatchInformationsmeldung {
-                pid: pid(23_011),
-                receiver: MarktpartnerCode::new("9900001000001"),
-                message_ref: MessageRef::new("INS-6"),
-                status_code: None,
+                report: ReviewedInspection {
+                    original: None,
+                    ..reviewed(23011, "INS-6", "")
+                },
             },
         );
         assert_eq!(
@@ -1169,8 +1273,7 @@ mod tests {
         let (ergebnis, _) = run(
             nach_23011,
             StoerungsmeldungCommand::DispatchErgebnisbericht {
-                message_ref: MessageRef::new("INS-7"),
-                status_code: None,
+                report: reviewed(23008, "INS-7", "INS-2"),
             },
         );
         assert!(ergebnis.is_terminal());
@@ -1190,9 +1293,7 @@ mod tests {
         let (_, out) = run(
             empfangen,
             StoerungsmeldungCommand::DispatchAntwort {
-                pid: pid(23_004),
-                status_code: None,
-                message_ref: MessageRef::new("INS-2"),
+                report: reviewed(23_004, "INS-2", "INS-1"),
                 sent_at: now(),
                 messtechnik: Messtechnik::KmeOhneRlm,
             },
@@ -1213,15 +1314,17 @@ mod tests {
             receive(Sparte::Gas, Messtechnik::KmeOhneRlm),
         );
         for p in INSRPT_INFORMATIONS_PIDS {
-            let (after, _) = run(
-                empfangen.clone(),
-                StoerungsmeldungCommand::ReceiveAntwort {
-                    pid: pid(*p),
-                    sender: MarktpartnerCode::new("9900001000003"),
-                    message_ref: MessageRef::new("INS-4"),
-                },
+            assert!(
+                WimInsrptWorkflow::handle(
+                    &empfangen,
+                    StoerungsmeldungCommand::ReceiveAntwort {
+                        pid: pid(*p),
+                        sender: MarktpartnerCode::new("9900001000003"),
+                        message_ref: MessageRef::new("INS-4"),
+                    }
+                )
+                .is_err()
             );
-            assert_eq!(after.label(), "StoerungsmeldungEmpfangen", "PID {p}");
         }
     }
 

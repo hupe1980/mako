@@ -117,6 +117,7 @@ impl MockLfn {
             .process
             .run(
                 LfAnmeldungCommand::InitiateAnmeldung {
+                    vorgangsnummer: "SUPPLIER-TX".to_owned(),
                     // `SG4 STS+7` is Muss on the 55004.
                     transaktionsgrund_ergaenzung: Some("ZW4".to_owned()),
                     tranchengroesse: None,

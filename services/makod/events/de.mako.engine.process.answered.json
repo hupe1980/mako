@@ -1,8 +1,6 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ProcessAnsweredData",
-  "description": "E_0233 decision received by the gMSB while the LF/NB notices remain due.",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "pid": {
       "type": "integer",
@@ -34,7 +32,6 @@
       "type": "string"
     }
   },
-  "additionalProperties": false,
   "required": [
     "pid",
     "melo_id",
@@ -46,5 +43,8 @@
     "antwortcode",
     "codeliste"
   ],
+  "description": "E_0233 decision received by the gMSB while the LF/NB notices remain due.",
+  "title": "ProcessAnsweredData",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.engine.process.answered.json"
 }

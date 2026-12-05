@@ -162,7 +162,7 @@ pub struct SubmitCommandParams {
     /// | `geli.lieferbeginn.anmelden` | `malo_id` (gas), `process_date` (YYYYMMDD), `transaktionsgrund`, `bilanzkreis`, `abrechnungsintervall_monate`, `haushaltskunde`, `netznutzungsvertrag`, `netznutzung_zahler`, `gemeinderabatt_prozent`, `kunde`, `ablesekarte` — `mako_markt::commands::GeliLieferbeginnAnmelden`, no other key |
     /// | `geli.lieferende.anmelden` | `malo_id` (gas), `process_date` (YYYYMMDD), `transaktionsgrund` — `mako_markt::commands::GeliLieferendeAnmelden`, no other key |
     /// | `geli.kuendigung.anmelden` | `malo_id` (gas), `process_date` (YYYYMMDD), `lfa_mp_id` (the Altlieferant) — `mako_markt::commands::GeliKuendigungAnmelden`, no other key |
-    /// | `geli.stammdaten-aenderung.beantworten` | `malo_id` (gas), `antwort_code` (a code of the Antwort column's Codeliste — `E15` on a 44115) — `mako_markt::commands::GeliStammdatenAenderungBeantworten`, no other key |
+    /// | `geli.stammdaten-aenderung.beantworten` | `process_id`, `antwort_code` (a code of the Antwort column's Codeliste — `E15` on a 44115) — `mako_markt::commands::GeliStammdatenAenderungBeantworten`, no other key |
     /// | `geli.stammdaten-aenderung.senden` | `malo_id` (gas), `pid` (44112, 44123, 44175, 44109 or 44120), `empfaenger_mp_id`, `aenderungsdatum` / `vertragsbeginn` (YYYYMMDD), `gruppen` (the changed groups on a 44112 / 44109, none otherwise); on a 44109 the LF's `abrechnungsintervall_monate`, `haushaltskunde`, `kunde`, on a 44120 its `bilanzkreis` — `mako_markt::commands::GeliStammdatenAenderungSenden`, no other key |
     /// | `wim.geraetewechsel.beauftragen` | `melo_id`, `process_date` (YYYYMMDD), `receiver_mp_id` |
     /// | `mabis.abrechnung.einleiten` | `bilanzierungsgebiet`, `abrechnungszeitraum_von`, `abrechnungszeitraum_bis` |
@@ -186,7 +186,7 @@ pub struct SubmitCommandParams {
 pub struct EinrichtungVorschlagParams {
     /// The setup interview's answers; every question is optional and an
     /// unanswered one is a gap in the proposal.
-    pub antworten: mako_service::einrichtung::Antworten,
+    pub antworten: mako_service::setup::Antworten,
 }
 
 /// Parameters for `rehearse_command`.
@@ -297,6 +297,9 @@ pub struct DeadLetter {
     pub rejected_at: Option<String>,
     /// The rejection category.
     pub reason_label: String,
+    /// Stable dispatch refusal code, when supplied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<String>,
     /// What went wrong, in the engine's words.
     pub reason_detail: String,
 }
@@ -323,6 +326,7 @@ impl DeadLetters {
                 .map(|r| DeadLetter {
                     rejected_at: rfc3339(r.rejected_at),
                     reason_label: r.reason_label,
+                    reason_code: r.reason_code,
                     reason_detail: r.reason_detail,
                 })
                 .collect(),
@@ -1306,7 +1310,7 @@ impl MakodMcpHandler {
     #[tool(
         description = "The deployment's readiness checklist: every daemon named under [[einrichtung.dienst]] asked for its configuration findings, folded with makod's own into one item per area (identities, certificates, Bilanzierung, access, reachability, format coverage, configuration), each green, amber, red or unknown with the findings that colour it — path, reference and source. An unreachable daemon is unknown, not failing; an answer that is not a report is kept verbatim in `berichte`. Read-only.",
         annotations(read_only_hint = true, open_world_hint = false),
-        output_schema = rmcp::handler::server::tool::schema_for_output::<mako_service::einrichtung::Checkliste>()
+        output_schema = rmcp::handler::server::tool::schema_for_output::<mako_service::setup::Checkliste>()
     )]
     #[instrument(skip(self, parts))]
     async fn einrichtung_checkliste(
@@ -1317,7 +1321,7 @@ impl MakodMcpHandler {
     ) -> Result<CallToolResult, McpError> {
         self.require_einrichtung(&parts)?;
         let e = &self.state.einrichtung;
-        let andere = mako_service::einrichtung::abfragen(&e.http, &e.dienste).await;
+        let andere = mako_service::setup::abfragen(&e.http, &e.dienste).await;
         serde_json::to_value(crate::api::einrichtung_api::deployment(
             &e.aktuell(),
             andere,
@@ -1331,7 +1335,7 @@ impl MakodMcpHandler {
     #[tool(
         description = "Propose the configuration a deployment's setup answers describe: one file per daemon (makod.toml, processd.toml), each line marked against what the daemons report as loaded (gleich, neu, weg) and naming the rule or document it satisfies, every unanswered fact a `# FEHLT:` gap, every refused answer (a Gas Rolle under a 99… BDEW-Codenummer, key material instead of a path) in `abgelehnt` with its rule, and `vorbelegt` — the answers the loaded configuration already gives. Holds no secret: certificates and keys are named by path. Read-only; nothing is written to any server.",
         annotations(read_only_hint = true, open_world_hint = false),
-        output_schema = rmcp::handler::server::tool::schema_for_output::<mako_service::einrichtung::Vorschlag>()
+        output_schema = rmcp::handler::server::tool::schema_for_output::<mako_service::setup::Vorschlag>()
     )]
     #[instrument(skip(self, p, parts))]
     async fn einrichtung_vorschlag(
@@ -1343,14 +1347,11 @@ impl MakodMcpHandler {
     ) -> Result<CallToolResult, McpError> {
         self.require_einrichtung(&parts)?;
         let e = &self.state.einrichtung;
-        let andere = mako_service::einrichtung::abfragen(&e.http, &e.dienste).await;
+        let andere = mako_service::setup::abfragen(&e.http, &e.dienste).await;
         let berichte = crate::api::einrichtung_api::berichte(&e.aktuell(), andere);
-        serde_json::to_value(mako_service::einrichtung::vorschlag(
-            &p.antworten,
-            &berichte,
-        ))
-        .map(CallToolResult::structured)
-        .map_err(|err| McpError::internal_error(err.to_string(), None))
+        serde_json::to_value(mako_service::setup::vorschlag(&p.antworten, &berichte))
+            .map(CallToolResult::structured)
+            .map_err(|err| McpError::internal_error(err.to_string(), None))
     }
 
     /// Look up the MaKo processes a business key names.
@@ -2096,7 +2097,7 @@ impl MakodMcpHandler {
     }
     #[prompt(
         name = "msb-preisanfrage",
-        description = "Guided workflow: MSB Preisanfrage (REQOTE/QUOTES PIDs 35001/15001) and PRICAT 27003 dispatch"
+        description = "Request and answer an equipment takeover quotation (REQOTE 35001 / QUOTES 15001)"
     )]
     async fn msb_preisanfrage_prompt(&self) -> Vec<PromptMessage> {
         vec![
@@ -2107,19 +2108,11 @@ impl MakodMcpHandler {
             PromptMessage::new_text(
                 Role::Assistant,
                 format!(
-                    "**MSB Preisanfrage (WiM Strom BK6-24-174)**\n\n\
-                 The nMSB (new MSB) requests a price quote from the aMSB (existing MSB) before initiating a WiM-Wechsel.\n\n\
-                 **Step 1 — The aMSB receives the inbound REQOTE (PID 35001) via AS4:**\n\
-                 The AS4 inbound layer handles this automatically. The `wim-preisanfrage` workflow\n\
-                 is spawned by `makod` when the REQOTE arrives. No ERP command needed.\n\n\
-                 **Step 2 — the aMSB responds with QUOTES (PID 15001):**\n{frist}\n\
-                 The Preisliste is stored in `marktd` as a `PreisblattMessung` record.\n\
-                 Check: `get_partner` for the aMSB MP-ID to verify AS4 connectivity.\n\n\
-                 **Step 3 — Verify process state:**\n\
-                 Call `get_process` with the `melo_id` to check if the Preisanfrage process\n\
-                 is active and what deadlines are pending.\n\n\
-                 **Step 4 — Initiate WiM-Wechsel after price agreement:**\n\
-                 `submit_command` with command: \"wim.geraetewechsel.beauftragen\"",
+                    "The incoming MSB sends REQOTE 35001 with `wim.preisanfrage.anfragen` for the commissioned MeLo.\n\n\
+                     The incumbent receives a request with its own process ID and answer window. {frist}\n\n\
+                     Prepare QUOTES 15001 with the request document number in header RFF+AAV and the requested delivery point. \
+                     Review the complete message in the Desk, or supply it in `nachricht` on `wim.preisanfrage.angebot-senden` with that process ID and location. \
+                     Use `get_process` with the process ID to inspect the outcome.",
                     frist = render_fristen(&[35_001])
                 ),
             ),
@@ -2561,7 +2554,7 @@ fn next_steps_hint(command: &str) -> String {
         "geli.lieferbeginn.anmelden" => ("Anmeldung sent to the GNB.", &[44_001]),
         "geli.lieferende.anmelden" => ("Abmeldung sent to the GNB.", &[44_004]),
         "geli.stornierung.initiieren" => {
-            return "Stornierung (UTILMD 44022) sent. The GNB answers with UTILMD 44023 \
+            return "Stornierung (UTILMD 44022) sent. The original recipient answers with UTILMD 44023 \
                     (Bestätigung) or 44024 (Ablehnung); no answer Frist is catalogued for \
                     44022."
                 .to_owned();
@@ -3348,6 +3341,7 @@ mod tool_inventory_tests {
             .map(|i| mako_engine::store_slatedb::DeadLetterRecord {
                 rejected_at: format!("2026-11-07T10:{i:02}:00Z"),
                 reason_label: "permanent".to_owned(),
+                reason_code: None,
                 reason_detail: format!("record {i}"),
             })
             .collect();

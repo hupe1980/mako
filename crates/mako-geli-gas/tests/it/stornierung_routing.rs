@@ -12,7 +12,7 @@
 //! meant from `RFF+ACW`. So:
 //!
 //!   - any deployment holding `Nb`: 44022 → `geli-gas-stornierung` (it receives the Anfrage)
-//!   - any deployment holding `Lf`: 44023/44024 → `geli-gas-stornierung-lf` (it receives the answer)
+//!   - any deployment holding `Lf`: 44023/44024 → `geli-gas-lf-anmeldung` (it receives the answer)
 //!   - the two sets are disjoint, so a combined deployment registers both
 //!
 //! The `Msb` role adds nothing: a combined `Nb + Msb` deployment — the common
@@ -71,7 +71,7 @@ fn all_roles_registers_both_sides_of_the_stornierung() {
     for pid in [44023_u32, 44024] {
         assert_eq!(
             router.route(pid),
-            Some("geli-gas-stornierung-lf"),
+            Some("geli-gas-lf-anmeldung"),
             "PID {pid}: an all-roles deployment holds Lf, so it receives the answers",
         );
     }
@@ -195,8 +195,8 @@ fn nb_stornierung_routing_has_one_owner() {
     );
 }
 
-/// `Lf`-only deployment — GeliGasModule registers 44023/44024 as `geli-gas-stornierung-lf`.
-/// PID 44022 is ERP-initiated outbound and must NOT be registered for inbound routing.
+/// `Lf`-only deployment — GeliGasModule registers 44023/44024 as `geli-gas-lf-anmeldung`.
+/// The Altlieferant also receives 44022 for its original Kündigung.
 #[test]
 fn lf_only_registers_antwort_pids_as_stornierung_lf() {
     let lf = DeploymentRoles::lf();
@@ -207,16 +207,11 @@ fn lf_only_registers_antwort_pids_as_stornierung_lf() {
     for pid in [44023_u32, 44024] {
         assert_eq!(
             router.route(pid),
-            Some("geli-gas-stornierung-lf"),
-            "PID {pid}: Lf-only deployment must route to geli-gas-stornierung-lf",
+            Some("geli-gas-lf-anmeldung"),
+            "PID {pid}: Lf-only deployment must route to geli-gas-lf-anmeldung",
         );
     }
-    // 44022 is outbound-only from LF perspective — must NOT be registered for inbound routing
-    assert!(
-        router.route(44022).is_none(),
-        "PID 44022: must NOT be registered for inbound routing in Lf-only deployment \
-         (it is ERP-initiated outbound; 44022 is only registered on GNB/Nb-only side)",
-    );
+    assert_eq!(router.route(44022), Some("geli-gas-stornierung"));
 }
 
 /// `Nb + Lf` combined deployment — both GNB-side and LF-side workflows active.
@@ -241,8 +236,8 @@ fn nb_lf_combined_registers_both_workflows_without_conflict() {
     for pid in [44023_u32, 44024] {
         assert_eq!(
             router.route(pid),
-            Some("geli-gas-stornierung-lf"),
-            "PID {pid}: Nb+Lf combined deployment must route to geli-gas-stornierung-lf (LF-side)",
+            Some("geli-gas-lf-anmeldung"),
+            "PID {pid}: Nb+Lf combined deployment must route to geli-gas-lf-anmeldung (LF-side)",
         );
     }
 }
@@ -262,14 +257,11 @@ fn lf_msb_combined_registers_the_lf_side_only() {
     for pid in [44023_u32, 44024] {
         assert_eq!(
             router.route(pid),
-            Some("geli-gas-stornierung-lf"),
+            Some("geli-gas-lf-anmeldung"),
             "PID {pid}: the Lf side receives the GNB's answer",
         );
     }
-    assert!(
-        router.route(44022).is_none(),
-        "without the Nb role nothing receives an Anfrage nach Stornierung",
-    );
+    assert_eq!(router.route(44022), Some("geli-gas-stornierung"));
 }
 
 /// A deployment that is only a gMSB routes the one ORDERS it owes an answer

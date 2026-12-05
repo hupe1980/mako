@@ -13,9 +13,9 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use mako_service::befund::{self, Befund, Bereich};
-use mako_service::einrichtung::{Dienst, Einrichtung, Partei};
+use mako_service::findings::{self, Befund, Bereich};
 use mako_service::policy::{Origin, PolicyClass, PolicyEntry, PolicyReport};
+use mako_service::setup::{Dienst, Einrichtung, Partei};
 
 use crate::config::{As4Config, MakodPolicy, PartyConfig};
 use crate::deployment::Rolle;
@@ -113,7 +113,7 @@ pub fn pruefe(e: &Eingabe<'_>) -> Pruefung {
     let fenster = e
         .as4
         .zertifikat_warnfenster_tage
-        .unwrap_or(befund::ZERTIFIKAT_WARNFENSTER_TAGE);
+        .unwrap_or(findings::ZERTIFIKAT_WARNFENSTER_TAGE);
     befunde.extend(zertifikat_befunde(e.as4, e.parties, e.jetzt, fenster));
     befunde.extend(de0004_befunde(e.as4));
     befunde.extend(as4_regel_befunde(e.as4));
@@ -124,6 +124,7 @@ pub fn pruefe(e: &Eingabe<'_>) -> Pruefung {
     Pruefung {
         einrichtung: Einrichtung::neu(
             DIENST,
+            env!("CARGO_PKG_VERSION"),
             befunde,
             policy_bericht(e.policy, e.tenant, &rollen, e.posture),
             parteien(e.parties),
@@ -432,7 +433,7 @@ pub fn zertifikat_befunde(
 ) -> Vec<Befund> {
     zertifikate(as4, parties)
         .into_iter()
-        .filter_map(|z| befund::zertifikat_ablauf(&z.pfad, &z.was, z.gueltig_bis, jetzt, fenster))
+        .filter_map(|z| findings::zertifikat_ablauf(&z.pfad, &z.was, z.gueltig_bis, jetzt, fenster))
         .collect()
 }
 
@@ -831,7 +832,7 @@ mod tests {
         assert_eq!(befunde[0].pfad, "as4.partner[0].encryption_cert_pem_file");
         assert!(befunde[0].ist_blockiert());
         assert_eq!(befunde[1].pfad, "as4.partner[0].signing_cert_pem_files[0]");
-        assert_eq!(befunde[1].schwere, befund::Schwere::Warnung);
+        assert_eq!(befunde[1].schwere, findings::Schwere::Warnung);
         let datum = (jetzt + time::Duration::days(10)).date().to_string();
         assert!(befunde[1].text.contains(&datum), "{}", befunde[1].text);
         // A narrower window leaves the ten-day certificate unflagged.
@@ -895,7 +896,7 @@ mod tests {
         let befunde = de0004_befunde(&as4);
         assert_eq!(befunde.len(), 1, "{befunde:?}");
         assert_eq!(befunde[0].pfad, "as4.partner[1].de0004_ausnahme");
-        assert_eq!(befunde[0].schwere, befund::Schwere::Warnung);
+        assert_eq!(befunde[0].schwere, findings::Schwere::Warnung);
         assert!(befunde[0].text.contains("9900001000005"));
     }
 
@@ -912,7 +913,7 @@ mod tests {
         let befunde = mit(Some(13));
         assert_eq!(befunde.len(), 1, "{befunde:?}");
         assert_eq!(befunde[0].pfad, "as4.zertifikat_warnfenster_tage");
-        assert_eq!(befunde[0].schwere, befund::Schwere::Blockiert);
+        assert_eq!(befunde[0].schwere, findings::Schwere::Blockiert);
         assert!(mit(Some(14)).is_empty());
         assert!(mit(None).is_empty());
         // The startup check runs it.

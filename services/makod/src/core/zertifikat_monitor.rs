@@ -19,8 +19,8 @@
 
 use std::sync::{Arc, RwLock};
 
-use mako_service::befund::{self, Befund};
-use mako_service::einrichtung::Einrichtung;
+use mako_service::findings::{self, Befund};
+use mako_service::setup::Einrichtung;
 
 use crate::config::{As4Config, PartyConfig};
 use crate::einrichtung::{Zertifikat, zertifikate};
@@ -44,7 +44,7 @@ impl ZertifikatMonitor {
         let monitor = Arc::new(Self {
             fenster: as4
                 .zertifikat_warnfenster_tage
-                .unwrap_or(befund::ZERTIFIKAT_WARNFENSTER_TAGE),
+                .unwrap_or(findings::ZERTIFIKAT_WARNFENSTER_TAGE),
             as4: as4.clone(),
             parties: parties.to_vec(),
             stand: RwLock::new(Vec::new()),
@@ -74,7 +74,7 @@ impl ZertifikatMonitor {
         self.zertifikate()
             .iter()
             .filter_map(|z| {
-                befund::zertifikat_ablauf(&z.pfad, &z.was, z.gueltig_bis, jetzt, self.fenster)
+                findings::zertifikat_ablauf(&z.pfad, &z.was, z.gueltig_bis, jetzt, self.fenster)
             })
             .collect()
     }
@@ -94,6 +94,7 @@ impl ZertifikatMonitor {
         befunde.extend(self.befunde(jetzt));
         Einrichtung::neu(
             &boot.dienst,
+            &boot.version,
             befunde,
             boot.policy.clone(),
             boot.parteien.clone(),
@@ -219,6 +220,7 @@ mod tests {
         let boot = time::OffsetDateTime::now_utc();
         let einrichtung = Einrichtung::neu(
             "makod",
+            env!("CARGO_PKG_VERSION"),
             monitor.befunde(boot),
             mako_service::policy::PolicyReport::new(),
             Vec::new(),
@@ -232,7 +234,7 @@ mod tests {
             jetzt.befunde[0].pfad,
             "as4.partner[0].signing_cert_pem_files[0]"
         );
-        assert_eq!(jetzt.befunde[0].schwere, befund::Schwere::Warnung);
+        assert_eq!(jetzt.befunde[0].schwere, findings::Schwere::Warnung);
 
         let metrik = monitor.prometheus(spaeter);
         assert!(
@@ -253,6 +255,7 @@ mod tests {
         let jetzt = time::OffsetDateTime::now_utc();
         let boot = Einrichtung::neu(
             "makod",
+            env!("CARGO_PKG_VERSION"),
             monitor.befunde(jetzt),
             mako_service::policy::PolicyReport::new(),
             Vec::new(),

@@ -21,7 +21,7 @@
 //! re-running the calculation.
 
 use crate::EuroAmount;
-use crate::rounding::RoundMoney;
+use billing::Rounding::HalfAwayFromZero;
 use rust_decimal::Decimal;
 
 use crate::error::BillingError;
@@ -56,7 +56,10 @@ fn ct_to_eur(ct: Decimal) -> Decimal {
 /// settlement's totals are the sum of the nets so formed, so the Summenteil
 /// and the positions agree to the cent.
 pub(crate) fn pos_net(qty: Decimal, unit_price_eur: Decimal) -> Decimal {
-    (qty.round_kfm(3) * unit_price_eur.round_kfm(6)).round_kfm(2)
+    HalfAwayFromZero.round(
+        HalfAwayFromZero.round(qty, 3) * HalfAwayFromZero.round(unit_price_eur, 6),
+        2,
+    )
 }
 
 fn kwh_pos_traced(
@@ -71,9 +74,9 @@ fn kwh_pos_traced(
     SettlementPosition {
         text: text.to_owned(),
         kind,
-        quantity: kwh.round_kfm(3),
+        quantity: HalfAwayFromZero.round(kwh, 3),
         unit: QuantityUnit::Kwh,
-        unit_price_eur: unit_price_eur.round_kfm(6),
+        unit_price_eur: HalfAwayFromZero.round(unit_price_eur, 6),
         net_eur: pos_net(kwh, unit_price_eur),
         spot_price_formula: None,
         artikel_id: None,
@@ -82,7 +85,7 @@ fn kwh_pos_traced(
             explanation: format!(
                 "{kwh:.3} kWh × {:.6} EUR/kWh = {:.5} EUR",
                 unit_price_eur,
-                gross_eur.round_kfm(5)
+                HalfAwayFromZero.round(gross_eur, 5)
             ),
             input_quantity: kwh,
             input_unit_price_eur: unit_price_eur,
@@ -107,9 +110,9 @@ fn monat_pos_traced(
     SettlementPosition {
         text: text.to_owned(),
         kind,
-        quantity: months.round_kfm(3),
+        quantity: HalfAwayFromZero.round(months, 3),
         unit: QuantityUnit::Monat,
-        unit_price_eur: unit_price_eur.round_kfm(6),
+        unit_price_eur: HalfAwayFromZero.round(unit_price_eur, 6),
         net_eur: pos_net(months, unit_price_eur),
         spot_price_formula: None,
         artikel_id: None,
@@ -118,7 +121,7 @@ fn monat_pos_traced(
             explanation: format!(
                 "{months} Monate × {:.6} EUR/Monat = {:.5} EUR",
                 unit_price_eur,
-                gross_eur.round_kfm(5)
+                HalfAwayFromZero.round(gross_eur, 5)
             ),
             input_quantity: months,
             input_unit_price_eur: unit_price_eur,
@@ -145,7 +148,7 @@ fn tag_pos_traced(
         kind,
         quantity: tage,
         unit: QuantityUnit::Tag,
-        unit_price_eur: unit_price_eur.round_kfm(6),
+        unit_price_eur: HalfAwayFromZero.round(unit_price_eur, 6),
         net_eur: pos_net(tage, unit_price_eur),
         spot_price_formula: None,
         artikel_id: None,
@@ -153,7 +156,7 @@ fn tag_pos_traced(
             explanation: format!(
                 "{tage} Tage × {:.6} EUR/Tag = {:.5} EUR",
                 unit_price_eur,
-                gross_eur.round_kfm(5)
+                HalfAwayFromZero.round(gross_eur, 5)
             ),
             input_quantity: tage,
             input_unit_price_eur: unit_price_eur,
@@ -472,16 +475,16 @@ fn push_netzumlagen(
                 positions.push(SettlementPosition {
                     text,
                     kind,
-                    quantity: menge_kwh.round_kfm(3),
+                    quantity: HalfAwayFromZero.round(menge_kwh, 3),
                     unit: QuantityUnit::Kwh,
-                    unit_price_eur: price_eur.round_kfm(6),
+                    unit_price_eur: HalfAwayFromZero.round(price_eur, 6),
                     net_eur,
                     spot_price_formula: None,
                     artikel_id: None,
                     trace: CalculationTrace {
                         explanation: format!(
                             "{menge_kwh:.3} kWh × {price_eur:.6} EUR/kWh = {:.5} EUR ({anteil})",
-                            (menge_kwh * price_eur).round_kfm(5),
+                            HalfAwayFromZero.round(menge_kwh * price_eur, 5),
                         ),
                         input_quantity: menge_kwh,
                         input_unit_price_eur: price_eur,
@@ -748,7 +751,7 @@ pub fn settle_nne(input: &NneInput) -> Result<SettlementResult, BillingError> {
             // year at 366/365 = 100.274 % of the price sheet's annual figure.
             let tage = Decimal::from(input.period.days());
             let anteil = input.period.jahresanteil();
-            let price_eur = (kap.entgelt_eur_per_kwh_h_a * anteil).round_kfm(6);
+            let price_eur = HalfAwayFromZero.round(kap.entgelt_eur_per_kwh_h_a * anteil, 6);
             let net_eur = pos_net(kap.bestellte_kapazitaet_kwh_h, price_eur);
             let stufe = kap
                 .druckstufe
@@ -757,7 +760,7 @@ pub fn settle_nne(input: &NneInput) -> Result<SettlementResult, BillingError> {
             let p = SettlementPosition {
                 text: format!("Kapazitätsentgelt Gas ({}{stufe})", kap.produkt.label()),
                 kind: BillingPositionKind::GasKapazitaetsentgelt,
-                quantity: kap.bestellte_kapazitaet_kwh_h.round_kfm(3),
+                quantity: HalfAwayFromZero.round(kap.bestellte_kapazitaet_kwh_h, 3),
                 unit: QuantityUnit::Kw,
                 unit_price_eur: price_eur,
                 net_eur,
@@ -882,8 +885,9 @@ pub fn settle_nne(input: &NneInput) -> Result<SettlementResult, BillingError> {
             for (jahr, tage) in input.period.tage_je_jahr() {
                 let jahrestage = Decimal::from(time::util::days_in_year(jahr));
                 let tage = Decimal::from(tage);
-                let rate_eur = -(*pauschale_eur_pro_jahr / jahrestage).round_kfm(6);
-                let credit_eur = -(*pauschale_eur_pro_jahr * tage / jahrestage).round_kfm(2);
+                let rate_eur = -HalfAwayFromZero.round(*pauschale_eur_pro_jahr / jahrestage, 6);
+                let credit_eur =
+                    -HalfAwayFromZero.round(*pauschale_eur_pro_jahr * tage / jahrestage, 2);
                 let c = SettlementPosition {
                     text: "§14a Modul 1 pauschale Reduzierung".to_owned(),
                     kind: BillingPositionKind::NneModul1Pauschale,
@@ -928,7 +932,7 @@ pub fn settle_nne(input: &NneInput) -> Result<SettlementResult, BillingError> {
         ArbeitspreisModell::Modul2ProzentualeReduzierung { basis, reduktion } => {
             let base_eur = ct_to_eur(basis.preis_ct_per_kwh);
             let factor = reduktion.get();
-            let reduced_eur = (base_eur * factor).round_kfm(6);
+            let reduced_eur = HalfAwayFromZero.round(base_eur * factor, 6);
             let gross = basis.menge_kwh * reduced_eur;
             let p = SettlementPosition {
                 text: format!(
@@ -936,7 +940,7 @@ pub fn settle_nne(input: &NneInput) -> Result<SettlementResult, BillingError> {
                     (Decimal::ONE - factor) * HUNDRED
                 ),
                 kind: BillingPositionKind::NneArbeitModul2,
-                quantity: basis.menge_kwh.round_kfm(3),
+                quantity: HalfAwayFromZero.round(basis.menge_kwh, 3),
                 unit: QuantityUnit::Kwh,
                 unit_price_eur: reduced_eur,
                 net_eur: pos_net(basis.menge_kwh, reduced_eur),
@@ -948,7 +952,7 @@ pub fn settle_nne(input: &NneInput) -> Result<SettlementResult, BillingError> {
                         basis.menge_kwh,
                         reduced_eur,
                         base_eur,
-                        gross.round_kfm(5)
+                        HalfAwayFromZero.round(gross, 5)
                     ),
                     input_quantity: basis.menge_kwh,
                     input_unit_price_eur: reduced_eur,
@@ -1039,7 +1043,7 @@ pub fn settle_nne(input: &NneInput) -> Result<SettlementResult, BillingError> {
                 }
                 (
                     lp.spitzenleistung_kw,
-                    lp.preis_eur_per_kw.round_kfm(6),
+                    HalfAwayFromZero.round(lp.preis_eur_per_kw, 6),
                     QuantityUnit::Kw,
                     "Jahreshöchstleistung × Jahresleistungspreis",
                     "unit price to 6 dp; net to the cent",
@@ -1064,7 +1068,7 @@ pub fn settle_nne(input: &NneInput) -> Result<SettlementResult, BillingError> {
                 }
                 (
                     lp.spitzenleistung_kw * monate,
-                    lp.preis_eur_per_kw.round_kfm(6),
+                    HalfAwayFromZero.round(lp.preis_eur_per_kw, 6),
                     QuantityUnit::Kw,
                     "Höchstleistung × Monate × Monatsleistungspreis",
                     "unit price to 6 dp; net to the cent",
@@ -1075,7 +1079,7 @@ pub fn settle_nne(input: &NneInput) -> Result<SettlementResult, BillingError> {
         let p = SettlementPosition {
             text: "Netznutzung Leistung".to_owned(),
             kind: BillingPositionKind::NneLeistung,
-            quantity: menge.round_kfm(3),
+            quantity: HalfAwayFromZero.round(menge, 3),
             unit: einheit,
             unit_price_eur: price_eur,
             net_eur,
@@ -1122,9 +1126,9 @@ pub fn settle_nne(input: &NneInput) -> Result<SettlementResult, BillingError> {
             let p = SettlementPosition {
                 text: "Blindmehrarbeit".to_owned(),
                 kind: BillingPositionKind::Blindmehrarbeit,
-                quantity: mehrarbeit.round_kfm(3),
+                quantity: HalfAwayFromZero.round(mehrarbeit, 3),
                 unit: QuantityUnit::Kvarh,
-                unit_price_eur: preis_eur.round_kfm(6),
+                unit_price_eur: HalfAwayFromZero.round(preis_eur, 6),
                 net_eur: pos_net(mehrarbeit, preis_eur),
                 spot_price_formula: None,
                 artikel_id: None,
@@ -1133,12 +1137,12 @@ pub fn settle_nne(input: &NneInput) -> Result<SettlementResult, BillingError> {
                         "{:.3} kvarh bezogen − {:.3} kvarh frei ({:.3} kWh × {}) \
                          = {:.3} kvarh × {:.6} EUR/kvarh = {:.5} EUR",
                         blind.blindarbeit_kvarh,
-                        (wirkarbeit_kwh * blind.freigrenze_anteil).round_kfm(3),
+                        HalfAwayFromZero.round(wirkarbeit_kwh * blind.freigrenze_anteil, 3),
                         wirkarbeit_kwh,
                         blind.freigrenze_anteil,
                         mehrarbeit,
                         preis_eur,
-                        gross.round_kfm(5)
+                        HalfAwayFromZero.round(gross, 5)
                     ),
                     input_quantity: mehrarbeit,
                     input_unit_price_eur: preis_eur,
@@ -1288,9 +1292,9 @@ pub fn settle_nne(input: &NneInput) -> Result<SettlementResult, BillingError> {
         let p = SettlementPosition {
             text: format!("Konzessionsabgabe{ka_klasse_note}"),
             kind: BillingPositionKind::Konzessionsabgabe,
-            quantity: ka_base_kwh.round_kfm(3),
+            quantity: HalfAwayFromZero.round(ka_base_kwh, 3),
             unit: QuantityUnit::Kwh,
-            unit_price_eur: ct_to_eur(ka_ct).round_kfm(6),
+            unit_price_eur: HalfAwayFromZero.round(ct_to_eur(ka_ct), 6),
             net_eur: pos_net(ka_base_kwh, ct_to_eur(ka_ct)),
             spot_price_formula: None,
             artikel_id: None,
@@ -1298,7 +1302,7 @@ pub fn settle_nne(input: &NneInput) -> Result<SettlementResult, BillingError> {
                 explanation: format!(
                     "{ka_base_kwh:.3} kWh × {:.6} EUR/kWh = {:.5} EUR{ka_klasse_note}",
                     ct_to_eur(ka_ct),
-                    (ka_base_kwh * ct_to_eur(ka_ct)).round_kfm(5),
+                    HalfAwayFromZero.round(ka_base_kwh * ct_to_eur(ka_ct), 5),
                 ),
                 input_quantity: ka_base_kwh,
                 input_unit_price_eur: ct_to_eur(ka_ct),
@@ -1370,9 +1374,9 @@ pub fn settle_nne(input: &NneInput) -> Result<SettlementResult, BillingError> {
         let p = SettlementPosition {
             text: label,
             kind: BillingPositionKind::NneArbeitSpotpreis,
-            quantity: interval.menge_kwh.round_kfm(3),
+            quantity: HalfAwayFromZero.round(interval.menge_kwh, 3),
             unit: QuantityUnit::Kwh,
-            unit_price_eur: rate_eur.round_kfm(6),
+            unit_price_eur: HalfAwayFromZero.round(rate_eur, 6),
             net_eur: net,
             spot_price_formula: Some(formula),
             artikel_id: None,
@@ -1471,7 +1475,8 @@ pub fn settle_nne(input: &NneInput) -> Result<SettlementResult, BillingError> {
             .map(|p| p.net_eur)
             .sum();
         // In cents, like every net ([`pos_net`]).
-        let reduction = -(nne_basis * (Decimal::ONE - v.vereinbarter_prozentsatz)).round_kfm(2);
+        let reduction =
+            -HalfAwayFromZero.round(nne_basis * (Decimal::ONE - v.vereinbarter_prozentsatz), 2);
         if !reduction.is_zero() {
             let art_label = match v.art {
                 crate::sect19::Sect19Art::AtypischeNetznutzung => "atypische Netznutzung",
@@ -1522,7 +1527,7 @@ pub fn settle_nne(input: &NneInput) -> Result<SettlementResult, BillingError> {
         }
     }
 
-    let total_eur = total.round_kfm(2);
+    let total_eur = HalfAwayFromZero.round(total, 2);
     ensure_representable_eur(total_eur)?;
 
     // Netznutzung is a sonstige Leistung: UStAE 13b.3a excludes it from §13b by
@@ -1601,7 +1606,7 @@ pub fn settle_mmm(input: &MmmInput) -> Result<SettlementResult, BillingError> {
     // MMM-Rechnung carries `[902] ∧ [937]` „keine Nachkommastelle" (INVOIC AHB
     // 1.0b, 31005–31008, S. 40). The difference is rounded once, kaufmännisch,
     // and priced from the rounded figure the invoice states.
-    let diff = (input.actual_kwh - input.profil_kwh).round_kfm(0);
+    let diff = HalfAwayFromZero.round(input.actual_kwh - input.profil_kwh, 0);
 
     // Resolved once from the period; every decision below matches on the regime
     // rather than re-comparing dates, so a future turnover is a new variant the
@@ -1695,12 +1700,12 @@ pub fn settle_mmm(input: &MmmInput) -> Result<SettlementResult, BillingError> {
     // Prozesse zur Ermittlung und Abrechnung von Mehr-/Mindermengen Strom und
     // Gas V2.1, Kap. 6.5.2, S. 24), so it is stated positive at the
     // Mehrmengenpreis.
-    let mehr_price_eur = mehr_eur.round_kfm(6);
+    let mehr_price_eur = HalfAwayFromZero.round(mehr_eur, 6);
     let mehr_net = pos_net(mehr_kwh, mehr_price_eur);
     let p1 = SettlementPosition {
         text: "Mehrmengen".to_owned(),
         kind: BillingPositionKind::Mehrmenge,
-        quantity: mehr_kwh.round_kfm(3),
+        quantity: HalfAwayFromZero.round(mehr_kwh, 3),
         unit: QuantityUnit::Kwh,
         unit_price_eur: mehr_price_eur,
         net_eur: mehr_net,
@@ -1731,9 +1736,9 @@ pub fn settle_mmm(input: &MmmInput) -> Result<SettlementResult, BillingError> {
     let p2 = SettlementPosition {
         text: "Mindermengen".to_owned(),
         kind: BillingPositionKind::Mindermenge,
-        quantity: minder_kwh.round_kfm(3),
+        quantity: HalfAwayFromZero.round(minder_kwh, 3),
         unit: QuantityUnit::Kwh,
-        unit_price_eur: minder_eur.round_kfm(6),
+        unit_price_eur: HalfAwayFromZero.round(minder_eur, 6),
         net_eur: minder_net,
         spot_price_formula: None,
         artikel_id: None,
@@ -1742,7 +1747,7 @@ pub fn settle_mmm(input: &MmmInput) -> Result<SettlementResult, BillingError> {
             explanation: format!(
                 "{minder_kwh:.3} kWh × {:.6} EUR/kWh = {:.5} EUR",
                 minder_eur,
-                minder_gross.round_kfm(5)
+                HalfAwayFromZero.round(minder_gross, 5)
             ),
             input_quantity: minder_kwh,
             input_unit_price_eur: minder_eur,
@@ -1845,7 +1850,7 @@ pub fn settle_abschlag(input: &AbschlagInput) -> Result<SettlementResult, Billin
         &mut warnings,
     );
 
-    let betrag = input.betrag_netto_eur.round_kfm(2);
+    let betrag = HalfAwayFromZero.round(input.betrag_netto_eur, 2);
     ensure_representable_eur(betrag)?;
 
     let position = SettlementPosition {
@@ -2049,7 +2054,8 @@ pub fn settle_msb(input: &MsbInput) -> Result<SettlementResult, BillingError> {
                         * Decimal::from(12)
                 }
             };
-            let brutto_annual = (netto_annual * (Decimal::ONE + satz / HUNDRED)).round_kfm(2);
+            let brutto_annual =
+                HalfAwayFromZero.round(netto_annual * (Decimal::ONE + satz / HUNDRED), 2);
             if brutto_annual > pog {
                 warnings.push(SettlementWarning {
                     severity: WarningSeverity::Warning,
@@ -2075,8 +2081,8 @@ pub fn settle_msb(input: &MsbInput) -> Result<SettlementResult, BillingError> {
                     .map(|v| v * Decimal::from(12)),
             };
             if let Some(steuer_netto_annual) = steuer_annual {
-                let steuer_brutto_annual =
-                    (steuer_netto_annual * (Decimal::ONE + satz / HUNDRED)).round_kfm(2);
+                let steuer_brutto_annual = HalfAwayFromZero
+                    .round(steuer_netto_annual * (Decimal::ONE + satz / HUNDRED), 2);
                 let cap = crate::msbg::STEUEREINRICHTUNG_OBERGRENZE_EUR_PER_JAHR;
                 if steuer_brutto_annual > cap {
                     warnings.push(SettlementWarning {
@@ -2149,7 +2155,7 @@ pub fn settle_msb(input: &MsbInput) -> Result<SettlementResult, BillingError> {
 
     if let Some(msl_eur) = input.messdienstleistung_eur {
         // In cents, like every net ([`pos_net`]).
-        let msl: Decimal = msl_eur.round_kfm(2);
+        let msl: Decimal = HalfAwayFromZero.round(msl_eur, 2);
         let p = SettlementPosition {
             text: "Messdienstleistung".to_owned(),
             kind: BillingPositionKind::Messdienstleistung,
@@ -2205,7 +2211,7 @@ pub fn settle_msb(input: &MsbInput) -> Result<SettlementResult, BillingError> {
         positions.push(p);
     }
 
-    let total_eur = total.round_kfm(2);
+    let total_eur = HalfAwayFromZero.round(total, 2);
     ensure_representable_eur(total_eur)?;
 
     Ok(SettlementResult {
@@ -2475,7 +2481,7 @@ pub fn settle_gas_awh(input: &GasAwhInput) -> Result<SettlementResult, BillingEr
             quantity: qty,
             // `anzahl` Aufträge at a €/Auftrag price.
             unit: QuantityUnit::Stueck,
-            unit_price_eur: awh.preis_eur.round_kfm(6),
+            unit_price_eur: HalfAwayFromZero.round(awh.preis_eur, 6),
             net_eur: net,
             spot_price_formula: None,
             // The price sheet's code travels with the position it prices.
@@ -2486,7 +2492,7 @@ pub fn settle_gas_awh(input: &GasAwhInput) -> Result<SettlementResult, BillingEr
                     "{} × {:.5} EUR = {:.5} EUR",
                     awh.anzahl,
                     awh.preis_eur,
-                    gross.round_kfm(5)
+                    HalfAwayFromZero.round(gross, 5)
                 ),
                 input_quantity: qty,
                 input_unit_price_eur: awh.preis_eur,
@@ -2500,7 +2506,7 @@ pub fn settle_gas_awh(input: &GasAwhInput) -> Result<SettlementResult, BillingEr
         total += net;
     }
 
-    let total_eur = total.round_kfm(2);
+    let total_eur = HalfAwayFromZero.round(total, 2);
     ensure_representable_eur(total_eur)?;
 
     let result = SettlementResult {
@@ -2821,7 +2827,7 @@ mod tests {
         // A net is stated in cents, so the product rounded to the cent is
         // exactly what the position states; beyond that, the recipient's
         // relative tolerance.
-        p.net_eur == computed.round_kfm(2)
+        p.net_eur == HalfAwayFromZero.round(computed, 2)
             || (!computed.is_zero()
                 && (p.net_eur - computed).abs() * MILLION <= computed.abs() * PPM)
     }
@@ -4441,7 +4447,7 @@ mod tests {
             .find(|p| p.kind == BillingPositionKind::Sect19StromNevUmlage)
             .expect("§19 position");
         // 1500 kWh × 0.100 ct/kWh = 1.50 EUR, not the tabled 23.39.
-        assert_eq!(sect19.net_eur.round_kfm(2), dec!(1.50));
+        assert_eq!(HalfAwayFromZero.round(sect19.net_eur, 2), dec!(1.50));
     }
 
     #[test]

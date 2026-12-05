@@ -376,7 +376,13 @@ async fn every_anforderung_von_werten_opens_its_own_process() {
             "{nummer}: {outcome:?}"
         );
     }
-    let msg = parse(&skeleton(17_113));
+    let missing = skeleton(17_113)
+        .replace("RFF+ACW:REF17113'", "")
+        .replace("FTX+Z04", "FTX+Z06")
+        .replace("9991000002082:SRW", "1-1?:1.29.0:SRW")
+        .replace("DTM+164:202609302200", "DTM+164:202609302215")
+        .replace("UNT+19", "UNT+18");
+    let msg = parse(&missing);
     let outcome = dispatcher
         .dispatch(&msg, DATENABRUF_MSB_WORKFLOW_NAME, 17_113, eingang)
         .await
@@ -427,7 +433,7 @@ async fn a_19007_resumes_the_anforderung_it_answers() {
     );
     let key = CorrelationEntry {
         tenant_id: tenant,
-        tag: "DOK17004".to_owned(),
+        tag: mako_service::market_reference::document_key(17004, OWN_MP, NB_MP, "DOK17004"),
         process_id: process.process_id(),
         identity: process.identity(),
     };
@@ -446,7 +452,22 @@ async fn a_19007_resumes_the_anforderung_it_answers() {
         .await
         .expect("the Anforderung is sent");
 
-    let msg = parse(&set_element(&skeleton(19_007), "RFF+ON:", "DOK17004"));
+    let answer = set_element(&skeleton(19_007), "RFF+ON:", "DOK17004");
+    for changed in [
+        answer.replace(NB_MP, "9900555000005"),
+        answer.replace(OWN_MP, "9900555000005"),
+        answer.replace("RFF+ON:DOK17004", "RFF+ON:OTHER"),
+    ] {
+        let other = parse(&changed);
+        assert!(matches!(
+            dispatcher
+                .dispatch(&other, DATENABRUF_WORKFLOW_NAME, 19_007, sent)
+                .await
+                .unwrap(),
+            IngestOutcome::Skipped { .. }
+        ));
+    }
+    let msg = parse(&answer);
     let outcome = dispatcher
         .dispatch(&msg, DATENABRUF_WORKFLOW_NAME, 19_007, sent)
         .await
@@ -536,10 +557,44 @@ async fn an_inbound_technikaenderung_auftrag_opens_the_msbs_process_with_its_ten
 
 #[tokio::test]
 async fn weiterverpflichtung_uses_the_meldepunkt_for_the_msbs_answer_window() {
+    assert_eq!(
+        router_for(&[Rolle::MsbStrom], &DeploymentRoles::msb()).route(17_002),
+        Some(mako_wim::WEITERVERPFLICHTUNG_WORKFLOW_NAME)
+    );
+    assert_eq!(
+        router_for(&[Rolle::NbStrom], &DeploymentRoles::nb()).route(17_002),
+        None
+    );
     let (store, dispatcher) = store_and_dispatcher().await;
-    let msg = parse(&set_element(&skeleton(17_002), "LOC+172+", MELO));
+    let parties = makod::party_registry::MpIdRegistry::from_config(&[makod::config::PartyConfig {
+        mp_id: OWN_MP.to_owned(),
+        roles: vec!["MSB".to_owned()],
+        primary: true,
+        agency: None,
+        as4: None,
+    }])
+    .unwrap();
+    let dispatcher = dispatcher.with_mp_id_registry(Arc::new(parties));
+    let wire = set_element(&skeleton(17_002), "LOC+172+", MELO);
     let received_at = time::macros::datetime!(2026-10-02 09:00 UTC);
     let workflow = mako_wim::WEITERVERPFLICHTUNG_WORKFLOW_NAME;
+    let wrong = parse(&wire.replace(OWN_MP, "9900555000005"));
+    let outcome = dispatcher
+        .dispatch(&wrong, workflow, 17_002, received_at)
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            outcome,
+            IngestOutcome::Skipped {
+                reason: "unaddressed_continuation_order",
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert!(processes_on(&store, MELO, workflow).await.is_empty());
+    let msg = parse(&wire);
     let outcome = dispatcher
         .dispatch(&msg, workflow, 17_002, received_at)
         .await
@@ -658,8 +713,8 @@ fn each_role_routes_the_konfiguration_orders_it_receives() {
     assert_eq!(all.route(17_118), Some(wf));
 }
 
-/// Every GPKE Teil 3 ORDERS opens the recipient's process under its sender
-/// and `BGM` DE 1004 instead of dead-lettering; the 17120 opens the NB's 1-WT
+/// An independently addressed ORDERS opens a process. A 17131 requires the
+/// referenced 15004; the 17120 opens the NB's 1-WT
 /// window (GPKE Teil 3 Kap. 1.3.2.2 Nr. 2).
 #[tokio::test]
 async fn every_konfiguration_orders_opens_the_recipients_process() {
@@ -677,6 +732,28 @@ async fn every_konfiguration_orders_opens_the_recipients_process() {
             .dispatch(&msg, wf, pid, eingang)
             .await
             .expect("dispatch");
+        if pid == 17131 {
+            assert!(
+                matches!(
+                    outcome,
+                    IngestOutcome::Skipped {
+                        reason: "process_not_found",
+                        ..
+                    }
+                ),
+                "17131 requires the 15004 named in SG1 AAG: {outcome:?}"
+            );
+            assert!(
+                processes_on(
+                    &store,
+                    &mako_gpke::konfiguration_aenderung::auftrag_key(NB_MP, OWN_MP, "DOK17131"),
+                    wf
+                )
+                .await
+                .is_empty()
+            );
+            continue;
+        }
         assert!(
             matches!(outcome, IngestOutcome::Spawned { .. }),
             "{pid}: {outcome:?}"
@@ -691,7 +768,7 @@ async fn every_konfiguration_orders_opens_the_recipients_process() {
                 .to_owned(),
             other => panic!("{pid}: not an ORDERS: {other:?}"),
         };
-        let key = mako_gpke::konfiguration_aenderung::auftrag_key(NB_MP, &nummer);
+        let key = mako_gpke::konfiguration_aenderung::auftrag_key(NB_MP, OWN_MP, &nummer);
         let ids = processes_on(&store, &key, wf).await;
         assert_eq!(ids.len(), 1, "{pid}");
         let state = Process::<mako_gpke::GpkeKonfigurationAenderungWorkflow, _>::from_identity(

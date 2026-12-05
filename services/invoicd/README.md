@@ -17,7 +17,12 @@ through `makod`. It handles PIDs 31001–31009 and 31011; 31010
 
 Set `webhook.inbound_secret` to the sending endpoint’s signing secret,
 including in local deployments. Invoice rechecks use the signed event’s
-original market receipt time. [Operator guide](https://hupe1980.github.io/mako/docs/services/invoicd/)
+original market receipt time. A dispatch retry sends the recorded decision with the same idempotency key. COMDIS 29001 reopens dispatched refusals for
+ESA and Preisblatt B invoices under their original 31009 decision family.
+Other COMDIS families go to `invoic_dlq` for review. Individual MMM invoices
+(31005/31006, Strom and Gas) use `GS_002`. Aggregate Gas invoices (31007/31008)
+use `G_0080`. The held receipt names the evidence
+needed for review. [Operator guide](https://hupe1980.github.io/mako/docs/services/invoicd/)
 
 ## Run
 
@@ -39,6 +44,8 @@ INVOICD_CONFIG=deploy/demo/invoicd.toml cargo run -p invoicd -- --check-config
 | `POST /api/v1/receipts/{id}/feststellungen` · `/api/v1/leistungsnachweise` | the statements that decide a held invoice |
 | `/api/v1/webhooks/endpoints/**` · `GET /api/v1/events` | webhook endpoints, deliveries, replay, the event feed |
 | `GET /api/v1/openapi.json` | the OpenAPI document; `openapi.json` here is its committed copy |
+
+Automatic and manual payment decisions use the receipt’s makod process ID, including when two suppliers use the same invoice number.
 
 Each route's Cedar action is in the guide's
 [Routes and authorization](https://hupe1980.github.io/mako/docs/services/invoicd/#routes-and-authorization).

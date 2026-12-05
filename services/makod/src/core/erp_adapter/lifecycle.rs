@@ -1,0 +1,438 @@
+//! Producer contracts for the distinct market outcomes carried by the two lifecycle types.
+
+use mako_markt::{bo4e::Bo4e, market_patch::MarketPatch};
+use mako_service::market_reference::MarketReference;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FixedSupplyTerm {
+    end: String,
+    reason: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DisplacedSupplier {
+    supplier: String,
+    location: String,
+    tranche: bool,
+    start: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ConfirmedTranche {
+    parent: String,
+    id: String,
+    basis: String,
+    percentage: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReadingInterval {
+    dtm_from: String,
+    dtm_to: String,
+    quantity_kwh: String,
+    quality: String,
+    obis_code: Option<String>,
+    melo_id: Option<String>,
+    herkunft: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MeterIndex {
+    at: String,
+    value: String,
+    quality: String,
+    obis_code: Option<String>,
+    melo_id: Option<String>,
+    herkunft: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AddressedMalo {
+    pid: u32,
+    sparte: String,
+    own_role: String,
+    own_mp_id: String,
+    partner_mp_id: String,
+    answer_context: String,
+    market_reference: MarketReference,
+    malo_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    antwortcode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codeliste: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Announcement {
+    pid: u32,
+    melo_id: String,
+    sparte: String,
+    own_role: String,
+    partner_mp_id: String,
+    empfaengerrolle: String,
+    answer_context: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    own_mp_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sender_mp_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    market_reference: Option<MarketReference>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    antwortcode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codeliste: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct IncomingDeviceOrder {
+    pid: u32,
+    melo_id: String,
+    vorgangsnummer: Option<String>,
+    process_date: Option<String>,
+    own_mp_id: String,
+    own_role: String,
+    partner_mp_id: String,
+    answer_context: String,
+    sparte: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MaloOnly {
+    pid: u32,
+    malo_id: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AllocationNotice {
+    pid: u32,
+    malo_id: String,
+    grid_operator: String,
+    transaktionsgrund: Option<String>,
+    process_date: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_supplier: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct IncomingSupplyApplication {
+    pid: u32,
+    malo_id: String,
+    new_supplier: String,
+    grid_operator: String,
+    process_date: String,
+    fixed_term: Option<FixedSupplyTerm>,
+    bilanzierungsgebiet: Option<String>,
+    bilanzkreis: Option<String>,
+    bilanzierungsmethode: Option<String>,
+    fallgruppe: Option<String>,
+    transaktionsgrund: Option<String>,
+    transaktionsgrund_ergaenzung: Option<String>,
+    veraeusserungsform: Option<String>,
+    tranchengroesse_prozent: Option<String>,
+    vorgangsnummer: Option<String>,
+    kunde_name: Option<String>,
+    kunde_namensformat: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SupplierProcedure {
+    pid: u32,
+    malo_id: String,
+    sender: String,
+    receiver: String,
+    grid_operator: String,
+    process_date: String,
+    termin: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transaktionsgrund: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transaktionsgrund_ergaenzung: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vorgangsnummer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    uet_lieferanmeldung: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    naechstmoeglicher_termin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bilanzierungsbeginn: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kunde_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kunde_namensformat: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lfn_mp_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    geraeteausbaudatum: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fixed_term: Option<FixedSupplyTerm>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_supplier: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bilanzierungsmethode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fallgruppe: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gasqualitaet: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    haushaltskunde: Option<bool>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReadingOrder {
+    pid: u32,
+    request_document: String,
+    malo_id: String,
+    lokations_id: String,
+    esa_mp_id: String,
+    msb_mp_id: String,
+    ebene: String,
+    messprodukt: String,
+    abonnement: String,
+    ausfuehrungsdatum: String,
+    bindungsfrist: Option<String>,
+    lieferung_begonnen: bool,
+    abo_beginn: Option<String>,
+    bereits_beendet_zum: Option<String>,
+    juengste_lieferung: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct IncomingInvoice {
+    pid: u32,
+    invoice_ref: String,
+    sender_mp_id: String,
+    receiver_gln: String,
+    workflow: String,
+    #[schemars(with = "Option<Bo4e<rubo4e::current::Rechnung>>")]
+    rechnung: Option<Box<rubo4e::current::Rechnung>>,
+    bestellung_ref: Option<String>,
+    rechnungstyp: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PaymentRefusal {
+    pid: u32,
+    invoice_ref: Option<String>,
+    sender_mp_id: Option<String>,
+    workflow: String,
+    comdis_ref: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct InvoiceOutcome {
+    pid: u32,
+    invoice_ref: String,
+    workflow: String,
+    outcome: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    antwortcode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codeliste: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReadingDelivery {
+    pid: u32,
+    malo_id: String,
+    sender: String,
+    message_ref: String,
+    sparte: String,
+    mscons_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bestellung_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    brennwert_kwh_per_m3: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    zustandszahl: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gasqualitaet: Option<String>,
+    reads: Vec<ReadingInterval>,
+    zaehlerstaende: Vec<MeterIndex>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    antwortcode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codeliste: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MasterDataOutcome {
+    pid: u32,
+    malo_id: String,
+    objekt: String,
+    aenderungsdatum: String,
+    stammdaten_patch: Option<MarketPatch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accepted: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    antwortcode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codeliste: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SupplierOutcome {
+    pid: u32,
+    malo_id: String,
+    process_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grid_operator: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_supplier: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    old_supplier: Option<String>,
+    accepted: bool,
+    outcome: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ohne_antwort: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lfa_lieferende: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    displaced_assignments: Option<Vec<DisplacedSupplier>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    confirmed_tranche: Option<ConfirmedTranche>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    antwortcode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codeliste: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct EogOutcome {
+    pid: u32,
+    malo_id: String,
+    new_supplier: String,
+    grid_operator: String,
+    process_date: String,
+    eog_art: String,
+    transaktionsgrund: Option<String>,
+    haushaltskunde: Option<bool>,
+    bilanzkreis: Option<String>,
+    ohne_antwort: bool,
+    kunde_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    antwortcode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codeliste: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BalancingAuthorization {
+    pid: u32,
+    serie: String,
+    vorgang: String,
+    bkv_mp_id: String,
+    lf_mp_id: String,
+    bilanzkreis: String,
+    bilanzierungsgebiet: String,
+    zeitreihentyp: String,
+    datum: String,
+    nachrichtendatum: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    antwortcode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codeliste: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MeterOperatorAssigned {
+    pid: u32,
+    melo_id: String,
+    msb_mp_id: String,
+    zuordnungsbeginn: Option<String>,
+    zuordnung_stunde: u8,
+    sparte: String,
+    outcome: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    antwortcode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codeliste: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MeterOrderRefused {
+    pid: u32,
+    bestellbezug: String,
+    msbn_mp_id: String,
+    accepted: bool,
+    outcome: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    antwortcode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codeliste: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CommercialPriceRequest {
+    pid: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    requester_role: Option<String>,
+    request_document: String,
+    location_id: String,
+    own_mp_id: String,
+    partner_mp_id: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub(super) enum ProcessInitiated {
+    CommercialPriceRequest(Box<CommercialPriceRequest>),
+    MaloOnly(Box<MaloOnly>),
+    SupplierProcedure(Box<SupplierProcedure>),
+    IncomingSupplyApplication(Box<IncomingSupplyApplication>),
+    AllocationNotice(Box<AllocationNotice>),
+    AddressedMalo(Box<AddressedMalo>),
+    Announcement(Box<Announcement>),
+    IncomingDeviceOrder(Box<IncomingDeviceOrder>),
+    ReadingOrder(Box<ReadingOrder>),
+    IncomingInvoice(Box<IncomingInvoice>),
+    PaymentRefusal(Box<PaymentRefusal>),
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub(super) enum ProcessCompleted {
+    SupplierOutcome(Box<SupplierOutcome>),
+    EogOutcome(Box<EogOutcome>),
+    AddressedMalo(Box<AddressedMalo>),
+    Announcement(Box<Announcement>),
+    MasterDataOutcome(Box<MasterDataOutcome>),
+    ReadingDelivery(Box<ReadingDelivery>),
+    BalancingAuthorization(Box<BalancingAuthorization>),
+    MeterOperatorAssigned(Box<MeterOperatorAssigned>),
+    MeterOrderRefused(Box<MeterOrderRefused>),
+    InvoiceOutcome(Box<InvoiceOutcome>),
+}

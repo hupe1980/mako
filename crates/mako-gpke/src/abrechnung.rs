@@ -69,7 +69,7 @@ impl InvoicFamily for GpkeAbrechnung {
     const DEADLINE_LABEL: &'static str = ABRECHNUNG_WINDOW_LABEL;
     const INVOIC_PIDS: &'static [u32] = GPKE_INVOIC_PIDS;
     const SENDS_INVOIC: bool = true;
-    const ANSWERS_COMDIS: bool = true;
+    const CORRECTNESS_INVOICE_PIDS: &'static [u32] = &[31001, 31002];
 }
 
 /// The GPKE Netznutzungsabrechnung workflow.

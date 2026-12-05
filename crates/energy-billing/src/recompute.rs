@@ -29,7 +29,7 @@ use rust_decimal::Decimal;
 use serde::Serialize;
 
 use crate::position::PositionTrace;
-use crate::rates::RoundMoney;
+use billing::Rounding::HalfAwayFromZero;
 
 /// One line of the invoice, recomputed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -175,7 +175,7 @@ pub fn recompute(rechnung: &rubo4e::current::Rechnung) -> Recomputation {
         let stated = betrag(p.gesamtpreis.as_ref());
         let recomputed = quantity
             .zip(unit_price)
-            .map(|(q, price)| (q * price).round_kfm(2));
+            .map(|(q, price)| HalfAwayFromZero.round(q * price, 2));
         let difference = stated.zip(recomputed).map(|(s, r)| s - r);
         let mut rules: Vec<String> = trace
             .as_ref()
@@ -222,7 +222,7 @@ pub fn recompute(rechnung: &rubo4e::current::Rechnung) -> Recomputation {
         let basis = s.basiswert.unwrap_or_default();
         let satz = s.steuersatz.unwrap_or_default();
         basis_sum += basis;
-        let recomputed = (basis * satz / Decimal::ONE_HUNDRED).round_kfm(2);
+        let recomputed = HalfAwayFromZero.round(basis * satz / Decimal::ONE_HUNDRED, 2);
         steuer_sum += s.steuerwert.unwrap_or_default();
         totals.push(RecomputedTotal {
             kind: TotalKind::Steuer,

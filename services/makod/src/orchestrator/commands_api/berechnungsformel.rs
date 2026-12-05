@@ -91,8 +91,12 @@ pub(super) fn cmd_formula_record<'a>(
             DispatchError::InvalidPayload("the formula requires a configured NB".into())
         })?;
         formula.sender = Some(nb.into());
+        let reference = mako_gpke::berechnungsformel::issued_formula_key(
+            nb,
+            &origin.msb_mp_id,
+            &formula.vorgangsnummer,
+        );
         formula.receiver = Some(origin.msb_mp_id);
-        let reference = formula.vorgangsnummer.clone();
         let formula = FrozenFormula::new(&formula)
             .map_err(|error| DispatchError::InvalidPayload(error.to_string()))?;
         let process_id = spawn_process::<GpkeBerechnungsformelWorkflow>(
@@ -308,6 +312,82 @@ mod tests {
             )
             .await
             .is_err()
+        );
+        use crate::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};
+        use mako_engine::outbox::OutboxStore as _;
+        let issued = state
+            .store
+            .pending_now(100)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|m| m.message_type.as_ref() == "UTILTS" && m.process_id == process_id)
+            .unwrap();
+        let original = issued.payload["vorgangsnummer"].as_str().unwrap();
+        let answer = edi_energy::builders::UtiltsBuilder::new(edi_energy::Release::new("1.1e"))
+            .sender("9900259000002")
+            .receiver("9900259000001")
+            .message_ref("ANSWER")
+            .document_date("202612011200")
+            .add_vorgang(
+                edi_energy::builders::UtiltsVorgang::new("REPLY", 25010)
+                    .antwort("A12", 1)
+                    .ref_transaction(original),
+            )
+            .serialize()
+            .unwrap();
+        let answer = String::from_utf8(answer).unwrap();
+        let reference = format!("RFF+TN:{original}'");
+        let other_reason = answer.replace("A12:E_0218", "A99:E_0218");
+        let with_remark = other_reason.replace("RFF+Z13", "FTX+ACB++1+Falsche Summanden'RFF+Z13");
+        let other = edi_energy::parse(with_remark.as_bytes()).unwrap();
+        assert!(crate::adapters::ahb_verdict(&other).0);
+        let edi_energy::AnyMessage::Utilts(other) = other else {
+            unreachable!()
+        };
+        assert_eq!(other.formula_answer().unwrap().periods, [("A99", 1)]);
+        let dispatcher = EdifactIngestDispatcher::new(
+            state.store.clone(),
+            state.snapshot_store.clone(),
+            100,
+            state.tenant_id,
+        );
+        for wire in [
+            answer.replace("9900259000002", "9908888000001"),
+            answer.replace("9900259000001", "9908888000001"),
+            answer.replace(original, "ANOTHER"),
+            answer.replace("BGM+Z36", "BGM+Z55"),
+            answer.replace(&reference, &format!("{reference}{reference}")),
+            answer
+                .replace(&reference, "")
+                .replace("IDE+24+REPLY", &format!("{reference}IDE+24+REPLY")),
+            answer.replace("E_0218", "E_0408"),
+            other_reason,
+            with_remark.replace("FTX+ACB++1+", "FTX+ACB++2+"),
+            with_remark.replace("FTX+ACB++1+", "FTX+ACB++1+Kommentar'FTX+ACB++1+"),
+            answer.replace("::1'", "::2'"),
+            answer.replace("RFF+Z13", "STS+E01++A12:E_0218::1'RFF+Z13"),
+            answer.replace("RFF+Z13", "STS+E01++A12:E_0408::2'RFF+Z13"),
+            answer.replace("RFF+Z13", "IDE+24+SECOND'RFF+Z13"),
+            answer.replace("RFF+Z13", "NAD+MS+9900259000002::293'RFF+Z13"),
+        ] {
+            let msg = edi_energy::parse(wire.as_bytes()).unwrap();
+            let outcome = dispatcher.dispatch(&msg, WORKFLOW_NAME, 25010, now).await;
+            assert!(
+                !matches!(outcome, Ok(IngestOutcome::Dispatched { .. })),
+                "{wire}: {outcome:?}"
+            );
+        }
+        let msg = edi_energy::parse(answer.as_bytes()).unwrap();
+        let (valid, issues) = crate::adapters::ahb_verdict(&msg);
+        assert!(valid, "{answer}: {issues:?}");
+        let outcome = dispatcher
+            .dispatch(&msg, WORKFLOW_NAME, 25010, now)
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome,IngestOutcome::Dispatched {process_id:matched,..} if matched==process_id),
+            "{answer}: {outcome:?}"
         );
     }
 

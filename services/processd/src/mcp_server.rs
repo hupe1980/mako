@@ -334,6 +334,9 @@ pub struct QueueActionParams {
     /// among the facts it still needs.
     #[serde(default)]
     pub enfg: Option<String>,
+    /// The complete reviewed QUOTES offer or IFTSTA refusal, from UNH through UNT.
+    #[serde(default)]
+    pub nachricht: Option<String>,
     /// Complete Messlokation master data for a 55169/44169 assignment confirmation.
     #[serde(default)]
     #[schemars(with = "Option<std::collections::BTreeMap<String, serde_json::Value>>")]
@@ -357,6 +360,7 @@ impl QueueActionParams {
             abrechnungsintervall_monate: self.abrechnungsintervall_monate,
             enfg: self.enfg.clone(),
             stammdaten: self.stammdaten.clone(),
+            nachricht: self.nachricht.clone(),
             body_sha256: self.body_sha256.clone(),
         }
     }

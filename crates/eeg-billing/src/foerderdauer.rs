@@ -19,7 +19,7 @@
 //! has no calendar Förderende: it stops when its kWh counter reaches
 //! `kwk_max_kwh = leistung_kW_el × Vollbenutzungsstunden`.
 
-use grid_billing::RoundMoney;
+use billing::Rounding::HalfAwayFromZero;
 use rust_decimal::Decimal;
 use time::Date;
 use time::error::ComponentRange;
@@ -624,7 +624,7 @@ pub fn wind_onshore_korrekturfaktor_corrected_aw(
     base_aw_ct_kwh: Decimal,
     korrekturfaktor: Decimal,
 ) -> Decimal {
-    (base_aw_ct_kwh * korrekturfaktor).round_kfm(5)
+    HalfAwayFromZero.round(base_aw_ct_kwh * korrekturfaktor, 5)
 }
 
 // ── §52a Netztrennung ─────────────────────────────────────────────────────────

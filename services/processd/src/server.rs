@@ -152,8 +152,6 @@ pub struct ProcessdState {
     /// When `true`, an `Accept` MSB-Wechsel verdict dispatches the Bestätigung
     /// itself; when `false` it goes to the approval queue.
     pub msb_auto_accept: bool,
-    /// When `true`, auto-dispatch QUOTES from `PreisblattMessung` on REQOTE arrival.
-    pub msb_auto_preisanfrage: bool,
     /// `[esa]` — how much of the WiM Teil 2 Kap. 4 answer runs without an
     /// operator. Serving an ESA itself is mandatory (§34 Abs. 2 S. 2 Nr. 10
     /// MsbG); these only gate the automation.
@@ -227,8 +225,6 @@ pub struct RunConfig {
     pub vertragd_api_key: Option<SecretString>,
     /// See [`ProcessdState::msb_auto_accept`].
     pub msb_auto_accept: bool,
-    /// See [`ProcessdState::msb_auto_preisanfrage`].
-    pub msb_auto_preisanfrage: bool,
     /// See [`ProcessdState::esa_auto_accept`].
     pub esa_auto_accept: bool,
     /// See [`ProcessdState::esa_auto_reject`].
@@ -514,7 +510,6 @@ pub async fn build_router(cfg: RunConfig, ctx: ServiceContext) -> anyhow::Result
         identitaet: cfg.identitaet.clone(),
         marktd: marktd_for_state,
         msb_auto_accept: cfg.msb_auto_accept,
-        msb_auto_preisanfrage: cfg.msb_auto_preisanfrage,
         esa_auto_accept: cfg.esa_auto_accept,
         esa_auto_reject: cfg.esa_auto_reject,
         esa_accept_after_bindungsfrist: cfg.esa_accept_after_bindungsfrist,
@@ -670,7 +665,7 @@ pub async fn build_router(cfg: RunConfig, ctx: ServiceContext) -> anyhow::Result
         .merge(mako_service::openapi::serve(doc))
         // Read-only: GET /admin/einrichtung (Cedar `read-config`) and
         // GET /api/v1/policy (Cedar `read-policy`), from the boot report.
-        .merge(mako_service::einrichtung::router(ctx.einrichtung.clone()));
+        .merge(mako_service::setup::router(ctx.einrichtung.clone()));
     // The Sperrauftrag routes read the tenant and the Sperrtermin reading.
     #[cfg(any(feature = "role-nb-strom", feature = "role-nb-gas"))]
     let app = app.layer(sperr_extensions.0).layer(sperr_extensions.1);
@@ -1402,10 +1397,9 @@ pub(crate) mod rest {
             body.begruendung.as_deref(),
         )
         .map_err(|r| refuse(r.code(), r.to_string()))?;
-        let Some(entry) =
-            crate::klaerfall::freigabe(&pool, &state.tenant, akte.klaerfall.process_id)
-                .await
-                .map_err(ApiError::internal)?
+        let Some(entry) = crate::klaerfall::freigabe(&pool, &state.tenant, id)
+            .await
+            .map_err(ApiError::internal)?
         else {
             return Err(refuse(
                 "no_correction",
@@ -1469,13 +1463,11 @@ pub(crate) mod rest {
         } else {
             entry.reject_payload.as_ref()
         };
-        let mut payload =
-            crate::pg::approval::decision_body(&entry, &befehl, frozen, &body.antwort)
-                .and_then(|b| {
-                    crate::pg::approval::check_operator_code(&entry, approve, &body.antwort)
-                        .map(|()| b)
-                })
-                .map_err(|r| refuse(crate::entscheidungsprobe::refusal_code(&r), r.to_string()))?;
+        let payload = crate::pg::approval::decision_body(&entry, &befehl, frozen, &body.antwort)
+            .and_then(|b| {
+                crate::pg::approval::check_operator_code(&entry, approve, &body.antwort).map(|()| b)
+            })
+            .map_err(|r| refuse(crate::entscheidungsprobe::refusal_code(&r), r.to_string()))?;
         crate::entscheidungsprobe::gezeigter_koerper(&body.antwort, &befehl, &payload)?;
         let akteur = entry.akteur_der_entscheidung(&befehl, &payload, &by);
         crate::entscheidungsprobe::makod_prueft(
@@ -1489,17 +1481,6 @@ pub(crate) mod rest {
             },
         )
         .await?;
-        if let Some(m) = payload.as_object_mut() {
-            m.insert(
-                if approve {
-                    "approved_by"
-                } else {
-                    "rejected_by"
-                }
-                .into(),
-                serde_json::json!(by),
-            );
-        }
         if !crate::klaerfall::claim_dispatch(
             &pool,
             &state.tenant,
@@ -1719,9 +1700,7 @@ pub(crate) mod rest {
         begruendung: Option<&str>,
     ) -> Result<(), sqlx::Error> {
         let closed = async {
-            let Some(case) =
-                crate::klaerfall::freigabe_case(pool, tenant, entry.process_id).await?
-            else {
+            let Some(case) = crate::klaerfall::freigabe_case(pool, tenant, entry.id).await? else {
                 return Ok::<(), sqlx::Error>(());
             };
             match command {
@@ -1779,8 +1758,9 @@ pub(crate) mod rest {
                 break;
             };
             if let Err(error) = deliver_approved_notice(queue, pool, &entry, client).await {
-                tracing::warn!(id = %entry.id, %error, "processd: approval delivery awaits retry");
-                queue.dispatch_failed(&entry).await?;
+                let reason = crate::pg::approval::DeliveryFailure::from_error(&error);
+                tracing::warn!(id = %entry.id, ?reason, "processd: approval delivery awaits retry");
+                queue.dispatch_failed(&entry, reason).await?;
             }
         }
         Ok(())
@@ -1972,15 +1952,14 @@ pub(crate) mod rest {
         // The body first — a frozen answer refuses an edit before any code is
         // judged — then the stated code against the tree the entry was decided
         // in: a code means something only inside its tree.
-        let mut payload = crate::pg::approval::decision_body(&entry, command, frozen, &operator)
+        let payload = crate::pg::approval::decision_body(&entry, command, frozen, &operator)
             .and_then(|body| {
                 crate::pg::approval::check_operator_code(&entry, approve, &operator).map(|()| body)
             })
             .map_err(|refusal| ApiError::unprocessable(refusal.to_string()))?;
         // The person approved the body they were shown, or nothing.
         crate::entscheidungsprobe::gezeigter_koerper(&operator, command, &payload)?;
-        // Attributed before `approved_by` joins the body: the fingerprint is
-        // over what the proposal would have sent.
+        // Actor identity travels in the authenticated Mako-Akteur header.
         let akteur = entry.akteur_der_entscheidung(command, &payload, decided_by);
         // What goes out, fingerprinted as the proposal was: agentd reads a
         // proposal's fate off it.
@@ -1999,15 +1978,6 @@ pub(crate) mod rest {
             },
         )
         .await?;
-
-        let by = if approve {
-            "approved_by"
-        } else {
-            "rejected_by"
-        };
-        if let Some(m) = payload.as_object_mut() {
-            m.insert(by.into(), serde_json::json!(decided_by));
-        }
 
         // The checks passed; claim it. Losing the race to another decision
         // is the same 409 as finding it decided.
@@ -2040,8 +2010,9 @@ pub(crate) mod rest {
             return match deliver_approved_notice(&queue, &pool, &claimed, &state.makod).await {
                 Ok(status) => Ok(status),
                 Err(error) => {
-                    tracing::warn!(%id, %error, "processd: decision recorded, market delivery awaits retry");
-                    if let Err(error) = queue.dispatch_failed(&claimed).await {
+                    let reason = crate::pg::approval::DeliveryFailure::from_error(&error);
+                    tracing::warn!(%id, ?reason, "processd: decision recorded, market delivery awaits retry");
+                    if let Err(error) = queue.dispatch_failed(&claimed, reason).await {
                         tracing::error!(%id, %error, "processd: could not record delivery failure");
                     }
                     Ok(StatusCode::ACCEPTED)

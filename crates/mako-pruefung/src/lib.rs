@@ -29,7 +29,7 @@
 //! | [`esa`] | MSB (Bestellung) und ESA (Abrechnung) | `E_0252`, `E_0254`, `E_0256`, `E_0257` und `E_0264`–`E_0267` |
 //! | [`rechnung`] | ESA, LF, NB | one invoice walk, three [`rechnung::FAMILIEN`] |
 //! | [`emob`] | NB (VNB), LF | NZR-EMob / Modell 2: `E_0510`–`E_0513` |
-//! | [`mabis`] | NB, LF, BKV | the 32 MaBiS and Redispatch trees (`E_0004`–`E_0104`, `E_0901`, `E_0902`) |
+//! | [`mabis`] | NB, LF, BKV | MaBiS decisions and Redispatch wire codes (`E_0900`–`E_0903`) |
 //!
 //! The document defines around sixty trees with the LF as prüfende Rolle;
 //! these are its **process** answers, the messages that move a Marktlokation

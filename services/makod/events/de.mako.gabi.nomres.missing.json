@@ -1,0 +1,52 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "gas_day": {
+      "$ref": "#/$defs/GasDay"
+    },
+    "sender_eic": {
+      "type": "string"
+    },
+    "receiver_eic": {
+      "type": "string"
+    },
+    "pruefidentifikator": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "nomination_ref": {
+      "type": "string"
+    },
+    "deadline_label": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "gas_day",
+    "sender_eic",
+    "receiver_eic",
+    "pruefidentifikator",
+    "nomination_ref",
+    "deadline_label"
+  ],
+  "title": "NomresMissing",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "GasDay": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "date": {
+          "type": "string",
+          "format": "date"
+        }
+      },
+      "required": [
+        "date"
+      ]
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.gabi.nomres.missing.json"
+}

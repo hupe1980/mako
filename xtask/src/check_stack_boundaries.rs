@@ -131,6 +131,17 @@ fn findings(root: &Path) -> Result<(usize, Vec<String>), Box<dyn Error>> {
         if package.name == "edi-energy" {
             hits.extend(validator_clients(root)?);
         }
+        if package.name == "energy-billing"
+            && package
+                .dependencies
+                .iter()
+                .any(|dep| dep.name == "eeg-billing")
+        {
+            hits.push(
+                "energy-billing depends on eeg-billing: einsd owns statutory feed-in settlement"
+                    .into(),
+            );
+        }
         if package.name == "mako-as4" {
             for dep in &package.dependencies {
                 if matches!(
@@ -222,30 +233,36 @@ mod tests {
     }
 
     #[test]
-    fn as4_cannot_depend_on_a_payload_format_under_an_alias() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        std::fs::write(
-            root.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"mako-as4\", \"entsoe-edi\"]\nresolver = \"3\"\n",
-        )
-        .unwrap();
-        for name in ["mako-as4", "entsoe-edi"] {
-            let dir = root.join(name);
-            std::fs::create_dir_all(dir.join("src")).unwrap();
-            std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+    fn separated_libraries_cannot_restore_the_dependency_under_an_alias() {
+        for (consumer, dependency) in [
+            ("mako-as4", "entsoe-edi"),
+            ("energy-billing", "eeg-billing"),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
             std::fs::write(
-                dir.join("Cargo.toml"),
-                format!("[package]\nname = {name:?}\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
+                root.join("Cargo.toml"),
+                format!("[workspace]\nmembers = [{consumer:?}, {dependency:?}]\nresolver = '3'\n"),
             )
             .unwrap();
+            for name in [consumer, dependency] {
+                let dir = root.join(name);
+                std::fs::create_dir_all(dir.join("src")).unwrap();
+                std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+                std::fs::write(
+                    dir.join("Cargo.toml"),
+                    format!("[package]\nname = {name:?}\nversion = '0.1.0'\nedition = '2024'\n"),
+                )
+                .unwrap();
+            }
+            let manifest = root.join(consumer).join("Cargo.toml");
+            let mut source = std::fs::read_to_string(&manifest).unwrap();
+            source.push_str(&format!("[dependencies]\naliased = {{ package = {dependency:?}, path = '../{dependency}', optional = true }}\n"));
+            std::fs::write(manifest, source).unwrap();
+            let (_, hits) = fixture_findings(root);
+            assert_eq!(hits.len(), 1);
+            assert!(hits[0].contains(&format!("{consumer} depends on {dependency}")));
         }
-        let manifest = root.join("mako-as4/Cargo.toml");
-        let source = std::fs::read_to_string(&manifest).unwrap();
-        std::fs::write(manifest, source + "[dependencies]\nschedule = { package = \"entsoe-edi\", path = \"../entsoe-edi\" }\n").unwrap();
-        let (_, hits) = fixture_findings(root);
-        assert_eq!(hits.len(), 1);
-        assert!(hits[0].contains("mako-as4 depends on entsoe-edi"));
     }
 
     #[test]

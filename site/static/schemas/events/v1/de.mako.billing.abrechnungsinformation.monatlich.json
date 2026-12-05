@@ -1,0 +1,45 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "malo_id": {
+      "type": "string"
+    },
+    "lf_mp_id": {
+      "type": "string"
+    },
+    "period_from": {
+      "type": "string",
+      "format": "date"
+    },
+    "period_to": {
+      "type": "string",
+      "format": "date"
+    },
+    "brutto_eur": {
+      "type": "string"
+    },
+    "netto_eur": {
+      "type": "string"
+    },
+    "rechtsgrundlage": {
+      "type": "string"
+    },
+    "hinweis": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "malo_id",
+    "lf_mp_id",
+    "period_from",
+    "period_to",
+    "brutto_eur",
+    "netto_eur",
+    "rechtsgrundlage",
+    "hinweis"
+  ],
+  "title": "MonthlyBillingInfo",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.billing.abrechnungsinformation.monatlich.json"
+}

@@ -1,33 +1,31 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Ausgefuehrt",
-  "description": "The `data` of `de.mako.sperr.ausgefuehrt`.",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "order_id": {
       "type": "string",
       "format": "uuid"
     },
     "external_ref": {
-      "description": "The executing system's own reference, where the order carries one.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "The executing system's own reference, where the order carries one."
     },
     "status": {
       "$ref": "#/$defs/OrderStatus"
     },
     "iftsta_code": {
-      "description": "`SG15 STS DE4405` — `Z14` erfolgreich.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "`SG15 STS DE4405` — `Z14` erfolgreich."
     },
     "iftsta_queued": {
-      "description": "Whether the outcome queued a field report to the original process in makod.",
-      "type": "boolean"
+      "type": "boolean",
+      "description": "Whether the outcome queued a field report to the original process in makod."
     },
     "detail": {
       "$ref": "#/$defs/AusfuehrungDetail"
@@ -35,46 +33,51 @@
   },
   "required": [
     "order_id",
+    "external_ref",
     "status",
+    "iftsta_code",
     "iftsta_queued",
     "detail"
   ],
+  "description": "The `data` of `de.mako.sperr.ausgefuehrt`.",
+  "title": "Ausgefuehrt",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "OrderStatus": {
-      "description": "Where the order stands in this service.",
       "oneOf": [
         {
-          "description": "Waiting for the field team.",
           "type": "string",
-          "const": "pending"
+          "const": "pending",
+          "description": "Waiting for the field team."
         },
         {
-          "description": "Carried out — IFTSTA `DE4405 = Z14 erfolgreich`.",
           "type": "string",
-          "const": "executed"
+          "const": "executed",
+          "description": "Carried out — IFTSTA `DE4405 = Z14 erfolgreich`."
         },
         {
-          "description": "Attempted and not carried out — IFTSTA `DE4405 = Z13 gescheitert`.",
           "type": "string",
-          "const": "failed"
+          "const": "failed",
+          "description": "Attempted and not carried out — IFTSTA `DE4405 = Z13 gescheitert`."
         },
         {
-          "description": "Withdrawn before execution. No IFTSTA: nothing happened to report.",
           "type": "string",
-          "const": "cancelled"
+          "const": "cancelled",
+          "description": "Withdrawn before execution. No IFTSTA: nothing happened to report."
         }
-      ]
+      ],
+      "description": "Where the order stands in this service."
     },
     "AusfuehrungDetail": {
-      "description": "What the field team reported on a carried-out order.",
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "fertigstellung": {
-          "description": "`DTM+293` — the instant of the act, RFC 3339.",
           "type": [
             "string",
             "null"
           ],
+          "description": "`DTM+293` — the instant of the act, RFC 3339.",
           "format": "date-time"
         },
         "note": {
@@ -84,13 +87,19 @@
           ]
         },
         "pruefschritt_code": {
-          "description": "`SG15 STS DE9013` — the EBD Prüfschritt code.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "`SG15 STS DE9013` — the EBD Prüfschritt code."
         }
-      }
+      },
+      "required": [
+        "fertigstellung",
+        "note",
+        "pruefschritt_code"
+      ],
+      "description": "What the field team reported on a carried-out order."
     }
   },
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.sperr.ausgefuehrt.json"

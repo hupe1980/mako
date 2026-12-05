@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RolleProvider } from "../app/rollen";
 import { createDeskRouter } from "../app/router";
+import type { Probe } from "../data/probe";
 import { vergessen, verweigern } from "../data/verweigert";
 import { ladeSprache, setSprache } from "../i18n";
 
@@ -14,7 +15,7 @@ import { ladeSprache, setSprache } from "../i18n";
 // that body's hash. The assistant's proposal is taken in unchanged only where
 // the gate passed it.
 
-const PROBE = JSON.parse(
+const PROBE: Probe = JSON.parse(
   readFileSync(resolve(import.meta.dirname, "../../fixtures/probe-44004-abgelehnt.json"), "utf8"),
 );
 
@@ -54,6 +55,8 @@ const freigabe = {
   codes_ablehnen: null,
   fakten_freigeben: [],
   fakten_ablehnen: [],
+  bemerkung_freigeben: true,
+  bemerkung_ablehnen: true,
   kann_freigeben: true,
   kann_ablehnen: false,
   status: "Pending",
@@ -99,6 +102,7 @@ function stub(
   wartend: unknown = null,
   opts: {
     probeAbgelehnt?: boolean;
+    marketRefusal?: boolean;
     entscheidung?: Response;
     grund?: string;
     trancheReview?: unknown;
@@ -122,7 +126,30 @@ function stub(
               { error: "Unprocessable Entity", code: "not_rehearsable", detail: "cannot rehearse" },
               { status: 422 },
             )
-          : Response.json(PROBE);
+          : Response.json(
+              opts.marketRefusal
+                ? PROBE
+                : ({
+                    ...PROBE,
+                    urteil: "besteht",
+                    stufe: null,
+                    grund: null,
+                    nachrichten: PROBE.nachrichten.map((n) => ({
+                      ...n,
+                      wire: n.wire.replace("STS+7++E03'", "STS+7++E01'"),
+                      segmente: n.segmente.map((s) =>
+                        s.tag !== "STS"
+                          ? s
+                          : {
+                              ...s,
+                              text: "STS+7++E01'",
+                              elemente: ["7", "", "E01"],
+                              befunde: [],
+                            },
+                      ),
+                    })),
+                  } satisfies Probe),
+            );
       if (url.startsWith("/svc/agentd/api/v1/vorschlaege"))
         return Response.json({ freigabe: wartend ? { "q-1": wartend } : {} });
       if (url === "/svc/agentd/api/v1/agents/catalog") return Response.json({ faehigkeiten: [] });
@@ -313,6 +340,13 @@ describe("a Freigabe's rendering", () => {
     fireEvent.click(await screen.findByRole("button", { name: "In die Entscheidung übernehmen" }));
     const radio = (await screen.findByRole("radio", { name: "Freigeben" })) as HTMLInputElement;
     await waitFor(() => expect(radio.checked).toBe(true));
+  });
+
+  it("keeps a proposal under review when the market profile rejects its message", async () => {
+    stub([], proposal("bestanden"), { marketRefusal: true });
+    await open("/freigaben");
+    await screen.findByText(/nicht vorab darstellen/);
+    expect(screen.queryByRole("button", { name: "In die Entscheidung übernehmen" })).toBeNull();
   });
 
   it("an_unrenderable_entry_offers_no_approve_unchanged", async () => {

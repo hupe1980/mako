@@ -1,0 +1,50 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "malo_id": {
+      "type": "string"
+    },
+    "device_id": {
+      "type": "string"
+    },
+    "msb_mp_id": {
+      "type": "string"
+    },
+    "cert_serial": {
+      "type": "string"
+    },
+    "cert_type": {
+      "type": "string"
+    },
+    "valid_to": {
+      "type": "string",
+      "format": "date"
+    },
+    "days_to_expiry": {
+      "type": "integer",
+      "format": "int32"
+    },
+    "threshold_days": {
+      "type": "integer",
+      "format": "int32"
+    },
+    "severity": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "malo_id",
+    "device_id",
+    "msb_mp_id",
+    "cert_serial",
+    "cert_type",
+    "valid_to",
+    "days_to_expiry",
+    "threshold_days",
+    "severity"
+  ],
+  "title": "CertExpiry",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.messwert.smgw.cert.expiry-warning.json"
+}

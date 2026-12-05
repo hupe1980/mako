@@ -1,14 +1,4 @@
-//! Ingest coverage for the WiM Preisanfrage QUOTES Angebot reply PIDs.
-//!
-//! REQOTE 35001/35002/35004/35005 (Preisanfrage) opens the `wim-preisanfrage` process, and
-//! the MSB's answering QUOTES 15001/15002/15004/15005 (Angebot) must resume it: a PID with
-//! no ingest arm falls through to `Skipped { pid_not_in_dispatch_table }` and the Angebot is
-//! dropped.
-//!
-//! QUOTES carries the MaLo in LOC (like REQOTE), so the Angebot resumes the
-//! process by MaLo. With no process registered the outcome is
-//! `Skipped { process_not_found }` — proving the PID reaches the resume path
-//! rather than being dropped at routing.
+//! Solicited replies need the original REQOTE. An unsolicited 15002 has no request to resume.
 
 use std::sync::Arc;
 
@@ -60,7 +50,12 @@ async fn wim_preisanfrage_dispatches_quotes_angebot() {
             .unwrap_or_else(|e| panic!("dispatch {pid} failed: {e:?}"));
         match outcome {
             IngestOutcome::Skipped { reason, .. } => assert_eq!(
-                reason, "process_not_found",
+                reason,
+                if pid == 15002 {
+                    "no_correlation_key"
+                } else {
+                    "process_not_found"
+                },
                 "QUOTES {pid} must reach the resume path, not be dropped at routing"
             ),
             other => panic!("unexpected outcome for QUOTES {pid}: {other:?}"),

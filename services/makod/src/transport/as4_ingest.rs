@@ -486,30 +486,36 @@ impl BdewAs4IngestHandler {
                 .as_ref()
                 .ok_or("missing AS4 workflow dispatcher")?;
             let key = format!("{receipt}:0");
-            let outcome = crate::redispatch_xml_ingest::dispatch_redispatch_xml(
+            let (workflow, reason) = match crate::redispatch_xml_ingest::dispatch_redispatch_xml(
                 dispatcher,
                 edifact,
                 received_at,
                 Some(&key),
             )
-            .await?;
-            if let crate::ingest_dispatcher::IngestOutcome::Skipped {
-                workflow_name,
-                reason,
-            } = outcome
-                && reason != "receipt_already_dispatched"
+            .await
             {
-                use mako_engine::dead_letter::{AuditContext, DeadLetterReason};
-                self.ingest
-                    .dl_sink
-                    .reject(&DeadLetterReason::ProcessingError {
-                        message: format!("redispatch_xml_rejected: {workflow_name}: {reason}"),
-                        context: AuditContext::now()
-                            .with_message_type("REDISPATCH-XML")
-                            .with_message_ref(first.message_id()),
-                    })
-                    .await?;
-            }
+                Ok(crate::ingest_dispatcher::IngestOutcome::Skipped {
+                    workflow_name,
+                    reason,
+                }) if reason != "receipt_already_dispatched" => (workflow_name, reason),
+                Ok(_) => return Ok(()),
+                Err(error) if error.is_transient() => return Err(error.into()),
+                Err(error) => {
+                    tracing::warn!(%error, message_id = first.message_id(), "Redispatch XML dispatch refused");
+                    ("redispatch-xml", "xml_dispatch_refused")
+                }
+            };
+            let mut context = mako_engine::dead_letter::AuditContext::from_interchange(
+                first.partner(),
+                &self.local_mp_id,
+                first.message_id(),
+            )
+            .with_message_type("REDISPATCH-XML")
+            .with_tenant_id(self.ingest.tenant_id.to_string());
+            context.timestamp = received_at;
+            dispatcher
+                .hold_redispatch_xml(&key, workflow, reason, context)
+                .await?;
             return Ok(());
         }
         let header = self.ingest.platform.parse_interchange_header(edifact)?;
@@ -605,7 +611,6 @@ impl BdewAs4IngestHandler {
                             .dl_sink
                             .reject(&DeadLetterReason::NotDispatchable {
                                 workflow_name: wf.to_owned(),
-                                pid: pid_val,
                                 reason: reason.to_owned(),
                                 context: AuditContext::now()
                                     .with_message_type(message_type.as_deref().unwrap_or(""))

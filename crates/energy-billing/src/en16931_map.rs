@@ -25,7 +25,7 @@ use en16931::numeric::{Percentage, Quantity};
 
 use crate::invoice::{Invoice, VatCategory};
 use crate::position::PositionCategory;
-use crate::rates::RoundMoney;
+use billing::Rounding::HalfAwayFromZero;
 
 /// BT-120 exemption reason for the §13b UStG reverse-charge (`AE`) breakdown —
 /// the statement § 14a Abs. 5 UStG requires on a reverse-charge invoice.
@@ -274,7 +274,7 @@ impl Invoice {
                 has_reverse_charge = true;
             }
             let pct = (rate * Decimal::ONE_HUNDRED).normalize();
-            let net = (p.net_eur * sign).round_kfm(2);
+            let net = HalfAwayFromZero.round(p.net_eur * sign, 2);
             builder = builder.line(InvoiceLine {
                 id: line_no.to_string(),
                 note: None,
@@ -339,7 +339,10 @@ impl Invoice {
             }
             for ((cat, pct), base) in groups {
                 builder = builder.allowance(en16931::invoice::DocumentAllowanceCharge {
-                    amount: amount("BT-92 (Nachlass auf Dokumentenebene)", base.round_kfm(2))?,
+                    amount: amount(
+                        "BT-92 (Nachlass auf Dokumentenebene)",
+                        HalfAwayFromZero.round(base, 2),
+                    )?,
                     base_amount: None,
                     percentage: None,
                     vat: LineVat {
@@ -360,7 +363,7 @@ impl Invoice {
         // (BT-115); on a Restrechnung the allowances have already reduced the
         // base, so nothing is stated as paid.
         let mut inv = builder.build();
-        let paid = (self.abschlag_total_eur * sign).round_kfm(2);
+        let paid = HalfAwayFromZero.round(self.abschlag_total_eur * sign, 2);
         let mut rec = en16931::reconcile::Reconciler::new();
         if out_of_scope {
             rec = rec.exemption("O", Some(OUT_OF_SCOPE_REASON), Some(VATEX_OUT_OF_SCOPE));

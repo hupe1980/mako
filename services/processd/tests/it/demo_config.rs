@@ -48,7 +48,7 @@ fn the_demo_config_passes_the_auth_posture() {
         .unwrap_or_else(|e| panic!("{e}"));
     // What startup checks beyond the parse — `[lf] eog_auto_respond` without
     // its Abrechnungsintervall among them.
-    if let Err(e) = mako_service::befund::als_ergebnis(
+    if let Err(e) = mako_service::findings::als_ergebnis(
         <processd::Processd as mako_service::Daemon>::validate(&cfg),
     ) {
         panic!("deploy/demo/processd.toml loads but is refused at startup: {e:#}");

@@ -389,7 +389,7 @@ pub struct RunConfig {
     /// The runner's report — findings, policy and posture — served at
     /// `GET /admin/einrichtung`, `GET /api/v1/policy` and by the `get_policy`
     /// MCP tool.
-    pub einrichtung: Arc<mako_service::einrichtung::Einrichtung>,
+    pub einrichtung: Arc<mako_service::setup::Einrichtung>,
     /// `[policy] physische_loeschung`, named in every erasure result.
     pub physische_loeschung: mako_service::policy::PolicyTriple,
     /// ERP webhook URL for outbound CloudEvents (direct push + quality warnings):
@@ -655,9 +655,7 @@ pub async fn build(cfg: RunConfig) -> anyhow::Result<Router> {
                 .nest("/api/v1/iceberg", iceberg_facade)
                 // Readiness and operator policy: GET /admin/einrichtung (Cedar
                 // `read-config`) and GET /api/v1/policy (Cedar `read-policy`).
-                .merge(mako_service::einrichtung::router(Arc::clone(
-                    &cfg.einrichtung,
-                )))
+                .merge(mako_service::setup::router(Arc::clone(&cfg.einrichtung)))
                 .layer(Extension(expected_tenant))
                 .layer(Extension(cfg.cedar))
                 .layer(Extension(cfg.oidc))

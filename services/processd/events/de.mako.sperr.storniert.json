@@ -1,19 +1,17 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Storniert",
-  "description": "The `data` of `de.mako.sperr.storniert`.",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "order_id": {
       "type": "string",
       "format": "uuid"
     },
     "external_ref": {
-      "description": "The executing system's own reference, where the order carries one.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "The executing system's own reference, where the order carries one."
     },
     "malo_id": {
       "type": "string"
@@ -27,9 +25,13 @@
   },
   "required": [
     "order_id",
+    "external_ref",
     "malo_id",
     "lf_mp_id",
     "note"
   ],
+  "description": "The `data` of `de.mako.sperr.storniert`.",
+  "title": "Storniert",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.sperr.storniert.json"
 }

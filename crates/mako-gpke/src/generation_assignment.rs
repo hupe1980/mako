@@ -267,7 +267,7 @@ impl EventPayload for Event {
 fn announcement_outbox(m: &Announcement) -> PendingOutbox {
     PendingOutbox::typed(
         m.lfn.as_str(),
-        &mako_engine::payload::GenerationAssignmentPayload {
+        &mako_engine::payload::CompleteUtilmdPayload {
             pid: 55_607,
             sender: m.nb.as_str().into(),
             receiver: m.lfn.as_str().into(),

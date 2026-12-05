@@ -351,22 +351,24 @@ pub async fn put_versorgungsstatus(
             }
         };
 
-    let evt = crate::events::markt_event(
+    let evt = match crate::events::typed_market_event(
         &state.tenant,
-        mako_events::markt::VERSORGUNG_CHANGED,
         malo_id_str.clone(),
-        serde_json::json!({
-            "malo_id": malo_id_str,
-            "lieferstatus": body.lieferstatus,
-            "sparte": sparte,
-            "version": new_version,
-        }),
+        &crate::events::records::SupplyChanged::Manual {
+            malo_id: &malo_id_str,
+            lieferstatus: &body.lieferstatus,
+            sparte: sparte.as_deref(),
+            version: new_version,
+        },
         MarketExtensions {
             marktmaloid: Some(malo_id_str.clone()),
-            marktsparte: sparte,
+            marktsparte: sparte.clone(),
             ..Default::default()
         },
-    );
+    ) {
+        Ok(evt) => evt,
+        Err(e) => return ApiError::internal(e).into_response(),
+    };
     if let Err(e) = crate::outbox::enqueue(&mut tx, &evt).await {
         return ApiError::internal(anyhow::Error::from(e).context(format!(
             "versorgung: durable enqueue for MaLo {malo_id_str}"

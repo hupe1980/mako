@@ -10,6 +10,11 @@ workflows. Strom only. `MabisModule` registers six workflows; `summenzeitreihe`
 is the aggregation model `netzbilanzd` files with, and `fristen` is the
 Fristenkalender of BK6-24-174 Anlage 3 Kap. 3.10 Tabelle 2.
 
+An ordered UTILMD list names its ORDERS document in SG1 `RFF+AAV`.
+The original determines the list family, parties, balancing period, requested
+objects and subscription mode. 55073 profile definitions and 55223 DZÜ lists
+arrive independently (UTILMD Strom AHB 2.2 ch. 13.2–13.5, 13.7–13.8 and 13.11).
+
 ## Example
 
 ```rust
@@ -39,7 +44,14 @@ assert!(ctx.registered_workflows().contains(&mako_mabis::bilanzkreisabrechnung::
 | `zp_lifecycle` | `mabis-zp-lifecycle` | 55062–55064, 55197–55200, 55203–55214, 55235–55237; Zuordnungsermächtigung 55071/55072 |
 | `anforderung` | `mabis-anforderung` | ORDERS 17201–17208, 17210; ORDRSP 19204 |
 
-A NB, ÜNB or BIKO deployment registers the whole family. A Lieferant registers
+With `mabis.liste.senden`, an NB issues 55065 or 55201 and a ÜNB issues 55065,
+55195 or 55223. The recipient corrects positions or refuses the whole list.
+The original PID, parties and Listennummer identify the list. The issuer
+checks the balancing month, MaBiS-Zählpunkt, time series version and decision
+tree before recording the reply. [UTILMD AHB Strom 2.2, chapters 13.2, 13.7,
+13.8 and 13.11](https://www.bdew-mako.de/api/downloadFile/12279)
+
+An NB, ÜNB or BIKO deployment registers the whole family. A Lieferant registers
 `LF_PIDS` and a Bilanzkreisverantwortlicher `BKV_PIDS` — the rows of the
 Anwendungsübersicht der Prüfidentifikatoren 4.0 with that role on either side —
 so a MaBiS message addressed to another role is refused as an unknown PID.
@@ -62,6 +74,14 @@ S. 119) and is the Prüfgrundlage of `E_0622` Prüfschritt 60.
 - **55062 / 55063 / 55064 are generic codes** shared by many Summenzeitreihen;
   `ZpSerie::from_wire` resolves the series from the `CAV` code and the
   Verantwortlicher together, and returns `None` when the pair names none.
+
+- A Zählpunkt answer names the issued IDE transaction in `RFF+TN`. A 55237
+  also identifies both Zählpunkte. The ÜNB's aggregation refusal (19204)
+  names its 17207 order in `RFF+ON`. A profile complaint (17211) names the
+  NB's original MSCONS document in `RFF+ACW`.
+- A BIKO answer (21002–21004) identifies the series by point, month and
+  Erstellungszeitpunkt. The workflow checks both parties, the series family
+  and the applicable decision code before recording the answer.
 
 `fristen::Bilanzierungsmonat` anchors Tabelle 2 on the end of the
 Bilanzierungsmonat, measured at arrival at the BIKO:

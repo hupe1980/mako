@@ -3,7 +3,7 @@
 //!
 //! It describes every `/api/v1` route, each mounted through [`api`]: a route
 //! mounted there cannot exist without its document entry. `GET /api/v1/policy`
-//! is `mako_service::einrichtung::router`'s and the document route itself
+//! is `mako_service::setup::router`'s and the document route itself
 //! `mako_service::openapi::serve`'s; `POST /webhook` and the `/obs/*` reads are
 //! outside `/api/v1`.
 

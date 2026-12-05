@@ -3,7 +3,7 @@
 //! Separates *what we're billing* (quantities, products) from *how we're billing it*
 //! (period, identifiers, invoice type, regulatory rates).
 
-use crate::rates::RoundMoney;
+use billing::Rounding::HalfAwayFromZero;
 use rust_decimal::Decimal;
 
 use crate::rates::RegulatoryRates;
@@ -490,7 +490,7 @@ impl AbschlagDeduction {
         if self.ust_satz.is_zero() {
             return self.betrag_eur;
         }
-        (self.betrag_eur / (Decimal::ONE + self.ust_satz)).round_kfm(2)
+        HalfAwayFromZero.round(self.betrag_eur / (Decimal::ONE + self.ust_satz), 2)
     }
 
     /// The tax contained in the gross payment.
@@ -1025,7 +1025,7 @@ impl BillingContext {
         }
 
         let frac = Decimal::from(billable) / Decimal::from(period_days);
-        Some(frac.round_kfm(6))
+        Some(HalfAwayFromZero.round(frac, 6))
     }
 
     /// Total advance payments included in this context.
@@ -1312,7 +1312,7 @@ mod tests {
         let frac = ctx.billing_days_fraction().unwrap();
         // billable: Jan 16..31 = 16 days out of 31
         let expected = Decimal::from(16) / Decimal::from(31);
-        assert_eq!(frac, expected.round_kfm(6));
+        assert_eq!(frac, HalfAwayFromZero.round(expected, 6));
     }
 
     #[test]
@@ -1324,7 +1324,7 @@ mod tests {
         let frac = ctx.billing_days_fraction().unwrap();
         // billable: Jan 01..15 = 15 days out of 31
         let expected = Decimal::from(15) / Decimal::from(31);
-        assert_eq!(frac, expected.round_kfm(6));
+        assert_eq!(frac, HalfAwayFromZero.round(expected, 6));
     }
 
     #[test]

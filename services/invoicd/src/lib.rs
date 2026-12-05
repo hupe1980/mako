@@ -63,6 +63,8 @@
     reason = "publish = false: a daemon's library exists for its binary and its tests, not as an API"
 )]
 
+mod events;
+
 pub mod config;
 pub mod handler;
 pub mod mcp_server;

@@ -16,6 +16,10 @@ export interface EinsdTools {
        * Billing month 1–12.
        */
       billing_month: number;
+      /**
+       * Receipt whose positions to show; omit for the latest in the period.
+       */
+      receipt_id?: string | null;
     };
     output: {
       tr_id: string;
@@ -458,6 +462,10 @@ export interface SettlementReceipt {
    */
   error_detail: string | null;
   /**
+   * A tax or document evidence code that holds automatic payment.
+   */
+  payout_hold_reason?: string | null;
+  /**
    * § 26 Abs. 1 EEG 2023: the payment's due date.
    */
   faelligkeitsdatum: BusinessDate | null;
@@ -466,10 +474,14 @@ export interface SettlementReceipt {
   is_correction: boolean;
   correction_of: string | null;
   correction_reason: string | null;
+  /**
+   * Immutable rated-charge@1 lines issued against this receipt, in booking order.
+   */
+  rated_charges?: unknown[];
 }
 
 /** Tools einsd serves without an output schema: no view may read them. */
 export const einsdUntyped = ["check_einspeiseverguetung_anspruch","check_sect44b_quota","get_aw_reduktionen","get_compliance_status","get_epex_monthly_price","get_marktwert","get_policy","get_settlement_state_history","import_epex_monthly_price","import_marktwert","list_plants","lookup_statutory_rate","lookup_verguetungssatz","trigger_settle"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const einsdOberflaeche: Record<string, string> = {"explain_settlement":"cdb0036e","get_plant":"b9e0d1d9","list_expiring":"2406d472","list_plants_without_mastr":"1cb26065","list_settlements":"6bfe7afa","list_unsettled_plants":"31bf4c4c"};
+export const einsdOberflaeche: Record<string, string> = {"explain_settlement":"4e152fa6","get_plant":"b9e0d1d9","list_expiring":"2406d472","list_plants_without_mastr":"1cb26065","list_settlements":"e7651cdf","list_unsettled_plants":"31bf4c4c"};

@@ -15,7 +15,7 @@
 //!
 //! All monetary amounts in EUR. All rates in ct/kWh. No floating-point money.
 
-use eeg_billing::RoundMoney;
+use billing::Rounding::HalfAwayFromZero;
 use eeg_billing::{
     CapacityBlock, EegGesetz, SettleInput, SettlementScheme, SettlementStatus, TariffSource,
     calculate_settlement, foerderendedatum_eeg, foerderendedatum_repowering, kwk_max_kwh,
@@ -1797,7 +1797,7 @@ fn s50a_flexibilitaetszuschlag_monthly_capacity_payment() {
     });
     assert_eq!(out.status, SettlementStatus::Calculated);
     // 200 kW × 100 EUR/kW/year ÷ 12 months = 1,666.667 EUR/month
-    let expected = (d("200") * d("100") / d("12")).round_kfm(5);
+    let expected = HalfAwayFromZero.round(d("200") * d("100") / d("12"), 5);
     assert_eq!(out.settlement_eur, Some(expected));
     assert_eq!(out.positions.len(), 1);
     assert!(out.positions[0].legal_basis.contains("50a"));
@@ -4487,13 +4487,15 @@ fn sect44_guellekleinanlage_pays_the_statutory_ladder() {
 
     let table = rates::guelle_lookup(2023).expect("EEG 2023 § 44 table");
     let ct = |kw| {
-        table
-            .rate_for(kw)
-            .expect("in range")
-            .to_decimal()
-            .checked_mul(rust_decimal::Decimal::from(100u32))
-            .expect("in range")
-            .round_kfm(2)
+        HalfAwayFromZero.round(
+            table
+                .rate_for(kw)
+                .expect("in range")
+                .to_decimal()
+                .checked_mul(rust_decimal::Decimal::from(100u32))
+                .expect("in range"),
+            2,
+        )
     };
     assert_eq!(ct(dec!(75)), dec!(22.00), "§ 44 Abs. 1 Nr. 1");
     assert_eq!(ct(dec!(150)), dec!(19.00), "§ 44 Abs. 1 Nr. 2");
@@ -4684,7 +4686,10 @@ fn s51_abs2_satz2_aggregates_capacity_blocks_per_sect24() {
             .round_dp_with_strategy(0, rust_decimal::RoundingStrategy::MidpointAwayFromZero),
         d("27000")
     );
-    assert_eq!(out.settlement_eur.unwrap().round_kfm(0), d("2160"));
+    assert_eq!(
+        HalfAwayFromZero.round(out.settlement_eur.unwrap(), 0),
+        d("2160")
+    );
 }
 
 /// §24 EEG 2023 — a multi-block plant on a scheme with no per-block rate is

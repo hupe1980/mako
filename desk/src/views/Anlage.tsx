@@ -34,10 +34,11 @@ function Erklaerung({ trId, s }: { trId: string; s: EinsdSettlementReceipt }) {
   const k = t.anlage;
   const { rolle } = useRolle();
   const q = useQuery({
-    queryKey: [rolle, "rest", "einsd", "erklaerung", trId, s.billing_year, s.billing_month],
+    queryKey: [rolle, "rest", "einsd", "erklaerung", trId, s.id],
     queryFn: () =>
       lesen("einsd", "/svc/einsd/api/v1/anlagen/{tr_id}/settlements/{year}/{month}/erklaerung", {
         path: { tr_id: trId, year: s.billing_year, month: s.billing_month },
+        query: { receipt_id: s.id },
       }),
   });
   if (q.isError) return <Fehler error={q.error} dienst="einsd" />;
@@ -165,7 +166,10 @@ export function AnlageView() {
             className="m-0 grid list-none grid-cols-6 gap-1.5 p-0 md:grid-cols-12"
           >
             {monate.map((s) => {
-              const paid = bezahlt.has(`${s.billing_year}-${s.billing_month}`);
+              const paid =
+                !s.payout_hold_reason &&
+                s.status !== "gehalten" &&
+                bezahlt.has(`${s.billing_year}-${s.billing_month}`);
               return (
                 <li key={s.id} data-status={s.status} data-bezahlt={paid}>
                   <AriaButton
@@ -173,7 +177,7 @@ export function AnlageView() {
                     aria-expanded={monat === s.id}
                     className={`focus-ring flex h-16 w-full flex-col items-start justify-between rounded-[10px] border px-2 py-1.5 text-left ${
                       monat === s.id ? "border-accent" : "border-separator"
-                    } ${s.status === "error" ? "bg-critical-fill" : paid ? "bg-done-fill" : "bg-fill"}`}
+                    } ${s.payout_hold_reason || s.status === "error" ? "bg-critical-fill" : paid ? "bg-done-fill" : "bg-fill"}`}
                   >
                     <span className="text-caption text-text-2 tabular-nums">
                       {k.monat(`${s.billing_month}`.padStart(2, "0"), `${s.billing_year}`)}
@@ -183,8 +187,10 @@ export function AnlageView() {
                         ? formatEuro(s.settlement_eur as Decimal)
                         : eintrag(k.status, s.status)}
                     </span>
-                    <span className="sr-only">
-                      {eintrag(k.status, s.status)}
+                    <span
+                      className={s.payout_hold_reason ? "text-caption text-critical" : "sr-only"}
+                    >
+                      {s.payout_hold_reason ? k.status.gehalten : eintrag(k.status, s.status)}
                       {paid && ` · ${k.bezahlt}`}
                     </span>
                   </AriaButton>
@@ -194,6 +200,11 @@ export function AnlageView() {
           </ol>
           {gewaehlt && (
             <div className="mt-4 border-t border-separator pt-4">
+              {gewaehlt.payout_hold_reason && (
+                <Notice tone="refusal" title={k.payoutHeld}>
+                  {eintrag(k.payoutHolds, gewaehlt.payout_hold_reason)}
+                </Notice>
+              )}
               <Erklaerung trId={trId} s={gewaehlt} />
             </div>
           )}

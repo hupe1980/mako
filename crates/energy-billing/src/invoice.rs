@@ -3,7 +3,7 @@
 //! Collects all `BillingPosition` items from the `BillingEngine` providers,
 //! computes totals, and can serialise to BO4E-compatible `Rechnung` JSON.
 
-use crate::rates::RoundMoney;
+use billing::Rounding::HalfAwayFromZero;
 use rust_decimal::Decimal;
 use rust_decimal::dec;
 use serde::Serialize;
@@ -36,7 +36,11 @@ fn check_weights(weights: &[Decimal]) -> Result<(), EngineError> {
 /// The total is put on the `dp` scale first (kaufmännisch): `billing::split`
 /// refuses a total finer than the scale it splits at instead of rounding it.
 fn split_at(total: Decimal, weights: &[Decimal], dp: u8) -> Result<Vec<Decimal>, EngineError> {
-    Ok(billing::split(total.round_kfm(u32::from(dp)), weights, dp)?)
+    Ok(billing::split(
+        HalfAwayFromZero.round(total, u32::from(dp)),
+        weights,
+        dp,
+    )?)
 }
 
 /// Whether two advance deductions are the same payment.
@@ -404,7 +408,7 @@ impl Invoice {
     /// ```rust,ignore
     /// // 500 kWh total, brutto EUR 198.50 → 39.70 ct/kWh
     /// let ct = invoice.kilowattstundenpreis_brutto_ct(dec!(500)).unwrap();
-    /// assert_eq!(ct.round_kfm(2), dec!(39.70));
+    /// assert_eq!(billing::Rounding::HalfAwayFromZero.round(ct, 2), dec!(39.70));
     /// ```
     #[must_use]
     pub fn kilowattstundenpreis_brutto_ct(&self, total_kwh: Decimal) -> Option<Decimal> {
@@ -412,7 +416,7 @@ impl Invoice {
             return None;
         }
         // brutto_eur / kWh × 100 → ct/kWh
-        Some((self.brutto_eur / total_kwh * dec!(100)).round_kfm(4))
+        Some(HalfAwayFromZero.round(self.brutto_eur / total_kwh * dec!(100), 4))
     }
 
     /// Produce the fully-typed BO4E [`rubo4e::current::Rechnung`] for this invoice.
@@ -741,7 +745,7 @@ impl Invoice {
                     .map(|eur_year| serde_json::json!({ "wert": eur_year.to_string(), "waehrung": "EUR" })),
                 "arbeitspreisCtProKwh": self.positions.iter()
                     .filter(|p| (p.has_tag("strom") || p.has_tag("gas")) && p.category == crate::position::PositionCategory::Commodity && p.unit.starts_with("kWh"))
-                    .map(|p| (p.unit_price_eur * dec!(100)).round_kfm(4))
+                    .map(|p| HalfAwayFromZero.round(p.unit_price_eur * dec!(100), 4))
                     .next()
                     .map(|ct| ct.to_string()),
                 "gesamtpreisCtProKwh": kilowattstundenpreis_ct.map(|ct| ct.to_string()),
@@ -836,9 +840,9 @@ impl Invoice {
             zusatz_attribute: (!zusatz_attribute.is_empty()).then_some(zusatz_attribute),
             // Rounded to cents: these are document totals, and the Steuerbeträge
             // they must reconcile against are themselves stated to the cent.
-            gesamtnetto: Some(betrag_eur(self.netto_eur.round_kfm(2))),
-            gesamtsteuer: Some(betrag_eur(self.mwst_eur.round_kfm(2))),
-            gesamtbrutto: Some(betrag_eur(self.brutto_eur.round_kfm(2))),
+            gesamtnetto: Some(betrag_eur(HalfAwayFromZero.round(self.netto_eur, 2))),
+            gesamtsteuer: Some(betrag_eur(HalfAwayFromZero.round(self.mwst_eur, 2))),
+            gesamtbrutto: Some(betrag_eur(HalfAwayFromZero.round(self.brutto_eur, 2))),
             // BO4E: "Eine Liste mit Steuerbeträgen pro Steuerkennzeichen/Steuersatz;
             // die Summe dieser Beträge ergibt den Wert für gesamtsteuer." Also
             // EN 16931 BG-23, which a receiving system validates rate-by-rate:
@@ -846,7 +850,7 @@ impl Invoice {
             steuerbetraege: Some(steuerbetraege),
             vorauszahlungen: Some(vorauszahlungen),
             // BO4E `zuZahlen`: gesamtbrutto − vorausbezahlt (§41 EnWG balance).
-            zu_zahlen: Some(betrag_eur(self.zahlbetrag_eur.round_kfm(2))),
+            zu_zahlen: Some(betrag_eur(HalfAwayFromZero.round(self.zahlbetrag_eur, 2))),
             // The recipient — § 14 Abs. 4 Nr. 1 UStG's Leistungsempfänger, and
             // the same party the EN 16931 map puts in BG-7, off the same field.
             //
@@ -1528,7 +1532,7 @@ pub fn tax_subtotals_of(positions: &[BillingPosition], default_rate: Decimal) ->
             .or_insert((rate, Decimal::ZERO));
         // The rounded line, as `Invoice::from_positions` states it: the base
         // printed in the breakdown is the sum of the lines printed above it.
-        entry.1 += p.net_eur.round_kfm(2);
+        entry.1 += HalfAwayFromZero.round(p.net_eur, 2);
     }
 
     buckets
@@ -1536,8 +1540,8 @@ pub fn tax_subtotals_of(positions: &[BillingPosition], default_rate: Decimal) ->
         .map(|((category, _), (rate, base))| TaxSubtotal {
             category,
             rate_percent: (rate * Decimal::ONE_HUNDRED).normalize(),
-            taxable_base_eur: base.round_kfm(2),
-            tax_amount_eur: (base * rate).round_kfm(2),
+            taxable_base_eur: HalfAwayFromZero.round(base, 2),
+            tax_amount_eur: HalfAwayFromZero.round(base * rate, 2),
         })
         .collect()
 }
@@ -2002,19 +2006,19 @@ mod rechnung_json_tests {
         let wert = |b: &Option<rubo4e::current::Betrag>| b.as_ref().and_then(|b| b.wert);
         assert_eq!(
             wert(&back.gesamtnetto),
-            Some(invoice.netto_eur.round_kfm(2))
+            Some(HalfAwayFromZero.round(invoice.netto_eur, 2))
         );
         assert_eq!(
             wert(&back.gesamtsteuer),
-            Some(invoice.mwst_eur.round_kfm(2))
+            Some(HalfAwayFromZero.round(invoice.mwst_eur, 2))
         );
         assert_eq!(
             wert(&back.gesamtbrutto),
-            Some(invoice.brutto_eur.round_kfm(2))
+            Some(HalfAwayFromZero.round(invoice.brutto_eur, 2))
         );
         assert_eq!(
             wert(&back.zu_zahlen),
-            Some(invoice.zahlbetrag_eur.round_kfm(2))
+            Some(HalfAwayFromZero.round(invoice.zahlbetrag_eur, 2))
         );
         assert_eq!(
             back.vorauszahlungen.as_ref().unwrap()[0]

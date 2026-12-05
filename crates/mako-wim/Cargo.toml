@@ -12,7 +12,7 @@ keywords     = ["wim", "edifact", "energy", "mako", "bdew"]
 categories   = ["data-structures"]
 
 [dependencies]
-edi-energy = { workspace = true, features = ["quotes"] }
+edi-energy = { workspace = true, features = ["iftsta", "insrpt", "quotes", "reqote"] }
 mako-fristen  = { workspace = true }
 # The Antwortcode catalogue and the WiM Prüfschritte. `role-msb` only: the
 # workflows here never answer a GPKE tree, and a code has no meaning outside

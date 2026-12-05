@@ -7,6 +7,7 @@ import type { Fakt } from "../data/gen/processd";
 
 /** The facts of a decision body. */
 export interface FaktKoerper {
+  nachricht?: string;
   bilanzkreis?: string;
   versorgungsart?: string;
   abrechnungsintervall_monate?: number;
@@ -30,9 +31,12 @@ export function readMasterData(text: string): Record<string, unknown> | null {
 export function faktKoerper(fakten: Fakt[], werte: Record<string, string>): FaktKoerper {
   const k: FaktKoerper = {};
   for (const fakt of fakten) {
-    const wert = werte[fakt.feld]?.trim();
+    const raw = werte[fakt.feld];
+    if (!raw) continue;
+    const wert = raw.trim();
     if (!wert) continue;
-    if (fakt.feld === "bilanzkreis") k.bilanzkreis = wert;
+    if (fakt.feld === "nachricht") k.nachricht = raw;
+    else if (fakt.feld === "bilanzkreis") k.bilanzkreis = wert;
     else if (fakt.feld === "versorgungsart") k.versorgungsart = wert;
     else if (fakt.feld === "abrechnungsintervall_monate")
       k.abrechnungsintervall_monate = Number(wert);

@@ -72,21 +72,17 @@ async fn reopening_a_previous_ledger_schema_preserves_its_header_and_journal() {
     let ledger = PgLedger::connect(&url, TENANT, today).await.unwrap();
     drop(ledger);
     let schema = || sqlx::query_scalar::<_, String>("SELECT schema_id FROM ledger.meta");
-    assert_eq!(schema().fetch_one(&pool).await.unwrap(), "doubleentry/3");
+    assert_eq!(schema().fetch_one(&pool).await.unwrap(), "doubleentry/4");
     let journal =
         || sqlx::query_scalar::<_, Vec<u8>>("SELECT bytes FROM ledger.leaves ORDER BY position");
     let before = journal().fetch_all(&pool).await.unwrap();
     assert!(!before.is_empty());
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query("ALTER TABLE ledger.entries DROP COLUMN period")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
     sqlx::query("ALTER TABLE ledger.meta DISABLE TRIGGER USER")
         .execute(&mut *tx)
         .await
         .unwrap();
-    sqlx::query("UPDATE ledger.meta SET schema_id = 'doubleentry/2'")
+    sqlx::query("UPDATE ledger.meta SET schema_id = 'doubleentry/3'")
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -100,8 +96,8 @@ async fn reopening_a_previous_ledger_schema_preserves_its_header_and_journal() {
         .err()
         .expect("previous schema refused");
     let source = std::error::Error::source(&error).expect("ledger store error");
-    assert!(source.to_string().contains("doubleentry/2"), "{source}");
-    assert_eq!(schema().fetch_one(&pool).await.unwrap(), "doubleentry/2");
+    assert!(source.to_string().contains("doubleentry/3"), "{source}");
+    assert_eq!(schema().fetch_one(&pool).await.unwrap(), "doubleentry/3");
     assert_eq!(journal().fetch_all(&pool).await.unwrap(), before);
 }
 

@@ -682,7 +682,7 @@ async fn bill_one(
             &cand.lf_mp_id,
             &invoice.to_rechnung_json(),
             false,
-        );
+        )?;
         handlers::issue_record(&mut tx, cfg, record_id, &ce)
             .await
             .map_err(|e| anyhow::anyhow!("issue: {e}"))?;
@@ -855,21 +855,26 @@ async fn deliver_abrechnungsinfo(
         }
     };
 
-    let ce = mako_service::CloudEvent::new(
+    let ce = match mako_service::CloudEvent::typed(
         mako_service::source("billingd", &cfg.tenant),
-        mako_events::billing::ABRECHNUNGSINFORMATION_MONATLICH,
         cand.malo_id.clone(),
-        serde_json::json!({
-            "malo_id": cand.malo_id,
-            "lf_mp_id": cand.lf_mp_id,
-            "period_from": from.to_string(),
-            "period_to": to.to_string(),
-            "brutto_eur": invoice.brutto_eur,
-            "netto_eur": invoice.netto_eur,
-            "rechtsgrundlage": "§ 40b Abs. 3 EnWG",
-            "hinweis": "Monatliche Abrechnungsinformation — keine Rechnung",
-        }),
-    );
+        &crate::events::MonthlyBillingInfo {
+            malo_id: cand.malo_id.to_string(),
+            lf_mp_id: cand.lf_mp_id.to_string(),
+            period_from: from.to_string(),
+            period_to: to.to_string(),
+            brutto_eur: invoice.brutto_eur.to_string(),
+            netto_eur: invoice.netto_eur.to_string(),
+            rechtsgrundlage: "§ 40b Abs. 3 EnWG".to_string(),
+            hinweis: "Monatliche Abrechnungsinformation — keine Rechnung".to_string(),
+        },
+    ) {
+        Ok(event) => event,
+        Err(error) => {
+            tracing::error!(%error, "billingd: cannot encode monthly billing information");
+            return;
+        }
+    };
     match pg::enqueue_abrechnungsinfo(
         pool,
         &cfg.tenant,

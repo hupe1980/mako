@@ -213,17 +213,19 @@ pub async fn put_melo(
             // Standorteigenschaften / zaehlwerke changes (required for Redispatch 2.0
             // NetworkConstraintDocument cross-references).
             let melo_id_str = melo_id.to_string();
-            let evt = crate::events::markt_event(
+            let evt = match crate::events::typed_market_event(
                 &state.tenant,
-                mako_events::markt::MELO_UPDATED,
                 melo_id_str,
-                serde_json::json!({ "version": version }),
+                &crate::events::records::MeloUpdated { version },
                 MarketExtensions {
                     marktmeloid: Some(melo_id.to_string()),
                     marktmaloid: req.malo_id.clone(),
                     ..Default::default()
                 },
-            );
+            ) {
+                Ok(event) => event,
+                Err(error) => return mako_service::ApiError::internal(error).into_response(),
+            };
             if let Err(e) = crate::outbox::enqueue(&mut tx, &evt).await {
                 return ApiError::internal(
                     anyhow::Error::from(e)

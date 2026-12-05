@@ -3860,20 +3860,19 @@ async fn open_dunning_case_announced(
         None => Vec::new(),
     };
 
-    let ce = mako_service::CloudEvent::new(
+    let ce = mako_service::CloudEvent::typed(
         mako_service::source("accountingd", tenant),
-        mako_events::accounting::MAHNUNG_ISSUED,
         malo_id,
-        serde_json::json!({
-            "malo_id":       malo_id,
-            "lf_mp_id":      mp_id,
-            "mahnstufe":     stufe,
-            "amount_due_ct": amount_due_ct,
-            "amount_eur":    crate::handlers::format_ct_as_eur(amount_due_ct),
-            "due_date":      due_date.to_string(),
-            "case_id":       case_id.to_string(),
-        }),
-    );
+        &crate::events::DunningIssued {
+            malo_id: malo_id.to_string(),
+            lf_mp_id: mp_id.to_string(),
+            mahnstufe: stufe,
+            amount_due_ct,
+            amount_eur: crate::handlers::format_ct_as_eur(amount_due_ct),
+            due_date: due_date.to_string(),
+            case_id: case_id.to_string(),
+        },
+    )?;
     mako_service::outbox::enqueue(&mut tx, &ce).await?;
     tx.commit().await?;
     if let (Some(f), Some(d)) = (&fee, fee_draft)
@@ -4967,23 +4966,22 @@ pub async fn create_interest_charge(
     // Verzugszinsen are a charge to the customer, so the ERP has to learn of
     // them to put them on the next statement. `INTEREST_CHARGED` was declared
     // in the catalog and never emitted.
-    let ce = mako_service::CloudEvent::new(
+    let ce = mako_service::CloudEvent::typed(
         mako_service::source("accountingd", tenant),
-        mako_events::accounting::INTEREST_CHARGED,
         malo_id,
-        serde_json::json!({
-            "malo_id":           malo_id,
-            "lf_mp_id":          mp_id,
-            "principal_ct":      principal_ct,
-            "interest_ct":       interest_ct,
-            "interest_eur":      crate::handlers::format_ct_as_eur(interest_ct),
-            "rate_pct":          annual_rate.normalize().to_string(),
-            "period_from":       period_from.to_string(),
-            "period_to":         period_to.to_string(),
-            "rechtsgrundlage":   legal_basis,
-            "invoice_reference": invoice_reference,
-        }),
-    );
+        &crate::events::InterestCharged {
+            malo_id: malo_id.to_string(),
+            lf_mp_id: mp_id.to_string(),
+            principal_ct,
+            interest_ct,
+            interest_eur: crate::handlers::format_ct_as_eur(interest_ct),
+            rate_pct: annual_rate.normalize().to_string(),
+            period_from: period_from.to_string(),
+            period_to: period_to.to_string(),
+            rechtsgrundlage: legal_basis.to_string(),
+            invoice_reference: invoice_reference.map(str::to_owned),
+        },
+    )?;
     mako_service::outbox::enqueue(&mut tx, &ce).await?;
     tx.commit().await?;
     if let Err(e) = crate::booking::book(ledger, pool, tenant, &interest.idempotency).await {
@@ -5526,19 +5524,19 @@ pub async fn vereinbarung_gebrochen(
             .await
             .context("vereinbarung_gebrochen: account")?;
     if let Some((malo_id, mp_id)) = ids {
-        let ce = mako_service::CloudEvent::new(
+        let ce = mako_service::CloudEvent::typed(
             mako_service::source("accountingd", tenant),
-            mako_events::accounting::ABWENDUNG_GEBROCHEN,
             &malo_id,
-            serde_json::json!({
-                "malo_id":         malo_id,
-                "lf_mp_id":        mp_id,
-                "lock_id":         lock_id.to_string(),
-                "rechtsgrundlage": "\u{a7}41g Abs. 1 S. 11 EnWG",
-                "folge": "Unterbrechung wieder zul\u{e4}ssig; \u{a7}41f Abs. 1 S. 2 und \
-                          Abs. 5 sind erneut zu beachten (neue Ank\u{fc}ndigung, 8 Werktage)",
-            }),
-        );
+            &crate::events::AgreementBreached {
+                malo_id: malo_id.to_string(),
+                lf_mp_id: mp_id.to_string(),
+                lock_id: lock_id.to_string(),
+                rechtsgrundlage: ("\u{a7}41g Abs. 1 S. 11 EnWG").to_string(),
+                folge: ("Unterbrechung wieder zul\u{e4}ssig; \u{a7}41f Abs. 1 S. 2 und \
+                          Abs. 5 sind erneut zu beachten (neue Ank\u{fc}ndigung, 8 Werktage)")
+                    .to_string(),
+            },
+        )?;
         mako_service::outbox::enqueue(&mut *conn, &ce).await?;
     }
     Ok(Some(account_id))

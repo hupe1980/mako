@@ -397,16 +397,22 @@ impl Generator<'_> {
                         continue;
                     };
                     let seeded = self.seed_instances(instance, child);
+                    let statuses = self
+                        .af
+                        .group_status(group, trigger_nr)
+                        .or_else(|| self.af.segment_status(trigger_nr));
+                    let occurrences = statuses
+                        .and_then(|s| self.profile.ahb.group_cardinality(s))
+                        .unwrap_or(1);
                     if seeded.is_empty() {
-                        let statuses = self
-                            .af
-                            .group_status(group, trigger_nr)
-                            .or_else(|| self.af.segment_status(trigger_nr));
                         let place = (trigger_nr.to_owned(), parent_repetition);
                         if !self.fix.dropped.contains(&place)
                             && (self.fix.segments.contains(&place) || self.required(statuses))
                         {
-                            let rounds = self.paket_rounds(child).min(room_for(node.max));
+                            let rounds = self
+                                .paket_rounds(child)
+                                .max(occurrences)
+                                .min(room_for(node.max));
                             if rounds > 1 {
                                 for r in 0..rounds {
                                     self.walk_group(child, None, r);
@@ -418,8 +424,12 @@ impl Generator<'_> {
                             }
                         }
                     } else {
+                        let provided = seeded.len();
                         for inst in seeded {
                             self.walk_group(child, Some(inst), 0);
+                        }
+                        for r in provided..occurrences {
+                            self.walk_group(child, None, r);
                         }
                     }
                 }
@@ -865,6 +875,24 @@ impl Generator<'_> {
         chosen: &[Vec<String>],
         current: &[String],
     ) -> Option<String> {
+        // [662] binds each SG8's series description to one of this IDE's two Z15 points.
+        if self.af.pid == Some(55235)
+            && layout.tag == "RFF"
+            && el.id == "1154"
+            && current.first().is_some_and(|q| q == "AVE")
+        {
+            let tx = self.out.rsplit(|s| s.tag == "IDE").next()?;
+            let issued = tx
+                .iter()
+                .filter(|s| s.tag == "RFF" && s.component_str(0, 0) == Some("AVE"))
+                .count();
+            return tx
+                .iter()
+                .filter(|s| s.tag == "LOC" && s.component_str(0, 0) == Some("Z15"))
+                .nth(issued)?
+                .component_str(1, 0)
+                .map(str::to_owned);
+        }
         if layout.tag == "LIN"
             && el.id == "7143"
             && let Some(format) =
@@ -1079,6 +1107,14 @@ impl Generator<'_> {
                 "Z17" | "172" | "Z04" => "DE00056266802AO6G56M11SN51G21M24S".into(),
                 // PRICAT MIG 2.1, Segmentlayout p. 15: EIC of the Regelzone.
                 "231" => "10YDE-VE-------2".into(),
+                // UTILMD Strom AHB 2.2 ch. 13.16 p. 933 [594]: NGZ and NZR are different Zählpunkte.
+                "Z15"
+                    if self.out.last().is_some_and(|s| {
+                        s.tag == "LOC" && s.component_str(0, 0) == Some("Z15")
+                    }) =>
+                {
+                    "DE00056266802AO6G56M11SN51G21M24S".into()
+                }
                 "237" | "Z15" => "11XBK-STD------Y".into(),
                 "Z18" => "E0001234567890".into(),
                 "Z19" => "C1234567890123".into(),

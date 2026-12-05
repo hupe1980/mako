@@ -1,19 +1,17 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ReadingOrderCompleted",
-  "description": "The `data` of `de.mako.messwert.reading.order.completed`.",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "order_id": {
       "type": "string",
       "format": "uuid"
     },
     "external_ref": {
-      "description": "The executing system's own reference, where the order carries one.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "The executing system's own reference, where the order carries one."
     },
     "malo_id": {
       "type": "string"
@@ -37,25 +35,24 @@
       ]
     },
     "abgelesen_am": {
-      "description": "The instant the register held the value, RFC 3339.",
       "type": "string",
+      "description": "The instant the register held the value, RFC 3339.",
       "format": "date-time"
     },
     "zaehlerstand": {
-      "description": "The register value; absent for an order closed without a reading.",
       "type": [
         "string",
-        "number",
         "null"
       ],
-      "pattern": "^-?\\d+(\\.\\d+)?([eE]\\d+)?$"
+      "pattern": "^-?\\d+(\\.\\d+)?$",
+      "description": "The register value; absent for an order closed without a reading."
     },
     "einheit": {
-      "description": "The unit `zaehlerstand` counts in.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "The unit `zaehlerstand` counts in."
     },
     "mscons_ref": {
       "type": [
@@ -66,10 +63,19 @@
   },
   "required": [
     "order_id",
+    "external_ref",
     "malo_id",
+    "melo_id",
     "anlass",
     "sparte",
-    "abgelesen_am"
+    "obis_code",
+    "abgelesen_am",
+    "zaehlerstand",
+    "einheit",
+    "mscons_ref"
   ],
+  "description": "The `data` of `de.mako.messwert.reading.order.completed`.",
+  "title": "ReadingOrderCompleted",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.messwert.reading.order.completed.json"
 }

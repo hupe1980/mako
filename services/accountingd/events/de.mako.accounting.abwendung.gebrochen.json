@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "malo_id": {
+      "type": "string"
+    },
+    "lf_mp_id": {
+      "type": "string"
+    },
+    "lock_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "rechtsgrundlage": {
+      "type": "string"
+    },
+    "folge": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "malo_id",
+    "lf_mp_id",
+    "lock_id",
+    "rechtsgrundlage",
+    "folge"
+  ],
+  "title": "AgreementBreached",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.accounting.abwendung.gebrochen.json"
+}

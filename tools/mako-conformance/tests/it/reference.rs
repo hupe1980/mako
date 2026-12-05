@@ -109,6 +109,8 @@ fn the_historical_examples_need_an_identity_and_a_published_shape() {
         let fields = example.as_object_mut().unwrap();
         let identity = if fields.contains_key("order") {
             "order"
+        } else if fields.contains_key("client_reference") {
+            "client_reference"
         } else if fields.contains_key("product") {
             "product"
         } else if ty == mako_events::vertrag::PARTY_ERASED {
@@ -158,6 +160,8 @@ async fn seed_history(pool: &sqlx::PgPool, cfg: &vertragd::config::VertragdConfi
         } else {
             let (subject, correlation) = if data.get("order").is_some() {
                 (&data["client_reference"], &data["order"]["id"])
+            } else if data.get("client_reference").is_some() && data["profile"] == "order@1" {
+                (&data["client_reference"], &data["client_reference"])
             } else if data.get("product").is_some() {
                 (&data["product"]["id"], &data["product"]["id"])
             } else if data.get("bestellung_id").is_some() {
@@ -231,8 +235,9 @@ async fn vertragd_keeps_its_own_contract() {
         pool: Some(pool),
         http: reqwest::Client::new(),
         shutdown: tokio_util::sync::CancellationToken::new(),
-        einrichtung: Arc::new(mako_service::einrichtung::Einrichtung::neu(
+        einrichtung: Arc::new(mako_service::setup::Einrichtung::neu(
             "vertragd",
+            env!("CARGO_PKG_VERSION"),
             Vec::new(),
             mako_service::policy::PolicyReport::new(),
             Vec::new(),

@@ -10,7 +10,7 @@ ledger, committed with the business change that causes it; it prices nothing.
 | | |
 |---|---|
 | **Port** | 9380 (`deploy/ports.toml`) |
-| **Database** | PostgreSQL — satellites in `public`, the journal in schema `ledger` |
+| **Database** | PostgreSQL — satellites in `public`, the journal format `doubleentry/4` in schema `ledger` |
 | **MCP** | 20 tools, 1 prompt at `/mcp` |
 | **Emits** | `de.mako.accounting.*` (`payment.imported`, `mahnung.issued`, `sperrauftrag`, `sepa.collection-rejected`, …) to the ERP webhook |
 | **Consumes** | `de.mako.billing.rechnung.erstellt`, `de.mako.eeg.verguetung.berechnet`, `de.mako.eeg.marktpraemie.berechnet` at `POST /webhook` |
@@ -41,7 +41,7 @@ ACCOUNTINGD_CONFIG=deploy/demo/accountingd.toml cargo run -p accountingd -- --ch
 | `/api/v1/credit-payouts…` | a Schlussrechnung's Guthaben owed back (§ 40c Abs. 3 EnWG), overdue and paid |
 | `/api/v1/periods/…` · `/api/v1/entries/…` | period seals and audit proofs |
 | `POST /api/v1/jahresabschluss/{malo_id}` | the annual settlement |
-| `/api/v1/eeg/…` | EEG payouts, Rückforderungen, Aufrechnungen, EnFG payments |
+| `/api/v1/eeg/…` | gross EEG payouts, Rückforderungen, Aufrechnungen and EnFG payments |
 
 `GET /api/v1/openapi.json` serves the OpenAPI 3.1 document of every `/api/v1`
 route, committed as [`openapi.json`](openapi.json); the reads shared with MCP
@@ -51,6 +51,8 @@ The full route list with each Cedar action is the guide's
 [Endpoints](https://hupe1980.github.io/mako/docs/services/accountingd/#endpoints).
 
 ## Accounts
+
+EEG receipts must name the local einsd deployment in their CloudEvent source.
 
 An account is keyed `(malo_id, mp_id, tenant)`, where `mp_id` is the MP-ID of
 the own Marktrolle it is kept under: the Lieferant's (`lf_mp_id`) for a

@@ -1,0 +1,31 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "einwilligung_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "esa_mp_id": {
+      "type": "string"
+    },
+    "anschlussnutzer_ref": {
+      "type": "string"
+    },
+    "location_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "einwilligung_id",
+    "esa_mp_id",
+    "anschlussnutzer_ref",
+    "location_ids"
+  ],
+  "title": "ConsentGranted",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.markt.einwilligung.erteilt.json"
+}

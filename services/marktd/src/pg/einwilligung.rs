@@ -209,18 +209,18 @@ impl PgEinwilligungRepository {
         .await
         .map_err(|e| MdmError::Internal(e.to_string()))?;
 
-        let erteilt = crate::events::markt_event(
+        let erteilt = crate::events::typed_market_event(
             &rec.tenant,
-            mako_events::markt::EINWILLIGUNG_ERTEILT,
             id.to_string(),
-            serde_json::json!({
-                "einwilligung_id": id,
-                "esa_mp_id": rec.esa_mp_id,
-                "anschlussnutzer_ref": rec.anschlussnutzer_ref,
-                "location_ids": rec.location_ids,
-            }),
+            &crate::events::records::ConsentGranted {
+                einwilligung_id: id.to_string(),
+                esa_mp_id: rec.esa_mp_id.clone(),
+                anschlussnutzer_ref: rec.anschlussnutzer_ref.clone(),
+                location_ids: rec.location_ids.clone(),
+            },
             Default::default(),
-        );
+        )
+        .map_err(|error| MdmError::Internal(error.to_string()))?;
         crate::outbox::enqueue(&mut tx, &erteilt)
             .await
             .map_err(|e| MdmError::Internal(e.to_string()))?;

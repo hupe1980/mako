@@ -53,6 +53,11 @@ fn process(store: InMemoryEventStore) -> Process<MabisZpLifecycleWorkflow, InMem
 fn receive(serie: ZpSerie, vorgang: ZpVorgang) -> ZpLifecycleCommand {
     let pid = familie_for(serie, vorgang).expect("in the table").anfrage;
     ZpLifecycleCommand::ReceiveAnfrage {
+        original: mako_mabis::zp_lifecycle::ZpRequestReference {
+            document: "DOC-1".into(),
+            transaction: "TX-1".into(),
+            related_point: None,
+        },
         pid: Pruefidentifikator::new(pid).expect("valid PID"),
         serie,
         vorgang,

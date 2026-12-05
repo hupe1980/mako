@@ -11,6 +11,7 @@ import { nachweise, offeneFristen, type Schritt, schritte } from "../app/prozess
 import { ROLLEN, useRolle } from "../app/rollen";
 import { AKTION, type Answer } from "../data/agent";
 import type { HistoryEntry, ProcessView } from "../data/gen/makod";
+import type { Freigabe } from "../data/gen/processd";
 import { call } from "../data/mcp";
 import { Button } from "../design/Button";
 import { FristUhr } from "../design/FristUhr";
@@ -197,7 +198,7 @@ function Nachweise({
 }
 
 /** What processd holds for a person on this process, if anything — asked by the process itself. */
-function useGehalteneFreigabe(processId: string) {
+function useGehalteneFreigaben(processId: string) {
   const { rolle } = useRolle();
   const marktrolle = ROLLEN[rolle].marktrolle;
   const q = useQuery({
@@ -205,7 +206,7 @@ function useGehalteneFreigabe(processId: string) {
     queryFn: () =>
       call("processd", "list_pending_approvals", { marktrolle, process_id: processId }),
   });
-  return q.data?.freigaben?.find((x) => x.process_id === processId) ?? null;
+  return q.data?.freigaben?.filter((x) => x.process_id === processId) ?? [];
 }
 
 /**
@@ -247,17 +248,22 @@ function Pruefzeile({ a }: { a: Answer }) {
 }
 
 function Entscheidungsleiste({ processId }: { processId: string }) {
+  const entries = useGehalteneFreigaben(processId);
+  const proposals = useVorschlaege({ freigabe: entries.map((entry) => entry.id) }).freigabe;
+  return entries.map((entry) => (
+    <DocumentDecision key={entry.id} f={entry} wartend={proposals.get(entry.id)} />
+  ));
+}
+
+function DocumentDecision({ f, wartend }: { f: Freigabe; wartend: Answer | undefined }) {
   const t = useT();
   const k = t.prozessAnsicht;
   const id = useId();
   const client = useQueryClient();
-  const f = useGehalteneFreigabe(processId);
   const [offen, setOffen] = useState<"leer" | "uebernommen" | null>(null);
-  // The assistant's proposal, read as agentd keeps it — never asked for here.
-  const wartend = useVorschlaege({ freigabe: f ? [f.id] : [] }).freigabe.get(f?.id ?? "");
   const vorschlag = wartend?.vorschlag ?? null;
   const darstellbar = useDarstellbar(f, vorschlag);
-  // Unchanged only where the gate passed it and its message can be rendered (M84 SR-035).
+  // A passed proposal also needs a renderable market message.
   const urteil =
     wartend?.pruefvermerk?.urteil === "bestanden" && darstellbar !== "ja"
       ? "nicht_geprueft"
@@ -265,7 +271,6 @@ function Entscheidungsleiste({ processId }: { processId: string }) {
   // A processd in drift may answer a decision differently than the Desk
   // reads it: no decision is offered until the Desk is current.
   const drift = useImDrift("processd");
-  if (!f) return null;
   const ebd = f.antwort?.ebd ?? f.codes_freigeben?.ebd ?? f.codes_ablehnen?.ebd ?? null;
   return (
     <>
@@ -279,6 +284,9 @@ function Entscheidungsleiste({ processId }: { processId: string }) {
           </h2>
           <p className="m-0 mt-1 flex flex-wrap items-center gap-2 text-body text-text-2">
             <span>{freigabeGrund(f.grund)}</span>
+            {f.request_document && (
+              <span>{t.freigabenAnsicht.requestDocument(f.request_document)}</span>
+            )}
             {ebd && <SourceChip quelle={{ dokument: ebd }} />}
           </p>
         </div>

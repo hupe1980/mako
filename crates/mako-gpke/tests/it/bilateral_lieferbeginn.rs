@@ -191,6 +191,7 @@ async fn bilateral_lieferbeginn_strom_happy_path() {
 
     let lfn = lfn_process();
     let initiate_cmd = LfAnmeldungCommand::InitiateAnmeldung {
+        vorgangsnummer: "SUPPLIER-TX".to_owned(),
         transaktionsgrund_ergaenzung: Some("ZW4".to_owned()),
         tranchengroesse: None,
         pid: mako_engine::types::Pruefidentifikator::new(55001).unwrap(),
@@ -485,6 +486,7 @@ async fn bilateral_lieferbeginn_rejection_path() {
     let lfn = lfn_process();
     lfn.run(
         LfAnmeldungCommand::InitiateAnmeldung {
+            vorgangsnummer: "SUPPLIER-TX".to_owned(),
             transaktionsgrund_ergaenzung: Some("ZW4".to_owned()),
             tranchengroesse: None,
             pid: mako_engine::types::Pruefidentifikator::new(55001).unwrap(),
@@ -617,6 +619,7 @@ async fn bilateral_antwortfrist_deadline_fires_on_timeout() {
     let lfn = lfn_process();
     lfn.run(
         LfAnmeldungCommand::InitiateAnmeldung {
+            vorgangsnummer: "SUPPLIER-TX".to_owned(),
             transaktionsgrund_ergaenzung: Some("ZW4".to_owned()),
             tranchengroesse: None,
             pid: mako_engine::types::Pruefidentifikator::new(55001).unwrap(),

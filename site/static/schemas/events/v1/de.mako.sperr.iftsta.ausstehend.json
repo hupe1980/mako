@@ -1,19 +1,17 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "IftstaAusstehend",
-  "description": "The `data` of `de.mako.sperr.iftsta.ausstehend`.",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "order_id": {
       "type": "string",
       "format": "uuid"
     },
     "external_ref": {
-      "description": "The executing system's own reference, where the order carries one.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "The executing system's own reference, where the order carries one."
     },
     "malo_id": {
       "type": "string"
@@ -22,9 +20,9 @@
       "type": "string"
     },
     "attempts": {
-      "description": "The attempts actually made, not the cap: an order escalated on its\ndeadline may still be inside its retry budget.",
       "type": "integer",
-      "format": "int32"
+      "format": "int32",
+      "description": "The attempts actually made, not the cap: an order escalated on its\ndeadline may still be inside its retry budget."
     },
     "max_attempts": {
       "type": "integer",
@@ -39,6 +37,7 @@
   },
   "required": [
     "order_id",
+    "external_ref",
     "malo_id",
     "lf_mp_id",
     "attempts",
@@ -46,5 +45,8 @@
     "last_error",
     "impact"
   ],
+  "description": "The `data` of `de.mako.sperr.iftsta.ausstehend`.",
+  "title": "IftstaAusstehend",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.sperr.iftsta.ausstehend.json"
 }

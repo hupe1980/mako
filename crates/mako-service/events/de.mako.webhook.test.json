@@ -1,22 +1,23 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "WebhookTest",
-  "description": "The `data` of `de.mako.webhook.test`.",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "endpoint_id": {
-      "description": "The endpoint the test was sent to.",
       "type": "string",
+      "description": "The endpoint the test was sent to.",
       "format": "uuid"
     },
     "message": {
-      "description": "A fixed text, for a human looking at the receiver's log.",
-      "type": "string"
+      "type": "string",
+      "description": "A fixed text, for a human looking at the receiver's log."
     }
   },
   "required": [
     "endpoint_id",
     "message"
   ],
+  "description": "The `data` of `de.mako.webhook.test`.",
+  "title": "WebhookTest",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.webhook.test.json"
 }

@@ -40,6 +40,10 @@ export type QueueStatus = "Pending" | "Approved" | "Rejected" | "Expired";
  */
 export type PendingDelivery = "confirmation" | "supplier_notice";
 /**
+ * Operator-visible reason for a failed approval handoff.
+ */
+export type DeliveryFailure = "command_refused" | "service_unavailable" | "handoff_unconfirmed";
+/**
  * What the decision route says about a rehearsed decision.
  */
 export type EntscheidungsUrteil = "besteht" | "abgelehnt" | "ohne_nachricht";
@@ -179,6 +183,7 @@ export interface ProcessdTools {
       total_completed: number;
       total_rejected: number;
       total_failed: number;
+      total_cancelled: number;
       /**
        * The GPKE / GeLi Gas Lieferantenwechsel reporting its own Antwortfrist
        * lapse — not an APERAK delivery window.
@@ -295,12 +300,13 @@ export interface ProcessdTools {
       days: number;
       total_started: number;
       /**
-       * `completed + rejected + failed` — the denominator.
+       * `completed + rejected + failed + cancelled` — the denominator.
        */
       ended: number;
       completed: number;
       rejected: number;
       failed: number;
+      cancelled: number;
       /**
        * Initiated or running.
        */
@@ -335,6 +341,10 @@ export interface ProcessdTools {
        * The market process the decision answers.
        */
       process_id: string;
+      /**
+       * Business document awaiting this decision.
+       */
+      request_document?: string | null;
       /**
        * BDEW Prüfidentifikator of the inbound message.
        */
@@ -387,6 +397,14 @@ export interface ProcessdTools {
        */
       fakten_ablehnen: Fakt[];
       /**
+       * The approval command accepts a separate operator note.
+       */
+      bemerkung_freigeben: boolean;
+      /**
+       * The refusal command accepts a separate operator note.
+       */
+      bemerkung_ablehnen: boolean;
+      /**
        * Approving sends a market message.
        */
       kann_freigeben: boolean;
@@ -404,6 +422,10 @@ export interface ProcessdTools {
        * Most recent failed attempt on the outstanding handoff.
        */
       last_delivery_failure?: Instant | null;
+      /**
+       * Category of the failed handoff, safe to show alongside its timestamp.
+       */
+      last_delivery_failure_reason?: DeliveryFailure | null;
       /**
        * The business Antwortfrist less an hour of headroom, RFC 3339 in UTC.
        */
@@ -667,6 +689,10 @@ export interface ProcessdTools {
        * one; it must be the entry's.
        */
       antwort_tree?: string | null;
+      /**
+       * Reviewed QUOTES offer or IFTSTA refusal from UNH through UNT.
+       */
+      nachricht?: string | null;
       /**
        * Optional note accompanying the decision.
        */
@@ -1244,6 +1270,10 @@ export interface Freigabe {
    */
   process_id: string;
   /**
+   * Business document awaiting this decision.
+   */
+  request_document?: string | null;
+  /**
    * BDEW Prüfidentifikator of the inbound message.
    */
   pid: number;
@@ -1295,6 +1325,14 @@ export interface Freigabe {
    */
   fakten_ablehnen: Fakt[];
   /**
+   * The approval command accepts a separate operator note.
+   */
+  bemerkung_freigeben: boolean;
+  /**
+   * The refusal command accepts a separate operator note.
+   */
+  bemerkung_ablehnen: boolean;
+  /**
    * Approving sends a market message.
    */
   kann_freigeben: boolean;
@@ -1312,6 +1350,10 @@ export interface Freigabe {
    * Most recent failed attempt on the outstanding handoff.
    */
   last_delivery_failure?: Instant | null;
+  /**
+   * Category of the failed handoff, safe to show alongside its timestamp.
+   */
+  last_delivery_failure_reason?: DeliveryFailure | null;
   /**
    * The business Antwortfrist less an hour of headroom, RFC 3339 in UTC.
    */
@@ -1488,4 +1530,4 @@ export interface EntscheidungsGrund {
 export const processdUntyped = ["approve_queue_entry","assign_klaerfall","dispatch_klaerfall","get_decision","get_parity_report","get_policy","get_stp_breakdown_by_erc","list_affiliate_decisions","list_decisions","list_processes_by_family","reject_queue_entry","resolve_klaerfall"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const processdOberflaeche: Record<string, string> = {"count_open_processes":"92d1a719","get_counterparty_record":"22283eac","get_klaerfall":"baf7f624","get_kpi_report":"98fa7379","get_process":"aebae554","get_process_stp_rate":"faf231af","get_queue_entry":"8ab59998","get_stp_rate":"86563b7b","list_counterparties":"091d6f0a","list_klaerfaelle":"d8bb3295","list_open_processes":"aa53da16","list_overdue_processes":"42c3f54d","list_pending_approvals":"678d78df","list_webhook_deliveries":"9a6b36b9","list_webhook_endpoints":"5d503a8a","rehearse_decision":"8144c71c"};
+export const processdOberflaeche: Record<string, string> = {"count_open_processes":"92d1a719","get_counterparty_record":"22283eac","get_klaerfall":"baf7f624","get_kpi_report":"cd7ae04a","get_process":"aebae554","get_process_stp_rate":"470b1163","get_queue_entry":"61c193f2","get_stp_rate":"86563b7b","list_counterparties":"091d6f0a","list_klaerfaelle":"d8bb3295","list_open_processes":"aa53da16","list_overdue_processes":"42c3f54d","list_pending_approvals":"e2172bf5","list_webhook_deliveries":"9a6b36b9","list_webhook_endpoints":"5d503a8a","rehearse_decision":"e1718475"};

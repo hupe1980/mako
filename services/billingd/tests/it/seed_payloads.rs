@@ -81,3 +81,16 @@ fn a_field_the_endpoint_does_not_have_is_refused() {
     .expect_err("`stromsteuer_eur` is no field of the request");
     assert!(err.to_string().contains("unknown field"), "{err}");
 }
+
+/// The Netzbetreiber's settlement is credited on its own plant account.
+#[test]
+fn a_retail_invoice_refuses_a_second_credit_for_the_einsd_receipt() {
+    let mut request = world("billingd-calculate.json");
+    request["eeg_gutschrift_eur"] = serde_json::json!("5.00");
+    let err = serde_json::from_value::<CalculateRequest>(request).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("unknown field `eeg_gutschrift_eur`"),
+        "{err}"
+    );
+}

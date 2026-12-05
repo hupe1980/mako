@@ -35,7 +35,9 @@
 //! with the mapped Antwort PID ([`ANFRAGE_ANTWORT_PAIRS`]). On `ZG2` that answer
 //! carries „die zum Änderungsdatum gültigen Stammdaten" (EBD 4.3 Codeliste
 //! `G_0031`, S. 742), which makod reads from marktd at its boundary; a
-//! structurally invalid Anfrage is refused with an APERAK. WiM Gas
+//! structurally invalid Anfrage is refused with an APERAK. The requester records the
+//! addressed original and verifies the returned transaction, dates and decision column.
+//! A distributor forwards 44147 and 44165 on the supplying LF’s inquiry. WiM Gas
 //! Verpflichtungsanfrage (44168–44170) and „Ende MSB" (44183) belong to other
 //! workflows and are excluded.
 //!
@@ -105,12 +107,12 @@ pub const STAMMDATEN_PAIRS: &[(u32, u32, bool)] = &[
 /// 44115; and the NB's Anfragen an MSB — 44147 / 44148 („Der MSB antwortet mit
 /// dem Prüfidentifikator 44149", Kap. 5.12.6.2, S. 192) and 44165 / 44166
 /// („Der MSB antwortet mit dem Prüfidentifikator 44167", Kap. 5.12.7, S. 206).
-pub const MSB_EMPFANGENE_PIDS: &[u32] = &[44_113, 44_147, 44_148, 44_165, 44_166];
+pub const MSB_EMPFANGENE_PIDS: &[u32] = &[44_113, 44_142, 44_147, 44_148, 44_165, 44_166];
 
 /// G8–G10 Anfrage-family PIDs — the full set routed to this workflow (requests
 /// plus their Antwort/Ablehnung PIDs). The request PIDs we answer as data owner
 /// are in [`ANFRAGE_ANTWORT_PAIRS`]; the remaining Antwort/Ablehnung PIDs are the
-/// requester-side responses (initiating an Anfrage ourselves is a follow-up).
+/// requester-side responses to issued inquiries.
 /// Excludes 44168–44170 (WiM Gas Verpflichtungsanfrage) and 44183 („Ende MSB").
 pub const ANFRAGE_PIDS: &[u32] = &[
     // G8 — Anfrage zur Stammdatenänderung an NB (+ Antworten/Ablehnungen)
@@ -342,18 +344,53 @@ pub fn is_anfrage_request_pid(pid: u32) -> bool {
 /// `true` when `pid` is the **Antwort** to an Anfrage zur Stammdatenänderung —
 /// the answer a Berechtigter receives, not a change it must apply.
 ///
-/// mako implements only the answering side of the G8–G10 Anfrage round-trip
-/// (there is no `SendAnfrage` command), so no counterparty should send one of
-/// these unsolicited. It is separated out anyway because the alternative is
-/// worse than dropping it: these PIDs are neither `is_antwort_pid` nor
-/// `is_anfrage_request_pid`, so without this predicate they fall through to the
-/// Änderung branch and an Antwort would be **applied as a master-data
-/// change**.
 #[must_use]
 pub fn is_anfrage_response_pid(pid: u32) -> bool {
     ANFRAGE_ANTWORT_PAIRS.iter().any(|(_, r)| *r == pid)
         || ANFRAGE_ANTWORTEN.iter().any(|r| r.antwort_pid == pid)
         || ANFRAGE_ABLEHNUNG_PIDS.contains(&pid)
+}
+
+/// Issuer and addressed role of an inquiry (UTILMD Gas AHB 1.2 ch. 5.12.1–5.12.7).
+#[must_use]
+pub fn inquiry_roles(pid: u32) -> Option<(&'static str, &'static str)> {
+    match pid {
+        44139 | 44143 | 44156 | 44162 | 44180 => Some(("LFG", "NB")),
+        44140 => Some(("GMSB", "NB")),
+        44137 | 44150 => Some(("GNB", "LF")),
+        44147 | 44148 | 44165 | 44166 => Some(("GNB", "MSB")),
+        _ => None,
+    }
+}
+
+/// A distributor may forward only the supplier inquiry for this column (AHB 1.2 pp. 179, 206).
+#[must_use]
+pub fn forwarded_inquiry(pid: u32) -> Option<u32> {
+    match pid {
+        44147 => Some(44143),
+        44165 => Some(44162),
+        _ => None,
+    }
+}
+
+fn inquiry_verdict(original: u32, reply: u32, list: &str, code: &str) -> bool {
+    if anfrage_antworten(original).any(|column| {
+        column.antwort_pid == reply
+            && column.codeliste == list
+            && mako_pruefung::codes::lies(list, code).is_some()
+    }) {
+        return true;
+    }
+    // UTILMD Gas AHB 1.2 pp. 181, 194, 209; EBD 4.3 ch. 13.17–13.18 pp. 750–754.
+    matches!(
+        (original, reply, list, code),
+        (44143, 44145, "G_0047", "ZG2")
+            | (44143, 44146, "G_0048", "ZD3")
+            | (44147 | 44148, 44149, "G_0044", "ZG2")
+            | (44162, 44163, "G_0044", "ZG2")
+            | (44162, 44164, "G_0046", "ZD3" | "ZG0")
+            | (44165 | 44166, 44167, "G_0043", "ZG0" | "ZG2")
+    )
 }
 
 /// Return `(Antwort PID, bilanzierungsrelevant)` for an inbound Änderung PID.
@@ -445,6 +482,10 @@ pub const ABLEHNUNG_FRIST: &str = "E17";
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum GasStammdatenEvent {
+    /// The requester issued one addressed inquiry.
+    InquiryIssued(Box<GasAnfrageData>),
+    /// The addressed owner answered the issued inquiry.
+    InquiryAnswered(Box<GasInquiryReply>),
     /// Inbound Änderung received (we are the Berechtigter).
     AenderungErhalten {
         /// Gas-Marktlokation.
@@ -494,6 +535,8 @@ pub enum GasStammdatenEvent {
     },
     /// Verantwortlicher: we dispatched an Änderung (e.g. LF → NB 44109).
     AenderungGesendet {
+        /// SG4 IDE+24 echoed by the reply in SG6 RFF+TN.
+        vorgangsnummer: String,
         /// Gas-Marktlokation.
         location_id: MaLo,
         /// GLN of the Verantwortlicher (us).
@@ -564,6 +607,8 @@ impl EventPayload for GasStammdatenEvent {
             Self::AntwortGesendet { .. } => "GasStammdatenAntwortGesendet",
             Self::AenderungGesendet { .. } => "GasStammdatenAenderungGesendet",
             Self::AntwortErhalten { .. } => "GasStammdatenAntwortErhalten",
+            Self::InquiryIssued(_) => "GasStammdatenInquiryIssued",
+            Self::InquiryAnswered(_) => "GasStammdatenInquiryAnswered",
             Self::AnfrageErhalten { .. } => "GasStammdatenAnfrageErhalten",
             Self::AnfrageBeantwortet { .. } => "GasStammdatenAnfrageBeantwortet",
             Self::Rejected { .. } => "GasStammdatenRejected",
@@ -599,6 +644,16 @@ impl EventPayload for GasStammdatenEvent {
                 pid: Some(response_pid.as_u32()),
                 message_ref: None,
             }),
+            Self::InquiryIssued(inquiry) => Some(Verlauf {
+                richtung: Richtung::Ausgang,
+                pid: Some(inquiry.anfrage_pid.as_u32()),
+                message_ref: None,
+            }),
+            Self::InquiryAnswered(reply) => Some(Verlauf {
+                richtung: Richtung::Eingang,
+                pid: Some(reply.pid.as_u32()),
+                message_ref: Some(reply.message_ref.as_str().to_owned()),
+            }),
             Self::AnfrageErhalten {
                 anfrage,
                 message_ref,
@@ -629,6 +684,10 @@ impl EventPayload for GasStammdatenEvent {
     /// Antwort auf Anfrage and the Antwort auf Änderung, sent or received.
     fn antwort(&self) -> Option<mako_engine::envelope::Antwortcode> {
         match self {
+            Self::InquiryAnswered(reply) => Some(mako_engine::envelope::Antwortcode::new(
+                reply.code.as_str(),
+                Some(reply.list.as_str()),
+            )),
             Self::AnfrageBeantwortet {
                 antwort_code,
                 antwort_codeliste,
@@ -699,6 +758,9 @@ pub struct GasStammdatenData {
 /// Gas 1.2 Kap. 5.12.1.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GasAnfrageData {
+    /// Digest of the requested data groups that the distributor relays to the MSB.
+    #[serde(default)]
+    pub forwarded_data: Option<String>,
     /// The Meldepunkt (`SG5 LOC+172`) the Anfrage names.
     pub location_id: MaLo,
     /// MP-ID of the Berechtigter that asked.
@@ -721,6 +783,33 @@ pub struct GasAnfrageData {
     pub angefragt: Vec<AngefragteGruppe>,
 }
 
+/// Address and checked business facts of an inquiry answer (UTILMD Gas AHB 1.2 ch. 5.12).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct GasInquiryReply {
+    /// The inbound UNH identifying the reply in message history.
+    pub message_ref: MessageRef,
+    /// Answer column.
+    pub pid: Pruefidentifikator,
+    /// NAD+MS.
+    pub respondent: MarktpartnerCode,
+    /// NAD+MR.
+    pub requester: MarktpartnerCode,
+    /// SG6 RFF+TN of the original.
+    pub reference: String,
+    /// SG5 LOC+172.
+    pub point: MaLo,
+    /// SG4 STS+7.
+    pub reason: String,
+    /// SG4 DTM+157 when this column carries dates.
+    pub effective_date: Option<String>,
+    /// SG4 DTM+92 when this column carries dates.
+    pub contract_start: Option<String>,
+    /// SG4 STS+E01 DE 1131.
+    pub list: String,
+    /// SG4 STS+E01 DE 9013.
+    pub code: String,
+}
+
 /// State of a GeLi Gas Stammdatenänderung process.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "status", content = "data")]
@@ -729,6 +818,20 @@ pub enum GasStammdatenState {
     /// No events yet.
     #[default]
     New,
+    /// The requester waits for this original; a distributor keeps the upstream inquiry beside it.
+    InquiryIssued {
+        /// Inquiry on the wire.
+        inquiry: Box<GasAnfrageData>,
+        /// The incoming supplier inquiry for a forwarded 44147/44165.
+        upstream: Option<Box<GasAnfrageData>>,
+    },
+    /// The original issuer received the addressed answer.
+    InquiryAnswered {
+        /// Issued inquiry.
+        inquiry: Box<GasAnfrageData>,
+        /// The owner's checked result.
+        reply: Box<GasInquiryReply>,
+    },
     /// Berechtigter: inbound Änderung received.
     Eingegangen(GasStammdatenData),
     /// Berechtigter: validation passed; Antwort not yet sent.
@@ -798,6 +901,8 @@ impl GasStammdatenState {
     pub fn label(&self) -> &'static str {
         match self {
             Self::New => "New",
+            Self::InquiryIssued { .. } => "InquiryIssued",
+            Self::InquiryAnswered { .. } => "InquiryAnswered",
             Self::Eingegangen(_) => "Eingegangen",
             Self::ValidationPassed(_) => "ValidationPassed",
             Self::Beantwortet { .. } => "Beantwortet",
@@ -825,6 +930,7 @@ impl GasStammdatenState {
         matches!(
             self,
             Self::Beantwortet { .. }
+                | Self::InquiryAnswered { .. }
                 | Self::AnfrageBeantwortet { .. }
                 | Self::Abgeschlossen { .. }
                 | Self::Rejected { .. }
@@ -837,6 +943,15 @@ impl GasStammdatenState {
 /// Commands for the GeLi Gas Stammdatenänderung workflow.
 #[derive(Clone)]
 pub enum GasStammdatenCommand {
+    /// Issue the reviewed inquiry and retain its addressed business transaction.
+    IssueInquiry {
+        /// Facts read from the validated original.
+        inquiry: Box<GasAnfrageData>,
+        /// Reviewed UNH–UNT.
+        document: Box<mako_engine::payload::CompleteUtilmdPayload>,
+    },
+    /// Receive the data owner's checked result.
+    ReceiveInquiryReply(Box<GasInquiryReply>),
     /// Berechtigter: inbound UTILMD G Änderung received.
     ReceiveAenderung {
         /// Änderung PID.
@@ -879,6 +994,8 @@ pub enum GasStammdatenCommand {
     },
     /// Verantwortlicher: dispatch an Änderung (ERP-initiated, e.g. LF → NB).
     SendAenderung {
+        /// SG4 IDE+24 echoed by the reply in SG6 RFF+TN.
+        vorgangsnummer: String,
         /// Änderung PID.
         pid: Pruefidentifikator,
         /// GLN of the Verantwortlicher (us).
@@ -902,6 +1019,8 @@ pub enum GasStammdatenCommand {
     },
     /// Verantwortlicher: the Berechtigter's Antwort arrived.
     ReceiveAntwort {
+        /// Addressed SG5 Meldepunkt.
+        point: MaLo,
         /// Antwort PID.
         response_pid: Pruefidentifikator,
         /// `SG4 STS+E01` DE 9013.
@@ -912,6 +1031,8 @@ pub enum GasStammdatenCommand {
     /// Verantwortlicher: an Anfrage zur Stammdatenänderung arrived. Opens the
     /// Antwort window; the answer is [`Self::SendAnfrageAntwort`].
     ReceiveAnfrage {
+        /// The incoming supplier inquiry's data groups for a distributor.
+        forwarded_data: Option<String>,
         /// Anfrage PID.
         pid: Pruefidentifikator,
         /// MP-ID of the Berechtigter (requester).
@@ -1009,6 +1130,10 @@ fn window_open(label: &str, state: &GasStammdatenState) -> bool {
             GasStammdatenState::Eingegangen(_)
                 | GasStammdatenState::ValidationPassed(_)
                 | GasStammdatenState::AnfrageOffen(_)
+                | GasStammdatenState::InquiryIssued {
+                    upstream: Some(_),
+                    ..
+                }
                 | GasStammdatenState::Gesendet(_)
         )
 }
@@ -1040,6 +1165,27 @@ impl Workflow for GeliGasStammdatenaenderungWorkflow {
             other => other,
         };
         match event {
+            GasStammdatenEvent::InquiryIssued(inquiry) => GasStammdatenState::InquiryIssued {
+                inquiry: inquiry.clone(),
+                upstream: match state {
+                    GasStammdatenState::AnfrageOffen(parent) => Some(Box::new(parent)),
+                    _ => None,
+                },
+            },
+            GasStammdatenEvent::InquiryAnswered(reply) => match state {
+                GasStammdatenState::InquiryIssued {
+                    upstream: Some(parent),
+                    ..
+                } => GasStammdatenState::AnfrageOffen(*parent),
+                GasStammdatenState::InquiryIssued {
+                    inquiry,
+                    upstream: None,
+                } => GasStammdatenState::InquiryAnswered {
+                    inquiry,
+                    reply: reply.clone(),
+                },
+                other => other,
+            },
             GasStammdatenEvent::AenderungErhalten {
                 location_id,
                 sender,
@@ -1076,6 +1222,7 @@ impl Workflow for GeliGasStammdatenaenderungWorkflow {
                 other => other,
             },
             GasStammdatenEvent::AenderungGesendet {
+                vorgangsnummer,
                 location_id,
                 sender,
                 receiver,
@@ -1092,7 +1239,7 @@ impl Workflow for GeliGasStammdatenaenderungWorkflow {
                 aenderungsdatum: aenderungsdatum.clone(),
                 patch: serde_json::Value::Null,
                 vertragsbeginn: vertragsbeginn.clone(),
-                vorgangsnummer: None,
+                vorgangsnummer: Some(vorgangsnummer.clone()),
                 dokumentenart: Some(AENDERUNGSMELDUNGEN.to_owned()),
             }),
             GasStammdatenEvent::AntwortErhalten { antwort_code, .. } => match state {
@@ -1124,6 +1271,9 @@ impl Workflow for GeliGasStammdatenaenderungWorkflow {
                 GasStammdatenState::Eingegangen(_)
                 | GasStammdatenState::ValidationPassed(_)
                 | GasStammdatenState::AnfrageOffen(_)
+                | GasStammdatenState::InquiryIssued {
+                    upstream: Some(_), ..
+                }
                 | GasStammdatenState::Gesendet(_) => GasStammdatenState::FristAbgelaufen {
                     label: label.to_string(),
                     offen: Box::new(state),
@@ -1142,6 +1292,70 @@ impl Workflow for GeliGasStammdatenaenderungWorkflow {
         let lapsed = state;
         let state = state.offen();
         match command {
+            GasStammdatenCommand::IssueInquiry { inquiry, document } => {
+                let forwarded = forwarded_inquiry(inquiry.anfrage_pid.as_u32());
+                let allowed = match (state, forwarded) {
+                    (GasStammdatenState::New, None) => true,
+                    (GasStammdatenState::AnfrageOffen(parent), Some(pid)) => {
+                        parent.anfrage_pid.as_u32() == pid
+                            && parent.owner == inquiry.requester
+                            && parent.location_id == inquiry.location_id
+                            && parent.aenderungsdatum == inquiry.aenderungsdatum
+                            && parent.vertragsbeginn == inquiry.vertragsbeginn
+                            && parent.transaktionsgrund == inquiry.transaktionsgrund
+                            && parent.forwarded_data.is_some()
+                            && parent.forwarded_data == inquiry.forwarded_data
+                    }
+                    _ => false,
+                };
+                if !allowed
+                    || inquiry_roles(document.pid).is_none()
+                    || inquiry.anfrage_pid.as_u32() != document.pid
+                    || inquiry.requester.as_str() != document.sender
+                    || inquiry.owner.as_str() != document.receiver
+                    || inquiry.vorgangsnummer.as_deref() != Some(&document.vorgangsnummer)
+                {
+                    return Err(WorkflowError::rejected(
+                        "the inquiry does not match the issuing transaction",
+                    ));
+                }
+                let outbound = PendingOutbox::typed(document.receiver.as_str(), document.as_ref());
+                Ok(WorkflowOutput::with_outbox(
+                    vec![GasStammdatenEvent::InquiryIssued(inquiry)],
+                    vec![outbound],
+                ))
+            }
+            GasStammdatenCommand::ReceiveInquiryReply(reply) => {
+                let GasStammdatenState::InquiryIssued { inquiry, .. } = state else {
+                    return Err(WorkflowError::invalid_state("InquiryIssued", state.label()));
+                };
+                let expects_dates = !matches!(reply.pid.as_u32(), 44146 | 44152 | 44164 | 44182);
+                if inquiry.owner != reply.respondent
+                    || inquiry.requester != reply.requester
+                    || inquiry.vorgangsnummer.as_deref() != Some(reply.reference.as_str())
+                    || inquiry.location_id != reply.point
+                    || inquiry.transaktionsgrund.as_deref() != Some(reply.reason.as_str())
+                    || reply.effective_date.as_deref()
+                        != expects_dates.then_some(inquiry.aenderungsdatum.as_str())
+                    || reply.contract_start.as_deref()
+                        != if expects_dates {
+                            inquiry.vertragsbeginn.as_deref()
+                        } else {
+                            None
+                        }
+                    || !inquiry_verdict(
+                        inquiry.anfrage_pid.as_u32(),
+                        reply.pid.as_u32(),
+                        &reply.list,
+                        &reply.code,
+                    )
+                {
+                    return Err(WorkflowError::rejected(
+                        "the inquiry answer disagrees with its original or decision column",
+                    ));
+                }
+                Ok(vec![GasStammdatenEvent::InquiryAnswered(reply)].into())
+            }
             // ── Berechtigter: inbound Änderung ───────────────────────────────
             GasStammdatenCommand::ReceiveAenderung {
                 pid,
@@ -1230,6 +1444,7 @@ impl Workflow for GeliGasStammdatenaenderungWorkflow {
 
             // ── Verantwortlicher: inbound Anfrage zur Stammdatenänderung ──────
             GasStammdatenCommand::ReceiveAnfrage {
+                forwarded_data,
                 pid,
                 sender,
                 receiver,
@@ -1293,6 +1508,7 @@ impl Workflow for GeliGasStammdatenaenderungWorkflow {
                 Ok(WorkflowOutput::with_outbox_and_deadlines(
                     vec![GasStammdatenEvent::AnfrageErhalten {
                         anfrage: GasAnfrageData {
+                            forwarded_data,
                             location_id,
                             requester: sender,
                             owner: receiver,
@@ -1476,6 +1692,7 @@ impl Workflow for GeliGasStammdatenaenderungWorkflow {
 
             // ── Verantwortlicher: outbound Änderung ──────────────────────────
             GasStammdatenCommand::SendAenderung {
+                vorgangsnummer,
                 pid,
                 sender,
                 receiver,
@@ -1516,6 +1733,7 @@ impl Workflow for GeliGasStammdatenaenderungWorkflow {
                 let utilmd = PendingOutbox::typed(
                     receiver.as_str(),
                     &UtilmdPayload {
+                        vorgangsnummer: Some(vorgangsnummer.clone()),
                         pid: pid.as_u32(),
                         sender: sender.as_str().to_owned(),
                         receiver: Some(receiver.as_str().to_owned()),
@@ -1529,6 +1747,7 @@ impl Workflow for GeliGasStammdatenaenderungWorkflow {
                 );
                 Ok(WorkflowOutput::with_outbox(
                     vec![GasStammdatenEvent::AenderungGesendet {
+                        vorgangsnummer,
                         location_id,
                         sender,
                         receiver,
@@ -1542,16 +1761,35 @@ impl Workflow for GeliGasStammdatenaenderungWorkflow {
             }
 
             GasStammdatenCommand::ReceiveAntwort {
+                point,
                 response_pid,
                 antwort_code,
                 antwort_codeliste,
             } => {
-                if !matches!(state, GasStammdatenState::Gesendet(_)) {
+                let GasStammdatenState::Gesendet(original) = state else {
                     return Err(WorkflowError::invalid_state("Gesendet", state.label()));
+                };
+                if point != original.location_id {
+                    return Err(WorkflowError::rejected(
+                        "the answer names a different Meldepunkt",
+                    ));
                 }
-                if !is_antwort_pid(response_pid.as_u32()) {
+                if antwort_for(original.pruefidentifikator.as_u32()).map(|(pid, _)| pid)
+                    != Some(response_pid.as_u32())
+                {
                     return Err(WorkflowError::rejected(format!(
                         "PID {response_pid} is not a GeLi Gas Antwort PID",
+                    )));
+                }
+                let codeliste = self::antwort_codeliste(original.pruefidentifikator.as_u32())
+                    .ok_or_else(|| {
+                        WorkflowError::rejected("the original Änderung has no decision tree")
+                    })?;
+                if antwort_codeliste.as_deref() != Some(codeliste)
+                    || mako_pruefung::codes::lookup(codeliste, &antwort_code).is_none()
+                {
+                    return Err(WorkflowError::rejected(format!(
+                        "the Antwort requires a decision from {codeliste}"
                     )));
                 }
                 Ok(vec![GasStammdatenEvent::AntwortErhalten {
@@ -1907,6 +2145,7 @@ mod tests {
         let err = GeliGasStammdatenaenderungWorkflow::handle(
             &GasStammdatenState::New,
             GasStammdatenCommand::SendAenderung {
+                vorgangsnummer: "CHANGE-TX".to_owned(),
                 pid: pid(44109),
                 sender: mcod("9800357000011"),
                 receiver: mcod("9800357000004"),
@@ -1925,6 +2164,7 @@ mod tests {
         let result = GeliGasStammdatenaenderungWorkflow::handle(
             &GasStammdatenState::New,
             GasStammdatenCommand::SendAenderung {
+                vorgangsnummer: "CHANGE-TX".to_owned(),
                 pid: pid(44120), // bila.rel. LF → NB
                 sender: mcod("9800357000011"),
                 receiver: mcod("9800357000004"),
@@ -1942,6 +2182,7 @@ mod tests {
         let out = GeliGasStammdatenaenderungWorkflow::handle(
             &GasStammdatenState::New,
             GasStammdatenCommand::SendAenderung {
+                vorgangsnummer: "CHANGE-TX".to_owned(),
                 pid: pid(44109), // nicht-bila LF → NB
                 sender: mcod("9800357000011"),
                 receiver: mcod("9800357000004"),
@@ -1961,6 +2202,7 @@ mod tests {
         let out = GeliGasStammdatenaenderungWorkflow::handle(
             &state,
             GasStammdatenCommand::ReceiveAntwort {
+                point: malo("51238696781"),
                 response_pid: pid(44111),
                 antwort_code: "E15".to_owned(),
                 antwort_codeliste: Some("G_0023".to_owned()),
@@ -2021,6 +2263,7 @@ mod tests {
 
     fn anfrage_cmd(anfrage_pid: u32, ok: bool) -> GasStammdatenCommand {
         GasStammdatenCommand::ReceiveAnfrage {
+            forwarded_data: None,
             pid: pid(anfrage_pid),
             sender: mcod("9800357000011"),   // requester (Berechtigter)
             receiver: mcod("9800357000004"), // us (Verantwortlicher)

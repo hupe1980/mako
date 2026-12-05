@@ -70,6 +70,18 @@ use crate::party_registry::MpIdRegistry;
 
 // ── WebhookEdifactSender ──────────────────────────────────────────────────────
 
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub(crate) struct EdifactOutbound<'a> {
+    message_type: &'a str,
+    recipient: &'a str,
+    edifact: &'a str,
+}
+
+impl mako_service::EventPayload for EdifactOutbound<'_> {
+    const TYPE: &'static str = mako_events::mako::EDIFACT_OUTBOUND;
+}
+
 /// An [`As4Sender`] that POSTs outbound EDIFACT messages to an HTTP webhook
 /// instead of using the BDEW AS4 transport.
 ///
@@ -249,16 +261,16 @@ impl As4Sender for WebhookEdifactSender {
                     }
                 };
 
-            let ce = mako_service::CloudEvent::new(
+            let ce = mako_service::CloudEvent::typed(
                 mako_service::source("makod", &tenant),
-                mako_events::mako::EDIFACT_OUTBOUND,
                 msg_owned.process_id.to_string(),
-                serde_json::json!({
-                    "message_type": msg_owned.message_type.as_ref(),
-                    "recipient":    msg_owned.recipient.as_ref(),
-                    "edifact":      edifact_str,
-                }),
+                &EdifactOutbound {
+                    message_type: &msg_owned.message_type,
+                    recipient: &msg_owned.recipient,
+                    edifact: &edifact_str,
+                },
             )
+            .map_err(|e| EngineError::Serialization(e.to_string()))?
             .with_id(msg_owned.message_id.to_string())
             .extension("makoconvid", msg_owned.conversation_id.to_string())
             .extension("makomessagetype", msg_owned.message_type.as_ref())

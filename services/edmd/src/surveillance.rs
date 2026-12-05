@@ -387,25 +387,23 @@ pub async fn run_surveillance_sweep(
         );
 
         {
-            let ce = mako_service::CloudEvent::new(
-                mako_service::source("edmd", tenant),
-                mako_events::messwert::READING_DELIVERY_OVERDUE,
-                finding.malo_id.clone(),
-                serde_json::json!({
-                    "malo_id":           finding.malo_id,
-                    "state":             finding.state.as_str(),
-                    "last_interval_end": finding.last_interval_end.map(|t| t.to_string()),
-                    "hours_silent":      finding.hours_silent,
-                    "coverage_pct":      finding.coverage_pct,
-                    "interval_count":    finding.interval_count,
-                    "window_from":       window_from.to_string(),
-                    "legal_basis":       "§ 60 Abs. 1 MsbG (Übermittlung aufbereiteter Messwerte an die berechtigten Stellen)",
-                    "recommended_action":
-                        "Check the delivery path, then substitute the gap via \
+            let ce = mako_service::CloudEvent::typed(
+mako_service::source("edmd", tenant),
+finding.malo_id.clone(),
+&crate::events::DeliveryOverdue {
+malo_id: finding.malo_id.to_string(),
+state: (finding.state.as_str()).to_string(),
+last_interval_end: finding.last_interval_end.map(|t| t.to_string()),
+hours_silent: finding.hours_silent,
+coverage_pct: finding.coverage_pct,
+interval_count: finding.interval_count,
+window_from: window_from.to_string(),
+legal_basis: "§ 60 Abs. 1 MsbG (Übermittlung aufbereiteter Messwerte an die berechtigten Stellen)".to_string(),
+recommended_action: ("Check the delivery path, then substitute the gap via \
                          POST /api/v1/meter-reads/{malo_id}/substitute if the values \
-                         cannot be recovered",
-                }),
-            )
+                         cannot be recovered").to_string(),
+},
+)?
             .extension("tenantid", tenant)
             .extension("worker", "delivery-surveillance");
             crate::outbox::emit(pool, &ce).await;
@@ -442,19 +440,18 @@ pub async fn run_surveillance_sweep(
         let malo_id: String = row.get("malo_id");
         tracing::info!(%malo_id, "edmd: surveillance: measuring point is delivering again");
         {
-            let ce = mako_service::CloudEvent::new(
+            let ce = mako_service::CloudEvent::typed(
                 mako_service::source("edmd", tenant),
-                mako_events::messwert::READING_DELIVERY_RESUMED,
                 malo_id.clone(),
-                serde_json::json!({
-                    "malo_id":     malo_id,
-                    "was_state":   row.get::<String, _>("state"),
-                    "overdue_since": row
+                &crate::events::DeliveryResumed {
+                    malo_id: malo_id.to_string(),
+                    was_state: row.get::<String, _>("state"),
+                    overdue_since: row
                         .get::<OffsetDateTime, _>("first_detected_at")
                         .to_string(),
-                    "resumed_at":  scanned_at.to_string(),
-                }),
-            )
+                    resumed_at: scanned_at.to_string(),
+                },
+            )?
             .extension("tenantid", tenant)
             .extension("worker", "delivery-surveillance");
             crate::outbox::emit(pool, &ce).await;
@@ -1120,28 +1117,26 @@ pub async fn run_typ2_surveillance_sweep(
         );
 
         {
-            let ce = mako_service::CloudEvent::new(
+            let ce = mako_service::CloudEvent::typed(
                 mako_service::source("edmd", tenant),
-                mako_events::messwert::ESA_TYP2_DELIVERY_OVERDUE,
                 malo_id.to_owned(),
-                serde_json::json!({
-                    "malo_id":           malo_id,
-                    "obis_code":         obis,
-                    // `SG1 RFF+AGI` — the ORDERS 17007 that ordered these
-                    // values. Empty when the MSB omitted the Muss, which is
-                    // itself worth an operator's attention.
-                    "bestellung_ref":    bestellung_ref,
-                    "last_interval_end": finding.last_interval_end.map(|t| t.to_string()),
-                    "hours_silent":      finding.hours_silent,
-                    "interval_count":    finding.interval_count,
-                    "window_from":       window_from.to_string(),
-                    "legal_basis":       "§60 Abs. 1 MsbG (Übermittlung an berechtigte Stellen)",
-                    "recommended_action":
-                        "Check the MSB's delivery and the subscription's state; a Typ-2 \
+                &crate::events::EsaDeliveryOverdue {
+                    malo_id: malo_id.to_string(),
+                    obis_code: obis.to_string(),
+                    bestellung_ref: bestellung_ref.to_string(),
+                    last_interval_end: finding.last_interval_end.map(|t| t.to_string()),
+                    hours_silent: finding.hours_silent,
+                    interval_count: finding.interval_count,
+                    window_from: window_from.to_string(),
+                    legal_basis: ("§60 Abs. 1 MsbG (Übermittlung an berechtigte Stellen)")
+                        .to_string(),
+                    recommended_action:
+                        ("Check the MSB's delivery and the subscription's state; a Typ-2 \
                          value is never substituted or reconciled, so a gap can only be \
-                         closed by the MSB re-sending it",
-                }),
-            )
+                         closed by the MSB re-sending it")
+                            .to_string(),
+                },
+            )?
             .extension("tenantid", tenant)
             .extension("worker", "esa-typ2-surveillance");
             crate::outbox::emit(pool, &ce).await;
@@ -1192,21 +1187,20 @@ pub async fn run_typ2_surveillance_sweep(
         tracing::info!(%malo_id, %obis, %bestellung_ref,
             "edmd: ESA Typ-2 subscription is delivering again");
         {
-            let ce = mako_service::CloudEvent::new(
+            let ce = mako_service::CloudEvent::typed(
                 mako_service::source("edmd", tenant),
-                mako_events::messwert::ESA_TYP2_DELIVERY_RESUMED,
                 malo_id.clone(),
-                serde_json::json!({
-                    "malo_id":       malo_id,
-                    "obis_code":     obis,
-                    "bestellung_ref": bestellung_ref,
-                    "was_state":     row.get::<String, _>("state"),
-                    "overdue_since": row
+                &crate::events::EsaDeliveryResumed {
+                    malo_id: malo_id.to_string(),
+                    obis_code: obis.to_string(),
+                    bestellung_ref: bestellung_ref.to_string(),
+                    was_state: row.get::<String, _>("state"),
+                    overdue_since: row
                         .get::<OffsetDateTime, _>("first_detected_at")
                         .to_string(),
-                    "resumed_at":    scanned_at.to_string(),
-                }),
-            )
+                    resumed_at: scanned_at.to_string(),
+                },
+            )?
             .extension("tenantid", tenant)
             .extension("worker", "esa-typ2-surveillance");
             crate::outbox::emit(pool, &ce).await;

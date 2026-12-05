@@ -64,6 +64,7 @@ pub(super) fn render_iftsta(
         21_029 => ("Z19", Some("Z17")),                   // Ersteinbau iMS / geplant
         21_030 => ("Z19", Some("Z30")),                   // Ersteinbau iMS / zugestimmt
         21_031 => ("Z19", Some("Z31")),                   // Ersteinbau iMS / widersprochen
+        21_033 => ("Z20", Some("Z32")),                   // Ablehnung der Anfrage
         21_042 => ("Z21", Some("105")),                   // Bestellung / beendet — UC 4.4
         // Veränderungsstatus der Daten — `Z47` / `Z48` is the answer itself,
         // so the producer states it and nothing defaults it.
@@ -94,6 +95,25 @@ pub(super) fn render_iftsta(
         .vorgangsnummer("1");
 
     // `SG15 STS` DE 9013 — the 21013 column fixes `E17` and names no Codeliste.
+    if pid == 21_033 {
+        // IFTSTA AHB 2.1 ch. 6.8 pp. 36–38, ESA refusal under E_0252.
+        let code = text(&p.antwort_code).ok_or_else(|| missing("antwort_code"))?;
+        if sts_code != "Z32"
+            || text(&p.antwort_codeliste) != Some("E_0252")
+            || !mako_pruefung::codes::lookup("E_0252", code)
+                .is_some_and(|c| c.cluster == mako_pruefung::codes::Cluster::Ablehnung)
+            || p.bemerkung.is_some()
+        {
+            return Err(RenderError::InsufficientPayload {
+                message_type: mt.into(),
+                detail: "ESA refusal requires an E_0252 refusal code under Z20/Z32".into(),
+            });
+        }
+        text(&p.melo).ok_or_else(|| missing("melo (SG14 LOC+172)"))?;
+        builder = builder.request_reference(
+            text(&p.korrelation_ref).ok_or_else(|| missing("korrelation_ref (SG15 RFF+AAV)"))?,
+        );
+    }
     if pid == 21_013 {
         builder = builder.status_code("E17");
     }
@@ -197,7 +217,9 @@ pub(super) fn render_iftsta(
         None => super::ccyymmddhhmm(msg.created_at),
     };
     builder = builder.document_date(document_date);
-    if let Some(order_ref) = text(&p.korrelation_ref) {
+    if pid != 21_033
+        && let Some(order_ref) = text(&p.korrelation_ref)
+    {
         builder = builder.order_reference(order_ref);
     }
     if let Some(ende) = text(&p.beendigung_zum) {

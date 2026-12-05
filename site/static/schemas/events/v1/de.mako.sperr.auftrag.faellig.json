@@ -1,138 +1,152 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "AuftragFaellig",
-  "description": "The `data` of `de.mako.sperr.auftrag.faellig`.",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "order_id": {
       "type": "string",
       "format": "uuid"
     },
     "external_ref": {
-      "description": "The executing system's own reference, where the order carries one.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "The executing system's own reference, where the order carries one."
     },
     "malo_id": {
       "type": "string"
     },
     "lf_mp_id": {
-      "description": "The ordering Lieferant's MP-ID.",
-      "type": "string"
+      "type": "string",
+      "description": "The ordering Lieferant's MP-ID."
     },
     "order_type": {
-      "description": "`sperrung` or `entsperrung`.",
-      "$ref": "#/$defs/OrderType"
+      "$ref": "#/$defs/OrderType",
+      "description": "`sperrung` or `entsperrung`."
     },
     "ausfuehrung_am": {
-      "description": "`DTM+203` — the fixed day the Lieferant requires.",
       "type": [
         "string",
         "null"
       ],
+      "description": "`DTM+203` — the fixed day the Lieferant requires.",
       "format": "date"
     },
     "fruehestens_am": {
-      "description": "`DTM+469` — not before this day.",
       "type": [
         "string",
         "null"
       ],
+      "description": "`DTM+469` — not before this day.",
       "format": "date"
     },
     "ausfuehrung_faellig_am": {
-      "description": "The last day of the Netzbetreiber's execution window: 6 Werktage after\nthe frühestmöglicher Sperrtermin (GPKE Teil 2 Kap. 3.5.1.2 Nr. 1), in\nthe BDEW-MaKo calendar. Absent for an order that names no date.",
       "type": [
         "string",
         "null"
       ],
+      "description": "The last day of the Netzbetreiber's execution window: 6 Werktage after\nthe frühestmöglicher Sperrtermin (GPKE Teil 2 Kap. 3.5.1.2 Nr. 1), in\nthe BDEW-MaKo calendar. Absent for an order that names no date.",
       "format": "date"
     },
     "arbeitszeit": {
-      "description": "`IMD 7081` on an Entsperrauftrag: `Z53` innerhalb, `Z54` auch außerhalb\nder Arbeitszeit.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "`IMD 7081` on an Entsperrauftrag: `Z53` innerhalb, `Z54` auch außerhalb\nder Arbeitszeit."
     },
     "treffpunkt": {
-      "description": "`SG2 NAD+Z24` — where the technician goes.",
-      "$ref": "#/$defs/Treffpunkt"
+      "$ref": "#/$defs/Treffpunkt",
+      "description": "`SG2 NAD+Z24` — where the technician goes."
     },
     "hinweis": {
-      "description": "`SG29 FTX+ACB` — the Lieferant's free text.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "`SG29 FTX+ACB` — the Lieferant's free text."
     }
   },
   "required": [
     "order_id",
+    "external_ref",
     "malo_id",
     "lf_mp_id",
     "order_type",
-    "treffpunkt"
+    "ausfuehrung_am",
+    "fruehestens_am",
+    "ausfuehrung_faellig_am",
+    "arbeitszeit",
+    "treffpunkt",
+    "hinweis"
   ],
+  "description": "The `data` of `de.mako.sperr.auftrag.faellig`.",
+  "title": "AuftragFaellig",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "OrderType": {
-      "description": "What the Netzbetreiber was asked to do — BGM 1001 on the ORDERS.",
       "oneOf": [
         {
-          "description": "`BGM+Z51` — Sperrung. Arrives as ORDERS **17115** (Sperrauftrag).",
           "type": "string",
-          "const": "sperrung"
+          "const": "sperrung",
+          "description": "`BGM+Z51` — Sperrung. Arrives as ORDERS **17115** (Sperrauftrag)."
         },
         {
-          "description": "`BGM+Z52` — Entsperrung. Arrives as ORDERS **17117** (Entsperrauftrag).",
           "type": "string",
-          "const": "entsperrung"
+          "const": "entsperrung",
+          "description": "`BGM+Z52` — Entsperrung. Arrives as ORDERS **17117** (Entsperrauftrag)."
         }
-      ]
+      ],
+      "description": "What the Netzbetreiber was asked to do — BGM 1001 on the ORDERS."
     },
     "Treffpunkt": {
-      "description": "`SG2 NAD+Z24` — the meeting point for the field visit.",
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "hinweis": {
-          "description": "`NAD 3124` Zusatzinformation zur Identifizierung (\"Keller links\",\n\"Zählerschrank Hof\"). The AHB accepts this *instead of* a street.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "`NAD 3124` Zusatzinformation zur Identifizierung (\"Keller links\",\n\"Zählerschrank Hof\"). The AHB accepts this *instead of* a street."
         },
         "strasse": {
-          "description": "`NAD 3042` Straße und Hausnummer.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "`NAD 3042` Straße und Hausnummer."
         },
         "plz": {
-          "description": "`NAD 3251` Postleitzahl.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "`NAD 3251` Postleitzahl."
         },
         "ort": {
-          "description": "`NAD 3164` Ort.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "`NAD 3164` Ort."
         },
         "land": {
-          "description": "`NAD 3207` Ländername, Code (ISO 3166 alpha-2).",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "`NAD 3207` Ländername, Code (ISO 3166 alpha-2)."
         }
       },
-      "additionalProperties": false
+      "required": [
+        "hinweis",
+        "strasse",
+        "plz",
+        "ort",
+        "land"
+      ],
+      "description": "`SG2 NAD+Z24` — the meeting point for the field visit."
     }
   },
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.sperr.auftrag.faellig.json"

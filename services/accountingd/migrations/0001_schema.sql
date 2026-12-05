@@ -618,6 +618,7 @@ COMMENT ON TABLE auto_dunning_runs IS
 CREATE TABLE eeg_belege (
     tenant              TEXT        NOT NULL,
     source_ce_id        TEXT        NOT NULL,
+    receipt_digest      BYTEA       NOT NULL CHECK (octet_length(receipt_digest) = 32),
     art                 TEXT        NOT NULL CHECK (art IN ('VERGUETUNG', 'MARKTPRAEMIE')),
     receipt_id          UUID        NOT NULL,
     -- The einsd receipt this one corrects; NULL for an initial receipt.
@@ -631,6 +632,8 @@ CREATE TABLE eeg_belege (
     -- Negative when the period nets to a claim on the plant operator.
     anspruch_ct         BIGINT      NOT NULL,
     gutschrift_delta_ct BIGINT      NOT NULL,
+    vat_ct              BIGINT      NOT NULL,
+    vat_delta_ct        BIGINT      NOT NULL,
     ketten_folge        BIGINT      NOT NULL CHECK (ketten_folge > 0),
     -- Creditor as einsd forwarded it; NULL → the account's zahlungsinformation.
     bank_iban           TEXT,

@@ -1,0 +1,61 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "recall_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "run_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "assignment_id": {
+      "type": "string"
+    },
+    "original_msg_id": {
+      "type": "string"
+    },
+    "scope": {
+      "type": "string"
+    },
+    "reason_code": {
+      "type": "string"
+    },
+    "entry_count": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "total_ct": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "int64"
+    },
+    "end_to_end_ids": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "recall_id",
+    "run_id",
+    "assignment_id",
+    "original_msg_id",
+    "scope",
+    "reason_code",
+    "entry_count",
+    "total_ct",
+    "end_to_end_ids"
+  ],
+  "title": "RecallRequested",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.accounting.sepa.recall-requested.json"
+}

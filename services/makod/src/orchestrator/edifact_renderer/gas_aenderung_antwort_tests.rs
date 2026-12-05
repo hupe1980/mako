@@ -201,6 +201,7 @@ fn an_aenderung_carries_both_dates() {
     let out = W::handle(
         &GasStammdatenState::New,
         GasStammdatenCommand::SendAenderung {
+            vorgangsnummer: "CHANGE-TX".to_owned(),
             pid: Pruefidentifikator::new(44109).expect("pid"),
             sender: MarktpartnerCode::new(BERECHTIGTER),
             receiver: MarktpartnerCode::new(VERANTWORTLICHER),

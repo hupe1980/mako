@@ -151,13 +151,13 @@ mod tests {
     /// The pre-fill names the Rollen the interview asks for — every one and
     /// nothing else. Its output schema's `rolle` enum and its ROLLEN
     /// instruction are both held against
-    /// `mako_service::einrichtung::befragung::Rolle::ALLE`, the type makod's
+    /// `mako_service::setup::interview::Rolle::ALLE`, the type makod's
     /// `[deployment] rollen` parses: a Rolle missing from the enum is one the
     /// model can never propose, and one the instruction does not name is one
     /// it is never told to read.
     #[test]
     fn the_pre_fill_names_every_rolle_the_interview_asks_for() {
-        use mako_service::einrichtung::befragung::Rolle;
+        use mako_service::setup::interview::Rolle;
 
         let m = serde_json::to_value(&crate::plane::manifests()["einrichtung-assistent"])
             .expect("the manifest serializes");

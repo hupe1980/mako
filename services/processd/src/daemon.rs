@@ -22,7 +22,7 @@ const KAP_2_13: &str = "Allgemeine Festlegungen 6.1d Kap. 2.13, S. 17";
 /// DVGW-Codenummer (`98…`) identifies a Marktrolle, an MP-ID claimed by two
 /// roles, and an affiliated Lieferant that is the deployment's own LF.
 fn identitaet(id: &config::IdentityConfig) -> Vec<mako_service::Befund> {
-    use mako_service::befund::{Befund, Bereich};
+    use mako_service::findings::{Befund, Bereich};
     use std::collections::HashMap;
 
     let mut out = Vec::new();
@@ -103,6 +103,7 @@ pub struct Processd;
 impl Daemon for Processd {
     type Config = Config;
     const NAME: &'static str = "processd";
+    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     async fn migrate(_cfg: &Self::Config, pool: &sqlx::PgPool) -> anyhow::Result<()> {
         crate::pg::MIGRATOR
@@ -149,7 +150,7 @@ impl Daemon for Processd {
             };
             out.push(
                 mako_service::Befund::aus_fehler(pfad, e)
-                    .bereich(mako_service::befund::Bereich::Zugriff),
+                    .bereich(mako_service::findings::Bereich::Zugriff),
             );
         }
         out
@@ -261,7 +262,6 @@ impl Daemon for Processd {
                     .as_ref()
                     .map(|v| SecretString::from(v.api_key.clone())),
                 msb_auto_accept: cfg.msb.auto_accept,
-                msb_auto_preisanfrage: cfg.msb.auto_preisanfrage,
                 esa_auto_accept: cfg.esa.auto_accept,
                 esa_auto_reject: cfg.esa.auto_reject,
                 esa_accept_after_bindungsfrist: cfg.esa.accept_after_bindungsfrist,

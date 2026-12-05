@@ -15,11 +15,7 @@
 //! `site/static/schemas/events/v1/<type>.json`, its published producer schema URL.
 //! `--check` refuses a page or a schema that differs.
 //!
-//! [`UNTYPED`] is a shrink-only ratchet: every non-phantom type not yet emitted
-//! through a bound payload. A non-phantom type without a schema that is not
-//! listed fails, and a listed type that has gained a schema (or become a
-//! phantom, or left the catalog) fails until its entry is removed. It is empty
-//! when every emitted type is bound to a payload.
+//! Every emitted type must have a producer schema. A phantom has no emitter.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -30,103 +26,6 @@ const PAGE: &str = "site/content/docs/reference/events.md";
 const SCHEMAS: &str = "site/static/schemas/events/v1";
 /// Where the site serves [`SCHEMAS`] — `mako_service::cloudevent::SCHEMA_BASE`.
 const BASE: &str = "https://hupe1980.github.io/mako/schemas/events/v1/";
-
-/// Non-phantom types emitted without a payload bound to them.
-const UNTYPED: &[&str] = &[
-    "de.mako.accounting.abschlag.posted",
-    "de.mako.accounting.abwendung.angeboten",
-    "de.mako.accounting.abwendung.gebrochen",
-    "de.mako.accounting.bankruecklast",
-    "de.mako.accounting.eeg.payout.rejected",
-    "de.mako.accounting.entsperrauftrag",
-    "de.mako.accounting.erstattung.faellig",
-    "de.mako.accounting.interest.charged",
-    "de.mako.accounting.jahresabschluss.abgeschlossen",
-    "de.mako.accounting.mahnung.issued",
-    "de.mako.accounting.payee.verification-mismatch",
-    "de.mako.accounting.payment.due",
-    "de.mako.accounting.payment.imported",
-    "de.mako.accounting.sepa.collection-rejected",
-    "de.mako.accounting.sepa.recall-requested",
-    "de.mako.accounting.sepa.recall-resolved",
-    "de.mako.accounting.sepa.reversal-issued",
-    "de.mako.accounting.sperrandrohung",
-    "de.mako.accounting.sperrankuendigung",
-    "de.mako.accounting.sperrauftrag",
-    "de.mako.agent.decision.made",
-    "de.mako.billing.abrechnungsinformation.monatlich",
-    "de.mako.billing.rechnung.erstellt",
-    "de.mako.billing.xrechnung.b2g.ready",
-    "de.mako.eeg.anlage.foerderung-auslaufend",
-    "de.mako.eeg.anlage.mastr-registriert",
-    "de.mako.eeg.marktpraemie.berechnet",
-    "de.mako.eeg.settlement.batch-due",
-    "de.mako.eeg.veraeusserungsform.gewechselt",
-    "de.mako.eeg.verguetung.berechnet",
-    "de.mako.engine.abmeldeanfrage.beantwortet",
-    "de.mako.engine.antwortfrist.abgelaufen",
-    "de.mako.engine.aperak.accepted",
-    "de.mako.engine.aperak.rejected",
-    "de.mako.engine.contrl.received",
-    "de.mako.engine.dead-letter.recorded",
-    "de.mako.engine.edifact.outbound",
-    "de.mako.engine.malo.identified",
-    "de.mako.engine.netzzugang.uebermittlungsbedarf",
-    "de.mako.engine.process.completed",
-    "de.mako.engine.process.failed",
-    "de.mako.engine.process.initiated",
-    "de.mako.gabi.alocat.missing",
-    "de.mako.gabi.nomination.curtailed",
-    "de.mako.gabi.nomination.rejected",
-    "de.mako.gabi.nomres.missing",
-    "de.mako.invoic.payment.overdue",
-    "de.mako.invoic.receipt.disputed",
-    "de.mako.invoic.receipt.settled",
-    "de.mako.mabis.korrekturbedarf.opened",
-    "de.mako.mabis.submission.failed",
-    "de.mako.markt.einwilligung.erteilt",
-    "de.mako.markt.einwilligung.widerrufen",
-    "de.mako.markt.geraet.konfiguration.updated",
-    "de.mako.markt.malo.stammdaten-geaendert",
-    "de.mako.markt.malo.updated",
-    "de.mako.markt.melo.updated",
-    "de.mako.markt.mmma.import.failed",
-    "de.mako.markt.mmma.import.success",
-    "de.mako.markt.msb-rahmenvertrag.updated",
-    "de.mako.markt.nb-contract.updated",
-    "de.mako.markt.netzzugang.antrag.updated",
-    "de.mako.markt.partner.updated",
-    "de.mako.markt.pricat.published",
-    "de.mako.markt.sr.konfigurationsprodukt.updated",
-    "de.mako.markt.stammdaten.geaendert",
-    "de.mako.markt.versorgung.changed",
-    "de.mako.markt.versorgung.eog-begonnen",
-    "de.mako.markt.versorgung.ersatz-auslaufend",
-    "de.mako.markt.versorgung.gap-detected",
-    "de.mako.messwert.cls.compliance-issue",
-    "de.mako.messwert.cls.compliance-resolved",
-    "de.mako.messwert.esa.typ2.delivery.overdue",
-    "de.mako.messwert.esa.typ2.delivery.resumed",
-    "de.mako.messwert.reading.confirmation.overdue",
-    "de.mako.messwert.reading.delivery.overdue",
-    "de.mako.messwert.reading.delivery.resumed",
-    "de.mako.messwert.reading.direct.stored",
-    "de.mako.messwert.reading.quality.warning",
-    "de.mako.messwert.smgw.cert.expiry-warning",
-    "de.mako.netzbilanz.invoic.dispatch-overdue",
-    "de.mako.netzbilanz.invoic.dispatched",
-    "de.mako.netzbilanz.invoic.disputed",
-    "de.mako.netzbilanz.invoic.drafted",
-    "de.mako.netzbilanz.invoic.paid",
-    "de.mako.netzbilanz.kostenblatt.computed",
-    "de.mako.netzbilanz.kostenblatt.deadline-approaching",
-    "de.mako.obs.deadline.approaching",
-    "de.mako.obs.stp.parity.alert",
-    "de.mako.tarif.angebot.angenommen",
-    "de.mako.tarif.product.updated",
-    "de.mako.vpp.dispatch.confirmed",
-    "de.mako.vpp.settlement.berechnet",
-];
 
 /// One catalog constant.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,38 +203,21 @@ fn references(root: &Path, entries: &[Entry]) -> BTreeMap<String, BTreeSet<Strin
     out
 }
 
-/// What the ratchet says, for `entries` with schemas for `typed`.
-fn ratchet(entries: &[Entry], typed: &BTreeSet<String>, untyped: &[&str]) -> Vec<String> {
+/// Check the declared emissions against the producer schemas.
+fn check_coverage(entries: &[Entry], typed: &BTreeSet<String>) -> Vec<String> {
     let mut out = Vec::new();
-    let listed: BTreeSet<&str> = untyped.iter().copied().collect();
-    for e in entries {
-        let has_schema = typed.contains(&e.value);
-        let is_listed = listed.contains(e.value.as_str());
-        if !e.phantom && !has_schema && !is_listed {
+    for entry in entries {
+        let has_schema = typed.contains(&entry.value);
+        if entry.phantom && has_schema {
             out.push(format!(
-                "{} is emitted with no payload bound to it — emit it through \
-                 `CloudEvent::typed` with a `mako_service::EventPayload` and commit its \
-                 `events/{}.json`",
-                e.value, e.value
+                "{} has a producer schema but is marked as a phantom",
+                entry.value
             ));
         }
-        if is_listed && has_schema {
+        if !entry.phantom && !has_schema {
             out.push(format!(
-                "{} has a schema now — remove it from UNTYPED in xtask/src/event_catalog.rs",
-                e.value
-            ));
-        }
-        if is_listed && e.phantom {
-            out.push(format!(
-                "{} is a phantom — nothing emits it; remove it from UNTYPED",
-                e.value
-            ));
-        }
-    }
-    for ty in untyped {
-        if !entries.iter().any(|e| e.value == *ty) {
-            out.push(format!(
-                "{ty} is in UNTYPED and not in the catalog — remove its entry"
+                "{} has no producer schema; bind the emitted payload and commit events/{}.json",
+                entry.value, entry.value
             ));
         }
     }
@@ -377,8 +259,7 @@ fn render(
     let _ = write!(
         out,
         "Every type an integrator can subscribe to, with a webhook endpoint or the\n\
-         `GET /api/v1/events` feed of the service that emits it. A type with a schema\n\
-         links the producer’s payload schema. The event’s `dataschema` identifies its\n\
+         `GET /api/v1/events` feed of the service that emits it. Every emitted type links its producer schema. Fixed records reject unknown fields. The event’s `dataschema` identifies its\n\
          shared profile or the linked schema. A **phantom** is declared and emitted by nothing.\n\n\
          {} types: {typed} with a schema, {phantoms} phantoms.\n\n\
          | Type | Emitted by | Named in | Schema | Handling | What it says |\n\
@@ -423,6 +304,74 @@ fn render(
     out
 }
 
+/// A native payload describes a record or a union of records, including local definitions.
+fn describes_payload(root: &serde_json::Value, schema: &serde_json::Value) -> bool {
+    let schema = if let Some(reference) = schema["$ref"].as_str() {
+        let Some(target) = reference
+            .strip_prefix('#')
+            .and_then(|path| root.pointer(path))
+        else {
+            return false;
+        };
+        if target["type"] != "object" {
+            return false;
+        }
+        target
+    } else {
+        schema
+    };
+    if schema["type"] == "object" {
+        return schema["properties"]
+            .as_object()
+            .is_some_and(|p| !p.is_empty());
+    }
+    ["oneOf", "anyOf"].iter().any(|keyword| {
+        schema[keyword].as_array().is_some_and(|branches| {
+            !branches.is_empty()
+                && branches
+                    .iter()
+                    .all(|branch| describes_payload(root, branch))
+        })
+    })
+}
+
+/// Check fixed records at every depth, including union branches and namespace maps.
+fn check_record_closure(schema: &serde_json::Value, path: &str, problems: &mut Vec<String>) {
+    let names_object = schema["type"] == "object"
+        || schema["type"]
+            .as_array()
+            .is_some_and(|types| types.iter().any(|ty| ty == "object"));
+    if names_object && schema.get("properties").is_some() {
+        let closed = schema["additionalProperties"] == false;
+        let namespace_map = schema["propertyNames"]["pattern"].is_string()
+            && schema["additionalProperties"]["type"] == "object";
+        if !closed && !namespace_map {
+            problems.push(format!(
+                "{path}: a fixed event record must set additionalProperties to false"
+            ));
+        }
+    }
+    for keyword in ["$defs", "properties", "patternProperties"] {
+        if let Some(children) = schema[keyword].as_object() {
+            for (key, child) in children {
+                check_record_closure(child, &format!("{path}/{keyword}/{key}"), problems);
+            }
+        }
+    }
+    for keyword in ["items", "additionalProperties", "if", "then", "else", "not"] {
+        if let Some(child) = schema.get(keyword) {
+            check_record_closure(child, &format!("{path}/{keyword}"), problems);
+        }
+    }
+    for keyword in ["allOf", "anyOf", "oneOf", "prefixItems"] {
+        if let Some(children) = schema[keyword].as_array() {
+            for (i, child) in children.iter().enumerate() {
+                check_record_closure(child, &format!("{path}/{keyword}/{i}"), problems);
+            }
+        }
+    }
+}
+
 /// Run the generator; `check` compares instead of writing.
 pub fn run(root: &Path, check: bool) -> bool {
     let Ok(src) = std::fs::read_to_string(root.join(CATALOG)) else {
@@ -447,7 +396,7 @@ pub fn run(root: &Path, check: bool) -> bool {
         }
     };
     let typed: BTreeSet<String> = schemas.keys().cloned().collect();
-    let mut problems = ratchet(&entries, &typed, UNTYPED);
+    let mut problems = check_coverage(&entries, &typed);
     let refs = references(root, &entries);
     let page = render(&entries, &schemas, &refs);
 
@@ -455,6 +404,20 @@ pub fn run(root: &Path, check: bool) -> bool {
     for (ty, (_, file)) in &schemas {
         match std::fs::read_to_string(file) {
             Ok(text) => {
+                match serde_json::from_str::<serde_json::Value>(&text) {
+                    Ok(schema) => {
+                        if schema["$id"] != format!("{BASE}{ty}.json") {
+                            problems.push(format!("{ty}: $id must equal its published schema URL"));
+                        }
+                        if !describes_payload(&schema, &schema) {
+                            problems.push(format!(
+                                "{ty}: describe the producer record or its alternatives"
+                            ));
+                        }
+                        check_record_closure(&schema, ty, &mut problems);
+                    }
+                    Err(e) => problems.push(format!("{}: {e}", file.display())),
+                }
                 published.insert(format!("{ty}.json"), text);
             }
             Err(e) => problems.push(format!("{}: {e}", file.display())),
@@ -478,7 +441,7 @@ pub fn run(root: &Path, check: bool) -> bool {
                 "{SCHEMAS}/ differs from the committed events/*.json — run `cargo xtask event-catalog`"
             ));
         }
-    } else {
+    } else if problems.is_empty() {
         let write = || -> std::io::Result<()> {
             std::fs::write(root.join(PAGE), &page)?;
             if dir.exists() {
@@ -496,10 +459,9 @@ pub fn run(root: &Path, check: bool) -> bool {
     }
     if problems.is_empty() {
         println!(
-            "event-catalog: {} types, {} with a schema, {} untyped in the ratchet",
+            "event-catalog: {} types, {} with a producer schema",
             entries.len(),
-            typed.len(),
-            UNTYPED.len()
+            typed.len()
         );
         return true;
     }
@@ -512,6 +474,37 @@ pub fn run(root: &Path, check: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_open_payload_cannot_stand_in_for_a_producer_contract() {
+        for placeholder in [
+            serde_json::json!({}),
+            serde_json::json!({"type":"object"}),
+            serde_json::json!({"anyOf":[{"$ref":"#/$defs/Reading"}, {}]}),
+        ] {
+            assert!(!describes_payload(&placeholder, &placeholder));
+        }
+    }
+
+    #[test]
+    fn a_union_branch_must_close_its_records_and_may_expose_an_extension_namespace() {
+        let schema = serde_json::json!({
+            "anyOf": [{"$ref":"#/$defs/Fact"}],
+            "$defs": {"Fact": {
+                "type":"object", "additionalProperties":false,
+                "properties":{
+                    "items":{"type":"array", "items":{"type":["object","null"],"properties":{"id":{"type":"string"}}}},
+                    "extensions":{"type":"object","properties":{"de.mako":{}},
+                        "propertyNames":{"pattern":"^[a-z]+"},"additionalProperties":{"type":"object"}}
+                },
+                "if":{"properties":{"items":{"minItems":1}}}
+            }}
+        });
+        let mut problems = Vec::new();
+        check_record_closure(&schema, "event", &mut problems);
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].starts_with("event/$defs/Fact/properties/items/items:"));
+    }
 
     #[test]
     fn an_intra_doc_link_becomes_a_code_span_and_a_real_link_stays() {
@@ -550,41 +543,22 @@ mod tests {
     }
 
     #[test]
-    fn a_type_leaving_the_ratchet_needs_a_schema() {
-        let e = parse_catalog(SRC);
-        let typed = BTreeSet::from(["de.mako.vertrag.aktiv".to_owned()]);
-        assert!(ratchet(&e, &typed, &["de.mako.vertrag.gekuendigt"]).is_empty());
-        let left = ratchet(&e, &typed, &[]);
-        assert_eq!(left.len(), 1);
+    fn every_emission_and_only_an_emission_has_a_schema() {
+        let entries = parse_catalog(SRC);
+        let mut typed = BTreeSet::from(["de.mako.vertrag.aktiv".to_owned()]);
+        assert_eq!(check_coverage(&entries, &typed).len(), 1);
+        typed.insert("de.mako.vertrag.gekuendigt".to_owned());
+        assert!(check_coverage(&entries, &typed).is_empty());
+        typed.insert("de.mako.vertrag.geister".to_owned());
+        assert!(check_coverage(&entries, &typed)[0].contains("phantom"));
+        typed.insert("de.mako.unknown".to_owned());
         assert!(
-            left[0].starts_with("de.mako.vertrag.gekuendigt is emitted with no payload"),
-            "{left:?}"
-        );
-        let stale = ratchet(
-            &e,
-            &typed,
-            &["de.mako.vertrag.gekuendigt", "de.mako.vertrag.aktiv"],
-        );
-        assert!(
-            stale.iter().any(|p| p.contains("has a schema now")),
-            "{stale:?}"
-        );
-        let phantom = ratchet(
-            &e,
-            &typed,
-            &["de.mako.vertrag.gekuendigt", "de.mako.vertrag.geister"],
-        );
-        assert!(
-            phantom.iter().any(|p| p.contains("is a phantom")),
-            "{phantom:?}"
+            check_coverage(&entries, &typed)
+                .iter()
+                .any(|e| e.contains("does not declare"))
         );
     }
 
-    /// A fixture tree with the real catalog and the real schemas: generated,
-    /// it checks clean; with one row edited, `--check` refuses it.
-    /// rustfmt moves a long value onto the line after `pub const`; read on the
-    /// declaration's line alone, such a type is left off the page and out of
-    /// the ratchet.
     #[test]
     fn a_value_wrapped_onto_the_next_line_is_read() {
         let src = "pub mod billing {\n    /// Monthly.\n    pub const LONG: &str =\n        \"de.mako.billing.a.very.long.type\";\n    pub const SHORT: &str = \"de.mako.billing.short\";\n}\n";
@@ -624,7 +598,7 @@ mod tests {
         assert!(!missing_schemas, "unpublished schemas passed --check");
     }
 
-    /// The committed page, schemas and ratchet are current.
+    /// The committed page and producer schemas are current.
     #[test]
     fn the_real_tree_is_current() {
         let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/.."));

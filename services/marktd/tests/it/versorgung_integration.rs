@@ -2079,6 +2079,11 @@ fn lf_receives_the_gas_answer(response_pid: u32) -> Vec<(&'static str, u32, serd
         GeliGasLfAnmeldungWorkflow as W,
     };
     let state = GeliGasLfAnmeldungState::Pending(GeliGasLfAnmeldungData {
+        cancellation: None,
+        document: mako_geli_gas::lf_anmeldung::GasDocument {
+            number: "DOC-1".into(),
+            transaction: "TX-1".into(),
+        },
         pruefidentifikator: Pruefidentifikator::new(44_001).expect("pid"),
         malo_id: MaLo::new(MALO),
         sender: MarktpartnerCode::new(GAS_LFN),
@@ -2184,6 +2189,37 @@ async fn a_gnbs_44002_moves_the_supplier_once() {
     let vs = PgVersorgungsStatusRepository::new(pool.clone());
     let after = vs.find(&malo(), TENANT).await.expect("find").expect("row");
     assert_eq!(after.lf_mp_id(), Some(GAS_LFN));
+}
+
+/// A confirmed withdrawal clears only the Gas order's own pending assignment.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn a_44023_withdraws_only_the_originating_gas_registration() {
+    let (pool, _pg) = test_pool().await;
+    let origin = uuid::Uuid::new_v4();
+    let initiated = gnb_answers_a_gas_anmeldung(true, "E15")
+        .into_iter()
+        .filter(|(ty, _, _)| *ty == mako_events::mako::PROCESS_INITIATED)
+        .collect();
+    assert!(!project_from(&pool, initiated, origin).await.is_empty());
+    let cancellation = || {
+        vec![(
+            mako_events::mako::PROCESS_COMPLETED,
+            44_023,
+            serde_json::json!({"pid": 44023, "malo_id": MALO, "new_supplier": GAS_LFN,
+            "process_date": "20261001", "accepted": true, "outcome": "cancelled"}),
+        )]
+    };
+    assert!(
+        project_from(&pool, cancellation(), uuid::Uuid::new_v4())
+            .await
+            .is_empty()
+    );
+    assert_eq!(project_from(&pool, cancellation(), origin).await.len(), 1);
+    assert!(project_from(&pool, cancellation(), origin).await.is_empty());
+    let vs = PgVersorgungsStatusRepository::new(pool);
+    let status = vs.find(&malo(), TENANT).await.expect("read").expect("row");
+    assert_eq!(status.lf_mp_id(), None);
 }
 
 /// A GNB's Ablehnung 44003 withdraws the announcement and carries its code.

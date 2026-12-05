@@ -24,6 +24,8 @@ a workflow by PID.
 | **3.3 / 4.0** | ✅ = present in the BDEW PID overview for that format version; ⚠️ = absent. |
 | **Crate / Workflow** | The `mako-*` crate and `workflow-name` that registers this PID in `PidRouter` — see below |
 
+A blank **Reaktion** cell can still describe a reply. For example, 44008 and 44009 both require the 44007 transaction in SG6 RFF+TN. [UTILMD Gas AHB 1.2, ch. 5.4, p. 38](https://www.bdew-mako.de/api/downloadFile/12302#page=38)
+
 Reading the **Crate / Workflow** column: `—` means no workflow registers the PID,
 and the cell says why. Several entries separated by ` · ` mean more than one crate
 registers the PID; makod loads the crates its `[deployment] rollen` name, and
@@ -402,8 +404,8 @@ opened the process.
 | 44020 | Änderungsmeldung zur Bestandsliste | GeLi Gas 2.0 | LF → NB | — | — | ✅ | ✅ | ✅ | `mako-geli-gas` `geli-gas-supplier-change` |
 | 44021 | Antwort auf Änderungsmeldung zur Bestandsliste | GeLi Gas 2.0 | NB → LF | — | — | ✅ | ✅ | ✅ | `mako-geli-gas` `geli-gas-supplier-change` |
 | 44022 | Anfrage nach Stornierung | WiM Gas / GeLi Gas 2.0 | Sender → Empf. · orig. → orig. | — | — | ✅ | ✅ | ✅ | `mako-geli-gas` `geli-gas-stornierung` |
-| 44023 | Bestätigung Anfrage Stornierung | WiM Gas / GeLi Gas 2.0 | Empf. → Sender | — | — | ✅ | ✅ | ✅ | `mako-geli-gas` `geli-gas-stornierung-lf` |
-| 44024 | Ablehnung Anfrage Stornierung | WiM Gas / GeLi Gas 2.0 | Empf. → Sender | — | — | ✅ | ✅ | ✅ | `mako-geli-gas` `geli-gas-stornierung-lf` |
+| 44023 | Bestätigung Anfrage Stornierung | WiM Gas / GeLi Gas 2.0 | Empf. → Sender | — | — | ✅ | ✅ | ✅ | `mako-geli-gas` `geli-gas-lf-anmeldung` |
+| 44024 | Ablehnung Anfrage Stornierung | WiM Gas / GeLi Gas 2.0 | Empf. → Sender | — | — | ✅ | ✅ | ✅ | `mako-geli-gas` `geli-gas-lf-anmeldung` |
 | 44035 | Antwort auf die Geschäftsdatenanfrage | GeLi Gas 2.0 | NB → LF | 17101 | — | ✅ | ✅ | ✅ | `mako-geli-gas` `geli-gas-geschaeftsdatenanfrage` |
 | 44036 | Informationsmeldung über existierende Zuordnung | GeLi Gas 2.0 | NB → LFN | — | — | ✅ | ✅ | ✅ | `mako-geli-gas` `geli-gas-zuordnungsmeldung` |
 | 44037 | Informationsmeldung zur Beendigung der Zuordnung | GeLi Gas 2.0 | NB → LFA | — | — | ✅ | ✅ | ✅ | `mako-geli-gas` `geli-gas-zuordnungsmeldung` |
@@ -541,7 +543,7 @@ opened the process.
 | 19015 | Bestätigung Gerätewechselabsicht | WiM Gas / WiM Strom Teil 1 | MSBA → MSBN | — | ✅ | ✅ | ✅ | ✅ | `mako-wim` `wim-geraeteubernahme-msbn` (MSB roles) |
 | 19016 | Ablehnung Gerätewechselabsicht | WiM Gas / WiM Strom Teil 1 | MSBA → MSBN | — | ✅ | ✅ | ✅ | ✅ | `mako-wim` `wim-geraeteubernahme-msbn` (MSB roles) |
 | 19101 | Ablehnung der Anfrage  Stammdaten | GPKE Teil 4 / GeLi Gas 2.0 | NB → MSB · NB → LF | 17101 | ✅ | ✅ | ✅ | ✅ | `mako-gpke` `gpke-geschaeftsdatenanfrage` (Strom, answers 17132) · `mako-geli-gas` `geli-gas-geschaeftsdatenanfrage` (Gas, answers 17101 / 17126; routed by the recipient's Sparte) |
-| 19102 | Ablehnung der Anfrage Werte | GPKE Teil 4 / GeLi Gas 2.0 | MSB → LF · NB → LF | 17102 | ✅ | ✅ | ✅ | ✅ | `mako-gpke` `gpke-datenabruf` |
+| 19102 | Ablehnung der Anfrage Werte | GPKE Teil 4 / GeLi Gas 2.0 | MSB → LF · NB → LF | 17102 | ✅ | ✅ | ✅ | ✅ | `mako-gpke` `gpke-datenabruf` (Strom) · `mako-geli-gas` `geli-gas-mscons` (Gas) |
 | 19103 | Ablehnung der Anfrage Brennwert / Zustandszahl | GeLi Gas 2.0 | NB → LF | — | — | ✅ | ✅ | ✅ | `mako-geli-gas` `geli-gas-datenabruf` |
 | 19104 | Ablehnung der Anfrage vom MSB Gas | GPKE Teil 4 | NB → MSB | — | ✅ | — | ✅ | ✅ | `mako-geli-gas` `geli-gas-datenabruf` |
 | 19110 | Ablehnung der Anforderung Allokationsliste | MMM Strom/Gas | NB → LF | — | — | ✅ | ✅ | ✅ | `mako-gpke` `gpke-allokationsliste` (sent by `mako-gabi-gas` `gabi-gas-mmma` out of `E_0803` / `G_0001`) |
@@ -592,17 +594,17 @@ opened the process.
 | 21013 | Statusmeldung | WiM Gas / WiM Strom Teil 1 | NB → MSBA · NB → MSBN · NB → LF | — | ✅ | ✅ | ✅ | ✅ | `mako-wim` `wim-device-change` |
 | 21015 | Informationsmeldung (zurückgezogen ab AHB 2.1) | WiM Gas | NB → MSBA | — | — | ✅ | ✅ | ⚠️ | `mako-wim` `wim-device-change` |
 | 21018 | Statusmeldung (ab AHB 2.1 nur Strom) | WiM Strom Teil 1 | NB → MSBA | — | ✅ | ✅ | ✅ | ✅ | `mako-wim` `wim-device-change` |
-| 21024 | Statusmeldung | WiM Gas | MSB → LF | — | — | ✅ | ✅ | ⚠️ | `mako-gpke` `gpke-supplier-change` |
-| 21025 | Statusmeldung | WiM Gas / WiM Strom Teil 1 / AWH Änd. Technik | MSB → LF · gMSB → LF | `E_0286` | ✅ | ✅ | ✅ | ✅ | `mako-gpke` `gpke-supplier-change` |
-| 21026 | Statusmeldung | WiM Gas | MSB → NB | — | — | ✅ | ✅ | ⚠️ | `mako-gpke` `gpke-supplier-change` |
-| 21027 | Statusmeldung | WiM Gas / WiM Strom Teil 1 / AWH Änd. Technik | MSB → NB · wMSB → gMSB · gMSB → NB | `E_0286` | ✅ | ✅ | ✅ | ✅ | `mako-gpke` `gpke-supplier-change` |
-| 21028 | Informationsmeldung | GeLi Gas 2.0 | MSB → NB | — | — | ✅ | ✅ | ✅ | `mako-gpke` `gpke-supplier-change` |
+| 21024 | Statusmeldung | WiM Gas | MSB → LF | — | — | ✅ | ✅ | ⚠️ | — (IFTSTA AHB 2.0h ch. 6.5, pp. 39–44, historical Gas success notice) |
+| 21025 | Statusmeldung | WiM Gas / WiM Strom Teil 1 / AWH Änd. Technik | MSB → LF · gMSB → LF | `E_0286` | ✅ | ✅ | ✅ | ✅ | — (outbound LF notice) |
+| 21026 | Statusmeldung | WiM Gas | MSB → NB | — | — | ✅ | ✅ | ⚠️ | — (IFTSTA AHB 2.0h ch. 6.5, pp. 39–44, historical Gas success notice) |
+| 21027 | Statusmeldung | WiM Gas / WiM Strom Teil 1 / AWH Änd. Technik | MSB → NB · wMSB → gMSB · gMSB → NB | `E_0286` | ✅ | ✅ | ✅ | ✅ | `mako-wim` `wim-ersteinbau` (wMSB → gMSB) |
+| 21028 | Informationsmeldung | GeLi Gas 2.0 | MSB → NB | — | — | ✅ | ✅ | ✅ | — (Gas MSB information for the NB, no inbound workflow) |
 | 21029 | Vorabinformation | WiM Strom Teil 1 | gMSB → LF · gMSB → wMSB · gMSB → NB | — | ✅ | — | ✅ | ✅ | `mako-wim` `wim-ersteinbau` |
 | 21030 | iMS-Ersteinbauzust. | WiM Strom Teil 1 | wMSB → gMSB | `E_0233` | ✅ | — | ✅ | ✅ | `mako-wim` `wim-ersteinbau` |
 | 21031 | Bestandss. / Eigenausbau iMS | WiM Strom Teil 1 | wMSB → gMSB | `E_0233` | ✅ | — | ✅ | ✅ | `mako-wim` `wim-ersteinbau` |
 | 21032 | Antwort auf das Angebot | WiM Strom Teil 1 | LF → MSB | `E_0205` · `E_0208` | ✅ | — | ✅ | ✅ | `mako-wim` `wim-rechnungsabwicklung` |
-| 21033 | Ablehnung der Anfrage | GPKE Teil 3 / WiM Strom Teil 1 / WiM Strom Teil 2 / AWH Änd. Technik | MSB → NB · MSB → LF · MSB → ESA | — | ✅ | — | ✅ | ✅ | `mako-gpke` `gpke-supplier-change` |
-| 21035 | Rückmeld. a. Liefers. | GPKE Teil 2 | LF → NB | — | ✅ | — | ✅ | ✅ | `mako-gpke` `gpke-supplier-change` |
+| 21033 | Ablehnung der Anfrage | GPKE Teil 3 / WiM Strom Teil 1 / WiM Strom Teil 2 / AWH Änd. Technik | MSB → NB · MSB → LF · MSB → ESA | — | ✅ | — | ✅ | ✅ | `mako-wim` `wim-preisanfrage` / `esa-wertebestellung` |
+| 21035 | Rückmeld. a. Liefers. | GPKE Teil 2 | LF → NB | — | ✅ | — | ✅ | ✅ | — (NB receipt of a Lieferschein response, no inbound workflow) |
 | 21036 | Zeitpunkt des Geräteausbaus | WiM Gas / WiM Strom Teil 1 | MSBN → MSBA | — | ✅ | ✅ | ✅ | ✅ | `mako-wim` `wim-device-change` |
 | 21037 | Ansicht NB | Redispatch 2.0 | NB → BTR | — | ✅ | — | ✅ | ✅ | `mako-redispatch` `redispatch-aktivierung` |
 | 21038 | Ansicht BTR | Redispatch 2.0 | BTR → NB | — | ✅ | — | ✅ | ✅ | `mako-redispatch` `redispatch-aktivierung` |
@@ -611,8 +613,8 @@ opened the process.
 | 21042 | Umsetzungsstatus (Bestellung WiM) — UC 4.4 Beendigung durch MSB | WiM Strom Teil 2 | MSB → ESA | — | ✅ | — | ✅ | ✅ | `mako-wim` `esa-wertebestellung` |
 | 21043 | Bestellungsantwort / -mitteilung | GPKE Teil 3 | NB → LF · MSB → MSB · MSB → NB · MSB → LF | — | ✅ | — | ✅ | ✅ | `mako-gpke` `gpke-konfiguration-aenderung` |
 | 21044 | Bestellungsbeendigung | GPKE Teil 3 | MSB → NB · MSB → LF | — | ✅ | — | ✅ | ✅ | `mako-gpke` `gpke-konfiguration-aenderung` |
-| 21045 | EnFG Informationen | GPKE Teil 4 | LF → NB | — | ✅ | — | ✅ | ✅ | `mako-gpke` `gpke-supplier-change` |
-| 21047 | Bearbeitungsstandsmeldung | GPKE Teil 2 / GPKE Teil 4 | NB → LF · NB → ÜNB · NB → MSB · LF → NB · LF → MSB · MSB → NB · MSB → LF · MSB → MSB · MSB → ÜNB | 55156, 55220, 55673 | ✅ | — | ✅ | ✅ | `mako-gpke` `gpke-supplier-change` |
+| 21045 | EnFG Informationen | GPKE Teil 4 | LF → NB | — | ✅ | — | ✅ | ✅ | — (NB receipt of EnFG information, no inbound workflow) |
+| 21047 | Bearbeitungsstandsmeldung | GPKE Teil 2 / GPKE Teil 4 | NB → LF · NB → ÜNB · NB → MSB · LF → NB · LF → MSB · MSB → NB · MSB → LF · MSB → MSB · MSB → ÜNB | 55156, 55220, 55673 | ✅ | — | ✅ | ✅ | — (outbound Bearbeitungsstand from the NB; the addressed clearing issuer receives it) |
 
 ## MSCONS AHB
 
@@ -746,7 +748,7 @@ opened the process.
 
 | PID | Beschreibung | Prozess | Von → An | Reaktion | ⚡ | 🔥 | 3.3 | 4.0 | Crate / Workflow |
 |-----|--------------|---------|----------|----------|---|---|-----|-----|------------------|
-| 29001 | Ablehnung REMADV | AWH Sperrprozesse Gas / GPKE Teil 2 / GPKE Teil 3 / WiM Strom Teil 1 / WiM Strom Teil 2 / AWH Änd. Technik / GeLi Gas 2.0 | NB → LF · MSB → NB · MSB → LF · MSB → ESA | — | ✅ | ✅ | ✅ | ✅ | `mako-gpke` `gpke-abrechnung` · `mako-wim` `wim-invoic` · `mako-wim` `wim-invoic` · `mako-gabi-gas` `gabi-gas-invoic` |
+| 29001 | Ablehnung REMADV | AWH Sperrprozesse Gas / GPKE Teil 2 / GPKE Teil 3 / WiM Strom Teil 1 / WiM Strom Teil 2 / AWH Änd. Technik / GeLi Gas 2.0 | NB → LF · MSB → NB · MSB → LF · MSB → ESA | — | ✅ | ✅ | ✅ | ✅ | `mako-gpke` `gpke-abrechnung` · `mako-wim` `wim-invoic` · `mako-geli-gas` `geli-gas-sperrprozesse-invoic` |
 | 29002 | Ablehnung IFTSTA | GPKE Teil 2 | NB → LF | — | ✅ | — | ✅ | ✅ | — |
 
 ## SSQNOT AHB

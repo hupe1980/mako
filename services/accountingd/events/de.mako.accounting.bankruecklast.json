@@ -1,0 +1,75 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "malo_id": {
+      "type": "string"
+    },
+    "lf_mp_id": {
+      "type": "string"
+    },
+    "amount_ct": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "amount_eur": {
+      "type": "string"
+    },
+    "is_return": {
+      "type": "boolean"
+    },
+    "reference": {
+      "type": "string"
+    },
+    "bank_txn_id": {
+      "type": "string"
+    },
+    "booking_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "ledger_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "matched_by": {
+      "type": "string"
+    },
+    "return_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "payment_info_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "end_to_end_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "malo_id",
+    "lf_mp_id",
+    "amount_ct",
+    "amount_eur",
+    "is_return",
+    "reference",
+    "bank_txn_id",
+    "booking_date",
+    "ledger_id",
+    "matched_by",
+    "return_reason",
+    "payment_info_id",
+    "end_to_end_id"
+  ],
+  "title": "BankBooking",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.accounting.bankruecklast.json"
+}

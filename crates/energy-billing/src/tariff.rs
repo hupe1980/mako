@@ -310,19 +310,6 @@ pub struct ElectricityProduct {
     /// §42 EnWG typed energy source mix (CO₂ label).
     #[serde(default)]
     pub energiequellen: Option<EnergieQuellen>,
-    /// EEG Gutschrift EUR pass-through — set at bill-time from einsd, not stored in productd.
-    #[serde(default)]
-    pub eeg_gutschrift_eur: Option<Decimal>,
-    /// The feed-in operator has elected the Kleinunternehmerregelung (§19 UStG)
-    /// → the `eeg_gutschrift_eur` credit carries 0 % USt.
-    ///
-    /// The feed-in is a **separate supply** from the consumption billed here and
-    /// is governed by the operator's own USt status (`einspeiser.ust_status`).
-    /// Without this, the credit nets against the standard-rate base and
-    /// understates the supplier's output VAT on the consumption supply by 19 %
-    /// of the credit. Does not affect the consumption positions.
-    #[serde(default)]
-    pub eeg_gutschrift_kleinunternehmer_19_ustg: bool,
 }
 
 /// §14a EnWG controllable load — WAERMEPUMPE / WALLBOX.

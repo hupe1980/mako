@@ -1,0 +1,45 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "malo_id": {
+      "type": "string"
+    },
+    "lf_mp_id": {
+      "type": "string"
+    },
+    "mahnstufe": {
+      "type": "integer",
+      "format": "int16",
+      "minimum": -32768,
+      "maximum": 32767
+    },
+    "amount_due_ct": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "amount_eur": {
+      "type": "string"
+    },
+    "due_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "case_id": {
+      "type": "string",
+      "format": "uuid"
+    }
+  },
+  "required": [
+    "malo_id",
+    "lf_mp_id",
+    "mahnstufe",
+    "amount_due_ct",
+    "amount_eur",
+    "due_date",
+    "case_id"
+  ],
+  "title": "DunningIssued",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.accounting.mahnung.issued.json"
+}

@@ -9,6 +9,76 @@
     "basis": "request",
     "erased_at": "2026-06-30T00:00:00Z"
   },
+  "de.mako.contract.suspension-order.changed": {
+    "items": [
+      {
+        "id": "first",
+        "state": "held",
+        "action": "suspend",
+        "reason": {
+          "code": "other"
+        },
+        "product": {
+          "id": "a8c1f4fe-f06b-4a08-af68-9566b689ec99"
+        },
+        "suspension": {
+          "earliest": {
+            "date": "2026-10-01",
+            "zone": "Europe/Berlin"
+          },
+          "reviewer": "person-1",
+          "decided_on": "2026-10-01",
+          "evidence_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      },
+      {
+        "id": "foreign",
+        "state": "rejected",
+        "action": "suspend",
+        "reason": {
+          "code": "order.invalid"
+        },
+        "product": {
+          "id": "a8c1f4fe-f06b-4a08-af68-9566b689ec99"
+        }
+      },
+      {
+        "id": "legacy",
+        "state": "held",
+        "action": "suspend",
+        "reason": {
+          "code": "other"
+        },
+        "product": {
+          "id": "a8c1f4fe-f06b-4a08-af68-9566b689ec99"
+        }
+      }
+    ],
+    "state": "held",
+    "reason": {
+      "code": "other"
+    },
+    "profile": "order@1",
+    "extensions": {
+      "de.mako": {
+        "findings": [
+          {
+            "code": "case_ownership_unverified",
+            "item": "first"
+          },
+          {
+            "code": "order.invalid",
+            "item": "foreign"
+          },
+          {
+            "code": "site_required",
+            "item": "legacy"
+          }
+        ]
+      }
+    },
+    "client_reference": "konto:suspend/1"
+  },
   "de.mako.vertrag.ablauf.ankuendigung": {
     "profile": "product-notice@1",
     "product": {

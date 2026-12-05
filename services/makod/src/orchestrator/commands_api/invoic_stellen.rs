@@ -17,11 +17,8 @@
 //! 3. a Stornorechnung — a `rechnung` with `ist_storno` — goes out as PID
 //!    31004 (INVOIC AHB 1.0b Kap. 3.1.2) under `wim-invoic`, the workflow
 //!    that owns that Sparte-neutral PID, whichever door it came through;
-//! 4. a second command for the same `invoice_ref` reaches the process the
-//!    first one spawned, as `409 duplicate_invoice`: a Rechnungsnummer names
-//!    one document, so any process already holding it — whatever its state —
-//!    is that document, and a second spawn would send a second INVOIC the
-//!    counterparty cannot be made to forget.
+//! 4. issuing the same invoice number for the same issuer and payer twice
+//!    returns `409 duplicate_invoice`, including after settlement.
 
 use super::*;
 
@@ -214,7 +211,8 @@ where
     // Held across the lookup and the spawn: the ingest dispatcher spawns under
     // the same lock, so a concurrent command for the same invoice waits rather
     // than passing the lookup beside this one.
-    let key = crate::ingest_dispatcher::rechnungssteller_key(&invoice_ref);
+    let key = crate::ingest_dispatcher::issued_invoice_key(a.sender, a.recipient, &invoice_ref);
+    let document_lookup = crate::ingest_dispatcher::rechnungssteller_key(&invoice_ref);
     let _guard = crate::ingest_dispatcher::business_key_locks()
         .acquire(&key)
         .await;
@@ -225,7 +223,7 @@ where
         .await
         .map_err(DispatchError::Engine)?
         .into_iter()
-        .find(|id| id.workflow_id.name.as_ref() == workflow_name)
+        .next()
     {
         return Err(DispatchError::DuplicateInvoice {
             process_id: existing.process_id,
@@ -233,7 +231,8 @@ where
         });
     }
     if ist_storno && let Some(original) = rechnung.original_rechnungsnummer.as_deref() {
-        let original_key = crate::ingest_dispatcher::rechnungssteller_key(original);
+        let original_key =
+            crate::ingest_dispatcher::issued_invoice_key(a.sender, a.recipient, original);
         match find_identity(state, &original_key, mako_wim::invoic::WORKFLOW_NAME).await {
             Ok(id) => {
                 let process = mako_engine::process::Process::<WimInvoicWorkflow, _>::from_identity(
@@ -259,7 +258,7 @@ where
                     return dispatch_to_identity::<WimInvoicWorkflow, _>(
                         state,
                         id,
-                        &[&key],
+                        &[&key, &document_lookup],
                         || InvoicCommand::CancelRefusedInvoice(cancellation),
                     )
                     .await;
@@ -286,7 +285,7 @@ where
     };
 
     let workflow_id = WorkflowId::new(workflow_name, latest_format_version());
-    let keys = [key.as_str()];
+    let keys = [key.as_str(), document_lookup.as_str()];
     let process_id = if ist_storno {
         spawn_process::<WimInvoicWorkflow>(
             &state.store,

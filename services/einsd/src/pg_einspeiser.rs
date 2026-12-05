@@ -18,7 +18,17 @@ use sqlx::{PgPool, Row as _};
 ///
 /// The field names are accountingd's `sepa::AddressParts`, which reads this
 /// object from the settlement event unchanged.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    utoipa::ToSchema,
+    schemars::JsonSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct Anschrift {
     /// `TwnNm` — required whenever an address is given.
@@ -109,8 +119,7 @@ pub struct Einspeiser {
     pub name: String,
     /// MaStR Marktakteursnummer, where the operator has one.
     pub mastr_akteur_id: Option<String>,
-    /// `KLEINUNTERNEHMER` (§ 19 UStG, 0 %) or `REGELBESTEUERUNG`
-    /// (§ 12 Abs. 1 UStG, 19 %).
+    /// Purchase VAT declaration: `KLEINUNTERNEHMER`, `REGELBESTEUERUNG`, `REVERSE_CHARGE` or `UNDECLARED`.
     pub ust_status: String,
     pub bank_iban: Option<String>,
     pub bank_bic: Option<String>,
@@ -145,23 +154,17 @@ impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for Einspeiser {
 }
 
 impl Einspeiser {
-    /// The declared § 19 UStG election as the billing engine's type.
-    ///
-    /// An unrecognised token is **not** silently defaulted: the CHECK
-    /// constraint makes one impossible, and guessing here would put a rate on a
-    /// real Gutschrift that the operator never declared.
+    /// The VAT treatment for an electricity purchase.
     ///
     /// # Errors
-    ///
-    /// When the stored token is neither published value.
-    pub fn vat_status(&self) -> Result<eeg_billing::ust::VatStatus> {
-        eeg_billing::ust::VatStatus::from_db_str(&self.ust_status).ok_or_else(|| {
-            anyhow::anyhow!(
-                "Einspeiser {} carries an unknown ust_status {:?}",
-                self.einspeiser_id,
-                self.ust_status
-            )
-        })
+    /// Names the missing evidence when issuance is held.
+    pub fn vat_status(&self) -> Result<eeg_billing::ust::VatStatus, &'static str> {
+        eeg_billing::ust::VatStatus::from_db_str(&self.ust_status).ok_or(
+            match self.ust_status.as_str() {
+                "REVERSE_CHARGE" => "reseller_evidence_missing",
+                _ => "purchase_vat_undeclared",
+            },
+        )
     }
 }
 
@@ -172,9 +175,8 @@ pub struct UpsertEinspeiser {
     pub name: String,
     #[serde(default)]
     pub mastr_akteur_id: Option<String>,
-    /// Omitted keeps the stored value on an update and defaults to
-    /// `REGELBESTEUERUNG` on a create — the § 19 election is a declaration, and
-    /// silence is not one.
+    /// Omit to keep the declaration. New operators start as `UNDECLARED`.
+    /// `REVERSE_CHARGE` holds payment for verified generator and purchaser reseller evidence.
     #[serde(default)]
     pub ust_status: Option<String>,
     #[serde(default)]
@@ -228,30 +230,26 @@ pub async fn find(pool: &PgPool, tenant: &str, einspeiser_id: &str) -> Result<Op
     )
 }
 
-/// The operator responsible for a plant, resolved through `eeg_anlagen`.
-///
-/// `eeg_anlagen.einspeiser_id` is `NOT NULL` behind a foreign key, so a plant
-/// that exists has an operator. `Ok(None)` means the plant does not exist.
-///
-/// # Errors
-///
-/// Propagates storage errors.
-pub async fn find_for_anlage(
-    pool: &PgPool,
+/// Lock the plant and its declared payee while the settlement and its evidence are written.
+pub(crate) async fn settlement_operator(
+    conn: &mut sqlx::PgConnection,
     tenant: &str,
-    tr_id: &str,
+    plant: &crate::pg::AnlageRow,
 ) -> Result<Option<Einspeiser>> {
     let sql = format!(
         "SELECT {COLS} FROM einspeiser e
          JOIN eeg_anlagen a
            ON a.einspeiser_id = e.einspeiser_id AND a.tenant = e.tenant
-         WHERE e.tenant = $1 AND a.tr_id = $2"
+         WHERE e.tenant = $1 AND a.tr_id = $2 AND a.malo_id = $3 AND e.einspeiser_id = $4
+         FOR UPDATE OF a FOR SHARE OF e"
     );
     Ok(
         sqlx::query_as::<_, Einspeiser>(mako_service::sql::dynamic(sql))
             .bind(tenant)
-            .bind(tr_id)
-            .fetch_optional(pool)
+            .bind(&plant.tr_id)
+            .bind(&plant.malo_id)
+            .bind(&plant.einspeiser_id)
+            .fetch_optional(conn)
             .await?,
     )
 }
@@ -299,7 +297,7 @@ pub async fn upsert(
                bank_iban, bank_bic, zahlungsempfaenger,
                addr_town, addr_country, addr_street, addr_building_number,
                addr_post_code, addr_country_subdivision)
-          VALUES ($1, $2, $3, $4, COALESCE($5, 'REGELBESTEUERUNG'), $6, $7, $8,
+          VALUES ($1, $2, $3, $4, COALESCE($5, 'UNDECLARED'), $6, $7, $8,
                   $10, $11, $12, $13, $14, $15)
           ON CONFLICT (einspeiser_id, tenant) DO UPDATE
           SET name               = EXCLUDED.name,

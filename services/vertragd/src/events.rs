@@ -6,6 +6,7 @@
 //!
 //! | Event type | When |
 //! |---|---|
+//! | `de.mako.contract.suspension-order.changed` | Creditor suspension and resume item outcomes |
 //! | `de.mako.contract.party-erased` | A party’s erasure commits, identified by its customer UUID |
 //! | `de.mako.vertrag.erstellt` | A contract is created outside a Bestellung |
 //! | `de.mako.vertrag.aktiv` | All components NB-confirmed, billing may start |
@@ -225,6 +226,7 @@ impl mako_service::EventPayload for LieferbeginnBestaetigt {
 
 /// Contract, component and market response for a refused Lieferbeginn.
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct LieferbeginnAbgelehnt {
     #[serde(flatten)]
     pub vertrag: Vertragsbezug,
@@ -263,6 +265,7 @@ pub struct ErsatzversorgungBegonnen {
 
 /// The `data` of `de.mako.vertrag.zuordnung.beendet`.
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct ZuordnungBeendet {
     #[serde(flatten)]
     pub vertrag: Vertragsbezug,
@@ -286,6 +289,7 @@ impl mako_service::EventPayload for ZuordnungBeendet {
 
 /// The `data` of `de.mako.vertrag.kuendigung-neulieferant.eingegangen`.
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct KuendigungNeulieferantEingegangen {
     #[serde(flatten)]
     pub vertrag: Vertragsbezug,
@@ -307,6 +311,7 @@ impl mako_service::EventPayload for KuendigungNeulieferantEingegangen {
 
 /// The `data` of `de.mako.vertrag.kuendigung-vorversorger.bestaetigt`.
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct KuendigungVorversorgerBestaetigt {
     #[serde(flatten)]
     pub vertrag: Vertragsbezug,
@@ -329,6 +334,7 @@ impl mako_service::EventPayload for KuendigungVorversorgerBestaetigt {
 
 /// The `data` of `de.mako.vertrag.kuendigung-vorversorger.abgelehnt`.
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct KuendigungVorversorgerAbgelehnt {
     #[serde(flatten)]
     pub vertrag: Vertragsbezug,
@@ -372,6 +378,7 @@ pub fn typed_event<P: mako_service::EventPayload>(
 fn event_schemas() -> Vec<(&'static str, Value)> {
     vec![
         mako_service::cloudevent::event_schema::<crate::pg::gdpr::PartyErased>(),
+        mako_service::cloudevent::event_schema::<crate::konto::Outcome>(),
         mako_service::cloudevent::event_schema::<ProductTransition<Aktiv>>(),
         mako_service::cloudevent::event_schema::<ProductTransition<KuendigungWiderrufen>>(),
         mako_service::cloudevent::event_schema::<ProductTransition<Gekuendigt>>(),

@@ -1,84 +1,28 @@
 # mako-service
 
-The service SDK every mako daemon except `makod` is built on. `run::<D>()` owns
-the lifecycle — tracing, layered config, the tuned PostgreSQL pool, migrations,
-`/health/*` and `/metrics`, graceful SIGINT/SIGTERM shutdown and the `--check`
-flags — and the modules supply the shared OIDC, Cedar, Standard Webhooks,
-CloudEvents and transactional-outbox plumbing, so a service's own code is domain
-logic only. Workspace-internal (`publish = false`).
+Build a PostgreSQL-backed or stateless HTTP service with Axum. Implement `Daemon` and call `mako_service::run::<D>().await` to load TOML, run migrations, serve health probes and shut down workers.
 
-## Example
+The [custom service guide](https://hupe1980.github.io/mako/docs/guide/custom-service/) walks through the [heartbeat example](https://docs.rs/crate/mako-service/latest/source/examples/heartbeat.rs). It commits a startup record and its CloudEvent together, exposes a read-only count and optionally delivers the event as a signed webhook. From a mako checkout, check its [configuration](https://docs.rs/crate/mako-service/latest/source/examples/heartbeat.toml) with:
 
-`main` is one line; a daemon supplies its config type, migrations and router:
-
-```rust,no_run
-use std::sync::Arc;
-use axum::Router;
-use mako_service::{Daemon, ServiceContext, ServiceConfig, config::DatabaseConfig};
-
-#[derive(serde::Deserialize)]
-struct MyConfig { database: DatabaseConfig, port: Option<u16> }
-impl ServiceConfig for MyConfig {
-    fn database(&self) -> Option<&DatabaseConfig> { Some(&self.database) }
-    fn bind_addr(&self) -> String { format!("0.0.0.0:{}", self.port.unwrap_or(8080)) }
-}
-
-struct MyService;
-impl Daemon for MyService {
-    type Config = MyConfig;
-    const NAME: &'static str = "my-service";
-
-    async fn migrate(_cfg: &MyConfig, pool: &sqlx::PgPool) -> anyhow::Result<()> {
-        sqlx::migrate!("./migrations").run(pool).await?;
-        Ok(())
-    }
-
-    async fn build(_cfg: Arc<MyConfig>, _ctx: ServiceContext) -> anyhow::Result<Router> {
-        // spawn workers on ctx.shutdown; build the domain router on ctx.pool()
-        Ok(Router::new())
-    }
-}
-
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    mako_service::run::<MyService>().await
-}
+```sh
+HEARTBEAT_CONFIG=crates/mako-service/examples/heartbeat.toml \
+  cargo run -p mako-service --example heartbeat -- --check-config
 ```
-
-What an implementer needs beyond the snippet:
-
-- **`build` binds nothing.** It must not bind a listener or add health routes;
-  further ports come from `Daemon::listeners`, and the runner merges `/health/*`
-  into each.
-- **`validate` returns every finding.** `Daemon::validate` returns all
-  `Befund`s, never the first; a blocking one refuses the boot, and
-  `--check-config`, `--print-config` and `GET /admin/einrichtung` read the same
-  list.
-- **Two database roles.** `migrate` runs as `[database] migration_url` when set
-  (one connection, closed after), `url` otherwise; with two roles the runner
-  then grants `url`'s role `SELECT`, `INSERT`, `UPDATE`, `DELETE` on `public`
-  and no DDL.
-- **Config** is `<NAME>.toml` (or `<NAME>_CONFIG`), overridden per key by
-  `<NAME>_<SECTION>__<KEY>`; a `*_FILE` variable reads the value from a file
-  and `env:VAR` indirects a value inside the TOML.
-- **Startup tests.** `build_for_test::<D>(cfg)` (feature `testing`) builds the
-  router exactly as `run` does, so a test catches a route collision or a
-  refused config.
 
 ## What it covers
 
 | Module | Key items | Purpose |
 |---|---|---|
 | `service` | `run`, `Daemon`, `ServiceConfig`, `ServiceContext`, `Listener` | the daemon lifecycle |
-| `befund` | `Befund`, `Schwere` | config findings with TOML path and source |
-| `einrichtung` | `router`, `checkliste`, `befragung::vorschlag` | readiness report, deployment checklist, setup interview (`befragung::Rolle`, `lf-strom` … `eiv-strom`) |
+| `findings` | `Befund`, `Schwere` | config findings with TOML path and source |
+| `setup` | `router`, `checkliste`, `interview::vorschlag` | readiness report, deployment checklist, setup interview (`interview::Rolle`, `lf-strom` … `eiv-strom`) |
 | `policy` | `policy_choice!`, `Policy`, `PolicyReport`, `router` | operator settings under `[policy]`, logged, exported, served at `GET /api/v1/policy` |
 | `error` | `ApiError`, `ApiResult` | problem body; a 500 or upstream failure carries an `error_id`, never the error text |
 | `json` | `Json`, `Lenient`, `nur_json` | request bodies; an undeclared key is a 422 naming its JSON path; a state-changing route without a body still requires `application/json` (`415 json_required`) |
 | `headers`, `dates` | `single_str`, `parse_iso_date` | a repeated header and a malformed date are refused by name |
 | `config` | `load_config`, `DatabaseConfig`, `HttpConfig` | layered TOML and environment config |
 | `webhook` | `sign`, `sign_all`, `signing_key`, `headers`, `verify_request`, `verify_retained_record` | Signs UTF-8 bodies and verifies HTTP deliveries and retained Kafka records with the [Standard Webhooks SDK](https://docs.rs/standardwebhooks/). |
-| `cloudevent` | `CloudEvent`, `CloudEvent::typed`, `EventPayload`, `source`, `post_ce_with_retry` | CloudEvents 1.0 with the catalogue’s handling classification and the business aggregate as `partitionkey`. `CloudEvent<E>` decodes service-specific extensions into `E`. `CloudEvent::typed` binds the payload to its type and uses `EventPayload::DATASCHEMA` for a shared profile. |
+| `cloudevent` | `CloudEvent`, `CloudEvent::typed`, `EventPayload`, `source`, `post_ce_with_retry` | CloudEvents 1.0 with the catalogue’s handling classification and the business aggregate as `partitionkey`. `CloudEvent<E>` decodes envelope extensions into `E`. Typed producers publish closed payload records and can point `DATASCHEMA` at a shared profile. |
 | `outbox` | `enqueue`, `OutboxWorker`, `ensure_schema` | transactional outbox in commit order (`txid`, `seq`) with an ordering key, drained by a worker |
 | `subscriptions` | `Subscriptions`, `SubscriptionsConfig`, `Partner` | webhook endpoints, signed fan-out ordered per key, rotation, replay and `GET /api/v1/events` on the outbox (features `cedar` + `oidc`) |
 | `openapi` | `serve`, `assert_committed`, `ApiError` as a schema | `GET /api/v1/openapi.json`, the committed copy held to it |

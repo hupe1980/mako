@@ -24,7 +24,7 @@
 //! The window series this produces reproduces the Bundesnetzagentur's published
 //! "Anzulegende Werte für Solaranlagen" spreadsheet exactly — see the tests.
 
-use grid_billing::RoundMoney;
+use billing::Rounding::HalfAwayFromZero;
 use rust_decimal::Decimal;
 use rust_decimal::dec;
 use time::{Date, Month};
@@ -112,7 +112,7 @@ pub fn abgesenkter_wert(basiswert_ct: Decimal, stufen: u32) -> Decimal {
     // Kaufmännisch, not bankers': 7,50 × 0,99 = 7,425 and §49's "gerundet" is
     // the published 7,43. `round_dp` alone would round half-to-even and give
     // 7,42 — a cent per kWh, for twenty years, on every ≤ 40 kW plant.
-    abgesenkter_wert_ungerundet(basiswert_ct, stufen).round_kfm(2)
+    HalfAwayFromZero.round(abgesenkter_wert_ungerundet(basiswert_ct, stufen), 2)
 }
 
 /// The unrounded §49 chain — the basis every further step is computed from
@@ -216,9 +216,10 @@ impl JaehrlicheAbsenkung {
     #[must_use]
     pub fn anzulegender_wert(self, basiswert_ct: Decimal, inbetriebnahme: Date) -> Decimal {
         let faktor = Decimal::ONE - self.satz;
-        (0..self.stufen(inbetriebnahme))
-            .fold(basiswert_ct, |acc, _| acc * faktor)
-            .round_kfm(2)
+        HalfAwayFromZero.round(
+            (0..self.stufen(inbetriebnahme)).fold(basiswert_ct, |acc, _| acc * faktor),
+            2,
+        )
     }
 }
 

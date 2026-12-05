@@ -4,7 +4,7 @@
 //! a `TariffInput` (the product definition from `productd`) and register them
 //! with `BillingEngine`.
 
-use crate::rates::RoundMoney;
+use billing::Rounding::HalfAwayFromZero;
 use billing::{Price, Tariff, Tier, Tiers, rate_series};
 use rust_decimal::Decimal;
 use rust_decimal::dec;
@@ -58,22 +58,58 @@ fn annual_grid_fee(
 }
 
 fn prorated_fee(rate: Decimal, numerator: i64, denominator: i64) -> Result<Decimal, EngineError> {
-    use bigdecimal::BigDecimal;
-    let wide = |d: Decimal| BigDecimal::new(d.mantissa().into(), i64::from(d.scale()));
-    let dividend = wide(rate) * BigDecimal::from(numerator);
-    let divisor = BigDecimal::from(denominator);
-    let share = &dividend / &divisor;
-    let amount: Decimal = share
-        .to_plain_string()
-        .parse()
-        .map_err(|_| EngineError::UnrepresentableCharge)?;
-    // Only recurring calendar quotients use working precision. Finite prices remain exact.
-    if (!rate.is_zero() && numerator != 0 && share.abs() < wide(Decimal::new(1, 28)))
-        || (&share * divisor == dividend && wide(amount) != share)
-    {
+    use bnum::types::U256;
+
+    if denominator == 0 {
         return Err(EngineError::UnrepresentableCharge);
     }
-    Ok(amount)
+    if numerator == 0 || rate.is_zero() {
+        return Ok(Decimal::ZERO);
+    }
+
+    // 96 mantissa bits + 64 calendar-factor bits + 94 bits for 10^28 fit in U256.
+    let ten = U256::from(10u8);
+    let dividend =
+        U256::from(rate.mantissa().unsigned_abs()) * U256::from(numerator.unsigned_abs());
+    let divisor = U256::from(denominator.unsigned_abs()) * ten.pow(rate.scale());
+    let max = U256::from(Decimal::MAX.mantissa().unsigned_abs());
+    let mut scaled = dividend * ten.pow(Decimal::MAX_SCALE);
+    if scaled < divisor || dividend > max * divisor {
+        return Err(EngineError::UnrepresentableCharge);
+    }
+
+    // Only a recurring quotient may round. A denominator with its twos and fives
+    // removed must divide the dividend for the fraction to terminate in base ten.
+    let mut recurring_factor = denominator.unsigned_abs();
+    for factor in [2, 5] {
+        while recurring_factor.is_multiple_of(factor) {
+            recurring_factor /= factor;
+        }
+    }
+    let terminates = dividend % U256::from(recurring_factor) == U256::ZERO;
+    let limit = max * divisor;
+    let mut scale = Decimal::MAX_SCALE;
+    while scaled > limit {
+        scaled /= ten;
+        scale -= 1;
+    }
+    let remainder = scaled % divisor;
+    if terminates && remainder != U256::ZERO {
+        return Err(EngineError::UnrepresentableCharge);
+    }
+    let mut rounded =
+        scaled / divisor + U256::from(u8::from(remainder * U256::from(2u8) >= divisor));
+    // At a scale boundary the largest finer mantissa may be nearer than the next whole unit.
+    if scale < Decimal::MAX_SCALE
+        && scaled * ten - limit < (rounded * divisor).abs_diff(scaled) * ten
+    {
+        rounded = max;
+        scale += 1;
+    }
+    let mantissa = i128::try_from(rounded).expect("a Decimal mantissa fits in i128");
+    let negative = rate.is_sign_negative() ^ (numerator < 0) ^ (denominator < 0);
+    let signed = if negative { -mantissa } else { mantissa };
+    Ok(Decimal::from_i128_with_scale(signed, scale).normalize())
 }
 
 // ── ElectricityProvider ───────────────────────────────────────────────────────
@@ -491,40 +527,6 @@ impl BillingProvider for ElectricityProvider {
             }
         }
 
-        // ── EEG-Gutschrift pass-through ────────────────────────────────────────
-        // The feed-in is a separate supply with its own USt status: for a §19
-        // Kleinunternehmer operator it carries 0 %, so the credit must not net
-        // against the standard-rate consumption base — that would understate the
-        // supplier's own output VAT by the standard rate on the credit.
-        if let Some(eeg_ct) = quantities.eeg_gutschrift_eur
-            && eeg_ct != Decimal::ZERO
-        {
-            let mut p = BillingPosition::credit(
-                "EEG-Gutschrift (Photovoltaik)",
-                Decimal::ONE,
-                "EUR",
-                eeg_ct.abs(),
-                PositionCategory::Credit,
-            )?
-            // §19 Abs. 1 EEG 2023 is the Zahlungsanspruch itself. Which
-            // Veräußerungsform it takes — §20 Marktprämie or §21 Abs. 1
-            // Einspeisevergütung — is the plant's, and `einsd` decides it; this
-            // position is the pass-through of whatever einsd computed, so the
-            // anchor must be the entitlement rather than one of its two forms.
-            // (It read "§38 EEG 2023", which is Zahlungsberechtigung für
-            // Solaranlagen des ersten Segments — an auction provision that has
-            // nothing to do with a rooftop feed-in credit.)
-            .with_legal_basis("§19 Abs. 1 EEG 2023")
-            .with_tag("eeg_gutschrift")
-            .with_tag("solar");
-            if product.eeg_gutschrift_kleinunternehmer_19_ustg {
-                p = p
-                    .with_tax_rate(Decimal::ZERO)
-                    .with_tag(crate::position::SMALL_ENTERPRISE_TAG);
-            }
-            positions.push(p);
-        }
-
         // ── Grid charges (NNE / KA) ────────────────────────────────────────────
         let kwh_for_grid = kwh;
         if let Some(nne_gp) = grid.nne_grundpreis_eur_per_year {
@@ -780,7 +782,8 @@ impl ElectricityProvider {
 
         // Informational: self-consumption and energy balance
         if self_kwh > Decimal::ZERO {
-            let self_supply_pct = (prosumer.self_supply_ratio() * dec!(100)).round_kfm(1);
+            let self_supply_pct =
+                HalfAwayFromZero.round(prosumer.self_supply_ratio() * dec!(100), 1);
             positions.push(BillingPosition {
                 description: format!(
                     "Eigenverbrauch PV: {self_kwh:.3}\u{202f}kWh (Selbstversorgungsgrad {self_supply_pct:.1}\u{202f}%)",
@@ -1416,7 +1419,7 @@ impl BillingProvider for GasProvider {
         } else {
             let hs = meter.brennwert_kwh_per_qm3.unwrap_or(Decimal::ZERO);
             let z = meter.zustandszahl.unwrap_or(Decimal::ZERO);
-            (meter.messung_qm3 * hs * z).round_kfm(3)
+            HalfAwayFromZero.round(meter.messung_qm3 * hs * z, 3)
         };
 
         let mut positions: Vec<BillingPosition> = Vec::new();
@@ -2339,7 +2342,7 @@ impl BillingProvider for SolarProvider {
             p.grundversorgung_arbeitspreis_ct_per_kwh,
             p.solar_arbeitspreis_ct_per_kwh,
         ) {
-            let cap = (gv_ct * dec!(0.9)).round_kfm(4);
+            let cap = HalfAwayFromZero.round(gv_ct * dec!(0.9), 4);
             if ms_ct > cap {
                 w.push(BillingWarning {
                     code: "MIETERSTROM_UEBER_90PCT_GRUNDVERSORGUNG",
@@ -2458,7 +2461,7 @@ impl BillingProvider for SolarProvider {
             }
 
             // Info position: PV coverage ratio (useful for §40a Kilowattstundenpreis reporting)
-            let ratio_pct = (ggv.pv_coverage_ratio() * dec!(100)).round_kfm(1);
+            let ratio_pct = HalfAwayFromZero.round(ggv.pv_coverage_ratio() * dec!(100), 1);
             positions.push(BillingPosition {
                 description: format!(
                     "GGV Solarstromanteil: {ratio_pct}\u{202f}% ({pv_kwh:.3}\u{202f}kWh von {:.3}\u{202f}kWh)",
@@ -2576,21 +2579,7 @@ impl BillingProvider for SolarProvider {
 
 // ── EegProvider ───────────────────────────────────────────────────────────────
 
-/// EEG feed-in settlement billing provider.
-///
-/// **Preferred path**: when `quantities.eeg_full` is set, delegates to
-/// `eeg_billing::calculate_settlement()` for version-aware §51/§52/§44b rules.
-///
-/// **Fallback path**: when only `quantities.eeg` is set, uses the simplified
-/// EEG credit note formula (Vergütung, Marktprämie, Managementprämie).
-/// This is suitable for LF-side Gutschrift documents where plant-specific
-/// regulatory details (§52 sanctions, §44b biogas quota) are not relevant.
-///
-/// ## Recommended usage
-///
-/// - **NB-side settlement** (plant registry, MaStR compliance): use `einsd` + `eeg-billing`
-/// - **LF-side credit notes** (monthly Gutschrift to generator): use `EegProvider`
-///   with `eeg_full` when plant parameters are available, `eeg` otherwise
+/// Credits metered feed-in at the supplier's configured tariff. Statutory settlement belongs to einsd.
 pub struct EegProvider {
     product: EegProduct,
 }
@@ -2622,11 +2611,6 @@ impl BillingProvider for EegProvider {
         // The Managementprämie does not count — it is the contractual
         // Direktvermarktungsentgelt, a *deduction* dressed as a credit, and on
         // its own it settles no energy.
-        #[cfg(feature = "eeg")]
-        if quantities.eeg_full.is_some() {
-            // The full path prices from `SettleInput`, not from the product.
-            return Vec::new();
-        }
         let kwh = quantities
             .eeg
             .as_ref()
@@ -2650,27 +2634,12 @@ impl BillingProvider for EegProvider {
         Vec::new()
     }
 
-    #[cfg_attr(
-        not(feature = "eeg"),
-        allow(
-            unused_variables,
-            reason = "`ctx` is consumed only by the eeg-feature path below"
-        )
-    )]
     fn bill(
         &self,
-        ctx: &BillingContext,
+        _ctx: &BillingContext,
         quantities: &Quantities,
         _prior: &[BillingPosition],
     ) -> Result<Vec<BillingPosition>, EngineError> {
-        // ── Preferred path: delegate to eeg-billing for full regulatory accuracy ──
-        // Only available when the `eeg` feature is enabled.
-        #[cfg(feature = "eeg")]
-        if let Some(eeg_full) = &quantities.eeg_full {
-            return bill_eeg_full(eeg_full, ctx);
-        }
-
-        // ── Fallback: simplified EEG credit note ──────────────────────────────
         let meter = quantities.eeg.as_ref().cloned().unwrap_or_default();
         let product = &self.product;
         let kwh = meter.einspeisung_kwh;
@@ -2767,37 +2736,6 @@ impl BillingProvider for EegProvider {
         }
         Ok(positions)
     }
-}
-
-/// Bridge from eeg-billing SettleOutput → Vec<BillingPosition>.
-///
-/// EEG settlements are positive values — the generator receives this amount.
-///
-/// Only compiled when the `eeg` feature is enabled.
-#[cfg(feature = "eeg")]
-fn bill_eeg_full(
-    settle_input: &eeg_billing::SettleInput,
-    _ctx: &BillingContext,
-) -> Result<Vec<BillingPosition>, EngineError> {
-    let output = eeg_billing::calculate_settlement(settle_input);
-    let positions = output
-        .positions
-        .into_iter()
-        .map(|p| BillingPosition {
-            description: p.description,
-            legal_basis: Some(p.legal_basis),
-            quantity: p.kwh,
-            unit: "kWh".to_owned(),
-            unit_price_eur: p.rate_ct_kwh / dec!(100),
-            // Positive: generator receives payment (credit note perspective)
-            net_eur: p.eur,
-            category: PositionCategory::Credit,
-            tags: vec!["eeg".to_owned(), "eeg_full".to_owned()],
-            applicable_tax_rate: None,
-            trace: crate::position::PositionTrace::default(),
-        })
-        .collect();
-    Ok(positions)
 }
 
 // ── EinspeisungProvider ───────────────────────────────────────────────────────
@@ -3574,7 +3512,7 @@ impl BillingProvider for DynamicElectricityProvider {
             } else {
                 series.average_price.value()
             };
-            let avg_ct = (avg_eur * dec!(100)).round_kfm(4);
+            let avg_ct = HalfAwayFromZero.round(avg_eur * dec!(100), 4);
             positions.push(BillingPosition {
                 description: format!("Arbeitspreis {source_name} (∅ {avg_ct:.4} ct/kWh)",),
                 legal_basis: Some("§41a EnWG".to_owned()),
@@ -3795,7 +3733,7 @@ pub(crate) fn mwst_positions(
         // The rounded line, as `Invoice::from_positions` states it: the tax
         // is the base printed beside it × rate, never a base no line adds
         // up to.
-        entry.1 += p.net_eur.round_kfm(2);
+        entry.1 += HalfAwayFromZero.round(p.net_eur, 2);
     }
 
     if rate_buckets.is_empty() {
@@ -3814,7 +3752,7 @@ pub(crate) fn mwst_positions(
         // the stated Steuerbeträge, which breaks the documented invariant
         // "Σ steuerbetraege == gesamtsteuer" (19 % 1.995 + 7 % 0.525 →
         // 2.00 + 0.53 = 2.53, not round2(2.52)).
-        let mwst_eur = (net_base.abs() * rate).round_kfm(2);
+        let mwst_eur = HalfAwayFromZero.round(net_base.abs() * rate, 2);
         // Sign follows the net base (credit invoices → negative MwSt)
         let mwst_eur = if net_base < Decimal::ZERO {
             -mwst_eur
@@ -3878,7 +3816,7 @@ fn electricity_common_positions(
         .filter(|v| *v > Decimal::ZERO)
     {
         // Pro-rate the annual loyalty bonus to the billed contract days.
-        let frac = ctx.billed_years().round_kfm(4);
+        let frac = HalfAwayFromZero.round(ctx.billed_years(), 4);
         positions.push(
             BillingPosition::debit(
                 "Treuebonus (anteilig)",
@@ -4328,7 +4266,7 @@ fn entlastungs_hinweise(
 /// [`EngineError::PriceOutOfRange`] for a price that is not representable as a
 /// 5-dp EUR amount, naming the product field it came from.
 fn price_eur_per_kwh(ct: Decimal, field: &str) -> Result<Decimal, EngineError> {
-    let eur = (ct / dec!(100)).round_kfm(5);
+    let eur = HalfAwayFromZero.round(ct / dec!(100), 5);
     billing::Amount::<5>::from_decimal(eur)
         .map(billing::Amount::to_decimal)
         .map_err(|_| EngineError::PriceOutOfRange {
@@ -4585,6 +4523,26 @@ mod calendar_fee_tests {
         assert_eq!(line.quantity, dec!(3));
         assert_eq!(line.net_eur, dec!(10.97)); // 3.65 + 2 × 3.66
         assert_eq!(line.trace.input_unit_price_eur, dec!(1335.90));
+    }
+
+    #[test]
+    fn proration_takes_the_ratio_before_enforcing_decimal_limits() {
+        assert_eq!(prorated_fee(Decimal::MAX, 31, 31).unwrap(), Decimal::MAX);
+        assert!(prorated_fee(Decimal::MAX, 32, 31).is_err());
+        assert_eq!(
+            prorated_fee(Decimal::MIN, i64::MIN, i64::MIN).unwrap(),
+            Decimal::MIN
+        );
+        assert_eq!(
+            prorated_fee(dec!(-2), 1, 3).unwrap(),
+            dec!(-0.6666666666666666666666666667)
+        );
+        assert!(prorated_fee(Decimal::ONE, 1, 0).is_err());
+        let last_tenth = Decimal::from_i128_with_scale(Decimal::MAX.mantissa(), 1);
+        assert_eq!(
+            prorated_fee(dec!(55459713759985036315480765235), 1, 7).unwrap(),
+            last_tenth
+        );
     }
 
     #[test]

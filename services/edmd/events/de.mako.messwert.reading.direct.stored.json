@@ -1,0 +1,50 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "malo_id": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "sparte": {
+      "type": "string"
+    },
+    "obis_code": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "period_from": {
+      "type": "string",
+      "format": "date"
+    },
+    "period_to": {
+      "type": "string",
+      "format": "date"
+    },
+    "intervals_stored": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "source": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "malo_id",
+    "session_id",
+    "sparte",
+    "obis_code",
+    "period_from",
+    "period_to",
+    "intervals_stored",
+    "source"
+  ],
+  "title": "ReadingStored",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.messwert.reading.direct.stored.json"
+}

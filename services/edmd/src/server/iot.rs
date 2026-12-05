@@ -461,17 +461,9 @@ pub(crate) async fn post_iot_reads(
     // Same warning every other ingest door raises. Without it a FAULTY reading
     // pushed by a LoRaWAN device is annotated and then silent — agentd's
     // meter-data-agent and replacement-value-agent are event-driven.
-    let hampel = quality.as_ref().map(|q| {
-        serde_json::json!({
-            "grade": q.grade,
-            "coverage_pct": q.coverage_pct,
-            "gaps_detected": q.gaps_detected,
-            "outliers": q.outlier_intervals.len() + q.spike_intervals.len(),
-            "has_warnings": q.has_warnings,
-            "blocks_billing": q.grade == "F",
-            "algorithm": q.algorithm,
-        })
-    });
+    let hampel = quality
+        .as_ref()
+        .map(|q| super::quality_alert::QualityEvidence::Summary(super::hampel_summary(q)));
     let alert = crate::server::quality_alert::QualityAlert {
         malo_id: &malo_id,
         door: "iot-push",

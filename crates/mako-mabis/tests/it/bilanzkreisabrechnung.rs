@@ -20,6 +20,14 @@
 //! New → Offen ──(versions arrive, are checked, get a Datenstatus)──► Geschlossen
 //! ```
 
+mod checked_assessment {
+    use mako_mabis::bilanzkreisabrechnung as domain;
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/examples/support/assessment.rs"
+    ));
+}
+use checked_assessment::assessment;
 use mako_engine::process::RunOptions;
 use mako_engine::{
     event_store::InMemoryEventStore,
@@ -76,18 +84,19 @@ fn receive(version: u32, im_erstaufschlag: bool) -> BillingCommand {
 }
 
 /// `E_0062` decides a BG-SZR: `A03` is its Zustimmung, `A02` its Ablehnung.
-fn pruefmitteilung(version: u32, antwortcode: &str, grund: Option<&str>) -> BillingCommand {
-    BillingCommand::SendPruefmitteilung {
-        version: v(version),
-        pid: Pruefidentifikator::new(21_005).expect("21005"),
-        antwortcode: antwortcode.to_owned(),
-        grund: grund.map(ToOwned::to_owned),
-        message_ref: MessageRef::new(format!("IFTSTA-PM-V{version}")),
-    }
+fn pruefmitteilung(version: u32, antwortcode: &str) -> BillingCommand {
+    assessment(
+        v(version),
+        21_005,
+        "E_0062",
+        antwortcode,
+        &format!("IFTSTA-PM-V{version}"),
+    )
 }
 
 fn datenstatus(pid: u32, version: u32, status: Datenstatus) -> BillingCommand {
     BillingCommand::ReceiveIftsta {
+        evidence: None,
         pid: Pruefidentifikator::new(pid).expect("valid PID"),
         version: v(version),
         datenstatus: Some(status),
@@ -163,10 +172,7 @@ async fn clearing_version_is_promoted_by_a_positive_pruefmitteilung() {
         .await
         .expect("V1 status");
     process
-        .run(
-            pruefmitteilung(1, "A02", Some("Summe weicht um 12 kWh ab")),
-            RunOptions::system(),
-        )
+        .run(pruefmitteilung(1, "A02"), RunOptions::system())
         .await
         .expect("negative check");
 
@@ -192,7 +198,7 @@ async fn clearing_version_is_promoted_by_a_positive_pruefmitteilung() {
         .await
         .expect("V2 status");
     process
-        .run(pruefmitteilung(2, "A03", None), RunOptions::system())
+        .run(pruefmitteilung(2, "A03"), RunOptions::system())
         .await
         .expect("positive check");
     process
@@ -280,6 +286,7 @@ async fn an_outbound_pruefmitteilung_pid_is_refused_as_an_inbound_message() {
 
     for pid in [21_000_u32, 21_001, 21_005] {
         let cmd = BillingCommand::ReceiveIftsta {
+            evidence: None,
             pid: Pruefidentifikator::new(pid).expect("valid"),
             version: v(1),
             datenstatus: Some(Datenstatus::Abrechnungsdaten),
@@ -295,22 +302,21 @@ async fn an_outbound_pruefmitteilung_pid_is_refused_as_an_inbound_message() {
 
 // ── Abweisung ────────────────────────────────────────────────────────────────
 
-/// Kap. 9.8.2 Nr. 2 — a rejected Prüfmitteilung is never forwarded, so the
-/// check has to be redone.
 #[tokio::test]
-async fn an_abgewiesene_pruefmitteilung_no_longer_stands() {
+async fn a_series_rejection_requires_an_outgoing_version() {
     let process = make_process();
     process
         .run(receive(1, true), RunOptions::system())
         .await
         .expect("V1");
     process
-        .run(pruefmitteilung(1, "A03", None), RunOptions::system())
+        .run(pruefmitteilung(1, "A03"), RunOptions::system())
         .await
         .expect("check sent");
     process
         .run(
             BillingCommand::ReceiveIftsta {
+                evidence: None,
                 pid: Pruefidentifikator::new(21_002).expect("21002"),
                 version: v(1),
                 datenstatus: None,
@@ -320,25 +326,12 @@ async fn an_abgewiesene_pruefmitteilung_no_longer_stands() {
             RunOptions::system(),
         )
         .await
-        .expect("Abweisung accepted");
+        .expect_err("the received version was filed by another participant");
 
     let state = process.state().await.expect("state loads");
     let rec = state.data().unwrap().version(&v(1)).unwrap();
-    assert!(rec.pruefergebnis.is_none());
-    assert_eq!(
-        rec.pruefmitteilung_abgewiesen.as_deref(),
-        Some("MaBiS-ZP für diesen Monat nicht aktiv")
-    );
-
-    // Re-checking supersedes the Abweisung.
-    process
-        .run(pruefmitteilung(1, "A03", None), RunOptions::system())
-        .await
-        .expect("re-check");
-    let state = process.state().await.expect("state loads");
-    let rec = state.data().unwrap().version(&v(1)).unwrap();
-    assert!(rec.pruefergebnis.is_some());
-    assert!(rec.pruefmitteilung_abgewiesen.is_none());
+    assert!(rec.assessment.is_some());
+    assert!(rec.series_rejection.is_none());
 }
 
 // ── Clearing window ──────────────────────────────────────────────────────────
@@ -377,7 +370,7 @@ async fn a_closed_settlement_takes_no_version_and_no_check() {
     );
     assert!(
         process
-            .run(pruefmitteilung(1, "A03", None), RunOptions::system())
+            .run(pruefmitteilung(1, "A03"), RunOptions::system())
             .await
             .is_err()
     );
@@ -443,7 +436,7 @@ async fn a_check_on_an_unknown_version_is_refused() {
         .expect("V1");
     assert!(
         process
-            .run(pruefmitteilung(2, "A03", None), RunOptions::system())
+            .run(pruefmitteilung(2, "A03"), RunOptions::system())
             .await
             .is_err()
     );
@@ -472,10 +465,7 @@ async fn projection_tracks_the_highest_version_and_its_status() {
         .await
         .expect("V1 status");
     process
-        .run(
-            pruefmitteilung(1, "A02", Some("Abweichung")),
-            RunOptions::system(),
-        )
+        .run(pruefmitteilung(1, "A02"), RunOptions::system())
         .await
         .expect("negative check");
 
@@ -530,7 +520,7 @@ async fn a_code_from_another_trees_codeliste_is_refused() {
     assert_eq!(bg_szr().pruef_ebd(), Some("E_0062"));
 
     let err = process
-        .run(pruefmitteilung(1, "A06", None), RunOptions::system())
+        .run(pruefmitteilung(1, "A06"), RunOptions::system())
         .await
         .expect_err("E_0062 does not publish A06");
     assert!(format!("{err}").contains("E_0062"), "{err}");

@@ -68,8 +68,7 @@ pub const SETTLEMENT_WINDOW_LABEL: &str = "geli-gas-sperrprozesse-invoic-settlem
 
 /// The GeLi Gas AWH Sperrprozesse billing family.
 ///
-/// Both roles ship, so the issuer side is available; the AWH process publishes
-/// no COMDIS leg.
+/// The AWH Sperrprozesse Gas includes the issuer’s correctness notice for 31011 (PID overview 4.0, p. 30, row 12760).
 pub struct GeliGasSperrprozesseInvoic;
 
 impl InvoicFamily for GeliGasSperrprozesseInvoic {
@@ -77,7 +76,7 @@ impl InvoicFamily for GeliGasSperrprozesseInvoic {
     const DEADLINE_LABEL: &'static str = SETTLEMENT_WINDOW_LABEL;
     const INVOIC_PIDS: &'static [u32] = SPERRPROZESSE_INVOIC_PIDS;
     const SENDS_INVOIC: bool = true;
-    const ANSWERS_COMDIS: bool = false;
+    const CORRECTNESS_INVOICE_PIDS: &'static [u32] = &[31011];
 }
 
 /// The GeLi Gas AWH Sperrprozesse INVOIC billing workflow (PID 31011).

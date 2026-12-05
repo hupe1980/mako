@@ -157,6 +157,20 @@ impl AnforderungKind {
         }
     }
 
+    /// The ordered list, identified by SG1 RFF+AAV in UTILMD Strom AHB 2.2 ch. 13.2–13.4, 13.7 and 13.11.
+    #[must_use]
+    pub fn list_pid(self) -> Option<u32> {
+        Some(match self {
+            Self::Lieferantenclearingliste => 55065,
+            Self::Bilanzkreiszuordnungsliste => 55067,
+            Self::ClearinglisteDzr | Self::ClearinglisteUenbDzr => 55069,
+            Self::ClearinglisteBas => 55070,
+            Self::Bilanzierungsgebietsclearingliste => 55195,
+            Self::LieferantenausfallarbeitsClearingliste => 55201,
+            _ => return None,
+        })
+    }
+
     /// The ORDRSP Prüfidentifikator on which this request can be **refused**,
     /// with the EBD the answering party runs per direction.
     ///
@@ -271,7 +285,8 @@ impl AbonnementVorgang {
 /// The column facts an Anforderung carries beyond its kind and Vorgang
 /// (ORDERS AHB 1.1b Kap. 5.1, S. 116–119); which are Muss is the column's
 /// question, and the renderer names a missing one.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AnforderungAngaben {
     /// `DTM+203` — the day the Abonnement starts or ends (`YYYY-MM-DD`).
     pub ausfuehrungsdatum: Option<String>,
@@ -285,6 +300,10 @@ pub struct AnforderungAngaben {
     pub bilanzkreis: Option<String>,
     /// `SG2 LOC+107` — the Bilanzierungsgebiet (17203 ohne Abo).
     pub bilanzierungsgebiet: Option<String>,
+    /// SG2 LOC+231 — Regelzone on an order addressed to the ÜNB.
+    pub regelzone: Option<String>,
+    /// Requested list issuer’s role where the same order can address NB or ÜNB.
+    pub list_issuer_role: Option<String>,
     /// `SG30 CCI` — the Profilgruppe (17201: `Z02`–`Z05`).
     pub profilgruppe: Option<String>,
 }
@@ -316,6 +335,10 @@ pub const WORKFLOW_NAME: &str = "mabis-anforderung";
 /// Data captured for one Anforderung, in either direction.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AnforderungData {
+    /// Original ORDERS BGM number.
+    pub document: String,
+    /// Scope of this order.
+    pub angaben: AnforderungAngaben,
     /// ORDERS Prüfidentifikator.
     pub pruefidentifikator: Pruefidentifikator,
     /// Which list is requested.
@@ -332,12 +355,73 @@ pub struct AnforderungData {
 
 // ── Domain events ─────────────────────────────────────────────────────────────
 
+/// The ORDERS document and its original parties, as echoed in reverse on ORDRSP 19204.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OrderAddress {
+    /// Requester in NAD+MS of the order.
+    pub requester: MarktpartnerCode,
+    /// Respondent in NAD+MR of the order.
+    pub respondent: MarktpartnerCode,
+    /// ORDERS BGM DE1004.
+    pub document: String,
+}
+
+impl OrderAddress {
+    /// Tenant-local correlation key of an issued order.
+    #[must_use]
+    pub fn key(&self) -> String {
+        self.key_for(Richtung::Ausgang)
+    }
+
+    /// Index orders for the same subscription under its object and parties.
+    #[must_use]
+    pub fn subscription_key(
+        &self,
+        direction: Richtung,
+        kind: AnforderungKind,
+        scope: &AnforderungAngaben,
+    ) -> Option<String> {
+        if kind.list_pid().is_none() || !kind.supports_abonnement() {
+            return None;
+        }
+        let object = if kind == AnforderungKind::Bilanzkreiszuordnungsliste {
+            scope.bilanzkreis.as_deref()
+        } else {
+            scope.meldepunkt.as_deref()
+        }?;
+        Some(mako_engine::registry::reference_tag(&serde_json::json!((
+            "mabis-list-subscription",
+            direction,
+            kind,
+            self.requester.as_str(),
+            self.respondent.as_str(),
+            object
+        ))))
+    }
+
+    /// ORDERS BGM and addressed parties, scoped to the side which filed it.
+    #[must_use]
+    pub fn key_for(&self, direction: Richtung) -> String {
+        mako_engine::registry::reference_tag(&serde_json::json!((
+            "mabis-order",
+            direction,
+            self.requester.as_str(),
+            self.respondent.as_str(),
+            &self.document,
+        )))
+    }
+}
+
 /// Events emitted by the MaBiS Anforderung workflow.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum AnforderungEvent {
     /// Outbound Anforderung dispatched (mako is the requester).
     AnforderungGesendet {
+        /// Period and market objects requested by this order.
+        angaben: AnforderungAngaben,
+        /// Business document of the issued order.
+        original: OrderAddress,
         /// ORDERS Prüfidentifikator sent.
         pruefidentifikator: Pruefidentifikator,
         /// Which list was requested.
@@ -349,6 +433,10 @@ pub enum AnforderungEvent {
     },
     /// Inbound Anforderung received (mako maintains the list).
     AnforderungErhalten {
+        /// Document number of the received ORDERS.
+        document: String,
+        /// Period and market objects requested by this order.
+        angaben: AnforderungAngaben,
         /// ORDERS Prüfidentifikator received.
         pruefidentifikator: Pruefidentifikator,
         /// Which list was requested.
@@ -431,6 +519,10 @@ pub enum AnforderungState {
     New,
     /// Outbound Anforderung dispatched (terminal).
     Gesendet {
+        /// Period and market objects requested by this order.
+        angaben: AnforderungAngaben,
+        /// Business document of the issued order.
+        original: OrderAddress,
         /// Which list was requested.
         kind: AnforderungKind,
         /// Subscription start or end.
@@ -440,6 +532,8 @@ pub enum AnforderungState {
     Erhalten(Box<AnforderungData>),
     /// The counterparty refused the Anforderung with ORDRSP 19204 (terminal).
     Abgelehnt {
+        /// Business document of the issued order.
+        original: OrderAddress,
         /// Which list was requested.
         kind: AnforderungKind,
         /// Subscription start or end.
@@ -486,6 +580,8 @@ impl AnforderungState {
 pub enum AnforderungCommand {
     /// Dispatch an Anforderung to the party maintaining the list.
     SendAnforderung {
+        /// Business document of the issued order.
+        document: String,
         /// Which list to request.
         kind: AnforderungKind,
         /// Start or end the subscription.
@@ -501,6 +597,10 @@ pub enum AnforderungCommand {
     },
     /// Record an inbound Anforderung addressed to mako.
     ReceiveAnforderung {
+        /// Document number of the received ORDERS.
+        document: String,
+        /// Period and market objects requested by this order.
+        angaben: AnforderungAngaben,
         /// ORDERS Prüfidentifikator of the inbound message.
         pid: Pruefidentifikator,
         /// Start or end, taken from the message content.
@@ -519,6 +619,8 @@ pub enum AnforderungCommand {
     /// Record an inbound ORDRSP 19204 refusing an Anforderung this participant
     /// sent.
     ReceiveAblehnung {
+        /// Business document of the issued order.
+        original: OrderAddress,
         /// ORDRSP Prüfidentifikator; must be [`ABLEHNUNG_PID`].
         pid: Pruefidentifikator,
         /// EBD the answering party ran, from `SG…` of the ORDRSP.
@@ -549,13 +651,21 @@ impl Workflow for MabisAnforderungWorkflow {
     // read — each variant is terminal.
     fn apply(state: Self::State, event: &Self::Event) -> Self::State {
         match event {
-            AnforderungEvent::AnforderungGesendet { kind, vorgang, .. } => {
-                AnforderungState::Gesendet {
-                    kind: *kind,
-                    vorgang: *vorgang,
-                }
-            }
+            AnforderungEvent::AnforderungGesendet {
+                angaben,
+                kind,
+                vorgang,
+                original,
+                ..
+            } => AnforderungState::Gesendet {
+                angaben: angaben.clone(),
+                original: original.clone(),
+                kind: *kind,
+                vorgang: *vorgang,
+            },
             AnforderungEvent::AnforderungErhalten {
+                document,
+                angaben,
                 pruefidentifikator,
                 kind,
                 vorgang,
@@ -563,6 +673,8 @@ impl Workflow for MabisAnforderungWorkflow {
                 receiver,
                 message_ref,
             } => AnforderungState::Erhalten(Box::new(AnforderungData {
+                document: document.clone(),
+                angaben: angaben.clone(),
                 pruefidentifikator: *pruefidentifikator,
                 kind: *kind,
                 vorgang: *vorgang,
@@ -571,7 +683,13 @@ impl Workflow for MabisAnforderungWorkflow {
                 message_ref: message_ref.clone(),
             })),
             AnforderungEvent::AnforderungAbgelehnt { ebd, code, .. } => match state {
-                AnforderungState::Gesendet { kind, vorgang } => AnforderungState::Abgelehnt {
+                AnforderungState::Gesendet {
+                    kind,
+                    vorgang,
+                    original,
+                    ..
+                } => AnforderungState::Abgelehnt {
+                    original,
                     kind,
                     vorgang,
                     ebd: ebd.clone(),
@@ -591,6 +709,7 @@ impl Workflow for MabisAnforderungWorkflow {
     ) -> Result<WorkflowOutput<Self::Event>, WorkflowError> {
         match command {
             AnforderungCommand::SendAnforderung {
+                document,
                 kind,
                 vorgang,
                 receiver,
@@ -618,6 +737,7 @@ impl Workflow for MabisAnforderungWorkflow {
                 // ORDERS AHB 1.1b Kap. 5.1 (S. 116–119): the column's `BGM`
                 // follows the PID, `IMD` the Vorgang; the renderer names a
                 // Muss fact the Angaben lack.
+                let scope = angaben.clone();
                 let outbox = PendingOutbox::typed(
                     receiver.as_str(),
                     &mako_engine::payload::OrdersPayload {
@@ -625,7 +745,7 @@ impl Workflow for MabisAnforderungWorkflow {
                         sender: Some(sender.as_str().to_owned()),
                         sparte: Some(mako_engine::types::Sparte::Strom),
                         message_ref: Some(message_ref.as_str().to_owned()),
-                        document_id: Some(message_ref.as_str().to_owned()),
+                        document_id: Some(document.clone()),
                         abonnement: Some(vorgang.imd(kind).to_owned()),
                         ausfuehrungsdatum: angaben.ausfuehrungsdatum,
                         zeitintervall: angaben.zeitintervall,
@@ -633,6 +753,7 @@ impl Workflow for MabisAnforderungWorkflow {
                         meldepunkt: angaben.meldepunkt,
                         bilanzkreis: angaben.bilanzkreis,
                         bilanzierungsgebiet: angaben.bilanzierungsgebiet,
+                        regelzone: angaben.regelzone,
                         profilgruppe: angaben.profilgruppe,
                         ..Default::default()
                     },
@@ -640,6 +761,12 @@ impl Workflow for MabisAnforderungWorkflow {
 
                 Ok(WorkflowOutput {
                     events: vec![AnforderungEvent::AnforderungGesendet {
+                        angaben: scope,
+                        original: OrderAddress {
+                            requester: sender,
+                            respondent: receiver.clone(),
+                            document,
+                        },
                         pruefidentifikator: pid,
                         kind,
                         vorgang,
@@ -651,6 +778,8 @@ impl Workflow for MabisAnforderungWorkflow {
             }
 
             AnforderungCommand::ReceiveAnforderung {
+                document,
+                angaben,
                 pid,
                 vorgang,
                 sender,
@@ -686,6 +815,8 @@ impl Workflow for MabisAnforderungWorkflow {
                 }
 
                 Ok(vec![AnforderungEvent::AnforderungErhalten {
+                    document,
+                    angaben,
                     pruefidentifikator: pid,
                     kind,
                     vorgang,
@@ -697,14 +828,39 @@ impl Workflow for MabisAnforderungWorkflow {
             }
 
             AnforderungCommand::ReceiveAblehnung {
+                original: replied_to,
                 pid,
                 ebd,
                 code,
                 message_ref,
             } => {
-                let AnforderungState::Gesendet { kind, vorgang } = state else {
+                if let AnforderungState::Abgelehnt {
+                    original,
+                    ebd: prior_tree,
+                    code: prior_code,
+                    ..
+                } = state
+                    && pid.as_u32() == ABLEHNUNG_PID
+                    && original == &replied_to
+                    && prior_tree == &ebd
+                    && prior_code == &code
+                {
+                    return Ok(vec![].into());
+                }
+                let AnforderungState::Gesendet {
+                    kind,
+                    vorgang,
+                    original,
+                    ..
+                } = state
+                else {
                     return Err(WorkflowError::invalid_state("Gesendet", state.label()));
                 };
+                if original != &replied_to {
+                    return Err(WorkflowError::rejected(
+                        "the ORDRSP does not address the original order",
+                    ));
+                }
                 if pid.as_u32() != ABLEHNUNG_PID {
                     return Err(WorkflowError::rejected(format!(
                         "PID {pid} ist keine Ablehnung einer MaBiS-Anforderung \
@@ -729,10 +885,9 @@ impl Workflow for MabisAnforderungWorkflow {
                         kind.label()
                     )));
                 }
-                if code.trim().is_empty() {
-                    return Err(WorkflowError::rejected(
-                        "Ablehnung ohne Antwortcode ist nicht auswertbar",
-                    ));
+                // EBD 4.3 ch. 7.41.1–7.42.1, pp. 486–487 publishes A01 and A02 on both refusal axes.
+                if !matches!(code.as_str(), "A01" | "A02") {
+                    return Err(WorkflowError::rejected("ORDRSP 19204 requires A01 or A02"));
                 }
                 Ok(vec![AnforderungEvent::AnforderungAbgelehnt {
                     pruefidentifikator: pid,
@@ -808,6 +963,7 @@ mod tests {
             let err = MabisAnforderungWorkflow::handle(
                 &AnforderungState::New,
                 AnforderungCommand::SendAnforderung {
+                    document: "BK-0001".into(),
                     kind,
                     vorgang: AbonnementVorgang::Abbestellung,
                     receiver: mp("9900123456789"),
@@ -833,6 +989,7 @@ mod tests {
             let out = MabisAnforderungWorkflow::handle(
                 &AnforderungState::New,
                 AnforderungCommand::SendAnforderung {
+                    document: "BK-0001".into(),
                     kind,
                     vorgang,
                     receiver: mp("9900123456789"),
@@ -853,6 +1010,8 @@ mod tests {
         let out = MabisAnforderungWorkflow::handle(
             &AnforderungState::New,
             AnforderungCommand::ReceiveAnforderung {
+                document: "order".into(),
+                angaben: AnforderungAngaben::default(),
                 pid: Pruefidentifikator::new(17205).unwrap(),
                 vorgang: AbonnementVorgang::Bestellung,
                 sender: mp("9900123456789"),
@@ -872,6 +1031,8 @@ mod tests {
         let err = MabisAnforderungWorkflow::handle(
             &AnforderungState::New,
             AnforderungCommand::ReceiveAnforderung {
+                document: "order".into(),
+                angaben: AnforderungAngaben::default(),
                 pid: Pruefidentifikator::new(17204).unwrap(),
                 vorgang: AbonnementVorgang::Abbestellung,
                 sender: mp("9900123456789"),
@@ -890,6 +1051,8 @@ mod tests {
         let out = MabisAnforderungWorkflow::handle(
             &AnforderungState::New,
             AnforderungCommand::ReceiveAnforderung {
+                document: "order".into(),
+                angaben: AnforderungAngaben::default(),
                 pid: Pruefidentifikator::new(17201).unwrap(),
                 vorgang: AbonnementVorgang::Bestellung,
                 sender: mp("9900123456789"),
@@ -908,6 +1071,8 @@ mod tests {
         let err = MabisAnforderungWorkflow::handle(
             &AnforderungState::New,
             AnforderungCommand::ReceiveAnforderung {
+                document: "order".into(),
+                angaben: AnforderungAngaben::default(),
                 pid: Pruefidentifikator::new(17004).unwrap(),
                 vorgang: AbonnementVorgang::Bestellung,
                 sender: mp("9900123456789"),
@@ -948,12 +1113,26 @@ mod tests {
 mod ablehnung_tests {
     use super::*;
 
+    fn order_address() -> OrderAddress {
+        OrderAddress {
+            requester: MarktpartnerCode::new("9900357000004"),
+            respondent: MarktpartnerCode::new("9900000000034"),
+            document: "BK-0001".into(),
+        }
+    }
+
     fn gesendet(kind: AnforderungKind, vorgang: AbonnementVorgang) -> AnforderungState {
-        AnforderungState::Gesendet { kind, vorgang }
+        AnforderungState::Gesendet {
+            angaben: AnforderungAngaben::default(),
+            kind,
+            vorgang,
+            original: order_address(),
+        }
     }
 
     fn ablehnung(ebd: &str, code: &str) -> AnforderungCommand {
         AnforderungCommand::ReceiveAblehnung {
+            original: order_address(),
             pid: Pruefidentifikator::new(ABLEHNUNG_PID).expect("19204"),
             ebd: ebd.to_owned(),
             code: code.to_owned(),

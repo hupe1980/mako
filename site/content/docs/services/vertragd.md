@@ -177,7 +177,7 @@ policy reads only `context.*`. A denial is a `403`.
 | `read-outbound-tasks` | `GET /outbound/dead` |
 | `retry-outbound-task` | `POST /outbound/dead/{id}/retry` |
 | `use-mcp` | the whole `/mcp` surface, gated once by the shared `McpAuth` middleware rather than per tool |
-| `read-policy` | `GET /api/v1/policy` — the operator policy report, checked by the shared `mako_service::einrichtung` router |
+| `read-policy` | `GET /api/v1/policy` — the operator policy report, checked by the shared `mako_service::setup` router |
 | `read-config` | `GET /admin/einrichtung` — the configuration findings, checked by the same router |
 | `manage-subscription` | `/api/v1/webhooks/endpoints/**` and the MCP tools `list_webhook_endpoints` / `list_webhook_deliveries` — LF and ADMIN only, checked by the shared `mako_service::subscriptions` routes |
 | `read-events` | `GET /api/v1/events` — the outbox as a feed, checked by the same module |
@@ -376,6 +376,17 @@ On acceptance, `de.mako.vertrag.bestellung.angenommen` emits two events. Subscri
 An operator-created contract emits `de.mako.vertrag.erstellt` with `product-lifecycle@1`, the contract ID as its subject and its creation date in Europe/Berlin.
 
 For a multi-point contract, `product.id` identifies the contract. A component event can name its MaLo. Checkout has no authority to assign a konto account to that MaLo. A suspension requires a verified account binding for the specific supply point.
+
+### Creditor suspension orders
+
+Set `[konto].url` to the HTTPS kontod base URL and `[konto].token` to its creditor-scoped mako producer credential. Subscribe kontod to `de.mako.contract.suspension-order.changed`. Vertragd pulls orders once per minute and reports each `order@1` item through the webhook outbox.
+
+For a multi-point product, send `items[].site.component` as the contract component UUID. An optional `site.contract` names `mako:vertrag/<contract number or UUID>`. Vertragd verifies the creditor, account, product and active binding against kontod, then reads the MaLo from its contract. A single-component product can omit `site`.
+
+Vertragd ignores additional fields in an `order@1` request. A replay must carry the same document, including those fields.
+
+A verified site stays `held` with `case_ownership_unverified` when its local dunning case cannot be established. A component with no kontod binding stays `held` with `binding_missing`. A `resume` for the same creditor, account, product and site withdraws a single uncommissioned suspension, including one whose binding has been revoked. Multiple candidate suspensions stay held. The outcome carries the original suspension decision and lists item findings in `extensions["de.mako"].findings`. Accountingd requires its own addressed market evidence for a physical restoration.
+
 
 Supply continues through the inclusive Lieferende. After the last supplied component ends and no component is pending, the daily worker emits `de.mako.vertrag.belieferung.beendet`. Its `dataschema` is `urn:open-utility-stack:product-lifecycle:1`. A contract spanning different supply sectors carries `sector: "other"`.
 

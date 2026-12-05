@@ -36,7 +36,7 @@ pub struct RouterDeps {
     /// Cancelled on shutdown.
     pub shutdown: CancellationToken,
     /// The readiness report the runner built at boot.
-    pub einrichtung: Arc<mako_service::einrichtung::Einrichtung>,
+    pub einrichtung: Arc<mako_service::setup::Einrichtung>,
 }
 
 /// The document's frame; the paths come from the routes.
@@ -158,7 +158,7 @@ pub fn build_router(deps: RouterDeps) -> Router {
         .merge(crate::mcp_server::router(mcp_state, shutdown))
         // ── Readiness and operator policy: GET /admin/einrichtung (Cedar
         // `read-config`) and GET /api/v1/policy (Cedar `read-policy`), read-only
-        .merge(mako_service::einrichtung::router(einrichtung))
+        .merge(mako_service::setup::router(einrichtung))
         // ── Every `/api/v1` route, and `GET /api/v1/openapi.json` describing them
         .merge(api)
         .merge(mako_service::openapi::serve(doc))

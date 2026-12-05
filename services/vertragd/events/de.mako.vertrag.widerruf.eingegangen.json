@@ -1,9 +1,33 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Outcome",
   "anyOf": [
     {
-      "$ref": "#/$defs/WiderrufEingegangen"
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bestellung_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "bestellreferenz": {
+          "type": "string"
+        },
+        "vertrag_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "widerruf": {
+          "$ref": "#/$defs/Widerruf"
+        }
+      },
+      "required": [
+        "bestellung_id",
+        "bestellreferenz",
+        "vertrag_id",
+        "widerruf"
+      ]
     },
     {
       "$ref": "#/$defs/OrderChange"
@@ -44,36 +68,12 @@
       }
     }
   ],
+  "title": "Outcome",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
-    "WiderrufEingegangen": {
-      "type": "object",
-      "properties": {
-        "bestellung_id": {
-          "type": "string",
-          "format": "uuid"
-        },
-        "bestellreferenz": {
-          "type": "string"
-        },
-        "vertrag_id": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "format": "uuid"
-        },
-        "widerruf": {
-          "$ref": "#/$defs/Widerruf"
-        }
-      },
-      "required": [
-        "bestellung_id",
-        "bestellreferenz",
-        "widerruf"
-      ]
-    },
     "Widerruf": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "widerruf_id": {
           "type": "string",
@@ -117,12 +117,16 @@
         "widerruf_id",
         "rechtzeitig",
         "frist",
+        "wirkung",
+        "lieferende",
+        "wertersatz_geschuldet",
         "eingegangen_am",
         "eingangsbestaetigung"
       ]
     },
     "WiderrufTermine": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "beginn": {
           "type": [
@@ -145,10 +149,16 @@
           ],
           "format": "date"
         }
-      }
+      },
+      "required": [
+        "beginn",
+        "ende",
+        "erloeschen"
+      ]
     },
     "OrderChange": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "profile": {
           "type": "string",
@@ -187,7 +197,6 @@
           "$ref": "#/$defs/OrderExtensions"
         }
       },
-      "additionalProperties": false,
       "required": [
         "profile",
         "client_reference",
@@ -200,6 +209,7 @@
     },
     "OrderId": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "id": {
           "type": "string",
@@ -224,6 +234,7 @@
     },
     "OrderItem": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "id": {
           "type": "string"
@@ -276,6 +287,7 @@
     },
     "EffectiveDate": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "date": {
           "type": "string",
@@ -286,7 +298,6 @@
           "const": "Europe/Berlin"
         }
       },
-      "additionalProperties": false,
       "required": [
         "date",
         "zone"
@@ -294,6 +305,7 @@
     },
     "OrderReason": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "code": {
           "$ref": "#/$defs/ReasonCode"
@@ -331,10 +343,17 @@
       },
       "required": [
         "de.mako"
-      ]
+      ],
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*$"
+      },
+      "additionalProperties": {
+        "type": "object"
+      }
     },
     "NativeFact": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "type": {
           "type": "string"
@@ -361,11 +380,13 @@
         "type",
         "bestellung_id",
         "bestellreferenz",
+        "vertrag_id",
         "widerruf"
       ]
     },
     "EnergyLocation": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "marktlokation": {
           "type": "string"
@@ -377,6 +398,7 @@
     },
     "ProductTransition": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "profile": {
           "type": "string",
@@ -418,7 +440,6 @@
           "$ref": "#/$defs/ProductExtensions"
         }
       },
-      "additionalProperties": false,
       "required": [
         "profile",
         "state",
@@ -452,6 +473,7 @@
     },
     "ProductReason": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "code": {
           "$ref": "#/$defs/ReasonCode2"
@@ -471,6 +493,7 @@
     },
     "SupplyProduct": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "id": {
           "type": "string",
@@ -482,7 +505,6 @@
           "pattern": "\\S"
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "number"
@@ -518,23 +540,51 @@
       },
       "required": [
         "de.mako"
-      ]
+      ],
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*$"
+      },
+      "additionalProperties": {
+        "type": "object"
+      }
     },
     "NativeFact2": {
-      "description": "The order is withdrawn before supply starts.",
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "type": {
           "type": "string"
+        },
+        "bestellung_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "bestellreferenz": {
+          "type": "string"
+        },
+        "vertrag_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "widerruf": {
+          "$ref": "#/$defs/Widerruf"
         }
       },
       "required": [
-        "type"
+        "type",
+        "bestellung_id",
+        "bestellreferenz",
+        "vertrag_id",
+        "widerruf"
       ],
-      "$ref": "#/$defs/WiderrufEingegangen"
+      "description": "The order is withdrawn before supply starts."
     },
     "ProductTransition2": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "profile": {
           "type": "string",
@@ -576,7 +626,6 @@
           "$ref": "#/$defs/ProductExtensions2"
         }
       },
-      "additionalProperties": false,
       "required": [
         "profile",
         "state",
@@ -618,20 +667,47 @@
       },
       "required": [
         "de.mako"
-      ]
+      ],
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*$"
+      },
+      "additionalProperties": {
+        "type": "object"
+      }
     },
     "NativeFact3": {
-      "description": "Supply has started and continues until the recorded end date.",
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "type": {
           "type": "string"
+        },
+        "bestellung_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "bestellreferenz": {
+          "type": "string"
+        },
+        "vertrag_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "widerruf": {
+          "$ref": "#/$defs/Widerruf"
         }
       },
       "required": [
-        "type"
+        "type",
+        "bestellung_id",
+        "bestellreferenz",
+        "vertrag_id",
+        "widerruf"
       ],
-      "$ref": "#/$defs/WiderrufEingegangen"
+      "description": "Supply has started and continues until the recorded end date."
     }
   },
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.widerruf.eingegangen.json"

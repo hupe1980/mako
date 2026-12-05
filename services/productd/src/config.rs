@@ -96,7 +96,7 @@ impl ProductdConfig {
     /// Every finding that keeps productd from running as documented: a
     /// removed key, and the authentication posture ([`Self::check_auth_posture`]).
     pub fn validate(&self) -> Vec<mako_service::Befund> {
-        use mako_service::befund::{Befund, Bereich};
+        use mako_service::findings::{Befund, Bereich};
         let mut out = Vec::new();
         if let Some(old) = &self.behg_regime {
             out.push(Befund::blockiert(

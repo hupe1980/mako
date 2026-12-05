@@ -106,7 +106,7 @@ fn an_insecure_deployment_starts_only_when_it_is_asked_for_by_name() {
 #[test]
 fn auto_payout_without_a_debtor_iban_is_refused() {
     use mako_service::Daemon as _;
-    use mako_service::befund::als_ergebnis;
+    use mako_service::findings::als_ergebnis;
     // The posture is open on purpose here: the auth findings are pinned above.
     let with = |eeg: serde_json::Value| {
         config(serde_json::json!({ "allow_insecure_no_auth": true, "eeg": eeg }))

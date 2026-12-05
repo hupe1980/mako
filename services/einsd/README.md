@@ -1,11 +1,10 @@
 # einsd
 
 `einsd` is the Netzbetreiber's Einspeiser registry and EEG/KWKG settlement
-service. It holds the Anlagenbetreiber and their plants, settles each plant
-monthly through the `eeg-billing` engine and issues the result as a § 14 UStG
-Gutschrift (BO4E `Rechnung`), and tracks Förderdauer, § 52 Pflichtzahlungen and
-the §§ 53b–54 reductions of the anzulegender Wert. A missing price or feed-in is
-a refusal, never a substitute.
+service. It settles plant entitlements monthly, issues electricity purchase
+Gutschriften and records market premiums. Payout holds identify missing tax or
+document evidence. The registry tracks Förderdauer, § 52 Pflichtzahlungen and
+the §§ 53b–54 reductions of the anzulegender Wert.
 
 | | |
 |---|---|
@@ -33,7 +32,7 @@ EINSD_CONFIG=deploy/demo/einsd.toml cargo run -p einsd -- --check-config
 | `/api/v1/einspeiser` · `/api/v1/anlagen` | the register: Anlagenbetreiber and plants |
 | `POST /api/v1/anlagen/{tr_id}/settle/{year}/{month}` | settle one plant's month |
 | `POST /api/v1/settle/{year}/{month}` | settle every plant's month |
-| `/api/v1/anlagen/{tr_id}/settlements` (+ `/{year}/{month}/correction`) | receipts and corrections |
+| `/api/v1/anlagen/{tr_id}/settlements` (+ `/{year}/{month}/correction`) | receipts, payout holds, corrections and signed `rated-charge@1` lines |
 | `/api/v1/anlagen/{tr_id}/pflichtverstoesse` · `/aw-reduktionen` | § 52 Pflichtverstöße, §§ 53b–54 reductions |
 | `/api/v1/marktwert/…` · `/api/v1/epex-monthly/…` | market-value series |
 | `/api/v1/enfg/ledger/{year}/{month}` · `/enfg/mitteilung/{year}/{month}` | EnFG Belastungsausgleich |

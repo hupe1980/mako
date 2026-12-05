@@ -54,6 +54,8 @@ const FREIGABE = {
   },
   fakten_freigeben: [],
   fakten_ablehnen: [],
+  bemerkung_freigeben: true,
+  bemerkung_ablehnen: true,
   kann_freigeben: true,
   kann_ablehnen: true,
   status: "Pending",
@@ -165,6 +167,7 @@ function deskFetch(
     freigabe?: Record<string, unknown>;
     /** makod refuses to render the proposed decision's message. */
     unrenderbar?: boolean;
+    wireRefusal?: string;
   } = {},
 ) {
   return vi.fn(async (url: string, init?: RequestInit) => {
@@ -180,6 +183,8 @@ function deskFetch(
       posts.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
       return new Response(null, { status: url.endsWith("/bewertung") ? 204 : 200 });
     }
+    if (url.startsWith("/svc/makod/api/v1/probe/") && opts.wireRefusal)
+      return Response.json({ nachrichten: [], urteil: "abgelehnt", grund: opts.wireRefusal });
     if (url.startsWith("/svc/makod/api/v1/probe/"))
       return opts.unrenderbar
         ? Response.json({ code: "not_rehearsable", detail: "cannot rehearse" }, { status: 422 })
@@ -284,6 +289,110 @@ describe("the action registry", () => {
       body: { antwort_code: "A02", antwort_tree: "E_0622", bemerkung: "Nicht im Netz" },
     });
   }, 10_000);
+
+  it("previews and dispatches the same commercial offer for the selected request", async () => {
+    const posts: Post[] = [];
+    const freigabe = {
+      ...FREIGABE,
+      pid: 35002,
+      marktrolle: "MSB",
+      grund: "REQOTE RFQ-A",
+      codes_freigeben: null,
+      fakten_freigeben: [{ feld: "nachricht", bezeichnung: "QUOTES", werte: [] }],
+    };
+    const request = deskFetch(posts, { freigabe });
+    vi.stubGlobal("fetch", request);
+    await open("/freigaben?id=q-1");
+    await screen.findByRole("heading", { name: /RFQ-A/ });
+    fireEvent.click(screen.getByRole("radio", { name: "Freigeben" }));
+    const submit = screen.getByRole("button", { name: "Freigeben" });
+    expect(submit.hasAttribute("disabled")).toBe(true);
+    const offer = "UNH+1+QUOTES:D:10A:UN:1.3c'\nRFF+AAV:RFQ-A'\nUNT+3+1'";
+    fireEvent.change(screen.getByRole("textbox", { name: /QUOTES/ }), { target: { value: offer } });
+    await waitFor(() => {
+      expect(
+        request.mock.calls.some(([, init]) => {
+          if (!init?.body) return false;
+          const { params } = JSON.parse(String(init.body));
+          return params?.name === "rehearse_decision" && params.arguments.nachricht === offer;
+        }),
+      ).toBe(true);
+    });
+    await waitFor(() => expect(submit.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(submit);
+    flush();
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).toMatchObject({
+      url: "/svc/processd/api/v1/queue/q-1/approve",
+      body: { nachricht: offer },
+    });
+  });
+
+  it("prepares a refusal from the reviewed IFTSTA", async () => {
+    const posts: Post[] = [];
+    vi.stubGlobal(
+      "fetch",
+      deskFetch(posts, {
+        freigabe: {
+          ...FREIGABE,
+          pid: 35005,
+          marktrolle: "MSB",
+          grund: "REQOTE RFQ-B",
+          codes_ablehnen: null,
+          bemerkung_ablehnen: false,
+          fakten_ablehnen: [{ feld: "nachricht", bezeichnung: "IFTSTA", werte: [] }],
+        },
+      }),
+    );
+    await open("/freigaben?id=q-1");
+    await screen.findByRole("heading", { name: /RFQ-B/ });
+    fireEvent.click(screen.getByRole("radio", { name: "Ablehnen" }));
+    const refusal = "UNH+1+IFTSTA:D:18A:UN:2.1'RFF+AAV:RFQ-B'UNT+3+1'";
+    fireEvent.change(screen.getByRole("textbox", { name: /IFTSTA/ }), {
+      target: { value: refusal },
+    });
+    const submit = screen.getByRole("button", { name: "Ablehnen" });
+    expect(screen.queryByRole("textbox", { name: /Bemerkung/ })).toBeNull();
+    await waitFor(() => expect(submit.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(submit);
+    flush();
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).toMatchObject({
+      url: "/svc/processd/api/v1/queue/q-1/reject",
+      body: { nachricht: refusal },
+    });
+  });
+
+  it("keeps a reviewed message in the queue when its wire rehearsal refuses it", async () => {
+    const posts: Post[] = [];
+    vi.stubGlobal(
+      "fetch",
+      deskFetch(posts, {
+        wireRefusal: "Original request reference does not match",
+        freigabe: {
+          ...FREIGABE,
+          pid: 35002,
+          marktrolle: "MSB",
+          grund: "REQOTE RFQ-A",
+          codes_freigeben: null,
+          fakten_freigeben: [{ feld: "nachricht", bezeichnung: "QUOTES", werte: [] }],
+        },
+      }),
+    );
+    await open("/freigaben?id=q-1");
+    await screen.findByRole("heading", { name: /RFQ-A/ });
+    fireEvent.click(screen.getByRole("radio", { name: "Freigeben" }));
+    fireEvent.change(screen.getByRole("textbox", { name: /QUOTES/ }), {
+      target: { value: "RFF+AAV:OTHER'" },
+    });
+    await screen.findByText("Die Marktkommunikation lehnt diese Nachricht ab.");
+    expect(screen.getByText("Original request reference does not match")).toBeTruthy();
+    const submit = screen.getByRole("button", { name: "Freigeben" });
+    expect(submit.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(submit);
+    flush();
+    expect(posts).toHaveLength(0);
+  });
 
   it("sends the master data selected for the gMSB confirmation", async () => {
     const posts: Post[] = [];

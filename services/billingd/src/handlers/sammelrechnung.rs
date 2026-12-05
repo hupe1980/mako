@@ -304,7 +304,7 @@ pub async fn post_sammelrechnung(
             &req.lf_mp_id,
             &sammel_json,
             false,
-        );
+        )?;
         issue_record(&mut tx, &cfg, sammel_id, &ce).await?;
     }
     persist_risk(&mut *tx, sammel_id, assessment.as_ref()).await?;
@@ -471,21 +471,22 @@ pub async fn post_submit_b2g(
     // gateway transmits it. Posting the CloudEvent inline lost the submission
     // whenever the ERP was briefly down, while the caller was told "submitted";
     // the outbox row commits first and the dispatcher retries until it lands.
-    let ce = mako_service::CloudEvent::new(
+    let ce = mako_service::CloudEvent::typed(
         mako_service::source("billingd", &cfg.tenant),
-        mako_events::billing::XRECHNUNG_B2G_READY,
         id.to_string(),
-        serde_json::json!({
-            "billing_record_id": id,
-            "malo_id": row.malo_id,
-            "lf_mp_id": row.lf_mp_id,
-            "portal": portal,
-            "reference": req.reference,
-            "xrechnung_xml": xml,
-            "standard": "XRechnung 3.0 (EN 16931 CIUS)",
-            "regulatory": "§4a EGovG i.V.m. ERechV — B2G e-invoicing mandatory since 27.11.2020",
-        }),
-    );
+        &crate::events::XrechnungReady {
+            billing_record_id: id.to_string(),
+            malo_id: row.malo_id.to_string(),
+            lf_mp_id: row.lf_mp_id.to_string(),
+            portal: portal.to_string(),
+            reference: req.reference.clone(),
+            xrechnung_xml: xml,
+            standard: "XRechnung 3.0 (EN 16931 CIUS)".to_string(),
+            regulatory: ("§4a EGovG i.V.m. ERechV — B2G e-invoicing mandatory since 27.11.2020")
+                .to_string(),
+        },
+    )
+    .map_err(anyhow::Error::from)?;
     let mut tx = pool.begin().await?;
     mako_service::outbox::enqueue(&mut tx, &ce).await?;
     tx.commit().await?;

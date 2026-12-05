@@ -416,27 +416,25 @@ pub async fn post_ggv_nne(
 /// Alerts take the same delivery path as the business events rather than
 /// posting for themselves: one retry policy, one dead-letter queue, and a
 /// receiver that is down when the timer fires still hears about it.
-async fn enqueue_alert(
+async fn enqueue_alert<P: mako_service::EventPayload>(
     pool: &PgPool,
     cfg: &NetzbilanzConfig,
-    ce_type: &'static str,
-    payload: serde_json::Value,
+    payload: &P,
 ) {
-    let ce = mako_service::CloudEvent::new(
-        mako_service::source("netzbilanzd", &cfg.tenant),
-        ce_type,
-        String::new(),
-        payload,
-    )
-    .without_subject()
-    .with_partition_key(&cfg.tenant);
-    let enqueued = async {
+    let enqueued: anyhow::Result<()> = async {
+        let ce = mako_service::CloudEvent::typed(
+            mako_service::source("netzbilanzd", &cfg.tenant),
+            "",
+            payload,
+        )?
+        .with_partition_key(&cfg.tenant);
         let mut conn = pool.acquire().await?;
-        mako_service::outbox::enqueue(&mut conn, &ce).await
+        mako_service::outbox::enqueue(&mut conn, &ce).await?;
+        Ok(())
     }
     .await;
     if let Err(e) = enqueued {
-        tracing::warn!(error = %e, ce_type, "netzbilanzd: could not enqueue alert");
+        tracing::warn!(error = %e, ce_type = P::TYPE, "netzbilanzd: could not enqueue alert");
     }
 }
 
@@ -458,24 +456,23 @@ pub async fn dispatch_overdue_alert(pool: &PgPool, cfg: &NetzbilanzConfig, stale
     enqueue_alert(
         pool,
         cfg,
-        mako_events::netzbilanz::INVOIC_DISPATCH_OVERDUE,
-        serde_json::json!({
-            "tenant": cfg.tenant,
-            "stale_hours": stale_hours,
-            "undispatched_count": rows.len(),
-            "drafts": rows.iter().map(|r| serde_json::json!({
-                "draft_id": r.id,
-                "malo_id": r.malo_id,
-                "rechnungsnummer": r.rechnungsnummer,
-                "check_outcome": r.check_outcome,
-                "due_date": r.due_date.to_string(),
-                // What is actually outstanding — the gross less any Abschlag
-                // already invoiced. An overdue report that names the gross
-                // overstates the exposure on every settled period.
-                "zu_zahlen_eur": crate::billing::format_eur(r.zu_zahlen_eur_units),
-            })).collect::<Vec<_>>(),
-            "action": "PUT /api/v1/billing/drafts/{id}/dispatch, or reject the draft",
-        }),
+        &crate::events::DispatchOverdue {
+            tenant: &cfg.tenant,
+            stale_hours,
+            undispatched_count: rows.len(),
+            drafts: rows
+                .into_iter()
+                .map(|r| crate::events::OverdueDraft {
+                    draft_id: r.id.to_string(),
+                    malo_id: r.malo_id,
+                    rechnungsnummer: r.rechnungsnummer,
+                    check_outcome: r.check_outcome,
+                    due_date: r.due_date.to_string(),
+                    zu_zahlen_eur: crate::billing::format_eur(r.zu_zahlen_eur_units),
+                })
+                .collect(),
+            action: "PUT /api/v1/billing/drafts/{id}/dispatch, or reject the draft",
+        },
     )
     .await;
 }
@@ -523,16 +520,15 @@ pub async fn kostenblatt_deadline_alert(pool: &PgPool, cfg: &NetzbilanzConfig) {
     enqueue_alert(
         pool,
         cfg,
-        mako_events::netzbilanz::KOSTENBLATT_DEADLINE_APPROACHING,
-        serde_json::json!({
-            "tenant": cfg.tenant,
-            "period_year": year,
-            "period_month": month,
-            "pending_count": pending.len(),
-            "days_until_deadline": days_left,
-            "deadline": format!("{}-{:02}-15", today.year(), today.month() as u8),
-            "action": format!("POST /api/v1/redispatch/kostenblatt/submit/{year}/{month}"),
-        }),
+        &crate::events::CostSheetDeadline {
+            tenant: &cfg.tenant,
+            period_year: year,
+            period_month: month,
+            pending_count: pending.len(),
+            days_until_deadline: days_left,
+            deadline: format!("{}-{:02}-15", today.year(), today.month() as u8),
+            action: format!("POST /api/v1/redispatch/kostenblatt/submit/{year}/{month}"),
+        },
     )
     .await;
 }

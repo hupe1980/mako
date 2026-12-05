@@ -533,43 +533,77 @@ describe("the Desk", () => {
     ).toBeTruthy();
   });
 
-  it("lists the dead letters the service returned and says the page is not all of them", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (_url: string, init: RequestInit) => {
-        const m = JSON.parse(String(init.body));
-        const result =
-          m.method === "tools/call"
-            ? {
-                structuredContent: {
-                  dead_letters: [
-                    {
-                      rejected_at: "2026-11-07T09:15:00Z",
-                      reason_label: "unknown_pid",
-                      reason_detail: "PID 99999 is not registered",
+  it.each(["de", "en"] as const)(
+    "lists dead letters with localized reasons and diagnostic disclosure in %s",
+    async (language) => {
+      await ladeSprache(language);
+      setSprache(language);
+      try {
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async (_url: string, init: RequestInit) => {
+            const m = JSON.parse(String(init.body));
+            const result =
+              m.method === "tools/call"
+                ? {
+                    structuredContent: {
+                      dead_letters: [
+                        {
+                          rejected_at: "2026-11-07T09:15:00Z",
+                          reason_label: "unknown_pid",
+                          reason_detail: "PID 99999 is not registered",
+                        },
+                        {
+                          rejected_at: null,
+                          reason_label: "not_dispatchable",
+                          reason_code: "invalid_redispatch_assessment",
+                          reason_detail: "invalid status",
+                        },
+                      ],
+                      gesamt: 23,
                     },
-                    {
-                      rejected_at: null,
-                      reason_label: "outbox_exhausted",
-                      reason_detail: "delivery to 9900357000004 exhausted",
-                    },
-                  ],
-                  gesamt: 23,
-                },
-              }
-            : {};
-        return new Response(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }), {
-          headers: { "content-type": "application/json", "mcp-session-id": "s" },
-        });
-      }),
-    );
-    await open("/dead-letters");
-    expect(await screen.findByText("PID 99999 is not registered")).toBeTruthy();
-    // 09:15 UTC is 10:15 in Berlin (CET).
-    expect(screen.getByText("07.11.2026, 10:15")).toBeTruthy();
-    expect(screen.getByText("Zeitpunkt unlesbar")).toBeTruthy();
-    expect(screen.getByText(/Die jüngsten 2 von 23/)).toBeTruthy();
-  });
+                  }
+                : {};
+            return new Response(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }), {
+              headers: { "content-type": "application/json", "mcp-session-id": "s" },
+            });
+          }),
+        );
+        await open("/dead-letters");
+        expect(
+          await screen.findByRole("rowheader", {
+            name: language === "de" ? "Unbekannter Prüfidentifikator" : "Unknown Prüfidentifikator",
+          }),
+        ).toBeTruthy();
+        expect(
+          screen.getByRole("rowheader", {
+            name:
+              language === "de"
+                ? /Redispatch-Bewertung widersprüchlich/
+                : /Redispatch assessment is inconsistent/,
+          }),
+        ).toBeTruthy();
+        const details = screen.getByText("invalid status").closest("details");
+        if (!details) throw new Error("Missing diagnostic disclosure");
+        expect(within(details).getByText("invalid_redispatch_assessment").tagName).toBe("CODE");
+        expect(details.open).toBe(false);
+        fireEvent.click(within(details).getByText("Details"));
+        expect(details.open).toBe(true);
+        if (language === "de") {
+          // 09:15 UTC is 10:15 in Berlin (CET).
+          expect(screen.getByText("07.11.2026, 10:15")).toBeTruthy();
+        }
+        expect(
+          screen.getByText(language === "de" ? "Zeitpunkt unlesbar" : "time unreadable"),
+        ).toBeTruthy();
+        expect(
+          screen.getByText(language === "de" ? /Die jüngsten 2 von 23/ : /The most recent 2 of 23/),
+        ).toBeTruthy();
+      } finally {
+        setSprache("de");
+      }
+    },
+  );
 
   it("lists each overdue process with its Fundstelle and its process link", async () => {
     vi.stubGlobal(
@@ -936,6 +970,7 @@ describe("the Desk", () => {
       pending_delivery: string;
       notice_deadline?: string;
       last_delivery_failure?: string;
+      last_delivery_failure_reason?: string;
     };
     /** The proposal agentd computed for q-1 unasked, as `/vorschlaege` answers it. */
     wartend?: Record<string, unknown>;
@@ -966,6 +1001,8 @@ describe("the Desk", () => {
       },
       fakten_freigeben: [],
       fakten_ablehnen: [],
+      bemerkung_freigeben: true,
+      bemerkung_ablehnen: true,
       kann_freigeben: true,
       kann_ablehnen: true,
       status: "Pending",
@@ -1047,12 +1084,13 @@ describe("the Desk", () => {
           pending_delivery: "supplier_notice",
           notice_deadline: "2026-11-03T11:00:00Z",
           last_delivery_failure: "2026-11-03T08:15:00Z",
+          last_delivery_failure_reason: "command_refused",
         },
       }),
     );
     await open("/freigaben?id=q-1");
     expect(await screen.findByText(/Die Bestätigung liegt beim Versanddienst/)).toBeTruthy();
-    expect(await screen.findByText(/Die Übergabe ist am/)).toBeTruthy();
+    expect(await screen.findByText(/Der Versanddienst hat den Auftrag abgelehnt/)).toBeTruthy();
     expect(screen.getByText("Frist für die Meldung")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Freigeben" })).toBeNull();
     expect(posts).toEqual([]);
@@ -2181,6 +2219,8 @@ describe("the Desk", () => {
             codes_ablehnen: null,
             fakten_freigeben: [],
             fakten_ablehnen: [],
+            bemerkung_freigeben: true,
+            bemerkung_ablehnen: true,
             kann_freigeben: true,
             kann_ablehnen: true,
             status: "Pending",

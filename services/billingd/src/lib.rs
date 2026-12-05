@@ -34,6 +34,8 @@
 //! would be two implementations of one contract, with the publish gate proving
 //! templates against one and production feeding them the other.
 
+mod events;
+
 pub mod billing_runs;
 pub mod clients;
 pub mod config;

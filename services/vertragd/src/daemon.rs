@@ -13,6 +13,7 @@ pub struct Vertragd;
 impl Daemon for Vertragd {
     type Config = config::VertragdConfig;
     const NAME: &'static str = "vertragd";
+    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     async fn migrate(_cfg: &Self::Config, pool: &PgPool) -> anyhow::Result<()> {
         sqlx::migrate!("./migrations")
@@ -35,6 +36,9 @@ impl Daemon for Vertragd {
         befunde.extend(cfg.bestellung_befunde());
         befunde.extend(cfg.ersatzversorgung_befunde());
         befunde.extend(cfg.subscription_befunde());
+        if let Some(konto) = &cfg.konto {
+            befunde.extend(konto.befunde());
+        }
         befunde
     }
 
@@ -116,9 +120,7 @@ impl Daemon for Vertragd {
         .merge(mcp_server::router(mcp_state, shutdown.clone()))
         // Readiness and operator policy: GET /admin/einrichtung (Cedar
         // `read-config`) and GET /api/v1/policy (Cedar `read-policy`).
-        .merge(mako_service::einrichtung::router(Arc::clone(
-            &ctx.einrichtung,
-        )))
+        .merge(mako_service::setup::router(Arc::clone(&ctx.einrichtung)))
         .layer(Extension(mako_service::oidc::ExpectedTenant(
             cfg.tenant.clone(),
         )))
@@ -130,6 +132,9 @@ impl Daemon for Vertragd {
         }
 
         // ── Daily contract-lifecycle workers ─────────────────────────────────
+        if let Some(konto) = &cfg.konto {
+            crate::konto::spawn(&pool, &cfg.tenant, konto, http, shutdown.clone());
+        }
         workers::spawn_all(pool, Arc::clone(&cfg), shutdown);
 
         tracing::info!("vertragd: router and workers ready");

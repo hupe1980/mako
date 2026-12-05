@@ -3,7 +3,7 @@
 //! The single container for all product meter data. Replaces positional
 //! parameters passed to each `calculate_*` function.
 
-use crate::rates::RoundMoney;
+use billing::Rounding::HalfAwayFromZero;
 use rust_decimal::Decimal;
 use std::collections::HashMap;
 use time::OffsetDateTime;
@@ -496,7 +496,7 @@ impl GgvNutzungsplan {
         if (sum - Decimal::ONE).abs() > Decimal::new(1, 9) {
             return Err(crate::EngineError::NutzungsplanSharesInvalid { sum });
         }
-        let parts = billing::split(crate::rates::round_money(total_kwh, 3), &fractions, 3)
+        let parts = billing::split(HalfAwayFromZero.round(total_kwh, 3), &fractions, 3)
             .map_err(|_| crate::EngineError::NutzungsplanSharesInvalid { sum })?;
         Ok(self
             .0
@@ -624,8 +624,8 @@ impl Sect41aAnnualComparison {
     ) -> Self {
         use rust_decimal::dec;
         let reference_eur_brutto =
-            (actual_kwh * reference_price_ct_per_kwh / dec!(100)).round_kfm(2);
-        let savings_eur = (reference_eur_brutto - actual_eur_brutto).round_kfm(2);
+            HalfAwayFromZero.round(actual_kwh * reference_price_ct_per_kwh / dec!(100), 2);
+        let savings_eur = HalfAwayFromZero.round(reference_eur_brutto - actual_eur_brutto, 2);
         Self {
             actual_kwh,
             actual_eur_brutto,
@@ -814,7 +814,7 @@ impl DayApportionment {
         // The day counts are the weights, so every quota is an exact fraction;
         // `split` mirrors the sign of a negative total (a correction run), and
         // refuses a total finer than `scale`, so the total is put on it first.
-        let total = crate::rates::round_money(total, scale);
+        let total = HalfAwayFromZero.round(total, scale);
         u8::try_from(scale)
             .ok()
             .and_then(|dp| billing::split(total, &self.days, dp).ok())
@@ -822,7 +822,7 @@ impl DayApportionment {
             .unwrap_or_else(|| {
                 // Only an `i128` overflow of `total · daysᵢ` reaches here.
                 let sum: Decimal = self.days.iter().copied().sum();
-                crate::rates::round_money(total * self.days[self.index] / sum, scale)
+                HalfAwayFromZero.round(total * self.days[self.index] / sum, scale)
             })
     }
 
@@ -1030,16 +1030,8 @@ pub struct Quantities {
     ///
     /// Computed via `GgvNutzungsplan::allocate(plant_generation_kwh)` in `billingd`.
     pub ggv_solar: Option<GgvSolarInput>,
-    /// EEG feed-in meter data (simplified path — rates from TariffInput).
+    /// Feed-in measured under the supplier’s private tariff.
     pub eeg: Option<EegMeterInput>,
-    /// Full EEG settlement via `eeg-billing` — set this for NB-side precision.
-    ///
-    /// When set, `EegProvider` calls `eeg_billing::calculate_settlement(eeg_full)`
-    /// for version-aware §51/§52 rules. Supersedes `eeg` when both are present.
-    ///
-    /// Requires the `eeg` feature of this crate.
-    #[cfg(feature = "eeg")]
-    pub eeg_full: Option<eeg_billing::SettleInput>,
     /// Non-EEG Direktvermarktung feed-in (EINSPEISUNG).
     pub einspeisung: Option<EegMeterInput>,
     /// HEMS subscription and event data.
@@ -1062,8 +1054,6 @@ pub struct Quantities {
     /// `build_engine()` creates the provider with an empty source, and prices flow in here
     /// at `bill()` time.
     pub dynamic_epex_prices: HashMap<OffsetDateTime, Decimal>,
-    /// EEG Gutschrift credit passed through to electricity billing (e.g. from einsd).
-    pub eeg_gutschrift_eur: Option<Decimal>,
     /// Prosumer meter data (PV self-consumption + grid draw).
     ///
     /// When set, `ElectricityProvider` uses the prosumer billing path:
@@ -1307,9 +1297,10 @@ impl GgvSolarInput {
         if self.actual_consumption_kwh <= Decimal::ZERO {
             return Decimal::ZERO;
         }
-        (self.pv_delivered_kwh() / self.actual_consumption_kwh)
-            .min(Decimal::ONE)
-            .round_kfm(4)
+        HalfAwayFromZero.round(
+            (self.pv_delivered_kwh() / self.actual_consumption_kwh).min(Decimal::ONE),
+            4,
+        )
     }
 }
 
@@ -1560,7 +1551,7 @@ impl Abschlagsplan {
         // Exact-sum 12-month cycle; a total finer than a cent or of absurd
         // magnitude degrades to the plain division, never to a panic.
         let cycle: Vec<Decimal> = billing::split(annual_brutto_eur, &[Decimal::ONE; 12], 2)
-            .unwrap_or_else(|_| vec![(annual_brutto_eur / dec!(12)).round_kfm(2); 12]);
+            .unwrap_or_else(|_| vec![HalfAwayFromZero.round(annual_brutto_eur / dec!(12), 2); 12]);
         let entries = (0..months)
             .filter_map(|i| {
                 let total_months = start_date.month() as u32 - 1 + i;

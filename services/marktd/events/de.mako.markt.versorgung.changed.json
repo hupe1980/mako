@@ -1,0 +1,194 @@
+{
+  "anyOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "malo_id": {
+          "type": "string"
+        },
+        "lieferstatus": {
+          "type": "string"
+        },
+        "sparte": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "malo_id",
+        "lieferstatus",
+        "sparte",
+        "version"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "malo_id": {
+          "type": "string"
+        },
+        "sparte": {
+          "type": "string"
+        },
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "malo_id",
+        "sparte",
+        "pid"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "malo_id": {
+          "type": "string"
+        },
+        "sparte": {
+          "type": "string"
+        },
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "lieferstatus": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "lf_mp_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lf_mp_id_next": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lf_next_lieferbeginn": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date"
+        },
+        "lieferbeginn": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date"
+        },
+        "zuordnungen": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SupplyAssignment"
+          }
+        },
+        "lieferende": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date"
+        },
+        "eog_seit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date"
+        }
+      },
+      "required": [
+        "malo_id",
+        "sparte",
+        "pid",
+        "lieferstatus",
+        "version",
+        "lf_mp_id",
+        "lf_mp_id_next",
+        "lf_next_lieferbeginn",
+        "lieferbeginn",
+        "zuordnungen",
+        "lieferende",
+        "eog_seit"
+      ]
+    }
+  ],
+  "title": "SupplyChanged",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "SupplyAssignment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "lf_mp_id": {
+          "type": "string"
+        },
+        "prozent": {
+          "type": "string"
+        },
+        "tranche_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": "string"
+        },
+        "zuordnungsbeginn": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date"
+        },
+        "zuordnungsende": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date"
+        },
+        "process_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "lf_mp_id",
+        "prozent",
+        "tranche_id",
+        "status",
+        "zuordnungsbeginn",
+        "zuordnungsende",
+        "process_id"
+      ]
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.markt.versorgung.changed.json"
+}

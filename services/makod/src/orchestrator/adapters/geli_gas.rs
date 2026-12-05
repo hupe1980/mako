@@ -594,13 +594,6 @@ pub fn geli_gas_partin_registry() -> AdapterRegistry<GeliGasPartinWorkflow> {
     registry
 }
 
-// ── GeLi Gas Stornierung LF side (PIDs 44023–44024) ──────────────────────────
-
-/// Build an [`AdapterRegistry`] for [`GeliGasLfStornierungWorkflow`].
-///
-/// Handles inbound PIDs 44023/44024 (Bestätigung / Ablehnung Stornierung)
-/// from GNB → LF. Produces [`LfStornierungCommand::HandleAntwort`].
-///
 /// Build an [`AdapterRegistry`] for `GeliGasDatenabrufWorkflow` — ORDERS 17103/17104 receive.
 ///
 /// NB-side: receives inbound ORDERS from LF requesting Brennwert/Zustandszahl.
@@ -681,15 +674,37 @@ pub fn geli_gas_datenabruf_ablehnung_registry()
                     "GeLi Gas Datenabruf Ablehnung adapter: unexpected PID {pid}"
                 )));
             }
-            // ORDRSP sender is the NB/MSB rejecting our request.
-            let sender_mp_id = match msg {
-                AnyMessage::Orders(o) => o
-                    .sender()
-                    .and_then(|n| n.party_id.as_deref())
-                    .unwrap_or("")
-                    .to_owned(),
-                _ => String::new(),
+            // ORDRSP AHB 1.1b ch. 4.1.3–4.1.4 and EBD 4.3 ch. 13.9.1 (p. 732).
+            let AnyMessage::Ordrsp(reply) = msg else {
+                return Err(EngineError::Deserialization("expected ORDRSP".into()));
             };
+            let decision = reply
+                .ajt()
+                .filter(|_| msg.segments().iter().filter(|s| s.tag == "AJT").count() == 1);
+            let mut products = msg.segments().iter().filter(|s| s.tag == "IMD");
+            let category = reply.bgm().map(|b| b.document_code.as_str());
+            let matches_order =
+                decision.is_some_and(|d| match (pid.as_u32(), category, d.ebd.as_deref()) {
+                    (19103, Some("7"), Some("G_0015")) => {
+                        d.antwortcode == "Z15"
+                            && products.next().and_then(|s| s.component_str(1, 0)) == Some("Z10")
+                            && products.next().is_none()
+                    }
+                    (19104, Some("Z14"), Some("E_0443")) => {
+                        products.next().is_none()
+                            && mako_pruefung::codes::lookup("E_0443", &d.antwortcode).is_some()
+                    }
+                    _ => false,
+                });
+            if !matches_order {
+                return Err(EngineError::Deserialization(
+                    "Datenabruf ORDRSP product or decision does not answer the order".into(),
+                ));
+            }
+            // ORDRSP sender is the NB/MSB rejecting our request.
+            let sender_mp_id = super::message_party(msg, "MS").ok_or_else(|| {
+                EngineError::Deserialization("Datenabruf ORDRSP needs one NAD+MS".into())
+            })?;
             Ok(GeliGasDatenabrufCommand::ReceiveAblehnung {
                 pid,
                 sender: MarktpartnerCode::new(sender_mp_id),
@@ -738,6 +753,11 @@ pub fn geli_gas_lf_anmeldung_registry() -> AdapterRegistry<mako_geli_gas::GeliGa
                 })
                 .and_then(convert_pid)?;
 
+            if mako_geli_gas::STORNIERUNG_ANTWORT_PIDS_LF.contains(&pid.as_u32()) {
+                let reply = cancellation_answer(u, pid).ok_or_else(|| EngineError::Deserialization("the Gas cancellation answer lacks its addressed decision".into()))?;
+                return Ok(GeliGasLfAnmeldungCommand::AnswerCancellation { reply, message_ref: MessageRef::new(msg.message_ref()) });
+            }
+
             if !LF_ANMELDUNG_ANTWORT_PIDS.contains(&pid.as_u32()) {
                 return Err(EngineError::Deserialization(format!(
                     "GeLi Gas LF-Anmeldung adapter: unexpected PID {pid} (expected 44002/44003, 44005/44006, 44017/44018)"
@@ -771,49 +791,95 @@ pub fn geli_gas_lf_anmeldung_registry() -> AdapterRegistry<mako_geli_gas::GeliGa
     registry
 }
 
-/// The rejection reason is extracted from the first transaction's FTX segment.
-/// Regulatory basis: BK7-24-01-009, GeLi Gas (Lf-only deployment role).
-#[must_use]
-pub fn geli_gas_stornierung_lf_registry() -> AdapterRegistry<GeliGasLfStornierungWorkflow> {
-    let mut registry = AdapterRegistry::new();
-    registry.register(FnAdapter::new(
-        is_known_fv,
-        |raw: &dyn Any, _fv: &FormatVersion| {
-            let msg = raw.downcast_ref::<AnyMessage>().ok_or_else(|| {
-                EngineError::Deserialization(
-                    "expected AnyMessage for GeLi Gas Stornierung LF adapter".into(),
-                )
-            })?;
-            let AnyMessage::Utilmd(u) = msg else {
-                return Err(EngineError::Deserialization(
-                    "GeLi Gas Stornierung LF adapter: expected UTILMD message (PIDs 44023–44024)"
-                        .into(),
-                ));
-            };
-            let pid = msg
-                .detect_pruefidentifikator()
-                .map_err(|e| {
-                    EngineError::Deserialization(format!(
-                        "GeLi Gas Stornierung LF adapter: PID detection failed: {e}"
-                    ))
-                })
-                .and_then(convert_pid)?;
-            // PID 44023 = Bestätigung (accepted), 44024 = Ablehnung (rejected).
-            let accepted = pid.as_u32() == 44023;
-            let reason = u
-                .transactions()
-                .first()
-                .and_then(|tx| tx.ftx.first())
-                .and_then(|f| f.text.clone());
-            Ok(LfStornierungCommand::HandleAntwort {
-                response_pid: pid,
-                accepted,
-                reason,
-                response_ref: MessageRef::new(msg.message_ref()),
-            })
+/// The one 44022 transaction and its SG6 RFF+ACW (UTILMD Gas AHB 1.2 ch. 5.2, pp. 25–27).
+pub(crate) fn incoming_gas_withdrawal(
+    msg: &AnyMessage,
+) -> Option<mako_geli_gas::withdrawal::Withdrawal> {
+    let AnyMessage::Utilmd(u) = msg else {
+        return None;
+    };
+    let [tx] = u.transactions() else { return None };
+    let mut references = tx.references.iter().filter(|r| r.qualifier == "ACW");
+    let original = references.next()?.reference.as_deref()?;
+    let number = super::document_number(msg)?;
+    let transaction = tx.vorgangsnummer()?;
+    let reason_count = tx
+        .sts
+        .iter()
+        .filter(|s| s.category.as_deref() == Some("7"))
+        .count();
+    if references.next().is_some()
+        || tx.ide.qualifier != "24"
+        || [original, number, transaction]
+            .iter()
+            .any(|id| id.trim().is_empty() || id.chars().count() > 35)
+        || reason_count != 1
+        || tx.transaktionsgrund()?.grund != "E05"
+    {
+        return None;
+    }
+    let (sender, receiver) = super::message_parties(msg)?;
+    Some(mako_geli_gas::withdrawal::Withdrawal {
+        document: mako_geli_gas::lf_anmeldung::GasDocument {
+            number: number.into(),
+            transaction: transaction.into(),
         },
-    ));
-    registry
+        original: original.into(),
+        category: u.bgm()?.document_code.clone(),
+        sender: MarktpartnerCode::new(sender),
+        receiver: MarktpartnerCode::new(receiver),
+    })
+}
+/// UTILMD MIG Gas G1.2 pp. 13, 19 specifies an..35 for both identities.
+fn cancellation_answer(
+    u: &edi_energy::messages::utilmd::UtilmdMessage,
+    pid: Pruefidentifikator,
+) -> Option<mako_geli_gas::lf_stornierung::CancellationAnswer> {
+    let [tx] = u.transactions() else { return None };
+    let number = u.bgm()?.document_id.as_deref()?;
+    let transaction = tx.vorgangsnummer()?;
+    if [number, transaction]
+        .iter()
+        .any(|id| id.trim().is_empty() || id.chars().count() > 35)
+    {
+        return None;
+    }
+    let status_count = |category: &str| {
+        tx.sts
+            .iter()
+            .filter(|s| s.category.as_deref() == Some(category))
+            .count()
+    };
+    if tx.ide.qualifier != "24"
+        || status_count("7") != 1
+        || status_count("E01") != 1
+        || tx.transaktionsgrund()?.grund != "E05"
+    {
+        return None;
+    }
+    let status = tx.antwort()?;
+    let table = if pid.as_u32() == 44_023 {
+        "G_0004"
+    } else {
+        "G_0003"
+    };
+    if status.codeliste.as_deref() != Some(table) {
+        return None;
+    }
+    Some(mako_geli_gas::lf_stornierung::CancellationAnswer {
+        document: mako_geli_gas::lf_anmeldung::GasDocument {
+            number: number.into(),
+            transaction: transaction.into(),
+        },
+        reference: original_utilmd_transaction(u)?.into(),
+        pid,
+        code: status.code.clone(),
+        detail: tx
+            .ftx
+            .iter()
+            .find(|f| f.qualifier == "ACB")
+            .and_then(|f| f.text.clone()),
+    })
 }
 
 // ── GeLi Gas Stornierung (PIDs 44022–44024) ────────────────────────────────────
@@ -875,6 +941,7 @@ pub fn geli_gas_stornierung_registry() -> AdapterRegistry<GeliGasStornierungWork
             }
             Ok(GeliGasStornierungCommand::ReceiveUtilmd {
                 pid,
+                original_transaction: incoming_gas_withdrawal(msg).ok_or_else(|| EngineError::Deserialization("44022 requires one addressed cancellation reference".into()))?.original,
                 sender: MarktpartnerCode::new(
                     u.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""),
                 ),
@@ -910,6 +977,22 @@ pub fn geli_gas_stornierung_registry() -> AdapterRegistry<GeliGasStornierungWork
 }
 
 // ── GeLi Gas INVOIC billing (PID 31011 Rechnung sonstige Leistung) ───────────
+
+/// Read the issuer’s correctness notice for a disputed 31011.
+#[must_use]
+pub fn geli_gas_correctness_registry() -> AdapterRegistry<GeliGasSperrprozesseInvoicWorkflow> {
+    let mut registry = AdapterRegistry::new();
+    registry.register(FnAdapter::new(is_known_fv, invoice_correctness_command));
+    registry
+}
+
+/// Read the payer’s payment advice for an issued 31011.
+#[must_use]
+pub fn geli_gas_payment_registry() -> AdapterRegistry<GeliGasSperrprozesseInvoicWorkflow> {
+    let mut registry = AdapterRegistry::new();
+    registry.register(FnAdapter::new(is_known_fv, invoice_payment_command));
+    registry
+}
 
 /// Build an [`AdapterRegistry`] for [`GeliGasSperrprozesseInvoicWorkflow`].
 ///
@@ -948,24 +1031,17 @@ pub fn geli_gas_sperrprozesse_invoic_registry()
                 })
                 .and_then(convert_pid)?;
             let (validation_passed, validation_errors) = super::ahb_verdict(msg);
-            let invoice_ref = inv
-                .bgm()
-                .and_then(|b| b.document_id.as_deref())
-                .unwrap_or(msg.message_ref());
+            let (issuer, payer, invoice_ref) = invoice_address(msg).ok_or_else(|| {
+                EngineError::Deserialization(
+                    "INVOIC requires its issuer, payer and BGM document number".into(),
+                )
+            })?;
 
             Ok(InvoicCommand::ReceiveInvoic {
                 second_answer_due: None,
                 pid,
-                sender: MarktpartnerCode::new(
-                    inv.sender()
-                        .and_then(|n| n.party_id.as_deref())
-                        .unwrap_or(""),
-                ),
-                recipient: MarktpartnerCode::new(
-                    inv.receiver()
-                        .and_then(|n| n.party_id.as_deref())
-                        .unwrap_or(""),
-                ),
+                sender: MarktpartnerCode::new(issuer),
+                recipient: MarktpartnerCode::new(payer),
                 invoice_ref: MessageRef::new(invoice_ref),
                 document_date: inv
                     .dtm()
@@ -1091,7 +1167,7 @@ pub fn geli_gas_mscons_registry() -> AdapterRegistry<GeliGasMsconsWorkflow> {
                 })
                 .and_then(convert_pid)?;
 
-            let (validation_passed, validation_errors) = super::ahb_verdict(msg);
+            let (mut validation_passed, mut validation_errors) = super::ahb_verdict(msg);
 
             let sender = mako_engine::types::MarktpartnerCode::new(
                 m.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""),
@@ -1114,8 +1190,10 @@ pub fn geli_gas_mscons_registry() -> AdapterRegistry<GeliGasMsconsWorkflow> {
                     .unwrap_or(""),
             );
             let (reads, undated) = super::mscons_intervals(m);
-            let (zaehlerstaende, _) = super::mscons_zaehlerstaende(m);
-            if undated > 0 {
+            let (zaehlerstaende, undated_registers) = super::mscons_zaehlerstaende(m);
+            if undated > 0 || undated_registers > 0 {
+                validation_passed = false;
+                validation_errors.push("Gas MSCONS contains a quantity without its measurement instant or period".into());
                 tracing::warn!(
                     pid = pid.as_u32(),
                     undated,
@@ -1124,6 +1202,8 @@ pub fn geli_gas_mscons_registry() -> AdapterRegistry<GeliGasMsconsWorkflow> {
             }
 
             Ok(GasMsconsDatenCommand::ReceiveMscons {
+                original:crate::orchestrator::market_reference::header_order_reference(msg,"AGI").map(str::to_owned),
+                recipient:m.receiver().and_then(|n|n.party_id.as_deref()).unwrap_or_default().into(),
                 pid,
                 sender,
                 location_id,
@@ -1149,6 +1229,22 @@ pub fn geli_gas_mscons_registry() -> AdapterRegistry<GeliGasMsconsWorkflow> {
     registry
 }
 
+/// The distributor forwards the supplier's data groups (UTILMD Gas AHB 1.2 ch. 5.12.6–5.12.7 pp. 179, 206).
+pub(crate) fn gas_forwarded_data(
+    u: &edi_energy::messages::utilmd::UtilmdMessage,
+    pid: u32,
+) -> Result<Option<String>, EngineError> {
+    if !matches!(pid, 44143 | 44147 | 44162 | 44165) {
+        return Ok(None);
+    }
+    let segments = u.segments();
+    let start = segments
+        .iter()
+        .position(|s| s.tag == "RFF" && s.component_str(0, 0) == Some("Z13"))
+        .ok_or_else(|| EngineError::Deserialization("gas inquiry has no SG6 RFF+Z13".into()))?;
+    super::message_content_digest(u.assoc_code(), &segments[start + 1..]).map(Some)
+}
+
 /// The master-data groups an Anfrage zur Stammdatenänderung filled, read off
 /// its Vorgang by the qualifiers UTILMD AHB Gas 1.2 Kap. 5.12 gives each
 /// group: in the 44139/44140 columns (Kap. 5.12.1) `SG6 DTM+Z21`/`Z22`/`752`,
@@ -1156,7 +1252,7 @@ pub fn geli_gas_mscons_registry() -> AdapterRegistry<GeliGasMsconsWorkflow> {
 /// groups, `SG12 NAD+DP`; in the 44137 (Kap. 5.12.4) `SG6 DTM+Z20`, `SG10
 /// CCI+++Z15`/`Z18`, `SG12 NAD+Z09`/`Z04`; in the 44150 (Kap. 5.12.5) `SG10
 /// CCI+Z19`. The Antwort carries exactly these (Bedingung `[336]`).
-fn angefragte_gruppen(
+pub(crate) fn angefragte_gruppen(
     tx: &edi_energy::messages::utilmd::UtilmdTransaction,
 ) -> Vec<mako_geli_gas::AngefragteGruppe> {
     use mako_geli_gas::AngefragteGruppe as G;
@@ -1277,7 +1373,10 @@ pub fn geli_gas_stammdaten_registry(
                         pid.as_u32()
                     ))
                 })?;
+                let point = first_tx.and_then(|t| t.meldepunkt()).filter(|p| !p.is_empty())
+                    .ok_or_else(|| EngineError::Deserialization("the Gas change answer requires its SG5 Meldepunkt".into()))?;
                 return Ok(mako_geli_gas::GasStammdatenCommand::ReceiveAntwort {
+                    point: MaLo::new(point),
                     response_pid: pid,
                     antwort_code: antwort.code.clone(),
                     antwort_codeliste: antwort.codeliste.clone(),
@@ -1286,17 +1385,25 @@ pub fn geli_gas_stammdaten_registry(
 
             let (validation_passed, validation_errors) = super::ahb_verdict(msg);
 
-            // A Stammdatenanfrage **data-return** is an answer, not a change.
-            // mako implements only the answering side of the G8–G10 round-trip,
-            // so nothing should send us one — and the fall-through below would
-            // otherwise apply it as a master-data Änderung. Refuse it loudly:
-            // an audited rejection beats a silent wrong write.
             if mako_geli_gas::stammdatenaenderung::is_anfrage_response_pid(pid_u32) {
-                return Err(EngineError::Deserialization(format!(
-                    "GeLi Gas Stammdaten adapter: PID {pid_u32} is a Stammdatenanfrage \
-                     data-return; mako implements no requester side, so there is no open \
-                     Anfrage for it to answer"
-                )));
+                let invalid = || EngineError::Deserialization("gas inquiry reply requires its addressed SG6 TN, SG4 decision and Meldepunkt".into());
+                let (respondent, requester) = super::message_parties(msg).ok_or_else(invalid)?;
+                let answer = u.single_answer().ok_or_else(invalid)?;
+                let tx = first_tx.ok_or_else(invalid)?;
+                let reference = super::original_utilmd_transaction(u).ok_or_else(invalid)?;
+                let reply = mako_geli_gas::stammdatenaenderung::GasInquiryReply {
+                    message_ref: MessageRef::new(msg.message_ref()),
+                    pid, respondent: MarktpartnerCode::new(respondent), requester: MarktpartnerCode::new(requester),
+                    reference: reference.to_owned(), point: MaLo::new(tx.meldepunkt().ok_or_else(invalid)?),
+                    reason: tx.transaktionsgrund().ok_or_else(invalid)?.grund,
+                    effective_date: super::prozesstag(super::sg4_dtm(first_tx, "157"), super::utilmd_sparte(u))?,
+                    contract_start: super::prozesstag(super::sg4_dtm(first_tx, "92"), super::utilmd_sparte(u))?,
+                    list: answer.codeliste.clone().ok_or_else(invalid)?, code: answer.code.clone(),
+                };
+                if !validation_passed {
+                    return Err(EngineError::Deserialization(format!("invalid gas inquiry answer: {}", validation_errors.join(", "))));
+                }
+                return Ok(mako_geli_gas::GasStammdatenCommand::ReceiveInquiryReply(Box::new(reply)));
             }
 
             // Anfrage zur Stammdatenänderung (G8–G10): we are the
@@ -1310,6 +1417,7 @@ pub fn geli_gas_stammdaten_registry(
                     super::utilmd_sparte(u),
                 )?;
                 return Ok(mako_geli_gas::GasStammdatenCommand::ReceiveAnfrage {
+                    forwarded_data: gas_forwarded_data(u, pid.as_u32())?,
                     pid,
                     sender,
                     receiver,

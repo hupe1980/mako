@@ -51,7 +51,6 @@
 //!
 //! [msb]
 //! auto_accept       = false   # true: dispatch the MSB-Wechsel Bestätigung
-//! auto_preisanfrage = true    # false: the REQOTE goes to the approval queue
 //!
 //! # [oidc]                # omit to disable auth (dev mode only)
 //! # issuer   = "https://login.microsoftonline.com/{tenant-id}/v2.0"
@@ -811,7 +810,7 @@ fn sparte_von_text<'de, D: serde::Deserializer<'de>>(
 #[must_use]
 pub fn validate_bilanzkreise(rows: &[BilanzkreisEintrag]) -> Vec<mako_service::Befund> {
     use mako_markt::domain::Sparte;
-    use mako_service::befund::{Befund, Bereich};
+    use mako_service::findings::{Befund, Bereich};
     let mut out = Vec::new();
     for (i, row) in rows.iter().enumerate() {
         let bg = row.bilanzierungsgebiet.as_deref().unwrap_or("(Fallback)");
@@ -1020,41 +1019,12 @@ impl Default for LfConfig {
 // ── MSB module ─────────────────────────────────────────────────────────────────
 
 /// MSB process automation configuration.
-///
-/// When `auto_preisanfrage = true` (default), `processd` automatically dispatches
-/// a QUOTES response when a REQOTE Preisanfrage (PIDs 35001/35002/35004/35005)
-/// arrives,
-/// sourcing prices from the current `PreisblattMessung` in `marktd`.
-///
-/// If no active `PreisblattMessung` exists for the aMSB MP-ID, the auto-response
-/// is skipped and the REQOTE is escalated to the operator.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MsbConfig {
-    /// When `true`, an MSB-Wechsel `Accept` verdict dispatches the Bestätigung
-    /// automatically. When `false` (default), it goes to the approval queue
-    /// with its WiM Antwortfrist attached and an operator dispatches it.
+    /// Automatically dispatch an accepted MSB-Wechsel.
     #[serde(default)]
     pub auto_accept: bool,
-
-    /// When `true` (default), dispatch QUOTES automatically from
-    /// `PreisblattMessung`. Set `false` to require operator approval — the
-    /// REQOTE still lands in the approval queue with its Frist either way.
-    #[serde(default = "default_msb_auto_preisanfrage")]
-    pub auto_preisanfrage: bool,
-}
-
-fn default_msb_auto_preisanfrage() -> bool {
-    true
-}
-
-impl Default for MsbConfig {
-    fn default() -> Self {
-        Self {
-            auto_accept: false,
-            auto_preisanfrage: default_msb_auto_preisanfrage(),
-        }
-    }
 }
 
 /// `[esa]` — the WiM Teil 2 Kap. 4 answers an MSB owes an Energieserviceanbieter.

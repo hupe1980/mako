@@ -10,6 +10,8 @@ for each type and provides the subscription glob matcher `matches()`. The
 envelope, signing and delivery live in `mako-service` (`CloudEvent`,
 `source`, `post_ce_with_retry`, `webhook::{sign, verify_request}`).
 
+The [event catalogue](https://hupe1980.github.io/mako/docs/reference/events/) links the versioned payload schema for every emitted type.
+
 ## Example
 
 ```rust

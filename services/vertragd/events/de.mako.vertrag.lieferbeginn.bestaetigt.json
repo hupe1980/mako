@@ -1,6 +1,4 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "MarketConfirmation",
   "anyOf": [
     {
       "$ref": "#/$defs/OrderChange"
@@ -13,9 +11,12 @@
     "order@1": "urn:open-utility-stack:order:1",
     "product-lifecycle@1": "urn:open-utility-stack:product-lifecycle:1"
   },
+  "title": "MarketConfirmation",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "OrderChange": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "profile": {
           "type": "string",
@@ -54,7 +55,6 @@
           "$ref": "#/$defs/OrderExtensions"
         }
       },
-      "additionalProperties": false,
       "required": [
         "profile",
         "client_reference",
@@ -67,6 +67,7 @@
     },
     "OrderId": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "id": {
           "type": "string",
@@ -91,6 +92,7 @@
     },
     "OrderItem": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "id": {
           "type": "string"
@@ -143,6 +145,7 @@
     },
     "EffectiveDate": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "date": {
           "type": "string",
@@ -153,7 +156,6 @@
           "const": "Europe/Berlin"
         }
       },
-      "additionalProperties": false,
       "required": [
         "date",
         "zone"
@@ -161,6 +163,7 @@
     },
     "OrderReason": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "code": {
           "$ref": "#/$defs/ReasonCode"
@@ -198,11 +201,17 @@
       },
       "required": [
         "de.mako"
-      ]
+      ],
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*$"
+      },
+      "additionalProperties": {
+        "type": "object"
+      }
     },
     "NativeFact": {
-      "description": "Contract and component details carried by a Lieferbeginn confirmation.",
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "type": {
           "type": "string"
@@ -215,23 +224,23 @@
           "type": "string"
         },
         "customer_id": {
-          "description": "The Kunde the contract is with — the customer number of the portfolio\nroute.",
           "type": "string",
+          "description": "The Kunde the contract is with — the customer number of the portfolio\nroute.",
           "format": "uuid"
         },
         "erp_contract_id": {
-          "description": "The caller's contract reference, where the contract was created with one.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The caller's contract reference, where the contract was created with one."
         },
         "bestellreferenz": {
-          "description": "The front end's order reference, where the contract came from an order.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The front end's order reference, where the contract came from an order."
         },
         "komp_id": {
           "type": "string",
@@ -247,8 +256,8 @@
           ]
         },
         "lieferbeginn": {
-          "description": "The day supply begins, as the contract holds it.",
           "type": "string",
+          "description": "The day supply begins, as the contract holds it.",
           "format": "date"
         }
       },
@@ -257,13 +266,18 @@
         "vertrag_id",
         "vertrags_nr",
         "customer_id",
+        "erp_contract_id",
+        "bestellreferenz",
         "komp_id",
         "sparte",
+        "malo_id",
         "lieferbeginn"
-      ]
+      ],
+      "description": "Contract and component details carried by a Lieferbeginn confirmation."
     },
     "EnergyLocation": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "marktlokation": {
           "type": "string"
@@ -275,6 +289,7 @@
     },
     "ProductTransition": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "profile": {
           "type": "string",
@@ -316,7 +331,6 @@
           "$ref": "#/$defs/ProductExtensions"
         }
       },
-      "additionalProperties": false,
       "required": [
         "profile",
         "state",
@@ -350,6 +364,7 @@
     },
     "ProductReason": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "code": {
           "$ref": "#/$defs/ReasonCode2"
@@ -369,6 +384,7 @@
     },
     "SupplyProduct": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "id": {
           "type": "string",
@@ -380,7 +396,6 @@
           "pattern": "\\S"
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "number"
@@ -416,7 +431,13 @@
       },
       "required": [
         "de.mako"
-      ]
+      ],
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*$"
+      },
+      "additionalProperties": {
+        "type": "object"
+      }
     }
   },
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.lieferbeginn.bestaetigt.json"

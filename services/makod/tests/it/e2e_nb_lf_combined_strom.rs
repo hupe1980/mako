@@ -706,3 +706,83 @@ async fn an_inbound_utilmd_is_attributed_to_the_system() {
         "{lf_actors:?}"
     );
 }
+
+/// GPKE Teil 2 ch. 2.3.2.2, step 3: Z89 assigns only the announcement named in TN.
+#[tokio::test]
+async fn the_final_55013_assigns_its_addressed_announcement_after_silence() {
+    use mako_engine::deadline::DeadlineStore as _;
+    use makod::orchestrator::deadline_dispatch::{dispatch_deadline, production_drivers};
+
+    let c = combined().await;
+    let DispatchOutcome::Spawned { process_id: nb } = dispatch_command(
+        &c.state,
+        mako_engine::envelope::Akteur::System,
+        "gpke.eog.anmelden",
+        &anmeldung(),
+    )
+    .await
+    .unwrap() else {
+        panic!("expected NB opening")
+    };
+    let opens = c.loopback().await;
+    let [(55013, IngestOutcome::Spawned { process_id: lf, .. })] = opens.as_slice() else {
+        panic!("{opens:?}")
+    };
+    let deadline = c
+        .store
+        .as_deadline_store()
+        .for_stream(&StreamId::for_process(c.state.tenant_id, &nb))
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|d| d.label() == mako_gpke::eog::EOG_RESPONSE_WINDOW_LABEL)
+        .unwrap();
+    dispatch_deadline(
+        production_drivers(),
+        deadline,
+        c.store.clone(),
+        c.store.as_snapshot_store(),
+        0,
+    )
+    .await
+    .unwrap();
+    let pending = c.store.pending_now(100).await.unwrap();
+    let notice = pending
+        .iter()
+        .find(|o| o.payload["document_code"] == "Z89")
+        .unwrap();
+    let wire = makod::edifact_renderer::render_to_wire_bytes(notice, &c.registry).unwrap();
+    let wire = String::from_utf8(wire.bytes).unwrap();
+    assert!(wire.contains("RFF+TN:"));
+    for changed in [
+        wire.replace("RFF+TN:", "RFF+TN:other-"),
+        wire.replace(NB_MP, "9900001000003"),
+        wire.replace(LF_MP, "9900001000003"),
+    ] {
+        let msg = edi_energy::parse(changed.as_bytes()).unwrap();
+        let reply = c
+            .dispatcher
+            .dispatch(&msg, "gpke-eog", 55013, time::OffsetDateTime::now_utc())
+            .await;
+        assert!(
+            matches!(reply, Ok(IngestOutcome::Skipped { .. }) | Err(_)),
+            "{reply:?}"
+        );
+    }
+    assert!(matches!(
+        c.state_of(*lf).await,
+        EogState::ValidationPassed(_)
+    ));
+    let finals = c.loopback().await;
+    assert!(
+        matches!(finals.as_slice(), [(55013, IngestOutcome::Dispatched {process_id, ..})] if process_id == lf),
+        "{finals:?}"
+    );
+    assert!(matches!(
+        c.state_of(*lf).await,
+        EogState::Zugeordnet {
+            ohne_antwort: true,
+            ..
+        }
+    ));
+}

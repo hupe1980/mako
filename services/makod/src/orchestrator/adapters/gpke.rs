@@ -24,13 +24,8 @@ pub fn gpke_registry() -> AdapterRegistry<GpkeSupplierChangeWorkflow> {
             })?;
 
             let AnyMessage::Utilmd(u) = msg else {
-                // IFTSTA Vollzugsmeldung (PIDs 21024–21033) are also routed to
-                // the gpke-supplier-change workflow. Handle them here.
-                if let AnyMessage::Iftsta(_) = msg {
-                    return build_gpke_iftsta_command(msg);
-                }
                 return Err(EngineError::Deserialization(
-                    "GPKE adapter: expected UTILMD or IFTSTA message".into(),
+                    "GPKE supplier-change adapter: expected UTILMD".into(),
                 ));
             };
 
@@ -299,24 +294,17 @@ pub fn gpke_abrechnung_registry() -> AdapterRegistry<GpkeAbrechnungWorkflow> {
                 })
                 .and_then(convert_pid)?;
             let (validation_passed, validation_errors) = super::ahb_verdict(msg);
-            let invoice_ref = inv
-                .bgm()
-                .and_then(|b| b.document_id.as_deref())
-                .unwrap_or(msg.message_ref());
+            let (issuer, payer, invoice_ref) = invoice_address(msg).ok_or_else(|| {
+                EngineError::Deserialization(
+                    "INVOIC requires its issuer, payer and BGM document number".into(),
+                )
+            })?;
 
             Ok(InvoicCommand::ReceiveInvoic {
                 second_answer_due: None,
                 pid,
-                sender: MarktpartnerCode::new(
-                    inv.sender()
-                        .and_then(|n| n.party_id.as_deref())
-                        .unwrap_or(""),
-                ),
-                recipient: MarktpartnerCode::new(
-                    inv.receiver()
-                        .and_then(|n| n.party_id.as_deref())
-                        .unwrap_or(""),
-                ),
+                sender: MarktpartnerCode::new(issuer),
+                recipient: MarktpartnerCode::new(payer),
                 invoice_ref: MessageRef::new(invoice_ref),
                 document_date: inv
                     .dtm()
@@ -342,97 +330,21 @@ pub fn gpke_abrechnung_registry() -> AdapterRegistry<GpkeAbrechnungWorkflow> {
 
 // ── GPKE billing — REMADV payment advice (PIDs 33001–33004) ──────────────────
 
-/// Build an [`AdapterRegistry`] for REMADV 33001–33004 routed to [`GpkeAbrechnungWorkflow`].
-///
-/// After the NB sends an INVOIC to the LF, the LF (payer) responds with a REMADV
-/// confirming or partially disputing the payment.  `makod` resumes the billing
-/// process with [`InvoicCommand::ReceiveRemadv`].
-///
-/// **Correlation**: `extract_invoice_ref_from_remadv` reads the Rechnungsnummer
-/// from `DOC` DE1004 to map back to the billing process.
-///
-/// Source: REMADV AHB 1.0, GPKE Teil 2/Teil 3, BK6-24-174.
+/// Read the payer’s payment advice for an issued invoice.
 #[must_use]
 pub fn gpke_abrechnung_remadv_registry() -> AdapterRegistry<GpkeAbrechnungWorkflow> {
     let mut registry = AdapterRegistry::new();
-    registry.register(FnAdapter::new(
-        is_known_fv,
-        |raw: &dyn Any, _fv: &FormatVersion| {
-            let msg = raw.downcast_ref::<AnyMessage>().ok_or_else(|| {
-                EngineError::Deserialization("expected AnyMessage for GPKE REMADV adapter".into())
-            })?;
-            let AnyMessage::Remadv(r) = msg else {
-                return Err(EngineError::Deserialization(
-                    "GPKE REMADV adapter: expected REMADV message (PIDs 33001–33004)".into(),
-                ));
-            };
-            let pid = msg
-                .detect_pruefidentifikator()
-                .map_err(|e| {
-                    EngineError::Deserialization(format!(
-                        "GPKE REMADV adapter: PID detection failed: {e}"
-                    ))
-                })
-                .and_then(convert_pid)?;
-            Ok(InvoicCommand::ReceiveRemadv {
-                pid,
-                remadv_ref: MessageRef::new(
-                    r.bgm()
-                        .and_then(|b| b.document_id.as_deref())
-                        .ok_or_else(|| {
-                            EngineError::Deserialization(
-                                "REMADV requires its BGM document ID".into(),
-                            )
-                        })?,
-                ),
-                recipient: MarktpartnerCode::new(
-                    r.receiver()
-                        .and_then(|n| n.party_id.as_deref())
-                        .unwrap_or(""),
-                ),
-                invoice_ref: MessageRef::new(
-                    crate::ingest_dispatcher::extract_invoice_ref_from_remadv(msg),
-                ),
-                sender: MarktpartnerCode::new(
-                    r.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""),
-                ),
-            })
-        },
-    ));
+    registry.register(FnAdapter::new(is_known_fv, invoice_payment_command));
     registry
 }
 
 // ── GPKE billing — COMDIS payment rejection (PID 29001) ──────────────────────
 
-/// Build an [`AdapterRegistry`] for COMDIS 29001 routed to [`GpkeAbrechnungWorkflow`].
-///
-/// After the LF (payer) sends a REMADV, the NB (invoicer) may reject it via
-/// COMDIS 29001 (Ablehnung der Zahlung).  `makod` resumes the billing process
-/// with [`InvoicCommand::ReceiveComdis`].
-///
-/// **Correlation**: `extract_invoice_ref_from_comdis` reads `DOC` DE1004.
-///
-/// Source: COMDIS AHB 1.0, GPKE Teil 2/Teil 3, BK6-24-174.
+/// Read the issuer’s correctness notice for a disputed invoice.
 #[must_use]
 pub fn gpke_abrechnung_comdis_registry() -> AdapterRegistry<GpkeAbrechnungWorkflow> {
     let mut registry = AdapterRegistry::new();
-    registry.register(FnAdapter::new(
-        is_known_fv,
-        |raw: &dyn Any, _fv: &FormatVersion| {
-            let msg = raw.downcast_ref::<AnyMessage>().ok_or_else(|| {
-                EngineError::Deserialization("expected AnyMessage for GPKE COMDIS adapter".into())
-            })?;
-            let AnyMessage::Comdis(_) = msg else {
-                return Err(EngineError::Deserialization(
-                    "GPKE COMDIS adapter: expected COMDIS message (PID 29001)".into(),
-                ));
-            };
-            Ok(InvoicCommand::ReceiveComdis {
-                original: None,
-                comdis_ref: MessageRef::new(msg.message_ref()),
-            })
-        },
-    ));
+    registry.register(FnAdapter::new(is_known_fv, invoice_correctness_command));
     registry
 }
 
@@ -482,8 +394,10 @@ pub fn gpke_lf_anmeldung_registry() -> AdapterRegistry<GpkeLfAnmeldungWorkflow> 
                 })
                 .and_then(convert_pid)?;
 
-            // Acceptance is determined by the PID alone per BDEW GPKE AHB.
-            let accepted = matches!(pid.as_u32(), 55002 | 55005 | 55017 | 55078);
+            let (_, accepted) = mako_gpke::lf_anmeldung::original_supplier_request(pid.as_u32())
+                .ok_or_else(|| {
+                    EngineError::Deserialization(format!("unexpected supplier reply PID {pid}"))
+                })?;
 
             // Extract the rejection reason from the first transaction's FTX
             // segment (typically qualifier AAI or ZZZ in 55004/55006).
@@ -700,9 +614,7 @@ pub fn gpke_abrechnungsdaten_registry() -> AdapterRegistry<GpkeAbrechnungsdatenW
                 .and_then(convert_pid)?;
             let (mut validation_passed, validation_errors) = super::ahb_verdict(msg);
 
-            // 55156/55220/55673 have no imported AHB rules yet, so a pass here
-            // means nothing was checked. Fail closed rather than answer a
-            // message whose Bestellung was never validated.
+            // A successful parse alone cannot establish that the PID has binding AHB rules.
             if validation_passed {
                 let has_ahb_rules = edi_energy::Pruefidentifikator::new(pid.as_u32())
                     .map(|edi_pid| {
@@ -722,6 +634,7 @@ pub fn gpke_abrechnungsdaten_registry() -> AdapterRegistry<GpkeAbrechnungsdatenW
             }
 
             Ok(GpkeAbrechnungsdatenCommand::ReceiveRueckmeldung {
+                original_transaction: super::original_utilmd_transaction(u).map(str::to_owned),
                 pid,
                 sender: MarktpartnerCode::new(
                     u.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""),
@@ -1363,6 +1276,7 @@ pub fn gpke_messwerte_registry() -> AdapterRegistry<GpkeMesswerteLieferungWorkfl
                 );
             }
             Ok(MesswerteLieferungCommand::ReceiveMscons {
+                cancellation: None,
                 pid,
                 sender: MarktpartnerCode::new(
                     m.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""),
@@ -1380,17 +1294,11 @@ pub fn gpke_messwerte_registry() -> AdapterRegistry<GpkeMesswerteLieferungWorkfl
                 message_ref: MessageRef::new(msg.message_ref()),
                 validation_passed,
                 validation_errors,
-                // `SG1 RFF+AGI` — Muss on a 13027 „Werte nach Typ 2" (MSCONS
-                // AHB 3.2 Kap. 11.2 hint [574]) and the only thing on the delivery
-                // that names the ESA subscription it belongs to. Absent on
-                // every other MSCONS PID, which have no subscription.
-                bestellung_ref: msg
-                    .segments()
-                    .iter()
-                    .find(|s| s.tag == "RFF" && s.component_str(0, 0) == Some("AGI"))
-                    .and_then(|s| s.component_str(0, 1))
-                    .filter(|v| !v.is_empty())
-                    .map(str::to_owned),
+                // MSCONS AHB 3.2 ch. 11.2 p. 131 names the order in SG1.
+                bestellung_ref: crate::orchestrator::market_reference::header_order_reference(
+                    msg, "AGI",
+                )
+                .map(str::to_owned),
             })
         },
     ));
@@ -1398,38 +1306,6 @@ pub fn gpke_messwerte_registry() -> AdapterRegistry<GpkeMesswerteLieferungWorkfl
 }
 
 // ── GPKE Antwort auf Berechnungsformel (UTILTS 25010) ─────────────────────────
-
-/// The 25010's answer codes: `STS+E01++<code>:E_0218::<Zeitraum-ID>`, the code
-/// in C556 DE 9013 and the Zeitraum-ID in DE 9012, both read by position.
-fn utilts_antwortcodes(
-    u: &edi_energy::messages::utilts::UtiltsMessage,
-) -> Vec<mako_gpke::berechnungsformel::ZeitraumAntwort> {
-    u.segments()
-        .iter()
-        .filter(|s| s.tag == "STS" && s.component_str(0, 0) == Some("E01"))
-        .filter_map(|s| {
-            Some(mako_gpke::berechnungsformel::ZeitraumAntwort {
-                code: s.component_str(2, 0)?.to_owned(),
-                zeitraum_id: s.component_str(2, 3)?.parse().ok()?,
-            })
-        })
-        .collect()
-}
-
-/// The Vorgangsnummer of the 25001 a 25010 answers — its `RFF+TN` (UTILTS
-/// AHB 1.1 `[534]`), the key the NB's `gpke-berechnungsformel` process runs
-/// under.
-#[must_use]
-pub fn berechnungsformel_referenz(msg: &AnyMessage) -> Option<String> {
-    let AnyMessage::Utilts(u) = msg else {
-        return None;
-    };
-    u.segments()
-        .iter()
-        .find(|s| s.tag == "RFF" && s.component_str(0, 0) == Some("TN"))
-        .and_then(|s| s.component_str(0, 1))
-        .map(str::to_owned)
-}
 
 /// Build an [`AdapterRegistry`] for the NB's
 /// [`mako_gpke::berechnungsformel::GpkeBerechnungsformelWorkflow`]: one
@@ -1450,19 +1326,31 @@ pub fn gpke_berechnungsformel_registry()
                     "Berechnungsformel adapter: expected UTILTS".into(),
                 ));
             };
-            let antworten = utilts_antwortcodes(u);
+            let (sender, receiver) = super::message_parties(msg).ok_or_else(|| {
+                EngineError::Deserialization(
+                    "formula answer requires unique NAD+MS and NAD+MR".into(),
+                )
+            })?;
+            let answer = u.formula_answer().ok_or_else(|| {
+                EngineError::Deserialization(
+                    "expected one 25010 SG5 with E_0218 decisions and its SG6 RFF+TN".into(),
+                )
+            })?;
             Ok(
                 mako_gpke::berechnungsformel::FormelCommand::ReceiveAntwort {
-                    sender: MarktpartnerCode::new(
-                        u.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""),
-                    ),
-                    receiver: MarktpartnerCode::new(
-                        u.receiver()
-                            .and_then(|n| n.party_id.as_deref())
-                            .unwrap_or(""),
-                    ),
-                    reference: berechnungsformel_referenz(msg).unwrap_or_default(),
-                    antworten,
+                    sender: MarktpartnerCode::new(sender),
+                    receiver: MarktpartnerCode::new(receiver),
+                    reference: answer.original.to_owned(),
+                    antworten: answer
+                        .periods
+                        .into_iter()
+                        .map(
+                            |(code, zeitraum_id)| mako_gpke::berechnungsformel::ZeitraumAntwort {
+                                code: code.into(),
+                                zeitraum_id,
+                            },
+                        )
+                        .collect(),
                     message_ref: MessageRef::new(msg.message_ref()),
                 },
             )
@@ -1521,16 +1409,108 @@ pub fn gpke_utilts_registry() -> AdapterRegistry<GpkeUtiltsWorkflow> {
     registry
 }
 
-// ── GPKE Konfigurationsänderung ORDRSP (PIDs 17102, 17113) ───────────────────
+/// A configuration complaint may cite a UTILTS document or transaction in SG1.
+pub(crate) fn definition_references(
+    msg: &AnyMessage,
+) -> Option<mako_gpke::konfiguration_aenderung::DefinitionReferences> {
+    let optional = |q| {
+        if msg
+            .segments()
+            .iter()
+            .any(|s| s.tag == "RFF" && s.component_str(0, 0) == Some(q))
+        {
+            crate::orchestrator::market_reference::header_order_reference(msg, q)
+                .map(|id| Some(id.to_owned()))
+        } else {
+            Some(None)
+        }
+    };
+    Some(mako_gpke::konfiguration_aenderung::DefinitionReferences {
+        overview: {
+            let mut types =
+                msg.segments()
+                    .iter()
+                    .filter(|s| s.tag == "FTX")
+                    .filter_map(|s| match s.component_str(0, 0) {
+                        Some("Z07" | "Z08") => Some(true),
+                        Some("Z09" | "Z10") => Some(false),
+                        _ => None,
+                    });
+            let one = types.next();
+            if types.next().is_some() {
+                return None;
+            }
+            one
+        },
+        document: optional("ACW")?,
+        transaction: optional("TN")?,
+    })
+}
 
-/// Build an [`AdapterRegistry`] for [`GpkeKonfigurationAenderungWorkflow`].
-///
-/// Handles inbound ORDRSP messages (NB/MSB response to LF config-change
-/// request). Produces [`KonfigurationAenderungCommand::ReceiveOrdrsp`].
-///
-/// The `accepted` flag is set to `true` when the ORDRSP BGM response code
-/// indicates acceptance (`27` = accepted without amendment). Any other
-/// response is treated as a rejection and `accepted` is `false`.
+/// The single issued ORDERS addressed by the reply (ORDRSP AHB 1.1b ch. 4.4–4.7, 4.16; IFTSTA AHB 2.1 ch. 7.4–7.5).
+pub(crate) fn configuration_order_reply_key(msg: &AnyMessage) -> Option<String> {
+    let (respondent, requester) = super::message_parties(msg)?;
+    let document = match msg {
+        AnyMessage::Ordrsp(_) => {
+            crate::orchestrator::market_reference::header_order_reference(msg, "ON")?
+        }
+        AnyMessage::Iftsta(m) => configuration_status(m)?.0,
+        _ => return None,
+    };
+    (!document.is_empty()).then(|| {
+        mako_gpke::konfiguration_aenderung::issued_order_key(requester, respondent, document)
+    })
+}
+
+/// Extract the single SG15 AGI and the STS decision tree of an IFTSTA configuration status.
+fn configuration_status(
+    m: &edi_energy::messages::iftsta::IftstaMessage,
+) -> Option<(&str, Option<&str>)> {
+    let cni = super::wim::single_iftsta_segment(m, "CNI", None)?;
+    let bgm = super::wim::single_iftsta_segment(m, "BGM", None)?;
+    let status = super::wim::single_iftsta_segment(m, "STS", None)?;
+    let pid = super::wim::single_iftsta_segment(m, "RFF", Some("Z13"))?;
+    let reference = super::wim::single_iftsta_segment(m, "RFF", Some("AGI"))?;
+    if !m.segments().windows(4).any(|s| {
+        std::ptr::eq(&s[0], cni)
+            && std::ptr::eq(&s[1], status)
+            && std::ptr::eq(&s[2], pid)
+            && std::ptr::eq(&s[3], reference)
+    }) || status.component_str(0, 0) != Some("Z21")
+    {
+        return None;
+    }
+    // IFTSTA AHB 2.1 pp. 51–55; EBD 4.3 ch. 6.29.5–6 and 6.30.5–6, pp. 328–329, 334–335.
+    match (
+        pid.component_str(0, 1)?,
+        bgm.component_str(0, 0)?,
+        status.component_str(1, 0)?,
+        status.component_str(2, 0),
+        status.component_str(2, 1),
+    ) {
+        ("21043", "Z73", "Z44", Some("A01"), Some("E_0526"))
+        | (
+            "21043",
+            "Z73",
+            "Z32",
+            Some("A01" | "A99"),
+            Some("E_0528" | "E_0529" | "E_0535" | "E_0536"),
+        )
+        | ("21043", "Z73", "Z43", Some("A02"), Some("E_0528" | "E_0529" | "E_0535" | "E_0536"))
+        | ("21043", "Z73", "Z13", Some("A01" | "A99"), Some("E_0529" | "E_0536"))
+        | ("21043", "Z73", "Z14", Some("A02"), Some("E_0529" | "E_0536"))
+        | ("21044", "Z72", "105", None, None) => {}
+        ("21043", "Z73", "Z32", Some(code), Some("E_0526"))
+            if code != "A01"
+                && mako_pruefung::codes::lookup("E_0526", code)?.ist_zustimmung()
+                    == Some(false) => {}
+        _ => return None,
+    }
+    let original = reference.component_str(0, 1)?;
+    (!original.trim().is_empty()).then_some((original, status.component_str(2, 1)))
+}
+
+/// Reads the SG2 AJT verdict or the SG15 status of an addressed configuration order.
 #[must_use]
 pub fn gpke_konfiguration_aenderung_registry() -> AdapterRegistry<GpkeKonfigurationAenderungWorkflow>
 {
@@ -1538,60 +1518,41 @@ pub fn gpke_konfiguration_aenderung_registry() -> AdapterRegistry<GpkeKonfigurat
     registry.register(FnAdapter::new(
         is_known_fv,
         |raw: &dyn Any, _fv: &FormatVersion| {
-            let msg = raw.downcast_ref::<AnyMessage>().ok_or_else(|| {
+            let invalid = || {
                 EngineError::Deserialization(
-                    "expected AnyMessage for GPKE Konfigurationsänderung adapter".into(),
+                    "expected a configuration reply with one addressed order and decision".into(),
                 )
-            })?;
+            };
+            let msg = raw.downcast_ref::<AnyMessage>().ok_or_else(invalid)?;
             let pid = msg
                 .detect_pruefidentifikator()
-                .map_err(|e| {
-                    EngineError::Deserialization(format!(
-                        "GPKE Konfigurationsänderung adapter: PID detection failed: {e}"
-                    ))
-                })
+                .map_err(|e| EngineError::Deserialization(e.to_string()))
                 .and_then(convert_pid)?;
-
-            // IFTSTA 21043/21044 (Bestellungsantwort/-beendigung) — informational.
-            if let AnyMessage::Iftsta(_) = msg {
-                return Ok(KonfigurationAenderungCommand::ReceiveIftsta {
-                    pid,
-                    message_ref: MessageRef::new(msg.message_ref()),
-                });
+            let message_ref = MessageRef::new(msg.message_ref());
+            match msg {
+                AnyMessage::Iftsta(m) => {
+                    let (_, tree) = configuration_status(m).ok_or_else(invalid)?;
+                    let tree = tree.map(str::to_owned);
+                    Ok(KonfigurationAenderungCommand::ReceiveIftsta {
+                        pid,
+                        tree,
+                        message_ref,
+                    })
+                }
+                AnyMessage::Ordrsp(o) => {
+                    let (code, tree) = crate::ingest_dispatcher::order_answer_adjustment(msg)
+                        .ok_or_else(invalid)?;
+                    Ok(KonfigurationAenderungCommand::ReceiveOrdrsp {
+                        ordrsp_pid: pid,
+                        bgm: o.bgm().ok_or_else(invalid)?.document_code.to_owned(),
+                        code: code.into(),
+                        tree: tree.into(),
+                        definition: definition_references(msg).ok_or_else(invalid)?,
+                        message_ref,
+                    })
+                }
+                _ => Err(invalid()),
             }
-
-            let AnyMessage::Ordrsp(o) = msg else {
-                return Err(EngineError::Deserialization(
-                    "GPKE Konfigurationsänderung adapter: expected ORDRSP (17102/17113) or \
-                     IFTSTA (21043/21044) message"
-                        .into(),
-                ));
-            };
-            let ordrsp_pid = pid;
-            // BGM response code 27 = accepted without amendment; anything else = rejection.
-            let (accepted, reason) = {
-                let code = o
-                    .segments()
-                    .iter()
-                    .find(|s| s.tag == "BGM")
-                    .and_then(|s| s.component_str(2, 0));
-                let accepted = code == Some("27");
-                let reason = if accepted {
-                    None
-                } else {
-                    Some(format!(
-                        "ORDRSP response code: {}",
-                        code.unwrap_or("unknown")
-                    ))
-                };
-                (accepted, reason)
-            };
-            Ok(KonfigurationAenderungCommand::ReceiveOrdrsp {
-                ordrsp_pid,
-                accepted,
-                reason,
-                message_ref: MessageRef::new(msg.message_ref()),
-            })
         },
     ));
     registry
@@ -1764,9 +1725,14 @@ pub fn gpke_datenabruf_registry() -> AdapterRegistry<GpkeDatenabrufWorkflow> {
                 .and_then(|s| s.component_str(3, 0))
                 .map(|s| s.to_owned());
             Ok(DatenabrufCommand::ReceiveAblehnung {
+                complaint_answer: crate::orchestrator::metering_complaint::rejection(msg),
                 ordrsp_pid,
                 reason,
-                message_ref: MessageRef::new(msg.message_ref()),
+                message_ref: MessageRef::new(if ordrsp_pid.as_u32() == 19114 {
+                    super::document_number(msg).unwrap_or_default()
+                } else {
+                    msg.message_ref()
+                }),
             })
         },
     ));
@@ -2081,6 +2047,7 @@ pub fn gpke_anfrage_bestellung_registry() -> AdapterRegistry<GpkeAnfrageBestellu
                 .to_owned();
 
             Ok(AnfrageBestellungCommand::ReceiveAnfrage {
+                original_transaction: super::original_utilmd_transaction(u).map(str::to_owned),
                 pid,
                 sender: MarktpartnerCode::new(
                     u.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""),
@@ -2369,11 +2336,7 @@ fn suspension_status_report(
 
 /// Build an [`AdapterRegistry`] for [`GpkeAllokationslisteWorkflow`] (ORDRSP path).
 ///
-/// Handles inbound ORDRSP 19110 (Ablehnung Allokationsliste) and 19115
-/// (Ablehnung Anforderung bilanzierte Menge) from the NB. Both are negative
-/// responses to an LF-initiated ORDERS 17110/17114 request.
-///
-/// **Regulatory basis**: GPKE Teil 2 Mehr-/Mindermengen (BK6-24-174 Anlage 1b).
+/// Reads the refusal of a Gas 17110 or an April Strom 17114.
 #[must_use]
 pub fn gpke_allokationsliste_ordrsp_registry() -> AdapterRegistry<GpkeAllokationslisteWorkflow> {
     let mut registry = AdapterRegistry::new();
@@ -2401,11 +2364,25 @@ pub fn gpke_allokationsliste_ordrsp_registry() -> AdapterRegistry<GpkeAllokation
                 })
                 .and_then(convert_pid)?;
 
-            // Extract optional rejection reason from FTX free-text segment.
-            let reason: Option<String> = o.ftx().first().and_then(|f| f.text.clone());
-
+            let ajt = o.ajt().filter(|_| o.segments().iter().filter(|s| s.tag == "AJT").count() == 1)
+                .ok_or_else(|| EngineError::Deserialization("the allocation rejection requires one SG2 AJT".into()))?;
+            let valid = match pid.as_u32() {
+                // ORDRSP AHB 1.1b ch. 4.2 p. 15; EBD 4.3 ch. 11.1.1 p. 696.
+                19110 => ajt.ebd.as_deref() == Some("G_0001")
+                    && mako_pruefung::codes::lookup(mako_pruefung::codes::EBD_ABONNEMENT_ALLOKATIONSLISTE, &ajt.antwortcode)
+                        .is_some_and(|c| c.ist_zustimmung() == Some(false)),
+                // ORDRSP AHB 1.1a ch. 4.2.2 p. 18; EBD 4.2 ch. 11.1.1 p. 696.
+                19115 => o.assoc_code() == "1.4b" && o.bgm().is_some_and(|b| b.document_code == "Z23")
+                    && ajt.ebd.as_deref() == Some("E_0800") && matches!(ajt.antwortcode.as_str(), "A01" | "A02" | "A03"),
+                _ => false,
+            };
+            if !valid {
+                return Err(EngineError::Deserialization(format!("ORDRSP {pid} requires its published allocation rejection")));
+            }
+            let reason = Some(ajt.antwortcode.clone());
             Ok(AllokationslisteCommand::ReceiveAblehnung {
                 ordrsp_pid: pid,
+                digest: super::message_content_digest(o.assoc_code(), o.segments())?,
                 reason,
                 message_ref: MessageRef::new(msg.message_ref()),
             })
@@ -2418,14 +2395,7 @@ pub fn gpke_allokationsliste_ordrsp_registry() -> AdapterRegistry<GpkeAllokation
 
 /// Build an [`AdapterRegistry`] for [`GpkeAllokationslisteWorkflow`] (MSCONS path).
 ///
-/// Handles inbound MSCONS 13013 (Marktlokationsscharfe Allokationsliste Gas)
-/// and 13014 (Marktlokationsscharfe bilanzierte Menge) — the positive response
-/// to an LF-initiated ORDERS 17110/17114 request.
-///
-/// These are **MMM Strom/Gas** PIDs, NOT GeLi Gas. They arrive at the LF
-/// after the NB fulfils the allocation-list request.
-///
-/// **Regulatory basis**: GPKE Teil 2 Mehr-/Mindermengen (BK6-24-174 Anlage 1b).
+/// Reads the BGM and business content of a Gas 13013 or Strom 13014.
 #[must_use]
 pub fn gpke_allokationsliste_mscons_registry() -> AdapterRegistry<GpkeAllokationslisteWorkflow> {
     let mut registry = AdapterRegistry::new();
@@ -2438,14 +2408,24 @@ pub fn gpke_allokationsliste_mscons_registry() -> AdapterRegistry<GpkeAllokation
                 )
             })?;
 
-            // Accept MSCONS 13013/13014 only.
-            if !matches!(msg, AnyMessage::Mscons(_)) {
+            let AnyMessage::Mscons(mscons) = msg else {
                 return Err(EngineError::Deserialization(
-                    "GPKE Allokationsliste MSCONS adapter: expected MSCONS message (PIDs 13013/13014)".into(),
+                    "expected MSCONS 13013 or 13014".into(),
                 ));
-            }
-
+            };
+            let document = super::document_number(msg).ok_or_else(|| {
+                EngineError::Deserialization("the MSCONS needs one BGM document number".into())
+            })?;
+            let pid = msg
+                .detect_pruefidentifikator()
+                .map_err(|e| EngineError::Deserialization(e.to_string()))
+                .and_then(convert_pid)?;
             Ok(AllokationslisteCommand::NotifyDatenGeliefert {
+                list: mako_gpke::allokationsliste::DeliveredList {
+                    document: document.into(),
+                    digest: super::message_content_digest(mscons.assoc_code(), mscons.segments())?,
+                    pid,
+                },
                 message_ref: MessageRef::new(msg.message_ref()),
             })
         },
@@ -2509,9 +2489,34 @@ pub fn gpke_eog_registry(
             match pid.as_u32() {
                 55013 => {
                     let (validation_passed, validation_errors) = super::ahb_verdict(msg);
-                    // 55013 has an authored AHB rulepack (UTILMD AHB Strom 2.2
-                    // Kap. 2 — BGM+E01, SG4 IDE 7495=24, STS 9013=E06
-                    // Ersatzbelieferung), so `validate()` is a real MIG/AHB check.
+                    match u.bgm().map(|b| b.document_code.as_str()) {
+                        Some("Z89") => {
+                            if !validation_passed {
+                                return Err(EngineError::Deserialization(
+                                    validation_errors.join(", "),
+                                ));
+                            }
+                            let original =
+                                super::original_utilmd_transaction(u).ok_or_else(|| {
+                                    EngineError::Deserialization(
+                                        "the final 55013 requires the original SG6 RFF+TN".into(),
+                                    )
+                                })?;
+                            return Ok(mako_gpke::EogCommand::ReceiveAssignment {
+                                original: original.to_owned(),
+                                sender,
+                                receiver,
+                                location_id,
+                                message_ref: MessageRef::new(msg.message_ref()),
+                            });
+                        }
+                        Some("E01") => (),
+                        _ => {
+                            return Err(EngineError::Deserialization(
+                                "55013 requires E01 or Z89".into(),
+                            ));
+                        }
+                    }
                     // `SG4 STS+7` DE 9013 — the Grund rides `C556`, not DE 4405;
                     // the 55014/55015 restate it (UTILMD AHB Strom 2.2 Kap.
                     // 8.6, S. 125–126).
@@ -2598,11 +2603,6 @@ pub fn gpke_eog_registry(
 /// - a **Rückmeldung** PID → [`mako_gpke::StammdatenCommand::ReceiveRueckmeldung`]
 ///   (resumes a change we initiated).
 ///
-/// No AHB rulepack exists for these PIDs (like EoG) — structural validation
-/// only. The MaLo attribute patch is built from the `TM` segments the extract
-/// helpers already read (`bilanzierungsmethode`, `fallgruppe`); netzebene /
-/// energierichtung / regelzone extraction awaits the AHB-profile import
-///.
 #[must_use]
 pub fn gpke_stammdaten_registry(
     received_at: time::OffsetDateTime,
@@ -2654,16 +2654,34 @@ pub fn gpke_stammdaten_registry(
                 // `SG4 STS+E01++<code>:<Codeliste>` — the code rides `C556`
                 // DE 9013, which `antwort()` reads; DE 4405 is another
                 // catalogue's status and never holds it.
-                let qualitaet = if u
-                    .transactions()
-                    .first()
-                    .and_then(|t| t.antwort())
-                    .map(|a| a.code.as_str())
-                    == Some("A02")
-                {
-                    mako_gpke::Qualitaet::UebernommenMitKorrektur
+                let release = msg
+                    .detect_release()
+                    .map_err(|e| EngineError::Deserialization(e.to_string()))?;
+                // UTILMD AHB Strom 2.2 ch. 9.1.4 assigns 55692's three trees
+                // by the answering MP-ID's dated Marktrolle ([5], [9], [99]).
+                let expected = if pid_u32 == 55692 {
+                    msg.partner_context()
+                        .and_then(|parties| match parties.sender.role.as_deref()? {
+                            "LF" => Some("E_0408"),
+                            "MSB" => Some("E_0409"),
+                            "ÜNB" => Some("E_0572"),
+                            _ => None,
+                        })
+                        .map(str::to_owned)
                 } else {
-                    mako_gpke::Qualitaet::Uebernommen
+                    crate::edifact_renderer::column_fixed_codeliste(release, pid_u32)
+                };
+                let code = u
+                    .single_answer()
+                    .filter(|answer| expected.is_some() && answer.codeliste == expected)
+                    .map(|answer| answer.code.as_str());
+                let qualitaet = match code {
+                    Some("A01") => mako_gpke::Qualitaet::Uebernommen,
+                    Some("A02") => mako_gpke::Qualitaet::UebernommenMitKorrektur,
+                    _ => return Err(EngineError::Deserialization(
+                        "a Stammdaten quality reply requires its SG4 STS+E01 decision A01 or A02"
+                            .into(),
+                    )),
                 };
                 return Ok(mako_gpke::StammdatenCommand::ReceiveRueckmeldung {
                     response_pid: pid,
@@ -2723,7 +2741,20 @@ pub fn gpke_stammdaten_registry(
                 patch.insert("zugeordneter_msb".into(), msb.into());
             }
 
+            let [transaction] = u.transactions() else {
+                return Err(EngineError::Deserialization(
+                    "the Änderung requires one SG4 transaction".into(),
+                ));
+            };
+            let vorgangsnummer = transaction
+                .vorgangsnummer()
+                .filter(|v| transaction.ide.qualifier == "24" && !v.trim().is_empty())
+                .ok_or_else(|| {
+                    EngineError::Deserialization("the Änderung requires its SG4 IDE+24".into())
+                })?
+                .to_owned();
             Ok(mako_gpke::StammdatenCommand::ReceiveAenderung {
+                vorgangsnummer,
                 pid,
                 sender,
                 receiver,

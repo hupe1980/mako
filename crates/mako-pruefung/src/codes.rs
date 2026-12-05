@@ -287,6 +287,12 @@ pub const WIRE_CODELISTEN: &[(&str, &str, &str)] = &[
     (EBD_REKLAMATION_WERTE_UENB, "S_0079", "S_0079"),
     // ── MMM Allokationsliste Gas (EBD 4.3 Kap. 11.1.1) ─────────────────────
     (EBD_ABONNEMENT_ALLOKATIONSLISTE, "G_0001", "G_0001"),
+    (
+        EBD_MMM_RECHNUNG,
+        MMM_RECHNUNG_CODELISTE,
+        MMM_RECHNUNG_CODELISTE,
+    ),
+    (EBD_AGGREGATE_MMM, "G_0080", "G_0080"),
     (EBD_WIM_RECHNUNG_NB_GAS, "G_0083", "G_0083"),
     (EBD_WIM_RECHNUNG_MSBN_GAS, "G_0084", "G_0084"),
     (EBD_WIM_RECHNUNG_MELO_GAS, "G_0083", "G_0083"),
@@ -740,7 +746,7 @@ pub const E_0615_CODES: &[AntwortCode] = &[
 
 /// `E_3008` / `G_0013` + `G_0014` — Anmeldung E/G Gas (44013 → 44014 / 44015).
 pub const EBD_ANMELDUNG_EOG_GAS: &str = "E_3008";
-/// Antwortcodes of `E_3008`, taken from the Codelisten `G_0013` + `G_0014`; each carries
+/// EBD 4.3 ch. 13.7.1, pp. 728–730: `G_0013` and `G_0014` each carry
 /// `ebd: None`, so it renders as a bare `STS+E01++<code>'`.
 pub const E_3008_CODES: &[AntwortCode] = &[
     code!("E15", None, Zustimmung, "Zustimmung ohne Korrekturen"),
@@ -762,6 +768,38 @@ pub const E_3008_CODES: &[AntwortCode] = &[
         None,
         Ablehnung,
         "Ablehnung wegen Fristüberschreitung"
+    ),
+    code!(
+        "Z08",
+        None,
+        Ablehnung,
+        "Ablehnung (Transaktion schon stattgefunden)"
+    ),
+    code!(
+        "Z09",
+        None,
+        Ablehnung,
+        "Ablehnung (Transaktionsgrund unplausibel)"
+    ),
+    code!("Z14", None, Ablehnung, "Ablehnung (Doppelmeldung)"),
+    code!(
+        "Z30",
+        None,
+        Ablehnung,
+        "Ablehnung (kein Grund-/Ersatzversorgungsfall)"
+    ),
+    code!(
+        "ZI4",
+        None,
+        Ablehnung,
+        "Energiemenge der Gas-SLP-Marktlokation über 2.250.000 kWh"
+    ),
+    code!("ZI6", None, Ablehnung, "Kundenwert nach TUM über 6.200 kWh"),
+    code!(
+        "ZI7",
+        None,
+        Ablehnung,
+        "Energiemenge der Pauschalanlage über 200.000 kWh"
     ),
 ];
 
@@ -1134,6 +1172,167 @@ zuordnung_codes!(E_0605_CODES, "E_0605");
 zuordnung_codes!(E_0606_CODES, "E_0606");
 
 // ── E_0406 — Netznutzungsrechnung prüfen (INVOIC → REMADV 33001 / 33002) ─────
+
+/// The NB-to-LF MMM decision for electricity and gas (EBD 4.3 ch. 11.2.1, pp. 697–700).
+pub const EBD_MMM_RECHNUNG: &str = "E_0801";
+/// The wire codelist of E_0801 (REMADV AHB 1.0a ch. 3.1.1, SG7 AJT DE1082).
+pub const MMM_RECHNUNG_CODELISTE: &str = "GS_002";
+
+/// The NB-to-MGV aggregate Gas MMM decision (EBD 4.3 ch. 11.3.1, pp. 703–707).
+pub const EBD_AGGREGATE_MMM: &str = "E_0802";
+
+/// The MMM invoice decision for the original invoice PID (PID overview 4.0, pp. 26 and 28).
+#[must_use]
+pub const fn mmm_invoice_tree(pid: u32) -> Option<&'static str> {
+    match pid {
+        31_005 | 31_006 => Some(EBD_MMM_RECHNUNG),
+        31_007 | 31_008 => Some(EBD_AGGREGATE_MMM),
+        _ => None,
+    }
+}
+
+const E_0801: Option<&str> = Some(EBD_MMM_RECHNUNG);
+/// Individual MMM invoice refusal reasons (EBD 4.3 ch. 11.2.1.1, pp. 697–700).
+pub const E_0801_CODES: &[AntwortCode] = &[
+    code!("5", E_0801, Ablehnung, "Preis/Rechenregel falsch"),
+    code!(
+        "9",
+        E_0801,
+        Ablehnung,
+        "Falscher Abrechnungszeitraum (innerhalb gültiger Vertragsgrenzen)"
+    ),
+    code!(
+        "14",
+        E_0801,
+        Ablehnung,
+        "Unbekannte Marktlokation, Messlokation"
+    ),
+    code!("53", E_0801, Ablehnung, "doppelte Rechnung"),
+    code!(
+        "Z01",
+        E_0801,
+        Ablehnung,
+        "Abrechnungsbeginn ungleich Vertragsbeginn"
+    ),
+    code!(
+        "Z02",
+        E_0801,
+        Ablehnung,
+        "Abrechnungsende ungleich Vertragsende"
+    ),
+    code!("Z06", E_0801, Ablehnung, "Artikel nicht vereinbart"),
+    code!(
+        "Z07",
+        E_0801,
+        Ablehnung,
+        "Netznutzungsmesswerte / -energiemengen fehlen"
+    ),
+    code!("Z08", E_0801, Ablehnung, "Rechnungsnummer bereits erhalten"),
+    code!(
+        "Z10",
+        E_0801,
+        Ablehnung,
+        "Netznutzungsmesswerte / -energiemengen falsch"
+    ),
+    code!("Z35", E_0801, Ablehnung, "falscher Bilanzierungsbeginn"),
+    code!("Z36", E_0801, Ablehnung, "falsches Netznutzungsende"),
+    code!("Z37", E_0801, Ablehnung, "bilanzierte Menge fehlt"),
+    code!("Z38", E_0801, Ablehnung, "bilanzierte Menge falsch"),
+    code!("Z39", E_0801, Ablehnung, "Netznutzungsabrechnung fehlt"),
+    code!(
+        "Z40",
+        E_0801,
+        Ablehnung,
+        "Reverse Charge Anwendung fehlt oder unzulässig"
+    ),
+    code!("Z41", E_0801, Ablehnung, "Allokationsliste fehlt"),
+    code!("Z42", E_0801, Ablehnung, "Mehr-/Mindermenge falsch"),
+    code!("Z43", E_0801, Ablehnung, "Ungültiges Rechnungsdatum"),
+    code!(
+        "Z44",
+        E_0801,
+        Ablehnung,
+        "Zeitintervall der bilanzierten Menge inkonsistent"
+    ),
+    code!(
+        "Z45",
+        E_0801,
+        Ablehnung,
+        "Rechnungsempfänger widerspricht der steuerrechtlichen Einschätzung des Rechnungsstellers"
+    ),
+];
+
+const E_0802: Option<&str> = Some(EBD_AGGREGATE_MMM);
+/// Aggregate Gas MMM invoice refusal reasons (EBD 4.3 ch. 11.3.1.1, pp. 703–707).
+pub const E_0802_CODES: &[AntwortCode] = &[
+    code!("5", E_0802, Ablehnung, "Preis/Rechenregel falsch"),
+    code!(
+        "9",
+        E_0802,
+        Ablehnung,
+        "Falscher Abrechnungszeitraum (innerhalb gültiger Vertragsgrenzen)"
+    ),
+    code!(
+        "14",
+        E_0802,
+        Ablehnung,
+        "Unbekannte Marktlokation, Messlokation"
+    ),
+    code!("28", E_0802, Ablehnung, "Sonstiges"),
+    code!("53", E_0802, Ablehnung, "doppelte Rechnung"),
+    code!(
+        "Z01",
+        E_0802,
+        Ablehnung,
+        "Abrechnungsbeginn ungleich Vertragsbeginn"
+    ),
+    code!(
+        "Z02",
+        E_0802,
+        Ablehnung,
+        "Abrechnungsende ungleich Vertragsende"
+    ),
+    code!("Z06", E_0802, Ablehnung, "Artikel nicht vereinbart"),
+    code!(
+        "Z07",
+        E_0802,
+        Ablehnung,
+        "Netznutzungsmesswerte / -energiemengen fehlen"
+    ),
+    code!("Z08", E_0802, Ablehnung, "Rechnungsnummer bereits erhalten"),
+    code!(
+        "Z10",
+        E_0802,
+        Ablehnung,
+        "Netznutzungsmesswerte / -energiemengen falsch"
+    ),
+    code!("Z35", E_0802, Ablehnung, "falscher Bilanzierungsbeginn"),
+    code!("Z36", E_0802, Ablehnung, "falsches Netznutzungsende"),
+    code!("Z37", E_0802, Ablehnung, "bilanzierte Menge fehlt"),
+    code!("Z38", E_0802, Ablehnung, "bilanzierte Menge falsch"),
+    code!("Z39", E_0802, Ablehnung, "Netznutzungsabrechnung fehlt"),
+    code!(
+        "Z40",
+        E_0802,
+        Ablehnung,
+        "Reverse Charge Anwendung fehlt oder unzulässig"
+    ),
+    code!("Z41", E_0802, Ablehnung, "Allokationsliste fehlt"),
+    code!("Z42", E_0802, Ablehnung, "Mehr-/Mindermenge falsch"),
+    code!("Z43", E_0802, Ablehnung, "Ungültiges Rechnungsdatum"),
+    code!(
+        "Z44",
+        E_0802,
+        Ablehnung,
+        "Zeitintervall der bilanzierten Menge inkonsistent"
+    ),
+    code!(
+        "Z45",
+        E_0802,
+        Ablehnung,
+        "Rechnungsempfänger widerspricht der steuerrechtlichen Einschätzung des Rechnungsstellers"
+    ),
+];
 
 /// EBD id of „Netznutzungsrechnung prüfen" — the tree the invoice recipient
 /// runs on an inbound Netznutzungsrechnung.
@@ -1722,7 +1921,7 @@ pub const E_3005_CODES: &[AntwortCode] = &[
 /// `G_0011` Ablehnung).
 pub const EBD_LIEFERBEGINN_GAS: &str = "E_3007";
 
-/// `E_3007` — Bestätigung (`G_0012`) und Ablehnung (`G_0011`) der Gas-Anmeldung.
+/// `E_3007` — gas registration codes from EBD 4.3 ch. 13.6.4, pp. 725–727.
 pub const E_3007_CODES: &[AntwortCode] = &[
     code!("E15", None, Zustimmung, "Zustimmung ohne Korrekturen"),
     code!("Z01", None, Zustimmung, "Zustimmung mit Terminänderung"),
@@ -1769,6 +1968,37 @@ pub const E_3007_CODES: &[AntwortCode] = &[
         None,
         Ablehnung,
         "Ablehnung der Abmeldeanfrage — negative Antwort des LFA auf die Abmeldeanfrage des NB"
+    ),
+    code!("A03", None, Ablehnung, "Ablehnung (Keine Identifizierung)"),
+    code!(
+        "A04",
+        None,
+        Ablehnung,
+        "Ablehnung — Marktlokation befindet sich zum Eingangsdatum der Meldung nicht mehr im Netzgebiet des NB"
+    ),
+    code!(
+        "A16",
+        None,
+        Ablehnung,
+        "Ablehnung — identifizierte Marktlokation nimmt nicht an der Marktkommunikation teil"
+    ),
+    code!(
+        "A17",
+        None,
+        Ablehnung,
+        "Ablehnung (Mehrfachidentifizierung)"
+    ),
+    code!(
+        "ZC5",
+        None,
+        Ablehnung,
+        "Ablehnung (andere Anmeldung in Bearbeitung)"
+    ),
+    code!(
+        "ZE2",
+        None,
+        Ablehnung,
+        "Ablehnung Kapazitätsproblem — im angemeldeten Marktgebiet ist keine Kapazität vorhanden"
     ),
 ];
 
@@ -2351,6 +2581,70 @@ pub const E_0228_CODES: &[AntwortCode] = reklamation_werte!(E_0228);
 pub const E_0229_CODES: &[AntwortCode] = reklamation_werte!(E_0229);
 /// `E_0230` — `S_0079`.
 pub const E_0230_CODES: &[AntwortCode] = reklamation_werte!(E_0230);
+
+/// Configuration request from the NB, EBD 4.3 ch. 6.29.1, pp. 321–322.
+pub const EBD_KONFIGURATION_ANFRAGE_NB: &str = "E_0524";
+/// Configuration request from the LF, EBD 4.3 ch. 6.30.1, pp. 330–331.
+pub const EBD_KONFIGURATION_ANFRAGE_LF: &str = "E_0531";
+
+/// First Berlin date excluding A99 for configuration and technology requests (EBD 4.3, pp. 322, 331, 644, 649).
+pub const PRICE_REQUEST_A99_END: time::Date = time::macros::date!(2027 - 04 - 01);
+
+// Each tree assigns the same eight reasons. The wire must name the requester’s tree.
+const fn configuration_request_codes(tree: &'static str) -> [AntwortCode; 8] {
+    let tree = Some(tree);
+    [
+        code!(
+            "A01",
+            tree,
+            Ablehnung,
+            "Die bestellte Konfiguration liegt bereits vor"
+        ),
+        code!(
+            "A02",
+            tree,
+            Ablehnung,
+            "Nicht kostenpflichtige Konfiguration"
+        ),
+        code!(
+            "A03",
+            tree,
+            Ablehnung,
+            "Bestellnummer der bestehenden Konfiguration fehlt"
+        ),
+        code!(
+            "A04",
+            tree,
+            Ablehnung,
+            "Mindestens ein angefragter Artikel wird nicht angeboten"
+        ),
+        code!(
+            "A05",
+            tree,
+            Ablehnung,
+            "MSB ist nicht allen betroffenen Lokationen zugeordnet"
+        ),
+        code!(
+            "A06",
+            tree,
+            Ablehnung,
+            "Konfiguration ist an der betroffenen Lokation nicht möglich"
+        ),
+        code!(
+            "A07",
+            tree,
+            Ablehnung,
+            "Die Vorlauffrist wurde nicht eingehalten"
+        ),
+        code!(
+            "A99",
+            tree,
+            Ablehnung,
+            "Sonstiges — Nutzungsmöglichkeit endet 01.04.2027 00:00 Uhr",
+            bemerkung
+        ),
+    ]
+}
 
 // ── E_0526 / E_0527 / E_0539 — GPKE Teil 3 Konfiguration ─────────────────────
 
@@ -5799,12 +6093,8 @@ pub const E_2019_CODES: &[AntwortCode] = &[
 // say the code „muss im EBD dem Cluster Zustimmung / Ablehnung zugeordnet
 // sein", which is precisely what [`Cluster`] decides here.
 //
-// Two neighbouring decisions deliberately have **no** tree, and the EBD
-// document says so in as many words: `E_0253` („Angebot zur Anfrage prüfen")
-// and `E_0258` („Antwort auf Bestellung prüfen") — „derzeit ist für diese
-// Entscheidung kein Entscheidungsbaum notwendig, da keine Antwort gegeben
-// wird". So the QUOTES 15003 Ablehnung carries a free-text Begründung and no
-// Antwortcode at all.
+// E_0253 and E_0258 examine a received answer without sending another.
+// A 35003 refusal carries E_0252 on IFTSTA 21033 (IFTSTA AHB 2.1 ch. 6.8, pp. 36–38).
 
 /// `E_0256` — Bestellung prüfen (ORDERS 17007 → ORDRSP 19011/19012).
 pub const EBD_ESA_BESTELLUNG: &str = "E_0256";
@@ -5869,7 +6159,7 @@ pub const E_0256_CODES: &[AntwortCode] = &[
     ),
 ];
 
-/// `E_0252` — Anfrage prüfen (REQOTE 35003 → QUOTES 15003).
+/// `E_0252` — Anfrage prüfen (REQOTE 35003 → QUOTES 15003 or IFTSTA 21033).
 pub const EBD_ESA_ANFRAGE: &str = "E_0252";
 const E_0252: Option<&'static str> = Some(EBD_ESA_ANFRAGE);
 
@@ -7285,6 +7575,14 @@ pub const CODELISTEN: &[(&str, &[AntwortCode])] = &[
     (EBD_REKLAMATION_WERTE_LF, E_0228_CODES),
     (EBD_REKLAMATION_WERTE_LF_MSB, E_0229_CODES),
     (EBD_REKLAMATION_WERTE_UENB, E_0230_CODES),
+    (
+        EBD_KONFIGURATION_ANFRAGE_NB,
+        &configuration_request_codes(EBD_KONFIGURATION_ANFRAGE_NB),
+    ),
+    (
+        EBD_KONFIGURATION_ANFRAGE_LF,
+        &configuration_request_codes(EBD_KONFIGURATION_ANFRAGE_LF),
+    ),
     (EBD_KONFIGURATION_BESTELLUNG, E_0526_CODES),
     (EBD_KONFIGURATION_BESTELLUNG_WEITERER_MSB, E_0527_CODES),
     (EBD_KONFIGURATION_BEENDIGUNG_WEITERER_MSB, E_0539_CODES),
@@ -7305,6 +7603,8 @@ pub const CODELISTEN: &[(&str, &[AntwortCode])] = &[
     (EBD_REKLAMATION_DEFINITION_LF_VOM_MSB, E_0551_CODES),
     (EBD_ABONNEMENT_ALLOKATIONSLISTE, E_0803_CODES),
     (EBD_NETZNUTZUNGSRECHNUNG, E_0406_CODES),
+    (EBD_MMM_RECHNUNG, E_0801_CODES),
+    (EBD_AGGREGATE_MMM, E_0802_CODES),
     // WiM Strom — Messstellenbetrieb.
     (EBD_KUENDIGUNG_MSB, E_0200_CODES),
     (EBD_ANMELDUNG_MSB, E_0201_CODES),
@@ -7397,6 +7697,14 @@ pub const VORPRUEFUNG_TREES: &[(&str, &str)] = &[
 /// Adding a tree here is a claim about an AHB column. The test below holds it
 /// to the consequence: such a tree must publish no Zustimmungscode.
 pub const ABLEHNUNG_ONLY_TREES: &[(&str, &str)] = &[
+    (
+        EBD_AGGREGATE_MMM,
+        "G_0080 belongs to REMADV 33002 (REMADV AHB 1.0a ch. 3.1.1, p. 10).",
+    ),
+    (
+        EBD_MMM_RECHNUNG,
+        "GS_002 belongs to REMADV 33002; 33001 carries no AJT (REMADV AHB 1.0a ch. 3.1.1, pp. 9–10).",
+    ),
     (
         EBD_REKLAMATION_UEBERSICHT_NB_VOM_LF,
         "ORDRSP: every code refuses the Reklamation on 19123; a granted one is answered \
@@ -7543,6 +7851,14 @@ pub const ABLEHNUNG_ONLY_TREES: &[(&str, &str)] = &[
         EBD_RECHNUNGSABWICKLUNG_ANFRAGE,
         "QUOTES: the Zustimmung is the Angebot 15002, which carries no AJT; only \
          the Ablehnung rides IFTSTA 21033 (PID-Übersicht 4.0 rows 30990/31000)",
+    ),
+    (
+        EBD_KONFIGURATION_ANFRAGE_NB,
+        "QUOTES 15004 is the offer and IFTSTA 21033 carries the refusal (PID overview 4.0, pp. 39–40, rows 22530/22535).",
+    ),
+    (
+        EBD_KONFIGURATION_ANFRAGE_LF,
+        "QUOTES 15004 is the offer and IFTSTA 21033 carries the refusal (PID overview 4.0, p. 41, rows 22700/22710).",
     ),
     (
         EBD_TECHNIK_ANFRAGE_NB,
@@ -7740,20 +8056,13 @@ pub fn ist_zustimmung_only(codeliste: &str) -> bool {
 
 // ── Which tree checks which invoice ──────────────────────────────────────────
 
-/// The four Entscheidungsbäume of one invoice Use-Case.
-///
-/// Every BDEW invoice process publishes the same quartet — check the invoice,
-/// check the refusal, check the re-issued invoice, check the Storno — and the
-/// names differ per Use-Case, never the shape. [`rechnungspruefung`] is the
-/// table that picks the quartet; without it an answer names whichever tree the
-/// code was hard-coded against, which the recipient's own systems then cannot
-/// resolve.
+/// The decisions published for one invoice Use-Case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RechnungspruefungTrees {
     /// The recipient's check of the invoice (REMADV 33001 / 33003 / 33004).
     pub rechnung: &'static str,
     /// The issuer's check of the recipient's refusal (COMDIS 29001).
-    pub nicht_zahlungsavis: &'static str,
+    pub nicht_zahlungsavis: Option<&'static str>,
     /// The recipient's second look, after that COMDIS. `None` where the
     /// Use-Case publishes no second round.
     pub erneut: Option<&'static str>,
@@ -7821,7 +8130,8 @@ pub enum MsbRechnungsgegenstand {
 ///
 /// | PID | Empfänger | Gegenstand | Rechnung | Nicht-Zahlungsavis | erneut | Storno | Fundstelle |
 /// |---|---|---|---|---|---|---|---|
-/// | 31001/31002/31005/31006 | LF | — | `E_0406` | `E_0452` | `E_0407` | `E_0459` | EBD 4.3 Kap. 6.10 |
+/// | 31001/31002 (Strom) | LF | — | `E_0406` | `E_0452` | `E_0407` | `E_0459` | EBD 4.3 Kap. 6.10 |
+/// | 31005/31006 (Strom/Gas) | LF | — | `E_0801` | — | — | `E_0804` | Kap. 11.2, S. 697–702 |
 /// | 31009 | **ESA** | — | `E_0264` | `E_0265` | `E_0266` | `E_0267` | Kap. 8.27 |
 /// | 31009 | NB | Messstellenbetrieb | `E_0566` | `E_0567` | `E_0568` | `E_0569` | Kap. 8.14 |
 /// | 31009 | NB | **Preisblatt B** | `E_0273` | `E_0274` | `E_0277` | `E_0275` | Kap. 9.4 |
@@ -7847,17 +8157,24 @@ pub const fn rechnungspruefung(
         // Netznutzungsabrechnung — the only Strom quartet whose codes this
         // crate carries beyond the ESA one, and only in part
         // (see [`E_0406_CODES`]).
-        (31_001 | 31_002 | 31_005 | 31_006, _, _) => Some(RechnungspruefungTrees {
+        (31_001 | 31_002, _, _) => Some(RechnungspruefungTrees {
             rechnung: EBD_NETZNUTZUNGSRECHNUNG,
-            nicht_zahlungsavis: "E_0452",
+            nicht_zahlungsavis: Some("E_0452"),
             erneut: Some("E_0407"),
             storno: "E_0459",
+            codes_verfuegbar: true,
+        }),
+        (31_005 | 31_006, R::LieferantOderMsb, _) => Some(RechnungspruefungTrees {
+            rechnung: EBD_MMM_RECHNUNG,
+            nicht_zahlungsavis: None,
+            erneut: None,
+            storno: "E_0804",
             codes_verfuegbar: true,
         }),
         // Abrechnung einer für den ESA erbrachten Leistung (WiM Teil 2 Kap. 4.5).
         (31_009, R::Esa, _) => Some(RechnungspruefungTrees {
             rechnung: EBD_ESA_RECHNUNG,
-            nicht_zahlungsavis: EBD_ESA_NICHT_ZAHLUNGSAVIS,
+            nicht_zahlungsavis: Some(EBD_ESA_NICHT_ZAHLUNGSAVIS),
             erneut: Some(EBD_ESA_RECHNUNG_ERNEUT),
             storno: EBD_ESA_STORNO_RECHNUNG,
             codes_verfuegbar: true,
@@ -7866,7 +8183,7 @@ pub const fn rechnungspruefung(
         (31_009, R::Netzbetreiber, MsbRechnungsgegenstand::Messstellenbetrieb) => {
             Some(RechnungspruefungTrees {
                 rechnung: EBD_MSB_RECHNUNG_NB,
-                nicht_zahlungsavis: EBD_MSB_NICHT_ZAHLUNGSAVIS_NB,
+                nicht_zahlungsavis: Some(EBD_MSB_NICHT_ZAHLUNGSAVIS_NB),
                 erneut: Some(EBD_MSB_RECHNUNG_ERNEUT_NB),
                 storno: EBD_MSB_STORNO_NB,
                 codes_verfuegbar: true,
@@ -7877,7 +8194,7 @@ pub const fn rechnungspruefung(
         (31_009, R::Netzbetreiber, MsbRechnungsgegenstand::PreisblattB) => {
             Some(RechnungspruefungTrees {
                 rechnung: EBD_PREISBLATT_B_RECHNUNG_NB,
-                nicht_zahlungsavis: EBD_PREISBLATT_B_NICHT_ZAHLUNGSAVIS_NB,
+                nicht_zahlungsavis: Some(EBD_PREISBLATT_B_NICHT_ZAHLUNGSAVIS_NB),
                 erneut: Some(EBD_PREISBLATT_B_RECHNUNG_ERNEUT_NB),
                 storno: EBD_PREISBLATT_B_STORNO_NB,
                 codes_verfuegbar: true,
@@ -7892,7 +8209,7 @@ pub const fn rechnungspruefung(
         (31_009, R::LieferantOderMsb, MsbRechnungsgegenstand::Messstellenbetrieb) => {
             Some(RechnungspruefungTrees {
                 rechnung: EBD_MSB_RECHNUNG_LF,
-                nicht_zahlungsavis: "E_0211",
+                nicht_zahlungsavis: Some("E_0211"),
                 erneut: None,
                 storno: EBD_MSB_STORNO_LF,
                 codes_verfuegbar: true,
@@ -7903,7 +8220,7 @@ pub const fn rechnungspruefung(
         (31_009, R::LieferantOderMsb, MsbRechnungsgegenstand::PreisblattB) => {
             Some(RechnungspruefungTrees {
                 rechnung: EBD_PREISBLATT_B_RECHNUNG_LF,
-                nicht_zahlungsavis: EBD_PREISBLATT_B_NICHT_ZAHLUNGSAVIS_LF,
+                nicht_zahlungsavis: Some(EBD_PREISBLATT_B_NICHT_ZAHLUNGSAVIS_LF),
                 erneut: Some(EBD_PREISBLATT_B_RECHNUNG_ERNEUT_LF),
                 storno: EBD_PREISBLATT_B_STORNO_LF,
                 codes_verfuegbar: true,
@@ -7912,7 +8229,7 @@ pub const fn rechnungspruefung(
         // Abrechnung von Dienstleistungen im Messwesen (WiM Teil 1 Kap. 3.7).
         (31_003, _, _) => Some(RechnungspruefungTrees {
             rechnung: "E_0259",
-            nicht_zahlungsavis: "E_0260",
+            nicht_zahlungsavis: Some("E_0260"),
             erneut: None,
             storno: "E_0261",
             codes_verfuegbar: false,
@@ -8011,6 +8328,34 @@ pub fn codes_im_cluster(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn configuration_refusals_name_the_requesters_tree() {
+        for tree in [EBD_KONFIGURATION_ANFRAGE_NB, EBD_KONFIGURATION_ANFRAGE_LF] {
+            for code in ["A01", "A02", "A03", "A04", "A05", "A06", "A07", "A99"] {
+                let reason = lookup(tree, code).expect("configuration request refusal");
+                assert_eq!(reason.ist_zustimmung(), Some(false));
+                assert_eq!(reason.wire_codeliste(), Some(tree));
+                assert_eq!(reason.braucht_bemerkung, code == "A99");
+                assert_eq!(reason.bedeutung.contains("01.04.2027 00:00"), code == "A99");
+            }
+        }
+    }
+
+    #[test]
+    fn gas_registration_and_ersatzversorgung_have_distinct_refusals() {
+        for (tree, other, codes) in [
+            (EBD_LIEFERBEGINN_GAS, EBD_ANMELDUNG_EOG_GAS, ["A03", "ZE2"]),
+            (EBD_ANMELDUNG_EOG_GAS, EBD_LIEFERBEGINN_GAS, ["Z30", "ZI7"]),
+        ] {
+            for code in codes {
+                assert_eq!(
+                    lookup(tree, code).map(|entry| entry.cluster),
+                    Some(Cluster::Ablehnung)
+                );
+                assert!(lookup(other, code).is_none());
+            }
+        }
+    }
 
     #[test]
     fn a_wire_codeliste_reads_through_the_tree_that_publishes_it() {
@@ -8197,7 +8542,7 @@ mod tests {
         assert_eq!(q(R::Esa, PreisblattB), EBD_ESA_RECHNUNG);
 
         // Netznutzung does not branch on either axis — one Use-Case.
-        for pid in [31_001u32, 31_002, 31_005, 31_006] {
+        for pid in [31_001u32, 31_002] {
             for empf in [R::Esa, R::Netzbetreiber, R::LieferantOderMsb] {
                 for geg in [Messstellenbetrieb, PreisblattB] {
                     assert_eq!(
@@ -8210,6 +8555,26 @@ mod tests {
         // The Sparte-neutral Storno belongs to the invoice it cancels, so it
         // has no quartet of its own.
         assert!(rechnungspruefung(31_004, R::Esa, Messstellenbetrieb).is_none());
+    }
+
+    /// PID overview 4.0, pp. 26–27, rows 12100/12105 and 12110/12115 share the
+    /// LF decision and 33002 codelist across Strom and Gas (EBD 4.3 ch. 11.2).
+    #[test]
+    fn individual_mmm_invoices_have_one_codelist_and_no_comdis_round() {
+        use mako_fristen::vorlauf::RechnungEmpfaenger as R;
+        for pid in [31_005, 31_006] {
+            let tree =
+                rechnungspruefung(pid, R::LieferantOderMsb, MsbRechnungsgegenstand::default())
+                    .unwrap();
+            assert_eq!(tree.rechnung, "E_0801");
+            assert_eq!(MMM_RECHNUNG_CODELISTE, "GS_002");
+            assert_eq!(tree.storno, "E_0804");
+            assert_eq!((tree.nicht_zahlungsavis, tree.erneut), (None, None));
+            assert!(
+                rechnungspruefung(pid, R::Netzbetreiber, MsbRechnungsgegenstand::default())
+                    .is_none()
+            );
+        }
     }
 
     /// **Every tree name in the table, pinned to the EBD chapter it comes
@@ -8280,7 +8645,7 @@ mod tests {
             let t = rechnungspruefung(*pid, *empf, *geg)
                 .unwrap_or_else(|| panic!("{pid}/{empf:?}/{geg:?} is in the table"));
             assert_eq!(&t.rechnung, rechnung, "EBD 4.3 Kap. {kapitel}");
-            assert_eq!(&t.nicht_zahlungsavis, nza, "EBD 4.3 Kap. {kapitel}");
+            assert_eq!(t.nicht_zahlungsavis, Some(*nza), "EBD 4.3 Kap. {kapitel}");
             assert_eq!(&t.storno, storno, "EBD 4.3 Kap. {kapitel}");
             let erneut_erwartet = (*erneut != "—").then_some(*erneut);
             assert_eq!(t.erneut, erneut_erwartet, "EBD 4.3 Kap. {kapitel}");

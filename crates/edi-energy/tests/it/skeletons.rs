@@ -84,6 +84,60 @@ fn the_55235_skeleton_assigns_the_ngz_rule_to_its_own_sg8() {
     }
 }
 
+/// UTILMD Strom AHB 2.2 ch. 13.16 pp. 933–934 [2096], [594] and [662].
+#[cfg(feature = "utilmd")]
+#[test]
+fn a_ngz_assignment_has_exactly_two_points_per_ide() {
+    for profile in edi_energy::ReleaseRegistry::global()
+        .profiles_for(edi_energy::MessageType::Utilmd)
+        .filter(|p| matches!(p.release().as_str(), "S2.1" | "S2.2"))
+    {
+        for pid in [55235, 55236, 55237] {
+            let segments = profile.skeleton(
+                profile.anwendungsfall(pid).unwrap(),
+                &SkeletonParties::default(),
+            );
+            let points = segments
+                .iter()
+                .filter(|s| s.tag == "LOC" && s.component_str(0, 0) == Some("Z15"))
+                .collect::<Vec<_>>();
+            assert_eq!(points.len(), 2, "{} {pid}", profile.release());
+            assert_ne!(points[0].component_str(1, 0), points[1].component_str(1, 0));
+            if pid == 55235 {
+                let refs = segments
+                    .iter()
+                    .filter(|s| s.tag == "RFF" && s.component_str(0, 0) == Some("AVE"))
+                    .map(|s| s.component_str(0, 1).unwrap())
+                    .collect::<std::collections::BTreeSet<_>>();
+                assert_eq!(
+                    refs,
+                    points
+                        .iter()
+                        .map(|s| s.component_str(1, 0).unwrap())
+                        .collect()
+                );
+            }
+            let loc = segments.iter().position(|s| s.tag == "LOC").unwrap();
+            for n in [1, 3] {
+                let mut wrong = segments.clone();
+                if n == 1 {
+                    wrong.remove(loc);
+                } else {
+                    wrong.insert(loc, segments[loc].clone());
+                }
+                let issues = profile.validate(&wrong, Some(Pruefidentifikator::new(pid).unwrap()));
+                assert!(
+                    issues
+                        .iter()
+                        .any(|i| i.rule_id().is_some_and(|id| id.ends_with("-CARDINALITY"))),
+                    "{} {pid}: {issues:?}",
+                    profile.release()
+                );
+            }
+        }
+    }
+}
+
 /// The sweep above holds a skeleton to what a sender may send, and that is
 /// stricter than validity: a Formatbedingung finding is a warning, which a
 /// receiver answers with „Z35 Format nicht eingehalten" (APERAK AHB 1.1

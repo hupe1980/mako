@@ -139,8 +139,8 @@ pub fn nb_anfrage_key(malo_id: &str) -> String {
 /// Kap. 8.6, S. 127: `SG5` Marktlokation is listed on the 55013 alone), so the
 /// Referenz Vorgangsnummer is the only thing an answer ties to its Anmeldung.
 #[must_use]
-pub fn nb_vorgang_key(vorgangsnummer: &str) -> String {
-    format!("nb-eog-vorgang:{vorgangsnummer}")
+pub fn nb_vorgang_key(nb: &str, lf: &str, vorgangsnummer: &str) -> String {
+    crate::utilmd_transaction_key(EOG_ANMELDUNG_PID, nb, lf, vorgangsnummer)
 }
 
 /// Derive the outbound ANTWORT PID for the EoG Anmeldung.
@@ -268,6 +268,8 @@ pub enum EogEvent {
         /// Whether the Anschlussnutzer is a Haushaltskunde (CCI Z15/Z18),
         /// if known.
         haushaltskunde: Option<bool>,
+        /// Supply data repeated in the final Z89 notice after silence.
+        supply: AssignmentSupply,
         /// `SG4 IDE+24` Vorgangsnummer of the 55013 sent.
         vorgangsnummer: Option<String>,
     },
@@ -293,6 +295,11 @@ pub enum EogEvent {
     ZugeordnetOhneAntwort {
         /// The expired deadline.
         deadline_id: DeadlineId,
+    },
+    /// The NB's final 55013 establishes the assignment at the E/G (GPKE Teil 2 ch. 2.3.2.2, step 3).
+    AssignmentReceived {
+        /// UNH reference of the Z89 notice.
+        message_ref: MessageRef,
     },
     /// LF/E-G (responder): inbound PID 55013 Zuordnung received.
     AnmeldungErhalten {
@@ -356,6 +363,7 @@ impl EventPayload for EogEvent {
     fn event_type(&self) -> &'static str {
         match self {
             Self::Angemeldet { .. } => "EogAngemeldet",
+            Self::AssignmentReceived { .. } => "EogAssignmentReceived",
             Self::AntwortErhalten { .. } => "EogAntwortErhalten",
             Self::ZugeordnetOhneAntwort { .. } => "EogZugeordnetOhneAntwort",
             Self::AnmeldungErhalten { .. } => "EogAnmeldungErhalten",
@@ -377,6 +385,11 @@ impl EventPayload for EogEvent {
                 richtung: Richtung::Ausgang,
                 pid: Some(pruefidentifikator.as_u32()),
                 message_ref: None,
+            }),
+            Self::AssignmentReceived { message_ref } => Some(Verlauf {
+                richtung: Richtung::Eingang,
+                pid: Some(EOG_ANMELDUNG_PID),
+                message_ref: Some(message_ref.as_str().to_owned()),
             }),
             Self::AntwortErhalten { response_pid, .. } => Some(Verlauf {
                 richtung: Richtung::Eingang,
@@ -432,6 +445,15 @@ pub struct InformativerKundenname {
     pub teile: Vec<String>,
 }
 
+/// The original 55013's supply details restated in the NB's final Z89 notice.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct AssignmentSupply {
+    /// SG4 STS+7 supplement, ZW6 or ZW7.
+    supplement: String,
+    /// Master data as announced, retained independently of the current outbox representation.
+    master_data: serde_json::Value,
+}
+
 /// Business data captured when the process starts (either role).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct EogData {
@@ -454,6 +476,9 @@ pub struct EogData {
     /// number its answer restates in `SG6 RFF+TN`, on the NB's side the number
     /// that answer is matched by ([`nb_vorgang_key`]).
     pub vorgangsnummer: Option<String>,
+    /// The NB's frozen supply data for its final notice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supply: Option<AssignmentSupply>,
     /// `SG12 NAD+Z67` as the NB sent it (E/G side only).
     #[serde(default)]
     pub kunde_name: Option<InformativerKundenname>,
@@ -637,6 +662,19 @@ pub enum EogCommand {
         /// the E/G's answer names in `SG6 RFF+TN`. Drawn at the boundary.
         vorgangsnummer: String,
     },
+    /// LF: the NB assigns the location in its final 55013 (BGM+Z89 with the announcement's TN).
+    ReceiveAssignment {
+        /// Original SG4 IDE restated in the sole SG6 RFF+TN.
+        original: String,
+        /// Location and parties as addressed in the notice.
+        location_id: MaLo,
+        /// The NB issuing the notice.
+        sender: MarktpartnerCode,
+        /// The E/G receiving the notice.
+        receiver: MarktpartnerCode,
+        /// UNH reference of the Z89 notice.
+        message_ref: MessageRef,
+    },
     /// NB (initiator): the E/G's response (55014/55015) arrived.
     ReceiveAntwort {
         /// Response PID (55014 or 55015).
@@ -808,6 +846,7 @@ impl Workflow for GpkeEogWorkflow {
                 transaktionsgrund,
                 haushaltskunde,
                 vorgangsnummer,
+                supply,
             } => EogState::Angemeldet(EogData {
                 location_id: location_id.clone(),
                 sender: sender.clone(),
@@ -818,6 +857,7 @@ impl Workflow for GpkeEogWorkflow {
                 haushaltskunde: *haushaltskunde,
                 vorgangsnummer: vorgangsnummer.clone(),
                 kunde_name: None,
+                supply: Some(supply.clone()),
             }),
             EogEvent::AntwortErhalten {
                 accepted,
@@ -840,6 +880,17 @@ impl Workflow for GpkeEogWorkflow {
                                 .clone()
                                 .unwrap_or_else(|| "EoG Zuordnung abgelehnt".to_owned()),
                         }
+                    }
+                }
+                other => other,
+            },
+            EogEvent::AssignmentReceived { .. } => match state {
+                EogState::ValidationPassed(data) | EogState::AntwortGesendet { data, .. } => {
+                    EogState::Zugeordnet {
+                        data,
+                        versorgungsart: None,
+                        bilanzkreis: None,
+                        ohne_antwort: true,
                     }
                 }
                 other => other,
@@ -874,6 +925,7 @@ impl Workflow for GpkeEogWorkflow {
                 haushaltskunde: *haushaltskunde,
                 vorgangsnummer: vorgangsnummer.clone(),
                 kunde_name: kunde_name.clone(),
+                supply: None,
             }),
             EogEvent::ValidationPassed { .. } => match state {
                 EogState::Eingegangen(data) => EogState::ValidationPassed(data),
@@ -954,21 +1006,25 @@ impl Workflow for GpkeEogWorkflow {
 
                 // Outbound UTILMD 55013 — rendered by the makod EDIFACT
                 // renderer from its typed payload.
-                let utilmd = PendingOutbox::typed(
-                    receiver.as_str(),
-                    &UtilmdPayload {
-                        pid: pid.as_u32(),
-                        sender: sender.as_str().to_owned(),
-                        receiver: Some(receiver.as_str().to_owned()),
-                        malo: Some(location_id.as_str().to_owned()),
-                        process_date: Some(process_date.clone()),
-                        transaktionsgrund: Some(transaktionsgrund.clone()),
-                        transaktionsgrund_ergaenzung: Some(transaktionsgrund_ergaenzung),
-                        vorgangsnummer: Some(vorgangsnummer.clone()),
-                        stammdaten,
-                        ..UtilmdPayload::default()
-                    },
-                );
+                let supply = AssignmentSupply {
+                    supplement: transaktionsgrund_ergaenzung.clone(),
+                    master_data: serde_json::to_value(&stammdaten)
+                        .map_err(|e| WorkflowError::rejected(e.to_string()))?,
+                };
+                let notice = UtilmdPayload {
+                    pid: pid.as_u32(),
+                    sender: sender.as_str().to_owned(),
+                    receiver: Some(receiver.as_str().to_owned()),
+                    malo: Some(location_id.as_str().to_owned()),
+                    process_date: Some(process_date.clone()),
+                    transaktionsgrund: Some(transaktionsgrund.clone()),
+                    transaktionsgrund_ergaenzung: Some(transaktionsgrund_ergaenzung),
+                    vorgangsnummer: Some(vorgangsnummer.clone()),
+                    stammdaten,
+                    ..UtilmdPayload::default()
+                };
+                let utilmd = PendingOutbox::typed(receiver.as_str(), &notice);
+
                 // Notify observers (processd's read model, ERP) that the statutory fallback
                 // process has been initiated.
                 let initiated = PendingOutbox::new(
@@ -985,6 +1041,7 @@ impl Workflow for GpkeEogWorkflow {
                 );
 
                 let event = EogEvent::Angemeldet {
+                    supply,
                     location_id,
                     sender,
                     receiver,
@@ -1000,6 +1057,40 @@ impl Workflow for GpkeEogWorkflow {
                 ))
             }
 
+            EogCommand::ReceiveAssignment {
+                original,
+                sender,
+                receiver,
+                location_id,
+                message_ref,
+            } => {
+                let (EogState::ValidationPassed(data) | EogState::AntwortGesendet { data, .. }) =
+                    state
+                else {
+                    return Err(WorkflowError::invalid_state(
+                        "ValidationPassed | AntwortGesendet",
+                        state.label(),
+                    ));
+                };
+                if data.vorgangsnummer.as_deref() != Some(original.as_str())
+                    || original.is_empty()
+                    || data.sender != sender
+                    || data.receiver != receiver
+                    || data.location_id != location_id
+                {
+                    return Err(WorkflowError::rejected(
+                        "the final 55013 does not address the announcement",
+                    ));
+                }
+                let outbox = (!matches!(state, EogState::AntwortGesendet { accepted: true, .. }))
+                    .then(|| process_completed_outbox(data, None, None, true))
+                    .into_iter()
+                    .collect();
+                Ok(WorkflowOutput::with_outbox(
+                    vec![EogEvent::AssignmentReceived { message_ref }],
+                    outbox,
+                ))
+            }
             EogCommand::ReceiveAntwort {
                 response_pid,
                 accepted,
@@ -1300,10 +1391,32 @@ impl Workflow for GpkeEogWorkflow {
                 // Initiator: silence never blocks the statutory fallback —
                 // assign with the pre-deposited default Bilanzkreis
                 // (GPKE Teil 2 Kap. 2.3 SD Schritt 3).
-                EogState::Angemeldet(data) => Ok(WorkflowOutput::with_outbox(
-                    vec![EogEvent::ZugeordnetOhneAntwort { deadline_id }],
-                    vec![process_completed_outbox(data, None, None, true)],
-                )),
+                EogState::Angemeldet(data) => {
+                    let supply = data.supply.as_ref().ok_or_else(|| {
+                        WorkflowError::rejected("missing original E/G supply data")
+                    })?;
+                    let notice = UtilmdPayload {
+                        pid: EOG_ANMELDUNG_PID,
+                        sender: data.sender.as_str().to_owned(),
+                        receiver: Some(data.receiver.as_str().to_owned()),
+                        malo: Some(data.location_id.as_str().to_owned()),
+                        process_date: Some(data.process_date.clone()),
+                        transaktionsgrund: Some(data.transaktionsgrund.clone()),
+                        transaktionsgrund_ergaenzung: Some(supply.supplement.clone()),
+                        stammdaten: serde_json::from_value(supply.master_data.clone())
+                            .map_err(|e| WorkflowError::rejected(e.to_string()))?,
+                        document_code: Some("Z89".to_owned()),
+                        referenz_vorgangsnummer: data.vorgangsnummer.clone(),
+                        ..Default::default()
+                    };
+                    Ok(WorkflowOutput::with_outbox(
+                        vec![EogEvent::ZugeordnetOhneAntwort { deadline_id }],
+                        vec![
+                            process_completed_outbox(data, None, None, true),
+                            PendingOutbox::typed(data.receiver.as_str(), &notice),
+                        ],
+                    ))
+                }
                 _ => Ok(vec![EogEvent::DeadlineExpired { deadline_id, label }].into()),
             },
         }
@@ -1551,7 +1664,12 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(out.outbox.len(), 1);
+        assert_eq!(out.outbox.len(), 2);
+        assert_eq!(out.outbox[1].payload["document_code"], "Z89");
+        assert_eq!(
+            out.outbox[1].payload["referenz_vorgangsnummer"].as_str(),
+            state.data().unwrap().vorgangsnummer.as_deref()
+        );
         assert_eq!(out.outbox[0].message_type.as_ref(), "ProcessCompleted");
         // Classification defaults to Ersatzversorgung (ipso iure, §38 Abs. 1).
         assert_eq!(out.outbox[0].payload["eog_art"], "ERSATZVERSORGUNG");

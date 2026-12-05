@@ -1,33 +1,31 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Fehlgeschlagen",
-  "description": "The `data` of `de.mako.sperr.fehlgeschlagen`.",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "order_id": {
       "type": "string",
       "format": "uuid"
     },
     "external_ref": {
-      "description": "The executing system's own reference, where the order carries one.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "The executing system's own reference, where the order carries one."
     },
     "status": {
       "$ref": "#/$defs/OrderStatus"
     },
     "iftsta_code": {
-      "description": "`SG15 STS DE4405` — `Z13` gescheitert.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "`SG15 STS DE4405` — `Z13` gescheitert."
     },
     "iftsta_queued": {
-      "description": "Whether the outcome queued a field report to the original process in makod.",
-      "type": "boolean"
+      "type": "boolean",
+      "description": "Whether the outcome queued a field report to the original process in makod."
     },
     "detail": {
       "$ref": "#/$defs/FehlschlagDetail"
@@ -35,52 +33,56 @@
   },
   "required": [
     "order_id",
+    "external_ref",
     "status",
+    "iftsta_code",
     "iftsta_queued",
     "detail"
   ],
+  "description": "The `data` of `de.mako.sperr.fehlgeschlagen`.",
+  "title": "Fehlgeschlagen",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "OrderStatus": {
-      "description": "Where the order stands in this service.",
       "oneOf": [
         {
-          "description": "Waiting for the field team.",
           "type": "string",
-          "const": "pending"
+          "const": "pending",
+          "description": "Waiting for the field team."
         },
         {
-          "description": "Carried out — IFTSTA `DE4405 = Z14 erfolgreich`.",
           "type": "string",
-          "const": "executed"
+          "const": "executed",
+          "description": "Carried out — IFTSTA `DE4405 = Z14 erfolgreich`."
         },
         {
-          "description": "Attempted and not carried out — IFTSTA `DE4405 = Z13 gescheitert`.",
           "type": "string",
-          "const": "failed"
+          "const": "failed",
+          "description": "Attempted and not carried out — IFTSTA `DE4405 = Z13 gescheitert`."
         },
         {
-          "description": "Withdrawn before execution. No IFTSTA: nothing happened to report.",
           "type": "string",
-          "const": "cancelled"
+          "const": "cancelled",
+          "description": "Withdrawn before execution. No IFTSTA: nothing happened to report."
         }
-      ]
+      ],
+      "description": "Where the order stands in this service."
     },
     "FehlschlagDetail": {
-      "description": "What the field team reported on an order that was not carried out.",
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "reason": {
           "type": "string"
         },
         "pruefschritt_code": {
-          "description": "`SG15 STS DE9013` — the EBD Prüfschritt code.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "`SG15 STS DE9013` — the EBD Prüfschritt code."
         },
         "responsible": {
-          "description": "Whom the last visit is put down to, where the report said.",
           "anyOf": [
             {
               "$ref": "#/$defs/Responsible"
@@ -88,37 +90,41 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Whom the last visit is put down to, where the report said."
         }
       },
       "required": [
-        "reason"
-      ]
+        "reason",
+        "pruefschritt_code",
+        "responsible"
+      ],
+      "description": "What the field team reported on an order that was not carried out."
     },
     "Responsible": {
-      "description": "Whom an unsuccessful visit is put down to.\n\nThe Lieferant asks why a Sperrung did not happen, and „niemand angetroffen\"\nand „der Monteur kam nicht\" are different answers with different costs.",
       "oneOf": [
         {
-          "description": "The Anschlussnutzer: refused access, or prevented the work.",
           "type": "string",
-          "const": "customer"
+          "const": "customer",
+          "description": "The Anschlussnutzer: refused access, or prevented the work."
         },
         {
-          "description": "The firm or team sent to do the work: did not come, came unequipped.",
           "type": "string",
-          "const": "contractor"
+          "const": "contractor",
+          "description": "The firm or team sent to do the work: did not come, came unequipped."
         },
         {
-          "description": "The Netzbetreiber itself: a wrong address, a withdrawn or faulty order.",
           "type": "string",
-          "const": "operator"
+          "const": "operator",
+          "description": "The Netzbetreiber itself: a wrong address, a withdrawn or faulty order."
         },
         {
-          "description": "Nobody: nobody was there, the device could not be reached.",
           "type": "string",
-          "const": "nobody"
+          "const": "nobody",
+          "description": "Nobody: nobody was there, the device could not be reached."
         }
-      ]
+      ],
+      "description": "Whom an unsuccessful visit is put down to.\n\nThe Lieferant asks why a Sperrung did not happen, and „niemand angetroffen\"\nand „der Monteur kam nicht\" are different answers with different costs."
     }
   },
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.sperr.fehlgeschlagen.json"

@@ -327,7 +327,7 @@ pub use lf_anmeldung::{
     ANFRAGE_PIDS_LF, ANTWORT_PIDS_LF, GpkeLfAnmeldungWorkflow, LfAnmeldungCommand, LfAnmeldungData,
     LfAnmeldungEvent, LfAnmeldungState, NB_RESPONSE_WINDOW_LABEL, NEUANLAGE_ANTWORT_PIDS_LF,
     NEUANLAGE_PIDS_LF, NeuanlageAnmeldung, WORKFLOW_NAME as LF_ANMELDUNG_WORKFLOW_NAME,
-    neuanlage_vorgang_key,
+    utilmd_transaction_key,
 };
 pub use lf_antwort::{
     AntwortForm, AntwortMesslokation, LfAntwort, LfVorgangsdaten, ZugeordneterMsb, antwort_outbox,
@@ -385,10 +385,10 @@ pub use utilts::{
     UtiltsKonfigState, WORKFLOW_NAME as UTILTS_WORKFLOW_NAME,
 };
 pub use wechselprozesse::{
-    GPKE_PROCESS_RESPONSE_LABEL, GpkeSupplierChangeWorkflow, IFTSTA_PIDS as IFTSTA_VOLLZUGS_PIDS,
-    InitiatedData, InitiatedDetails, SupplierChangeCommand, SupplierChangeEvent,
-    SupplierChangeProjection, SupplierChangeRecord, SupplierChangeState, UTILMD_ANFRAGE_PIDS,
-    UTILMD_PIDS, WORKFLOW_NAME as SUPPLIER_CHANGE_WORKFLOW_NAME,
+    GPKE_PROCESS_RESPONSE_LABEL, GpkeSupplierChangeWorkflow, InitiatedData, InitiatedDetails,
+    SupplierChangeCommand, SupplierChangeEvent, SupplierChangeProjection, SupplierChangeRecord,
+    SupplierChangeState, UTILMD_ANFRAGE_PIDS, UTILMD_PIDS,
+    WORKFLOW_NAME as SUPPLIER_CHANGE_WORKFLOW_NAME,
 };
 pub use zuordnungsmeldung::{
     AUFHEBUNG_PID, BEENDIGUNG_PID, GpkeZuordnungsmeldungWorkflow, INFORMATION_PID,
@@ -577,12 +577,31 @@ impl mako_engine::builder::EngineModule for GpkeModule {
             for &pid in konfiguration_aenderung::ORDRSP_EMPFANG_MSB_PIDS {
                 router.register(pid, konfiguration_aenderung::WORKFLOW_NAME);
             }
+            // The MSB also receives 19123 on its definition complaint and 21043 on its configuration order.
+            for pid in [19_123, 21_043] {
+                router.register(pid, konfiguration_aenderung::WORKFLOW_NAME);
+            }
             // The Einrichtung der Konfigurationen 17134 (NB an MSB) / 17135
             // (MSB an MSB), ORDERS AHB 1.1b Kap. 4.17 — received on the same
             // workflow's receiving side.
             for &pid in konfiguration_aenderung::ORDERS_EINRICHTUNG_PIDS {
                 router.register(pid, konfiguration_aenderung::WORKFLOW_NAME);
             }
+        }
+
+        // ORDERS/ORDRSP AHB 1.1b ch. 4.8 and MSCONS AHB 3.2 ch. 6.1/7.1.
+        if roles.contains(Marktrolle::Msb)
+            || roles.contains(Marktrolle::Nmsb)
+            || roles.contains(Marktrolle::Amsb)
+        {
+            router.register(19114, datenabruf::WORKFLOW_NAME);
+            for pid in [13017, 13018, 13019] {
+                router.register(pid, messwerte::WORKFLOW_NAME);
+            }
+        }
+        if roles.contains(Marktrolle::Uenb) {
+            router.register(19114, datenabruf::WORKFLOW_NAME);
+            router.register(13025, messwerte::WORKFLOW_NAME);
         }
 
         // Everything below is the LF's and the NB's. A deployment that is only
@@ -658,7 +677,7 @@ impl mako_engine::builder::EngineModule for GpkeModule {
         // Rückmeldung PIDs (resume a change we initiated) route here.
         // 55557/55559 (MSB-Abrechnungsdaten der MaLo) belong here too — they
         // are „Stammdatenänderung vom MSB (verantwortlich) ausgehend"
-        // Prozessschritte 1/2. 21047 (Bearbeitungsstand) stays on the IFTSTA route.
+        // Prozessschritte 1/2. The NB sends 21047 from the addressed clearing transaction.
         for &(aenderung_pid, rueckmeldung_pid, _) in stammdatenaenderung::STAMMDATEN_PAIRS {
             router.register(aenderung_pid, stammdatenaenderung::WORKFLOW_NAME);
             if stammdatenaenderung::is_rueckmeldung_pid(rueckmeldung_pid) {
@@ -743,20 +762,7 @@ impl mako_engine::builder::EngineModule for GpkeModule {
             router.register(pid, "gpke-abrechnung");
         }
 
-        // COMDIS 29001 — inbound Ablehnung REMADV (invoicer rejects payer's REMADV).
-        //
-        // After the payer sends a REMADV, the invoicer (NB/MSB) may reject it
-        // via COMDIS 29001. This is a different PID from APERAK 29001 (which is
-        // an outbound Verarbeitbarkeitsfehler acknowledgement). COMDIS 29001 is
-        // inbound from the invoicer and belongs to the billing cycle.
-        //
-        // Source: COMDIS AHB 1.0, GPKE Teil 2/Teil 3, BK6-24-174.
-        //
-        // Registered **Sparte-qualified** as well: 29001 also carries the GaBi
-        // Gas „Ablehnung REMADV", and the Sparte-agnostic table is last-wins, so
-        // a dual-fuel deployment would otherwise route a Strom COMDIS to the Gas
-        // workflow. The recipient MP-ID (UNB DE 0010) decides — every `[[party]]`
-        // covers exactly one Sparte (Allgemeine Festlegungen Kap. 2.13).
+        // An addressed invoice selects its payer workflow (COMDIS AHB 1.0h ch. 9, p. 6).
         router.register(GPKE_COMDIS_ABLEHNUNG_PID.as_u32(), "gpke-abrechnung");
         router.register_with_sparte(
             GPKE_COMDIS_ABLEHNUNG_PID.as_u32(),
@@ -777,15 +783,6 @@ impl mako_engine::builder::EngineModule for GpkeModule {
         // them and never receives them, so they route to the LF's process.
         for &pid in NEUANLAGE_ANTWORT_PIDS_LF {
             router.register(pid, lf_anmeldung::WORKFLOW_NAME);
-        }
-
-        // IFTSTA GPKE Vollzugsmeldungen (PIDs 21024–21028, 21033).
-        //
-        // PIDs 21024–21028 are "GPKE / Vollzugsmeldung" per the IFTSTA AHB.
-        // PID 21033 is „Ablehnung der Anfrage" (GPKE Teil 3, Bestellung einer Konfiguration).
-        // PID 21039 (Auftragsstatus Sperren) is registered to `gpke-sperrung-lf` above.
-        for &pid in wechselprozesse::IFTSTA_PIDS {
-            router.register(pid, "gpke-supplier-change");
         }
 
         // MSCONS data delivery PIDs (NB/MSB → LF, GPKE Teil 2/4, WiM Strom Teil 2).
@@ -864,6 +861,11 @@ impl mako_engine::builder::EngineModule for GpkeModule {
         for &pid in datenabruf::ORDRSP_ABLEHNUNG_PIDS {
             router.register(pid, datenabruf::WORKFLOW_NAME);
         }
+        router.register_with_sparte(
+            19102,
+            mako_engine::types::Sparte::Strom,
+            datenabruf::WORKFLOW_NAME,
+        );
 
         // ORDERS AHB 1.1b ch. 4.1.1.1, pp. 8–9; UTILMD AHB Strom 2.2 ch. 9.5, p. 599.
         if roles.contains(Marktrolle::Nb) {
@@ -884,7 +886,7 @@ impl mako_engine::builder::EngineModule for GpkeModule {
 
         // GPKE Allokationsliste — LF requests allocation lists (MMM Strom/Gas).
         //
-        // LF sends ORDERS 17110/17114, NB rejects with ORDRSP 19110/19115.
+        // The LF requests 17110 from the GNB. The NB requests 17114 from the ÜNB.
         // Positive response comes via MSCONS (13013/13014) — MMM Strom/Gas PIDs,
         // NOT GeLi Gas. Routed here per the BDEW/VKU/bne/GEODE AWH „Prozesse
         // Mehr-/Mindermengen Strom Gas" V2.1 (18.03.2025); the MMM processes
@@ -904,8 +906,6 @@ impl mako_engine::builder::EngineModule for GpkeModule {
             router.register(pid, allokationsliste::WORKFLOW_NAME);
         }
 
-        // EnFG IFTSTA PIDs (21045, 21047) and Rückmeldung (21035) are included
-        // in wechselprozesse::IFTSTA_PIDS and registered above under gpke-supplier-change.
         // IFTSTA Konfigurationsbestellungsantworten (21043, 21044) are registered above
         // under gpke-konfiguration-aenderung.
         // PID 21042 (WiM / Umsetzungsstatus, "Bestellung (WiM)", MSB → ESA;
@@ -934,7 +934,7 @@ impl mako_engine::builder::EngineModule for GpkeModule {
             },
             ProfileRequirement {
                 message_type: "IFTSTA",
-                label: "IFTSTA Vollzugsmeldung (GPKE 21033) + Auftragsstatus Sperren (21039)",
+                label: "IFTSTA Auftragsstatus Sperren (21039)",
             },
             ProfileRequirement {
                 message_type: "ORDRSP",
@@ -962,7 +962,7 @@ impl mako_engine::builder::EngineModule for GpkeModule {
             },
             ProfileRequirement {
                 message_type: "IFTSTA",
-                label: "IFTSTA Vollzugsmeldung/Statusmeldung (GPKE 21024-21028, 21033, 21035, 21045, 21047) + Auftragsstatus Sperren (21039) + Konfiguration (21043, 21044)",
+                label: "IFTSTA Konfiguration (21043, 21044)",
             },
         ]
     }
@@ -984,7 +984,6 @@ impl mako_engine::builder::EngineModule for GpkeModule {
             ("GPKE_REMADV_PIDS", GPKE_REMADV_PIDS),
             ("ANTWORT_PIDS_LF", ANTWORT_PIDS_LF),
             ("NEUANLAGE_ANTWORT_PIDS_LF", NEUANLAGE_ANTWORT_PIDS_LF),
-            ("wechselprozesse::IFTSTA_PIDS", wechselprozesse::IFTSTA_PIDS),
             ("NEUANLAGE_PIDS", NEUANLAGE_PIDS),
             ("LF_ABMELDUNG_PIDS", LF_ABMELDUNG_PIDS),
             ("BEENDIGUNG_ZUORDNUNG_PIDS", BEENDIGUNG_ZUORDNUNG_PIDS),

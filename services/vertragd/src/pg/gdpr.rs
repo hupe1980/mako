@@ -10,6 +10,7 @@ use super::{
 };
 
 #[derive(Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub(crate) struct PartyErased {
     #[schemars(extend("const" = "erasure@1"))]
     profile: &'static str,
@@ -22,6 +23,7 @@ pub(crate) struct PartyErased {
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 struct PartyReference {
     #[schemars(extend("const" = "party"))]
     kind: &'static str,

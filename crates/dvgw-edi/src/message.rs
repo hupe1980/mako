@@ -47,7 +47,7 @@ pub struct DvgwMessage {
     /// on; for SSQNOT the Abrechnungszeitraum of the Mehr-/Mindermenge.
     pub validity_period: Option<DvgwPeriod>,
     /// `SG1 DTM+9` — Bearbeitungs-/Verarbeitungsdatum of the original
-    /// nomination a re-nomination corrects (NOMINT, beside `RFF+AGO`).
+    /// nomination on a 70034 forwarded between network operators.
     pub original_nomination_datetime: Option<OffsetDateTime>,
     /// Header `RFF` segments in wire order.
     pub references: Vec<Reference>,
@@ -96,13 +96,45 @@ impl DvgwMessage {
         self.reference(rff::CLEARINGNUMMER)
     }
 
-    /// `RFF+AGO` — the NOMINT reference to the nomination this one corrects.
-    ///
-    /// This is the correlation key for a re-nomination chain. `RFF+Z13` is the
-    /// Prüfidentifikator and correlates nothing.
+    /// BGM of the original nomination on a 70034 forwarded between network operators.
     #[must_use]
     pub fn original_nomination_ref(&self) -> Option<&str> {
         self.reference(rff::ORIGINAL_NOMINIERUNG)
+    }
+
+    /// The 70034 SG1 original and its processing time (NOMINT 4.6 ch. 3.2 pp. 13–14 and ch. 4 p. 26).
+    #[must_use]
+    pub fn forwarded_original(&self) -> Option<(&str, OffsetDateTime)> {
+        if self.document != DvgwDocument::NominierungsweitergabeNetzbetreiber {
+            return None;
+        }
+        let header = &self.segments[..self.segments.iter().position(|s| s.tag == "NAD")?];
+        let mut refs = self
+            .segments
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.tag == "RFF" && s.component_str(0, 0) == Some("AGO"));
+        let (index, reference) = refs.next()?;
+        let time = header.get(index + 1)?;
+        let times = self
+            .segments
+            .iter()
+            .filter(|s| s.tag == "DTM" && s.component_str(0, 0) == Some("9"))
+            .count();
+        if refs.next().is_some()
+            || times != 1
+            || time.tag != "DTM"
+            || time.component_str(0, 0) != Some("9")
+            || time.component_str(0, 2) != Some("203")
+        {
+            return None;
+        }
+        Some((
+            reference
+                .component_str(0, 1)
+                .filter(|v| !v.trim().is_empty())?,
+            self.original_nomination_datetime?,
+        ))
     }
 
     /// Every quantity in the message, flattened across positions and locations.

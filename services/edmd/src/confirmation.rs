@@ -56,18 +56,22 @@ pub async fn mark_overdue_confirmations(
     if newly_overdue > 0 {
         // One aggregate event per sweep — the endpoint lists the details.
         // Tenant-wide aggregate: no per-object business subject.
-        let event = mako_service::CloudEvent::new(
+        let event = mako_service::CloudEvent::typed(
             mako_service::source("edmd", tenant),
-            mako_events::messwert::READING_CONFIRMATION_OVERDUE,
             String::new(),
-            serde_json::json!({
-                "tenant": tenant,
-                "newly_overdue": newly_overdue,
-                "deadline_weeks": deadline_weeks,
-                "rechtsgrundlage": "§ 60 Abs. 1 MsbG (Aufbereitung und Übermittlung an die berechtigten Stellen)",
-                "hinweis": "GET /api/v1/confirmations?status=UEBERFAELLIG listet die offenen Intervalle",
-            }),
+            &crate::events::ConfirmationOverdue {
+                tenant: tenant.to_string(),
+                newly_overdue,
+                deadline_weeks,
+                rechtsgrundlage:
+                    ("§ 60 Abs. 1 MsbG (Aufbereitung und Übermittlung an die berechtigten Stellen)")
+                        .to_string(),
+                hinweis:
+                    ("GET /api/v1/confirmations?status=UEBERFAELLIG listet die offenen Intervalle")
+                        .to_string(),
+            },
         )
+        .map_err(|e| sqlx::Error::Encode(Box::new(e)))?
         .without_subject()
         .with_partition_key(tenant)
         .extension("tenantid", tenant.to_owned());

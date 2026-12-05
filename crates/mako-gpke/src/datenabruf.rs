@@ -93,18 +93,33 @@ pub enum DatenabrufEvent {
         /// Message reference of the sent ORDERS.
         message_ref: MessageRef,
     },
+    /// The LF issued a reviewed order for metered values.
+    ReadingOrderIssued(mako_engine::types::ReadingOrder),
+    /// Issued 17113 ORDERS, including the original MSCONS and disputed positions.
+    ReadingComplaintIssued {
+        /// Address and period of the reviewed ORDERS.
+        order: mako_engine::types::ReadingOrder,
+        /// Disputed registers.
+        complaint: ReadingComplaint,
+    },
+    /// Values received on the addressed order and queued for metering.
+    ReadingsDelivered {
+        /// MSCONS Prüfidentifikator.
+        pid: u32,
+        /// MSCONS BGM.
+        document: String,
+        /// The metering data handed to the ERP.
+        delivery: serde_json::Value,
+    },
     /// The MSB rejected the data request (ORDRSP 19007/19102/19114).
     AnfrageAbgelehnt {
+        /// Verified SG2 AJT verdict.
+        answer: Option<mako_engine::envelope::Antwortcode>,
         /// ORDRSP Prüfidentifikator.
         ordrsp_pid: Pruefidentifikator,
         /// Rejection reason from the ORDRSP.
         reason: Option<String>,
         /// Message reference of the inbound ORDRSP.
-        message_ref: MessageRef,
-    },
-    /// Data delivered via MSCONS (informational event; actual data in messwerte workflow).
-    DatenGeliefert {
-        /// Message reference of the triggering MSCONS notification.
         message_ref: MessageRef,
     },
     /// Deadline expired before the response arrived.
@@ -119,16 +134,32 @@ pub enum DatenabrufEvent {
 impl EventPayload for DatenabrufEvent {
     fn event_type(&self) -> &'static str {
         match self {
+            Self::ReadingComplaintIssued { .. } => "DatenabrufReadingComplaintIssued",
+            Self::ReadingOrderIssued(_) => "DatenabrufReadingOrderIssued",
+            Self::ReadingsDelivered { .. } => "DatenabrufReadingsDelivered",
             Self::AnfrageGesendet { .. } => "DatenabrufAnfrageGesendet",
             Self::AnfrageAbgelehnt { .. } => "DatenabrufAnfrageAbgelehnt",
-            Self::DatenGeliefert { .. } => "DatenabrufDatenGeliefert",
             Self::DeadlineExpired { .. } => "DatenabrufDeadlineExpired",
         }
     }
 
-    /// `DatenGeliefert` is the inbound MSCONS; it carries no PID.
     fn verlauf(&self) -> Option<Verlauf> {
         match self {
+            Self::ReadingComplaintIssued { order, .. } => Some(Verlauf {
+                richtung: Richtung::Ausgang,
+                pid: Some(17113),
+                message_ref: Some(order.document.clone()),
+            }),
+            Self::ReadingOrderIssued(order) => Some(Verlauf {
+                richtung: Richtung::Ausgang,
+                pid: Some(17102),
+                message_ref: Some(order.document.clone()),
+            }),
+            Self::ReadingsDelivered { pid, document, .. } => Some(Verlauf {
+                richtung: Richtung::Eingang,
+                pid: Some(*pid),
+                message_ref: Some(document.clone()),
+            }),
             Self::AnfrageGesendet {
                 orders_pid,
                 message_ref,
@@ -147,12 +178,13 @@ impl EventPayload for DatenabrufEvent {
                 pid: Some(ordrsp_pid.as_u32()),
                 message_ref: Some(message_ref.as_str().to_owned()),
             }),
-            Self::DatenGeliefert { message_ref } => Some(Verlauf {
-                richtung: Richtung::Eingang,
-                pid: None,
-                message_ref: Some(message_ref.as_str().to_owned()),
-            }),
             Self::DeadlineExpired { .. } => None,
+        }
+    }
+    fn antwort(&self) -> Option<mako_engine::envelope::Antwortcode> {
+        match self {
+            Self::AnfrageAbgelehnt { answer, .. } => answer.clone(),
+            _ => None,
         }
     }
 }
@@ -162,6 +194,11 @@ impl EventPayload for DatenabrufEvent {
 /// Data captured when the ORDERS request is sent.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AnfrageData {
+    /// Address and period of a reviewed reading order.
+    pub reading: Option<mako_engine::types::ReadingOrder>,
+    /// Positions and original MSCONS of an issued complaint.
+    #[serde(default)]
+    pub complaint: Option<ReadingComplaint>,
     /// ORDERS PID sent.
     pub orders_pid: Pruefidentifikator,
     /// Recipient GLN.
@@ -170,6 +207,50 @@ pub struct AnfrageData {
     pub malo: Option<MaLo>,
     /// Message reference.
     pub message_ref: MessageRef,
+}
+
+/// Original MSCONS and SG29 positions of a 17113 Reklamation (ORDERS AHB 1.1b ch. 4.8 pp. 70–74).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ReadingComplaint {
+    /// SG1 ACW when a previously received value is disputed.
+    pub original: Option<String>,
+    /// SG29 OBIS, period and complaint reason per position.
+    pub positions: Vec<ComplaintPosition>,
+    /// The S-code list for the original requester on ORDRSP 19114.
+    pub rejection_list: String,
+}
+
+/// One disputed register and its period, including the point-in-time form of a Zählerstand.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ComplaintPosition {
+    /// SG29 PIA DE7140.
+    pub obis: String,
+    /// FTX Z04/Z05 (high/low) or Z06 (missing).
+    pub reason: String,
+    /// SG29 DTM+163 or DTM+7.
+    #[serde(with = "time::serde::rfc3339")]
+    pub from: time::OffsetDateTime,
+    /// SG29 DTM+164 or the same DTM+7 instant.
+    #[serde(with = "time::serde::rfc3339")]
+    pub until: time::OffsetDateTime,
+}
+
+impl ReadingComplaint {
+    fn includes(&self, obis: Option<&str>, start: &str, end: &str) -> bool {
+        let instant = |v: &str| {
+            time::OffsetDateTime::parse(v, &time::format_description::well_known::Rfc3339).ok()
+        };
+        instant(start)
+            .zip(instant(end))
+            .is_some_and(|(start, end)| {
+                self.positions.iter().any(|p| {
+                    Some(p.obis.as_str()) == obis
+                        && p.from <= start
+                        && start <= end
+                        && end <= p.until
+                })
+            })
+    }
 }
 
 /// Current state of a GPKE Datenabruf process stream.
@@ -190,6 +271,8 @@ pub enum DatenabrufState {
     AnfrageGesendet(AnfrageData),
     /// The MSB rejected the request (ORDRSP 19007/19102/19114).
     Abgelehnt {
+        /// Verified SG2 AJT verdict.
+        answer: Option<mako_engine::envelope::Antwortcode>,
         /// Original request.
         anfrage: AnfrageData,
         /// Rejection ORDRSP PID.
@@ -266,18 +349,37 @@ pub enum DatenabrufCommand {
         /// Antwortfrist counts from ([`mako_fristen::antwort::antwort_deadline`]).
         gesendet_am: time::OffsetDateTime,
     },
+    /// Queue a reviewed reading request 17102 or complaint 17113.
+    IssueReadings {
+        /// Positions and original MSCONS when the ORDERS is a 17113.
+        complaint: Option<ReadingComplaint>,
+        /// Wire identity, product and period.
+        order: mako_engine::types::ReadingOrder,
+        /// Complete reviewed message.
+        message: String,
+        /// Transmission instant for the answer window.
+        sent_at: time::OffsetDateTime,
+    },
+    /// Verify the addressed MSCONS and record its metering payload.
+    ReceiveReadings {
+        /// SG1 RFF+AGI.
+        original: String,
+        /// NAD+MR of the MSCONS.
+        recipient: String,
+        /// BGM of the MSCONS.
+        document: String,
+        /// Decoded readings and their profile verdict.
+        values: Box<crate::MesswerteLieferungCommand>,
+    },
     /// Inbound ORDRSP rejection received.
     ReceiveAblehnung {
         /// ORDRSP Prüfidentifikator (19007/19102/19114).
         ordrsp_pid: Pruefidentifikator,
+        /// Original product and requester-specific S-list on a 19114.
+        complaint_answer: Option<(String, mako_engine::envelope::Antwortcode)>,
         /// Rejection reason.
         reason: Option<String>,
         /// Message reference.
-        message_ref: MessageRef,
-    },
-    /// MSCONS data arrived (positive response via messwerte workflow).
-    NotifyDatenGeliefert {
-        /// Message reference of the MSCONS trigger.
         message_ref: MessageRef,
     },
     /// Deadline expired.
@@ -349,28 +451,56 @@ impl Workflow for GpkeDatenabrufWorkflow {
             other => other,
         };
         match event {
+            DatenabrufEvent::ReadingComplaintIssued { order, .. }
+            | DatenabrufEvent::ReadingOrderIssued(order) => {
+                let complaint =
+                    if let DatenabrufEvent::ReadingComplaintIssued { complaint, .. } = event {
+                        Some(complaint.clone())
+                    } else {
+                        None
+                    };
+                DatenabrufState::AnfrageGesendet(AnfrageData {
+                    orders_pid: if complaint.is_some() {
+                        Pruefidentifikator::const_new(17113)
+                    } else {
+                        Pruefidentifikator::const_new(17102)
+                    },
+                    complaint,
+                    reading: Some(order.clone()),
+                    recipient: MarktpartnerCode::new(order.operator.as_str()),
+                    malo: (!order.point.starts_with("config:"))
+                        .then(|| MaLo::new(order.point.as_str())),
+                    message_ref: MessageRef::new(order.document.as_str()),
+                })
+            }
             DatenabrufEvent::AnfrageGesendet {
                 orders_pid,
                 recipient,
                 malo,
                 message_ref,
             } => DatenabrufState::AnfrageGesendet(AnfrageData {
+                reading: None,
+                complaint: None,
                 orders_pid: *orders_pid,
                 recipient: recipient.clone(),
                 malo: malo.clone(),
                 message_ref: message_ref.clone(),
             }),
             DatenabrufEvent::AnfrageAbgelehnt {
-                ordrsp_pid, reason, ..
+                ordrsp_pid,
+                reason,
+                answer,
+                ..
             } => match state {
                 DatenabrufState::AnfrageGesendet(anfrage) => DatenabrufState::Abgelehnt {
+                    answer: answer.clone(),
                     anfrage,
                     ordrsp_pid: *ordrsp_pid,
                     reason: reason.clone(),
                 },
                 other => other,
             },
-            DatenabrufEvent::DatenGeliefert { .. } => match state {
+            DatenabrufEvent::ReadingsDelivered { .. } => match state {
                 DatenabrufState::AnfrageGesendet(anfrage) => {
                     DatenabrufState::DatenErhalten { anfrage }
                 }
@@ -395,6 +525,107 @@ impl Workflow for GpkeDatenabrufWorkflow {
         let lapsed = state;
         let state = state.offen();
         match command {
+            DatenabrufCommand::IssueReadings {
+                complaint,
+                order,
+                message,
+                sent_at,
+            } => {
+                if !matches!(state, DatenabrufState::New)
+                    || !matches!(order.reply_pid, 13016..=13019 | 13025)
+                {
+                    return Err(WorkflowError::rejected("invalid electricity reading order"));
+                }
+                let wire = mako_engine::payload::ReviewedOrderPayload(
+                    mako_engine::payload::InvoicPayload {
+                        sender: order.requester.clone(),
+                        receiver: order.operator.clone(),
+                        nachricht: message,
+                    },
+                );
+                let send = PendingOutbox::typed(&order.operator, &wire);
+                let pid = if complaint.is_some() { 17113 } else { 17102 };
+                let deadlines = antwortfrist(pid, sent_at)
+                    .map(|d| PendingDeadline::new(ANTWORT_WINDOW_LABEL, d))
+                    .into_iter()
+                    .collect();
+                Ok(WorkflowOutput::with_outbox_and_deadlines(
+                    vec![match complaint {
+                        Some(complaint) => {
+                            DatenabrufEvent::ReadingComplaintIssued { order, complaint }
+                        }
+                        None => DatenabrufEvent::ReadingOrderIssued(order),
+                    }],
+                    vec![send],
+                    deadlines,
+                ))
+            }
+            DatenabrufCommand::ReceiveReadings {
+                original,
+                document,
+                recipient,
+                values,
+            } => {
+                let anfrage = match state {
+                    DatenabrufState::AnfrageGesendet(a)
+                    | DatenabrufState::DatenErhalten { anfrage: a } => a,
+                    _ => return Err(WorkflowError::rejected("no issued reading request")),
+                };
+                let crate::MesswerteLieferungCommand::ReceiveMscons {
+                    pid,
+                    location_id,
+                    sender,
+                    message_ref,
+                    reads,
+                    zaehlerstaende,
+                    document_date,
+                    validation_passed,
+                    ..
+                } = *values;
+                if anfrage.complaint.as_ref().is_some_and(|c| {
+                    reads
+                        .iter()
+                        .any(|r| !c.includes(r.obis_code.as_deref(), &r.dtm_from, &r.dtm_to))
+                        || zaehlerstaende
+                            .iter()
+                            .any(|r| !c.includes(r.obis_code.as_deref(), &r.at, &r.at))
+                }) || !validation_passed
+                    || !anfrage.reading.as_ref().is_some_and(|o| {
+                        o.document == original
+                            && o.operator == sender.as_str()
+                            && o.requester == recipient
+                            && o.point == location_id.as_str()
+                            && (o.reply_pid == pid.as_u32()
+                                || anfrage.complaint.is_some()
+                                    && o.reply_pid == 13019
+                                    && pid.as_u32() == 13016)
+                            && o.includes(&reads, &zaehlerstaende)
+                    })
+                {
+                    return Err(WorkflowError::rejected(
+                        "MSCONS does not match the issued reading order",
+                    ));
+                }
+                let delivery = mako_engine::types::metering_delivery_payload(
+                    pid,
+                    &sender,
+                    &location_id,
+                    &message_ref,
+                    &reads,
+                    &zaehlerstaende,
+                    None,
+                    &document_date,
+                );
+                let out = PendingOutbox::new("ProcessCompleted", "", delivery.clone());
+                Ok(WorkflowOutput::with_outbox(
+                    vec![DatenabrufEvent::ReadingsDelivered {
+                        pid: pid.as_u32(),
+                        document,
+                        delivery,
+                    }],
+                    vec![out],
+                ))
+            }
             DatenabrufCommand::SendAnfrage {
                 orders_pid,
                 recipient,
@@ -406,9 +637,9 @@ impl Workflow for GpkeDatenabrufWorkflow {
                 if !matches!(state, DatenabrufState::New) {
                     return Err(WorkflowError::invalid_state("New", state.label()));
                 }
-                if !ORDERS_ANFRAGE_PIDS.contains(&orders_pid.as_u32()) {
+                if orders_pid.as_u32() != 17004 {
                     return Err(WorkflowError::rejected(format!(
-                        "not a valid Datenabruf ORDERS PID: {orders_pid}",
+                        "the 17004 writer cannot issue ORDERS {orders_pid}",
                     )));
                 }
                 let event = DatenabrufEvent::AnfrageGesendet {
@@ -445,37 +676,57 @@ impl Workflow for GpkeDatenabrufWorkflow {
             }
 
             DatenabrufCommand::ReceiveAblehnung {
+                complaint_answer,
                 ordrsp_pid,
                 reason,
                 message_ref,
             } => {
                 if state.is_terminal() {
+                    if ordrsp_pid.as_u32() == 19114 {
+                        return Err(WorkflowError::rejected("the complaint is already settled"));
+                    }
                     return Ok(WorkflowOutput::events(vec![]));
                 }
-                if !matches!(state, DatenabrufState::AnfrageGesendet(_)) {
+                let DatenabrufState::AnfrageGesendet(request) = state else {
                     return Err(WorkflowError::invalid_state(
                         "AnfrageGesendet",
                         state.label(),
                     ));
-                }
-                if !ORDRSP_ABLEHNUNG_PIDS.contains(&ordrsp_pid.as_u32()) {
+                };
+                if !matches!(
+                    (request.orders_pid.as_u32(), ordrsp_pid.as_u32()),
+                    (17004, 19007) | (17102, 19102) | (17113, 19114)
+                ) {
                     return Err(WorkflowError::rejected(format!(
-                        "not a valid Datenabruf ORDRSP rejection PID: {ordrsp_pid}",
+                        "ORDRSP {ordrsp_pid} does not answer this request"
                     )));
                 }
+                if ordrsp_pid.as_u32() == 19114 {
+                    let matched = request
+                        .reading
+                        .as_ref()
+                        .zip(request.complaint.as_ref())
+                        .zip(complaint_answer.as_ref())
+                        .is_some_and(|((order, complaint), (product, answer))| {
+                            answer.codeliste.as_deref() == Some(complaint.rejection_list.as_str())
+                                && matches!(
+                                    (order.reply_pid, product.as_str()),
+                                    (13018 | 13025, "Z11") | (13017, "Z12") | (13019, "Z35")
+                                )
+                        });
+                    if !matched {
+                        return Err(WorkflowError::rejected(
+                            "the rejection does not match the complaint product and requester",
+                        ));
+                    }
+                }
                 Ok(vec![DatenabrufEvent::AnfrageAbgelehnt {
+                    answer: complaint_answer.map(|(_, answer)| answer),
                     ordrsp_pid,
                     reason,
                     message_ref,
                 }]
                 .into())
-            }
-
-            DatenabrufCommand::NotifyDatenGeliefert { message_ref } => {
-                if !matches!(state, DatenabrufState::AnfrageGesendet(_)) {
-                    return Ok(WorkflowOutput::events(vec![])); // idempotent
-                }
-                Ok(vec![DatenabrufEvent::DatenGeliefert { message_ref }].into())
             }
 
             DatenabrufCommand::TimeoutExpired { deadline_id, label } => {
@@ -493,6 +744,22 @@ mod tests {
     use super::*;
 
     fn anfrage(pid: u32, gesendet_am: time::OffsetDateTime) -> DatenabrufCommand {
+        if pid == 17102 {
+            return DatenabrufCommand::IssueReadings {
+                complaint: None,
+                order: mako_engine::types::ReadingOrder {
+                    document: "ORDERS-1".into(),
+                    requester: "9900357000004".into(),
+                    operator: "9900555000005".into(),
+                    point: "DE00056266802AO6G56M11SN51G21M24S".into(),
+                    reply_pid: 13018,
+                    from: gesendet_am,
+                    until: gesendet_am + time::Duration::minutes(15),
+                },
+                message: "reviewed 17102".into(),
+                sent_at: gesendet_am,
+            };
+        }
         DatenabrufCommand::SendAnfrage {
             orders_pid: Pruefidentifikator::new(pid).expect("valid PID"),
             recipient: MarktpartnerCode::new("9900000000003"),
@@ -541,6 +808,7 @@ mod tests {
         let out = GpkeDatenabrufWorkflow::handle(
             &state,
             DatenabrufCommand::ReceiveAblehnung {
+                complaint_answer: None,
                 ordrsp_pid: Pruefidentifikator::new(19_007).expect("valid PID"),
                 reason: None,
                 message_ref: MessageRef::new("ORDRSP-19007"),
@@ -569,6 +837,7 @@ mod tests {
             })
         );
         let abgelehnt = DatenabrufEvent::AnfrageAbgelehnt {
+            answer: None,
             ordrsp_pid: Pruefidentifikator::new(19_102).expect("valid PID"),
             reason: None,
             message_ref: MessageRef::new("ORDRSP-1"),
@@ -579,17 +848,6 @@ mod tests {
                 richtung: Richtung::Eingang,
                 pid: Some(19_102),
                 message_ref: Some("ORDRSP-1".to_owned()),
-            })
-        );
-        let geliefert = DatenabrufEvent::DatenGeliefert {
-            message_ref: MessageRef::new("MSCONS-1"),
-        };
-        assert_eq!(
-            geliefert.verlauf(),
-            Some(Verlauf {
-                richtung: Richtung::Eingang,
-                pid: None,
-                message_ref: Some("MSCONS-1".to_owned()),
             })
         );
         let expired = DatenabrufEvent::DeadlineExpired {

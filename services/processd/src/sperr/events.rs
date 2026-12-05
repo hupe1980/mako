@@ -86,6 +86,7 @@ impl Einsatz {
 
 /// The `data` of `de.mako.sperr.auftrag.eingegangen`.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct AuftragEingegangen {
     #[schemars(extend("format" = "uuid"))]
     pub order_id: String,
@@ -127,6 +128,7 @@ pub fn auftrag_eingegangen(tenant: &str, id: Uuid, req: &CreateOrderRequest) -> 
 
 /// The `data` of `de.mako.sperr.auftrag.faellig`.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct AuftragFaellig {
     #[schemars(extend("format" = "uuid"))]
     pub order_id: String,
@@ -170,6 +172,7 @@ pub fn auftrag_faellig(tenant: &str, order: &crate::sperr::pg::DueOrder) -> Clou
 
 /// The `data` of `de.mako.sperr.versuch.gescheitert`.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct VersuchGescheitert {
     #[schemars(extend("format" = "uuid"))]
     pub order_id: String,
@@ -219,6 +222,7 @@ pub fn versuch_gescheitert(
 
 /// The `data` of `de.mako.sperr.ausfuehrung.ueberfaellig`.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct AusfuehrungUeberfaellig {
     #[schemars(extend("format" = "uuid"))]
     pub order_id: String,
@@ -271,6 +275,7 @@ pub async fn ausfuehrung_ueberfaellig(
 
 /// What the field team reported on a carried-out order.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct AusfuehrungDetail {
     /// `DTM+293` — the instant of the act, RFC 3339.
     #[schemars(extend("format" = "date-time"))]
@@ -282,6 +287,7 @@ pub struct AusfuehrungDetail {
 
 /// The `data` of `de.mako.sperr.ausgefuehrt`.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Ausgefuehrt {
     #[schemars(extend("format" = "uuid"))]
     pub order_id: String,
@@ -301,6 +307,7 @@ impl EventPayload for Ausgefuehrt {
 
 /// What the field team reported on an order that was not carried out.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct FehlschlagDetail {
     pub reason: String,
     /// `SG15 STS DE9013` — the EBD Prüfschritt code.
@@ -311,6 +318,7 @@ pub struct FehlschlagDetail {
 
 /// The `data` of `de.mako.sperr.fehlgeschlagen`.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Fehlgeschlagen {
     #[schemars(extend("format" = "uuid"))]
     pub order_id: String,
@@ -392,6 +400,7 @@ pub fn outcome(
 
 /// The `data` of `de.mako.sperr.ausfuehrung.nach-storno`.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct AusfuehrungNachStorno {
     #[schemars(extend("format" = "uuid"))]
     pub order_id: String,
@@ -443,6 +452,7 @@ pub fn ausfuehrung_nach_storno(
 
 /// The `data` of `de.mako.sperr.storniert`.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Storniert {
     #[schemars(extend("format" = "uuid"))]
     pub order_id: String,
@@ -487,6 +497,7 @@ pub async fn storniert(
 
 /// The `data` of `de.mako.sperr.iftsta.ausstehend`.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct IftstaAusstehend {
     #[schemars(extend("format" = "uuid"))]
     pub order_id: String,
@@ -555,7 +566,14 @@ mod tests {
     #[test]
     fn the_committed_schemas_are_current() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("events");
-        if let Err(e) = mako_service::cloudevent::compare_event_schemas(&dir, &super::schemas()) {
+        use mako_service::cloudevent::event_schema;
+        let mut schemas = super::schemas();
+        schemas.extend([
+            event_schema::<crate::obs::worker::DeadlineAlert>(),
+            event_schema::<crate::obs::worker::ParityAlert>(),
+            event_schema::<crate::eog_module::ExpiryNotice>(),
+        ]);
+        if let Err(e) = mako_service::cloudevent::compare_event_schemas(&dir, &schemas) {
             panic!(
                 "{e}\nBLESS_MCP_SNAPSHOT=1 cargo test -p processd the_committed_schemas rewrites them"
             );

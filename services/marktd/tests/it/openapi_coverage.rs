@@ -18,7 +18,7 @@ const SOURCES: &[(&str, &str)] = &[
 ];
 
 /// The `/api/v1` route mounted outside the `OpenApiRouter`: the document
-/// itself. `GET /api/v1/policy` is `mako_service::einrichtung::router`'s, shared
+/// itself. `GET /api/v1/policy` is `mako_service::setup::router`'s, shared
 /// by every daemon.
 const UNDOCUMENTED: &[&str] = &["/api/v1/openapi.json"];
 

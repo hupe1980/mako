@@ -1,6 +1,4 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ExpiryNotice",
   "anyOf": [
     {
       "$ref": "#/$defs/Notice"
@@ -12,9 +10,12 @@
   "x-dataschemas": {
     "product-notice@1": "urn:open-utility-stack:product-notice:1"
   },
+  "title": "ExpiryNotice",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "Notice": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "profile": {
           "type": "string",
@@ -45,7 +46,6 @@
           "$ref": "#/$defs/ProductExtensions"
         }
       },
-      "additionalProperties": false,
       "required": [
         "profile",
         "product",
@@ -71,6 +71,7 @@
     },
     "SupplyProduct": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "id": {
           "type": "string",
@@ -82,7 +83,6 @@
           "pattern": "\\S"
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "number"
@@ -90,6 +90,7 @@
     },
     "EffectiveDate": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "date": {
           "type": "string",
@@ -100,7 +101,6 @@
           "const": "Europe/Berlin"
         }
       },
-      "additionalProperties": false,
       "required": [
         "date",
         "zone"
@@ -118,12 +118,12 @@
       ]
     },
     "PassThrough": {
-      "description": "Operator-confirmed, unchanged pass-through under § 41 Abs. 6 EnWG.",
       "type": "string",
       "enum": [
         "vat-rate",
         "aggregate-relief"
-      ]
+      ],
+      "description": "Operator-confirmed, unchanged pass-through under § 41 Abs. 6 EnWG."
     },
     "ProductExtensions": {
       "type": "object",
@@ -144,10 +144,17 @@
       },
       "required": [
         "de.mako"
-      ]
+      ],
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*$"
+      },
+      "additionalProperties": {
+        "type": "object"
+      }
     },
     "NativeFact": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "type": {
           "type": "string"
@@ -203,13 +210,17 @@
         "vertrags_nr",
         "customer_id",
         "vertragsart",
+        "vertragsende",
+        "preisgarantie_bis",
         "faellig_am",
         "auto_renewal",
-        "kundentyp"
+        "kundentyp",
+        "standort_bezeichnung"
       ]
     },
     "EnergyLocation": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "marktlokation": {
           "type": "string"
@@ -221,6 +232,7 @@
     },
     "AblaufAnkuendigung": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "vertrag_id": {
           "type": "string",
@@ -272,9 +284,12 @@
         "vertrags_nr",
         "customer_id",
         "vertragsart",
+        "vertragsende",
+        "preisgarantie_bis",
         "faellig_am",
         "auto_renewal",
-        "kundentyp"
+        "kundentyp",
+        "standort_bezeichnung"
       ]
     }
   },

@@ -32,6 +32,15 @@ const RECEIVED_AT: time::OffsetDateTime = datetime!(2026-10-23 10:00 UTC);
 
 /// The skeleton of `pid` in the newest profile of `message` that carries it.
 fn skeleton(message: edi_energy::MessageType, pid: u32) -> String {
+    addressed_skeleton(message, pid, LF, GNB)
+}
+
+fn addressed_skeleton(
+    message: edi_energy::MessageType,
+    pid: u32,
+    sender: &str,
+    receiver: &str,
+) -> String {
     use edi_energy::profile::SkeletonParties;
     let code = edi_energy::Pruefidentifikator::new(pid).expect("five digits");
     let profile = edi_energy::ReleaseRegistry::global()
@@ -44,8 +53,8 @@ fn skeleton(message: edi_energy::MessageType, pid: u32) -> String {
         .skeleton_interchange(
             af,
             &SkeletonParties {
-                sender: LF.to_owned(),
-                receiver: GNB.to_owned(),
+                sender: sender.to_owned(),
+                receiver: receiver.to_owned(),
             },
         )
         .expect("skeleton");
@@ -66,13 +75,13 @@ fn parse(wire: &str) -> edi_energy::AnyMessage {
     edi_energy::parse(wire.as_bytes()).unwrap_or_else(|e| panic!("parses: {e}\n{wire}"))
 }
 
-async fn dispatcher() -> (SlateDbStore, EdifactIngestDispatcher) {
+async fn dispatcher(reader: &str) -> (SlateDbStore, EdifactIngestDispatcher) {
     let store = SlateDbStore::open_in_memory().await.expect("store");
     let d = EdifactIngestDispatcher::new(
         Arc::new(store.clone()),
         store.as_snapshot_store(),
         100,
-        TenantId::from_tenant(GNB),
+        TenantId::from_tenant(reader),
     );
     (store, d)
 }
@@ -85,7 +94,7 @@ async fn registered_due(
     pid: u32,
     label: &str,
 ) -> time::OffsetDateTime {
-    let (store, d) = dispatcher().await;
+    let (store, d) = dispatcher(GNB).await;
     due_for(&store, &d, msg, workflow, pid, label).await
 }
 
@@ -198,7 +207,7 @@ async fn all_invoice_families_publish_the_original_receipt_instant() {
         (31_011, "geli-gas-sperrprozesse-invoic"),
     ] {
         let wire = skeleton(edi_energy::MessageType::Invoic, pid);
-        let (store, dispatcher) = dispatcher().await;
+        let (store, dispatcher) = dispatcher(GNB).await;
         let IngestOutcome::Spawned { process_id, .. } = dispatcher
             .dispatch(&parse(&wire), workflow, pid, received)
             .await
@@ -215,6 +224,129 @@ async fn all_invoice_families_publish_the_original_receipt_instant() {
             .unwrap_or_else(|| panic!("no invoice event for {pid}"));
         assert_eq!(event.occurred_at, Some(received), "{pid}");
         assert_eq!(event.payload["pid"], pid);
+    }
+}
+
+#[tokio::test]
+async fn suspension_invoice_correctness_notice_selects_the_disputed_original() {
+    use mako_engine::outbox::OutboxStore as _;
+    use mako_engine::process::{Process, RunOptions};
+    use mako_engine::registry::ProcessRegistry as _;
+    use mako_engine::types::MessageRef;
+    use mako_geli_gas::GeliGasSperrprozesseInvoicWorkflow;
+    use mako_invoic::InvoicCommand;
+    use makod::ingest_dispatcher::rechnungsempfaenger_key;
+
+    let pid = 31011;
+    let (store, dispatcher) = dispatcher(LF).await;
+    let number = "INV-77";
+    let invoice = addressed_skeleton(edi_energy::MessageType::Invoic, pid, GNB, LF);
+    let wire = invoice.replacen(&format!("DOK{pid}"), number, 1);
+    for issuer in [GNB, "9800654000002"] {
+        let msg = parse(&wire.replace(GNB, issuer));
+        assert!(
+            matches!(
+                dispatcher
+                    .dispatch(&msg, "geli-gas-sperrprozesse-invoic", pid, RECEIVED_AT)
+                    .await
+                    .unwrap(),
+                IngestOutcome::Spawned { .. }
+            ),
+            "{pid} {issuer}"
+        );
+    }
+    let originals = store
+        .as_process_registry()
+        .lookup_correlated(TenantId::from_tenant(LF), &rechnungsempfaenger_key(number))
+        .await
+        .unwrap();
+    assert_eq!(originals.len(), 2);
+    let mut disputed = None;
+    for original in originals {
+        let process = Process::<GeliGasSperrprozesseInvoicWorkflow, _>::from_identity(
+            Arc::new(store.clone()),
+            original,
+        );
+        if process
+            .state()
+            .await
+            .unwrap()
+            .data()
+            .unwrap()
+            .sender
+            .as_str()
+            == GNB
+        {
+            process
+                .run(
+                    InvoicCommand::DisputeInvoice {
+                        message_ref: MessageRef::new("REM-77"),
+                        reason: "Invoice amount disputed".into(),
+                        antwort: None,
+                    },
+                    RunOptions::system(),
+                )
+                .await
+                .unwrap();
+            disputed = Some(process.process_id());
+        }
+    }
+    let notice = addressed_skeleton(edi_energy::MessageType::Comdis, 29001, GNB, LF);
+    let notice = notice.replacen("DOK29001", "NOTICE-77", 1);
+    let notice = replace_segment(&notice, "DOC+", "DOC+380+INV-77'");
+    let outcome = dispatcher
+        .dispatch(&parse(&notice), "wim-invoic", 29001, RECEIVED_AT)
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome, IngestOutcome::Dispatched { process_id, .. } if Some(process_id) == disputed),
+        "{pid}: {outcome:?}"
+    );
+    let messages = store.pending_now(100).await.unwrap();
+    assert!(
+        messages
+            .iter()
+            .any(|message| Some(message.process_id) == disputed
+                && message.payload["comdis_ref"] == "NOTICE-77"
+                && message.payload["invoice_ref"] == number)
+    );
+}
+
+#[tokio::test]
+async fn gabi_invoices_do_not_open_a_comdis_round() {
+    use mako_engine::outbox::OutboxStore as _;
+    for pid in [31007, 31008, 31010] {
+        let (store, dispatcher) = dispatcher(GNB).await;
+        let msg = parse(&skeleton(edi_energy::MessageType::Invoic, pid));
+        assert!(matches!(
+            dispatcher
+                .dispatch(&msg, "gabi-gas-invoic", pid, RECEIVED_AT)
+                .await
+                .unwrap(),
+            IngestOutcome::Spawned { .. }
+        ));
+        let wire = skeleton(edi_energy::MessageType::Comdis, 29001);
+        let notice = parse(&replace_segment(
+            &wire,
+            "DOC+",
+            &format!("DOC+380+DOK{pid}'"),
+        ));
+        let result = dispatcher
+            .dispatch(&notice, "geli-gas-sperrprozesse-invoic", 29001, RECEIVED_AT)
+            .await
+            .unwrap();
+        assert_eq!(
+            result.coverage_gap(),
+            Some(("gabi-gas-invoic", "invoice_has_no_correctness_round"))
+        );
+        assert!(
+            store
+                .pending_now(100)
+                .await
+                .unwrap()
+                .iter()
+                .all(|message| message.payload.get("comdis_ref").is_none())
+        );
     }
 }
 
@@ -240,7 +372,7 @@ async fn an_invoic_without_its_zahlungsziel_is_refused() {
             "DTM+265:",
             "",
         );
-        let (_store, d) = dispatcher().await;
+        let (_store, d) = dispatcher(GNB).await;
         let refused = d.dispatch(&parse(&wire), workflow, pid, RECEIVED_AT).await;
         assert!(
             matches!(refused, Err(ref e) if e.to_string().contains("DTM+265")),
@@ -263,7 +395,7 @@ async fn the_addressed_31009_payer_selects_the_berlin_cutoff() {
         "DTM+265:202612062300?+00:303'",
     );
     let msg = parse(&wire);
-    let (store, d) = dispatcher().await;
+    let (store, d) = dispatcher(GNB).await;
     let unknown = d.dispatch(&msg, "wim-invoic", 31_009, RECEIVED_AT).await;
     assert!(
         matches!(unknown, Err(ref error) if error.to_string().contains("NAD+MR")),
@@ -274,7 +406,7 @@ async fn the_addressed_31009_payer_selects_the_berlin_cutoff() {
         ("NB", datetime!(2026-12-01 23:59:59.999_999_999 +01:00)),
         ("LF", datetime!(2026-12-06 23:00 UTC)),
     ] {
-        let (store, d) = dispatcher().await;
+        let (store, d) = dispatcher(GNB).await;
         let registry =
             makod::party_registry::MpIdRegistry::from_config(&[makod::config::PartyConfig {
                 mp_id: own.into(),

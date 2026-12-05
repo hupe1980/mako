@@ -63,7 +63,8 @@ fn message_with_reference(
         + wire[at..]
             .find(['\'', ':', '+'])
             .expect("end of transaction reference");
-    let wire = format!("{}{reference}{}", &wire[..at], &wire[end..]);
+    let wire = format!("{}{reference}{}", &wire[..at], &wire[end..])
+        .replace(&format!("DOK{pid}"), &format!("DOC{reference}"));
     edi_energy::parse(wire.as_bytes()).unwrap_or_else(|e| panic!("{pid} parses: {e}"))
 }
 
@@ -248,7 +249,24 @@ async fn a_second_ankuendigung_after_an_answered_one_spawns_and_is_answered() {
         .await
         .expect("the LF answers the first Ankündigung");
 
-    let second = spawned(ingest(&dispatcher, wf, 55_007, NB_MP, LF_MP).await);
+    assert!(matches!(
+        ingest(&dispatcher, wf, 55_007, NB_MP, LF_MP).await,
+        IngestOutcome::Skipped {
+            reason: "receipt_already_dispatched",
+            ..
+        }
+    ));
+    let second = spawned(
+        dispatcher
+            .dispatch(
+                &message_with_reference(55_007, NB_MP, LF_MP, "SECOND"),
+                wf,
+                55_007,
+                time::OffsetDateTime::now_utc(),
+            )
+            .await
+            .unwrap(),
+    );
     assert_ne!(first, second);
     let p = process::<GpkeLfAbmeldungWorkflow>(&store, tenant, second).await;
     p.run(antwort(), RunOptions::system())

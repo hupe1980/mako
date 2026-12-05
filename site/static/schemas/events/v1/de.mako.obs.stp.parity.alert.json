@@ -1,0 +1,101 @@
+{
+  "type": "object",
+  "properties": {
+    "tenant": {
+      "type": "string"
+    },
+    "window_days": {
+      "type": "integer",
+      "format": "int32"
+    },
+    "threshold_pp": {
+      "type": "number",
+      "format": "double"
+    },
+    "affiliate": {
+      "$ref": "#/$defs/ParityGroup"
+    },
+    "third_party": {
+      "$ref": "#/$defs/ParityGroup"
+    },
+    "gap_pp": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "format": "double"
+    },
+    "frist_gap_pp": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "format": "double"
+    },
+    "favours": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "min_sample": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "gap_convention": {
+      "type": "string"
+    },
+    "basis": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "tenant",
+    "window_days",
+    "threshold_pp",
+    "affiliate",
+    "third_party",
+    "gap_pp",
+    "frist_gap_pp",
+    "favours",
+    "min_sample",
+    "gap_convention",
+    "basis"
+  ],
+  "additionalProperties": false,
+  "title": "ParityAlert",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "ParityGroup": {
+      "type": "object",
+      "properties": {
+        "total": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "completed": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "rejected": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "frist_breached": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Processes that breached their published Antwortfrist."
+        }
+      },
+      "required": [
+        "total",
+        "completed",
+        "rejected",
+        "frist_breached"
+      ],
+      "description": "One side of a parity comparison: the affiliate group or the third-party one.",
+      "additionalProperties": false
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.obs.stp.parity.alert.json"
+}

@@ -192,8 +192,8 @@ pub struct CommandAccepted {
     pub process_id: String,
     /// The reference of the message this command filed (`UNH` DE 0062), when
     /// the command files one whose reference is fixed at acceptance —
-    /// `mabis.summenzeitreihe.uebermitteln`. It is what the counterparty's
-    /// answer names, so a caller records it rather than a placeholder.
+    /// `mabis.summenzeitreihe.uebermitteln`. The BIKO identifies
+    /// the original separately by its point, month and Erstellungszeitpunkt.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "3181967a02d14d")]
     pub message_ref: Option<String>,

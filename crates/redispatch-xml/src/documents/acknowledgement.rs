@@ -39,42 +39,45 @@ pub enum AckReceivingDocType {
     /// Network constraint document (B15).
     #[serde(rename = "B15")]
     NetworkConstraint,
-    /// Stammdaten creation document (Z01).
+    /// SOGL master data.
     #[serde(rename = "Z01")]
-    StammdatenCreation,
-    /// Stammdaten update document (Z02).
+    SoglMasterData,
+    /// Reduced master data.
     #[serde(rename = "Z02")]
-    StammdatenUpdate,
-    /// Stammdaten deactivation document (Z03).
+    ReducedMasterData,
+    /// Enriched master data.
     #[serde(rename = "Z03")]
-    StammdatenDeactivation,
+    EnrichedMasterData,
     /// Grid operator aggregate Stammdaten document (Z04).
     #[serde(rename = "Z04")]
     StammdatenNbAggregate,
     /// Kostenblatt (cost sheet) document (Z05).
     #[serde(rename = "Z05")]
     Kostenblatt,
-    /// Intraday plan document (Z08).
+    /// Procurement reservation.
+    #[serde(rename = "Z06")]
+    ProcurementReservation,
+    /// Procurement request for energy compensation.
+    #[serde(rename = "Z07")]
+    ProcurementRequest,
+    /// Sensitivity document.
     #[serde(rename = "Z08")]
-    IntradayPlan,
-    /// Stammdaten plan document (Z09).
+    Sensitivity,
+    /// Activation information.
     #[serde(rename = "Z09")]
-    StammdatenPlan,
-    /// Aggregate plan document (Z11).
+    ActivationInformation,
+    /// Test schedule.
     #[serde(rename = "Z11")]
-    AggregatePlan,
-    /// Corrected plan document (Z12).
+    TestSchedule,
+    /// Forecast time series.
     #[serde(rename = "Z12")]
-    CorrectedPlan,
-    /// Reserved document type (Z13).
-    #[serde(rename = "Z13")]
-    Reserved13,
+    ForecastTimeSeries,
     /// Bilanzkreisstammdaten (balance zone master data) document (Z14).
     #[serde(rename = "Z14")]
     Bilanzkreisstammdaten,
-    /// Alternative status request document (Z15).
+    /// Contact availability information (Z15).
     #[serde(rename = "Z15")]
-    StatusRequestAlt,
+    ContactAvailability,
     /// Kaskade (cascade) document (Z16).
     #[serde(rename = "Z16")]
     Kaskade,

@@ -21,6 +21,7 @@ pub struct Edmd;
 impl Daemon for Edmd {
     type Config = Config;
     const NAME: &'static str = "edmd";
+    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     async fn migrate(_cfg: &Self::Config, pool: &sqlx::PgPool) -> anyhow::Result<()> {
         sqlx::migrate!("./migrations")

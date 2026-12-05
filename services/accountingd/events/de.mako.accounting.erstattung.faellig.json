@@ -1,0 +1,29 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "malo_id": {
+      "type": "string"
+    },
+    "year": {
+      "type": "integer",
+      "format": "int32"
+    },
+    "refund_ct": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "document_path": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "malo_id",
+    "year",
+    "refund_ct",
+    "document_path"
+  ],
+  "title": "RefundDue",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.accounting.erstattung.faellig.json"
+}

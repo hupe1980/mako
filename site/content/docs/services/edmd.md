@@ -1195,8 +1195,7 @@ Bilanzkreis- or Mehr-/Mindermengenabrechnung.
   `meter_reads` write, validation or substitution.
 - Every billing read aggregates `meter_reads` only; the Typ-2 store has no
   billing periods, correction audit, substitutes or `allocation_version`.
-- `GET /api/v1/esa/typ2/{malo_id}` reads values back verbatim, multi-register
-  (a QUOTES 15003 names 1–23 OBIS codes, QUOTES AHB 1.1a Kap. 4.3 `[2073]`).
+- `GET /api/v1/esa/typ2/{malo_id}` returns the readings for each OBIS register.
 - Kap. 4.6.2 deliveries arrive straight from the iMS over SM-PKI:
   `POST /api/v1/esa/typ2/{malo_id}` (Cedar `write-esa-typ2`). edmd does not
   terminate SM-PKI. The body is read leniently: a gateway on a newer BSI

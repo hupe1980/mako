@@ -22,7 +22,7 @@ Check EDIFACT against imported BDEW profiles, see which field triggered an APERA
 
 | Layer | What it is |
 |---|---|
-| **Protocol** | `edi-energy`, `dvgw-edi`, `redispatch-xml`, `entsoe-edi` formats · `mako-engine` runtime · `makod` — 85 workflows over 501 Prüfidentifikatoren, AS4 with mutual TLS and receipt-based deadlines |
+| **Protocol** | `edi-energy`, `dvgw-edi`, `redispatch-xml`, `entsoe-edi` formats · `mako-engine` runtime · `makod` — 84 workflows over 494 Prüfidentifikatoren, AS4 with mutual TLS and receipt-based deadlines |
 | **Market data** | `mako-markt` · `marktd` hub: master data, registries, Referenzreihen, durable CloudEvents fan-out |
 | **Settlement & billing** | `grid-billing` + `netzbilanzd` · `eeg-billing` + `einsd` · `energy-billing` + `billingd` |
 | **Customer** | `vertragd` contracts and online Vertragsschluss · `productd` catalogue · `accountingd` ledger · `outputd` documents · `portald` portal |
@@ -151,7 +151,7 @@ Each crate's README carries its scope, PIDs and regulatory sources.
 | [`eeg-billing`](crates/eeg-billing/) | EEG/KWKG feed-in settlement |
 | [`mako-messkonzept`](crates/mako-messkonzept/) | The Messkonzept of a Netzanschluss — the Lokationen its devices require, the decisions with their euros and sources, the match against a Netzbetreiber's catalogue |
 | [`energy-billing`](crates/energy-billing/) | Retail billing — 13 product kinds, § 41a dynamic tariffs, EN 16931 |
-| [`mako-service`](crates/mako-service/) | Service SDK — `run::<D>()`, config findings, policy, OIDC, Cedar, MCP, outbox, webhooks |
+| [`mako-service`](crates/mako-service/) | [Build a custom service](https://hupe1980.github.io/mako/docs/guide/custom-service/) with config, probes, policy, OIDC, Cedar, MCP and a transactional outbox |
 | [`mako-events`](crates/mako-events/) | The CloudEvents type catalogue, one `pub const` per type |
 
 ## Services
@@ -162,7 +162,7 @@ The API and event catalogs list the HTTP operations and the schemas used by webh
 
 | Service | Port | Role | Purpose |
 |---|---|---|---|
-| [`makod`](services/makod/) | `:8080` · `:4080` · `:8090` | All | Protocol daemon — 85 workflows over 501 Prüfidentifikatoren, AS4 · REST · iMS |
+| [`makod`](services/makod/) | `:8080` · `:4080` · `:8090` | All | Protocol daemon — 84 workflows over 494 Prüfidentifikatoren, AS4 · REST · iMS |
 | [`marktd`](services/marktd/) | `:8180` | All | Market data hub — MaLo/MeLo, Versorgungsstatus, registries, Zuordnungsermächtigungen, Referenzreihen, CloudEvents fan-out |
 | [`processd`](services/processd/) | `:8580` | NB · LF · MSB | Answers the Entscheidungsbäume and escalates what it cannot decide; process KPIs, Fristen, the § 7a Abs. 5 EnWG report, the Sperrauftrag queue |
 | [`edmd`](services/edmd/) | `:8380` | All | Energy data management — MSCONS, Zählerstandsgang, quality scoring, Ablesesteuerung, tiered store · 19 MCP tools |

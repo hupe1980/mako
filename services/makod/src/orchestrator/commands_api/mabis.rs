@@ -233,11 +233,8 @@ pub(super) fn filed_message_ref(command: &str, process_id: ProcessId) -> Option<
 /// models the BKV receiving an Abrechnungssummenzeitreihe and answering with a
 /// Prüfmitteilung.
 ///
-/// No workflow is spawned. A Summenzeitreihe is a statement of fact, not a
-/// request: the BIKO answers asynchronously with a Datenstatus (IFTSTA
-/// 21003/21004) or a Prüfmitteilung (21000/21001), and those land back in
-/// `netzbilanzd`, which owns the version history. Spawning a process here would
-/// create a second place tracking the same state.
+/// The filed version and the outbox entry share one commit. A BIKO reply can then resolve ZG-T11
+/// (point, month and version) for the original pair of market participants.
 ///
 /// # Payload fields
 ///
@@ -247,6 +244,7 @@ pub(super) fn filed_message_ref(command: &str, process_id: ProcessId) -> Option<
 /// | `bilanzierungsgebiet_id` | Yes | Bilanzierungsgebiet EIC — the filing's key; the 13003 column carries no `LOC+107` |
 /// | `obis_code` | Yes | `SG9 PIA+5+<OBIS>:SRW` — the Summenzeitreihe's OBIS-Kennzahl (MSCONS AHB 3.2 Kap. 8.3.1, Muss) |
 /// | `balancing_period` | Yes | Bilanzierungsmonat, `CCYYMM` |
+/// | `series` | Yes | Series CAV (e.g. `Z95` for BG-SZR) |
 /// | `version` | Yes | Versionsangabe, `CCYYMMDDHHMMSSZZZ`, ascending per Kap. 3.8.2 |
 /// | `receiver_mp_id` | Yes | BIKO code |
 /// | `sender_mp_id` | No | defaults to this operator's MP-ID |
@@ -264,8 +262,10 @@ pub(super) async fn dispatch_mabis_summenzeitreihe_uebermitteln(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    use mako_engine::ids::{ConversationId, CorrelationId, EventId, OutboxMessageId, StreamId};
-    use mako_engine::outbox::{OutboxMessage, OutboxStore as _};
+    use mako_engine::{
+        envelope::Richtung, event_store::CorrelationEntry, process::Process,
+        workflow::Workflow as _,
+    };
 
     let require = |field: &str| -> Result<String, DispatchError> {
         payload
@@ -310,12 +310,39 @@ pub(super) async fn dispatch_mabis_summenzeitreihe_uebermitteln(
             )
         })?;
 
-    let sender_mp_id = payload
+    let (zeitreihe, _) = mako_mabis::zeitreihe_aus_cav(&require("series")?).ok_or_else(|| {
+        DispatchError::InvalidPayload("series must identify a MaBiS summation series".into())
+    })?;
+    let role = match zeitreihe.verantwortlich() {
+        mako_mabis::Rolle::Nb => "NB",
+        mako_mabis::Rolle::Uenb => "UNB",
+        _ => {
+            return Err(DispatchError::InvalidPayload(
+                "this series is not issued by an NB or ÜNB".into(),
+            ));
+        }
+    };
+    let sender_mp_id =
+        super::geschaeftsdatenanfrage::issuing_party(state, &[role], None)?.to_owned();
+    if payload
         .get("sender_mp_id")
         .and_then(|v| v.as_str())
-        .map(str::to_owned)
-        .map_or_else(|| state.own_mp_id(&["NB"], "sender_mp_id"), Ok)?;
-
+        .is_some_and(|id| id != sender_mp_id)
+    {
+        return Err(DispatchError::InvalidPayload(
+            "sender_mp_id differs from the issuing party".into(),
+        ));
+    }
+    if balancing_period.len() != 6 || !balancing_period.bytes().all(|c| c.is_ascii_digit()) {
+        return Err(DispatchError::InvalidPayload(
+            "balancing_period must be CCYYMM".into(),
+        ));
+    }
+    let month = parse_bilanzierungsmonat(&format!(
+        "{}-{}",
+        &balancing_period[..4],
+        &balancing_period[4..]
+    ))?;
     const SUMMENZEITREIHE_PID: u32 = 13_003;
     if let Some(stated) = payload.get("pruefidentifikator").and_then(|v| v.as_u64())
         && stated != u64::from(SUMMENZEITREIHE_PID)
@@ -326,153 +353,144 @@ pub(super) async fn dispatch_mabis_summenzeitreihe_uebermitteln(
         )));
     }
 
-    let causation = EventId::new();
-    let process_id = ProcessId::new();
-    let message = OutboxMessage {
-        message_id: OutboxMessageId::new(),
-        stream_id: StreamId::new(format!(
-            "mabis-szr|{bilanzierungsgebiet_id}|{balancing_period}"
-        )),
-        process_id,
-        tenant_id: state.tenant_id,
-        correlation_id: CorrelationId::new(),
-        conversation_id: ConversationId::new(),
-        causation_event_id: causation,
-        message_type: "MSCONS".into(),
-        recipient: receiver_mp_id.as_str().into(),
-        payload: serde_json::to_value(mako_engine::payload::MsconsPayload {
+    let key = mako_mabis::bilanzkreisabrechnung::series_reply_key(
+        Richtung::Ausgang,
+        &receiver_mp_id,
+        &sender_mp_id,
+        &mabis_zp_id,
+        &balancing_period,
+        &version,
+    );
+    let lock = crate::ingest_dispatcher::business_key_locks();
+    let _guard = lock.acquire(&key).await;
+    if let Some(known) = state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, &key)
+        .await?
+        .into_iter()
+        .find(|id| id.workflow_id.name.as_ref() == "mabis-billing")
+    {
+        return Err(DispatchError::DuplicateProcess {
+            process_id: known.process_id,
+            malo_id: key,
+        });
+    }
+    let fv = latest_format_version();
+    let process = Process::<MabisBillingWorkflow, _>::new(
+        state.store.clone(),
+        state.tenant_id,
+        WorkflowId::new("mabis-billing", fv.clone()),
+    )
+    .with_rolle(Some(role.into()));
+    let process_id = process.process_id();
+    let command = BillingCommand::FileSummenzeitreihe {
+        zeitreihe,
+        im_erstaufschlag: month
+            .phase(zeitreihe, mako_fristen::heute())
+            .ist_erstaufschlag(),
+        payload: Box::new(mako_engine::payload::MsconsPayload {
             pid: Some(SUMMENZEITREIHE_PID),
             sender_mp_id: Some(sender_mp_id),
-            receiver_mp_id: Some(receiver_mp_id.clone()),
+            receiver_mp_id: Some(receiver_mp_id),
             mabis_zp_id: Some(mabis_zp_id),
             balancing_period: Some(balancing_period),
             version: Some(version),
             obis_code: Some(obis_code),
             intervals,
-            // Fixed here rather than left to the renderer, so the 202 can name
-            // what is filed — see `filed_message_ref`.
             message_ref: Some(summenzeitreihe_message_ref(process_id)),
             ..Default::default()
-        })
-        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?,
-        payload_schema: None,
-        created_at: time::OffsetDateTime::now_utc(),
-        occurred_at: None,
-        deliver_after: None,
-        attempt_count: 0,
-        first_attempt_at: None,
-        workflow_name: "".into(),
-        format_version: None,
-        trace_context: mako_engine::trace_ctx::current().map(Into::into),
-        akteur: befehls_akteur()?.klasse(),
-        antwort: None,
+        }),
     };
-    state
-        .store
-        .enqueue(std::slice::from_ref(&message))
-        .await
-        .map_err(DispatchError::Engine)?;
-
+    let planned = MabisBillingWorkflow::handle(&Default::default(), command.clone())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    super::eog_stammdaten::refuse_what_the_gate_refuses(state, &fv, &planned.outbox)?;
+    let correlation = CorrelationEntry {
+        tenant_id: state.tenant_id,
+        tag: key,
+        process_id,
+        identity: process.identity(),
+    };
+    process
+        .run(command, befehls_optionen()?.correlations(&[correlation]))
+        .await?;
     Ok(DispatchOutcome::Spawned { process_id })
 }
 
-/// Dispatch `mabis.abrechnung.daten-einreichen` — send a Prüfmitteilung.
-///
-/// # There is no deadline on this
-///
-/// Kap. 9.8.2 Nr. 1 gives the Prüfmitteilung an empty Frist cell; the receiving
-/// party „kann" answer positively or negatively. What bounds it is the clearing
-/// window of Tabelle 2 (Kap. 3.10), which the workflow enforces by refusing once
-/// the settlement is closed.
-///
-/// # Payload fields
-///
-/// | Field | Required | Description |
-/// |-------|----------|-------------|
-/// | `mabis_zp_id` | Yes | MaBiS-Zählpunkt (same as used in `einleiten`) |
-/// | `bilanzierungsmonat` | Yes | `"YYYY-MM"` (same as used in `einleiten`) |
-/// | `version` | Yes | which version is being checked — a Prüfmitteilung always refers to one (Kap. 3.8.3) |
-/// | `pid` | Yes | 21000 (LF → NB/ÜNB), 21001 (NB → NB) or 21005 (BKV/NB → BIKO) |
-/// | `message_ref` | No | reference for the outbound IFTSTA |
-/// | `reject` | No | `true` for a negative Prüfmitteilung (default `false`) |
-/// | `reason` | Conditional | required when `reject = true` |
+/// Send a reviewed Prüfmitteilung for the received MSCONS it addresses.
 pub(super) async fn dispatch_mabis_billing_daten_einreichen(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let require = |field: &str| -> Result<String, DispatchError> {
-        payload
-            .get(field)
-            .and_then(|v| v.as_str())
-            .filter(|v| !v.is_empty())
-            .map(str::to_owned)
-            .ok_or_else(|| DispatchError::InvalidPayload(format!("\"{field}\" is required")))
-    };
-    let mabis_zp_id = require("mabis_zp_id")?;
-    let bilanzierungsmonat = require("bilanzierungsmonat")?;
-    let business_key = format!("{mabis_zp_id}|{bilanzierungsmonat}");
-    let version = mako_mabis::SzrVersion::new(require("version")?)
-        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
-
-    let pid_code = payload
-        .get("pid")
-        .and_then(|v| v.as_u64())
-        .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
-        .ok_or_else(|| DispatchError::InvalidPayload("\"pid\" (u32) is required".into()))?;
-    if !MABIS_IFTSTA_PRUEFMITTEILUNG_PIDS.contains(&pid_code) {
-        return Err(DispatchError::InvalidPayload(format!(
-            "pid {pid_code} carries no Prüfmitteilung of this participant; \
-             valid: {MABIS_IFTSTA_PRUEFMITTEILUNG_PIDS:?}"
-        )));
+    use edi_energy::EdiEnergyMessage as _;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Assessment {
+        message: String,
     }
-    let pid = Pruefidentifikator::new(pid_code).map_err(DispatchError::InvalidPayload)?;
-
-    let message_ref = MessageRef::new(
-        payload
-            .get("message_ref")
-            .and_then(|v| v.as_str())
-            .unwrap_or(""),
+    let body: Assessment = serde_json::from_value(payload.clone())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let (msg, pid) = reviewed_message(
+        &body.message,
+        edi_energy::MessageType::Iftsta,
+        edi_energy::ReleaseTrack::Short,
+    )?;
+    let bad = |s: &str| DispatchError::InvalidPayload(s.into());
+    let roles: &[&str] = match pid.as_u32() {
+        21_000 => &["LF"],
+        21_001 => &["NB"],
+        21_005 => &["BKV", "NB"],
+        _ => return Err(bad("expected IFTSTA 21000, 21001 or 21005")),
+    };
+    let (sender, recipient) = crate::adapters::message_parties(&msg)
+        .ok_or_else(|| bad("expected one sender and recipient"))?;
+    let mut serving = roles
+        .iter()
+        .copied()
+        .filter(|r| state.parties.mp_id_for_role(r) == Some(sender));
+    let role = serving
+        .next()
+        .ok_or_else(|| bad("the local party must be authorised to assess the series"))?;
+    if serving.next().is_some() {
+        return Err(bad("the issuing role is ambiguous"));
+    }
+    let status = crate::adapters::series_status(&msg, pid.as_u32())
+        .ok_or_else(|| bad("the assessment must identify one series version and decision"))?;
+    let assessment = status
+        .assessment(Pruefidentifikator::new(pid.as_u32()).map_err(DispatchError::InvalidPayload)?);
+    let key = mako_mabis::bilanzkreisabrechnung::series_reply_key(
+        mako_engine::envelope::Richtung::Eingang,
+        recipient,
+        sender,
+        status.point,
+        status.month,
+        status.version.as_str(),
     );
-    // The caller names a published Antwortcode, not a verdict: whether the
-    // Prüfmitteilung is positive follows from the code's Cluster, and which
-    // codes exist follows from the Entscheidungsbaum that decides the
-    // Summenzeitreihe this stream settles. The workflow resolves both.
-    let antwortcode = payload
-        .get("antwortcode")
-        .and_then(|v| v.as_str())
-        .filter(|c| !c.trim().is_empty())
-        .ok_or_else(|| {
-            DispatchError::InvalidPayload(
-                "\"antwortcode\" (the EBD code, e.g. \"A03\") is required".into(),
-            )
-        })?
-        .to_owned();
-    let grund = payload
-        .get("grund")
-        .and_then(|v| v.as_str())
-        .filter(|r| !r.trim().is_empty())
-        .map(ToOwned::to_owned);
-
-    dispatch_to_process::<MabisBillingWorkflow, _>(
-        state,
-        &business_key,
-        "mabis-billing",
-        move || BillingCommand::SendPruefmitteilung {
-            version,
-            pid,
-            antwortcode,
-            grund,
+    let axis =
+        crate::ingest_dispatcher::activation_series(&state.store, state.tenant_id, status.point)
+            .await?;
+    let wire = mako_engine::payload::InvoicPayload {
+        sender: sender.to_owned(),
+        receiver: recipient.to_owned(),
+        nachricht: body.message,
+    };
+    let message_ref = MessageRef::new(msg.message_ref());
+    dispatch_to_process::<MabisBillingWorkflow, _>(state, &key, "mabis-billing", move || {
+        BillingCommand::AssessVersion {
+            role: role.to_owned(),
+            axis,
+            assessment: Box::new(assessment),
+            wire: Some(Box::new(wire)),
             message_ref,
-        },
-    )
+        }
+    })
     .await
 }
 
 /// Dispatch `mabis.abrechnung.begleichen` — close the clearing window.
 ///
 /// The Datenstatus itself is **not** set here: it is assigned exclusively by the
-/// BIKO (Kap. 3.8.3) and arrives inbound as IFTSTA 21003 or 21004, which
-/// `mabis.datenstatus.empfangen` records. What this command does is mark the
+/// BIKO (Kap. 3.8.3) and arrives as IFTSTA 21003 or 21004. This command marks the
 /// settlement closed once the clearing window of Tabelle 2 has lapsed, after
 /// which no further version can change it.
 ///
@@ -542,36 +560,56 @@ pub(super) fn cmd_mabis_liste_ablehnen<'a>(
     Box::pin(dispatch_mabis_liste_ablehnen(s, p))
 }
 
-/// The business key a Clearingliste's process runs under — the Marktlokation the
-/// ingest spawned it with, so a reply reaches the list it answers.
-fn liste_business_key(payload: &serde_json::Value) -> Result<String, DispatchError> {
-    payload
-        .get("malo_id")
-        .and_then(|v| v.as_str())
-        .filter(|v| !v.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| DispatchError::InvalidPayload("\"malo_id\" is required".to_owned()))
-}
-
-/// Which Marktrolle distributed the list, which is what selects the tree.
-///
-/// 55066 is answered out of `E_0047` when the NB sent the list and out of
-/// `E_0004` when the ÜNB did — one PID, two disjoint code spaces — so this is
-/// required rather than defaulted. A default would answer half the lists out of
-/// the wrong tree with codes the counterparty's Codeliste does not contain.
-fn liste_sender_rolle(payload: &serde_json::Value) -> Result<String, DispatchError> {
-    payload
-        .get("sender_rolle")
-        .and_then(|v| v.as_str())
-        .filter(|v| !v.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            DispatchError::InvalidPayload(
-                "\"sender_rolle\" is required — it selects the Entscheidungsbaum (NB or ÜNB), \
-                 and the two publish different codes for the same Korrekturgrund"
-                    .to_owned(),
-            )
-        })
+/// The received list is identified by its family, issuer, local recipient and Listennummer.
+fn received_list_address(
+    state: &CommandsApiState,
+    payload: &serde_json::Value,
+) -> Result<(String, String), DispatchError> {
+    let pid = payload
+        .get("pid")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|p| u32::try_from(p).ok());
+    let family = pid
+        .and_then(mako_mabis::listenabgleich::familie_for)
+        .ok_or_else(|| DispatchError::InvalidPayload("the original list pid is required".into()))?;
+    let field = |key: &str| {
+        payload
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| DispatchError::InvalidPayload(format!("{key} is required")))
+    };
+    let issuer = field("sender_mp_id")?;
+    let number = field("listennummer")?;
+    let role = family.empfaenger_rolle;
+    if ROLLE
+        .try_with(|r| crate::party_registry::ahb_rolle(r) != Some(role))
+        .unwrap_or(false)
+    {
+        return Err(DispatchError::InvalidPayload(format!(
+            "the {role} answers list {}",
+            family.liste
+        )));
+    }
+    let recipient = super::geschaeftsdatenanfrage::issuing_party(state, &[role], None)?;
+    let mut roles = family.sender_rollen();
+    let sender_role = match payload.get("sender_rolle") {
+        Some(value) => value
+            .as_str()
+            .and_then(|r| family.sender_rollen().find(|allowed| *allowed == r)),
+        None => roles.next().filter(|_| roles.next().is_none()),
+    }
+    .ok_or_else(|| {
+        DispatchError::InvalidPayload(format!(
+            "sender_rolle must identify who issued {} ({})",
+            family.liste,
+            family.sender_rollen().collect::<Vec<_>>().join(" or ")
+        ))
+    })?;
+    Ok((
+        mako_mabis::listenabgleich::received_list_key(family.liste, issuer, recipient, number),
+        sender_role.to_owned(),
+    ))
 }
 
 /// How the answered list was ordered — the second half of the tree selection
@@ -601,8 +639,8 @@ fn liste_anforderungsart(
 ///
 /// | Field | Required | Description |
 /// |-------|----------|-------------|
-/// | `malo_id` | Yes | the business key the list's process runs under |
-/// | `sender_rolle` | Yes | `"NB"` or `"ÜNB"` — selects the Entscheidungsbaum |
+/// | `pid`, `sender_mp_id`, `listennummer` | Yes | the original list |
+/// | `sender_rolle` | For 55065 | `"NB"` or `"ÜNB"` — selects the Entscheidungsbaum |
 /// | `anforderungsart` | Yes, but for the DZÜ-Liste | `einzelanforderung` / `abonnement` — selects it with the role |
 /// | `positionen` | No | disputed positions; absent or empty completes the local assessment |
 ///
@@ -611,10 +649,9 @@ pub(super) async fn dispatch_mabis_liste_korrigieren(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    use mako_pruefung::mabis::Korrekturposition;
+    use mako_mabis::listenabgleich::Korrekturposition;
 
-    let business_key = liste_business_key(payload)?;
-    let sender_rolle = liste_sender_rolle(payload)?;
+    let (business_key, sender_rolle) = received_list_address(state, payload)?;
     let anforderungsart = liste_anforderungsart(payload)?;
 
     let positionen = payload
@@ -629,9 +666,17 @@ pub(super) async fn dispatch_mabis_liste_korrigieren(
         anforderungsart,
         positionen,
     };
+    dispatch_list_answer(state, &business_key, cmd).await
+}
+
+async fn dispatch_list_answer(
+    state: &CommandsApiState,
+    business_key: &str,
+    cmd: ListenabgleichCommand,
+) -> Result<DispatchOutcome, DispatchError> {
     dispatch_to_process_in_version::<MabisListenabgleichWorkflow, _>(
         state,
-        &business_key,
+        business_key,
         "mabis-listenabgleich",
         move |current, fv| {
             use mako_engine::workflow::Workflow as _;
@@ -651,8 +696,8 @@ pub(super) async fn dispatch_mabis_liste_korrigieren(
 ///
 /// | Field | Required | Description |
 /// |-------|----------|-------------|
-/// | `malo_id` | Yes | the business key the list's process runs under |
-/// | `sender_rolle` | Yes | `"NB"` or `"ÜNB"` — selects the Entscheidungsbaum |
+/// | `pid`, `sender_mp_id`, `listennummer` | Yes | the original list |
+/// | `sender_rolle` | For 55065 | `"NB"` or `"ÜNB"` — selects the Entscheidungsbaum |
 /// | `anforderungsart` | Yes, but for the DZÜ-Liste | `einzelanforderung` / `abonnement` — selects it with the role |
 /// | `abonnement_bestellt` | No | „Wurde das Abonnement bestellt?" |
 /// | `zeitraum_plausibel` | No | „Ist der Zeitraum plausibel?" |
@@ -670,8 +715,7 @@ pub(super) async fn dispatch_mabis_liste_ablehnen(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let business_key = liste_business_key(payload)?;
-    let sender_rolle = liste_sender_rolle(payload)?;
+    let (business_key, sender_rolle) = received_list_address(state, payload)?;
     let anforderungsart = liste_anforderungsart(payload)?;
     let fact = |name: &str| payload.get(name).and_then(serde_json::Value::as_bool);
 
@@ -680,11 +724,10 @@ pub(super) async fn dispatch_mabis_liste_ablehnen(
     let (mabis_zp_passt, version_zugelassen) = (fact("mabis_zp_passt"), fact("version_zugelassen"));
     let innerhalb_clearingphase = fact("innerhalb_clearingphase");
 
-    dispatch_to_process::<MabisListenabgleichWorkflow, _>(
+    dispatch_list_answer(
         state,
         &business_key,
-        "mabis-listenabgleich",
-        move || ListenabgleichCommand::SendGesamtAblehnung {
+        ListenabgleichCommand::SendGesamtAblehnung {
             sender_rolle,
             anforderungsart,
             abonnement_bestellt,
@@ -697,6 +740,238 @@ pub(super) async fn dispatch_mabis_liste_ablehnen(
     .await
 }
 
+pub(super) fn cmd_mabis_aggregation_order<'a>(
+    state: &'a CommandsApiState,
+    payload: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    Box::pin(send_aggregation_order(state, payload))
+}
+
+/// File the BKV's 17207 under the ORDERS BGM and addressed ÜNB (ORDRSP AHB 1.1b ch. 5, pp. 67–68).
+async fn send_aggregation_order(
+    state: &CommandsApiState,
+    payload: &serde_json::Value,
+) -> Result<DispatchOutcome, DispatchError> {
+    use mako_mabis::anforderung::{AbonnementVorgang, AnforderungAngaben, AnforderungKind};
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        document: String,
+        receiver_mp_id: String,
+        operation: String,
+        effective_date: String,
+        bilanzkreis: String,
+    }
+    let body: Request = mako_service::json::from_value(payload.clone())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let vorgang = match body.operation.as_str() {
+        "start" => AbonnementVorgang::Bestellung,
+        "end" => AbonnementVorgang::Abbestellung,
+        _ => {
+            return Err(DispatchError::InvalidPayload(
+                "operation must be start or end".into(),
+            ));
+        }
+    };
+    issue_order(
+        state,
+        AnforderungKind::BkSzrAggregationsebene,
+        vorgang,
+        body.document,
+        body.receiver_mp_id,
+        AnforderungAngaben {
+            ausfuehrungsdatum: Some(body.effective_date),
+            bilanzkreis: Some(body.bilanzkreis),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+pub(super) fn cmd_mabis_list_order<'a>(
+    state: &'a CommandsApiState,
+    payload: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    Box::pin(async move {
+        use mako_mabis::anforderung::{
+            AbonnementVorgang as V, AnforderungAngaben, AnforderungKind,
+        };
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Request {
+            pid: u32,
+            document: String,
+            receiver_mp_id: String,
+            operation: String,
+            details: AnforderungAngaben,
+        }
+        let body: Request = mako_service::json::from_value(payload.clone())
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        let kind = AnforderungKind::from_pid(body.pid)
+            .filter(|k| k.list_pid().is_some())
+            .ok_or_else(|| {
+                DispatchError::InvalidPayload(
+                    "expected an ORDERS PID for an addressed MaBiS list".into(),
+                )
+            })?;
+        let target_roles = kind.target_roles();
+        let valid_role = match body.details.list_issuer_role.as_deref() {
+            Some(role) => target_roles.contains(&role),
+            None => target_roles.len() == 1,
+        };
+        if !valid_role {
+            return Err(DispatchError::InvalidPayload(format!(
+                "details.list_issuer_role must identify the addressed {}",
+                target_roles.join(" or ")
+            )));
+        }
+        if body.details.regelzone.is_some()
+            && (body.pid != 17203 || body.details.list_issuer_role.as_deref() != Some("ÜNB"))
+        {
+            return Err(DispatchError::InvalidPayload(
+                "LOC+231 requires a BKV order to the ÜNB".into(),
+            ));
+        }
+        let mode = match body.operation.as_str() {
+            "once" => V::OhneAbo,
+            "start" if kind.supports_abonnement() => V::Bestellung,
+            "end" if kind.supports_abonnement() => V::Abbestellung,
+            _ => {
+                return Err(DispatchError::InvalidPayload(
+                    "invalid operation for this list order".into(),
+                ));
+            }
+        };
+        // A stored qualifier must actually appear in the rendered ORDERS (AHB 1.1b ch. 5.1–5.4).
+        let details = &body.details;
+        let once = mode == V::OhneAbo;
+        let circle = body.pid == 17203;
+        for (field, present, allowed) in [
+            ("zeitintervall", details.zeitintervall.is_some(), once),
+            (
+                "ausfuehrungsdatum",
+                details.ausfuehrungsdatum.is_some(),
+                !once,
+            ),
+            ("version", details.version.is_some(), once && !circle),
+            ("meldepunkt", details.meldepunkt.is_some(), !circle),
+            ("bilanzkreis", details.bilanzkreis.is_some(), circle),
+            (
+                "bilanzierungsgebiet",
+                details.bilanzierungsgebiet.is_some(),
+                circle && once,
+            ),
+            ("regelzone", details.regelzone.is_some(), circle && once),
+            ("profilgruppe", details.profilgruppe.is_some(), false),
+        ] {
+            if present && !allowed {
+                return Err(DispatchError::InvalidPayload(format!(
+                    "ORDERS {} {} does not carry details.{field}",
+                    body.pid, body.operation
+                )));
+            }
+        }
+        issue_order(
+            state,
+            kind,
+            mode,
+            body.document,
+            body.receiver_mp_id,
+            body.details,
+        )
+        .await
+    })
+}
+
+async fn issue_order(
+    state: &CommandsApiState,
+    kind: mako_mabis::AnforderungKind,
+    vorgang: mako_mabis::AbonnementVorgang,
+    document: String,
+    receiver: String,
+    angaben: mako_mabis::anforderung::AnforderungAngaben,
+) -> Result<DispatchOutcome, DispatchError> {
+    use mako_mabis::anforderung::{
+        AnforderungCommand, MabisAnforderungWorkflow, OrderAddress, WORKFLOW_NAME,
+    };
+    let original = OrderAddress {
+        requester: MarktpartnerCode::new(super::geschaeftsdatenanfrage::issuing_party(
+            state,
+            &[if kind.requester_role() == "ÜNB" {
+                "UNB"
+            } else {
+                kind.requester_role()
+            }],
+            None,
+        )?),
+        respondent: MarktpartnerCode::new(receiver),
+        document,
+    };
+    if original.document.trim().is_empty()
+        || edi_energy::AgencyCode::for_mp_id(original.respondent.as_str()).is_none()
+    {
+        return Err(DispatchError::InvalidPayload(
+            "document and the recipient’s MP-ID are required".into(),
+        ));
+    }
+    let key = original.key();
+    let locks = crate::ingest_dispatcher::business_key_locks();
+    let _guard = locks.acquire(&key).await;
+    if let Some(known) = state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, &key)
+        .await?
+        .into_iter()
+        .find(|id| id.workflow_id.name.as_ref() == WORKFLOW_NAME)
+    {
+        return Err(DispatchError::DuplicateProcess {
+            process_id: known.process_id,
+            malo_id: key,
+        });
+    }
+    let subscription_key = (vorgang.imd(kind) != "Z03")
+        .then(|| {
+            original.subscription_key(mako_engine::envelope::Richtung::Ausgang, kind, &angaben)
+        })
+        .flatten();
+    let mut keys = vec![key.as_str()];
+    keys.extend(subscription_key.as_deref());
+    let command = AnforderungCommand::SendAnforderung {
+        kind,
+        vorgang,
+        message_ref: MessageRef::new(crate::edifact_renderer::msg_ref_from_uuid(
+            &uuid::Uuid::new_v4().to_string(),
+        )),
+        document: original.document,
+        sender: original.requester,
+        receiver: original.respondent,
+        angaben,
+    };
+    let planned = <MabisAnforderungWorkflow as mako_engine::workflow::Workflow>::handle(
+        &Default::default(),
+        command.clone(),
+    )
+    .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let fv = latest_format_version();
+    super::eog_stammdaten::refuse_what_the_gate_refuses(state, &fv, &planned.outbox)?;
+    let process_id = spawn_process::<MabisAnforderungWorkflow>(
+        &state.store,
+        state.tenant_id,
+        WorkflowId::new(WORKFLOW_NAME, fv),
+        command,
+        &[],
+        &keys,
+    )
+    .await
+    .map_err(DispatchError::Engine)?;
+    Ok(DispatchOutcome::Spawned { process_id })
+}
+
 pub(super) fn cmd_mabis_liste_senden<'a>(
     s: &'a CommandsApiState,
     p: &'a serde_json::Value,
@@ -706,24 +981,7 @@ pub(super) fn cmd_mabis_liste_senden<'a>(
     Box::pin(dispatch_mabis_liste_senden(s, p))
 }
 
-/// Dispatch `mabis.liste.senden` — the Netzbetreiber distributes a
-/// Lieferantenclearingliste 55065 or an LF-AACL 55201 and waits for the
-/// Lieferant's Korrekturliste 55066 / 55202 (Anwendungsübersicht der
-/// Prüfidentifikatoren 4.0, lfd. Nr. 7110/7120 and 9610/9620).
-///
-/// # Payload fields
-///
-/// | Field | Required | Description |
-/// |-------|----------|-------------|
-/// | `pid` | Yes | `55065` or `55201` |
-/// | `anforderungsart` | Yes | `einzelanforderung` / `abonnement` — selects the tree the LF answers from |
-/// | `anfrage_referenz` | Yes | `BGM` DE 1004 of the LF's ORDERS (`SG1 RFF+AAV`) |
-/// | `receiver_mp_id` | Yes | the Lieferant |
-/// | `bilanzierungsmonat` | Yes | `YYYY-MM` (`DTM+157`) |
-/// | `listennummer` | Yes | `SG4 IDE+Z01`; the process runs under it |
-/// | `mabis_zp_id` | Yes | `SG5 LOC+Z15` |
-/// | `zeitreihen_version` | Yes | `SG8 RFF+AUU` |
-/// | `mitglieder` | Yes | one entry per Marktlokation (`mako_engine::payload::ListenMitglied`) |
+/// Issue a `MaBiS` list under the authorized distributor's role.
 pub(super) async fn dispatch_mabis_liste_senden(
     state: &CommandsApiState,
     payload: &serde_json::Value,
@@ -740,22 +998,29 @@ pub(super) async fn dispatch_mabis_liste_senden(
         .get("pid")
         .and_then(serde_json::Value::as_u64)
         .and_then(|n| u32::try_from(n).ok())
-        .filter(|p| matches!(p, 55_065 | 55_201))
+        .ok_or_else(|| DispatchError::InvalidPayload("a list PID is required".into()))?;
+    let family = mako_mabis::listenabgleich::familie_for(pid_code).ok_or_else(|| {
+        DispatchError::InvalidPayload(format!("{pid_code} is not a MaBiS list PID"))
+    })?;
+    let role = |r: &str| crate::party_registry::ahb_rolle(r).filter(|r| family.baeume(r).is_some());
+    let sender_role = ROLLE
+        .try_with(|r| role(r))
+        .unwrap_or_else(|_| {
+            let mut roles = state.configured_marktrollen.iter().filter_map(|r| role(r));
+            let first = roles.next()?;
+            roles.all(|r| r == first).then_some(first)
+        })
         .ok_or_else(|| {
-            DispatchError::InvalidPayload(
-                "\"pid\" is required: 55065 (Lieferantenclearingliste) or 55201 (LF-AACL)"
-                    .to_owned(),
-            )
-        })?;
-    let pid = Pruefidentifikator::new(pid_code).map_err(DispatchError::InvalidPayload)?;
-    let art_raw = require("anforderungsart")?;
-    let anforderungsart =
-        mako_mabis::listenabgleich::Anforderungsart::parse(&art_raw).ok_or_else(|| {
             DispatchError::InvalidPayload(format!(
-                "\"anforderungsart\" \"{art_raw}\" is neither einzelanforderung nor abonnement \
-                 — EBD 4.3 answers each from its own tree"
+                "the issuing Marktrolle cannot distribute {pid_code}"
             ))
         })?;
+    let pid = Pruefidentifikator::new(pid_code).map_err(DispatchError::InvalidPayload)?;
+    let anforderungsart = liste_anforderungsart(payload)?;
+    let anfrage_referenz = payload
+        .get("anfrage_referenz")
+        .map(|_| require("anfrage_referenz"))
+        .transpose()?;
     let listennummer = require("listennummer")?;
     let mitglieder: Vec<mako_engine::payload::ListenMitglied> = serde_json::from_value(
         payload
@@ -767,7 +1032,23 @@ pub(super) async fn dispatch_mabis_liste_senden(
     let monat = require("bilanzierungsmonat")?;
     parse_bilanzierungsmonat(&monat)?;
 
-    let business_key = mako_mabis::listenabgleich::liste_key(&listennummer);
+    let party_role = if sender_role == "ÜNB" {
+        "UNB"
+    } else {
+        sender_role
+    };
+    let sender = MarktpartnerCode::new(super::geschaeftsdatenanfrage::issuing_party(
+        state,
+        &[party_role],
+        None,
+    )?);
+    let receiver = MarktpartnerCode::new(require("receiver_mp_id")?);
+    let business_key = mako_mabis::listenabgleich::liste_key(
+        pid_code,
+        sender.as_str(),
+        receiver.as_str(),
+        &listennummer,
+    );
     let occupancy = find_occupying_process::<MabisListenabgleichWorkflow>(
         state,
         &business_key,
@@ -781,13 +1062,20 @@ pub(super) async fn dispatch_mabis_liste_senden(
         });
     }
 
+    let address = anfrage_referenz
+        .as_ref()
+        .map(|number| mako_mabis::anforderung::OrderAddress {
+            requester: receiver.clone(),
+            respondent: sender.clone(),
+            document: number.clone(),
+        });
     let command = ListenabgleichCommand::SendListe {
         pid,
-        sender_rolle: "NB".to_owned(),
-        anforderungsart: Some(anforderungsart),
-        anfrage_referenz: require("anfrage_referenz")?,
-        sender: MarktpartnerCode::new(state.own_mp_id(&["NB"], "")?),
-        receiver: MarktpartnerCode::new(require("receiver_mp_id")?),
+        sender_rolle: sender_role.to_owned(),
+        anforderungsart,
+        anfrage_referenz,
+        sender,
+        receiver,
         billing_period: BillingPeriod::new(monat),
         listennummer,
         mabis_zaehlpunkt: require("mabis_zp_id")?,
@@ -802,12 +1090,34 @@ pub(super) async fn dispatch_mabis_liste_senden(
         command.clone(),
     )
     .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
-    super::eog_stammdaten::refuse_what_the_gate_refuses(
-        state,
-        &latest_format_version(),
-        &geplant.outbox,
-    )?;
-
+    let fv = latest_format_version();
+    if super::probe::halt(&fv, &geplant.outbox) {
+        return Err(DispatchError::Geprobt);
+    }
+    let mut rendered = Vec::new();
+    super::eog_stammdaten::inspect_gate(state, &fv, &geplant.outbox, |_, check| {
+        rendered.clone_from(&check.bytes)
+    })?;
+    if let Some(address) = address {
+        let message = edi_energy::parse(&rendered)
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        let verified = crate::ingest_dispatcher::match_list_order(
+            &state.store,
+            state.tenant_id,
+            &address,
+            mako_engine::envelope::Richtung::Eingang,
+            pid_code,
+            sender_role,
+            &message,
+        )
+        .await?;
+        if verified.is_none() || verified.map(|order| order.mode) != anforderungsart {
+            return Err(DispatchError::InvalidPayload(
+                "the list does not match the addressed order, period, scope and subscription mode"
+                    .into(),
+            ));
+        }
+    }
     let process_id = spawn_process::<MabisListenabgleichWorkflow>(
         &state.store,
         state.tenant_id,
@@ -821,6 +1131,215 @@ pub(super) async fn dispatch_mabis_liste_senden(
     )
     .await
     .map_err(DispatchError::Engine)?;
+    Ok(DispatchOutcome::Spawned { process_id })
+}
+
+pub(super) fn cmd_mabis_zp_request<'a>(
+    state: &'a CommandsApiState,
+    payload: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    Box::pin(send_zp_request(state, payload))
+}
+
+/// Queue the reviewed UTILMD and index the transaction number that is on the wire.
+async fn send_zp_request(
+    state: &CommandsApiState,
+    payload: &serde_json::Value,
+) -> Result<DispatchOutcome, DispatchError> {
+    use mako_mabis::{
+        MabisZpLifecycleWorkflow, ZpLifecycleCommand, ZpSerie, zp_lifecycle::WORKFLOW_NAME,
+    };
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        message: String,
+        series: ZpSerie,
+    }
+    let body: Request = mako_service::json::from_value(payload.clone())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let invalid = |msg: &str| DispatchError::InvalidPayload(msg.into());
+    let (msg, pid) = reviewed_message(
+        &body.message,
+        edi_energy::MessageType::Utilmd,
+        edi_energy::ReleaseTrack::Strom,
+    )?;
+    let fv = latest_format_version();
+    let ZpLifecycleCommand::ReceiveAnfrage {
+        original,
+        serie,
+        vorgang,
+        mabis_zp_id,
+        sender,
+        receiver,
+        billing_period,
+        document_date,
+        message_ref,
+        ..
+    } = crate::adapters::mabis_zp_lifecycle_registry(Some(body.series)).dispatch(&msg, &fv)?
+    else {
+        return Err(invalid("expected a MaBiS-ZP request"));
+    };
+    if (serie != body.series
+        && !matches!(
+            (serie, body.series),
+            (ZpSerie::NetzzeitreiheBiko, ZpSerie::NetzzeitreiheNachbarNb)
+        ))
+        || mako_mabis::zp_lifecycle::familie_for(body.series, vorgang)
+            .is_none_or(|f| f.anfrage != pid.as_u32() || f.antwort.is_none())
+    {
+        return Err(invalid("the stated series has no response to this request"));
+    }
+    let role = match body.series {
+        ZpSerie::Bilanzierungsgebietssummenzeitreihe
+        | ZpSerie::BilanzkreissummenzeitreiheUenb
+        | ZpSerie::Deltazeitreihenuebertrag => "UNB",
+        _ => "NB",
+    };
+    if super::geschaeftsdatenanfrage::issuing_party(state, &[role], None)? != sender.as_str() {
+        return Err(invalid("the UTILMD must name the configured issuer"));
+    }
+    let key = serde_json::to_string(&(
+        "mabis-issued-zp",
+        sender.as_str(),
+        receiver.as_str(),
+        &original.transaction,
+    ))
+    .expect("strings serialize");
+    let lock = crate::ingest_dispatcher::business_key_locks();
+    let _guard = lock.acquire(&key).await;
+    if let Some(known) = state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, &key)
+        .await?
+        .into_iter()
+        .find(|id| id.workflow_id.name.as_ref() == WORKFLOW_NAME)
+    {
+        return Err(DispatchError::DuplicateProcess {
+            process_id: known.process_id,
+            malo_id: key,
+        });
+    }
+    let point = mako_mabis::MabisZaehlpunktId::new(&mabis_zp_id)
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let command = ZpLifecycleCommand::SendAnfrage {
+        original,
+        reviewed_message: Some(body.message),
+        serie: body.series,
+        vorgang,
+        mabis_zp_id: point,
+        sender,
+        empfaenger: receiver,
+        billing_period,
+        document_date,
+        message_ref,
+    };
+    let process_id = spawn_process::<MabisZpLifecycleWorkflow>(
+        &state.store,
+        state.tenant_id,
+        WorkflowId::new(WORKFLOW_NAME, fv),
+        command,
+        &[],
+        &[&key, &mabis_zp_id],
+    )
+    .await?;
+    Ok(DispatchOutcome::Spawned { process_id })
+}
+
+pub(super) fn cmd_mabis_profile_issue<'a>(
+    state: &'a CommandsApiState,
+    payload: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    Box::pin(issue_profile(state, payload))
+}
+
+/// Issue one reviewed MSCONS to the LF and index its BGM with the outbox.
+async fn issue_profile(
+    state: &CommandsApiState,
+    payload: &serde_json::Value,
+) -> Result<DispatchOutcome, DispatchError> {
+    use mako_mabis::{
+        MabisProfilWorkflow, PROFIL_WORKFLOW_NAME, ProfilCommand, ProfilData, Profilart,
+    };
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        message: String,
+    }
+    let body: Request = mako_service::json::from_value(payload.clone())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let (msg, pid) = reviewed_message(
+        &body.message,
+        edi_energy::MessageType::Mscons,
+        edi_energy::ReleaseTrack::Short,
+    )?;
+    let invalid = |s: &str| DispatchError::InvalidPayload(s.into());
+    let art = Profilart::from_pid(pid.as_u32())
+        .ok_or_else(|| invalid("expected MSCONS 13010, 13011 or 13012"))?;
+    let (issuer, lf) = crate::adapters::message_parties(&msg)
+        .ok_or_else(|| invalid("the MSCONS must name one issuer and recipient"))?;
+    if issuer != super::geschaeftsdatenanfrage::issuing_party(state, &["NB"], None)? {
+        return Err(invalid("the profile must be issued by the configured NB"));
+    }
+    let document = crate::adapters::document_number(&msg)
+        .ok_or_else(|| invalid("the profile must name one BGM document"))?;
+    let key = mako_mabis::issued_profile_key(issuer, lf, document);
+    let lock = crate::ingest_dispatcher::business_key_locks();
+    let _guard = lock.acquire(&key).await;
+    if let Some(known) = state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, &key)
+        .await?
+        .into_iter()
+        .find(|id| id.workflow_id.name.as_ref() == PROFIL_WORKFLOW_NAME)
+    {
+        return Err(DispatchError::DuplicateProcess {
+            process_id: known.process_id,
+            malo_id: key,
+        });
+    }
+    let fv = latest_format_version();
+    let ProfilCommand::ReceiveProfile {
+        pid,
+        sender,
+        receiver,
+        valid_from_month,
+        version,
+        message_ref,
+        dokumentennummer,
+        ..
+    } = crate::adapters::mabis_profil_registry().dispatch(&msg, &fv)?
+    else {
+        return Err(invalid("expected a profile"));
+    };
+    let delivery = Box::new(ProfilData {
+        pruefidentifikator: pid,
+        art,
+        sender,
+        receiver,
+        valid_from_month,
+        version,
+        message_ref,
+        dokumentennummer,
+    });
+    let cmd = ProfilCommand::IssueProfile {
+        delivery,
+        wire: body.message,
+    };
+    let process_id = spawn_process::<MabisProfilWorkflow>(
+        &state.store,
+        state.tenant_id,
+        WorkflowId::new(PROFIL_WORKFLOW_NAME, fv),
+        cmd,
+        &[],
+        &[&key],
+    )
+    .await?;
     Ok(DispatchOutcome::Spawned { process_id })
 }
 
@@ -870,6 +1389,7 @@ mod summenzeitreihe_reference_tests {
             "mabis_zp_id": "DE0001112223334445556667778889990",
             "bilanzierungsgebiet_id": "11YR00000000000U",
             "balancing_period": "202601",
+            "series":"ZA5",
             "version": "20260205120000+00",
             "receiver_mp_id": "9900000000002",
             "obis_code": "1-1:1.29.0",

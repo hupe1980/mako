@@ -1,29 +1,26 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "VersuchGescheitert",
-  "description": "The `data` of `de.mako.sperr.versuch.gescheitert`.",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "order_id": {
       "type": "string",
       "format": "uuid"
     },
     "external_ref": {
-      "description": "The executing system's own reference, where the order carries one.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "The executing system's own reference, where the order carries one."
     },
     "malo_id": {
       "type": "string"
     },
     "grund": {
-      "description": "Why the visit did not succeed, as reported.",
-      "type": "string"
+      "type": "string",
+      "description": "Why the visit did not succeed, as reported."
     },
     "responsible": {
-      "description": "Whom the visit is put down to, where the report said.",
       "anyOf": [
         {
           "$ref": "#/$defs/Responsible"
@@ -31,53 +28,60 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "description": "Whom the visit is put down to, where the report said."
     },
     "sperrversuche": {
-      "description": "The attempts made so far.",
       "type": "integer",
-      "format": "int32"
+      "format": "int32",
+      "description": "The attempts made so far."
     },
     "verbleibend": {
-      "description": "Remaining suspension attempts. Restoration can take further visits as necessary.",
       "type": [
         "integer",
         "null"
       ],
-      "format": "int32"
+      "format": "int32",
+      "description": "Remaining suspension attempts. Restoration can take further visits as necessary."
     }
   },
   "required": [
     "order_id",
+    "external_ref",
     "malo_id",
     "grund",
-    "sperrversuche"
+    "responsible",
+    "sperrversuche",
+    "verbleibend"
   ],
+  "description": "The `data` of `de.mako.sperr.versuch.gescheitert`.",
+  "title": "VersuchGescheitert",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "Responsible": {
-      "description": "Whom an unsuccessful visit is put down to.\n\nThe Lieferant asks why a Sperrung did not happen, and „niemand angetroffen\"\nand „der Monteur kam nicht\" are different answers with different costs.",
       "oneOf": [
         {
-          "description": "The Anschlussnutzer: refused access, or prevented the work.",
           "type": "string",
-          "const": "customer"
+          "const": "customer",
+          "description": "The Anschlussnutzer: refused access, or prevented the work."
         },
         {
-          "description": "The firm or team sent to do the work: did not come, came unequipped.",
           "type": "string",
-          "const": "contractor"
+          "const": "contractor",
+          "description": "The firm or team sent to do the work: did not come, came unequipped."
         },
         {
-          "description": "The Netzbetreiber itself: a wrong address, a withdrawn or faulty order.",
           "type": "string",
-          "const": "operator"
+          "const": "operator",
+          "description": "The Netzbetreiber itself: a wrong address, a withdrawn or faulty order."
         },
         {
-          "description": "Nobody: nobody was there, the device could not be reached.",
           "type": "string",
-          "const": "nobody"
+          "const": "nobody",
+          "description": "Nobody: nobody was there, the device could not be reached."
         }
-      ]
+      ],
+      "description": "Whom an unsuccessful visit is put down to.\n\nThe Lieferant asks why a Sperrung did not happen, and „niemand angetroffen\"\nand „der Monteur kam nicht\" are different answers with different costs."
     }
   },
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.sperr.versuch.gescheitert.json"

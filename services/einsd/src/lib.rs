@@ -22,6 +22,9 @@
 //! | `pg` | see module docs |
 //! | `pg_einspeiser` | the Anlagenbetreiber — payee, bank details, § 19 UStG election |
 
+mod events;
+mod rated_charges;
+
 pub mod config;
 pub mod daemon;
 pub mod enfg;

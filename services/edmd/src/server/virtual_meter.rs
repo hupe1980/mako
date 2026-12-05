@@ -312,6 +312,7 @@ pub(crate) async fn get_berechnungsformel(
 
 /// The dated formula computed by edmd and transmitted to the assigned MSBs.
 #[derive(serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub(super) struct FormulaRevision {
     virtual_malo_id: String,
     #[schemars(extend("format" = "date"))]

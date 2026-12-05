@@ -8,8 +8,10 @@ tools — the same typed read surface the agents are granted — and renders wha
 they answer. It computes nothing that decides: every Frist, amount and verdict
 on screen is the one a service returned.
 
-[![A process page: its state and next Frist, the steps, the decision waiting on you, the Verlauf beside the details](prozesse-light.png)](prozesse-light.png)
-[![A process page: its state and next Frist, the steps, the decision waiting on you, the Verlauf beside the details](prozesse-dark.png)](prozesse-dark.png)
+With automatic acceptance enabled, a registration that passes the checks can go straight to confirmation. The history below shows the incoming Anmeldung (55001) and the outgoing Bestätigung (55002). The Desk asks for a decision when the process enters the approval queue.
+
+[![A supplier switch showing the incoming registration and the automatic confirmation](prozesse-light.png)](prozesse-light.png)
+[![A supplier switch showing the incoming registration and the automatic confirmation](prozesse-dark.png)](prozesse-dark.png)
 
 ## Run it
 
@@ -82,8 +84,8 @@ Every process page reads top to bottom the same way:
   included. A process with nothing to decide has no bar.
 - **Verlauf and Nachweise** on the left, **Details** on the right — the
   workflow and its ids, the family, the Gegenpartei's MP-ID, when it began, the
-  Antwortfrist with its Festlegung as the source. Once the Marktpartner has
-  answered, the details name its Antwortcode with the BDEW's wording from the
+  Antwortfrist with its Festlegung as the source. For a recorded business response,
+  the details show its Antwortcode with the BDEW's wording from the
   list the answer named, that list as the source; a code the catalogue holds
   no wording for stands with its list and no meaning.
 
@@ -325,7 +327,8 @@ number the service capped shows as a floor („500+").
 **Fristen überschritten** shows open processes with a recorded overdue Antwortfrist, oldest first. Select a row to read its Verlauf and Fundstelle. **Prozessakte öffnen** opens that exact process, including from a shared link after it leaves the list. Use <kbd>↑</kbd> and <kbd>↓</kbd> to select, <kbd>↵</kbd> to enter the detail and <kbd>esc</kbd> to return. On a phone, use **Zurück zur Liste**.
 
 **Dead Letters** (Netz) counts every message the Marktkommunikation could not
-take or deliver and lists the most recent. The Lieferant also sees
+take or deliver and lists the most recent. Open **Details** for the diagnostic
+and service code. The Lieferant also sees
 **Rechnungsprüfung**, **Rechnungsdispute** and **Geparkte Buchungen**, the
 Messstelle **Ableseaufträge überfällig** — each the same read as its row in
 Heute, which a click opens.

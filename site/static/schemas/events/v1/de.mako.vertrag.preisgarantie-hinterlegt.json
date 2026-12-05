@@ -1,7 +1,6 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "PreisgarantieHinterlegt",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "vertrag_id": {
       "type": "string",
@@ -16,7 +15,10 @@
     }
   },
   "required": [
-    "vertrag_id"
+    "vertrag_id",
+    "preisgarantie_bis"
   ],
+  "title": "PreisgarantieHinterlegt",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.preisgarantie-hinterlegt.json"
 }

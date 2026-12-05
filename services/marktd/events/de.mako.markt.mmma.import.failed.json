@@ -1,0 +1,40 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "commodity": {
+      "$ref": "#/$defs/ImportCommodity"
+    },
+    "year": {
+      "type": "integer",
+      "format": "int32"
+    },
+    "month": {
+      "type": "integer",
+      "format": "uint8",
+      "minimum": 0,
+      "maximum": 255
+    },
+    "error": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "commodity",
+    "year",
+    "month",
+    "error"
+  ],
+  "title": "ImportFailed",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "ImportCommodity": {
+      "type": "string",
+      "enum": [
+        "gas",
+        "strom"
+      ]
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.markt.mmma.import.failed.json"
+}

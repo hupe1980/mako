@@ -1,0 +1,50 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "payout_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "malo_id": {
+      "type": "string"
+    },
+    "end_to_end_ref": {
+      "type": "string"
+    },
+    "amount_ct": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "vop_outcome": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "vop_name": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reason_code": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "payout_id",
+    "malo_id",
+    "end_to_end_ref",
+    "amount_ct",
+    "vop_outcome",
+    "vop_name",
+    "reason_code"
+  ],
+  "title": "PayeeVerificationMismatch",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.accounting.payee.verification-mismatch.json"
+}

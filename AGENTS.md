@@ -320,7 +320,7 @@ reads clap flags with its TOML file as an overlay — none of which `run()` host
   so they cannot disagree. An
   operator reading is a `mako_service::policy_choice!` enum under the service's `[policy]`
   section, reported by `Daemon::policy`: the runner logs it, exports `mako_policy_info`, records
-  each change in `service_policy_log`, and the daemon merges `mako_service::einrichtung::router`
+  each change in `service_policy_log`, and the daemon merges `mako_service::setup::router`
   (`/admin/einrichtung` and `/api/v1/policy`, Cedar `read-policy`) and a read-only `get_policy`
   MCP tool. `cargo xtask policy-inventory` generates
   `site/content/docs/reference/operator-policy.md`; `check-policy-settings` holds it together.
@@ -374,7 +374,7 @@ reads clap flags with its TOML file as an overlay — none of which `run()` host
 | 55039, 55042, 55051, 55168 | `mako-wim` | BK6-24-174 |
 | 13003 | `mako-mabis` | BK6-24-174 |
 | 44001–44021 | `mako-geli-gas` | BK7-24-01-009 |
-| 44022–44024 | `mako-geli-gas` `geli-gas-stornierung` (any Nb role: 44022 inbound) / `geli-gas-stornierung-lf` (any Lf role: 44023/44024 inbound) — one owner for the GeLi Gas *and* the WiM Gas Use-Case | BK7-24-01-009 |
+| 44022–44024 | `mako-geli-gas` `geli-gas-stornierung` (Nb or Lf: 44022 inbound) / `geli-gas-lf-anmeldung` (any Lf role: 44023/44024 inbound) — one owner for the GeLi Gas *and* the WiM Gas Use-Case | BK7-24-01-009 |
 | 37000–37006 | `mako-gpke` (PARTIN Strom Kommunikationsdaten) | PARTIN AHB 1.0f |
 | 37008–37014 | `mako-geli-gas` (PARTIN Gas Kommunikationsdaten) | PARTIN AHB 1.0f |
 | 17115–17117 (Sperrung Strom, ORDERS) | `mako-gpke` | BK6-24-174 Anlage 1b Kap. 3.5 |
@@ -414,13 +414,13 @@ reads clap flags with its TOML file as an overlay — none of which `run()` host
 
 **PIDs that exist but belong to WiM Gas, NOT GeLi Gas:**
 - 44022–44024: role-conditional routing implemented in `mako-geli-gas`:
-  - `Nb`-only: PID 44022 → `geli-gas-stornierung` (GNB receives Anfrage)
-  - `Lf`-only: PIDs 44023/44024 → `geli-gas-stornierung-lf` (LF receives GNB response)
+  - `Nb` or `Lf`: PID 44022 → `geli-gas-stornierung` (GNB or Altlieferant matches SG6 RFF+ACW to the receiving original)
+  - `Lf`-only: PIDs 44023/44024 → `geli-gas-lf-anmeldung` (LF receives GNB response)
   - `Msb`/`Nmsb` add nothing: the recipient of a 44022 is the party that received the Ursprungsnachricht
 
 ### GeLi Gas 3.0
 GeLi Gas is governed by **BK7-24-01-009** (Beschluss 12.09.2025), superseding BK7-19-001 and BK7-06-067. WiM Gas has no Festlegung — it is the industry **AWH WiM Gas 2.0**.
-Scope: UTILMD G (PIDs 44001–44021) + UTILMD G PIDs 44022–44024 (role-conditional: `geli-gas-stornierung` for Nb, `geli-gas-stornierung-lf` for Lf) + ORDERS Sperrung Gas (17115–17117) + PARTIN Gas Kommunikationsdaten (37008–37014) + INVOIC 31011 (Rechnung sonstige Leistung, AWH Sperrprozesse Gas, NB → LF).
+Scope: UTILMD G (PIDs 44001–44021) + UTILMD G PIDs 44022–44024 (role-conditional: `geli-gas-stornierung` for Nb or Lf receiving 44022, `geli-gas-lf-anmeldung` for Lf receiving the answer) + ORDERS Sperrung Gas (17115–17117) + PARTIN Gas Kommunikationsdaten (37008–37014) + INVOIC 31011 (Rechnung sonstige Leistung, AWH Sperrprozesse Gas, NB → LF).
 PID 31010 (Kapazitätsrechnung, NB → KN; INVOIC AHB 1.0b Kap. 3.1.4, PID-Übersicht 4.0) is a GaBi Gas (BK7-24-01-008) billing process and belongs to `mako-gabi-gas`; the AHB says it is not an invoice under the UStG.
 PID 31011 (Rechnung sonstige Leistung, NB → LF) is billed by the GNB/VNB to the LFN/LFA for performing AWH (abrechnungswürdige Handlungen) during the Sperrprozess — it is a GeLi Gas (BK7-24-01-009) billing, NOT GaBi Gas.
 

@@ -52,7 +52,7 @@ fn each_role_registers_its_module_set() {
     use makod::deployment::Rolle;
     let expected: &[(Rolle, &[&str])] = &[
         (Rolle::LfStrom, &["gpke", "mabis", "emob"]),
-        (Rolle::LfGas, &["geli-gas", "mako-gabi-gas"]),
+        (Rolle::LfGas, &["gpke", "geli-gas", "mako-gabi-gas"]),
         (
             Rolle::NbStrom,
             &["gpke", "wim", "mabis", "emob", "redispatch"],

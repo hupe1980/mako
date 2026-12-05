@@ -300,7 +300,7 @@ pub async fn post_tarifwechsel(
             &req.lf_mp_id,
             &rechnung_json,
             false,
-        );
+        )?;
         issue_record(&mut tx, &cfg, record_id, &ce).await?;
     }
     persist_risk(&mut *tx, record_id, assessment.as_ref()).await?;
@@ -778,7 +778,7 @@ pub async fn post_ggv_billing(
             &req.lf_mp_id,
             &sammel_rechnung,
             false,
-        );
+        )?;
         issue_record(&mut tx, &cfg, sammel_id, &ce).await?;
     }
     persist_risk(&mut *tx, sammel_id, assessment.as_ref()).await?;

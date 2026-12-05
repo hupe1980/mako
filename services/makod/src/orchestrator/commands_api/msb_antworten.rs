@@ -61,6 +61,25 @@ pub(super) async fn select_addressed_order<W: mako_engine::workflow::Workflow>(
 where
     W::State: serde::Serialize,
 {
+    select_open_reference::<W>(state, location, workflow_name, requested, |current| {
+        open_reference(current).filter(|r| match r.direction {
+            mako_service::market_reference::Direction::Inbound => r.receiver.id == own,
+            mako_service::market_reference::Direction::Outbound => r.sender.id == own,
+        })
+    })
+    .await
+}
+
+pub(super) async fn select_open_reference<W: mako_engine::workflow::Workflow>(
+    state: &CommandsApiState,
+    location: &str,
+    workflow_name: &str,
+    requested: Option<&mako_service::market_reference::MarketReference>,
+    open_reference: impl Fn(&W::State) -> Option<mako_service::market_reference::MarketReference>,
+) -> Result<mako_engine::ids::ProcessIdentity, DispatchError>
+where
+    W::State: serde::Serialize,
+{
     let identities = state
         .store
         .as_process_registry()
@@ -75,12 +94,7 @@ where
             std::sync::Arc::clone(&state.store),
             identity.clone(),
         );
-        if let Some(reference) = open_reference(&process.state().await?)
-            && match reference.direction {
-                mako_service::market_reference::Direction::Inbound => reference.receiver.id == own,
-                mako_service::market_reference::Direction::Outbound => reference.sender.id == own,
-            }
-        {
+        if let Some(reference) = open_reference(&process.state().await?) {
             candidates.push((identity, reference));
         }
     }
@@ -430,6 +444,20 @@ async fn dispatch_gpke_datenabruf_ablehnung(
             use mako_engine::workflow::Workflow as _;
             let out = GpkeDatenabrufMsbWorkflow::handle(current, cmd.clone())
                 .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+            for pending in &out.outbox {
+                if pending.payload["pid"].as_u64() == Some(19114)
+                    && let Some(expected) = state
+                        .parties
+                        .ahb_rolle(&pending.recipient)
+                        .and_then(crate::orchestrator::metering_complaint::rejection_list)
+                    && pending.payload["antwort_codeliste"].as_str() != Some(expected)
+                {
+                    return Err(DispatchError::InvalidPayload(
+                        "the rejection list does not belong to the requester of this complaint"
+                            .into(),
+                    ));
+                }
+            }
             super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
             Ok(cmd)
         },
@@ -515,19 +543,199 @@ async fn dispatch_gpke_datenabruf_werte(
             message_ref,
         }
     };
-    dispatch_to_process_in_version::<GpkeDatenabrufMsbWorkflow, _>(
+    use mako_engine::workflow::Workflow as _;
+    let identity = find_identity(state, &key, WORKFLOW_NAME).await?;
+    let current = mako_engine::process::Process::<GpkeDatenabrufMsbWorkflow, _>::from_identity(
+        state.store.clone(),
+        identity.clone(),
+    )
+    .state()
+    .await?;
+    let out = GpkeDatenabrufMsbWorkflow::handle(&current, cmd.clone())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let mut keys = Vec::new();
+    super::eog_stammdaten::inspect_gate(
         state,
-        &key,
-        WORKFLOW_NAME,
-        move |current, fv| {
-            use mako_engine::workflow::Workflow as _;
-            let out = GpkeDatenabrufMsbWorkflow::handle(current, cmd.clone())
-                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
-            super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
-            Ok(cmd)
+        &identity.workflow_id.format_version,
+        &out.outbox,
+        |_, checked| {
+            if let Ok(msg) = edi_energy::parse(&checked.bytes) {
+                keys.extend(crate::orchestrator::metering_complaint::delivery_evidence(
+                    &msg,
+                    mako_service::market_reference::Direction::Outbound,
+                ));
+            }
         },
+    )?;
+    dispatch_to_identity::<GpkeDatenabrufMsbWorkflow, _>(
+        state,
+        identity,
+        &keys.iter().map(String::as_str).collect::<Vec<_>>(),
+        || cmd,
     )
     .await
+}
+
+pub(super) fn cmd_configuration_order<'a>(
+    s: &'a CommandsApiState,
+    p: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    Box::pin(issue_configuration_order(s, p))
+}
+
+/// Files one reviewed configuration ORDERS and reserves its addressed BGM for the answer.
+async fn issue_configuration_order(
+    state: &CommandsApiState,
+    payload: &serde_json::Value,
+) -> Result<DispatchOutcome, DispatchError> {
+    use mako_engine::workflow::Workflow as _;
+    use mako_gpke::{
+        GpkeKonfigurationAenderungWorkflow, KonfigurationAenderungCommand,
+        konfiguration_aenderung::{WORKFLOW_NAME, issued_order_key},
+    };
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        message: String,
+    }
+    let body: Request = parse_body(payload)?;
+    let invalid = |msg: &str| DispatchError::InvalidPayload(msg.into());
+    let msg = edi_energy::parse(body.message.as_bytes())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let profile = edi_energy::ReleaseRegistry::global()
+        .profile_for_date_and_track(
+            edi_energy::MessageType::Orders,
+            mako_fristen::heute(),
+            edi_energy::ReleaseTrack::Short,
+        )
+        .ok_or_else(|| invalid("no active ORDERS profile"))?;
+    let segments = edifact::from_bytes(body.message.as_bytes())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    if segments.first().is_none_or(|s| {
+        s.tag != "UNH"
+            || s.component_str(1, 0) != Some("ORDERS")
+            || s.component_str(1, 4) != Some(profile.release().as_str())
+    }) || segments.last().is_none_or(|s| s.tag != "UNT")
+        || segments
+            .iter()
+            .filter(|s| matches!(s.tag.as_ref(), "UNB" | "UNH" | "UNT" | "UNZ"))
+            .count()
+            != 2
+    {
+        return Err(invalid("expected one current ORDERS from UNH to UNT"));
+    }
+    let fv = latest_format_version();
+    let KonfigurationAenderungCommand::ReceiveAuftrag {
+        pid, mut auftrag, ..
+    } = crate::adapters::gpke_konfiguration_auftrag_registry().dispatch(&msg, &fv)?
+    else {
+        return Err(invalid("expected a configuration order"));
+    };
+    let allowed_issuers: &[&str] = match pid.as_u32() {
+        17118 => &["MSB"],
+        17120 | 17123 | 17133 => &["LF"],
+        17131 => &["LF", "NB"],
+        17121 => &["NB"],
+        17122 | 17128 | 17129 | 17130 => &["LF", "NB", "MSB"],
+        _ => {
+            return Err(invalid(
+                "ORDERS PID has no configuration answer in this workflow",
+            ));
+        }
+    };
+    let (sender, receiver) = crate::adapters::message_parties(&msg)
+        .ok_or_else(|| invalid("expected unique NAD+MS and NAD+MR"))?;
+    let number = crate::adapters::document_number(&msg)
+        .ok_or_else(|| invalid("expected one BGM order number"))?;
+    let role = state
+        .parties
+        .ahb_rolle(sender)
+        .filter(|r| allowed_issuers.contains(r))
+        .ok_or_else(|| invalid("the ORDERS must name its configured issuing party"))?;
+    if ROLLE
+        .try_with(|r| crate::party_registry::ahb_rolle(r) != Some(role))
+        .unwrap_or(false)
+    {
+        return Err(invalid(
+            "the issuing MP-ID does not belong to the requested Marktrolle",
+        ));
+    }
+    let allowed_respondents: &[&str] = match (pid.as_u32(), role) {
+        (17120 | 17133, _) | (17122, "LF") => &["NB"],
+        (17123, _) => &["NB", "MSB"],
+        (17122, "NB") => &["LF"],
+        (17122, "MSB") => &["NB", "LF"],
+        _ => &["MSB"],
+    };
+    let respondent = state.parties.ahb_rolle(receiver);
+    if respondent.is_some_and(|r| !allowed_respondents.contains(&r)) {
+        return Err(invalid(
+            "the respondent's Marktrolle cannot receive this configuration order",
+        ));
+    }
+    let roles = mako_gpke::konfiguration_aenderung::OrderRoles {
+        issuer: role.into(),
+        respondent: respondent
+            .or_else(|| (allowed_respondents.len() == 1).then_some(allowed_respondents[0]))
+            .map(str::to_owned),
+    };
+    if pid.as_u32() == 17131 {
+        let terms = crate::orchestrator::market_reference::configuration_offer_terms(
+            &state.store,
+            state.tenant_id,
+            &msg,
+            mako_service::market_reference::Direction::Inbound,
+        )
+        .await?
+        .ok_or_else(|| {
+            invalid("the order must reference its addressed configuration offer in SG1 RFF+AAG")
+        })?;
+        auftrag.lokation = Some(terms.0);
+        auftrag.backend_values = terms.1;
+    }
+    let definition = crate::adapters::definition_references(&msg)
+        .ok_or_else(|| invalid("ambiguous definition references in SG1"))?;
+    let key = issued_order_key(sender, receiver, number);
+    let lock = crate::ingest_dispatcher::business_key_locks();
+    let _guard = lock.acquire(&key).await;
+    if let Some(known) = state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, &key)
+        .await?
+        .into_iter()
+        .find(|id| id.workflow_id.name.as_ref() == WORKFLOW_NAME)
+    {
+        return Err(DispatchError::DuplicateProcess {
+            process_id: known.process_id,
+            malo_id: key,
+        });
+    }
+    drop(segments);
+    let command = KonfigurationAenderungCommand::SendAnfrage {
+        orders_pid: pid,
+        order: auftrag,
+        roles,
+        definition,
+        message: body.message,
+        gesendet_am: time::OffsetDateTime::now_utc(),
+    };
+    let output = GpkeKonfigurationAenderungWorkflow::handle(&Default::default(), command.clone())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    super::eog_stammdaten::refuse_what_the_gate_refuses(state, &fv, &output.outbox)?;
+    let process_id = spawn_process::<GpkeKonfigurationAenderungWorkflow>(
+        &state.store,
+        state.tenant_id,
+        WorkflowId::new(WORKFLOW_NAME, fv),
+        command,
+        &[],
+        &[&key],
+    )
+    .await?;
+    Ok(DispatchOutcome::Spawned { process_id })
 }
 
 // ── GPKE Teil 3 Konfiguration — the recipient's ORDRSP ───────────────────────
@@ -571,8 +779,23 @@ async fn dispatch_gpke_konfiguration_antwort(
         KonfigurationAenderungCommand,
     };
     let body: KonfigurationAntwortBody = parse_body(payload)?;
+    let role = ROLLE
+        .try_with(|r| crate::party_registry::ahb_rolle(r))
+        .ok()
+        .flatten();
+    let roles = role.as_slice();
+    let own = super::geschaeftsdatenanfrage::issuing_party(
+        state,
+        if roles.is_empty() {
+            &["MSB", "NB"]
+        } else {
+            roles
+        },
+        None,
+    )?;
     let key = auftrag_key(
         required(&body.absender_mp_id, "absender_mp_id")?,
+        own,
         required(&body.dokumentennummer, "dokumentennummer")?,
     );
     let cmd = KonfigurationAenderungCommand::SendAntwort {
@@ -656,26 +879,29 @@ async fn dispatch_gpke_datenabruf_anforderung(
             "\"grund\" must be Z46, Z47 or Z49 (Strom, ORDERS AHB 1.1b Kap. 4.13); got {grund:?}"
         )));
     }
+    let requester = state.own_mp_id(
+        &match body.anfragender.as_deref().map(|a| a.trim().to_uppercase()) {
+            None => vec!["LF", "NB", "MSB"],
+            Some(a) if a == "LF" => vec!["LF"],
+            Some(a) if a == "NB" => vec!["NB"],
+            Some(a) if a == "MSB" => vec!["MSB"],
+            Some(other) => {
+                return Err(DispatchError::InvalidPayload(format!(
+                    "\"anfragender\" must be LF, NB or MSB; got {other:?}"
+                )));
+            }
+        },
+        "anfragender",
+    )?;
+    let recipient = required(&body.msb_mp_id, "msb_mp_id")?;
+    let key = mako_service::market_reference::document_key(17_004, &requester, recipient, &nummer);
     let command = DatenabrufCommand::SendAnfrage {
         orders_pid: Pruefidentifikator::const_new(17_004),
-        recipient: MarktpartnerCode::new(required(&body.msb_mp_id, "msb_mp_id")?),
+        recipient: MarktpartnerCode::new(recipient),
         malo: Some(MaLo::new(required(&body.lokation_id, "lokation_id")?)),
         message_ref: MessageRef::new(nummer.clone()),
         payload: serde_json::json!({
-            "sender": state.own_mp_id(
-                &match body.anfragender.as_deref().map(|a| a.trim().to_uppercase()) {
-                    None => vec!["LF", "NB", "MSB"],
-                    Some(a) if a == "LF" => vec!["LF"],
-                    Some(a) if a == "NB" => vec!["NB"],
-                    Some(a) if a == "MSB" => vec!["MSB"],
-                    Some(other) => {
-                        return Err(DispatchError::InvalidPayload(format!(
-                            "\"anfragender\" must be LF, NB or MSB; got {other:?}"
-                        )));
-                    }
-                },
-                "anfragender",
-            )?,
+            "sender": requester,
             "grund": grund,
             "wertzeitpunkt": required(&body.wertzeitpunkt, "wertzeitpunkt")?,
         }),
@@ -691,13 +917,27 @@ async fn dispatch_gpke_datenabruf_anforderung(
             &out.outbox,
         )?;
     }
+    let locks = crate::ingest_dispatcher::business_key_locks();
+    let _guard = locks.acquire(&key).await;
+    if let Some(owner) = state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, &key)
+        .await?
+        .first()
+    {
+        return Err(DispatchError::DuplicateProcess {
+            process_id: owner.process_id,
+            malo_id: key,
+        });
+    }
     let process_id = spawn_process::<GpkeDatenabrufWorkflow>(
         &state.store,
         state.tenant_id,
         WorkflowId::new(DATENABRUF_WORKFLOW_NAME, latest_format_version()),
         command,
         &[],
-        &[nummer.as_str()],
+        &[&key],
     )
     .await?;
     Ok(DispatchOutcome::Spawned { process_id })
@@ -809,13 +1049,33 @@ async fn dispatch_wim_technik_aenderung_bestellung(
             )));
         }
     }
+    let issuer = state.own_mp_id(&[body.besteller.as_str()], "besteller")?;
+    let msb = required(&body.msb_mp_id, "msb_mp_id")?;
+    let original = crate::orchestrator::market_reference::order(
+        mako_service::market_reference::Direction::Outbound,
+        (&issuer, &body.besteller),
+        (msb, "MSB"),
+        &nummer,
+        17_011,
+    );
+    if !original.is_valid() {
+        return Err(DispatchError::InvalidPayload(
+            "the 17011 requires valid party identifiers and a BGM number".into(),
+        ));
+    }
+    let key = original.key("");
     let command = TechnikAenderungCommand::SendAuftrag {
+        sender: MarktpartnerCode::new(issuer),
+        besteller: if als_lf {
+            mako_pruefung::codes::TechnikBesteller::Lieferant
+        } else {
+            mako_pruefung::codes::TechnikBesteller::Netzbetreiber
+        },
         orders_pid: Pruefidentifikator::const_new(17_011),
-        recipient: MarktpartnerCode::new(required(&body.msb_mp_id, "msb_mp_id")?),
+        recipient: MarktpartnerCode::new(msb),
         location_id: Some(required(&body.melo_id, "melo_id")?.to_owned()),
         message_ref: MessageRef::new(nummer.clone()),
         payload: serde_json::to_value(mako_engine::payload::OrdersPayload {
-            sender: Some(state.own_mp_id(&[body.besteller.as_str()], "besteller")?),
             sparte: Some(mako_engine::types::Sparte::Strom),
             ausfuehrungsdatum: Some(
                 required(&body.ausfuehrungsdatum, "ausfuehrungsdatum")?.to_owned(),
@@ -838,13 +1098,29 @@ async fn dispatch_wim_technik_aenderung_bestellung(
             &out.outbox,
         )?;
     }
+    let _guard = crate::ingest_dispatcher::business_key_locks()
+        .acquire(&key)
+        .await;
+    if let Some(original) = state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, &key)
+        .await?
+        .into_iter()
+        .find(|candidate| candidate.workflow_id.name.as_ref() == WORKFLOW_NAME)
+    {
+        return Err(DispatchError::DuplicateProcess {
+            process_id: original.process_id,
+            malo_id: nummer,
+        });
+    }
     let process_id = spawn_process::<WimTechnikAenderungWorkflow>(
         &state.store,
         state.tenant_id,
         WorkflowId::new(WORKFLOW_NAME, latest_format_version()),
         command,
         &[],
-        &[nummer.as_str()],
+        &[key.as_str()],
     )
     .await?;
     Ok(DispatchOutcome::Spawned { process_id })
@@ -1091,4 +1367,109 @@ async fn send_msbn_auftrag(
     .await?;
     drop(occupancy);
     Ok(DispatchOutcome::Spawned { process_id })
+}
+
+pub(super) fn cmd_reading_complaint<'a>(
+    state: &'a CommandsApiState,
+    payload: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    Box::pin(async move {
+        use crate::orchestrator::metering_complaint;
+        use mako_engine::workflow::Workflow as _;
+        use mako_gpke::datenabruf::{DatenabrufCommand, GpkeDatenabrufWorkflow, WORKFLOW_NAME};
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Body {
+            message: String,
+        }
+        let body: Body = parse_body(payload)?;
+        let invalid = |s: &str| DispatchError::InvalidPayload(s.into());
+        let (msg, pid) = super::reviewed_message(
+            &body.message,
+            edi_energy::MessageType::Orders,
+            edi_energy::ReleaseTrack::Short,
+        )?;
+        let mut complaint=metering_complaint::parse(&msg).filter(|_|pid.as_u32()==17113).ok_or_else(||invalid("expected a 17113 with a scoped reference, delivery point and disputed positions"))?;
+        let order = &complaint.order;
+        complaint.details.rejection_list = state
+            .parties
+            .ahb_rolle(&order.requester)
+            .and_then(metering_complaint::rejection_list)
+            .ok_or_else(|| invalid("expected a configured electricity requester"))?
+            .into();
+        let role = state.parties.ahb_rolle(&order.requester);
+        if role == Some("MSB") && MaloId::new(&order.point).is_ok()
+            || role == Some("ÜNB") && MeloId::new(&order.point).is_ok()
+        {
+            return Err(invalid(
+                "the complainant's role cannot address this type of delivery point",
+            ));
+        }
+        if order.requester == order.operator
+            || order.operator.starts_with("98")
+            || order.requester.starts_with("98")
+            || state
+                .parties
+                .ahb_rolle(&order.operator)
+                .is_some_and(|r| r != "MSB")
+        {
+            return Err(invalid(
+                "expected a distinct electricity MSB as the recipient",
+            ));
+        }
+        if !metering_complaint::has_original(
+            &state.store,
+            state.tenant_id,
+            &complaint,
+            mako_service::market_reference::Direction::Inbound,
+        )
+        .await?
+        {
+            return Err(invalid(
+                "the cited MSCONS does not contain the disputed registers for these parties and delivery point",
+            ));
+        }
+        let key = mako_service::market_reference::document_key(
+            17113,
+            &order.requester,
+            &order.operator,
+            &order.document,
+        );
+        let lock = crate::ingest_dispatcher::business_key_locks();
+        let _guard = lock.acquire(&key).await;
+        if let Some(known) = state
+            .store
+            .as_process_registry()
+            .lookup_correlated(state.tenant_id, &key)
+            .await?
+            .first()
+        {
+            return Err(DispatchError::DuplicateProcess {
+                process_id: known.process_id,
+                malo_id: key,
+            });
+        }
+        let fv = latest_format_version();
+        let cmd = DatenabrufCommand::IssueReadings {
+            complaint: Some(complaint.details),
+            order: complaint.order,
+            message: body.message,
+            sent_at: time::OffsetDateTime::now_utc(),
+        };
+        let out = GpkeDatenabrufWorkflow::handle(&Default::default(), cmd.clone())
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        super::eog_stammdaten::refuse_what_the_gate_refuses(state, &fv, &out.outbox)?;
+        let process_id = spawn_process::<GpkeDatenabrufWorkflow>(
+            &state.store,
+            state.tenant_id,
+            WorkflowId::new(WORKFLOW_NAME, fv),
+            cmd,
+            &[],
+            &[&key],
+        )
+        .await?;
+        Ok(DispatchOutcome::Spawned { process_id })
+    })
 }

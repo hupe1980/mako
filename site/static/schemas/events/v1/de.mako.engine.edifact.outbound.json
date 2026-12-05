@@ -1,0 +1,23 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "message_type": {
+      "type": "string"
+    },
+    "recipient": {
+      "type": "string"
+    },
+    "edifact": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "message_type",
+    "recipient",
+    "edifact"
+  ],
+  "title": "EdifactOutbound",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.engine.edifact.outbound.json"
+}

@@ -61,6 +61,15 @@ pub enum Direction {
     Outbound,
 }
 
+/// Identify one business document by its PID, NAD parties and BGM number.
+#[must_use]
+pub fn document_key(pid: u32, sender: &str, receiver: &str, document: &str) -> String {
+    format!(
+        "edifact-document:{}",
+        serde_json::json!([pid, sender, receiver, document])
+    )
+}
+
 impl MarketReference {
     /// Syntax shared by market messages and the commands that answer them.
     #[must_use]

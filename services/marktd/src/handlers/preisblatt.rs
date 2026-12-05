@@ -268,17 +268,19 @@ pub async fn put_preisblatt(
     };
 
     // The publication reaches subscribers only after the snapshot commits.
-    let evt = crate::events::markt_event(
+    let evt = match crate::events::typed_market_event(
         &tenant,
-        mako_events::markt::PRICAT_PUBLISHED,
         nb_mp_id.clone(),
-        serde_json::json!({
-            "nb_mp_id": nb_mp_id,
-            "version_id": version_id,
-            "valid_from": valid_from.to_string(),
-        }),
+        &crate::events::records::PriceListPublished {
+            nb_mp_id: nb_mp_id.clone(),
+            version_id: version_id.to_string(),
+            valid_from: valid_from.to_string(),
+        },
         Default::default(),
-    );
+    ) {
+        Ok(event) => event,
+        Err(error) => return mako_service::ApiError::internal(error).into_response(),
+    };
     if let Err(e) = crate::outbox::enqueue(&mut tx, &evt).await {
         tracing::error!(error = %e, "put_preisblatt: pricat.published enqueue failed");
         return failure(e);

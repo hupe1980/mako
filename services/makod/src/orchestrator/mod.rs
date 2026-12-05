@@ -14,6 +14,7 @@ pub mod edifact_renderer;
 pub mod ingest_dispatcher;
 pub mod invoic_ausgang;
 pub mod market_reference;
+pub(crate) mod metering_complaint;
 pub mod netzzugang;
 pub mod process_family;
 pub mod projection_worker;

@@ -483,6 +483,19 @@ pub struct IftstaReferenz {
     pub vorgangsnummer: String,
 }
 
+/// SG14 business identity and the SG15 reference on an independently received status copy.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct StatusNotice {
+    /// SG14 Messlokation.
+    pub location: MeLo,
+    /// This BGM and CNI.
+    pub document: IftstaReferenz,
+    /// Referenced document on a 21011 copy.
+    pub original_document: Option<String>,
+    /// Step-one TN on an LF's 21007, or ADY on a 21011.
+    pub original_transaction: Option<String>,
+}
+
 /// The parties the NB informs of a gescheiterter Gesamtvorgang beside the
 /// MSBN: „Information über Scheitern der Zuordnung" to the MSBA (Kap. 2.3.2
 /// Nr. 17) and to the LF (Nr. 18), parallel to the 21013 of Nr. 16.
@@ -958,18 +971,7 @@ pub enum DeviceChangeEvent {
         /// Label identifying the deadline type.
         label: Box<str>,
     },
-    /// Received a WiM message that informs without asking for anything.
-    ///
-    /// Two kinds, and neither drives a state transition:
-    ///
-    /// * the **IFTSTA Statusmeldungen** (21007, 21013, 21018, 21025–21036) that
-    ///   notify the parties of process status and Vollzugsmeldungen;
-    /// * **UTILMD 44183** „Ende MSB von NB" — the Gas NB informing the MSB that
-    ///   the Messlokation is being stilllegt (AWH WiM Gas 2.0 Kap. 3.7). It
-    ///   carries a Transaktionsgrund of `Z33` and no answer at all: the AHB Gas
-    ///   1.2 column has no `STS+E01` and no `RFF+TN`.
-    ///
-    /// Both are recorded in the event log for audit purposes.
+    /// Independently addressed WiM notice (IFTSTA or Gas UTILMD 44183).
     InformationEmpfangen {
         /// Prüfidentifikator of the informational message.
         pid: Pruefidentifikator,
@@ -979,6 +981,9 @@ pub enum DeviceChangeEvent {
         receiver: MarktpartnerCode,
         /// EDIFACT message reference.
         message_ref: MessageRef,
+        /// The wire transaction of an IFTSTA notice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<StatusNotice>,
     },
     /// An **outbound** MSB-Wechsel order was dispatched by this party.
     ///
@@ -1233,6 +1238,8 @@ pub enum DeviceChangeState {
     /// No events yet; stream exists but process has not started.
     #[default]
     New,
+    /// One independent market notice, filed under its addressed document number.
+    NoticeRecorded,
     /// Outbound MSB-Wechsel order dispatched; awaiting the counterparty's answer.
     AuftragGesendet(DeviceChangeData),
     /// Counterparty confirmed our outbound order; awaiting the physical device swap.
@@ -1290,9 +1297,11 @@ impl mako_engine::workflow::OccupiesBusinessKey for DeviceChangeState {
             Self::FristAbgelaufen { offen, .. } => offen.occupies_business_key(),
             // Terminal. A meter can be changed more than once, so a completed
             // Gerätewechsel must not retire the MeLo.
-            Self::New | Self::GmsbCommissioning(_) | Self::Completed(_) | Self::Rejected { .. } => {
-                false
-            }
+            Self::NoticeRecorded
+            | Self::New
+            | Self::GmsbCommissioning(_)
+            | Self::Completed(_)
+            | Self::Rejected { .. } => false,
         }
     }
 }
@@ -1337,6 +1346,7 @@ impl DeviceChangeState {
     pub fn status_str(&self) -> &'static str {
         match self {
             Self::New => "New",
+            Self::NoticeRecorded => "NoticeRecorded",
             Self::AuftragGesendet(_) => "AuftragGesendet",
             Self::AuftragBestaetigt(_) => "AuftragBestaetigt",
             Self::Initiated(_) => "Initiated",
@@ -1617,7 +1627,7 @@ pub enum DeviceChangeCommand {
     ///
     /// Covers the IFTSTA Statusmeldungen and the Gas UTILMD
     /// [`ENDE_MSB_VOM_NB_PID`]. Constructed by the `makod` adapters on an
-    /// inbound AS4 message, or via the `"wim.iftsta.empfangen"` REST command.
+    /// inbound EDIFACT message.
     ReceiveInformation {
         /// Prüfidentifikator of the informational message.
         pid: Pruefidentifikator,
@@ -1631,6 +1641,8 @@ pub enum DeviceChangeCommand {
         validation_passed: bool,
         /// Validation errors collected by the AHB validator.
         validation_errors: Vec<String>,
+        /// The wire transaction of an IFTSTA notice.
+        status: Option<StatusNotice>,
     },
 }
 
@@ -1944,7 +1956,7 @@ impl Workflow for WimDeviceChangeWorkflow {
             },
 
             // Informational WiM IFTSTA status messages do not change state.
-            DeviceChangeEvent::InformationEmpfangen { .. } => state,
+            DeviceChangeEvent::InformationEmpfangen { .. } => DeviceChangeState::NoticeRecorded,
         }
     }
 
@@ -2856,17 +2868,18 @@ impl Workflow for WimDeviceChangeWorkflow {
                 sender,
                 receiver,
                 message_ref,
+                status,
                 ..
             } => {
-                // Informational messages are accepted in any state — the
-                // process may already be completed when a late Vollzugsmeldung
-                // or a Stilllegungsinformation arrives — and recorded for
-                // audit purposes without a transition.
+                if !matches!(state, DeviceChangeState::New) {
+                    return Err(WorkflowError::invalid_state("New", state.status_str()));
+                }
                 Ok(vec![DeviceChangeEvent::InformationEmpfangen {
                     pid,
                     sender,
                     receiver,
                     message_ref,
+                    status,
                 }]
                 .into())
             }

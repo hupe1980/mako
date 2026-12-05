@@ -3,6 +3,14 @@
 use mako_service::policy::{Policy, PolicyChoice};
 use serde::Deserialize;
 
+/// Creditor-scoped kontod producer credential for suspension orders.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KontoConfig {
+    pub url: String,
+    pub token: secrecy::SecretString,
+}
+
 /// `vertragd.toml`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,6 +30,9 @@ pub struct VertragdConfig {
     /// one, and sending the wrong one produces UTILMDs from a party the NB does
     /// not know.
     pub lf_mp_id: String,
+
+    /// Pull suspend and resume requests for this tenant from kontod.
+    pub konto: Option<KontoConfig>,
 
     /// `processd` — Lieferbeginn/Lieferende per Vertragskomponente.
     pub processd_url: String,
@@ -315,7 +326,7 @@ impl VertragdConfig {
         if self.ersatzversorgung_produkt.is_some() {
             return Vec::new();
         }
-        vec![mako_service::befund::Befund::warnung(
+        vec![mako_service::findings::Befund::warnung(
             "ersatzversorgung_produkt",
             "ersatzversorgung_produkt — an Ersatzversorgung accepted on a 55013 opens no \
              contract without the product it is priced on (§ 38 Abs. 1 Satz 2 EnWG)",
@@ -328,7 +339,7 @@ impl VertragdConfig {
     /// without either is one whose statutory documents are never issued.
     #[must_use]
     pub fn bestellung_befunde(&self) -> Vec<mako_service::Befund> {
-        use mako_service::befund::Befund;
+        use mako_service::findings::Befund;
         if self.policy.vertragsschluss.is_none() {
             return Vec::new();
         }
@@ -378,7 +389,7 @@ impl VertragdConfig {
     /// One finding per missing credential of [`Self::check_auth_posture`],
     /// each at its own key — none under `allow_insecure_no_auth`.
     pub fn auth_befunde(&self) -> Vec<mako_service::Befund> {
-        use mako_service::befund::{Befund, Bereich};
+        use mako_service::findings::{Befund, Bereich};
         if self.allow_insecure_no_auth {
             tracing::warn!(
                 "vertragd: allow_insecure_no_auth is set — requests are admitted with dev \

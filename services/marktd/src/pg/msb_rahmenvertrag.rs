@@ -41,7 +41,9 @@ pub const FASSUNG_GAS_BK7_17_026: &str = "BK7-17-026";
 pub const BK7_17_026_WIDERRUFEN_AB: Date = time::macros::date!(2026 - 10 - 01);
 
 /// Lifecycle state of an MSB framework contract.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum MsbRvStatus {
     /// Published/offered by the NB; not yet concluded.

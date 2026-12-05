@@ -36,8 +36,8 @@ assert!(ctx.registered_workflows().contains(&mako_geli_gas::lieferbeginn::WORKFL
 | Lieferantenwechsel, both sides of every Anfrage | `supplier-change` | UTILMD 44001–44021, incl. the GNB's Abmeldungsanfrage 44010 → 44011/44012 and the linked 44002/44037 committed on one Anmeldung |
 | Lieferant side | `lf-anmeldung` | sends 44001/44004/44016, receives 44002/44003 · 44005/44006 · 44017/44018 |
 | Informationsmeldungen um den Lieferbeginn | `zuordnungsmeldung` | 44036–44038, one-way |
-| Stornierung | `stornierung` (GNB), `stornierung-lf` (LF) | 44022 → 44023/44024 |
-| Stammdatenänderung | `stammdatenaenderung` | 44109–44182; Zustimmung/Ablehnung from the Antwort column's Codeliste (`ANTWORT_CODELISTEN`) |
+| Stornierung | The GNB or Altlieferant decides 44022 on the addressed 44001, 44004 or 44016. The sending supplier applies 44023/44024 to its original request. | 44022 → 44023/44024 |
+| Stammdatenänderung | `stammdatenaenderung` | 44109–44182. G8–G10 inquiry answers must match the issued transaction, addressed parties, Meldepunkt, dates and decision column. |
 | Geschäftsdatenanfrage | `geschaeftsdatenanfrage` | ORDERS 17101/17126 → UTILMD 44035/44060 or ORDRSP 19101 |
 | Datenabruf | `datenabruf` | ORDERS 17103/17104, ORDRSP 19103/19104 |
 | Messdaten | `mscons` | MSCONS 13002/13007/13008/13009 |

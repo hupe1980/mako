@@ -2,6 +2,50 @@
 
 use mako_service::market_reference::{Direction, MarketParty, MarketReference};
 
+/// Business address shared by an original MSCONS and its same-direction Storno (MSCONS AHB 3.2 ch. 12.1, p. 134).
+pub(crate) fn reading_document(msg: &edi_energy::AnyMessage, number: &str) -> Option<String> {
+    let edi_energy::AnyMessage::Mscons(m) = msg else {
+        return None;
+    };
+    let (sender, recipient) = crate::adapters::message_parties(msg)?;
+    Some(mako_engine::registry::reference_tag(&serde_json::json!([
+        "meter-document",
+        sender,
+        recipient,
+        m.bgm()?.document_code,
+        number
+    ])))
+}
+
+/// UTILMD Strom AHB 2.2 ch. 9.3.8, p. 578 names the affected confirmation and its transaction.
+pub(crate) fn individual_order_key(
+    message: &edi_energy::messages::utilmd::UtilmdMessage,
+    transaction_key: &str,
+) -> Option<String> {
+    let [tx] = message.transactions() else {
+        return None;
+    };
+    let reference = |q: &str| {
+        let mut refs = tx.references.iter().filter(|r| r.qualifier == q);
+        let value = refs.next()?.reference.as_deref()?.trim();
+        (refs.next().is_none()
+            && !value.is_empty()
+            && message
+                .segments()
+                .iter()
+                .filter(|s| s.tag == "RFF" && s.component_str(0, 0) == Some(q))
+                .count()
+                == 1)
+            .then_some(value)
+    };
+    Some(mako_engine::registry::reference_tag(&serde_json::json!([
+        "individual-order",
+        transaction_key,
+        reference("Z42")?,
+        reference("Z43")?
+    ])))
+}
+
 /// UTILMD AHB Strom 2.2, chapter 11, pp. 804–816. The LF receives 55240.
 pub(crate) fn modell_2(
     direction: Direction,
@@ -55,6 +99,57 @@ pub(crate) fn modell_2_reply_key(
     )
 }
 
+/// SG6 RFF+TN names the Gas request's IDE within the original parties and category.
+pub(crate) fn gas_reply_key(
+    pid: u32,
+    sender: &str,
+    receiver: &str,
+    category: &str,
+    transaction: &str,
+) -> String {
+    format!(
+        "gas-reply:{}",
+        serde_json::json!([pid, sender, receiver, category, transaction])
+    )
+}
+
+/// UTILMD Gas AHB 1.2 ch. 5.4 pp. 37–38: a 44008 confirms the original boundaries.
+pub(crate) fn gas_decommission_reply(
+    original: &str,
+    point: &str,
+    end: Option<&str>,
+    balancing_end: Option<&str>,
+) -> String {
+    mako_engine::registry::reference_tag(&serde_json::json!([
+        "gas-decommissioning-reply",
+        original,
+        point,
+        end,
+        balancing_end
+    ]))
+}
+
+/// A received Gas transaction stays unique within its market parties and document category.
+pub(crate) fn incoming_gas_transaction(
+    sender: &str,
+    receiver: &str,
+    category: &str,
+    transaction: &str,
+) -> String {
+    format!(
+        "gas-in:{}",
+        serde_json::json!([sender, receiver, category, transaction])
+    )
+}
+
+/// The operator answers a 44022 on behalf of its addressed recipient.
+pub(crate) fn incoming_gas_withdrawal(sender: &str, receiver: &str, transaction: &str) -> String {
+    format!(
+        "gas-withdrawal:{}",
+        serde_json::json!([sender, receiver, transaction])
+    )
+}
+
 /// The MSB's 55042 or 44042 transaction named by the NB in SG6 RFF+TN.
 pub(crate) fn msb_order_request(
     pid: u32,
@@ -94,6 +189,106 @@ pub(crate) fn announcement(
 pub(crate) fn received_order_event(
     event: &mako_engine::envelope::EventEnvelope,
 ) -> Option<MarketReference> {
+    if event.workflow_id.name.as_ref() == mako_gabi_gas::MMMA_WORKFLOW_NAME {
+        let mako_gabi_gas::mmma::MmmaEvent::AnforderungEingegangen { anforderung } =
+            serde_json::from_value(event.payload.clone()).ok()?
+        else {
+            return None;
+        };
+        let reference = order(
+            Direction::Inbound,
+            (anforderung.lf.as_str(), "LF"),
+            (anforderung.nb.as_str(), "NB"),
+            &anforderung.dokumentennummer,
+            17110,
+        );
+        return reference.is_valid().then_some(reference);
+    }
+    if event.workflow_id.name.as_ref() == mako_gpke::allokationsliste::WORKFLOW_NAME {
+        let mako_gpke::allokationsliste::AllokationslisteEvent::AnforderungGesendet {
+            subscription: Some(original),
+            nb_mp_id,
+            orders_pid,
+            ..
+        } = serde_json::from_value(event.payload.clone()).ok()?
+        else {
+            return None;
+        };
+        let reference = order(
+            Direction::Outbound,
+            (original.supplier.as_str(), "LF"),
+            (nb_mp_id.as_str(), "NB"),
+            &original.document,
+            orders_pid.as_u32(),
+        );
+        return reference.is_valid().then_some(reference);
+    }
+    if event.workflow_id.name.as_ref() == mako_wim::technik_aenderung::WORKFLOW_NAME {
+        let mako_wim::technik_aenderung::TechnikAenderungEvent::AuftragGesendet {
+            orders_pid,
+            sender,
+            besteller,
+            recipient,
+            message_ref,
+            ..
+        } = serde_json::from_value(event.payload.clone()).ok()?
+        else {
+            return None;
+        };
+        let role = match besteller {
+            mako_pruefung::codes::TechnikBesteller::Netzbetreiber => "NB",
+            mako_pruefung::codes::TechnikBesteller::Lieferant => "LF",
+        };
+        let reference = order(
+            Direction::Outbound,
+            (sender.as_str(), role),
+            (recipient.as_str(), "MSB"),
+            message_ref.as_str(),
+            orders_pid.as_u32(),
+        );
+        return reference.is_valid().then_some(reference);
+    }
+    if event.workflow_id.name.as_ref() == mako_geli_gas::LF_ANMELDUNG_WORKFLOW_NAME {
+        use mako_geli_gas::GeliGasLfAnmeldungEvent;
+        let (pid, original_pid, sender, receiver, document) =
+            match serde_json::from_value(event.payload.clone()).ok()? {
+                GeliGasLfAnmeldungEvent::Initiated {
+                    pruefidentifikator,
+                    sender,
+                    receiver,
+                    document,
+                    ..
+                } => (
+                    pruefidentifikator.as_u32(),
+                    pruefidentifikator,
+                    sender,
+                    receiver,
+                    document,
+                ),
+                GeliGasLfAnmeldungEvent::CancellationRequested {
+                    original_pid,
+                    sender,
+                    receiver,
+                    document,
+                    ..
+                } => (44_022, original_pid, sender, receiver, document),
+                _ => return None,
+            };
+        let role = match original_pid.as_u32() {
+            44_001 | 44_004 => "NB",
+            44_016 => "LF",
+            _ => return None,
+        };
+        let mut reference = order(
+            Direction::Outbound,
+            (sender.as_str(), "LF"),
+            (receiver.as_str(), role),
+            &document.number,
+            pid,
+        );
+        reference.transaction = Some(document.transaction);
+        return reference.is_valid().then_some(reference);
+    }
     if event.workflow_id.name.as_ref() == mako_gpke::GDA_WORKFLOW_NAME {
         // A received 17132 doesn't identify which of LF and MSB issued it (ORDERS AHB 1.1b, p. 8).
         let mako_gpke::GdaEvent::AnfrageGesendet {
@@ -184,6 +379,26 @@ pub(crate) fn received_order_event(
         }
         return None;
     }
+    if event.workflow_id.name.as_ref() == mako_wim::weiterverpflichtung::WORKFLOW_NAME {
+        use mako_wim::weiterverpflichtung::WeiterverpflichtungEvent;
+        let (nb, msba, document) = match serde_json::from_value(event.payload.clone()).ok()? {
+            WeiterverpflichtungEvent::AuftragEmpfangen {
+                nb,
+                msba,
+                dokumentennummer,
+                ..
+            }
+            | WeiterverpflichtungEvent::AntwortGesendet {
+                nb,
+                msba,
+                dokumentennummer,
+                ..
+            } => (nb, msba, dokumentennummer),
+            _ => return None,
+        };
+        let reference = continuation_order(nb.as_str(), msba.as_str(), &document);
+        return reference.is_valid().then_some(reference);
+    }
     if event.workflow_id.name.as_ref() == mako_wim::geraeteubernahme_msbn::WORKFLOW_NAME {
         use mako_wim::geraeteubernahme_msbn::MsbnEvent;
 
@@ -263,6 +478,17 @@ pub(crate) fn blocking_order(sender: &str, receiver: &str, document: &str) -> Ma
     )
 }
 
+/// ORDRSP AHB 1.1b ch. 4.11, pp. 49–50. The MSBA echoes the NB's BGM in SG1 RFF+ON.
+pub(crate) fn continuation_order(nb: &str, msba: &str, document: &str) -> MarketReference {
+    order(
+        Direction::Inbound,
+        (nb, "NB"),
+        (msba, "MSB"),
+        document,
+        mako_wim::weiterverpflichtung::AUFTRAG_PID,
+    )
+}
+
 pub(crate) fn msbn_order(
     original: &mako_wim::geraeteubernahme_msbn::MsbnAuftrag,
 ) -> MarketReference {
@@ -298,19 +524,139 @@ pub(crate) fn order(
     }
 }
 
+pub(crate) fn answered_order_key(
+    msg: &edi_energy::AnyMessage,
+    original_pid: u32,
+    number: &str,
+) -> Option<String> {
+    let (respondent, requester) = super::adapters::message_parties(msg)?;
+    Some(mako_service::market_reference::document_key(
+        original_pid,
+        requester,
+        respondent,
+        number,
+    ))
+}
+
 /// A unique SG1 RFF in the order or quotation header, before the reason, parties or lines.
 pub(crate) fn header_order_reference<'a>(
     msg: &'a edi_energy::AnyMessage,
     qualifier: &str,
 ) -> Option<&'a str> {
     use edi_energy::EdiEnergyMessage as _;
-    let mut refs = msg
-        .segments()
-        .iter()
-        .take_while(|s| !matches!(s.tag.as_ref(), "AJT" | "NAD" | "LIN" | "UNS" | "UNT"))
-        .filter(|s| s.tag == "RFF" && s.component_str(0, 0) == Some(qualifier));
-    let value = refs.next()?.component_str(0, 1)?;
-    (!value.is_empty() && refs.next().is_none()).then_some(value)
+    let mut segments = msg.segments().iter();
+    let requested =
+        |s: &&edifact::OwnedSegment| s.tag == "RFF" && s.component_str(0, 0) == Some(qualifier);
+    let mut references = segments.clone().filter(requested);
+    let reference = references.next()?;
+    if references.next().is_some() {
+        return None;
+    }
+    segments.find(|s| s.tag == "BGM")?;
+    let commercial_quote = matches!(msg, edi_energy::AnyMessage::Quotes(_)) && qualifier == "AAV";
+    let quoted_order = matches!(msg, edi_energy::AnyMessage::Orders(_))
+        && qualifier == "AAG"
+        && msg.detect_pruefidentifikator().ok()?.as_u32() == 17131;
+    let complaint = matches!(
+        msg,
+        edi_energy::AnyMessage::Orders(_) | edi_energy::AnyMessage::Ordrsp(_)
+    ) && matches!(
+        (msg.detect_pruefidentifikator().ok()?.as_u32(), qualifier),
+        (17113, "ACW") | (19114, "ON")
+    );
+    let metering_delivery = matches!(msg, edi_energy::AnyMessage::Mscons(_)) && qualifier == "AGI";
+    let in_sg1 = if commercial_quote || quoted_order || metering_delivery || complaint {
+        // QUOTES MIG 1.3c SG1; ORDERS AHB 1.1b p. 31; MSCONS AHB 3.2 p. 131.
+        segments
+            .skip_while(|s| {
+                s.tag == "DTM"
+                    || complaint && s.tag == "IMD"
+                    || commercial_quote && matches!(s.tag.as_ref(), "IMD" | "FTX")
+            })
+            .take_while(|s| s.tag == "RFF")
+            .any(|s| requested(&s))
+    } else {
+        segments
+            .take_while(|s| !matches!(s.tag.as_ref(), "AJT" | "NAD" | "LIN" | "UNS" | "UNT"))
+            .any(|s| requested(&s))
+    };
+    in_sg1.then_some(())?;
+    reference
+        .component_str(0, 1)
+        .filter(|v| !v.trim().is_empty())
+}
+
+/// Business address of a WiM commercial REQOTE in one direction.
+pub(crate) fn price_request_key(
+    direction: Direction,
+    offer_pid: u32,
+    requester: &str,
+    supplier: &str,
+    document: &str,
+) -> String {
+    serde_json::json!([
+        "wim-reqote",
+        direction,
+        offer_pid,
+        requester,
+        supplier,
+        document
+    ])
+    .to_string()
+}
+
+/// ORDERS AHB 1.1b ch. 4.4.2 p. 31 names the MSB's 15004 BGM in SG1 RFF+AAG.
+pub(crate) fn configuration_offer_key(
+    direction: Direction,
+    msb: &str,
+    customer: &str,
+    document: &str,
+) -> String {
+    serde_json::json!([
+        "gpke-configuration-offer",
+        direction,
+        msb,
+        customer,
+        document
+    ])
+    .to_string()
+}
+
+/// 17131 names only its offer. Its location and product are the terms of that addressed 15004.
+#[must_use = "the quoted order must reference an addressed offer"]
+pub(crate) async fn configuration_offer_terms(
+    store: &std::sync::Arc<mako_engine::store_slatedb::SlateDbStore>,
+    tenant: mako_engine::ids::TenantId,
+    msg: &edi_energy::AnyMessage,
+    direction: Direction,
+) -> Result<Option<(String, bool)>, mako_engine::error::EngineError> {
+    use mako_engine::registry::ProcessRegistry as _;
+    let Some(((customer, msb), reference)) =
+        crate::adapters::message_parties(msg).zip(header_order_reference(msg, "AAG"))
+    else {
+        return Ok(None);
+    };
+    let key = configuration_offer_key(direction, msb, customer, reference);
+    let owners = store
+        .as_process_registry()
+        .lookup_correlated(tenant, &key)
+        .await?;
+    let [owner] = owners.as_slice() else {
+        return Ok(None);
+    };
+    if owner.workflow_id.name.as_ref() != mako_wim::preisanfrage::WORKFLOW_NAME {
+        return Ok(None);
+    }
+    let process =
+        mako_engine::process::Process::<mako_wim::WimPreisanfrageWorkflow, _>::from_identity(
+            store.clone(),
+            owner.clone(),
+        );
+    Ok(process
+        .state()
+        .await?
+        .request_data()
+        .map(|data| (data.original.location.clone(), data.backend_values)))
 }
 
 /// Address an ESA quotation to the original request, including its Meldepunkt.
@@ -318,11 +664,57 @@ pub(crate) fn esa_request_key(esa: &str, msb: &str, location: &str, document: &s
     serde_json::json!(["esa-reqote-35003", esa, msb, location, document]).to_string()
 }
 
+/// An MSB keeps the original BGM for the issuing ESA and addressed MSB across redeliveries.
+pub(crate) fn received_esa_request_key(esa: &str, msb: &str, document: &str) -> String {
+    serde_json::json!(["received-35003", esa, msb, document]).to_string()
+}
+
+/// SG3 DOC belongs to the participants and the inspection point of its original column.
+pub(crate) fn inspection_key(
+    direction: Direction,
+    pid: u32,
+    sender: &str,
+    receiver: &str,
+    location: (&str, Option<&str>),
+    document: &str,
+) -> String {
+    use sha2::{Digest as _, Sha256};
+    let address =
+        serde_json::json!([direction, pid, sender, receiver, location, document]).to_string();
+    format!("insrpt:{}", hex::encode(Sha256::digest(address.as_bytes())))
+}
+
+/// QUOTES 15002 is addressed to one LF for one Marktlokation.
+pub(crate) fn billing_offer_key(msb: &str, lf: &str, location: &str, document: &str) -> String {
+    serde_json::json!(["wim-15002", msb, lf, location, document]).to_string()
+}
+
+/// ORDRSP AHB 1.1b ch. 4.14 pp. 57–59 restates the 17006 document, execution day and respondent’s tree.
+pub(crate) fn billing_end_key(
+    issuer: &str,
+    respondent: &str,
+    document: &str,
+    day: &str,
+    tree: &str,
+) -> String {
+    serde_json::json!(["wim-17006", issuer, respondent, document, day, tree]).to_string()
+}
+
+/// An ESA order, offer or cancellation belongs to its two market parties and document family.
+pub(crate) fn esa_document_key(esa: &str, msb: &str, original_pid: u32, document: &str) -> String {
+    serde_json::json!(["esa-document", original_pid, esa, msb, document]).to_string()
+}
+
 /// SG11 NAD+MS, NAD+MR and the single LOC+172 owned by NAD+DP, before the first line.
-pub(crate) fn esa_request_parties_location(
+pub(crate) fn quotation_parties_location(
     msg: &edi_energy::AnyMessage,
 ) -> Option<(&str, &str, &str)> {
     use edi_energy::EdiEnergyMessage as _;
+    // Only the equipment takeover also serves Gas (QUOTES 1.1a / REQOTE 1.2 ch. 4.1).
+    let equipment = matches!(
+        msg.detect_pruefidentifikator().ok()?.as_u32(),
+        15001 | 35001
+    );
     let mut sender = None;
     let mut receiver = None;
     let mut location = None;
@@ -342,9 +734,13 @@ pub(crate) fn esa_request_parties_location(
                 }
                 match role {
                     "MS" | "MR" => {
-                        let value = segment
-                            .component_str(1, 0)
-                            .filter(|s| !s.trim().is_empty())?;
+                        let value = segment.component_str(1, 0)?;
+                        edi_energy::AgencyCode::for_mp_id(value)?;
+                        match segment.component_str(1, 2)? {
+                            "9" | "293" => {}
+                            "332" if equipment => {}
+                            _ => return None,
+                        }
                         let slot = if role == "MS" {
                             &mut sender
                         } else {
@@ -369,4 +765,14 @@ pub(crate) fn esa_request_parties_location(
         }
     }
     Some((sender?, receiver?, location?))
+}
+
+/// IFTSTA 21033 identifies the original in its own consignment and status.
+pub(crate) fn quotation_refusal(
+    msg: &edi_energy::AnyMessage,
+) -> Option<edi_energy::messages::iftsta::QuotationRefusal<'_>> {
+    let edi_energy::AnyMessage::Iftsta(report) = msg else {
+        return None;
+    };
+    report.quotation_refusal()
 }

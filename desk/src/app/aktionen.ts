@@ -135,34 +135,38 @@ function freigabeAktionen(f: Freigabe): Aktion[] {
     codes: CodeAuswahl | null,
     fakten: Fakt[],
     rang: Aktion["rang"],
-  ): Aktion => ({
-    id,
-    verb: id === "freigeben" ? k.freigeben : k.ablehnen,
-    taste: id === "freigeben" ? FREIGEBEN : ABLEHNEN,
-    rang,
-    destruktiv: id === "ablehnen",
-    handlung: PROCESSD,
-    codes,
-    feld: bemerkung(),
-    fakten,
-    was: k.was,
-    gehalten: id === "freigeben" ? k.erteilt : k.abgelehnt,
-    bereit: (w) =>
-      (!codes || codeAus(codes, w.code) !== null) && faktenVollstaendig(fakten, w.fakten ?? {}),
-    senden: (w, v) => {
-      const e: Entscheidung = { aktion: id };
-      const code = codeAus(codes, w.code);
-      if (codes && code) {
-        e.antwort_code = code;
-        e.antwort_tree = codes.ebd;
-      }
-      if (w.text.trim()) e.bemerkung = w.text.trim();
-      if (w.koerper) e.body_sha256 = w.koerper;
-      return entscheiden(f.id, { ...e, ...faktKoerper(fakten, w.fakten ?? {}) }, v);
-    },
-    vorbelegen: (v) => (v.aktion === id ? { code: codeAus(codes, v.antwortcode), text: "" } : null),
-    stimmt: (v, w) => v.aktion === id && (v.antwortcode ?? null) === (w.code ?? null),
-  });
+  ): Aktion => {
+    const note = id === "freigeben" ? f.bemerkung_freigeben : f.bemerkung_ablehnen;
+    return {
+      id,
+      verb: id === "freigeben" ? k.freigeben : k.ablehnen,
+      taste: id === "freigeben" ? FREIGEBEN : ABLEHNEN,
+      rang,
+      destruktiv: id === "ablehnen",
+      handlung: PROCESSD,
+      codes,
+      feld: note ? bemerkung() : null,
+      fakten,
+      was: k.was,
+      gehalten: id === "freigeben" ? k.erteilt : k.abgelehnt,
+      bereit: (w) =>
+        (!codes || codeAus(codes, w.code) !== null) && faktenVollstaendig(fakten, w.fakten ?? {}),
+      senden: (w, v) => {
+        const e: Entscheidung = { aktion: id };
+        const code = codeAus(codes, w.code);
+        if (codes && code) {
+          e.antwort_code = code;
+          e.antwort_tree = codes.ebd;
+        }
+        if (note && w.text.trim()) e.bemerkung = w.text.trim();
+        if (w.koerper) e.body_sha256 = w.koerper;
+        return entscheiden(f.id, { ...e, ...faktKoerper(fakten, w.fakten ?? {}) }, v);
+      },
+      vorbelegen: (v) =>
+        v.aktion === id ? { code: codeAus(codes, v.antwortcode), text: "" } : null,
+      stimmt: (v, w) => v.aktion === id && (v.antwortcode ?? null) === (w.code ?? null),
+    };
+  };
   // processd says which actions the entry offers; one it does not is not listed.
   const alle: Aktion[] = [];
   if (f.kann_freigeben)

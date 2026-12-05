@@ -161,6 +161,49 @@ async fn invoic_nne_stellen_spawns_once_and_sends_one_valid_invoic() {
     assert_eq!(outbox(&state, "INVOIC").await.len(), 1, "no second INVOIC");
 }
 
+#[tokio::test]
+async fn the_same_number_can_be_issued_to_two_payers_and_selected_by_process() {
+    let state = nb_state().await;
+    let mut command = payload(&nn_rechnung());
+    let mut issued = Vec::new();
+    for payer in [LF, "9900089000001"] {
+        command["recipient_mp_id"] = payer.into();
+        let result = dispatch_command(
+            &state,
+            mako_engine::envelope::Akteur::System,
+            "invoic.nne.stellen",
+            &command,
+        )
+        .await;
+        let Ok(DispatchOutcome::Spawned { process_id }) = result else {
+            panic!("{result:?}");
+        };
+        issued.push(process_id);
+    }
+    assert_ne!(issued[0], issued[1]);
+    let key = crate::ingest_dispatcher::rechnungssteller_key("NNE-2026-0001");
+    assert!(matches!(
+        decision_identity(&state, &key, "gpke-abrechnung", &command).await,
+        Err(DispatchError::AmbiguousProcess { .. })
+    ));
+    for process_id in issued {
+        let selection = serde_json::json!({ "process_id": process_id });
+        assert_eq!(
+            decision_identity(&state, &key, "gpke-abrechnung", &selection)
+                .await
+                .unwrap()
+                .process_id,
+            process_id
+        );
+        assert!(
+            decision_identity(&state, &key, "wim-invoic", &selection)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(outbox(&state, "INVOIC").await.len(), 2);
+}
+
 /// `invoic.nne-abschlag.stellen` (31001): the Abschlagsrechnung spawns and sends a valid INVOIC.
 #[tokio::test]
 async fn invoic_nne_abschlag_stellen_spawns_and_sends_a_valid_invoic() {

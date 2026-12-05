@@ -29,6 +29,8 @@ const FREIGABE: Freigabe = {
   },
   fakten_freigeben: [],
   fakten_ablehnen: [],
+  bemerkung_freigeben: true,
+  bemerkung_ablehnen: true,
   kann_freigeben: true,
   kann_ablehnen: true,
   status: "Pending",

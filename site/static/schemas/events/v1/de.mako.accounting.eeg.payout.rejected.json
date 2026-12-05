@@ -1,0 +1,51 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "payout_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "malo_id": {
+      "type": "string"
+    },
+    "end_to_end_ref": {
+      "type": "string"
+    },
+    "amount_ct": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "payment_type": {
+      "type": "string"
+    },
+    "pain002_status": {
+      "type": "string"
+    },
+    "pain002_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "additional_info": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "payout_id",
+    "malo_id",
+    "end_to_end_ref",
+    "amount_ct",
+    "payment_type",
+    "pain002_status",
+    "pain002_reason",
+    "additional_info"
+  ],
+  "title": "PayoutRejected",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.accounting.eeg.payout.rejected.json"
+}

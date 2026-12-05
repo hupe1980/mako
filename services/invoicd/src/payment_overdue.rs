@@ -87,19 +87,18 @@ pub async fn check_and_enqueue(pool: &sqlx::PgPool, tenant: &str) -> anyhow::Res
     .await?;
 
     for (id, process_id, pid, sender_mp_id, pay_by) in &rows {
-        let ce = mako_service::CloudEvent::new(
+        let ce = mako_service::CloudEvent::typed(
             mako_service::source("invoicd", tenant),
-            mako_events::invoic::PAYMENT_OVERDUE,
             process_id.to_string(),
-            serde_json::json!({
-                "receipt_id":   id.to_string(),
-                "process_id":   process_id.to_string(),
-                "pid":          pid,
-                "sender_mp_id": sender_mp_id,
-                "pay_by":       pay_by.format(&Rfc3339).unwrap_or_default(),
-                "tenant":       tenant,
-            }),
-        );
+            &crate::events::PaymentOverdue {
+                receipt_id: id.to_string(),
+                process_id: process_id.to_string(),
+                pid: *pid,
+                sender_mp_id: sender_mp_id.to_string(),
+                pay_by: pay_by.format(&Rfc3339)?,
+                tenant: tenant.to_string(),
+            },
+        )?;
         mako_service::outbox::enqueue(&mut tx, &ce).await?;
         sqlx::query("UPDATE invoic_receipts SET overdue_notified_at = now() WHERE id = $1")
             .bind(id)

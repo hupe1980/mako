@@ -21,12 +21,13 @@ use mako_redispatch::eiv::abruf::RUECKMELDUNG_ACK_WINDOW_LABEL as EIV_RUECKMELDU
 /// records.
 struct EivDokument {
     sendung: eiv::Sendung,
-    receiver: String,
+    ack_key: String,
 }
 
 /// Parse and validate `payload["dokument"]` as a document of `erwartet`,
 /// sent by the EIV to the Data Provider.
 fn eiv_dokument(
+    state: &CommandsApiState,
     payload: &serde_json::Value,
     erwartet: redispatch_xml::DocumentType,
     felder: &[&str],
@@ -51,6 +52,11 @@ fn eiv_dokument(
             doc.document_type()
         )));
     }
+    if doc.sender_id() != state.own_mp_id(&["EIV"], "")? {
+        return Err(DispatchError::InvalidPayload(
+            "SenderIdentification must name the configured EIV".into(),
+        ));
+    }
     if doc.sender_role() != eiv::rollen::EIV {
         return Err(DispatchError::InvalidPayload(format!(
             "dokument names SenderRole {}, the EIV sends as {}",
@@ -66,6 +72,7 @@ fn eiv_dokument(
         )));
     }
     let sendung = eiv::Sendung {
+        digest: crate::redispatch_xml_ingest::document_digest(&doc)?,
         mrid: doc.mrid().to_owned(),
         dokumenttyp: doc.type_code().unwrap_or_default().to_owned(),
         sender: doc.sender_id().to_owned(),
@@ -74,8 +81,10 @@ fn eiv_dokument(
             .format(&time::format_description::well_known::Rfc3339)
             .unwrap_or_default(),
     };
-    let receiver = sendung.empfaenger.clone();
-    Ok((doc, EivDokument { sendung, receiver }))
+    let ack_key = crate::redispatch_xml_ingest::eiv_sending_key(&doc).ok_or_else(|| {
+        DispatchError::InvalidPayload("document has no EIV acknowledgement address".to_owned())
+    })?;
+    Ok((doc, EivDokument { sendung, ack_key }))
 }
 
 /// Record one sending under its own mRID, with the DP's acknowledgement window.
@@ -87,16 +96,34 @@ async fn sende<W>(
     ack_label: &'static str,
 ) -> Result<DispatchOutcome, DispatchError>
 where
-    W: mako_engine::workflow::Workflow<Command = eiv::SendungCommand>,
+    W: mako_engine::workflow::Workflow<Command = eiv::SendungCommand, State = eiv::SendungState>,
     Arc<mako_engine::store_slatedb::SlateDbStore>: mako_engine::event_store::AtomicAppend,
 {
-    let (_, dok) = eiv_dokument(payload, erwartet, &["dokument"])?;
-    tracing::info!(
-        workflow = workflow_name,
-        mrid = %dok.sendung.mrid,
-        dp = %dok.receiver,
-        "redispatch EIV: sending recorded",
-    );
+    let (_, dok) = eiv_dokument(state, payload, erwartet, &["dokument"])?;
+    let locks = crate::ingest_dispatcher::business_key_locks();
+    let _guard = locks.acquire(&dok.ack_key).await;
+    match find_identity(state, &dok.ack_key, workflow_name).await {
+        Ok(identity) => {
+            let process_id = identity.process_id;
+            let process = mako_engine::process::Process::<W, _>::from_identity(
+                Arc::clone(&state.store),
+                identity,
+            );
+            if process
+                .state()
+                .await?
+                .sendung()
+                .is_some_and(|s| s.digest == dok.sendung.digest)
+            {
+                return Ok(DispatchOutcome::Dispatched { process_id });
+            }
+            return Err(DispatchError::InvalidPayload(
+                "the same Redispatch document revision has different content".into(),
+            ));
+        }
+        Err(DispatchError::ProcessNotFound { .. }) => {}
+        Err(error) => return Err(error),
+    }
     let mrid = dok.sendung.mrid.clone();
     let process_id = spawn_process::<W>(
         &state.store,
@@ -107,7 +134,7 @@ where
             ack_label,
             time::OffsetDateTime::now_utc() + mako_redispatch::fristen::ACK_FRIST,
         )],
-        &[mrid.as_str()],
+        &[mrid.as_str(), &dok.ack_key],
     )
     .await?;
     Ok(DispatchOutcome::Spawned { process_id })
@@ -209,6 +236,7 @@ async fn dispatch_eiv_abruf_freigeben(
         .ok_or_else(|| DispatchError::InvalidPayload("abruf_mrid is required".to_owned()))?
         .to_owned();
     let (doc, dok) = eiv_dokument(
+        state,
         payload,
         redispatch_xml::DocumentType::Activation,
         &["dokument", "abruf_mrid"],
@@ -220,37 +248,58 @@ async fn dispatch_eiv_abruf_freigeben(
             eiv::abruf::RUECKMELDUNG_DOKUMENTTYP
         )));
     }
-    let current =
-        current_state::<eiv::AbrufWorkflow>(state, &abruf_mrid, eiv::abruf::WORKFLOW_NAME).await?;
-    let Some(akte) = current.akte() else {
-        return Err(DispatchError::ProcessNotFound {
-            business_key: abruf_mrid,
-            workflow_name: eiv::abruf::WORKFLOW_NAME,
-        });
+    let redispatch_xml::Document::Activation(response) = &doc else {
+        return Err(DispatchError::InvalidPayload(
+            "expected an ActivationDocument".into(),
+        ));
     };
-    // The answer goes back the way the activation came: from the EIV it was
-    // addressed to, to the DP that sent it.
-    if dok.sendung.sender != akte.eingang.empfaenger || dok.receiver != akte.eingang.sender {
-        return Err(DispatchError::InvalidPayload(format!(
-            "the Rückmeldung runs {} → {}, the activation came {} → {}",
-            dok.sendung.sender, dok.receiver, akte.eingang.sender, akte.eingang.empfaenger
-        )));
+    let Some((original, version)) = response
+        .order_identification
+        .as_ref()
+        .zip(response.order_identification_version.as_ref())
+    else {
+        return Err(DispatchError::InvalidPayload(
+            "OrderIdentification and OrderIdentificationVersion are required on the response"
+                .into(),
+        ));
+    };
+    if original.v.as_str() != abruf_mrid {
+        return Err(DispatchError::InvalidPayload(
+            "OrderIdentification differs from abruf_mrid".into(),
+        ));
     }
-
-    let identity = find_identity(state, &abruf_mrid, eiv::abruf::WORKFLOW_NAME).await?;
+    let key = eiv::abruf::order_key(
+        doc.receiver_id(),
+        doc.sender_id(),
+        &abruf_mrid,
+        version.v.get(),
+    );
+    let identity = find_identity(state, &key, eiv::abruf::WORKFLOW_NAME).await?;
     let process_id = identity.process_id;
     let process = mako_engine::process::Process::<
         eiv::AbrufWorkflow,
         Arc<mako_engine::store_slatedb::SlateDbStore>,
     >::from_identity(Arc::clone(&state.store), identity.clone());
+    let locks = crate::ingest_dispatcher::business_key_locks();
+    let _guard = locks.acquire(&dok.ack_key).await;
+    match find_identity(state, &dok.ack_key, eiv::abruf::WORKFLOW_NAME).await {
+        Ok(existing) if existing.process_id != process_id => {
+            return Err(DispatchError::InvalidPayload(
+                "this response document already belongs to another activation".into(),
+            ));
+        }
+        Ok(_) | Err(DispatchError::ProcessNotFound { .. }) => {}
+        Err(error) => return Err(error),
+    }
     let command = eiv::AbrufCommand::Freigeben(eiv::Freigabe {
         rueckmeldung_mrid: dok.sendung.mrid.clone(),
+        digest: dok.sendung.digest.clone(),
         freigegeben_von: principal,
         freigegeben_at: dok.sendung.gesendet_at.clone(),
     });
     if probe::active() {
         return rehearse_resume::<eiv::AbrufWorkflow>(
-            &current,
+            &process.state().await?,
             &identity.workflow_id.format_version,
             command,
         );
@@ -259,7 +308,7 @@ async fn dispatch_eiv_abruf_freigeben(
     // Rückmeldung's mRID, so the key lands in the same write as the release.
     let keys = [mako_engine::event_store::CorrelationEntry {
         tenant_id: state.tenant_id,
-        tag: dok.sendung.mrid.clone(),
+        tag: dok.ack_key,
         process_id,
         identity: identity.clone(),
     }];

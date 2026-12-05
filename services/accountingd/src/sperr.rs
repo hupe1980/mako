@@ -64,32 +64,33 @@ pub async fn run_sperr_sequence(
             let Some(notice_id) = pg::mark_sperrandrohung(&mut *tx, case_id, tenant).await? else {
                 continue;
             };
-            let ce = mako_service::CloudEvent::new(
+            let ce = mako_service::CloudEvent::typed(
                 mako_service::source("accountingd", tenant),
-                mako_events::accounting::SPERRANDROHUNG,
                 &malo_id,
-                serde_json::json!({
-                    "case_id": case_id, "notice_id": notice_id,
-                    "malo_id": malo_id,
-                    "lf_mp_id": lf_mp_id,
-                    "amount_due_ct": verzug_ct,
-                    "rechtsgrundlage": "§41f Abs. 1 EnWG",
-                    "ankuendigung_frist_wochen": 4,
-                    "mitteilung_unverhaeltnismaessigkeit": {"form": "Textform", "kontakt": customer_contact},
-                    // §41f Abs. 6 — Grund und voraussichtliche Kosten, klar und
-                    // deutlich. The letter is invalid without both.
-                    "grund": "Zahlungsverzug trotz Mahnung (§41f Abs. 1 S. 1 EnWG)",
-                    "voraussichtliche_kosten_ct": {
-                        "unterbrechung":   sperrkosten,
-                        "wiederherstellung": entsperrkosten,
+                &crate::events::SuspensionWarning {
+                    case_id: case_id.to_string(),
+                    notice_id: notice_id.to_string(),
+                    malo_id: malo_id.clone(),
+                    lf_mp_id,
+                    amount_due_ct: verzug_ct,
+                    rechtsgrundlage: "§41f Abs. 1 EnWG".into(),
+                    ankuendigung_frist_wochen: 4,
+                    mitteilung_unverhaeltnismaessigkeit: crate::events::ContactMethod {
+                        form: "Textform".into(),
+                        kontakt: customer_contact.into(),
                     },
-                    // §41f Abs. 4 — Vermeidungsmöglichkeiten ohne Zusatzkosten.
-                    "vermeidungsmoeglichkeiten": VERMEIDUNGSMOEGLICHKEITEN,
-                    // §41g Abs. 1 S. 1 — from here the Grundversorgungskunde may
-                    // demand an Abwendungsvereinbarung offer.
-                    "abwendungsvereinbarung_verlangbar": true,
-                }),
-            );
+                    grund: "Zahlungsverzug trotz Mahnung (§41f Abs. 1 S. 1 EnWG)".into(),
+                    abwendungsvereinbarung_verlangbar: true,
+                    vermeidungsmoeglichkeiten: VERMEIDUNGSMOEGLICHKEITEN
+                        .iter()
+                        .map(|&item| item.to_owned())
+                        .collect(),
+                    voraussichtliche_kosten_ct: crate::events::ExpectedCosts {
+                        unterbrechung: sperrkosten,
+                        wiederherstellung: entsperrkosten,
+                    },
+                },
+            )?;
             mako_service::outbox::enqueue(&mut tx, &ce).await?;
             tx.commit().await?;
             summary.androhungen += 1;
@@ -117,28 +118,27 @@ pub async fn run_sperr_sequence(
             else {
                 continue;
             };
-            let ce = mako_service::CloudEvent::new(
+            let ce = mako_service::CloudEvent::typed(
                 mako_service::source("accountingd", tenant),
-                mako_events::accounting::SPERRANKUENDIGUNG,
                 &malo_id,
-                serde_json::json!({
-                    "case_id": case_id, "notice_id": notice_id,
-                    "malo_id": malo_id,
-                    "lf_mp_id": lf_mp_id,
-                    "amount_due_ct": verzug_ct,
-                    "rechtsgrundlage": "§41f Abs. 5 EnWG",
-                    "geplantes_sperrdatum": geplantes_sperrdatum.to_string(),
-                    "zustellung": "brieflich",
-                    "grund": "Zahlungsverzug trotz Mahnung und Sperrandrohung (§41f Abs. 1 EnWG)",
-                    "voraussichtliche_kosten_ct": {
-                        "unterbrechung":   sperrkosten,
-                        "wiederherstellung": entsperrkosten,
+                &crate::events::SuspensionAnnounced {
+                    case_id: case_id.to_string(),
+                    notice_id: notice_id.to_string(),
+                    malo_id: malo_id.clone(),
+                    lf_mp_id,
+                    amount_due_ct: verzug_ct,
+                    rechtsgrundlage: "§41f Abs. 5 EnWG".into(),
+                    geplantes_sperrdatum: geplantes_sperrdatum.to_string(),
+                    zustellung: "brieflich".into(),
+                    grund: "Zahlungsverzug trotz Mahnung und Sperrandrohung (§41f Abs. 1 EnWG)"
+                        .into(),
+                    abwendungsvereinbarung_angebot_faellig: true,
+                    voraussichtliche_kosten_ct: crate::events::ExpectedCosts {
+                        unterbrechung: sperrkosten,
+                        wiederherstellung: entsperrkosten,
                     },
-                    // §41g Abs. 1 S. 2 — at the latest with the Ankündigung, the
-                    // Grundversorger must have offered an Abwendungsvereinbarung.
-                    "abwendungsvereinbarung_angebot_faellig": true,
-                }),
-            );
+                },
+            )?;
             mako_service::outbox::enqueue(&mut tx, &ce).await?;
             tx.commit().await?;
             summary.ankuendigungen += 1;
@@ -240,16 +240,19 @@ async fn dispatch_suspensions(
             Ok(ack) => {
                 let reference = ack.process_id.to_string();
                 pg::mark_sperrauftrag_dispatched(&mut *tx, case_id, tenant, &reference).await?;
-                let ce = mako_service::CloudEvent::new(
+                let ce = mako_service::CloudEvent::typed(
                     mako_service::source("accountingd", tenant),
-                    mako_events::accounting::SPERRAUFTRAG,
                     &malo,
-                    serde_json::json!({
-                        "malo_id": malo, "lf_mp_id": lf, "amount_due_ct": verzug,
-                        "amount_eur": crate::handlers::format_ct_as_eur(verzug),
-                        "rechtsgrundlage": "§41f EnWG", "pid": 17115, "process_id": reference,
-                    }),
-                );
+                    &crate::events::SuspensionOrdered {
+                        malo_id: malo.to_string(),
+                        lf_mp_id: lf.to_string(),
+                        amount_due_ct: verzug,
+                        amount_eur: crate::handlers::format_ct_as_eur(verzug),
+                        rechtsgrundlage: "§41f EnWG".into(),
+                        pid: 17115,
+                        process_id: reference,
+                    },
+                )?;
                 mako_service::outbox::enqueue(&mut tx, &ce).await?;
                 tx.commit().await?;
                 dispatched += 1;
@@ -412,12 +415,17 @@ async fn restore(
         Ok(ack) => {
             let reference = ack.process_id.to_string();
             pg::mark_entsperrauftrag_dispatched(&mut *tx, case_id, tenant, &reference).await?;
-            let ce = mako_service::CloudEvent::new(
+            let ce = mako_service::CloudEvent::typed(
                 mako_service::source("accountingd", tenant),
-                mako_events::accounting::ENTSPERRAUFTRAG,
                 malo,
-                serde_json::json!({"malo_id":malo,"lf_mp_id":lf,"rechtsgrundlage":"§41f Abs. 7 EnWG","pid":17117,"process_id":reference}),
-            );
+                &crate::events::RestorationOrdered {
+                    malo_id: malo.to_owned(),
+                    lf_mp_id: lf.to_owned(),
+                    rechtsgrundlage: "§41f Abs. 7 EnWG".into(),
+                    pid: 17117,
+                    process_id: reference,
+                },
+            )?;
             mako_service::outbox::enqueue(&mut tx, &ce).await?;
             tx.commit().await?;
             return Ok(1);

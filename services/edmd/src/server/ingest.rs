@@ -461,21 +461,7 @@ pub(crate) async fn post_direct_reads_inner(
     let mut quality = compute_quality(&samples, msparte, period_start, period_end);
     quality.intervals_rejected = rejected_count;
 
-    let quality_json = serde_json::json!({
-        "intervals_accepted": quality.intervals_accepted,
-        "intervals_rejected": quality.intervals_rejected,
-        "gaps_detected": quality.gaps_detected,
-        "zero_run_length": quality.zero_run_length,
-        "outlier_intervals": quality.outlier_intervals,
-        "spike_intervals": quality.spike_intervals,
-        "intervals_consistent": quality.intervals_consistent,
-        "has_warnings": quality.has_warnings,
-        "coverage_pct": quality.coverage_pct,
-        "expected_intervals": quality.expected_intervals,
-        "interval_secs": quality.interval_secs,
-        "grade": quality.grade,
-        "algorithm": quality.algorithm,
-    });
+    let quality_json = serde_json::json!(&quality);
 
     // ── Persist intervals ───────────────────────────────────────────────────
     let obis_code = req.obis_code.as_deref();
@@ -572,7 +558,7 @@ pub(crate) async fn post_direct_reads_inner(
         period_from: Some(period_start),
         period_to: Some(period_end),
         validation: &validation,
-        hampel: Some(quality_json.clone()),
+        hampel: Some(super::quality_alert::QualityEvidence::Full(&quality)),
     };
 
     // `de.mako.messwert.reading.direct.stored` is what tells `billingd` to recompute,
@@ -581,21 +567,21 @@ pub(crate) async fn post_direct_reads_inner(
     // webhook added later can never recover the events of the period before it,
     // because nothing recorded them; gating only the *delivery* leaves them in
     // `event_outbox` where the worker picks them up.
-    let stored_ce = mako_service::CloudEvent::new(
+    let stored_ce = mako_service::CloudEvent::typed(
         mako_service::source("edmd", &state.tenant),
-        mako_events::messwert::READING_DIRECT_STORED,
         malo_id,
-        serde_json::json!({
-            "malo_id": malo_id,
-            "session_id": session_id,
-            "sparte": sparte_str,
-            "obis_code": obis_code,
-            "period_from": period_from_date.to_string(),
-            "period_to": period_to_date.to_string(),
-            "intervals_stored": accepted.len(),
-            "source": source,
-        }),
+        &crate::events::ReadingStored {
+            malo_id: malo_id.to_string(),
+            session_id: session_id.to_string(),
+            sparte: sparte_str.to_string(),
+            obis_code: obis_code.map(str::to_owned),
+            period_from: period_from_date.to_string(),
+            period_to: period_to_date.to_string(),
+            intervals_stored: accepted.len(),
+            source: source.to_string(),
+        },
     )
+    .expect("the meter event contains only JSON scalars")
     .extension("tenantid", state.tenant.clone())
     .extension("correlationid", correlation_id.clone())
     .extension("causationid", session_id.clone());
@@ -1305,9 +1291,11 @@ pub async fn post_bulk_reads(
         period_from,
         period_to,
         validation: &validation,
-        hampel: hampel
-            .as_ref()
-            .map(|q| crate::server::hampel_summary(&q.report)),
+        hampel: hampel.as_ref().map(|q| {
+            crate::server::quality_alert::QualityEvidence::Summary(crate::server::hampel_summary(
+                &q.report,
+            ))
+        }),
     };
     if let Err(e) = super::session::commit(
         state.repo.pool(),

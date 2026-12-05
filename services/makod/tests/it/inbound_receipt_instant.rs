@@ -164,19 +164,43 @@ async fn a_strom_mscons_spawn_carries_the_next_werktag_window() {
 #[tokio::test]
 async fn a_resume_carries_its_aperak_window() {
     let (store, d) = setup().await;
-    let anmeldung = fixture(edi_energy::MessageType::Utilmd, 55001);
-    d.dispatch(&anmeldung, "gpke-supplier-change", 55001, RECEIVED_AT)
-        .await
-        .expect("spawn");
-    let later = RECEIVED_AT + time::Duration::hours(1);
-    let vollzug = located(edi_energy::MessageType::Iftsta, 21045);
+    let opening =
+        super::support::profile_wire(edi_energy::MessageType::Utilmd, 55007, "4012345000023", OWN);
+    let parsed = edi_energy::parse(opening.as_bytes()).unwrap();
+    let edi_energy::AnyMessage::Utilmd(u) = &parsed else {
+        unreachable!()
+    };
+    let original = u.transactions()[0].vorgangsnummer().unwrap();
     let outcome = d
-        .dispatch(&vollzug, "gpke-supplier-change", 21045, later)
+        .dispatch(&parsed, "gpke-lf-abmeldung", 55007, RECEIVED_AT)
         .await
-        .expect("resume");
+        .unwrap();
+    let IngestOutcome::Spawned {
+        process_id: expected,
+        ..
+    } = outcome
+    else {
+        panic!("{outcome:?}")
+    };
+    let later = RECEIVED_AT + time::Duration::hours(1);
+    let mut final_notice = opening.replace("BGM+E02+", "BGM+Z90+");
+    if let Some((head, tail)) = final_notice.split_once("RFF+TN:") {
+        let (_, rest) = tail.split_once('\'').unwrap();
+        final_notice = format!("{head}RFF+TN:{original}'{rest}");
+    } else {
+        final_notice = final_notice.replace(
+            "RFF+Z13:55007'",
+            &format!("RFF+Z13:55007'RFF+TN:{original}'"),
+        );
+    }
+    let notice = edi_energy::parse(final_notice.as_bytes()).unwrap();
+    let outcome = d
+        .dispatch(&notice, "gpke-lf-abmeldung", 55007, later)
+        .await
+        .unwrap();
     assert!(
-        matches!(outcome, IngestOutcome::Dispatched { .. }),
-        "the Vollzugsmeldung resumes the Anmeldung: {outcome:?}"
+        matches!(outcome, IngestOutcome::Dispatched {process_id, ..} if process_id == expected),
+        "{outcome:?}"
     );
     let mut got = windows(&store).await;
     got.sort();
@@ -186,8 +210,8 @@ async fn a_resume_carries_its_aperak_window() {
             mako_fristen::aperak_strom_due_at(RECEIVED_AT),
         ),
         (
-            mako_fristen::APERAK_STROM_ALLGEMEIN_LABEL.to_owned(),
-            mako_fristen::aperak_strom_allgemein_due_at(later),
+            mako_fristen::APERAK_STROM_WINDOW_LABEL.to_owned(),
+            mako_fristen::aperak_strom_due_at(later),
         ),
     ];
     want.sort();

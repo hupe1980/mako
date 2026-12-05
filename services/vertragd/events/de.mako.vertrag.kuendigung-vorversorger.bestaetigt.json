@@ -1,8 +1,6 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "KuendigungVorversorgerBestaetigt",
-  "description": "The `data` of `de.mako.vertrag.kuendigung-vorversorger.bestaetigt`.",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "vertrag_id": {
       "type": "string",
@@ -12,23 +10,23 @@
       "type": "string"
     },
     "customer_id": {
-      "description": "The Kunde the contract is with — the customer number of the portfolio\nroute.",
       "type": "string",
+      "description": "The Kunde the contract is with — the customer number of the portfolio\nroute.",
       "format": "uuid"
     },
     "erp_contract_id": {
-      "description": "The caller's contract reference, where the contract was created with one.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "The caller's contract reference, where the contract was created with one."
     },
     "bestellreferenz": {
-      "description": "The front end's order reference, where the contract came from an order.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "The front end's order reference, where the contract came from an order."
     },
     "komp_id": {
       "type": "string",
@@ -44,17 +42,17 @@
       ]
     },
     "lieferbeginn": {
-      "description": "The day supply begins, as the contract holds it.",
       "type": "string",
+      "description": "The day supply begins, as the contract holds it.",
       "format": "date"
     },
     "vorversorger_mp_id": {
-      "description": "The previous supplier that confirmed.",
-      "type": "string"
+      "type": "string",
+      "description": "The previous supplier that confirmed."
     },
     "kuendigung_zum": {
-      "description": "The end of the old contract the Kündigung named.",
       "type": "string",
+      "description": "The end of the old contract the Kündigung named.",
       "format": "date"
     },
     "antwortcode": {
@@ -70,29 +68,37 @@
       ]
     },
     "reaktion": {
-      "description": "Whether the Anmeldung went out (`angemeldet`) or waits (`gehalten`).",
-      "$ref": "#/$defs/Reaktion"
+      "$ref": "#/$defs/Reaktion",
+      "description": "Whether the Anmeldung went out (`angemeldet`) or waits (`gehalten`)."
     }
   },
   "required": [
     "vertrag_id",
     "vertrags_nr",
     "customer_id",
+    "erp_contract_id",
+    "bestellreferenz",
     "komp_id",
     "sparte",
+    "malo_id",
     "lieferbeginn",
     "vorversorger_mp_id",
     "kuendigung_zum",
+    "antwortcode",
+    "codeliste",
     "reaktion"
   ],
+  "description": "The `data` of `de.mako.vertrag.kuendigung-vorversorger.bestaetigt`.",
+  "title": "KuendigungVorversorgerBestaetigt",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "Reaktion": {
-      "description": "Whether the Anmeldung goes out after the answer.",
       "type": "string",
       "enum": [
         "angemeldet",
         "gehalten"
-      ]
+      ],
+      "description": "Whether the Anmeldung goes out after the answer."
     }
   },
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.kuendigung-vorversorger.bestaetigt.json"

@@ -1,0 +1,310 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "angebot_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "angebotsnummer": {
+      "type": "string"
+    },
+    "customer_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "interessent_name": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "lf_mp_id": {
+      "type": "string"
+    },
+    "lieferbeginn": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date"
+    },
+    "laufzeit_monate": {
+      "type": "integer",
+      "format": "int16",
+      "minimum": -32768,
+      "maximum": 32767
+    },
+    "gewaehlte_variante": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "int16",
+      "minimum": -32768,
+      "maximum": 32767
+    },
+    "bo4e": {
+      "$ref": "https://raw.githubusercontent.com/BO4E/BO4E-Schemas/v202607.1.0/src/bo4e_schemas/bo/Angebot.json"
+    },
+    "positionen": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/StoredPosition"
+      }
+    },
+    "varianten": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/StoredVariant"
+      }
+    },
+    "jahreskosten_netto_eur": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "jahreskosten_brutto_eur": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "angebot_id",
+    "angebotsnummer",
+    "customer_id",
+    "interessent_name",
+    "lf_mp_id",
+    "lieferbeginn",
+    "laufzeit_monate",
+    "gewaehlte_variante",
+    "bo4e",
+    "positionen",
+    "varianten",
+    "jahreskosten_netto_eur",
+    "jahreskosten_brutto_eur"
+  ],
+  "title": "OfferAccepted",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "StoredPosition": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "One commodity/site position within an Angebot.",
+      "properties": {
+        "product_code": {
+          "type": "string"
+        },
+        "sparte": {
+          "type": "string"
+        },
+        "malo_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "melo_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Messlokation of the supply point. **Mandatory for GAS**: the\nregistration `vertragd` files on acceptance carries it as the\nZählpunktbezeichnung (RFF+Z13), and a MaLo-ID is not one — a quotation\naccepted without it produced a contract that could never be registered."
+        },
+        "nb_mp_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The Netzbetreiber behind the supply point — the UTILMD's recipient.\nWithout it the contract created on acceptance has nothing to register\nagainst and sits in ANGELEGT for ever."
+        },
+        "standort_bezeichnung": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "jahresverbrauch_kwh": {
+          "type": "string",
+          "description": "Estimated annual consumption (kWh).  Required for price calculation."
+        },
+        "jahresverbrauch_ht_kwh": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The Zweitarif split of `jahresverbrauch_kwh` across the HT and NT bands.\n\nBoth are required for a product that prices an `ARBEITSPREIS_NT`, and\nthey must add up to `jahresverbrauch_kwh`: without them the whole year\nwould be quoted at the HT rate, which is the more expensive band."
+        },
+        "jahresverbrauch_nt_kwh": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "leistung_kw": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Peak power for RLM/C&I customers (kW) — required for capacity price."
+        },
+        "szenario_tag": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Tag for scenario display (e.g. \"Eintarif\", \"Zweitarif HT/NT\")."
+        },
+        "nne_arbeitspreis_ct_per_kwh": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "NNE Arbeitspreis in ct/kWh (Strom) or ct/kWh_Hs (Gas)."
+        },
+        "nne_grundpreis_eur_per_year": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "NNE Grundpreis in EUR/year."
+        },
+        "nne_leistungspreis_eur_per_kw_year": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "NNE Leistungspreis in EUR/kW/year — RLM/C&I only (≥ 2500 Jahresbenutzungsstunden)."
+        },
+        "ka_ct_per_kwh": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Konzessionsabgabe in ct/kWh (KAV §2).\nTypical value: 0.11–1.99 ct/kWh depending on municipality size."
+        },
+        "stromsteuer_ct_per_kwh": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Stromsteuer override in ct/kWh (Strom). Default 2.05 (§3 StromStG)."
+        },
+        "energiesteuer_gas_ct_per_kwh": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Energiesteuer Gas override in ct/kWh_Hs (Gas). Default 0.55 (§2 EnergieStG)."
+        },
+        "behg_gas_ct_per_kwh": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "BEHG CO₂ levy override in ct/kWh_Hs (Gas only).\n\nAbsent, the rate is derived from the dated `nehs_prices` series — the\ncertificate price is market-formed since the 2026 auctions (§ 10 Abs. 1\nBEHG), so a constant baked in here quotes last year's CO₂ cost."
+        },
+        "product_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "jahreskosten_netto_eur": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "jahreskosten_brutto_eur": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "product_code",
+        "sparte",
+        "malo_id",
+        "melo_id",
+        "nb_mp_id",
+        "standort_bezeichnung",
+        "jahresverbrauch_kwh",
+        "jahresverbrauch_ht_kwh",
+        "jahresverbrauch_nt_kwh",
+        "leistung_kw",
+        "szenario_tag",
+        "nne_arbeitspreis_ct_per_kwh",
+        "nne_grundpreis_eur_per_year",
+        "nne_leistungspreis_eur_per_kw_year",
+        "ka_ct_per_kwh",
+        "stromsteuer_ct_per_kwh",
+        "energiesteuer_gas_ct_per_kwh",
+        "behg_gas_ct_per_kwh"
+      ]
+    },
+    "StoredVariant": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "One alternative pricing scenario.",
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "Human-readable label, e.g. \"12 Monate Festpreis\" / \"24 Monate Festpreis\"."
+        },
+        "laufzeit_monate": {
+          "type": "integer",
+          "format": "int16",
+          "minimum": -32768,
+          "maximum": 32767
+        },
+        "rabatt_pct": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Percentage discount applied to the base Arbeitspreis (e.g. 5.0 = 5 %)."
+        },
+        "product_codes_override": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": "Override product codes per position (index-aligned with top-level positionen)."
+        },
+        "jahreskosten_netto_eur": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "jahreskosten_brutto_eur": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "label",
+        "laufzeit_monate",
+        "rabatt_pct",
+        "product_codes_override"
+      ]
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.tarif.angebot.angenommen.json"
+}

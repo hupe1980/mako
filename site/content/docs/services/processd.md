@@ -116,7 +116,7 @@ role-lf-strom  = ["mako-pruefung/role-lf"]  # LF answers 55007/55010/55013/55016
 role-lf-gas    = ["mako-pruefung/role-lf"]  # LF Gas 44007 / 44010 / 44013 / 44016
 role-nb-strom  = ["mako-pruefung/role-nb"]  # GPKE STP (55001, 55077, 55004, 55600/55601), EoG closure
 role-nb-gas    = ["mako-pruefung/role-nb"]  # GeLi Gas An-/Abmeldung STP (44001, 44004)
-role-msb       = ["mako-pruefung/role-msb"]   # REQOTE→QUOTES, §14a ORDRSP, MSB-answered MSB-Wechsel,
+role-msb       = ["mako-pruefung/role-msb"]   # commercial QUOTES, §14a ORDRSP, MSB-answered MSB-Wechsel,
                                              # ESA Wertebestellung (35003/17007/17008/39002)
 
 lf-only    = ["role-lf-strom", "role-lf-gas"]
@@ -192,11 +192,13 @@ true` accepts both, for local development (`just dev` runs processd on
 
 ## NB module — Anmeldung STP
 
-For competing Strom applications, `processd` compares the original signed receipt times, including when both applications name the same supplier. Equal or missing times take the applications to NB review. [GPKE Teil 2, chapter 2.1.2, step 1, p. 19](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_GPKE_Teil2_Lesefassung.pdf?__blob=publicationFile&v=1#page=19)
+For competing Strom applications, `processd` compares the original signed receipt times, including when both applications name the same supplier. Equal or missing times take the applications to NB review. [GPKE Teil 2, chapter 2.1.2, step 1, p. 19](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_GPKE_Teil2_Lesefassung.pdf?__blob=publicationFile#page=19)
 
 For ZW1, marktd looks up the named Tranche on the requested date. A ZW2 percentage confirmation needs the allocated Tranche ID. Open the Anmeldung in the NB worklist if the share or assignment is missing, if one reply could cover several shares, or if another Anmeldung is pending for a new Tranche. The competing-registration rule covers cases 1 and 2, while the EBD checks for a pending Anmeldung before selecting the case. (GPKE Teil 2, chapter 2.1.2, step 1, p. 19 and EBD 4.3, chapter 6.6.1, step 270, p. 76.)
 
-For a joint 55036, **Freigaben** shows the original reference and each dated supplier, Tranche and share, including in read-only mode. Both the decision preview and the approval endpoint return `tranche_information_unresolved` for a positive decision. The case stays in review because the published message has no field linking a supplier to its share. [GPKE Teil 2, chapter 2.1.2, step 2, p. 20](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_GPKE_Teil2_Lesefassung.pdf?__blob=publicationFile&v=1#page=20) · [UTILMD AHB Strom 2.2, chapter 8.11, pp. 174–178](https://www.bdew-mako.de/api/downloadFile/12279#page=174)
+For a joint 55036, **Freigaben** shows the original reference and each dated supplier, Tranche and share, including in read-only mode. Both the decision preview and the approval endpoint return `tranche_information_unresolved` for a positive decision. The case stays in review because the published message has no field linking a supplier to its share. [GPKE Teil 2, chapter 2.1.2, step 2, p. 20](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_GPKE_Teil2_Lesefassung.pdf?__blob=publicationFile#page=20) · [UTILMD AHB Strom 2.2, chapter 8.11, pp. 174–178](https://www.bdew-mako.de/api/downloadFile/12279#page=174)
+
+On a failed handoff, **Freigaben** shows when it failed and whether the delivery service refused the command, was unavailable, or could not confirm the handoff. The saved approval is retried automatically.
 
 ### Decision pipeline (`nb_module.rs`)
 
@@ -242,7 +244,7 @@ language and keeps the service evidence under Details.
 
 With `auto_accept` enabled, processd freezes the confirmation and incumbent notice in PostgreSQL before it acknowledges the resolving webhook. Its worker retries each unfinished command with the same tenant, parent, recipient, end date and idempotency key. A restart or delayed receipt needs no new webhook delivery.
 
-When an approved 55001 or 55077 owes a 55037, processd saves the operator, confirmation and incumbent notice together before contacting makod. It uses the approved end date and incumbent even when the applicant has the same MP-ID. GPKE Teil 2 chapter 2.1.2 steps 2–3, pp. 20–21 and step 10, pp. 23–24 cover the old assignment. [BNetzA decision](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_GPKE_Teil2_Lesefassung.pdf?__blob=publicationFile&v=1#page=23)
+When an approved 55001 or 55077 owes a 55037, processd saves the operator, confirmation and incumbent notice together before contacting makod. It uses the approved end date and incumbent even when the applicant has the same MP-ID. GPKE Teil 2 chapter 2.1.2 steps 2–3, pp. 20–21 and step 10, pp. 23–24 cover the old assignment. [BNetzA decision](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_GPKE_Teil2_Lesefassung.pdf?__blob=publicationFile#page=23)
 
 After a timeout, open the original Freigabe in the Desk or read `get_queue_entry`. An approved entry leaves the pending queue. Its `pending_delivery` value identifies the next handoff to makod. `confirmation` means the application still needs a command acknowledgement. `supplier_notice` means makod accepted the confirmation and the incumbent notice is outstanding. The periodic worker resumes that stage after restart. HTTP 202 records acceptance with work outstanding. HTTP 204 indicates completed handoff. The open Klärfall links to this read-only status. The Desk shows the most recent failed attempt and the notice’s original market deadline. Open the originating Klärfall to check delivery to each recipient.
 
@@ -638,7 +640,7 @@ command for approve and for reject, resolved at enqueue, and the bodies:
 | An escalation | the operator's answer | the operator's answer |
 
 What an answer is addressed by (the MeLo of a WiM order, the `tx_id` of a § 14a
-Steuerungsauftrag, the location and Messprodukt of an ESA order) is frozen on
+Steuerungsauftrag, or the process, ESA, location, Messprodukt and BGM of an ESA decision) is frozen on
 both (`answer_payload`, `reject_payload`). The operator states the rest:
 
 ```json
@@ -659,7 +661,7 @@ contract.
 Each entry records the Entscheidungsbaum its module decided with
 (`ablehnung_ebd`) — the NB the tree its walk stopped in, the LF and ESA the
 tree of the process, the MSB `mako_pruefung::msb::baum` — and none where the
-answer carries no code (ESA Werteanfrage refusal, REQOTE, § 14a
+queue submits a complete commercial answer or the answer carries no code (§ 14a
 Steuerungsauftrag).
 
 A stated `antwort_code` must come from that tree, in the cluster the answer
@@ -902,7 +904,7 @@ Antwortfrist sweep.
 | `pid` | BDEW Prüfidentifikator (e.g. 55001) |
 | `family` | `gpke`, `wim`, `geli-gas`, `wim-gas`, `gabi-gas`, `mabis`, `emob`, `redispatch`, `invoic-storno`, `unknown` — the Festlegung of the PID's Antwortfrist; a two-Sparten WiM PID by `data.sparte`, else the counterparty's coding authority (`293` / `332`) |
 | `workflow_name` | From the `makoworkflow` CE extension |
-| `state` | `initiated` \| `running` \| `antwortfrist_abgelaufen` \| `completed` \| `rejected` \| `failed`. A `de.mako.engine.process.completed` is `rejected` when its `data.accepted` is `false` or `data.outcome` is `"rejected"` — the type carries the Bestätigung and the Ablehnung alike — and `completed` otherwise; `de.mako.engine.aperak.rejected` is `rejected` too |
+| `state` | `initiated`, `running`, `antwortfrist_abgelaufen`, `completed`, `cancelled`, `rejected`, or `failed`. A confirmed withdrawal closes the original request as `cancelled`. A negative business verdict or a rejected APERAK yields `rejected`. |
 | `malo_id` | 11-digit Marktlokations-ID |
 | `partner_mp_id` | MP-ID of the counterparty |
 | `mdm_role` | The operator's own Marktrolle in the process (`LF`, `NB`, `MSB`, `BIKO`), the `marktrole` marktd derives from the workflow name — not the counterparty's |
@@ -1301,7 +1303,6 @@ standard = ["11XBK-STD------Y"]
 
 [msb]
 auto_accept       = false   # true → dispatch the MSB-Wechsel Bestätigung
-auto_preisanfrage = true    # false → the REQOTE goes to the approval queue
 
 [esa]                                 # WiM Teil 2 Kap. 4 — the MSB's answers to an ESA
 auto_accept                = false    # true → dispatch the E_0256/E_0257/E_0254 Zustimmungscode
@@ -1576,23 +1577,11 @@ Nr. 9 lit. c BGB.
 
 ---
 
-## MSB module — REQOTE auto-response
+## Commercial price requests
 
-For PIDs 35001, 35002, 35004 and 35005 (REQOTE Preisanfrage) `processd` answers
-from the active `PreisblattMessung` in `marktd`:
+On an ESA subscription, the Desk shows each held order or withdrawal separately. Check its document number and deadline before approving. Redelivery preserves the original decision.
 
-```
-de.mako.engine.process.initiated (PIDs 35001/35002/35004/35005, REQOTE)
-  → GET marktd /api/v1/preisblaetter-messung/{msb_mp_id}  ← the Strom entry of [identity] msb_mp_ids
-      Found   → wim.preisanfrage.angebot-senden
-                 (includes preisblatt_gueltigkeit in payload for makod QUOTES build)
-      Not found → approval_queue with the REQOTE Frist — an operator quotes
-```
-
-`[msb] auto_preisanfrage = false` (default `true`) routes every REQOTE to the
-approval queue, e.g. while a Preisblatt is being updated.
-
----
+For REQOTE 35001, 35002, 35004 and 35005, the MSB sees the request document, its sender and the delivery point in the Desk. Preview the complete QUOTES offer (UNH through UNT) before dispatch. For 35002, 35004 and 35005 you can instead submit the reviewed IFTSTA 21033 refusal. A refusal requires a verified requester role. The queue retains the original process ID and receipt time across redelivery. A pricing system can approve the same queue entry through `POST /api/v1/queue/{id}/approve` or send a refusal through `POST /api/v1/queue/{id}/reject`. Both accept the reviewed message in `nachricht`.
 
 ## MSB module — ESA Wertebestellung (WiM Teil 2 Kap. 4)
 
@@ -1601,7 +1590,7 @@ S. 2 Nr. 10 MsbG), so `role-msb` always carries:
 
 | Inbound PID | Process | Answered with | Frist | EBD |
 |---|---|---|---|---|
-| **35003** | Werteanfrage (REQOTE) | QUOTES 15003 | 5 WT | `E_0252` |
+| **35003** | Werteanfrage (REQOTE) | QUOTES 15003 / IFTSTA 21033 | 5 WT | `E_0252` |
 | **17007** | Bestellung von Werten | ORDRSP 19011/19012 | 2 WT | `E_0256` |
 | **39002** | Stornierung der Bestellung | ORDRSP 19013/19014 | 2 WT | `E_0257` |
 | **17008** | Abbestellung von Werten | ORDRSP 19011/19012 | 2 WT | `E_0254` |
@@ -1627,9 +1616,8 @@ mandated Zusatzleistung.
 **The Werteanfrage is `E_0252`** („Anfrage prüfen", refusals `A02`–`A07`, EBD
 4.3 Kap. 8.25.1), the MSB's tree. `E_0253` and `E_0258` are the ESA's checks of
 the offer and the ORDRSP. A refusal goes out as
-`wim.wertebestellung.anfrage-ablehnen` with the code's wording in `FTX+ACB` (the
-15003 has no `AJT`). A surviving Anfrage queues with its 5-WT window: the
-Angebot's Bindungsfrist, start, prices and OBIS registers are commercial terms.
+`wim.wertebestellung.anfrage-ablehnen` with the code in IFTSTA 21033 `STS+Z20+Z32` and the original REQOTE in `RFF+AAV` (IFTSTA AHB 2.1 ch. 6.8, pp. 36–38). A surviving Anfrage queues with its 5-WT window: the
+Angebot's Bindungsfrist, start, prices and OBIS registers are commercial terms. Each quoted article carries its own setup, operating or transaction price. Backend offers (Z67) include OBIS registers. Smart-meter gateway offers (Z68) identify the requested product and omit those registers. [QUOTES AHB 1.1a, ch. 4.3, pp. 21–24](https://www.bdew-mako.de/api/downloadFile/12209#page=21)
 `A02`–`A07` mean different things in `E_0252` and `E_0256`.
 
 **The Messprodukt-Katalog.** Whether this MSB offers an optional Kapitel-4.6

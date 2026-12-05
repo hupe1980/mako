@@ -436,3 +436,141 @@ async fn every_lfn_an_lfa_door_sends_to_the_altlieferant() {
         );
     }
 }
+
+/// The eight ordinary replies address one supplier transaction (UTILMD AHB Strom 2.2 ch. 8, pp. 63, 70, 87, 168).
+#[tokio::test]
+async fn each_supplier_change_answer_resolves_its_original_transaction() {
+    use crate::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};
+    use edi_energy::profile::SkeletonParties;
+
+    for &pid in mako_gpke::lf_anmeldung::ANTWORT_PIDS_LF {
+        let state = lf_state().await;
+        let (request, respondent, body, date_field) = match pid {
+            55002 | 55003 => (
+                55001,
+                NB_MP_ID,
+                anmeldung(Some("E03")),
+                "lieferbeginn_datum",
+            ),
+            55005 | 55006 => (
+                55004,
+                NB_MP_ID,
+                serde_json::json!({"malo_id": MALO_ID, "lieferende_datum": "2026-12-31", "transaktionsgrund": "ZT5"}),
+                "lieferende_datum",
+            ),
+            55017 | 55018 => (
+                55016,
+                LFA_MP_ID,
+                serde_json::json!({"malo_id": MALO_ID, "kuendigung_datum": "2026-12-31", "lfa_mp_id": LFA_MP_ID}),
+                "kuendigung_datum",
+            ),
+            55078 | 55080 => (
+                55077,
+                NB_MP_ID,
+                serde_json::json!({"malo_id": MALO_ID, "lieferbeginn_datum": "2026-12-31", "bilanzkreis": "11XBK-LF-------9", "transaktionsgrund": "E03", "transaktionsgrund_ergaenzung": "ZW0"}),
+                "lieferbeginn_datum",
+            ),
+            _ => panic!("missing answer fixture for {pid}"),
+        };
+        let DispatchOutcome::Spawned {
+            process_id: expected,
+        } = als(
+            mako_engine::envelope::Akteur::System,
+            gpke::dispatch_lf_anmeldung(&state, &body, request, date_field),
+        )
+        .await
+        .unwrap()
+        else {
+            panic!("expected outgoing request")
+        };
+        let opening = utilmd(&state).await;
+        let tx = opening[0].payload["vorgangsnummer"].as_str().unwrap();
+        let code = edi_energy::Pruefidentifikator::new(pid).unwrap();
+        let profile = edi_energy::ReleaseRegistry::global()
+            .all_profiles()
+            .iter()
+            .filter(|profile| profile.has_anwendungsfall(code))
+            .max_by_key(|profile| profile.valid_from())
+            .unwrap();
+        let bytes = profile
+            .skeleton_interchange(
+                profile.anwendungsfall(pid).unwrap(),
+                &SkeletonParties {
+                    sender: respondent.into(),
+                    receiver: LF_MP_ID.into(),
+                },
+            )
+            .unwrap();
+        let skeleton = String::from_utf8_lossy(&bytes);
+        let (head, tail) = skeleton.split_once("RFF+TN:").unwrap();
+        let (_, remaining) = tail.split_once('\'').unwrap();
+        let answer = format!("{head}RFF+TN:{tx}'{remaining}");
+        let dispatcher = EdifactIngestDispatcher::new(
+            state.store.clone(),
+            state.snapshot_store.clone(),
+            100,
+            state.tenant_id,
+        );
+        for (wire, matching) in [
+            (answer.replace(tx, MALO_ID), false),
+            (answer.replace(respondent, "9908888000001"), false),
+            (answer.replace(LF_MP_ID, "9908888000001"), false),
+            (answer.replace("RFF+TN:", "RFF+ACW:"), false),
+            (answer.clone(), true),
+        ] {
+            let msg = edi_energy::parse(wire.as_bytes()).unwrap();
+            let verdict = dispatcher
+                .dispatch(
+                    &msg,
+                    mako_gpke::lf_anmeldung::WORKFLOW_NAME,
+                    pid,
+                    time::OffsetDateTime::now_utc(),
+                )
+                .await
+                .unwrap();
+            if matching {
+                assert!(
+                    matches!(verdict, IngestOutcome::Dispatched {process_id, ..} if process_id == expected),
+                    "{pid}: {verdict:?}"
+                );
+            } else {
+                assert!(
+                    matches!(verdict, IngestOutcome::Skipped { .. }),
+                    "{pid}: {verdict:?}"
+                );
+            }
+        }
+        let parsed = edi_energy::parse(answer.as_bytes()).unwrap();
+        let reference = edi_energy::EdiEnergyMessage::message_ref(&parsed);
+        let replay = answer
+            .replace(&format!("UNH+{reference}+"), "UNH+RETRIED+")
+            .replace(&format!("+{reference}'UNZ"), "+RETRIED'UNZ");
+        assert_ne!(replay, answer);
+        let deliver = |wire: String| {
+            let dispatcher = &dispatcher;
+            async move {
+                let message = edi_energy::parse(wire.as_bytes()).unwrap();
+                dispatcher
+                    .dispatch(
+                        &message,
+                        mako_gpke::lf_anmeldung::WORKFLOW_NAME,
+                        pid,
+                        time::OffsetDateTime::now_utc(),
+                    )
+                    .await
+            }
+        };
+        assert!(matches!(
+            deliver(replay.clone()).await.unwrap(),
+            IngestOutcome::Skipped {
+                reason: "receipt_already_dispatched",
+                ..
+            }
+        ));
+        let changed = replay.replace(&format!("RFF+TN:{tx}'"), "RFF+TN:OTHER'");
+        assert!(
+            deliver(changed).await.is_err(),
+            "{pid} reused its answered document"
+        );
+    }
+}

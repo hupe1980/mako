@@ -20,6 +20,7 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
+billing = { workspace = true }
 hex.workspace = true
 mako-fristen = { workspace = true }
 mako-events = { workspace = true }
@@ -34,7 +35,7 @@ utoipa       = { workspace = true }
 utoipa-axum  = { workspace = true }
 rubo4e       = { workspace = true }
 # Shared BO4E boundary helpers (`preistyp` carrier, schema version).
-mako-markt   = { workspace = true }
+mako-markt   = { workspace = true, features = ["json-schema"] }
 axum         = { version = "0.8" }
 sqlx         = { workspace = true, features = ["rust_decimal"] }
 tokio        = { version = "1", features = ["full"] }

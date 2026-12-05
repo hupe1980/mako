@@ -31,7 +31,7 @@ struct IftstaBuilderInner {
     preisreferenz: Option<(&'static str, String)>,
     leistungsbeginn: Option<String>,
     vorgangsnummer: Option<String>,
-    order_reference: Option<String>,
+    business_reference: Option<(&'static str, String)>,
     vertragsende: Option<String>,
     referenz_nachricht: Option<String>,
     referenz_vorgang: Option<String>,
@@ -94,7 +94,7 @@ impl IftstaBuilder<Unset, Unset> {
                 preisreferenz: None,
                 leistungsbeginn: None,
                 vorgangsnummer: None,
-                order_reference: None,
+                business_reference: None,
                 vertragsende: None,
                 referenz_nachricht: None,
                 referenz_vorgang: None,
@@ -262,7 +262,13 @@ impl<S, R> IftstaBuilder<S, R> {
     /// Set the SG15 `RFF+AGI:<ref>` Beantragungsnummer — the Belegnummer of the
     /// original Bestellung (ORDERS BGM) this status refers to.
     pub fn order_reference(mut self, reference: impl Into<String>) -> Self {
-        self.inner.order_reference = Some(reference.into());
+        self.inner.business_reference = Some(("AGI", reference.into()));
+        self
+    }
+
+    /// Set SG15 `RFF+AAV` to the original REQOTE document number.
+    pub fn request_reference(mut self, reference: impl Into<String>) -> Self {
+        self.inner.business_reference = Some(("AAV", reference.into()));
         self
     }
 
@@ -403,9 +409,8 @@ impl<S, R> IftstaBuilder<S, R> {
         if let Some((qualifier, code)) = &self.inner.preisreferenz {
             emit_comp!(w, "RFF", [*qualifier, code]);
         }
-        // ── SG15 RFF+AGI — Beantragungsnummer (ref to the Bestellung) ────────
-        if let Some(order_ref) = &self.inner.order_reference {
-            emit_comp!(w, "RFF", ["AGI", order_ref]);
+        if let Some((qualifier, reference)) = &self.inner.business_reference {
+            emit_comp!(w, "RFF", [*qualifier, reference]);
         }
         // ── SG15 DTM+293 — Fertigstellungsdatum/-zeit ────────────────────────
         if let Some(t) = &self.inner.fertigstellung {

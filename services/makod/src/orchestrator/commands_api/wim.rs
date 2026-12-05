@@ -124,15 +124,6 @@ pub(super) fn cmd_wim_stoerung_ergebnis_melden<'a>(
     Box::pin(dispatch_wim_stoerung_ergebnisbericht(s, p))
 }
 
-pub(super) fn cmd_wim_preisanfrage_angebot_senden<'a>(
-    s: &'a CommandsApiState,
-    p: &'a serde_json::Value,
-) -> std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
-> {
-    Box::pin(dispatch_wim_preisanfrage_angebot_senden(s, p))
-}
-
 pub(super) fn cmd_wim_steuerungsauftrag_bestaetigen<'a>(
     s: &'a CommandsApiState,
     p: &'a serde_json::Value,
@@ -160,14 +151,18 @@ pub(super) fn cmd_wim_rechnung_annehmen<'a>(
     Box::pin(async move {
         let invoice_ref = extract_invoice_ref(p)?;
         let message_ref = remadv_message_ref(p);
-        dispatch_to_process::<WimInvoicWorkflow, _>(
+        let identity = decision_identity(
             s,
             &crate::ingest_dispatcher::rechnungsempfaenger_key(&invoice_ref),
             "wim-invoic",
-            || InvoicCommand::SettleInvoice {
-                message_ref: message_ref.clone(),
-            },
+            p,
         )
+        .await?;
+        dispatch_to_identity::<WimInvoicWorkflow, _>(s, identity, &[], || {
+            InvoicCommand::SettleInvoice {
+                message_ref: message_ref.clone(),
+            }
+        })
         .await
     })
 }
@@ -191,16 +186,20 @@ pub(super) fn cmd_wim_rechnung_ablehnen<'a>(
         // all three and puts them in the payload.
         let message_ref = remadv_message_ref(p);
         let antwort = remadv_antwort(p);
-        dispatch_to_process::<WimInvoicWorkflow, _>(
+        let identity = decision_identity(
             s,
             &crate::ingest_dispatcher::rechnungsempfaenger_key(&invoice_ref),
             "wim-invoic",
-            || InvoicCommand::DisputeInvoice {
+            p,
+        )
+        .await?;
+        dispatch_to_identity::<WimInvoicWorkflow, _>(s, identity, &[], || {
+            InvoicCommand::DisputeInvoice {
                 message_ref: message_ref.clone(),
                 reason: reason.clone(),
                 antwort: antwort.clone(),
-            },
-        )
+            }
+        })
         .await
     })
 }
@@ -391,8 +390,7 @@ pub(super) async fn dispatch_wim_antwort(
     // only the process knows its PID — so resolve it inside the closure
     // against the loaded state rather than guessing here.
     let identity =
-        supplier_decision_identity(state, melo_id.as_str(), mako_wim::WORKFLOW_NAME, payload)
-            .await?;
+        decision_identity(state, melo_id.as_str(), mako_wim::WORKFLOW_NAME, payload).await?;
     let outcome = dispatch_to_identity_in_version::<WimDeviceChangeWorkflow, _>(
         state,
         identity,
@@ -708,233 +706,350 @@ pub(super) async fn dispatch_wim_aperak(
     .await
 }
 
-/// Dispatch the MSBA's ORDRSP answer to an inbound Weiterverpflichtungsauftrag
-/// (ORDERS 17002).
-///
-/// | Payload field | Required | Meaning |
-/// |---|---|---|
-/// | `melo_id` | yes | Business key of the process being answered |
-/// | `bestaetigtes_zuordnungsende` | for the cap check | The Zuordnungsende the NB confirmed on the Abmeldung |
-/// | `abmeldegrund` | for the cap check | `anschlussnutzerwechsel` (3 Monate) · `vertragsende` · `ausserbetriebnahme` (1 Monat) |
-/// | `bereits_ausgeschoepft` | no | `true` on a *further* order after the maximum was reached |
-/// | `antwortcode` | when the cap check cannot run | `Z13` · `Z14` · `Z22` from the Sparte's tree |
-/// | `abweichender_termin` | with `Z14`/`Z22` | The corrected date the answer names |
-///
-/// The Antwortcode is a computation, not a choice:
-/// [`mako_pruefung::msb::pruefe_weiterverpflichtung`] measures the requested
-/// date against „längstens drei Monate" resp. „längstens einen Monat" from the
-/// confirmed Zuordnungsende (WiM Teil 1 Kap. 2.4.2 Nr. 4). `Z13` asserts the
-/// request is inside that cap, so the command refuses to answer without either
-/// the cap inputs or an explicit code.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContinuationAnswer {
+    melo_id: MeloId,
+    market_reference: Option<mako_service::market_reference::MarketReference>,
+    #[serde(alias = "antwort_code")]
+    antwortcode: Option<String>,
+    abweichender_termin: Option<String>,
+    bestaetigtes_zuordnungsende: Option<String>,
+    abmeldegrund: Option<String>,
+    bereits_ausgeschoepft: Option<bool>,
+}
+
+/// Answer one addressed ORDERS 17002 under the MSBA's authenticated market role.
 pub(super) async fn dispatch_wim_weiterverpflichtung_beantworten(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let melo_id = extract_melo_id(payload)?;
-    let explicit = payload
-        .get("antwortcode")
-        .or_else(|| payload.get("antwort_code"))
-        .and_then(|v| v.as_str())
-        .map(str::to_owned);
-    let explicit_termin = payload
-        .get("abweichender_termin")
-        .and_then(|v| v.as_str())
-        .map(normalise_process_date);
-    let bestaetigtes_ende = payload
-        .get("bestaetigtes_zuordnungsende")
-        .and_then(|v| v.as_str())
-        .map(str::to_owned);
-    let grund = abmeldegrund_from(payload)?;
-    let bereits_ausgeschoepft = payload
-        .get("bereits_ausgeschoepft")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-
-    dispatch_to_process_with_state::<mako_wim::WimWeiterverpflichtungWorkflow, _>(
+    use mako_engine::workflow::Workflow as _;
+    use mako_wim::weiterverpflichtung::{
+        WORKFLOW_NAME, WeiterverpflichtungState, WimWeiterverpflichtungWorkflow,
+    };
+    let body: ContinuationAnswer = mako_service::json::from_value(payload.clone())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let role = ROLLE
+        .try_with(Clone::clone)
+        .unwrap_or_else(|_| "MSB".into());
+    let location = body.melo_id.as_ref();
+    let _guard = crate::ingest_dispatcher::business_key_locks()
+        .acquire(location)
+        .await;
+    let identity = super::msb_antworten::select_open_reference::<WimWeiterverpflichtungWorkflow>(
         state,
-        melo_id.as_str(),
-        mako_wim::weiterverpflichtung::WORKFLOW_NAME,
-        move |st| {
-            let mako_wim::weiterverpflichtung::WeiterverpflichtungState::AuftragEmpfangen(data) =
-                st
-            else {
-                return Err(DispatchError::InvalidPayload(format!(
-                    "the Weiterverpflichtung process is in state {} and owes no answer",
-                    st.label()
-                )));
+        location,
+        WORKFLOW_NAME,
+        body.market_reference.as_ref(),
+        |current| {
+            let WeiterverpflichtungState::AuftragEmpfangen(order) = current.offen() else {
+                return None;
             };
-            match (bestaetigtes_ende.as_deref(), grund) {
-                (Some(ende), Some(grund)) => {
-                    let auftrag = mako_pruefung::msb::types::WeiterverpflichtungAuftrag {
-                        melo_id: data.melo_id.as_str().to_owned(),
-                        bestaetigtes_zuordnungsende: parse_process_date(ende)?,
-                        verschobenes_zuordnungsende: parse_process_date(
-                            &data.verschobenes_zuordnungsende,
-                        )?,
-                        sparte: match data.sparte {
-                            mako_engine::types::Sparte::Gas => {
-                                mako_pruefung::msb::types::Sparte::Gas
-                            }
-                            mako_engine::types::Sparte::Strom => {
-                                mako_pruefung::msb::types::Sparte::Strom
-                            }
-                        },
-                        grund,
-                        bereits_ausgeschoepft,
-                    };
-                    let entscheidung = mako_pruefung::msb::pruefe_weiterverpflichtung(&auftrag);
-                    let (code, termin) = weiterverpflichtung_antwort(&entscheidung);
-                    Ok(
-                        mako_wim::weiterverpflichtung::WeiterverpflichtungCommand::DispatchAntwort {
-                            antwort_code: code,
-                            abweichender_termin: termin,
-                        },
-                    )
-                }
-                _ => {
-                    let code = explicit.clone().ok_or_else(|| {
-                        DispatchError::InvalidPayload(
-                            "supply \"bestaetigtes_zuordnungsende\" and \"abmeldegrund\" so the \
-                             Weiterverpflichtungszeitraum can be measured, or name the \
-                             \"antwortcode\" (Z13 / Z14 / Z22) explicitly — Z13 is a claim that \
-                             the request is inside the cap"
-                                .to_owned(),
-                        )
-                    })?;
-                    Ok(
-                        mako_wim::weiterverpflichtung::WeiterverpflichtungCommand::DispatchAntwort {
-                            antwort_code: code,
-                            abweichender_termin: explicit_termin.clone(),
-                        },
-                    )
-                }
+            if !crate::adapters::continuation_responder(&state.parties, &role, order.msba.as_str())
+            {
+                return None;
             }
+            Some(crate::orchestrator::market_reference::continuation_order(
+                order.nb.as_str(),
+                order.msba.as_str(),
+                &order.dokumentennummer,
+            ))
+        },
+    )
+    .await?;
+    dispatch_to_identity_in_version::<WimWeiterverpflichtungWorkflow, _>(
+        state,
+        identity,
+        |current, fv| {
+            let WeiterverpflichtungState::AuftragEmpfangen(order) = current.offen() else {
+                return Err(DispatchError::InvalidPayload(
+                    "the continuation order owes no answer".into(),
+                ));
+            };
+            let command = body.decision(order)?;
+            let out = WimWeiterverpflichtungWorkflow::handle(current, command.clone())
+                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+            super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &out.outbox)?;
+            Ok(command)
         },
     )
     .await
 }
 
-/// The Antwortcode and the corrected date a Weiterverpflichtung decision names.
-fn weiterverpflichtung_antwort(
-    entscheidung: &mako_pruefung::MsbEntscheidung,
-) -> (String, Option<String>) {
-    let antwort = match entscheidung {
-        mako_pruefung::MsbEntscheidung::Accept(d) => Some(d),
-        mako_pruefung::MsbEntscheidung::Reject(r) => Some(&r.antwort),
-        // The cap is arithmetic on two dates that are both present here, so the
-        // tree has no Klärfall to escalate into.
-        mako_pruefung::MsbEntscheidung::Escalate { .. } => None,
-    };
-    antwort.map_or_else(
-        || ("Z14".to_owned(), None),
-        |a| {
-            (
-                a.antwortcode.clone(),
-                a.abweichender_termin
-                    .map(|d| format!("{:04}{:02}{:02}", d.year(), u8::from(d.month()), d.day())),
-            )
-        },
-    )
-}
-
-/// Read the Abmeldegrund of the Ende Messstellenbetrieb this Weiterverpflichtung
-/// follows — it is what caps the period at three months or one.
-fn abmeldegrund_from(
-    payload: &serde_json::Value,
-) -> Result<Option<mako_pruefung::msb::types::Abmeldegrund>, DispatchError> {
-    use mako_pruefung::msb::types::Abmeldegrund;
-    match payload.get("abmeldegrund").and_then(|v| v.as_str()) {
-        None => Ok(None),
-        Some("anschlussnutzerwechsel") => Ok(Some(Abmeldegrund::AnschlussnutzerWechsel)),
-        Some("vertragsende") => Ok(Some(Abmeldegrund::VertragsEnde)),
-        Some("ausserbetriebnahme") => Ok(Some(Abmeldegrund::Ausserbetriebnahme)),
-        Some(other) => Err(DispatchError::InvalidPayload(format!(
-            "\"abmeldegrund\" must be one of anschlussnutzerwechsel, vertragsende, \
-             ausserbetriebnahme; got {other:?}"
-        ))),
+impl ContinuationAnswer {
+    fn decision(
+        &self,
+        order: &mako_wim::weiterverpflichtung::WeiterverpflichtungData,
+    ) -> Result<mako_wim::WeiterverpflichtungCommand, DispatchError> {
+        use mako_pruefung::msb::types::{Abmeldegrund, WeiterverpflichtungAuftrag};
+        let inputs = (
+            self.bestaetigtes_zuordnungsende.as_deref(),
+            self.abmeldegrund.as_deref(),
+            self.antwortcode.as_deref(),
+        );
+        let (antwort_code, abweichender_termin) = match inputs {
+            (Some(end), Some(reason), None) if self.abweichender_termin.is_none() => {
+                let grund = match reason {
+                    "anschlussnutzerwechsel" => Abmeldegrund::AnschlussnutzerWechsel,
+                    "vertragsende" => Abmeldegrund::VertragsEnde,
+                    "ausserbetriebnahme" => Abmeldegrund::Ausserbetriebnahme,
+                    _ => return Err(DispatchError::InvalidPayload(
+                        format!("unknown abmeldegrund {reason:?}"),
+                    )),
+                };
+                let request = WeiterverpflichtungAuftrag {
+                    melo_id: order.melo_id.as_str().to_owned(),
+                    bestaetigtes_zuordnungsende: parse_process_date(end)?,
+                    verschobenes_zuordnungsende: parse_process_date(
+                        &order.verschobenes_zuordnungsende,
+                    )?,
+                    sparte: match order.sparte {
+                        mako_engine::types::Sparte::Strom => mako_pruefung::msb::types::Sparte::Strom,
+                        mako_engine::types::Sparte::Gas => mako_pruefung::msb::types::Sparte::Gas,
+                    },
+                    grund,
+                    bereits_ausgeschoepft: self.bereits_ausgeschoepft.unwrap_or(false),
+                };
+                let detail = match mako_pruefung::msb::pruefe_weiterverpflichtung(&request) {
+                    mako_pruefung::MsbEntscheidung::Accept(d) => d,
+                    mako_pruefung::MsbEntscheidung::Reject(r) => r.antwort,
+                    mako_pruefung::MsbEntscheidung::Escalate { reason } => {
+                        return Err(DispatchError::InvalidPayload(reason));
+                    }
+                };
+                (detail.antwortcode, detail.abweichender_termin)
+            }
+            (None, None, Some(code)) if self.bereits_ausgeschoepft.is_none() => (
+                code.to_owned(),
+                self.abweichender_termin.as_deref().map(parse_process_date).transpose()?,
+            ),
+            _ => return Err(DispatchError::InvalidPayload(
+                "supply bestaetigtes_zuordnungsende and abmeldegrund for the calculated answer, or an explicit antwortcode".into(),
+            )),
+        };
+        Ok(mako_wim::WeiterverpflichtungCommand::DispatchAntwort {
+            antwort_code,
+            abweichender_termin: abweichender_termin
+                .map(|d| format!("{:04}{:02}{:02}", d.year(), u8::from(d.month()), d.day())),
+        })
     }
 }
 
-/// `YYYY-MM-DD` or `YYYYMMDD` in, a `Date` out.
 fn parse_process_date(raw: &str) -> Result<time::Date, DispatchError> {
-    let compact = normalise_process_date(raw);
-    let bytes = compact.as_bytes();
-    if bytes.len() != 8 {
-        return Err(DispatchError::InvalidPayload(format!(
-            "expected a date as YYYY-MM-DD or YYYYMMDD, got {raw:?}"
-        )));
-    }
-    let num = |from: usize, to: usize| compact[from..to].parse::<u32>().ok();
-    let (Some(y), Some(m), Some(d)) = (num(0, 4), num(4, 6), num(6, 8)) else {
-        return Err(DispatchError::InvalidPayload(format!(
-            "expected a date as YYYY-MM-DD or YYYYMMDD, got {raw:?}"
-        )));
-    };
-    let month = u8::try_from(m)
-        .ok()
-        .and_then(|m| time::Month::try_from(m).ok())
-        .ok_or_else(|| DispatchError::InvalidPayload(format!("{raw:?} names no month")))?;
-    i32::try_from(y)
-        .ok()
-        .and_then(|y| u8::try_from(d).ok().map(|d| (y, d)))
-        .and_then(|(y, d)| time::Date::from_calendar_date(y, month, d).ok())
-        .ok_or_else(|| DispatchError::InvalidPayload(format!("{raw:?} is not a calendar date")))
+    time::Date::parse(
+        raw,
+        time::macros::format_description!("[year]-[month]-[day]"),
+    )
+    .or_else(|_| time::Date::parse(raw, time::macros::format_description!("[year][month][day]")))
+    .map_err(|e| {
+        DispatchError::InvalidPayload(format!("expected YYYY-MM-DD or YYYYMMDD, got {raw:?}: {e}"))
+    })
 }
 
-/// Dispatch the MSB's answer to an inbound INSRPT Störungsmeldung.
-///
-/// `messtechnik` is the caller's, because it is the MSB's own device registry
-/// that knows it and it is what sizes the Ergebnisfrist the Bestätigung opens
-/// (WiM Strom Teil 2 Kap. 1.2 Nr. 7). Absent, the fastest branch applies: a
-/// window that closes early is visible, one that closes late is not.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InspectionBody {
+    nachricht: String,
+    messtechnik: Option<String>,
+    sparte: Option<mako_engine::types::Sparte>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoticeBody {
+    process_id: mako_engine::ids::ProcessId,
+    source_melo: String,
+    nachricht: String,
+}
+
+pub(super) fn cmd_inspection_notice<'a>(
+    state: &'a CommandsApiState,
+    payload: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    Box::pin(async move {
+        use edi_energy::EdiEnergyMessage as _;
+        use mako_wim::insrpt::{INSRPT_INFORMATIONS_PIDS, ReviewedInspection, WORKFLOW_NAME};
+        let body: NoticeBody = mako_service::json_from_value(payload.clone())
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        let identity = find_correlated_identity(
+            state,
+            &body.source_melo,
+            WORKFLOW_NAME,
+            Some(body.process_id),
+        )
+        .await?;
+        let profile = quotation_profile(
+            edi_energy::MessageType::Insrpt,
+            &identity.workflow_id.format_version,
+        )?;
+        let msg = edi_energy::parse(body.nachricht.as_bytes())
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        let pid = msg
+            .detect_pruefidentifikator()
+            .ok()
+            .map(|p| p.as_u32())
+            .filter(|p| INSRPT_INFORMATIONS_PIDS.contains(p))
+            .ok_or_else(|| {
+                DispatchError::InvalidPayload("expected an INSRPT information PID".into())
+            })?;
+        let report = ReviewedInspection::parse(body.nachricht, profile, pid)
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        if report.address().0 != state.own_mp_id(&["MSB"], "rolle")? {
+            return Err(DispatchError::InvalidPayload(
+                "notice sender must be the acting MSB".into(),
+            ));
+        }
+        dispatch_to_identity::<WimInsrptWorkflow, _>(state, identity, &[], || {
+            StoerungsmeldungCommand::DispatchInformationsmeldung { report }
+        })
+        .await
+    })
+}
+
+pub(super) fn cmd_inspection_open<'a>(
+    s: &'a CommandsApiState,
+    p: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    Box::pin(dispatch_inspection(s, p, 23001))
+}
+
 pub(super) async fn dispatch_wim_stoerung_antwort(
     state: &CommandsApiState,
     payload: &serde_json::Value,
-    bestaetigung: bool,
+    confirmed: bool,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let melo_id = extract_melo_id(payload)?;
-    let status_code = payload
-        .get("status_code")
-        .and_then(|v| v.as_str())
-        .map(str::to_owned);
-    let messtechnik = messtechnik_from(payload)?;
-    let pid = Pruefidentifikator::new(if bestaetigung { 23_004 } else { 23_003 })
-        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
-    dispatch_to_process::<WimInsrptWorkflow, _>(
-        state,
-        melo_id.as_str(),
-        mako_wim::insrpt::WORKFLOW_NAME,
-        move || StoerungsmeldungCommand::DispatchAntwort {
-            pid,
-            status_code,
-            message_ref: MessageRef::new(format!("WIM-INSRPT-{}", uuid::Uuid::new_v4())),
-            sent_at: time::OffsetDateTime::now_utc(),
-            messtechnik,
-        },
-    )
-    .await
+    dispatch_inspection(state, payload, if confirmed { 23004 } else { 23003 }).await
 }
 
-/// Dispatch the MSB's INSRPT 23008 Ergebnisbericht, which closes the Use-Case.
 pub(super) async fn dispatch_wim_stoerung_ergebnisbericht(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let melo_id = extract_melo_id(payload)?;
-    let status_code = payload
-        .get("status_code")
-        .and_then(|v| v.as_str())
-        .map(str::to_owned);
-    dispatch_to_process::<WimInsrptWorkflow, _>(
-        state,
-        melo_id.as_str(),
-        mako_wim::insrpt::WORKFLOW_NAME,
-        move || StoerungsmeldungCommand::DispatchErgebnisbericht {
-            message_ref: MessageRef::new(format!("WIM-INSRPT-{}", uuid::Uuid::new_v4())),
-            status_code,
-        },
-    )
-    .await
+    dispatch_inspection(state, payload, 23008).await
+}
+
+async fn dispatch_inspection(
+    state: &CommandsApiState,
+    payload: &serde_json::Value,
+    pid: u32,
+) -> Result<DispatchOutcome, DispatchError> {
+    use crate::orchestrator::market_reference::inspection_key;
+    use mako_service::market_reference::Direction;
+    use mako_wim::insrpt::{ReviewedInspection, WORKFLOW_NAME};
+    let body: InspectionBody = mako_service::json_from_value(payload.clone())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let msg = edi_energy::parse(body.nachricht.as_bytes())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let edi_energy::AnyMessage::Insrpt(i) = &msg else {
+        return Err(DispatchError::InvalidPayload("expected INSRPT".into()));
+    };
+    let tx = i.transaction(pid).ok_or_else(|| {
+        DispatchError::InvalidPayload("expected one inspection DOC and its SG4 reference".into())
+    })?;
+    let own = if pid == 23001 {
+        ROLLE
+            .try_with(|role| state.own_mp_id(&[role.as_ref()], "rolle"))
+            .unwrap_or_else(|_| state.own_mp_id(&["LF", "NB", "MSB"], "rolle"))?
+    } else {
+        state.own_mp_id(&["MSB"], "rolle")?
+    };
+    if tx.sender != own {
+        return Err(DispatchError::InvalidPayload(
+            "inspection sender must be the acting market participant".into(),
+        ));
+    };
+    let original = tx.original;
+    let issued_key = inspection_key(
+        Direction::Outbound,
+        pid,
+        tx.sender,
+        tx.receiver,
+        (tx.location, tx.affected_meter),
+        tx.transaction,
+    );
+    let _guard = crate::ingest_dispatcher::business_key_locks()
+        .acquire(&issued_key)
+        .await;
+    if let Some(id) = state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, &issued_key)
+        .await?
+        .first()
+    {
+        return Err(DispatchError::DuplicateProcess {
+            process_id: id.process_id,
+            malo_id: tx.location.into(),
+        });
+    }
+    if pid == 23001 {
+        let fv = latest_format_version();
+        let profile = quotation_profile(edi_energy::MessageType::Insrpt, &fv)?;
+        let report = ReviewedInspection::parse(body.nachricht, profile, pid)
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        let sparte = body.sparte.ok_or_else(|| {
+            DispatchError::InvalidPayload("the reporting party must state sparte".into())
+        })?;
+        let cmd = StoerungsmeldungCommand::Open { report, sparte };
+        if probe::active() {
+            return rehearse_resume::<WimInsrptWorkflow>(&Default::default(), &fv, cmd);
+        }
+        let process_id = spawn_process::<WimInsrptWorkflow>(
+            &state.store,
+            state.tenant_id,
+            WorkflowId::new(WORKFLOW_NAME, fv.as_str()),
+            cmd,
+            &[],
+            &[&issued_key, tx.location],
+        )
+        .await?;
+        return Ok(DispatchOutcome::Spawned { process_id });
+    }
+    let original = original.ok_or_else(|| {
+        DispatchError::InvalidPayload("answer has no original inspection transaction".into())
+    })?;
+    let key = if pid == 23008 {
+        inspection_key(
+            Direction::Outbound,
+            23004,
+            tx.sender,
+            tx.receiver,
+            (tx.location, tx.affected_meter),
+            original,
+        )
+    } else {
+        inspection_key(
+            Direction::Inbound,
+            23001,
+            tx.receiver,
+            tx.sender,
+            (tx.location, tx.affected_meter),
+            original,
+        )
+    };
+    let identity = find_identity(state, &key, WORKFLOW_NAME).await?;
+    let profile = quotation_profile(
+        edi_energy::MessageType::Insrpt,
+        &identity.workflow_id.format_version,
+    )?;
+    let report = ReviewedInspection::parse(body.nachricht, profile, pid)
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let command = if pid == 23008 {
+        StoerungsmeldungCommand::DispatchErgebnisbericht { report }
+    } else {
+        let messtechnik = messtechnik_from(&serde_json::json!({"messtechnik":body.messtechnik}))?;
+        StoerungsmeldungCommand::DispatchAntwort {
+            report,
+            sent_at: time::OffsetDateTime::now_utc(),
+            messtechnik,
+        }
+    };
+    dispatch_to_identity::<WimInsrptWorkflow, _>(state, identity, &[&issued_key], || command).await
 }
 
 /// Read the Messtechnik at the Messlokation from the payload.
@@ -953,48 +1068,61 @@ fn messtechnik_from(payload: &serde_json::Value) -> Result<Messtechnik, Dispatch
     }
 }
 
-/// Dispatch `PreisanfrageCommand::SendAngebot` to the `wim-preisanfrage`
-/// process the inbound REQOTE opened, keyed on the location it addressed.
-///
-/// The workflow queues the QUOTES under the PID that answers the stored REQOTE
-/// PID (35001 → 15001, …) and echoes the location, which is what the
-/// requester resumes its process by.
-///
-/// | Payload field | Required | Meaning |
-/// |---|---|---|
-/// | `melo_id` or `malo_id` | one of them | The REQOTE's `LOC+172` |
-pub(super) async fn dispatch_wim_preisanfrage_angebot_senden(
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommercialReplyBody {
+    process_id: Option<ProcessId>,
+    location_id: Option<String>,
+    melo_id: Option<MeloId>,
+    malo_id: Option<MaloId>,
+    nachricht: String,
+}
+
+/// Issue an approved market response for one addressed request.
+pub(super) async fn dispatch_price_reply(
     state: &CommandsApiState,
     payload: &serde_json::Value,
+    kind: edi_energy::MessageType,
 ) -> Result<DispatchOutcome, DispatchError> {
-    let location = extract_location(payload)?;
-    let equipment_key = format!("wim-equipment-offer:{location}");
-    let registry = state.store.as_process_registry();
-    let mut candidates = registry
-        .lookup_correlated(state.tenant_id, &equipment_key)
-        .await?;
-    candidates.extend(
-        registry
-            .lookup_correlated(state.tenant_id, &location)
-            .await?,
-    );
-    let id: Option<mako_engine::ids::ProcessId> = payload
-        .get("process_id")
-        .cloned()
-        .map(serde_json::from_value)
-        .transpose()
+    use mako_engine::marktrolle::Marktrolle;
+    use mako_wim::preisanfrage::{PreisanfrageState, ReviewedPriceRefusal};
+
+    let body: CommercialReplyBody = mako_service::json::from_value(payload.clone())
         .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let location = extract_location(
+        body.location_id.as_deref(),
+        body.melo_id.as_ref(),
+        body.malo_id.as_ref(),
+    )?;
+    let issuer = ROLLE
+        .try_with(|r| {
+            if crate::party_registry::ahb_rolle(r) != Some("MSB") {
+                return None;
+            }
+            state.parties.mp_id_for_role_or_sole(r)
+        })
+        .unwrap_or_else(|_| state.parties.mp_id_for_role_or_sole("MSB"))
+        .ok_or_else(|| {
+            DispatchError::InvalidPayload("the answering role must identify its own MSB".into())
+        })?;
+    let candidates = state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, &location)
+        .await?;
     let mut eligible = Vec::new();
     for candidate in candidates.into_iter().filter(|c| {
         c.workflow_id.name.as_ref() == mako_wim::PREISANFRAGE_WORKFLOW_NAME
-            && id.is_none_or(|id| c.process_id == id)
+            && body.process_id.is_none_or(|id| c.process_id == id)
     }) {
         let process = mako_engine::process::Process::<WimPreisanfrageWorkflow, _>::from_identity(
             state.store.clone(),
             candidate.clone(),
         );
-        if matches!(process.state().await?.offen(), mako_wim::preisanfrage::PreisanfrageState::ValidationPassed(d) if state.parties.is_own_mp_id(d.receiver.as_str()))
-        {
+        if matches!(
+            process.state().await?.offen(),
+            PreisanfrageState::ValidationPassed(data) if issuer == data.receiver.as_str()
+        ) {
             eligible.push(candidate);
         }
     }
@@ -1013,29 +1141,104 @@ pub(super) async fn dispatch_wim_preisanfrage_angebot_senden(
             });
         }
     };
-    dispatch_to_identity_in_version::<WimPreisanfrageWorkflow, _>(state, identity, move |_, _| {
-        Ok(PreisanfrageCommand::SendAngebot {
-            message_ref: MessageRef::new(format!("WIM-QUOTES-{}", uuid::Uuid::new_v4())),
-            location,
-        })
-    })
+    let process = mako_engine::process::Process::<WimPreisanfrageWorkflow, _>::from_identity(
+        state.store.clone(),
+        identity.clone(),
+    );
+    let current = process.state().await?;
+    let fv = &identity.workflow_id.format_version;
+    let PreisanfrageState::ValidationPassed(data) = current.offen() else {
+        return Err(DispatchError::InvalidPayload(
+            "no outstanding request".into(),
+        ));
+    };
+    let profile = quotation_profile(kind, fv)?;
+    let cmd = if kind == edi_energy::MessageType::Iftsta {
+        let Some(role @ (Marktrolle::Lf | Marktrolle::Nb)) = data.requester_role else {
+            return Err(DispatchError::InvalidPayload(
+                "the original request must establish its LF or NB role before it can be refused"
+                    .into(),
+            ));
+        };
+        let reviewed = ReviewedPriceRefusal::parse(body.nachricht, profile, role)
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        PreisanfrageCommand::SendRefusal {
+            reviewed,
+            issued: mako_fristen::heute(),
+        }
+    } else {
+        let pid = mako_wim::preisanfrage::quotes_response_pid(data.pruefidentifikator.as_u32())
+            .ok_or_else(|| DispatchError::InvalidPayload("unknown quotation request".into()))?;
+        let offer = edi_energy::builders::QuotationDocument::parse(
+            &body.nachricht,
+            profile,
+            pid.as_u32(),
+            (data.receiver.as_str(), data.sender.as_str()),
+            &data.original.location,
+            Some(data.original.document.as_str()),
+            data.requester_role.map(|r| r.as_code()),
+        )
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        PreisanfrageCommand::SendAngebot(offer)
+    };
+    let output =
+        <WimPreisanfrageWorkflow as mako_engine::workflow::Workflow>::handle(&current, cmd.clone())
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    super::eog_stammdaten::refuse_what_the_gate_refuses(state, fv, &output.outbox)?;
+    let offer_key = match &cmd {
+        PreisanfrageCommand::SendAngebot(offer) if offer.pid() == 15002 => {
+            Some(crate::orchestrator::market_reference::billing_offer_key(
+                data.receiver.as_str(),
+                data.sender.as_str(),
+                &data.original.location,
+                offer.document_id(),
+            ))
+        }
+        PreisanfrageCommand::SendAngebot(offer) if offer.pid() == 15004 => Some(
+            crate::orchestrator::market_reference::configuration_offer_key(
+                mako_service::market_reference::Direction::Outbound,
+                data.receiver.as_str(),
+                data.sender.as_str(),
+                offer.document_id(),
+            ),
+        ),
+        _ => None,
+    };
+    dispatch_to_identity::<WimPreisanfrageWorkflow, _>(
+        state,
+        identity,
+        offer_key.as_deref().as_slice(),
+        || cmd,
+    )
     .await
 }
 
-/// The location a Preisanfrage addresses: a Messlokation (35001, 35005) or a
-/// Marktlokation (35002, 35004), whichever the payload names.
-fn extract_location(payload: &serde_json::Value) -> Result<String, DispatchError> {
-    let named = |key: &str| payload.get(key).filter(|v| !v.is_null());
-    match (named("melo_id"), named("malo_id")) {
-        (Some(_), None) => Ok(extract_melo_id(payload)?.as_str().to_owned()),
-        (None, Some(_)) => Ok(extract_malo_id(payload)?.as_str().to_owned()),
-        (Some(_), Some(_)) => Err(DispatchError::InvalidPayload(
-            "name the Preisanfrage's location once — \"melo_id\" or \"malo_id\", not both"
-                .to_owned(),
-        )),
-        (None, None) => Err(DispatchError::InvalidPayload(
-            "payload must name the location the REQOTE addresses — \"melo_id\" or \"malo_id\""
-                .to_owned(),
+fn quotation_profile(
+    message: edi_energy::MessageType,
+    fv: &mako_engine::version::FormatVersion,
+) -> Result<&'static edi_energy::Profile, DispatchError> {
+    fv.date()
+        .and_then(|date| {
+            edi_energy::ReleaseRegistry::global().profile_for_date_and_track(
+                message,
+                date,
+                edi_energy::ReleaseTrack::Short,
+            )
+        })
+        .ok_or_else(|| DispatchError::InvalidPayload(format!("missing {message} profile for {fv}")))
+}
+
+fn extract_location(
+    location: Option<&str>,
+    melo: Option<&MeloId>,
+    malo: Option<&MaloId>,
+) -> Result<String, DispatchError> {
+    match (location, melo, malo) {
+        (Some(location), None, None) if !location.trim().is_empty() => Ok(location.to_owned()),
+        (None, Some(id), None) => Ok(id.as_ref().to_owned()),
+        (None, None, Some(id)) => Ok(id.as_ref().to_owned()),
+        _ => Err(DispatchError::InvalidPayload(
+            "name exactly one location_id, melo_id or malo_id".into(),
         )),
     }
 }
@@ -1044,6 +1247,10 @@ fn extract_location(payload: &serde_json::Value) -> Result<String, DispatchError
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PreisanfrageBody {
+    /// Complete commercial REQOTE, UNH through UNT.
+    nachricht: Option<String>,
+    /// Original location identifier.
+    location_id: Option<String>,
     /// Required for the equipment takeover quotation.
     takeover: Option<mako_wim::preisanfrage::TakeoverRequest>,
     /// REQOTE Prüfidentifikator: 35001, 35002, 35004 or 35005.
@@ -1052,10 +1259,10 @@ struct PreisanfrageBody {
     empfaenger_mp_id: String,
     /// The Messlokation the Anfrage addresses.
     #[serde(default)]
-    melo_id: Option<String>,
+    melo_id: Option<MeloId>,
     /// The Marktlokation the Anfrage addresses.
     #[serde(default)]
-    malo_id: Option<String>,
+    malo_id: Option<MaloId>,
     /// `NB` or `LF` — the role asking a 35004/35005; needed when the
     /// deployment plays both.
     #[serde(default)]
@@ -1147,13 +1354,7 @@ pub(super) async fn check_commissioning_start(
     Ok(())
 }
 
-/// Send a REQOTE Preisanfrage and open the process the MSB's QUOTES resumes.
-///
-/// The process is keyed on the location the REQOTE carries in `LOC+172`, which
-/// the answering QUOTES echoes and the ingest resumes by. The MSB's answer
-/// window is registered in the same write, per PID from the table the
-/// responding side sizes its own by ([`mako_wim::preisanfrage_antwort_frist_werktage`]):
-/// 35001 4 WT, 35002 5 WT, 35005 5 WT; 35004 states none, so it carries none.
+/// Register the original REQOTE and its market deadline in the same append as the outbound wire.
 async fn dispatch_wim_preisanfrage_anfragen(
     state: &CommandsApiState,
     payload: &serde_json::Value,
@@ -1173,28 +1374,63 @@ async fn dispatch_wim_preisanfrage_anfragen(
             "\"empfaenger_mp_id\" must name the MSB asked for the Angebot".to_owned(),
         ));
     }
-    let mut ids = serde_json::Map::new();
-    if let Some(m) = &body.melo_id {
-        ids.insert("melo_id".to_owned(), serde_json::Value::String(m.clone()));
-    }
-    if let Some(m) = &body.malo_id {
-        ids.insert("malo_id".to_owned(), serde_json::Value::String(m.clone()));
-    }
-    let location = extract_location(&serde_json::Value::Object(ids))?;
+    let location = extract_location(
+        body.location_id.as_deref(),
+        body.melo_id.as_ref(),
+        body.malo_id.as_ref(),
+    )?;
 
-    let occupancy = find_occupying_process::<WimPreisanfrageWorkflow>(
-        state,
-        &location,
-        mako_wim::PREISANFRAGE_WORKFLOW_NAME,
-    )
-    .await?;
-    if let Some(process_id) = occupancy.process {
-        return Err(DispatchError::DuplicateProcess {
-            process_id,
-            malo_id: location,
-        });
-    }
-
+    let allowed: &[&str] = match body.pid {
+        35001 => &["MSB"],
+        35002 => &["LF"],
+        _ => &["NB", "LF"],
+    };
+    let claimed = body.anfragender.as_deref();
+    let declared = ROLLE
+        .try_with(ToString::to_string)
+        .ok()
+        .or_else(|| {
+            let mut configured = state.configured_marktrollen.iter().filter(|r| {
+                crate::party_registry::ahb_rolle(r).is_some_and(|r| allowed.contains(&r))
+            });
+            let only = configured.next()?;
+            configured.next().is_none().then(|| only.clone())
+        })
+        .ok_or_else(|| {
+            DispatchError::InvalidPayload(
+                "the request needs one authenticated requester role".into(),
+            )
+        })?;
+    let role = crate::party_registry::ahb_rolle(&declared)
+        .filter(|r| allowed.contains(r) && claimed.is_none_or(|v| v == *r))
+        .ok_or_else(|| {
+            DispatchError::InvalidPayload(
+                "the authenticated Marktrolle does not issue this REQOTE".into(),
+            )
+        })?;
+    let sender = MarktpartnerCode::new(state.own_mp_id(&[&declared], "anfragender")?);
+    let document = if let Some(wire) = body.nachricht.as_deref() {
+        let msg = edi_energy::parse(wire.as_bytes())
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        let edi_energy::AnyMessage::Reqote(request) = &msg else {
+            return Err(DispatchError::InvalidPayload(
+                "nachricht must be a REQOTE".into(),
+            ));
+        };
+        if body.pid == 35004
+            && request
+                .bgm()
+                .is_none_or(|bgm| bgm.document_code != if role == "LF" { "Z82" } else { "Z74" })
+        {
+            return Err(DispatchError::InvalidPayload("35004 requires the BGM category for the authenticated requester (REQOTE AHB 1.2 ch. 4.4.2, p. 16)".into()));
+        }
+        let number = super::super::adapters::document_number(&msg).ok_or_else(|| {
+            DispatchError::InvalidPayload("the REQOTE needs a BGM document number".into())
+        })?;
+        number.to_owned()
+    } else {
+        format!("WRQ{}", uuid::Uuid::new_v4().simple())
+    };
     let deadlines: Vec<(&'static str, time::OffsetDateTime)> =
         mako_wim::preisanfrage_antwort_frist_werktage(body.pid)
             .map(|wt| {
@@ -1209,18 +1445,14 @@ async fn dispatch_wim_preisanfrage_anfragen(
             })
             .into_iter()
             .collect();
-    let document = format!("WRQ{}", uuid::Uuid::new_v4().simple());
-    let equipment_role = match body.takeover.as_ref().map(|request| request.sector) {
-        Some(mako_engine::types::Sparte::Gas) => "GMSB",
-        _ => "MSB",
-    };
+    let fv = latest_format_version();
     if let Some(takeover) = &body.takeover {
         let sector = match takeover.sector {
             mako_engine::types::Sparte::Strom => crate::party_registry::RoleSparte::Strom,
             mako_engine::types::Sparte::Gas => crate::party_registry::RoleSparte::Gas,
         };
-        let own = state.own_mp_id(&[equipment_role], "anfragender")?;
-        if state.parties.sparte_of(&own) != Some(sector) || body.melo_id.is_none() {
+        let own = sender.as_str();
+        if state.parties.sparte_of(own) != Some(sector) || body.melo_id.is_none() {
             return Err(DispatchError::InvalidPayload(
                 "the 35001 needs the issuing MSB’s sector and a Messlokation".into(),
             ));
@@ -1232,7 +1464,7 @@ async fn dispatch_wim_preisanfrage_anfragen(
                 &mako_wim::commissioning::EquipmentRequest {
                     pid: body.pid,
                     document: MessageRef::new(document.as_str()),
-                    gmsb: MarktpartnerCode::new(own.as_str()),
+                    gmsb: MarktpartnerCode::new(own),
                     incumbent: MarktpartnerCode::new(receiver),
                     melo: MeLo::new(location.as_str()),
                     transfer_date: takeover.transfer_date,
@@ -1241,38 +1473,63 @@ async fn dispatch_wim_preisanfrage_anfragen(
             .await?;
         }
     }
+    let prepared = body
+        .nachricht
+        .as_deref()
+        .map(|wire| {
+            edi_energy::builders::QuotationDocument::parse(
+                wire,
+                quotation_profile(edi_energy::MessageType::Reqote, &fv)?,
+                body.pid,
+                (sender.as_str(), receiver),
+                &location,
+                None,
+                Some(role),
+            )
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))
+        })
+        .transpose()?;
+    let offer_pid =
+        mako_wim::preisanfrage::quotes_response_pid(body.pid).expect("verified request PID");
+    let key = crate::orchestrator::market_reference::price_request_key(
+        mako_service::market_reference::Direction::Outbound,
+        offer_pid.as_u32(),
+        sender.as_str(),
+        receiver,
+        &document,
+    );
+    let _guard = crate::ingest_dispatcher::business_key_locks()
+        .acquire(&key)
+        .await;
+    if let Some(existing) = state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, &key)
+        .await?
+        .first()
+    {
+        return Err(DispatchError::DuplicateProcess {
+            process_id: existing.process_id,
+            malo_id: location,
+        });
+    }
     let command = PreisanfrageCommand::SendReqote {
+        role: mako_engine::marktrolle::Marktrolle::from_code(role)
+            .expect("canonical requester role"),
+        prepared,
         takeover: body.takeover,
         pid,
-        sender: MarktpartnerCode::new(state.own_mp_id(
-            &match (body.pid, body.anfragender.as_deref().map(str::trim)) {
-                (35_001, _) => vec![equipment_role],
-                (35_002, _) => vec!["LF"],
-                (_, Some("NB")) => vec!["NB"],
-                (_, Some("LF")) => vec!["LF"],
-                (_, None) => vec!["NB", "LF"],
-                (_, Some(other)) => {
-                    return Err(DispatchError::InvalidPayload(format!(
-                        "\"anfragender\" must be NB or LF; got {other:?}"
-                    )));
-                }
-            },
-            "anfragender",
-        )?),
+        sender,
         receiver: MarktpartnerCode::new(receiver),
         location: location.clone(),
         message_ref: MessageRef::new(document),
     };
-    if body.pid == 35001 {
-        use mako_engine::workflow::Workflow as _;
-        let out = WimPreisanfrageWorkflow::handle(&Default::default(), command.clone())
-            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
-        super::eog_stammdaten::refuse_what_the_gate_refuses(
-            state,
-            &latest_format_version(),
-            &out.outbox,
-        )?;
-    }
+    let out = <WimPreisanfrageWorkflow as mako_engine::workflow::Workflow>::handle(
+        &Default::default(),
+        command.clone(),
+    )
+    .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    super::eog_stammdaten::refuse_what_the_gate_refuses(state, &fv, &out.outbox)?;
     let process_id = spawn_process::<WimPreisanfrageWorkflow>(
         &state.store,
         state.tenant_id,
@@ -1282,10 +1539,9 @@ async fn dispatch_wim_preisanfrage_anfragen(
         ),
         command,
         &deadlines,
-        &[location.as_str()],
+        &[&key, location.as_str()],
     )
     .await?;
-    drop(occupancy);
     Ok(DispatchOutcome::Spawned { process_id })
 }
 
@@ -1529,14 +1785,25 @@ pub(super) async fn dispatch_wim_rechnungsabwicklung_beenden(
         .get("grund")
         .and_then(|v| v.as_str())
         .map(str::to_owned);
+    let role = match beendet_durch {
+        BeendigungDurch::Lf => "LF",
+        BeendigungDurch::Msb => "MSB",
+    };
+    let issuer = state.own_mp_id(&[role], "rolle")?;
+    let document =
+        crate::edifact_renderer::msg_ref_from_uuid(&format!("WIMRA{}", uuid::Uuid::new_v4()));
+    let order_key = crate::orchestrator::market_reference::billing_end_key(
+        &issuer,
+        &counterparty,
+        &document,
+        &ausfuehrungsdatum,
+        beendet_durch.ebd(),
+    );
     let domain_cmd = RechnungsabwicklungCommand::SendBeendigung {
-        sender: MarktpartnerCode::new(state.own_mp_id(&["LF", "MSB"], "")?),
+        sender: MarktpartnerCode::new(issuer),
         counterparty: MarktpartnerCode::new(counterparty),
         location_id: malo_id.to_string(),
-        message_ref: MessageRef::new(crate::edifact_renderer::msg_ref_from_uuid(&format!(
-            "WIMRA{}",
-            uuid::Uuid::new_v4()
-        ))),
+        message_ref: MessageRef::new(document),
         beendet_durch,
         ausfuehrungsdatum,
         grund,
@@ -1588,7 +1855,7 @@ pub(super) async fn dispatch_wim_rechnungsabwicklung_beenden(
         workflow_id,
         domain_cmd,
         &[(mako_wim::RECHNUNGSABWICKLUNG_DEADLINE_LABEL, due_at)],
-        &[malo_id.as_str()],
+        &[malo_id.as_str(), &order_key],
     )
     .await?;
 

@@ -34,11 +34,16 @@ assert!(ctx.registered_workflows().contains(&mako_gabi_gas::allocation::WORKFLOW
 | `gabi-gas-invoic` | INVOIC 31010 Kapazitätsrechnung (NB → KN), 31007/31008 Aggreg. MMM-Rechnung (NB → MGV) | BK7-24-01-008 |
 | `gabi-gas-allocation` | ALOCAT 70001–70023, receive-and-record | DVGW ALOCAT 5.11a |
 | `gabi-gas-nomination` | NOMINT 70030–70034, NOMRES 70035–70039; both ends | DVGW NOMINT 4.6 FK / NOMRES 4.7 FK |
-| `gabi-gas-mmma` | ORDERS 17110 Anforderung Allokationsliste in; a Start Abo refused on ORDRSP 19110 out of `E_0803` / `G_0001`; MSCONS 13013 the list | MMM AWH V2.1 Kap. 6.2–6.4 |
+| `gabi-gas-mmma` | ORDERS 17110 Anforderung Allokationsliste in; a Start Abo refused on ORDRSP 19110 out of `E_0803` / `G_0001`; MSCONS 13013 names the original 17110 by `RFF+AGI`, with the same LF and GNB | MMM AWH V2.1 Kap. 6.2–6.4, MSCONS AHB 3.2 ch. 10.3 p. 127 |
 | `gabi-gas-mehr-mindermengen` | SSQNOT 70095 SLP / 70096 RLM (NB → MGV); both ends | DVGW SSQNOT 5.7 |
 
 INVOIC 31011 (Rechnung sonstige Leistung, Sperrprozesse Gas) belongs to
 `mako-geli-gas`.
+
+A NOMRES confirmation matches its NOMINT by parties, gas day and every
+position’s point, direction and balancing accounts. Matching notices 70035
+and 70037 report information. A forwarded NOMINT 70034 carries the original
+document number and processing instant (NOMINT 4.6 ch. 4 p. 26).
 
 ## Gas-day deadlines
 

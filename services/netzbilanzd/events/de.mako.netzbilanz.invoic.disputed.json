@@ -1,0 +1,28 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "draft_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "tenant": {
+      "type": "string"
+    },
+    "erc_code": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "draft_id",
+    "tenant",
+    "erc_code",
+    "reason"
+  ],
+  "title": "Disputed",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.netzbilanz.invoic.disputed.json"
+}

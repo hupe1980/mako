@@ -1,0 +1,24 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "draft_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "tenant": {
+      "type": "string"
+    },
+    "remadv_ref": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "draft_id",
+    "tenant",
+    "remadv_ref"
+  ],
+  "title": "Paid",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.netzbilanz.invoic.paid.json"
+}

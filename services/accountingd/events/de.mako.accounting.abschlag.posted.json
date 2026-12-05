@@ -1,0 +1,45 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "malo_id": {
+      "type": "string"
+    },
+    "lf_mp_id": {
+      "type": "string"
+    },
+    "amount_ct": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "amount_eur": {
+      "type": "string"
+    },
+    "ust_satz": {
+      "type": "string"
+    },
+    "faellig_am": {
+      "type": "string",
+      "format": "date"
+    },
+    "period_month": {
+      "type": "string"
+    },
+    "reference": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "malo_id",
+    "lf_mp_id",
+    "amount_ct",
+    "amount_eur",
+    "ust_satz",
+    "faellig_am",
+    "period_month",
+    "reference"
+  ],
+  "title": "AdvancePosted",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.accounting.abschlag.posted.json"
+}

@@ -94,12 +94,7 @@ use mako_gpke::{
     SperrungCommand, SperrungLfCommand,
 };
 use mako_invoic::InvoicCommand;
-use mako_mabis::{
-    BillingCommand, Datenstatus, IFTSTA_ABWEISUNG_PID as MABIS_IFTSTA_ABWEISUNG_PID,
-    IFTSTA_DATENSTATUS_PIDS as MABIS_IFTSTA_DATENSTATUS_PIDS,
-    IFTSTA_PRUEFMITTEILUNG_PIDS as MABIS_IFTSTA_PRUEFMITTEILUNG_PIDS, MabisBillingWorkflow,
-    SzrVersion,
-};
+use mako_mabis::{BillingCommand, MabisBillingWorkflow};
 use mako_markt::repository::{
     NetzzugangAktion, NetzzugangAntrag, NetzzugangAntragTyp, NetzzugangStatus,
 };
@@ -531,7 +526,6 @@ mod geschaeftsdatenanfrage;
 mod gpke;
 mod handler;
 pub mod idempotency;
-mod iftsta;
 mod invoic_stellen;
 mod lf_anmeldung_gas;
 mod lieferbeginn_receipts;
@@ -586,7 +580,6 @@ use geli_gas::*;
 use geli_geschaeftsdatenanfrage::*;
 use geschaeftsdatenanfrage::*;
 use gpke::*;
-use iftsta::*;
 use lokationsbuendel_aenderung::*;
 use mabis::*;
 use msb_antworten::*;
@@ -962,7 +955,7 @@ where
     dispatch_to_identity::<W, F>(state, identity, extra_keys, make_command).await
 }
 
-async fn supplier_decision_identity(
+async fn decision_identity(
     state: &CommandsApiState,
     key: &str,
     workflow_name: &'static str,
@@ -1027,35 +1020,7 @@ where
     Ok(DispatchOutcome::Dispatched { process_id })
 }
 
-/// [`dispatch_to_process`] where the command depends on the process's own
-/// state.
-///
-/// Needed when a default can only be resolved from what the process is
-/// answering: the WiM MSB-Wechsel Antwortcode comes from the inbound PID's
-/// Entscheidungsbaum, and the caller of the REST command knows the MeLo but not
-/// which of the four processes is running on it.
-async fn dispatch_to_process_with_state<W, F>(
-    state: &CommandsApiState,
-    business_key: &str,
-    workflow_name: &'static str,
-    make_command: F,
-) -> Result<DispatchOutcome, DispatchError>
-where
-    W: mako_engine::workflow::Workflow,
-    W::Command: mako_engine::workflow::CommandPayload + Clone,
-    W::State: Default + serde::Serialize,
-    F: FnOnce(&W::State) -> Result<W::Command, DispatchError>,
-{
-    dispatch_to_process_in_version::<W, _>(state, business_key, workflow_name, |current, _| {
-        make_command(current)
-    })
-    .await
-}
-
-/// [`dispatch_to_process_with_state`] whose command also sees the format
-/// version the process runs under — what a door's pre-send check renders the
-/// answer in ([`eog_stammdaten::refuse_what_the_gate_refuses`]), because the
-/// outbox worker renders it in that version's release, not today's.
+/// Build the command against the process state and its original format version.
 async fn dispatch_to_process_in_version<W, F>(
     state: &CommandsApiState,
     business_key: &str,
@@ -1220,6 +1185,212 @@ where
     >::from_identity(Arc::clone(&state.store), identity)
     .state()
     .await?)
+}
+
+fn reviewed_message(
+    wire: &str,
+    message_type: edi_energy::MessageType,
+    track: edi_energy::ReleaseTrack,
+) -> Result<(edi_energy::AnyMessage, edi_energy::Pruefidentifikator), DispatchError> {
+    use edi_energy::EdiEnergyMessage as _;
+    let invalid = |s: &str| DispatchError::InvalidPayload(s.into());
+    let segments = edifact::from_bytes(wire.as_bytes())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let profile = edi_energy::ReleaseRegistry::global()
+        .profile_for_date_and_track(message_type, mako_fristen::heute(), track)
+        .ok_or_else(|| invalid("no active EDIFACT profile"))?;
+    if segments
+        .first()
+        .is_none_or(|s| s.tag != "UNH" || s.component_str(1, 4) != Some(profile.release().as_str()))
+        || segments.last().is_none_or(|s| s.tag != "UNT")
+        || segments
+            .iter()
+            .filter(|s| matches!(s.tag.as_ref(), "UNB" | "UNH" | "UNT" | "UNZ"))
+            .count()
+            != 2
+    {
+        return Err(invalid("expected one current message from UNH to UNT"));
+    }
+    let msg = edi_energy::parse(wire.as_bytes())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let pid = msg
+        .detect_pruefidentifikator()
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    if profile
+        .validate(&segments, Some(pid))
+        .iter()
+        .any(edi_energy::profile::validate::bars_sending)
+    {
+        return Err(invalid("the message fails its published profile"));
+    }
+    Ok((msg, pid))
+}
+
+pub(super) fn cmd_gas_readings_request<'a>(
+    s: &'a CommandsApiState,
+    p: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    Box::pin(issue_readings(s, p, true))
+}
+
+pub(super) fn cmd_electricity_readings_request<'a>(
+    s: &'a CommandsApiState,
+    p: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    Box::pin(issue_readings(s, p, false))
+}
+
+async fn issue_readings(
+    state: &CommandsApiState,
+    payload: &serde_json::Value,
+    gas: bool,
+) -> Result<DispatchOutcome, DispatchError> {
+    use edi_energy::EdiEnergyMessage as _;
+    use mako_engine::types::ReadingOrder;
+    use mako_engine::workflow::Workflow as _;
+    use mako_geli_gas::mscons::{GasMsconsDatenCommand, GeliGasMsconsWorkflow};
+    use mako_gpke::datenabruf::{DatenabrufCommand, GpkeDatenabrufWorkflow};
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        message: String,
+    }
+    let body: Request = mako_service::json_from_value(payload.clone())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let invalid = |s: &str| DispatchError::InvalidPayload(s.into());
+    let (msg, pid) = reviewed_message(
+        &body.message,
+        edi_energy::MessageType::Orders,
+        edi_energy::ReleaseTrack::Short,
+    )?;
+    let (requester, operator) = crate::adapters::message_parties(&msg)
+        .ok_or_else(|| invalid("expected one sender and one recipient"))?;
+    let (own, peer) = if gas { ("LFG", "NB") } else { ("LF", "MSB") };
+    if pid.as_u32() != 17102
+        || state.parties.mp_id_for_role(own) != Some(requester)
+        || requester == operator
+        || state
+            .parties
+            .ahb_rolle(operator)
+            .is_some_and(|role| role != peer)
+        || (gas && operator.starts_with("99"))
+        || (!gas && operator.starts_with("98"))
+    {
+        return Err(invalid(
+            "expected a 17102 from the configured LF to the responsible operator in the same sector",
+        ));
+    }
+    let one = |tag: &str, qualifier: Option<&str>| {
+        let mut segments = msg
+            .segments()
+            .iter()
+            .filter(|s| s.tag == tag && qualifier.is_none_or(|q| s.component_str(0, 0) == Some(q)));
+        let first = segments.next()?;
+        segments.next().is_none().then_some(first)
+    };
+    let number = crate::adapters::document_number(&msg)
+        .ok_or_else(|| invalid("expected one BGM order number"))?;
+    let point = one("LOC", Some("172"))
+        .and_then(|s| s.component_str(1, 0))
+        .ok_or_else(|| invalid("expected one LOC+172 delivery point"))?;
+    let melo = MeloId::new(point).is_ok();
+    let malo = MaloId::new(point).is_ok();
+    let bgm = one("BGM", None).and_then(|s| s.component_str(0, 0));
+    let imd = one("IMD", None).and_then(|s| s.component_str(1, 0));
+    let reply_pid = match (gas, bgm, imd) {
+        (true, Some("7"), Some("Z11")) if melo || malo => 13008,
+        (true, Some("7"), Some("Z12")) if melo => 13002,
+        (true, Some("7"), Some("Z35")) if malo => 13009,
+        (false, Some("7"), Some("Z11")) if melo => 13018,
+        (false, Some("7"), Some("Z12")) if melo => 13017,
+        (false, Some("7"), Some("Z35")) if malo => 13019,
+        (false, Some("Z28"), None) if malo => 13016,
+        (false, Some("Z48"), None) if malo => 13025,
+        _ => {
+            return Err(invalid(
+                "BGM, IMD and LOC+172 must name a supported reading product in the selected sector",
+            ));
+        }
+    };
+    let instant = |q| {
+        one("DTM", Some(q))
+            .filter(|s| s.component_str(0, 2) == Some("303"))
+            .and_then(|s| crate::adapters::parse_dtm_datetime(s.component_str(0, 1)?, Some("303")))
+            .ok_or_else(|| invalid("expected one dated SG29 reading period"))
+    };
+    let from = instant("163")?;
+    let until = instant("164")?;
+    if from >= until {
+        return Err(invalid("the reading period must end after it starts"));
+    }
+    let order = ReadingOrder {
+        document: number.into(),
+        requester: requester.into(),
+        operator: operator.into(),
+        point: point.into(),
+        reply_pid,
+        from,
+        until,
+    };
+    let key = mako_service::market_reference::document_key(17102, requester, operator, number);
+    let lock = crate::ingest_dispatcher::business_key_locks();
+    let _guard = lock.acquire(&key).await;
+    if let Some(known) = state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, &key)
+        .await?
+        .first()
+    {
+        return Err(DispatchError::DuplicateProcess {
+            process_id: known.process_id,
+            malo_id: key,
+        });
+    }
+    let fv = latest_format_version();
+    let process_id = if gas {
+        let cmd = GasMsconsDatenCommand::Issue {
+            order,
+            message: body.message,
+        };
+        let out = GeliGasMsconsWorkflow::handle(&Default::default(), cmd.clone())
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        eog_stammdaten::refuse_what_the_gate_refuses(state, &fv, &out.outbox)?;
+        spawn_process::<GeliGasMsconsWorkflow>(
+            &state.store,
+            state.tenant_id,
+            WorkflowId::new(mako_geli_gas::mscons::WORKFLOW_NAME, fv),
+            cmd,
+            &[],
+            &[&key],
+        )
+        .await?
+    } else {
+        let cmd = DatenabrufCommand::IssueReadings {
+            complaint: None,
+            order,
+            message: body.message,
+            sent_at: time::OffsetDateTime::now_utc(),
+        };
+        let out = GpkeDatenabrufWorkflow::handle(&Default::default(), cmd.clone())
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        eog_stammdaten::refuse_what_the_gate_refuses(state, &fv, &out.outbox)?;
+        spawn_process::<GpkeDatenabrufWorkflow>(
+            &state.store,
+            state.tenant_id,
+            WorkflowId::new(mako_gpke::datenabruf::WORKFLOW_NAME, fv),
+            cmd,
+            &[],
+            &[&key],
+        )
+        .await?
+    };
+    Ok(DispatchOutcome::Spawned { process_id })
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -1448,14 +1619,18 @@ mod tests {
     // ── BKV / ÜNB ────────────────────────────────────────────────────────────
 
     #[test]
-    fn bkv_single_role_commands_infer_role() {
-        // einleiten and daten-einreichen are single-role (BKV only).
+    fn mabis_commands_require_the_published_sending_role() {
         assert_eq!(
             validate_command("mabis.abrechnung.einleiten", None, &roles(&["BKV"])).unwrap(),
             "BKV"
         );
         assert_eq!(
-            validate_command("mabis.abrechnung.daten-einreichen", None, &roles(&["BKV"])).unwrap(),
+            validate_command(
+                "mabis.abrechnung.daten-einreichen",
+                Some("BKV"),
+                &roles(&["BKV"])
+            )
+            .unwrap(),
             "BKV"
         );
     }
@@ -1675,41 +1850,6 @@ mod tests {
                 "version {bad:?} must be refused"
             );
         }
-    }
-
-    /// `mabis.abrechnung.daten-einreichen` must route to the settlement.
-    #[tokio::test]
-    async fn dispatch_mabis_daten_einreichen_routes_to_process() {
-        let state = mabis_dispatch_state(&["BKV"]).await;
-        dispatch_command(
-            &state,
-            mako_engine::envelope::Akteur::System,
-            "mabis.abrechnung.einleiten",
-            &mabis_einleiten_payload("20260101120001+00"),
-        )
-        .await
-        .expect("einleiten");
-        let outcome = dispatch_command(
-            &state,
-            mako_engine::envelope::Akteur::System,
-            "mabis.abrechnung.daten-einreichen",
-            &serde_json::json!({
-                "mabis_zp_id":        "DE0001111222233334444555566667777",
-                "bilanzierungsmonat": offener_bilanzierungsmonat(),
-                "version":            "20260101120001+00",
-                "pid":                21005,
-                // BK-SZR (Kategorie B) is decided by `E_0064`, whose
-                // Zustimmung is `A03`. The code is named, not derived from a
-                // boolean — see `Zeitreihe::pruef_ebd`.
-                "antwortcode":        "A03",
-            }),
-        )
-        .await
-        .expect("daten-einreichen must succeed");
-        assert!(
-            matches!(outcome, DispatchOutcome::Dispatched { .. }),
-            "daten-einreichen must return Dispatched; got: {outcome:?}"
-        );
     }
 
     /// A Prüfmitteilung may only ride an outbound PID (21000/21001/21005).

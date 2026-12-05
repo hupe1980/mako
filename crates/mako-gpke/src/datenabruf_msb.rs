@@ -236,6 +236,17 @@ pub struct WerteAblehnung {
     pub message_ref: MessageRef,
 }
 
+/// Register and time span a later Reklamation can identify on the issued MSCONS.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct IssuedInterval {
+    /// OBIS-Kennzahl from SG9 PIA.
+    pub obis_code: String,
+    /// SG10 DTM+163.
+    pub dtm_from: String,
+    /// SG10 DTM+164.
+    pub dtm_to: String,
+}
+
 /// Events of the MSB-side Datenabruf.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", content = "data")]
@@ -266,6 +277,9 @@ pub enum DatenabrufMsbEvent {
     },
     /// The MSB sent the values on their MSCONS.
     WerteGesendet {
+        /// Issued intervals available for a later Reklamation after delivery.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        reads: Vec<IssuedInterval>,
         /// 13018 or 13025.
         pid: Pruefidentifikator,
         /// Reference of the outbound MSCONS.
@@ -296,7 +310,9 @@ impl EventPayload for DatenabrufMsbEvent {
                 pid: Some(ablehnung.pid.as_u32()),
                 message_ref: Some(ablehnung.message_ref.as_str().to_owned()),
             }),
-            Self::WerteGesendet { pid, message_ref } => Some(Verlauf {
+            Self::WerteGesendet {
+                pid, message_ref, ..
+            } => Some(Verlauf {
                 richtung: Richtung::Ausgang,
                 pid: Some(pid.as_u32()),
                 message_ref: Some(message_ref.as_str().to_owned()),
@@ -464,15 +480,19 @@ fn werte(
             "an answer of values carries at least one value (SG10 QTY is Muss)",
         ));
     }
-    if let Some(w) = werte
-        .iter()
-        .find(|w| w.obis_code.as_deref().is_none_or(str::is_empty))
-    {
-        return Err(WorkflowError::validation(format!(
-            "the value from {} names no OBIS-Kennzahl (SG9 PIA+5 is Muss, MSCONS AHB 3.2 \
-             Kap. 7.2.2)",
-            w.dtm_from
-        )));
+    let mut reads = Vec::with_capacity(werte.len());
+    for value in &werte {
+        let Some(obis) = value.obis_code.as_deref().filter(|code| !code.is_empty()) else {
+            return Err(WorkflowError::validation(format!(
+                "the value from {} names no OBIS-Kennzahl (SG9 PIA+5 is Muss, MSCONS AHB 3.2 Kap. 7.2.2)",
+                value.dtm_from
+            )));
+        };
+        reads.push(IssuedInterval {
+            obis_code: obis.to_owned(),
+            dtm_from: value.dtm_from.clone(),
+            dtm_to: value.dtm_to.clone(),
+        });
     }
     let payload = mako_engine::payload::MsconsPayload {
         pid: Some(mscons),
@@ -488,7 +508,11 @@ fn werte(
     let pid = Pruefidentifikator::new(mscons)
         .map_err(|e| WorkflowError::validation(format!("answer PID {mscons}: {e}")))?;
     Ok(WorkflowOutput::with_outbox(
-        vec![DatenabrufMsbEvent::WerteGesendet { pid, message_ref }],
+        vec![DatenabrufMsbEvent::WerteGesendet {
+            pid,
+            message_ref,
+            reads,
+        }],
         vec![
             mako_engine::outbox::PendingOutbox::typed(anfrage.anfragender.as_str(), &payload)
                 .caused_by(0),
@@ -577,6 +601,7 @@ fn zaehlerstaende(
         .map_err(|e| WorkflowError::validation(format!("answer PID: {e}")))?;
     Ok(WorkflowOutput::with_outbox(
         vec![DatenabrufMsbEvent::WerteGesendet {
+            reads: Vec::new(),
             pid: answer,
             message_ref,
         }],
@@ -615,7 +640,7 @@ fn ablehnung(
                 .flatten(),
         ),
         ABLEHNUNG_ANFORDERUNG_PID => ("7".to_owned(), Some("Z13".to_owned())),
-        _ => ("Z34".to_owned(), Some("Z11".to_owned())),
+        _ => ("Z34".to_owned(), anfrage.leistung.clone()),
     };
     if ordrsp == ABLEHNUNG_ANFRAGE_PID && bgm == "7" && leistung.is_none() {
         return Err(WorkflowError::validation(
@@ -716,7 +741,9 @@ impl Workflow for GpkeDatenabrufMsbWorkflow {
                 }
                 other => other,
             },
-            DatenabrufMsbEvent::WerteGesendet { pid, message_ref } => match state {
+            DatenabrufMsbEvent::WerteGesendet {
+                pid, message_ref, ..
+            } => match state {
                 DatenabrufMsbState::Offen { anfrage, .. }
                 | DatenabrufMsbState::FristAbgelaufen { anfrage, .. } => {
                     DatenabrufMsbState::Beantwortet {

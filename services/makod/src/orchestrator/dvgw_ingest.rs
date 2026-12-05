@@ -320,10 +320,9 @@ pub async fn try_ingest(
                             state,
                             &DeadLetterReason::NotDispatchable {
                                 workflow_name: workflow_name.to_owned(),
-                                pid: mako_engine::ids::Pid::from_u32(pid)
-                                    .unwrap_or(mako_engine::ids::Pid::new(1)),
                                 reason: reason.to_owned(),
                                 context: AuditContext::now()
+                                    .with_pid(mako_engine::ids::Pid::new(pid))
                                     .with_message_type(msg.document.code())
                                     .with_message_ref(msg.message_ref.clone())
                                     .with_receiver_eic(recipient_mp_id.as_str())

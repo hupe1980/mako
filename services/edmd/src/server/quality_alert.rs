@@ -1,26 +1,67 @@
-//! One place that raises `de.mako.messwert.reading.quality.warning`.
-//!
-//! # Why this is shared rather than per-handler
-//!
-//! A batch can fail two independent ways: the **quality grade** of the session
-//! is C/F, and the **validation pass** annotates individual intervals
-//! (`NEGATIVE`, `CAPACITY`, `NON_BILLABLE`).
-//! Either must raise the event, on every ingest door — otherwise a `FAULTY`
-//! reading with an unremarkable statistical profile, or any reading arriving
-//! over IoT push, bulk import or Kafka, is annotated in `quality_warnings` and
-//! then goes quiet.
-//!
-//! Quiet is the problem. The event is what starts `agentd`'s `meter-data-agent`
-//! (grade-F investigation) and `replacement-value-agent` (§ 60 Abs. 1 MsbG
-//! Ersatzwertbildung). A billing-blocking interval nobody is told about sits in
-//! the store until a settlement run trips over it — by which point the
-//! measurement window that could have been re-read has closed.
-//!
-//! So the trigger lives here, is the union of both signals, and every ingest
-//! door calls it with the same [`QualityAlert`].
+//! Reading quality warnings raised by validation, statistical scoring or retrospective review.
 
 use crate::domain::validation::BatchValidation;
 use time::OffsetDateTime;
+
+use super::{QualityReport, QualitySummary};
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub(crate) enum QualityEvidence<'a> {
+    Full(&'a QualityReport),
+    Summary(QualitySummary<'a>),
+}
+
+impl QualityEvidence<'_> {
+    fn has_warnings(&self) -> bool {
+        match self {
+            Self::Full(q) => q.has_warnings,
+            Self::Summary(q) => q.has_warnings,
+        }
+    }
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub(crate) struct ValidationFindings<'a> {
+    issue_count: usize,
+    billing_block_count: usize,
+    rules: &'a [String],
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+pub(crate) enum QualityWarning<'a> {
+    Ingest {
+        malo_id: &'a str,
+        ingest_door: &'a str,
+        sparte: Option<&'a str>,
+        #[schemars(extend("format" = "date"))]
+        period_from: Option<String>,
+        #[schemars(extend("format" = "date"))]
+        period_to: Option<String>,
+        quality: Option<&'a QualityEvidence<'a>>,
+        validation: ValidationFindings<'a>,
+        legal_basis: &'a str,
+        recommended_action: &'a str,
+    },
+    Rescore {
+        malo_id: &'a str,
+        grade: &'a str,
+        gaps_detected: usize,
+        outlier_count: usize,
+        #[schemars(with = "String")]
+        coverage_pct: rust_decimal::Decimal,
+        window_from: String,
+        window_to: String,
+        algorithm: &'a str,
+        trigger: &'a str,
+    },
+}
+
+impl mako_service::EventPayload for QualityWarning<'_> {
+    const TYPE: &'static str = mako_events::messwert::READING_QUALITY_WARNING;
+}
 
 /// What an ingest door reports about one stored batch.
 pub(crate) struct QualityAlert<'a> {
@@ -38,7 +79,7 @@ pub(crate) struct QualityAlert<'a> {
     /// Validation outcome for the batch.
     pub validation: &'a BatchValidation,
     /// The session's quality summary, where the door computes one.
-    pub hampel: Option<serde_json::Value>,
+    pub hampel: Option<QualityEvidence<'a>>,
 }
 
 impl QualityAlert<'_> {
@@ -49,8 +90,7 @@ impl QualityAlert<'_> {
             || self
                 .hampel
                 .as_ref()
-                .and_then(|h| h["has_warnings"].as_bool())
-                .unwrap_or(false)
+                .is_some_and(QualityEvidence::has_warnings)
     }
 }
 
@@ -80,29 +120,18 @@ impl QualityAlert<'_> {
             return None;
         }
 
-        let ce = mako_service::CloudEvent::new(
-            mako_service::source("edmd", tenant),
-            mako_events::messwert::READING_QUALITY_WARNING,
-            self.malo_id,
-            serde_json::json!({
-                "malo_id": self.malo_id,
-                "ingest_door": self.door,
-                "sparte": self.sparte,
-                "period_from": self.period_from.map(|t| mako_fristen::berlin_date(t).to_string()),
-                "period_to": self.period_to.map(|t| mako_fristen::berlin_date(t - time::Duration::NANOSECOND).to_string()),
-                "quality": self.hampel,
-                "validation": {
-                    "issue_count": self.validation.issue_count,
-                    "billing_block_count": self.validation.billing_block_count,
-                    "rules": self.validation.rules,
-                },
-                "legal_basis": "§ 60 Abs. 1 MsbG (Aufbereitung: Plausibilisierung und Ersatzwertbildung)",
-                "recommended_action":
-                    "Investigate with agentd meter-data-agent or edmd MCP get_timeseries \
-                     before the next billing run; § 60 Abs. 1 Ersatzwertbildung via \
-                     trigger_substitution where no measurement can be recovered",
-            }),
-        )
+        let ce = mako_service::CloudEvent::typed(
+            mako_service::source("edmd", tenant), self.malo_id,
+            &QualityWarning::Ingest {
+                malo_id: self.malo_id, ingest_door: self.door, sparte: self.sparte,
+                period_from: self.period_from.map(|t| mako_fristen::berlin_date(t).to_string()),
+                period_to: self.period_to.map(|t| mako_fristen::berlin_date(t - time::Duration::NANOSECOND).to_string()),
+                quality: self.hampel.as_ref(),
+                validation: ValidationFindings { issue_count: self.validation.issue_count, billing_block_count: self.validation.billing_block_count, rules: &self.validation.rules },
+                legal_basis: "§ 60 Abs. 1 MsbG (Aufbereitung: Plausibilisierung und Ersatzwertbildung)",
+                recommended_action: "Investigate with agentd meter-data-agent or edmd MCP get_timeseries before the next billing run; § 60 Abs. 1 Ersatzwertbildung via trigger_substitution where no measurement can be recovered",
+            },
+        ).expect("quality verdicts serialize to JSON")
         .extension("tenantid", tenant.to_owned())
         .extension("correlationid", self.correlation_id.to_owned())
         .extension("causationid", self.causation_id.to_owned());
@@ -128,7 +157,7 @@ mod tests {
         }
     }
 
-    fn alert<'a>(v: &'a BatchValidation, hampel: Option<serde_json::Value>) -> QualityAlert<'a> {
+    fn alert<'a>(v: &'a BatchValidation, hampel: Option<bool>) -> QualityAlert<'a> {
         QualityAlert {
             malo_id: "51238696012",
             door: "test",
@@ -138,7 +167,19 @@ mod tests {
             period_from: None,
             period_to: None,
             validation: v,
-            hampel,
+            hampel: hampel.map(|has_warnings| {
+                QualityEvidence::Summary(QualitySummary {
+                    grade: "A",
+                    coverage_pct: rust_decimal::Decimal::ONE_HUNDRED,
+                    gaps_detected: 0,
+                    outliers: 0,
+                    expected_intervals: None,
+                    interval_secs: None,
+                    has_warnings,
+                    blocks_billing: false,
+                    algorithm: "test",
+                })
+            }),
         }
     }
 
@@ -157,7 +198,7 @@ mod tests {
     #[test]
     fn a_clean_batch_with_a_clean_score_raises_nothing() {
         let v = validation(0, 0);
-        assert!(!alert(&v, Some(serde_json::json!({ "has_warnings": false }))).is_warning());
+        assert!(!alert(&v, Some(false)).is_warning());
         assert!(!alert(&v, None).is_warning());
     }
 
@@ -167,7 +208,7 @@ mod tests {
     fn a_validation_finding_alone_raises_the_warning() {
         let v = validation(1, 1);
         assert!(
-            alert(&v, Some(serde_json::json!({ "has_warnings": false }))).is_warning(),
+            alert(&v, Some(false)).is_warning(),
             "a non-billable interval must raise the warning even when the Hampel \
              scorer sees nothing unusual"
         );
@@ -176,6 +217,6 @@ mod tests {
     #[test]
     fn a_hampel_finding_alone_still_raises_the_warning() {
         let v = validation(0, 0);
-        assert!(alert(&v, Some(serde_json::json!({ "has_warnings": true }))).is_warning());
+        assert!(alert(&v, Some(true)).is_warning());
     }
 }

@@ -1,20 +1,4 @@
-//! Ingest coverage for the IFTSTA status / Vollzugsmeldung reply PIDs.
-//!
-//! Incoming replies resume the owning workflow.
-//!
-//! - `gpke-supplier-change`: **21024–21028, 21033, 21035, 21045, 21047**
-//!   (Vollzugs-/Statusmeldung → `ReceiveVollzugsmeldung`).
-//! - `gpke-sperrung-lf`: **21039** (Auftragsstatus → `ReceiveIftsta`).
-//! - `wim-device-change`: **21007, 21009–21013, 21018, 21036** (status →
-//!   `ReceiveIftsta`).
-//! - `wim-ersteinbau`: **21029–21031** (Vorabinformation und `E_0233`-Antwort).
-//!
-//! The IFTSTA AHB profile carries the addressed location in a single **LOC**
-//! segment (the minimal `.gen` fixtures omit it), so the reply resumes the
-//! process by MaLo (GPKE) / MeLo (WiM device-change). With no process registered
-//! the outcome is `Skipped { process_not_found }` — proving the PID reaches the
-//! resume path (routed to the arm, adapter built the command, location extracted)
-//! rather than being dropped at routing.
+//! IFTSTA wire tests for addressed replies, independent notices and role-specific deadlines.
 
 use std::sync::Arc;
 
@@ -120,9 +104,33 @@ async fn assert_message_reaches_resume(workflow: &str, pid: u32, edi: &str) {
 }
 
 #[tokio::test]
-async fn gpke_supplier_change_dispatches_vollzugsmeldung() {
-    for pid in [21024u32, 21028, 21033] {
-        assert_reaches_resume("gpke-supplier-change", pid).await;
+async fn unrelated_status_messages_do_not_route_to_a_supplier_change() {
+    let dispatcher = make_dispatcher().await;
+    for pid in [21024, 21025, 21026, 21027, 21028, 21035, 21045, 21047] {
+        let wire = iftsta(pid);
+        let msg = edi_energy::parse(wire.as_bytes()).unwrap();
+        let outcome = dispatcher
+            .dispatch(
+                &msg,
+                "gpke-supplier-change",
+                pid,
+                time::OffsetDateTime::now_utc(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                outcome,
+                IngestOutcome::Skipped {
+                    workflow_name: "gpke-supplier-change",
+                    reason: "pid_not_in_spawn_table"
+                } | IngestOutcome::Skipped {
+                    workflow_name: "wim-ersteinbau" | "wim-technik-aenderung",
+                    ..
+                }
+            ),
+            "{pid}: {outcome:?}"
+        );
     }
 }
 
@@ -155,8 +163,126 @@ async fn gpke_sperrung_lf_dispatches_iftsta_21039() {
 
 #[tokio::test]
 async fn wim_device_change_dispatches_iftsta_status() {
-    for pid in [21009u32, 21013, 21036] {
+    for pid in [21009u32, 21013] {
         assert_reaches_resume("wim-device-change", pid).await;
+    }
+}
+
+#[tokio::test]
+async fn independent_wim_statuses_have_one_record_per_addressed_document() {
+    for pid in [21007, 21015, 21018, 21036] {
+        let dispatcher = make_dispatcher().await;
+        let wire = iftsta(pid);
+        let msg = edi_energy::parse(wire.as_bytes()).unwrap();
+        let now = time::OffsetDateTime::now_utc();
+        let outcome = dispatcher
+            .dispatch(&msg, "wim-device-change", pid, now)
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, IngestOutcome::Spawned { .. }),
+            "{pid}: {outcome:?}"
+        );
+        let repeat = dispatcher
+            .dispatch(&msg, "wim-device-change", pid, now)
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                repeat,
+                IngestOutcome::Skipped {
+                    reason: "receipt_already_dispatched",
+                    ..
+                }
+            ),
+            "{pid}: {repeat:?}"
+        );
+    }
+}
+
+/// IFTSTA AHB 2.1 ch. 6.1–6.2 pp. 17–20 assigns copies to additional receivers.
+#[tokio::test]
+async fn status_copies_preserve_the_scoped_references_without_a_local_report() {
+    use mako_engine::{event_store::EventStore as _, ids::StreamId};
+    for (role, pid) in [
+        ("AMSB", 21010),
+        ("AMSB", 21011),
+        ("LF", 21011),
+        ("LF", 21013),
+        ("AMSB", 21013),
+        ("LF", 21007),
+    ] {
+        let (dispatcher, store) = dispatcher_for(role).await;
+        let mut wire = iftsta(pid);
+        if pid == 21007 {
+            wire = wire
+                .replace("RFF+Z13:21007'", "RFF+Z13:21007'RFF+TN:MSBNORDER'")
+                .replace("UNT+12+1'", "UNT+13+1'");
+        }
+        let now = time::OffsetDateTime::now_utc();
+        let receive = |wire: String| {
+            let dispatcher = &dispatcher;
+            async move {
+                dispatcher
+                    .dispatch(
+                        &edi_energy::parse(wire.as_bytes()).unwrap(),
+                        "wim-device-change",
+                        pid,
+                        now,
+                    )
+                    .await
+                    .unwrap()
+            }
+        };
+        let misplaced = match pid {
+            21007 => wire
+                .replace("RFF+TN:MSBNORDER'", "")
+                .replace("LOC+172+", "RFF+TN:MSBNORDER'LOC+172+"),
+            21011 => wire.replace("RFF+ACW:", "RFF+ACW:SECOND'RFF+ACW:"),
+            _ => wire.replace("RFF+Z13:", "RFF+ACW:UNEXPECTED'RFF+Z13:"),
+        };
+        assert!(matches!(
+            receive(misplaced).await,
+            IngestOutcome::Skipped { .. }
+        ));
+        let received = receive(wire.clone()).await;
+        let IngestOutcome::Spawned { process_id, .. } = received else {
+            panic!("{pid} to {role}: {received:?}")
+        };
+        let events = store
+            .load(&StreamId::for_process(
+                TenantId::from_tenant(OWN_MP),
+                &process_id,
+            ))
+            .await
+            .unwrap();
+        let event = events
+            .iter()
+            .find(|e| e.event_type.as_ref() == "WimDeviceChangeInformationEmpfangen")
+            .unwrap();
+        let status = &event.payload["data"]["status"];
+        assert!(
+            status["document"]["dokumentennummer"].is_string(),
+            "{:?}",
+            event.payload
+        );
+        if pid == 21007 {
+            assert_eq!(status["original_transaction"], "MSBNORDER");
+        } else if pid == 21011 {
+            assert!(status["original_document"].is_string());
+            assert!(status["original_transaction"].is_string());
+        }
+        assert!(matches!(
+            receive(
+                wire.replace("UNH+1+", "UNH+2+")
+                    .replace("+1'UNZ+", "+2'UNZ+")
+            )
+            .await,
+            IngestOutcome::Skipped {
+                reason: "receipt_already_dispatched",
+                ..
+            }
+        ));
     }
 }
 

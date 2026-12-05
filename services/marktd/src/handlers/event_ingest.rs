@@ -52,6 +52,74 @@ fn invoice_identity(event: &InboundMakoEvent, signature_verified: bool) -> Resul
     Ok(())
 }
 
+/// Preserve the originating tenant, workflow and receipt when forwarding a REQOTE.
+fn verify_request_receipt(
+    event: &InboundMakoEvent,
+    signed: bool,
+    tenant: &str,
+) -> Result<(), ApiError> {
+    let pid = event.data["pid"]
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok());
+    let workflow = pid.and_then(mako_wim::request_workflow).or_else(|| {
+        event
+            .extensions
+            .makopid
+            .and_then(mako_wim::request_workflow)
+    });
+    let Some(workflow) = workflow.filter(|_| event.ce_type == mako_events::mako::PROCESS_INITIATED)
+    else {
+        return Ok(());
+    };
+    if !signed {
+        return Err(
+            ApiError::unauthorized("a REQOTE requires its signed receipt")
+                .with_code("request_receipt_unverified"),
+        );
+    }
+    let engine_tenant = mako_engine::ids::TenantId::from_tenant(tenant);
+    if event.source != mako_service::source("makod", &engine_tenant.to_string())
+        || event.extensions.makopid != pid
+        || event.extensions.makoworkflow.as_deref() != Some(workflow)
+        || crate::events::process_id(event).is_none()
+    {
+        return Err(ApiError::unprocessable("invalid REQOTE receipt identity")
+            .with_code("request_receipt_invalid"));
+    }
+    Ok(())
+}
+
+/// A confirmed withdrawal changes only the addressed supplier order.
+fn withdrawal_identity(event: &InboundMakoEvent, signed: bool) -> Result<(), ApiError> {
+    if event.ce_type != mako_events::mako::PROCESS_COMPLETED || event.data["outcome"] != "cancelled"
+    {
+        return Ok(());
+    }
+    if !signed {
+        return Err(ApiError::unauthorized(
+            "a confirmed withdrawal requires a signed makod receipt",
+        )
+        .with_code("assignment_receipt_unverified"));
+    }
+    if event.extensions.makopid != Some(44_023)
+        || event.data["pid"] != 44_023
+        || !matches!(
+            event.extensions.makoworkflow.as_deref(),
+            Some("geli-gas-lf-anmeldung" | "geli-gas-supplier-change")
+        )
+        || event.data["accepted"] != true
+        || event.data["antwortcode"] != "E15"
+        || event.data["codeliste"] != "G_0004"
+        || crate::events::process_id(event).is_none()
+    {
+        return Err(
+            ApiError::unprocessable("invalid Gas cancellation identity or decision")
+                .with_code("assignment_receipt_invalid"),
+        );
+    }
+    Ok(())
+}
+
 fn assigns_msb(event: &InboundMakoEvent) -> bool {
     event.ce_type == mako_events::mako::PROCESS_COMPLETED
         && (event.extensions.makopid == Some(ZUORDNUNG_ERFOLG_PID)
@@ -114,6 +182,9 @@ pub async fn ingest_event(
             .with_code("event_handling_invalid")
             .into_response();
     }
+    if let Err(error) = verify_request_receipt(&event, signature_verified, &state.tenant) {
+        return error.into_response();
+    }
     if let Err(error) = invoice_identity(&event, signature_verified) {
         return error.into_response();
     }
@@ -148,6 +219,9 @@ pub async fn ingest_event(
         .with_code("assignment_receipt_unverified")
         .into_response();
     }
+    if let Err(error) = withdrawal_identity(&event, signature_verified) {
+        return error.into_response();
+    }
     let process_id_for_vs = crate::events::process_id(&event);
     let assignment_event =
         event
@@ -158,6 +232,7 @@ pub async fn ingest_event(
                 mako_events::mako::PROCESS_COMPLETED => {
                     ANMELDUNG_BESTAETIGT_PIDS.contains(&pid)
                         || ANMELDUNG_ABGELEHNT_PIDS.contains(&pid)
+                        || cancelled_registration(pid, &event.data)
                 }
                 _ => false,
             });
@@ -616,6 +691,10 @@ pub async fn derive_zuordnungsermaechtigung(
 
 const ANMELDUNG_PIDS: &[u32] = &[55_001, 55_077, 44_001];
 
+fn cancelled_registration(pid: u32, data: &serde_json::Value) -> bool {
+    pid == 44_023 && data["outcome"] == "cancelled" && data["new_supplier"].is_string()
+}
+
 /// Outbound answers that confirm an Anmeldung — 55002 for 55001, **55078** for
 /// 55077, 44002 for 44001.
 const ANMELDUNG_BESTAETIGT_PIDS: &[u32] = &[55_002, 55_078, 44_002];
@@ -644,18 +723,17 @@ fn gap_detected(
     gap_from: time::Date,
     gap_until: Option<time::Date>,
 ) -> MarktEvent {
-    crate::events::markt_event(
+    crate::events::typed_market_event(
         tenant,
-        mako_events::markt::VERSORGUNG_GAP_DETECTED,
-        malo_str.to_owned(),
-        serde_json::json!({
-            "malo_id":   malo_str,
-            "nb_mp_id":  nb_mp_id,
-            "pid":       pid,
-            "sparte":    sparte,
-            "gap_from":  gap_from.to_string(),
-            "gap_until": gap_until.map(|d| d.to_string()),
-        }),
+        malo_str,
+        &crate::events::records::SupplyGap {
+            malo_id: malo_str.to_owned(),
+            nb_mp_id: nb_mp_id.to_owned(),
+            pid,
+            sparte: sparte.to_owned(),
+            gap_from: gap_from.to_string(),
+            gap_until: gap_until.map(|d| d.to_string()),
+        },
         MarketExtensions {
             marktmaloid: Some(malo_str.to_owned()),
             makopid: Some(pid),
@@ -663,6 +741,7 @@ fn gap_detected(
             ..Default::default()
         },
     )
+    .expect("supply gap contains JSON scalars")
 }
 
 /// Whether a completion with `pid` ends a Lieferant's Zuordnung.
@@ -1127,29 +1206,40 @@ pub async fn derive_supply_state(
         .await?;
 
         transitioned = true;
-        events.push(crate::events::markt_event(
-            tenant,
-            mako_events::markt::VERSORGUNG_EOG_BEGONNEN,
-            malo_str.to_owned(),
-            serde_json::json!({
-                "malo_id":     malo_str,
-                "gv_mp_id":    gv,
-                "nb_mp_id":    nb_mp_id,
-                // processd keys its EoG case log on this.
-                "sparte":      sparte,
-                "eog_art":     status.to_string(),
-                "eog_seit":    eog_seit.map(|d| d.to_string()),
-                "bilanzkreis": bilanzkreis,
-                "haushaltskunde": data.get("haushaltskunde").cloned(),
-            }),
-            MarketExtensions {
-                marktmaloid: Some(malo_str.to_owned()),
-                makopid: Some(pid),
-                marktsparte: Some(sparte.to_owned()),
-                ..Default::default()
-            },
-        ));
-    } else if is_completed && ANMELDUNG_ABGELEHNT_PIDS.contains(&pid) {
+        let haushaltskunde: Option<bool> = data
+            .get("haushaltskunde")
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()
+            .map_err(|e| mako_markt::error::MdmError::Unprocessable {
+                reason: format!("invalid EoG household flag: {e}"),
+            })?
+            .flatten();
+        events.push(
+            crate::events::typed_market_event(
+                tenant,
+                malo_str,
+                &crate::events::records::EogStarted {
+                    malo_id: malo_str,
+                    gv_mp_id: gv,
+                    nb_mp_id,
+                    sparte,
+                    eog_art: status.to_string(),
+                    eog_seit: eog_seit.map(|d| d.to_string()),
+                    bilanzkreis,
+                    haushaltskunde,
+                },
+                MarketExtensions {
+                    marktmaloid: Some(malo_str.to_owned()),
+                    makopid: Some(pid),
+                    marktsparte: Some(sparte.to_owned()),
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| mako_markt::error::MdmError::Internal(e.to_string()))?,
+        );
+    } else if is_completed
+        && (ANMELDUNG_ABGELEHNT_PIDS.contains(&pid) || cancelled_registration(pid, data))
+    {
         let refused = data.get("new_supplier").and_then(|v| v.as_str());
         transitioned = Vs::clear_lf_next_tx(conn, &malo_id, tenant, refused, process_id).await?;
     }
@@ -1189,13 +1279,14 @@ async fn versorgung_changed(
     // The assignment list travels whole: a subscriber cannot reconstruct a
     // tranchierte Marktlokation from a scalar „the Lieferant", and the two
     // derived fields below are absent exactly when it is one.
+    use crate::events::records::{SupplyAssignment, SupplyChanged};
     #[expect(
         clippy::type_complexity,
         reason = "the type is spelled once, where it is used"
     )]
     let row: Option<(
         String,
-        serde_json::Value,
+        sqlx::types::Json<Vec<SupplyAssignment>>,
         Option<time::Date>,
         Option<time::Date>,
         i64,
@@ -1224,58 +1315,49 @@ async fn versorgung_changed(
     .await
     .map_err(|e| mako_markt::error::MdmError::Internal(e.to_string()))?;
 
-    let data = row.map_or_else(
-        || serde_json::json!({ "malo_id": malo_str, "sparte": sparte, "pid": pid }),
-        |(lieferstatus, zuordnungen, lieferende, eog_seit, version)| {
-            // The one-supplier shorthand, for subscribers that only ever see
-            // untranchierte Marktlokationen. `null` when several hold it —
-            // there is no single supplier, and naming one arbitrarily would be
-            // worse than naming none.
-            let only = |status: &str| {
-                let mut it = zuordnungen
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|z| z.get("status").and_then(|s| s.as_str()) == Some(status));
-                let first = it.next()?;
-                it.next().is_none().then_some(first)
-            };
-            let aktiv = only("Aktiv");
-            let angekuendigt = only("Angekuendigt");
-            let field = |z: Option<&serde_json::Value>, k: &str| {
-                z.and_then(|z| z.get(k))
-                    .cloned()
-                    .unwrap_or(serde_json::Value::Null)
-            };
-            serde_json::json!({
-                "malo_id":              malo_str,
-                "sparte":               sparte,
-                "pid":                  pid,
-                "lieferstatus":         lieferstatus,
-                "lf_mp_id":             field(aktiv, "lf_mp_id"),
-                "lf_mp_id_next":        field(angekuendigt, "lf_mp_id"),
-                "lf_next_lieferbeginn": field(angekuendigt, "zuordnungsbeginn"),
-                "lieferbeginn":         field(aktiv, "zuordnungsbeginn"),
-                "zuordnungen":          zuordnungen,
-                "lieferende":           lieferende.map(|d| d.to_string()),
-                "eog_seit":             eog_seit.map(|d| d.to_string()),
-                "version":              version,
-            })
+    let payload = match row {
+        None => SupplyChanged::Unassigned {
+            malo_id: malo_str,
+            sparte,
+            pid,
         },
-    );
-
-    Ok(crate::events::markt_event(
+        Some((lieferstatus, sqlx::types::Json(zuordnungen), lieferende, eog_seit, version)) => {
+            // A scalar supplier is meaningful only for a single assignment.
+            let only = |status: &str| {
+                let mut matching = zuordnungen.iter().filter(|z| z.status == status);
+                let first = matching.next()?;
+                matching.next().is_none().then_some(first)
+            };
+            let active = only("Aktiv");
+            let announced = only("Angekuendigt");
+            SupplyChanged::Assigned {
+                malo_id: malo_str,
+                sparte,
+                pid,
+                lieferstatus,
+                version,
+                lf_mp_id: active.map(|z| z.lf_mp_id.clone()),
+                lf_mp_id_next: announced.map(|z| z.lf_mp_id.clone()),
+                lf_next_lieferbeginn: announced.and_then(|z| z.zuordnungsbeginn.clone()),
+                lieferbeginn: active.and_then(|z| z.zuordnungsbeginn.clone()),
+                zuordnungen,
+                lieferende: lieferende.map(|d| d.to_string()),
+                eog_seit: eog_seit.map(|d| d.to_string()),
+            }
+        }
+    };
+    crate::events::typed_market_event(
         tenant,
-        mako_events::markt::VERSORGUNG_CHANGED,
-        malo_str.to_owned(),
-        data,
+        malo_str,
+        &payload,
         MarketExtensions {
             marktmaloid: Some(malo_str.to_owned()),
             makopid: Some(pid),
             marktsparte: Some(sparte.to_owned()),
             ..Default::default()
         },
-    ))
+    )
+    .map_err(|e| mako_markt::error::MdmError::Internal(e.to_string()))
 }
 
 /// Parse a civil date from either ISO extended (`YYYY-MM-DD`) or the EDIFACT
@@ -1325,23 +1407,36 @@ async fn apply_object_stammdaten(
         .data
         .get("aenderungsdatum")
         .and_then(serde_json::Value::as_str);
-    let event = |ce_type: &'static str, is_malo: bool| {
-        crate::events::markt_event(
-            tenant,
-            ce_type,
-            object_id.to_owned(),
-            serde_json::json!({
-                "object_id": object_id,
-                "objekt":    objekt,
-                "pid":       pid,
-                "patch":     patch_val,
-            }),
-            MarketExtensions {
-                marktmaloid: is_malo.then(|| object_id.to_owned()),
-                makopid: Some(pid),
-                ..Default::default()
-            },
-        )
+    let event = |is_malo: bool| {
+        use crate::events::records::{MaloMasterDataChanged, MasterDataChanged};
+        use mako_markt::error::MdmError;
+
+        let patch =
+            serde_json::from_value(patch_val.clone()).map_err(|e| MdmError::Unprocessable {
+                reason: format!("invalid {objekt} change: {e}"),
+            })?;
+        let data = MasterDataChanged {
+            object_id,
+            objekt,
+            pid,
+            patch,
+        };
+        let extensions = MarketExtensions {
+            marktmaloid: is_malo.then(|| object_id.to_owned()),
+            makopid: Some(pid),
+            ..Default::default()
+        };
+        if is_malo {
+            crate::events::typed_market_event(
+                tenant,
+                object_id,
+                &MaloMasterDataChanged(data),
+                extensions,
+            )
+        } else {
+            crate::events::typed_market_event(tenant, object_id, &data, extensions)
+        }
+        .map_err(|e| MdmError::Internal(e.to_string()))
     };
     let changed = |applied: bool, what: &str| {
         if !applied {
@@ -1372,7 +1467,7 @@ async fn apply_object_stammdaten(
                     "MaLo",
                 )
             {
-                out.push(event(mako_events::markt::MALO_STAMMDATEN_GEAENDERT, true));
+                out.push(event(true)?);
             }
         }
         "MESSLOKATION" => {
@@ -1401,7 +1496,7 @@ async fn apply_object_stammdaten(
                     },
                 )
                 .await?;
-                out.push(event(mako_events::markt::STAMMDATEN_GEAENDERT, false));
+                out.push(event(false)?);
             }
             // Defensive typed-column patch (Netzebene/Regelzone are not carried by
             // the MeLo Änderungsmeldung today, so this is a rarely-firing no-op).
@@ -1413,7 +1508,7 @@ async fn apply_object_stammdaten(
                     "MeLo",
                 )
             {
-                out.push(event(mako_events::markt::STAMMDATEN_GEAENDERT, false));
+                out.push(event(false)?);
             }
         }
         "NETZLOKATION" => {
@@ -1425,7 +1520,7 @@ async fn apply_object_stammdaten(
                     "NeLo",
                 )
             {
-                out.push(event(mako_events::markt::STAMMDATEN_GEAENDERT, false));
+                out.push(event(false)?);
             }
         }
         "TRANCHE" => {
@@ -1438,7 +1533,7 @@ async fn apply_object_stammdaten(
                     "Tranche",
                 )
             {
-                out.push(event(mako_events::markt::STAMMDATEN_GEAENDERT, false));
+                out.push(event(false)?);
             }
         }
         "TECHNISCHE_RESSOURCE" => {
@@ -1453,7 +1548,7 @@ async fn apply_object_stammdaten(
                     "TR",
                 )
             {
-                out.push(event(mako_events::markt::STAMMDATEN_GEAENDERT, false));
+                out.push(event(false)?);
             }
         }
         "STEUERBARE_RESSOURCE" => {
@@ -1468,7 +1563,7 @@ async fn apply_object_stammdaten(
                     "SR",
                 )
             {
-                out.push(event(mako_events::markt::STAMMDATEN_GEAENDERT, false));
+                out.push(event(false)?);
             }
         }
         // MeLo standorteigenschaften deep attributes still travel in
@@ -1486,6 +1581,52 @@ async fn apply_object_stammdaten(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_supply_withdrawal_requires_the_signed_original_supplier_process() {
+        let mut event = serde_json::from_value(serde_json::json!({
+            "id": "delivery", "source": "/makod", "specversion": "1.0",
+            "type": mako_events::mako::PROCESS_COMPLETED, "time": "2026-03-31T22:30:00Z",
+            "subject": uuid::Uuid::new_v4(), "makoworkflow":"geli-gas-lf-anmeldung", "makopid":44023,
+            "data":{"pid":44023,"accepted":true,"outcome":"cancelled","antwortcode":"E15","codeliste":"G_0004"}
+        })).unwrap();
+        assert!(super::withdrawal_identity(&event, false).is_err());
+        assert!(super::withdrawal_identity(&event, true).is_ok());
+        event.extensions.makoworkflow = Some("geli-gas-stornierung".into());
+        assert!(super::withdrawal_identity(&event, true).is_err());
+        event.extensions.makoworkflow = Some("geli-gas-supplier-change".into());
+        assert!(super::withdrawal_identity(&event, true).is_ok());
+        event.data["antwortcode"] = "ZE1".into();
+        assert!(super::withdrawal_identity(&event, true).is_err());
+        event.data["antwortcode"] = "E15".into();
+        event.subject = None;
+        assert!(super::withdrawal_identity(&event, true).is_err());
+    }
+
+    #[test]
+    fn reqote_forwarding_binds_the_original_tenant_and_request_workflow() {
+        use super::{InboundMakoEvent, verify_request_receipt};
+        let tenant = "stadtwerke-musterstadt";
+        let document = serde_json::json!({
+            "specversion":"1.0", "id":"req-1", "subject":uuid::Uuid::new_v4(),
+            "type":mako_events::mako::PROCESS_INITIATED, "time":"2026-10-12T08:00:00Z",
+            "source":mako_service::source("makod", &mako_engine::ids::TenantId::from_tenant(tenant).to_string()),
+            "makopid":35002, "makoworkflow":mako_wim::PREISANFRAGE_WORKFLOW_NAME, "data":{"pid":35002}
+        });
+        let receipt = |v| serde_json::from_value::<InboundMakoEvent>(v).unwrap();
+        let event = receipt(document.clone());
+        assert!(verify_request_receipt(&event, true, tenant).is_ok());
+        assert!(verify_request_receipt(&event, false, tenant).is_err());
+        assert!(verify_request_receipt(&event, true, "another-operator").is_err());
+        for (field, value) in [
+            ("makopid", serde_json::json!(35003)),
+            ("makoworkflow", "gpke-supplier-change".into()),
+        ] {
+            let mut changed = document.clone();
+            changed[field] = value;
+            assert!(verify_request_receipt(&receipt(changed), true, tenant).is_err());
+        }
+    }
+
     #[test]
     fn invoice_fanout_requires_verified_upstream_identity() {
         let mut event: super::InboundMakoEvent = serde_json::from_value(serde_json::json!({

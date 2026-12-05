@@ -6,8 +6,7 @@
 - Governed by **BK7-24-01-008** (GaBi Gas 2.1, Bundesnetzagentur).
 - Scope: `GaBiGasModule` registers five workflows — `gabi-gas-invoic`
   (INVOIC **31010** Kapazitätsrechnung NB → KN — INVOIC AHB 1.0b Kap. 3.1.4, **31007**/**31008**
-  aggregierte MMM-Rechnung Gas NB → MGV, REMADV **33001** Zahlungsavis and
-  COMDIS **29001** Ablehnung REMADV), `gabi-gas-mmma` (the GNB's ORDERS
+  aggregierte MMM-Rechnung Gas NB → MGV, with outgoing payment advice), `gabi-gas-mmma` (the GNB's ORDERS
   **17110** and the MSCONS **13013** marktlokationsscharfe Allokationsliste Gas
   NB → LF), and the three DVGW
   carriers `gabi-gas-allocation` (ALOCAT, PIDs 70001–70023),

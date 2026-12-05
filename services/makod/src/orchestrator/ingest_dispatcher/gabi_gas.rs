@@ -7,7 +7,7 @@ use super::*;
 
 impl EdifactIngestDispatcher {
     /// Dispatch arms for the GaBi Gas workflows that carry **BDEW** messages:
-    /// `gabi-gas-invoic` (INVOIC/REMADV/COMDIS) and `gabi-gas-mmma` (MSCONS).
+    /// `gabi-gas-invoic` (INVOIC) and `gabi-gas-mmma` (MSCONS).
     ///
     /// The DVGW transport workflows take a different message family and live in
     /// [`dispatch_gabi_gas_dvgw`](Self::dispatch_gabi_gas_dvgw).
@@ -24,8 +24,6 @@ impl EdifactIngestDispatcher {
         match workflow_name {
             // ── GaBi Gas INVOIC billing (PIDs 31010, 31007, 31008) ───────────
             // PIDs 31010/31007/31008: inbound INVOIC (payer receives) — spawn.
-            // PID 33001 (REMADV): payment confirmation from payer — resume.
-            // PID 29001 (COMDIS): payment rejection by invoicer — resume.
             //
             // Regulatory basis: BK7-24-01-008 (GaBi Gas 2.1).
             // Settlement window: the Zahlungsziel the invoice states
@@ -34,42 +32,30 @@ impl EdifactIngestDispatcher {
             "gabi-gas-invoic" => match pid {
                 31010 | 31007 | 31008 => {
                     let cmd = adapters::gabi_gas_invoic_registry().dispatch(raw, &fv)?;
-                    let invoice_ref =
-                        rechnungsempfaenger_key(&extract_invoice_ref_from_invoic(msg));
+                    let (key, document_lookup) = inbound_invoice_keys(msg);
                     let due_at = zahlungsziel_due(msg, pid)?;
-                    self.spawn_or_resume_guarded::<GaBiGasInvoicWorkflow>(
+                    self.spawn_or_resume_keyed::<GaBiGasInvoicWorkflow>(
                         inbound,
-                        &invoice_ref,
+                        &key,
                         "gabi-gas-invoic",
                         cmd,
                         &fv,
                         &[(mako_gabi_gas::INVOIC_SETTLEMENT_WINDOW_LABEL, due_at)],
-                        occupied_by_own_reference,
+                        &[&document_lookup],
+                        Some(occupied_by_own_reference),
                     )
                     .await
                 }
-                29001 => {
-                    // COMDIS — invoicer rejects payer's REMADV.
-                    let cmd = adapters::gabi_gas_comdis_registry().dispatch(raw, &fv)?;
-                    let invoice_ref =
-                        rechnungsempfaenger_key(&extract_invoice_ref_from_comdis(msg));
-                    self.resume_by_key::<GaBiGasInvoicWorkflow>(
-                        inbound,
-                        &invoice_ref,
-                        "gabi-gas-invoic",
-                        cmd,
-                    )
-                    .await
-                }
+                29001 => Ok(IngestOutcome::Skipped {
+                    workflow_name: "gabi-gas-invoic",
+                    reason: NO_INVOICE_CORRECTNESS_ROUND,
+                }),
                 _ => Ok(IngestOutcome::Skipped {
                     workflow_name: "gabi-gas-invoic",
                     reason: "pid_not_in_dispatch_table",
                 }),
             },
             // ── GaBi Gas MMMA — ORDERS 17110 (GNB) and MSCONS 13013 (LF) ─────
-            // PID 13013: NB delivers Gas MMM Allokationsliste to LF — resume the
-            // GpkeAllokationslisteWorkflow process spawned when LF sent ORDERS
-            // 17110, on the same resume path as PID 13014.
             "gabi-gas-mmma" => match pid {
                 // ORDERS 17110 — the LF's Anforderung reaches the GNB. One
                 // process per Anforderung, keyed on its `BGM` DE 1004, which
@@ -84,6 +70,7 @@ impl EdifactIngestDispatcher {
                     };
                     let key = mako_gabi_gas::mmma::anforderung_key(
                         anforderung.lf.as_str(),
+                        anforderung.nb.as_str(),
                         &anforderung.dokumentennummer,
                     );
                     self.spawn_or_resume_keyed::<mako_gabi_gas::GaBiGasMmmaWorkflow>(
@@ -94,17 +81,32 @@ impl EdifactIngestDispatcher {
                         &fv,
                         &[],
                         &[],
-                        Some(|s: &mako_gabi_gas::MmmaState| !s.is_terminal()),
+                        Some(occupied_by_own_reference),
                     )
                     .await
                 }
                 13013 => {
                     let cmd =
                         adapters::gpke_allokationsliste_mscons_registry().dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
+                    // MSCONS AHB 3.2 ch. 10.3, p. 127 [526]. One subscription can cover many MaLos.
+                    let Some((nb, lf)) = adapters::message_parties(msg) else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: "gpke-allokationsliste",
+                            reason: "no_correlation_key",
+                        });
+                    };
+                    let Some(document) =
+                        crate::orchestrator::market_reference::header_order_reference(msg, "AGI")
+                    else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: "gpke-allokationsliste",
+                            reason: "no_correlation_key",
+                        });
+                    };
+                    let key = mako_gabi_gas::mmma::anforderung_key(lf, nb, document);
                     self.resume_by_key::<GpkeAllokationslisteWorkflow>(
                         inbound,
-                        malo_id.as_str(),
+                        &key,
                         "gpke-allokationsliste",
                         cmd,
                     )
@@ -209,6 +211,35 @@ impl EdifactIngestDispatcher {
                 }
 
                 let cmd = adapters::gabi_gas_nomination_registry().dispatch(raw, &fv)?;
+                if let NominationCommand::ReceiveNomint {
+                    forwarded: Some(original),
+                    sender_eic,
+                    receiver_eic,
+                    nomination_ref,
+                    ..
+                } = &cmd
+                {
+                    let key = serde_json::to_string(&(
+                        "gabi-forward",
+                        sender_eic,
+                        receiver_eic,
+                        nomination_ref.as_str(),
+                        original.nomination_ref.as_str(),
+                    ))
+                    .expect("strings serialize");
+                    return self
+                        .spawn_or_resume_keyed::<GaBiGasNominationWorkflow>(
+                            inbound,
+                            &key,
+                            "gabi-gas-nomination",
+                            cmd,
+                            &fv,
+                            &[],
+                            &[],
+                            Some(occupied_by_own_reference),
+                        )
+                        .await;
+                }
                 let due_at = match &cmd {
                     NominationCommand::SendNomination { gas_day, .. }
                     | NominationCommand::ReceiveNomint { gas_day, .. }
@@ -230,6 +261,24 @@ impl EdifactIngestDispatcher {
                 // process a `ReceiveNomres` it rejects from `New`, so an orphan
                 // answer is skipped — as every other family treats one.
                 if mako_gabi_gas::nomination::NOMRES_PIDS.contains(&pid) {
+                    let NominationCommand::ReceiveNomres {
+                        sender,
+                        receiver,
+                        gas_day,
+                        positions,
+                        ..
+                    } = &cmd
+                    else {
+                        unreachable!("the nominal response adapter returns ReceiveNomres")
+                    };
+                    let key = mako_gabi_gas::nomination::nomination_reply_key(
+                        mako_gabi_gas::nomination::NominationRichtung::Gesendet,
+                        receiver,
+                        sender,
+                        pid,
+                        *gas_day,
+                        positions,
+                    );
                     return self
                         .resume_by_key::<GaBiGasNominationWorkflow>(
                             inbound,
@@ -239,14 +288,37 @@ impl EdifactIngestDispatcher {
                         )
                         .await;
                 }
-                self.spawn_or_resume_guarded::<GaBiGasNominationWorkflow>(
+                let NominationCommand::ReceiveNomint {
+                    sender_eic,
+                    receiver_eic,
+                    gas_day,
+                    positions,
+                    ..
+                } = &cmd
+                else {
+                    unreachable!("the nomination adapter returns ReceiveNomint")
+                };
+                let response =
+                    mako_gabi_gas::nomination::confirmation_pid(pid).ok_or_else(|| {
+                        EngineError::Deserialization("no deciding NOMRES for this request".into())
+                    })?;
+                let key = mako_gabi_gas::nomination::nomination_reply_key(
+                    mako_gabi_gas::nomination::NominationRichtung::Empfangen,
+                    sender_eic,
+                    receiver_eic,
+                    response,
+                    *gas_day,
+                    positions,
+                );
+                self.spawn_or_resume_keyed::<GaBiGasNominationWorkflow>(
                     inbound,
                     &key,
                     "gabi-gas-nomination",
                     cmd,
                     &fv,
                     &deadlines,
-                    |s| !s.is_terminal(),
+                    &[],
+                    Some(occupied_by_own_reference),
                 )
                 .await
             }
@@ -265,6 +337,18 @@ impl EdifactIngestDispatcher {
                     return Ok(IngestOutcome::Skipped {
                         workflow_name: "gabi-gas-allocation",
                         reason: "pid_not_in_dispatch_table",
+                    });
+                }
+                // ALOCAT 5.11a ch. 3.3 p. 26 assigns these six PIDs to an existing
+                // Clearingfall. The operator opens it outside the engine.
+                if msg
+                    .pruefidentifikator
+                    .and_then(dvgw_edi::Zuordnung::for_pid)
+                    .is_some_and(dvgw_edi::Zuordnung::assigns_to_geschaeftsvorfall)
+                {
+                    return Ok(IngestOutcome::Skipped {
+                        workflow_name: "gabi-gas-allocation",
+                        reason: "clearing_case_evidence_required",
                     });
                 }
                 let cmd = adapters::gabi_gas_allocation_registry().dispatch(raw, &fv)?;

@@ -208,6 +208,11 @@ pub fn gpke_konfiguration_auftrag_registry()
             Ok(KonfigurationAenderungCommand::ReceiveAuftrag {
                 pid,
                 auftrag: EingangAuftrag {
+                    backend_values: matches!(pid.as_u32(), 17130 | 17131)
+                        && msg
+                            .segments()
+                            .iter()
+                            .any(|s| s.tag == "LIN" && s.component_str(1, 0) == Some("Z67")),
                     assigned_supplier: if pid.as_u32() == 17_134 && kopf.bgm == "Z92" {
                         assigned_supplier(o, &kopf.lokation)
                     } else {

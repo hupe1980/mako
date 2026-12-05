@@ -11,6 +11,117 @@ use mako_gpke::{GpkeBeendigungZuordnungWorkflow, GpkeEogWorkflow};
 // Each is a named `fn` item (not a closure) so it satisfies the `for<'a> fn(...)`
 // bound of `DispatchFn` and can be stored in a `static CommandDescriptor`.
 
+pub(super) fn cmd_issue_quality_original<'a>(
+    state: &'a CommandsApiState,
+    payload: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    Box::pin(issue_quality_original(state, payload))
+}
+
+async fn issue_quality_original(
+    state: &CommandsApiState,
+    payload: &serde_json::Value,
+) -> Result<DispatchOutcome, DispatchError> {
+    use mako_gpke::{abrechnungsdaten as billing_data, anfrage_bestellung as order_data};
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        message: String,
+    }
+    let body: Request = serde_json::from_value(payload.clone())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let (msg, pid) = super::reviewed_message(
+        &body.message,
+        edi_energy::MessageType::Utilmd,
+        edi_energy::ReleaseTrack::Strom,
+    )?;
+    let invalid = |s: &str| DispatchError::InvalidPayload(s.to_owned());
+    let reply = billing_data::reply_to(pid.as_u32())
+        .ok_or_else(|| invalid("unsupported billing-data or individual-order original"))?;
+    let edi_energy::AnyMessage::Utilmd(u) = &msg else {
+        return Err(invalid("expected UTILMD"));
+    };
+    let [tx] = u.transactions() else {
+        return Err(invalid("expected one UTILMD transaction"));
+    };
+    if tx.ide.qualifier != "24" {
+        return Err(invalid("expected one SG4 IDE+24"));
+    }
+    let transaction = tx
+        .vorgangsnummer()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| invalid("missing original IDE"))?;
+    let (sender, receiver) = crate::adapters::message_parties(&msg)
+        .ok_or_else(|| invalid("missing or ambiguous parties"))?;
+    let individual = pid.as_u32() == 55553;
+    let role = if individual { "MSB" } else { "NB" };
+    let acts_as_issuer = ROLLE
+        .try_with(|effective| effective.as_ref() == role)
+        .unwrap_or_else(|_| state.configured_marktrollen.as_slice() == [role]);
+    if !acts_as_issuer
+        || super::geschaeftsdatenanfrage::issuing_party(state, &[role], None)? != sender
+        || u.bgm().is_none_or(|b| b.document_code != "E03")
+    {
+        return Err(invalid(
+            "the E03 message must identify the configured issuer",
+        ));
+    }
+    let original = Box::new(mako_engine::payload::CompleteUtilmdPayload {
+        pid: pid.as_u32(),
+        sender: sender.into(),
+        receiver: receiver.into(),
+        vorgangsnummer: transaction.into(),
+        nachricht: body.message,
+    });
+    let key = mako_gpke::utilmd_transaction_key(reply, sender, receiver, transaction);
+    let name = if individual {
+        order_data::WORKFLOW_NAME
+    } else {
+        billing_data::WORKFLOW_NAME
+    };
+    let lock = crate::ingest_dispatcher::business_key_locks();
+    let _guard = lock.acquire(&key).await;
+    match find_identity(state, &key, name).await {
+        Ok(id) => {
+            return Err(DispatchError::DuplicateProcess {
+                process_id: id.process_id,
+                malo_id: key,
+            });
+        }
+        Err(DispatchError::ProcessNotFound { .. }) => {}
+        Err(error) => return Err(error),
+    }
+    let wf = WorkflowId::new(name, latest_format_version());
+    let id = if individual {
+        let confirmation = super::super::market_reference::individual_order_key(u, &key)
+            .ok_or_else(|| {
+                invalid("55553 requires the confirmation document and transaction in SG6 Z42/Z43")
+            })?;
+        spawn_process::<order_data::GpkeAnfrageBestellungWorkflow>(
+            &state.store,
+            state.tenant_id,
+            wf,
+            order_data::AnfrageBestellungCommand::Issue(original),
+            &[],
+            &[&key, &confirmation],
+        )
+        .await?
+    } else {
+        spawn_process::<billing_data::GpkeAbrechnungsdatenWorkflow>(
+            &state.store,
+            state.tenant_id,
+            wf,
+            billing_data::AbrechnungsdatenCommand::Issue(original),
+            &[],
+            &[&key],
+        )
+        .await?
+    };
+    Ok(DispatchOutcome::Spawned { process_id: id })
+}
+
 pub(super) fn cmd_gpke_lieferbeginn_anmelden<'a>(
     s: &'a CommandsApiState,
     p: &'a serde_json::Value,
@@ -258,14 +369,18 @@ pub(super) fn cmd_gpke_abrechnung_annehmen<'a>(
         // we can route to the correct billing process.
         let invoice_ref = extract_invoice_ref(p)?;
         let message_ref = remadv_message_ref(p);
-        dispatch_to_process::<GpkeAbrechnungWorkflow, _>(
+        let identity = decision_identity(
             s,
             &crate::ingest_dispatcher::rechnungsempfaenger_key(&invoice_ref),
             "gpke-abrechnung",
-            || InvoicCommand::SettleInvoice {
-                message_ref: message_ref.clone(),
-            },
+            p,
         )
+        .await?;
+        dispatch_to_identity::<GpkeAbrechnungWorkflow, _>(s, identity, &[], || {
+            InvoicCommand::SettleInvoice {
+                message_ref: message_ref.clone(),
+            }
+        })
         .await
     })
 }
@@ -285,16 +400,20 @@ pub(super) fn cmd_gpke_abrechnung_ablehnen<'a>(
             .to_owned();
         let message_ref = remadv_message_ref(p);
         let antwort = remadv_antwort(p);
-        dispatch_to_process::<GpkeAbrechnungWorkflow, _>(
+        let identity = decision_identity(
             s,
             &crate::ingest_dispatcher::rechnungsempfaenger_key(&invoice_ref),
             "gpke-abrechnung",
-            || InvoicCommand::DisputeInvoice {
+            p,
+        )
+        .await?;
+        dispatch_to_identity::<GpkeAbrechnungWorkflow, _>(s, identity, &[], || {
+            InvoicCommand::DisputeInvoice {
                 message_ref: message_ref.clone(),
                 reason: reason.clone(),
                 antwort: antwort.clone(),
-            },
-        )
+            }
+        })
         .await
     })
 }
@@ -434,9 +553,14 @@ pub(super) async fn dispatch_lf_anmeldung(
     // ── Build typed domain command ────────────────────────────────────────────
     let pid = Pruefidentifikator::new(pid_code).map_err(DispatchError::InvalidPayload)?;
 
+    let sender = state.own_mp_id(&["LF"], "")?;
+    let vorgangsnummer = super::vorgangsnummer::neu("T");
+    let reply_key =
+        mako_gpke::utilmd_transaction_key(pid_code, &sender, receiver.as_str(), &vorgangsnummer);
     let domain_cmd = LfAnmeldungCommand::InitiateAnmeldung {
+        vorgangsnummer,
         pid,
-        sender: MarktpartnerCode::new(state.own_mp_id(&["LF"], "")?),
+        sender: MarktpartnerCode::new(sender),
         receiver,
         location_id: malo_id.clone(),
         process_date,
@@ -548,7 +672,7 @@ pub(super) async fn dispatch_lf_anmeldung(
             mako_gpke::lf_anmeldung::NB_RESPONSE_WINDOW_LABEL,
             window.deadline,
         )],
-        &[malo_id.as_str()],
+        &[malo_id.as_str(), &reply_key],
     )
     .await?;
 
@@ -946,8 +1070,7 @@ async fn dispatch_gpke_beendigung_zuordnung_antwort(
         ));
     }
     let key = mako_gpke::beendigung_zuordnung::lfa_key(malo_id.as_str());
-    let identity =
-        supplier_decision_identity(state, &key, "gpke-beendigung-zuordnung", payload).await?;
+    let identity = decision_identity(state, &key, "gpke-beendigung-zuordnung", payload).await?;
     dispatch_to_identity::<GpkeBeendigungZuordnungWorkflow, _>(state, identity, &[], move || {
         mako_gpke::BeendigungZuordnungCommand::SendAntwort { antwort }
     })
@@ -963,7 +1086,7 @@ pub(super) async fn dispatch_gpke_zuordnung_lf_antwort(
 ) -> Result<DispatchOutcome, DispatchError> {
     let lfn = state.own_mp_id(&["LF"], "")?;
     let malo = extract_malo_id(payload)?;
-    let identity = supplier_decision_identity(
+    let identity = decision_identity(
         state,
         malo.as_str(),
         mako_gpke::ankuendigung_zuordnung_lf::WORKFLOW_NAME,
@@ -1057,8 +1180,7 @@ pub(super) async fn dispatch_supplier_change_antwort(
     }
 
     let identity =
-        supplier_decision_identity(state, malo_id.as_str(), "gpke-supplier-change", payload)
-            .await?;
+        decision_identity(state, malo_id.as_str(), "gpke-supplier-change", payload).await?;
     let proposed = payload
         .get("lfa_lieferende")
         .map(|v| {
@@ -1498,7 +1620,7 @@ pub(super) async fn dispatch_neuanlage_antwort(
 /// `[165]`, S. 97, 112). The NB's answer — 55602 / 55604 to a 55600, 55603 /
 /// 55605 to a 55601 — restates the Anmeldung's `SG4 IDE+24` in `SG6 RFF+TN`,
 /// so the process is indexed under that Vorgangsnummer
-/// ([`mako_gpke::neuanlage_vorgang_key`]) and, where it is known, under the
+/// ([`mako_gpke::utilmd_transaction_key`]) and, where it is known, under the
 /// Marktlokation. The Anmeldung is rendered and held against its profile
 /// before anything is written; its answer window is the one
 /// `mako_fristen::antwort` publishes for the PID — 00:00 Uhr des 61. WT nach
@@ -1554,12 +1676,19 @@ pub(super) async fn dispatch_lf_neuanlage(
         ))
     })?;
     let vorgangsnummer = super::vorgangsnummer::neu("");
-    let vorgang_key = mako_gpke::neuanlage_vorgang_key(&vorgangsnummer);
+    let sender = MarktpartnerCode::new(state.own_mp_id(&["LF"], "")?);
+    let receiver = MarktpartnerCode::new(nb.to_string());
+    let vorgang_key = mako_gpke::utilmd_transaction_key(
+        body.pid,
+        sender.as_str(),
+        receiver.as_str(),
+        &vorgangsnummer,
+    );
     let domain_cmd =
         LfAnmeldungCommand::InitiateNeuanlage(Box::new(mako_gpke::NeuanlageAnmeldung {
             pid,
-            sender: MarktpartnerCode::new(state.own_mp_id(&["LF"], "")?),
-            receiver: MarktpartnerCode::new(nb.to_string()),
+            sender,
+            receiver,
             marktlokation: marktlokation.clone(),
             process_date: body.vertragsbeginn.clone(),
             vorgangsnummer,
@@ -2563,10 +2692,11 @@ pub(super) async fn dispatch_gpke_eog_anmelden(
     // `SG4 IDE+24` must be unique per outbound Vorgang, and the E/G's answer
     // names it in `SG6 RFF+TN` — the only key that answer carries.
     let vorgangsnummer = super::vorgangsnummer::neu("");
-    let vorgang_key = mako_gpke::eog_nb_vorgang_key(&vorgangsnummer);
+    let nb = state.own_mp_id(&["NB"], "")?;
+    let vorgang_key = mako_gpke::eog_nb_vorgang_key(&nb, &body.gv_mp_id, &vorgangsnummer);
     let domain_cmd = mako_gpke::EogCommand::Anmelden {
         pid,
-        sender: MarktpartnerCode::new(state.own_mp_id(&["NB"], "")?),
+        sender: MarktpartnerCode::new(nb),
         receiver: MarktpartnerCode::new(body.gv_mp_id),
         location_id: malo_id.clone(),
         process_date: body.process_date,

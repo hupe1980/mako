@@ -38,30 +38,25 @@ async fn emit_and_commit(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     tenant: &str,
     subject: String,
-    data: serde_json::Value,
+    data: crate::events::records::GridAccessUpdated,
 ) -> Result<(), sqlx::Error> {
-    let evt = crate::events::markt_event(
-        tenant,
-        mako_events::markt::NETZZUGANG_ANTRAG_UPDATED,
-        subject,
-        data,
-        Default::default(),
-    );
+    let evt = crate::events::typed_market_event(tenant, subject, &data, Default::default())
+        .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
     crate::outbox::enqueue(&mut tx, &evt).await?;
     tx.commit().await
 }
 
-fn antrag_event(rec: &NetzzugangAntrag, version: i64) -> serde_json::Value {
-    serde_json::json!({
-        "antrag_id": rec.id,
-        "antrag_typ": rec.antrag_typ,
-        "aktion": rec.aktion,
-        "netzanschluss_id": rec.netzanschluss_id,
-        "nb_mp_id": rec.nb_mp_id,
-        "status": rec.status,
-        "platform_ref": rec.platform_ref,
-        "version": version,
-    })
+fn antrag_event(rec: &NetzzugangAntrag, version: i64) -> crate::events::records::GridAccessUpdated {
+    crate::events::records::GridAccessUpdated {
+        antrag_id: rec.id.to_string(),
+        antrag_typ: rec.antrag_typ,
+        aktion: rec.aktion,
+        netzanschluss_id: rec.netzanschluss_id.clone(),
+        nb_mp_id: rec.nb_mp_id.clone(),
+        status: rec.status,
+        platform_ref: rec.platform_ref.clone(),
+        version,
+    }
 }
 
 /// `PUT /api/v1/netzzugang/antraege` — upsert a request (makod adapter).

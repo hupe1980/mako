@@ -22,7 +22,7 @@
 //!
 //! `accountingd` pays in euro cent; a settlement is computed to 10⁻⁵ EUR. The
 //! cent amount paid for a plant and month must equal one of the month's
-//! receipts, rounded kaufmännisch (DIN 1333) to the cent — at most half a cent
+//! receipt totals including any document VAT, rounded kaufmännisch (DIN 1333) — at most half a cent
 //! apart. Anything else is a payment the receipts do not explain and refuses
 //! the month.
 //!
@@ -32,8 +32,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use billing::Amount;
+use billing::Rounding::HalfAwayFromZero;
 use eeg_billing::enfg::{EnfgPosten, EnfgZuordnung, SettlementModel, zuordnung};
-use eeg_billing::round_money;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +56,9 @@ pub enum Quelle {
     /// Abschläge sind … auszugleichen oder zu erstatten" — so the month's
     /// ledger nets them under the head they repay.
     Rueckzahlung,
+    /// VAT in an issued self-billing document, excluded from statutory support (§ 23 Abs. 2 EEG).
+    #[serde(skip_deserializing)]
+    BelegUmsatzsteuer,
 }
 
 impl Quelle {
@@ -66,6 +69,7 @@ impl Quelle {
             Self::Auszahlung => "AUSZAHLUNG",
             Self::Aufrechnung => "AUFRECHNUNG",
             Self::Rueckzahlung => "RUECKZAHLUNG",
+            Self::BelegUmsatzsteuer => "BELEG_UMSATZSTEUER",
         }
     }
 }
@@ -108,6 +112,8 @@ pub struct Zahlungen {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Beleg {
     pub receipt_id: uuid::Uuid,
+    pub sequence: i64,
+    pub vat_eur: Decimal,
     pub settlement_model: String,
     pub settlement_eur: Decimal,
     /// The receipt's § 50 EEG positions (Flexibilitätsprämie, -zuschlag),
@@ -208,13 +214,18 @@ pub fn abgleich<'a>(
     belege
         .iter()
         .rev()
-        .find(|b| round_money(b.settlement_eur, 2) == paid)
+        .find(|b| HalfAwayFromZero.round(b.settlement_eur, 2) + b.vat_eur == paid)
         .ok_or_else(|| EnfgFehler::Abweichung {
             tr_id: tr_id.to_owned(),
             paid_ct,
             belege: belege
                 .iter()
-                .map(|b| (b.receipt_id, b.settlement_eur))
+                .map(|b| {
+                    (
+                        b.receipt_id,
+                        HalfAwayFromZero.round(b.settlement_eur, 2) + b.vat_eur,
+                    )
+                })
                 .collect(),
         })
 }
@@ -278,6 +289,38 @@ pub fn monatsposten(
         let model = SettlementModel::from_token(&beleg.settlement_model)
             .ok_or_else(|| kein_posten("not a settlement model".to_owned()))?;
         let zu = zuordnung(model).map_err(|e| kein_posten(e.grund.to_owned()))?;
+        // The bank settles the document gross. EEG § 23 Abs. 2 excludes VAT from the
+        // statutory amount. Receipt sequence makes a VAT correction replayable independently of cash.
+        let mut previous_vat = Decimal::ZERO;
+        for receipt in anlagen[tr_id]
+            .belege
+            .iter()
+            .take_while(|r| r.sequence <= beleg.sequence)
+        {
+            let vat_adjustment = previous_vat - receipt.vat_eur;
+            previous_vat = receipt.vat_eur;
+            if !vat_adjustment.is_zero() {
+                let EnfgZuordnung::Ein(head) = zu else {
+                    return Err(EnfgFehler::Unteilbar {
+                        tr_id: tr_id.to_owned(),
+                        grund: "VAT is not assigned to a single support component".to_owned(),
+                    });
+                };
+                posten.push(Posten {
+                    tr_id: tr_id.to_owned(),
+                    posten: head,
+                    quelle: Quelle::BelegUmsatzsteuer,
+                    quelle_id: format!("{}:{}", receipt.receipt_id, receipt.sequence),
+                    receipt_id: receipt.receipt_id,
+                    betrag: Betrag::from_decimal(vat_adjustment).map_err(|e| {
+                        EnfgFehler::Unteilbar {
+                            tr_id: tr_id.to_owned(),
+                            grund: e.to_string(),
+                        }
+                    })?,
+                });
+            }
+        }
         for z in zs {
             let betrag = cent(z.amount_ct).ok_or_else(|| EnfgFehler::Unteilbar {
                 tr_id: tr_id.to_owned(),
@@ -463,11 +506,20 @@ pub async fn anlagen_im_monat<S: Stammdaten>(
         );
     }
     for r in sqlx::query(
-        "SELECT id, tr_id, settlement_model, settlement_eur, positions_json
+        "SELECT id, tr_id, settlement_model, settlement_eur, positions_json, ketten_folge,
+                COALESCE((rechnung_json #>> '{gesamtsteuer,wert}')::numeric, 0) AS vat_eur
            FROM settlement_receipts
           WHERE tenant = $1 AND billing_year = $2 AND billing_month = $3
+            AND tr_id = ANY($4) AND status = ANY($5) AND settlement_eur IS NOT NULL AND payout_hold_reason IS NULL
+          UNION
+         SELECT original_id, tr_id, settlement_data->>'settlement_model', settlement_eur,
+                settlement_data->'positions_json', (settlement_data->>'ketten_folge')::bigint,
+                COALESCE((settlement_data #>> '{rechnung_json,gesamtsteuer,wert}')::numeric, 0)
+           FROM settlement_receipt_history
+          WHERE tenant = $1 AND billing_year = $2 AND billing_month = $3
             AND tr_id = ANY($4) AND status = ANY($5) AND settlement_eur IS NOT NULL
-          ORDER BY settled_at",
+            AND settlement_data->>'payout_hold_reason' IS NULL
+          ORDER BY tr_id, ketten_folge",
     )
     .bind(tenant)
     .bind(year)
@@ -486,6 +538,8 @@ pub async fn anlagen_im_monat<S: Stammdaten>(
         if let Some(a) = out.get_mut(&tr_id) {
             a.belege.push(Beleg {
                 receipt_id: r.get("id"),
+                sequence: r.get("ketten_folge"),
+                vat_eur: r.get("vat_eur"),
                 settlement_model: r.get("settlement_model"),
                 settlement_eur: r.get("settlement_eur"),
                 sect50_eur: sect50_summe(positions.as_ref()),
@@ -979,6 +1033,8 @@ mod tests {
     fn beleg(model: &str, eur: Decimal) -> Beleg {
         Beleg {
             receipt_id: uuid::Uuid::new_v4(),
+            sequence: 1,
+            vat_eur: Decimal::ZERO,
             settlement_model: model.to_owned(),
             settlement_eur: eur,
             sect50_eur: Some(Decimal::ZERO),

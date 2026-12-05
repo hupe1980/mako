@@ -305,7 +305,7 @@ impl MpIdRegistry {
     /// `party[i]` path — all of them, not the first.
     #[must_use]
     pub fn pruefe(parties: &[PartyConfig]) -> Vec<mako_service::Befund> {
-        use mako_service::befund::{Befund, Bereich};
+        use mako_service::findings::{Befund, Bereich};
         let ident = |pfad: String, text: String| {
             Befund::blockiert(pfad, text).bereich(Bereich::Identitaeten)
         };
@@ -865,7 +865,8 @@ impl MpIdRegistry {
             17102 | 17113 => self.mp_id_for_role_or_sole("LF"),
 
             // ── Allokationsliste Gas (LF → NB) ──────────────────────────────
-            17110 | 17114 => self.mp_id_for_role_or_sole("LF"),
+            17110 => self.mp_id_for_role_or_sole("LFG"),
+            17114 => self.mp_id_for_role_or_sole("NB"),
 
             // ── GPKE Konfigurationsänderung (LF → NB/MSB, Teil 3) ──────────
             17120..=17133 => self.mp_id_for_role_or_sole("LF"),
@@ -1611,6 +1612,7 @@ mod orders_sender_coverage {
     /// in the fixture above.
     const NB_SENT: &[u32] = &[
         17002, 17004, 17005, 17006, 17007, 17008, 17011,
+        17114, // Anforderung der bilanzierten Menge, NB → ÜNB
         17116, // Entsperrung / MSB-Beauftragung
         17134, 17135, // GPKE Konfigurationseinrichtung
         17205, 17206, // MaBiS NB → BIKO / ÜNB

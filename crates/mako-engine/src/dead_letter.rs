@@ -351,8 +351,6 @@ pub enum DeadLetterReason {
         ///
         /// [`PidRouter`]: crate::pid_router::PidRouter
         workflow_name: String,
-        /// The Prüfidentifikator carried by the message.
-        pid: crate::ids::Pid,
         /// Machine-readable skip reason from the dispatcher.
         reason: String,
         /// § 147 AO / GoBD structured audit context.
@@ -459,13 +457,17 @@ impl std::fmt::Display for DeadLetterReason {
             ),
             Self::NotDispatchable {
                 workflow_name,
-                pid,
+                context,
                 reason,
-                ..
-            } => write!(
-                f,
-                "PID {pid} routed to workflow {workflow_name} but no dispatch arm handled it ({reason})"
-            ),
+            } => {
+                if let Some(pid) = context.pid {
+                    write!(f, "PID {pid} ")?;
+                }
+                write!(
+                    f,
+                    "routed to workflow {workflow_name} but could not be dispatched ({reason})"
+                )
+            }
             Self::OutboxExhausted {
                 message_id,
                 message_type,

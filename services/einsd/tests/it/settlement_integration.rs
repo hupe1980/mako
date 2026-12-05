@@ -127,7 +127,7 @@ fn test_router_with(pool: PgPool, cfg: einsd::config::EinsdConfig) -> axum::Rout
         cfg: std::sync::Arc::clone(&cfg),
         http_client: std::sync::Arc::clone(&http),
     });
-    let einrichtung = std::sync::Arc::new(mako_service::einrichtung::<einsd::Einsd>(&cfg));
+    let einrichtung = std::sync::Arc::new(mako_service::setup_report::<einsd::Einsd>(&cfg));
     einsd::routes::build_router(einsd::routes::RouterDeps {
         cfg,
         http_client: http,
@@ -594,6 +594,23 @@ async fn the_operators_ust_status_drives_the_gutschrift_vat_for_all_its_plants()
         );
     }
 
+    // A requested reverse charge or an undeclared status cannot issue an ordinary VAT document.
+    for (status, evidence) in [
+        ("REVERSE_CHARGE", "reseller_evidence_missing"),
+        ("UNDECLARED", "purchase_vat_undeclared"),
+    ] {
+        seed_operator(&pool, "EB-1", status).await;
+        let (http, body) = post_json(
+            &app,
+            "/api/v1/anlagen/P-A/settle/2026/9",
+            serde_json::json!({"einspeisemenge_kwh":"500"}),
+        )
+        .await;
+        assert!(http.is_success(), "{body}");
+        let result: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(result["gutschrift_nummer"].is_null());
+        assert_eq!(result["payout_hold_reason"], evidence);
+    }
     // (3) The election is stored once, not copied onto the plants.
     let copies: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM information_schema.columns
@@ -2549,12 +2566,38 @@ async fn the_marktwert_series_follows_the_plants_vintage() {
         }
     };
 
-    // MP = AW − MW. 8 − 3 = 5 ct on 1000 kWh = 50 EUR.
-    assert_eq!(
-        settle("TR-MW-ALT").await.settlement_eur,
-        Some(dec!(50.00)),
-        "a 2021 plant settles on the Monatsmarktwert (Anlage 1 Nr. 2 Satz 1)"
+    let premium = settle("TR-MW-ALT").await;
+    assert_eq!(premium.settlement_eur, Some(dec!(50.00)));
+    assert!(premium.payout_hold_reason.is_none());
+    assert!(
+        premium.gutschrift_nummer.is_none(),
+        "a genuine grant carries no VAT invoice"
     );
+    let plant = einsd::pg::fetch_anlage(&pool, TENANT, "TR-MW-ALT")
+        .await
+        .unwrap()
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    einsd::handlers::enqueue_settlement_ce(
+        &mut tx,
+        &test_config(),
+        &plant,
+        &regelbesteuert(),
+        &premium,
+        2026,
+        6,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let history =
+        einsd::pg::list_settlement_receipts(&pool, TENANT, "TR-MW-ALT", Some(2026), Some(6), 1)
+            .await
+            .unwrap();
+    let line = &history[0].rated_charges[0];
+    assert_eq!(line["tax_category"], "O");
+    assert_eq!(line["tax_exemption"]["code"], "VATEX-EU-O");
+    assert!(line.get("tax_rate").is_none());
     // 8 − 5 = 3 ct on 1000 kWh = 30 EUR.
     assert_eq!(
         settle("TR-MW-NEU").await.settlement_eur,
@@ -3232,6 +3275,8 @@ async fn the_fassung_inputs_are_refused_when_missing_or_overstated() {
     // 500 kW × 100 EUR / 12 from the approval on.
     let flex = settle("TR-FLEX", 2026, 3).await.expect("100 EUR/kW/Jahr");
     assert_eq!(flex.settlement_eur, Some(dec!(4166.66667)));
+    assert!(flex.payout_hold_reason.is_some());
+    assert!(flex.gutschrift_nummer.is_none());
     sqlx::query("UPDATE eeg_anlagen SET verguetungssatz_ct = 65 WHERE tr_id = 'TR-FLEX'")
         .execute(&pool)
         .await
@@ -5293,9 +5338,152 @@ async fn a_correction_event_names_its_receipt_and_the_one_it_corrects() {
     assert_eq!(daten[1]["receipt_id"], korrektur["id"], "{daten:?}");
     assert_eq!(daten[1]["korrektur_von"], original["id"], "{daten:?}");
     assert_eq!(daten[1]["billing_month"], 3, "{daten:?}");
+    for (receipt, expected_kwh) in [(&original, 500), (&korrektur, 600)] {
+        let id = receipt["id"].as_str().unwrap();
+        let (status, body) = get_json(
+            &app,
+            &format!("/api/v1/anlagen/TR-KORR/settlements/2026/3/erklaerung?receipt_id={id}"),
+        )
+        .await;
+        assert!(status.is_success(), "{body}");
+        let explanation: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            explanation["einspeisemenge_kwh"]
+                .as_str()
+                .unwrap()
+                .parse::<rust_decimal::Decimal>()
+                .unwrap(),
+            rust_decimal::Decimal::from(expected_kwh)
+        );
+    }
     // The chain's order is the order einsd wrote the receipts in.
     assert_eq!(daten[0]["ketten_folge"], 1, "{daten:?}");
     assert_eq!(daten[1]["ketten_folge"], 2, "{daten:?}");
+}
+
+/// A VAT election reverses the open balance at its original rate and opens a new credit.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn feed_in_rated_charges_preserve_vat_and_never_repeat_a_credit() {
+    use serde_json::json;
+    let (pool, _pg) = test_pool("rated_credit").await.expect("PostgreSQL");
+    seed_plant(&pool, "TR-RATING", TENANT, ", melo_id", ", 'MELO-RATING'").await;
+    mako_service::outbox::ensure_schema(&pool).await.unwrap();
+    let app = test_router_with(pool.clone(), test_config());
+    let run = async |kwh: &str| {
+        let (status, body) = post_json(
+            &app,
+            "/api/v1/anlagen/TR-RATING/settle/2026/3",
+            json!({"einspeisemenge_kwh":kwh}),
+        )
+        .await;
+        assert!(status.is_success(), "{status} {body}");
+    };
+    run("500.123").await;
+    run("600").await;
+    seed_operator(&pool, "EB-1", "KLEINUNTERNEHMER").await;
+    run("700").await;
+    // Each concurrent repeat stores a receipt sequence. Neither authorizes another credit.
+    tokio::join!(run("700"), run("700"));
+    let (status, body) = get_json(&app, "/api/v1/anlagen/TR-RATING/settlements").await;
+    assert!(status.is_success(), "{status} {body}");
+    let history: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let lines = history["settlements"][0]["rated_charges"]
+        .as_array()
+        .unwrap();
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    let [first, delta, reversal, replacement] = &lines[..] else {
+        panic!("four lines")
+    };
+    assert_eq!(
+        first["net_amount"],
+        json!({"currency":"EUR","value":"-40.55998","scale":5})
+    );
+    assert_eq!(delta["net_amount"]["value"], "-8.10002");
+    assert_eq!(reversal["net_amount"]["value"], "48.66");
+    assert_eq!(replacement["net_amount"]["value"], "-56.77");
+    for adjustment in [delta, reversal] {
+        assert_eq!(adjustment["corrects"], first["client_reference"]);
+        assert_eq!(adjustment["tax_rate"], "0.19");
+        assert_eq!(adjustment["tax_category"], "S");
+    }
+    assert!(replacement.get("corrects").is_none());
+    assert_eq!(replacement["tax_rate"], "0");
+    assert_eq!(replacement["tax_category"], "E");
+    assert!(
+        replacement["tax_exemption"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("§19")
+    );
+    for line in lines {
+        assert_eq!(line["profile"], "rated-charge@1");
+        assert_eq!(
+            line["service_period"],
+            json!({"from":"2026-03-01","to":"2026-03-31","zone":"Europe/Berlin"})
+        );
+        assert_eq!(line["source_reference"], "51238696781");
+        assert_eq!(line["rating_evidence_digest"].as_str().unwrap().len(), 71);
+        assert!(line.get("account").is_none());
+        assert!(!line.to_string().contains("DE021203"));
+    }
+    let events: i64 = sqlx::query_scalar("SELECT count(*) FROM event_outbox")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        events, 0,
+        "private rating must not enqueue a second liability"
+    );
+    let metadata = melos(&[("MELO-RATING", ZONE_A)]);
+    let payment = |id: &str, ct: i64| {
+        zahlung(json!({"quelle":"AUSZAHLUNG","id":id,"tr_id":"TR-RATING","amount_ct":ct}))
+    };
+    // The historic gross was settled before the tax status changed. Only 40.56 EUR is support.
+    let payments = [payment("initial", 4827), payment("difference", 850)];
+    let ledger = einsd::enfg::build_month(&pool, TENANT, 2026, 3, &payments[..1], &metadata)
+        .await
+        .unwrap();
+    assert_eq!(
+        ledger
+            .iter()
+            .map(|row| row.betrag_eur)
+            .sum::<rust_decimal::Decimal>(),
+        rust_decimal::dec!(40.56)
+    );
+    for _ in 0..2 {
+        let ledger = einsd::enfg::build_month(&pool, TENANT, 2026, 3, &payments, &metadata)
+            .await
+            .unwrap();
+        assert_eq!(
+            ledger
+                .iter()
+                .map(|row| row.betrag_eur)
+                .sum::<rust_decimal::Decimal>(),
+            rust_decimal::dec!(56.77)
+        );
+    }
+    seed_operator(&pool, "EB-2", "REGELBESTEUERUNG").await;
+    sqlx::query(
+        "UPDATE eeg_anlagen SET einspeiser_id = 'EB-2' WHERE tenant = $1 AND tr_id = 'TR-RATING'",
+    )
+    .bind(TENANT)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, _) = post_json(
+        &app,
+        "/api/v1/anlagen/TR-RATING/settle/2026/3",
+        json!({"einspeisemenge_kwh":"700"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM feed_in_ratings WHERE tenant = $1")
+        .bind(TENANT)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 3);
 }
 
 /// A period paid at its calculated amount and re-settled to `kein_anspruch`
@@ -5349,6 +5537,17 @@ async fn a_resettle_to_kein_anspruch_announces_the_zero() {
     assert_eq!(daten[1]["receipt_id"], daten[0]["receipt_id"], "{daten:?}");
     assert_eq!(daten[0]["ketten_folge"], 1, "{daten:?}");
     assert_eq!(daten[1]["ketten_folge"], 2, "{daten:?}");
+    let history =
+        einsd::pg::list_settlement_receipts(&pool, TENANT, "TR-NULL", Some(2026), Some(3), 1)
+            .await
+            .unwrap();
+    let [credit, reversal] = &history[0].rated_charges[..] else {
+        panic!("a credit and its single reversal")
+    };
+    assert_eq!(reversal["corrects"], credit["client_reference"]);
+    assert_eq!(reversal["tax_category"], credit["tax_category"]);
+    assert_eq!(reversal["net_amount"]["value"], "40.55");
+    assert_eq!(credit["net_amount"]["value"], "-40.55");
 }
 
 /// The Zahlungsempfänger's postal address is checked at intake, stored, read

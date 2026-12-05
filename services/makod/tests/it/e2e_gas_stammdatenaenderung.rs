@@ -90,7 +90,7 @@ async fn sends_a_44112(gruppen: &[&str]) {
 /// Dispatch `body` on `state`, and render the one UTILMD it writes to
 /// `empfaenger`, held against its profile as the pre-send gate does.
 async fn sends(state: &CommandsApiState, body: &serde_json::Value, empfaenger: &str) -> String {
-    dispatch_command(
+    let outcome = dispatch_command(
         state,
         mako_engine::envelope::Akteur::System,
         mako_markt::commands::GELI_STAMMDATEN_AENDERUNG_SENDEN,
@@ -140,6 +140,90 @@ async fn sends(state: &CommandsApiState, body: &serde_json::Value, empfaenger: &
             .map(|e| &e.message)
             .collect::<Vec<_>>(),
         text.replace('\'', "'\n")
+    );
+    let makod::commands_api::DispatchOutcome::Spawned {
+        process_id: original_process,
+    } = outcome
+    else {
+        panic!("expected an issued change")
+    };
+    let pid: u32 = u32::try_from(body["pid"].as_u64().unwrap()).unwrap();
+    let reply_pid = mako_geli_gas::stammdatenaenderung::antwort_for(pid)
+        .unwrap()
+        .0;
+    let tree = mako_geli_gas::stammdatenaenderung::antwort_codeliste(pid).unwrap();
+    let edi_energy::AnyMessage::Utilmd(original) = &msg else {
+        unreachable!()
+    };
+    let tx = original.transactions()[0].vorgangsnummer().unwrap();
+    let issuer = original.sender().unwrap().party_id.as_deref().unwrap();
+    let reply = support::profile_wire(
+        edi_energy::MessageType::Utilmd,
+        reply_pid,
+        empfaenger,
+        issuer,
+    );
+    let mut segments: Vec<_> = reply.split('\'').map(ToOwned::to_owned).collect();
+    *segments
+        .iter_mut()
+        .find(|s| s.starts_with("RFF+TN:"))
+        .unwrap() = format!("RFF+TN:{tx}");
+    *segments
+        .iter_mut()
+        .find(|s| s.starts_with("STS+E01+"))
+        .unwrap() = format!("STS+E01++E15:{tree}");
+    *segments
+        .iter_mut()
+        .find(|s| s.starts_with("LOC+172+"))
+        .unwrap() = format!(
+        "LOC+172+{}",
+        original.transactions()[0].meldepunkt().unwrap()
+    );
+    let reply = segments.join("'");
+    let dispatcher = makod::ingest_dispatcher::EdifactIngestDispatcher::new(
+        state.store.clone(),
+        state.snapshot_store.clone(),
+        100,
+        state.tenant_id,
+    );
+    for changed in [
+        reply.replace(tx, "OTHER"),
+        reply.replace(issuer, "9805550000010"),
+        reply.replace(empfaenger, "9805550000010"),
+        reply.replace("BGM+E03+", "BGM+Z88+"),
+    ] {
+        assert_ne!(changed, reply);
+        let invalid = edi_energy::parse(changed.as_bytes()).unwrap();
+        let outcome = dispatcher
+            .dispatch(
+                &invalid,
+                mako_geli_gas::stammdatenaenderung::WORKFLOW_NAME,
+                reply_pid,
+                time::OffsetDateTime::now_utc(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                outcome,
+                makod::ingest_dispatcher::IngestOutcome::Skipped { .. }
+            ),
+            "{pid} → {reply_pid}: {outcome:?}"
+        );
+    }
+    let valid = edi_energy::parse(reply.as_bytes()).unwrap();
+    let outcome = dispatcher
+        .dispatch(
+            &valid,
+            mako_geli_gas::stammdatenaenderung::WORKFLOW_NAME,
+            reply_pid,
+            time::OffsetDateTime::now_utc(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome, makod::ingest_dispatcher::IngestOutcome::Dispatched {process_id,..} if process_id == original_process),
+        "{pid} → {reply_pid}: {outcome:?}"
     );
     text
 }
@@ -336,7 +420,7 @@ async fn an_msb_deployment_answers_a_44113() {
         marktd_client: None,
         ..gnb(None).await
     };
-    makod::ingest_dispatcher::EdifactIngestDispatcher::new(
+    let received = makod::ingest_dispatcher::EdifactIngestDispatcher::new(
         Arc::clone(&store),
         store.as_snapshot_store(),
         100,
@@ -345,12 +429,15 @@ async fn an_msb_deployment_answers_a_44113() {
     .dispatch(&msg, workflow, 44113, time::OffsetDateTime::now_utc())
     .await
     .expect("the 44113 dispatches");
+    let makod::ingest_dispatcher::IngestOutcome::Spawned { process_id, .. } = received else {
+        panic!("received Änderung")
+    };
 
     dispatch_command(
         &msb,
         mako_engine::envelope::Akteur::System,
         mako_markt::commands::GELI_STAMMDATEN_AENDERUNG_BEANTWORTEN,
-        &serde_json::json!({ "malo_id": MALO, "antwort_code": "E15" }),
+        &serde_json::json!({ "process_id": process_id, "antwort_code": "E15" }),
     )
     .await
     .expect("the MSB answers");

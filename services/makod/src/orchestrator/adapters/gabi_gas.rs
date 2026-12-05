@@ -44,24 +44,17 @@ pub fn gabi_gas_invoic_registry() -> AdapterRegistry<GaBiGasInvoicWorkflow> {
                 })
                 .and_then(convert_pid)?;
             let (validation_passed, validation_errors) = super::ahb_verdict(msg);
-            let invoice_ref = inv
-                .bgm()
-                .and_then(|b| b.document_id.as_deref())
-                .unwrap_or(msg.message_ref());
+            let (issuer, payer, invoice_ref) = invoice_address(msg).ok_or_else(|| {
+                EngineError::Deserialization(
+                    "INVOIC requires its issuer, payer and BGM document number".into(),
+                )
+            })?;
 
             Ok(InvoicCommand::ReceiveInvoic {
                 second_answer_due: None,
                 pid,
-                sender: MarktpartnerCode::new(
-                    inv.sender()
-                        .and_then(|n| n.party_id.as_deref())
-                        .unwrap_or(""),
-                ),
-                recipient: MarktpartnerCode::new(
-                    inv.receiver()
-                        .and_then(|n| n.party_id.as_deref())
-                        .unwrap_or(""),
-                ),
+                sender: MarktpartnerCode::new(issuer),
+                recipient: MarktpartnerCode::new(payer),
                 invoice_ref: MessageRef::new(invoice_ref),
                 document_date: inv
                     .dtm()
@@ -82,42 +75,6 @@ pub fn gabi_gas_invoic_registry() -> AdapterRegistry<GaBiGasInvoicWorkflow> {
                 // second states which Use-Case a shared PID belongs to.
                 bestellung_ref: rff_ace(inv.segments()),
                 rechnungstyp: imd_rechnungstyp(inv.segments()),
-            })
-        },
-    ));
-    registry
-}
-
-// ── GaBi Gas INVOIC — COMDIS payment rejection (PID 29001) ───────────────────
-
-/// Build an [`AdapterRegistry`] for COMDIS 29001 routed to [`GaBiGasInvoicWorkflow`].
-///
-/// The invoicer (FNB/VNB or NB) rejects the payer's REMADV via COMDIS 29001
-/// (Ablehnung der Zahlung).  `makod` resumes the billing process with
-/// [`InvoicCommand::ReceiveComdis`].
-///
-/// The DOC segment identifies the invoice.
-///
-/// Regulatory basis: COMDIS AHB 1.0, GaBi Gas, BK7.
-#[must_use]
-pub fn gabi_gas_comdis_registry() -> AdapterRegistry<GaBiGasInvoicWorkflow> {
-    let mut registry = AdapterRegistry::new();
-    registry.register(FnAdapter::new(
-        is_known_fv,
-        |raw: &dyn Any, _fv: &FormatVersion| {
-            let msg = raw.downcast_ref::<AnyMessage>().ok_or_else(|| {
-                EngineError::Deserialization(
-                    "expected AnyMessage for GaBi Gas COMDIS adapter".into(),
-                )
-            })?;
-            let AnyMessage::Comdis(_) = msg else {
-                return Err(EngineError::Deserialization(
-                    "GaBi Gas COMDIS adapter: expected COMDIS message (PID 29001)".into(),
-                ));
-            };
-            Ok(InvoicCommand::ReceiveComdis {
-                original: None,
-                comdis_ref: MessageRef::new(msg.message_ref()),
             })
         },
     ));
@@ -160,8 +117,26 @@ pub fn gabi_gas_nomination_registry() -> AdapterRegistry<GaBiGasNominationWorkfl
                 )
             })?;
 
-            let sender_eic = msg.sender().map(|p| p.id.clone()).unwrap_or_default();
-            let receiver_eic = msg.receiver().map(|p| p.id.clone()).unwrap_or_default();
+            if DvgwDocument::for_pid(pid.as_u32()) != Some(msg.document) {
+                return Err(EngineError::Deserialization(
+                    "the nomination document type does not match RFF+Z13".into(),
+                ));
+            }
+            let party = |role: &str| {
+                let mut matching = msg.parties.iter().filter(|p| p.role == role);
+                matching
+                    .next()
+                    .map(|p| &p.id)
+                    .filter(|id| !id.is_empty() && matching.next().is_none())
+                    .cloned()
+                    .ok_or_else(|| {
+                        EngineError::Deserialization(format!(
+                            "nomination requires a single NAD+{role}"
+                        ))
+                    })
+            };
+            let sender_eic = party("MS")?;
+            let receiver_eic = party("MR")?;
             let message_ref = MessageRef::new(msg.message_ref.as_str());
 
             match msg.message_type {
@@ -172,10 +147,37 @@ pub fn gabi_gas_nomination_registry() -> AdapterRegistry<GaBiGasNominationWorkfl
                     let nomination_ref = msg
                         .document_number
                         .as_deref()
-                        .map_or_else(|| message_ref.clone(), MessageRef::new);
+                        .filter(|v| !v.trim().is_empty())
+                        .map(MessageRef::new)
+                        .ok_or_else(|| {
+                            EngineError::Deserialization(
+                                "NOMINT requires its own document number".into(),
+                            )
+                        })?;
+                    let forwarded = if pid.as_u32() == 70_034 {
+                        let (document, processed_at) =
+                            msg.forwarded_original().ok_or_else(|| {
+                                EngineError::Deserialization(
+                                    "70034 requires the original NOMINT BGM and its DTM+9".into(),
+                                )
+                            })?;
+                        Some(mako_gabi_gas::ForwardedOriginal {
+                            nomination_ref: MessageRef::new(document),
+                            processed_at,
+                        })
+                    } else if msg.original_nomination_ref().is_some()
+                        || msg.original_nomination_datetime.is_some()
+                    {
+                        return Err(EngineError::Deserialization(
+                            "only 70034 permits SG1 RFF+AGO/DTM+9".into(),
+                        ));
+                    } else {
+                        None
+                    };
                     // This tenant is the NB/MGV the NOMINT is addressed to: it
                     // records the nomination and owes the NOMRES.
                     Ok(NominationCommand::ReceiveNomint {
+                        forwarded,
                         pruefidentifikator: pid.as_u32(),
                         sender_eic,
                         receiver_eic,
@@ -183,7 +185,7 @@ pub fn gabi_gas_nomination_registry() -> AdapterRegistry<GaBiGasNominationWorkfl
                         nomination_ref,
                         // The answer restates these, so they are read off the
                         // wire rather than reconstructed from a total.
-                        positions: nomination_positions(msg),
+                        positions: nomination_positions(&msg.items),
                         // Every position of a NOMINT is the nomination itself, so
                         // all of them count.
                         nominated_kwh: msg.single_energy_kwh(|_| true),
@@ -243,7 +245,16 @@ pub fn gabi_gas_nomination_registry() -> AdapterRegistry<GaBiGasNominationWorkfl
                         }),
                     };
 
+                    let positions = nomination_positions(
+                        msg.items
+                            .iter()
+                            .filter(|item| item.description_code() == chosen),
+                    );
                     Ok(NominationCommand::ReceiveNomres {
+                        pruefidentifikator: pid.as_u32(),
+                        sender: sender_eic,
+                        receiver: receiver_eic,
+                        positions,
                         nomres_ref: message_ref,
                         acceptance,
                         gas_day,
@@ -409,10 +420,12 @@ pub fn gabi_gas_mehr_mindermengen_registry() -> AdapterRegistry<GaBiGasMehrMinde
 /// A `LOC` group is one period of one point (the DVGW column admits one
 /// `DTM+2` and one `QTY` per group), so the groups of a point are folded back
 /// into one position with its rates in wire order.
-fn nomination_positions(msg: &DvgwMessage) -> Vec<mako_gabi_gas::NominationPosition> {
+fn nomination_positions<'a>(
+    items: impl IntoIterator<Item = &'a dvgw_edi::LineItem>,
+) -> Vec<mako_gabi_gas::NominationPosition> {
     use dvgw_edi::model::nad;
     let mut out: Vec<mako_gabi_gas::NominationPosition> = Vec::new();
-    for item in &msg.items {
+    for item in items {
         let party = |role: &str| item.party(role).map(|p| p.id.clone());
         for location in &item.locations {
             for quantity in &location.quantities {
@@ -429,6 +442,9 @@ fn nomination_positions(msg: &DvgwMessage) -> Vec<mako_gabi_gas::NominationPosit
                     p.ort == ort
                         && p.ort_qualifier == location.qualifier
                         && p.richtung == quantity.qualifier
+                        && p.bilanzkreis_intern
+                            == party(nad::BILANZKREIS_INTERN).unwrap_or_default()
+                        && p.bilanzkreis_extern == party(nad::BILANZKREIS_EXTERN)
                 }) {
                     Some(position) => position.mengen.push(menge),
                     None => out.push(mako_gabi_gas::NominationPosition {
@@ -468,6 +484,13 @@ pub fn gabi_gas_mmma_registry() -> AdapterRegistry<mako_gabi_gas::GaBiGasMmmaWor
                 ));
             };
             let (validation_passed, validation_errors) = super::ahb_verdict(msg);
+            let ((lf, nb), document) = super::message_parties(msg)
+                .zip(super::document_number(msg))
+                .ok_or_else(|| {
+                    EngineError::Deserialization(
+                        "ORDERS 17110 requires one BGM number and its addressed LF and GNB".into(),
+                    )
+                })?;
             let kopf = super::msb_eingang::orders_kopf(o);
             let monat = o
                 .segments()
@@ -479,11 +502,12 @@ pub fn gabi_gas_mmma_registry() -> AdapterRegistry<mako_gabi_gas::GaBiGasMmmaWor
                 .to_owned();
             Ok(MmmaCommand::ReceiveAnforderung {
                 anforderung: Anforderung {
-                    lf: mako_engine::types::MarktpartnerCode::new(kopf.sender),
-                    nb: mako_engine::types::MarktpartnerCode::new(kopf.empfaenger),
-                    dokumentennummer: kopf.dokumentennummer,
+                    lf: mako_engine::types::MarktpartnerCode::new(lf),
+                    nb: mako_engine::types::MarktpartnerCode::new(nb),
+                    dokumentennummer: document.to_owned(),
                     abo: kopf.leistung.unwrap_or_default(),
                     monat,
+                    content_digest: super::msb_eingang::order_content_digest(o)?,
                     message_ref: MessageRef::new(msg.message_ref()),
                 },
                 validation_passed,

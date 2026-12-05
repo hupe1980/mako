@@ -139,6 +139,7 @@ export const en: Katalog = {
     zustand: {
       initiated: "started",
       running: "running",
+      cancelled: "cancelled",
       antwortfrist_abgelaufen: "unconfirmed",
       completed: "completed",
       rejected: "rejected",
@@ -150,8 +151,8 @@ export const en: Katalog = {
       prozess: "Frist of the process",
     },
     antwort: {
-      titel: "Counterparty's answer",
-      fehler: "The counterparty's answer could not be read",
+      titel: "Business response",
+      fehler: "The business response could not be read",
     },
   },
   verlauf: {
@@ -211,7 +212,47 @@ export const en: Katalog = {
     leer: "No dead letters.",
     leerText: "Every message was accepted or delivered.",
     spalteZeitpunkt: "Time",
-    spalteKategorie: "Category",
+    details: "Details",
+    unknown: "Review message",
+    reasons: {
+      unknown_pid: "Unknown Prüfidentifikator",
+      unknown_conversation: "No matching process",
+      version_mismatch: "Format version mismatch",
+      duplicate_message: "Duplicate message",
+      processing_error: "Processing failed",
+      test_message: "Test message",
+      missing_interchange_party: "Missing market participant",
+      not_dispatchable: "Message could not be assigned to a process",
+      outbox_exhausted: "Delivery failed permanently",
+      process_not_found:
+        "No process matches the supplied reference. Check the original document and market participants.",
+      unaddressed_continuation_order:
+        "The continuation order does not match the addressed participants or order reference.",
+      ambiguous_market_reference:
+        "Several processes match the reference. Check the original document and market participants.",
+      xml_dispatch_refused:
+        "Check the Redispatch document and the state of the original transaction.",
+      xml_parse_or_validation_failed:
+        "Check the structure and required fields of the Redispatch document.",
+      invalid_redispatch_assessment:
+        "The Redispatch assessment is inconsistent. Check its status, decision tree and response code.",
+      multiple_invoice_documents: "The response covers several invoices. Review them together.",
+      invoice_has_no_correctness_round: "This invoice has no correctness round.",
+      invalid_reading_delivery: "Check the delivery point, reading product and period.",
+      unexpected_reading_product: "The reading product differs from the original order.",
+      unverified_metering_original: "The original billing data have not been verified.",
+      original_already_cancelled: "The original document already has a cancellation.",
+      unmatched_mabis_order: "Check the MaBiS order number, metering point and billing month.",
+      mismatched_order_decision:
+        "The decision does not match the order. Check its number and type.",
+      missing_inspection_reference:
+        "The inspection report does not identify a single original transaction.",
+      invalid_inspection_transaction:
+        "Check the inspection report’s transaction, devices and metering point.",
+      invalid_offer_reference:
+        "Check the offer number and market participants on the original quotation.",
+      no_correlation_key: "The reference to the original process is missing.",
+    },
     spalteWas: "What happened",
     zeitpunktUnlesbar: "time unreadable",
     juengste: (n, gesamt, dienst) =>
@@ -537,7 +578,12 @@ export const en: Katalog = {
     deliveredAt: (channel, at) => `${channel}: delivery confirmed on ${at}`,
     portalAt: (at) => `Published in the customer portal on ${at}`,
     openedAt: (at) => `Opened in the customer portal on ${at}`,
-    channel: { PORTAL: "Customer portal", EMAIL: "Email", POST: "Post", ERP: "ERP" },
+    channel: {
+      PORTAL: "Customer portal",
+      EMAIL: "Email",
+      POST: "Post",
+      ERP: "ERP",
+    },
     state: {
       SENT: "sent",
       PENDING: "pending",
@@ -622,7 +668,11 @@ export const en: Katalog = {
         b: "Where does the Anmeldung stand?",
         c: "Which Frist runs out first?",
       },
-      malo: { a: "What came in last?", b: "What is open here?", c: "When does the Frist end?" },
+      malo: {
+        a: "What came in last?",
+        b: "What is open here?",
+        c: "When does the Frist end?",
+      },
       process: {
         a: "What came in last?",
         b: "What is the process waiting for?",
@@ -723,11 +773,17 @@ export const en: Katalog = {
     gehaltenVerweigert: "The invoice receipt does not let you state anything here",
     offeneSchritte: "Open Prüfschritte",
     nichtFeststellbar: "Not stated here — a record is missing, not a judgement",
+    mmmEvidence:
+      "Check the contract period, grid-use quantity, allocated quantity and settlement price against the source records. The MMM invoice is on hold.",
     gehaltenText:
       "Held: the Entscheidungsbaum reached Prüfschritte no record answers; no answer has gone out yet.",
   },
   tasten: {
-    gruppe: { ueberall: "Everywhere", listen: "Lists", entscheiden: "Deciding" },
+    gruppe: {
+      ueberall: "Everywhere",
+      listen: "Lists",
+      entscheiden: "Deciding",
+    },
     palette: "Search or command",
     sheet: "Keyboard shortcuts",
     fragen: "Ask the assistant",
@@ -848,6 +904,9 @@ export const en: Katalog = {
     warum: "Why?",
   },
   freigabenAnsicht: {
+    requestDocument: (id: string) => `Document ${id}`,
+    refusalDocument: "Refusal (IFTSTA from UNH through UNT)",
+    quoteDocument: "Offer (QUOTES from UNH through UNT)",
     assignmentMasterFile: "Messlokation master data (JSON file)",
     invalidMasterFile:
       "The file does not contain a valid master data object. Select the JSON export for this Messlokation.",
@@ -877,7 +936,13 @@ export const en: Katalog = {
     entschieden: "Decided.",
     entschiedenText: "Your decision is recorded.",
     meldefrist: "Notice deadline",
-    versuchFehler: (at) => `The handoff failed at ${at}. The delivery service will try again.`,
+    versuchFehler: (at, reason) =>
+      `Last failed attempt at ${at}. ${reason} The system will retry automatically.`,
+    fehlergrund: {
+      command_refused: "The delivery service refused the command.",
+      service_unavailable: "The delivery service was temporarily unavailable.",
+      handoff_unconfirmed: "The handoff could not be confirmed.",
+    },
     versand: {
       confirmation: "The confirmation is awaiting delivery. You can leave this approval.",
       supplier_notice:
@@ -1099,7 +1164,13 @@ export const en: Katalog = {
     erzeugung: "Generation",
     qualitaet: (note, abdeckung, luecken) =>
       `Quality ${note} · ${abdeckung} % covered · ${luecken} gaps`,
-    note: { A: "very good", B: "good", C: "fair", D: "poor", F: "insufficient" },
+    note: {
+      A: "very good",
+      B: "good",
+      C: "fair",
+      D: "poor",
+      F: "insufficient",
+    },
     korrekturen: "Corrections",
     korrektur: (ab, alt, neu, grund) => `${ab}: ${alt} kWh → ${neu} kWh — ${grund}`,
     titel: (id) => `Marktlokation ${id}`,
@@ -1253,7 +1324,11 @@ export const en: Katalog = {
     erneuern: "Renew secret",
     liste: "Deliveries",
     keineZustellung: "No delivery to this endpoint yet.",
-    status: { pending: "pending", delivered: "delivered", dead_lettered: "dead-lettered" },
+    status: {
+      pending: "pending",
+      delivered: "delivered",
+      dead_lettered: "dead-lettered",
+    },
     ms: (n) => `${n} ms`,
     erneut: "Resend",
     abgelehnt: "The service did not accept this",
@@ -1264,7 +1339,11 @@ export const en: Katalog = {
       Marktpraemie: "Market premium",
       Mieterstromzuschlag: "Tenant electricity premium",
     },
-    anlagenstatus: { aktiv: "in operation", stillgelegt: "decommissioned", geplant: "planned" },
+    anlagenstatus: {
+      aktiv: "in operation",
+      stillgelegt: "decommissioned",
+      geplant: "planned",
+    },
     titel: (art, kwp) => `${art} · ${kwp} kWp`,
     eeg: (jahr) => `EEG ${jahr}`,
     inbetrieb: (tag) => `in operation since ${tag}`,
@@ -1275,7 +1354,32 @@ export const en: Katalog = {
     keineAbrechnung: "Nothing has been settled for this plant yet.",
     monat: (m, j) => `${m}/${j}`,
     bezahlt: "paid out",
-    status: { settled: "settled", pending: "open", error: "error", corrected: "corrected" },
+    payoutHeld: "Payout on hold",
+    payoutHolds: {
+      purchase_vat_undeclared: "Record the generator’s VAT declaration for the electricity sale.",
+      reseller_evidence_missing:
+        "Verify reseller evidence for both the generator and the electricity purchaser.",
+      component_tax_review:
+        "Verify the electricity purchaser and the tax treatment of each settlement component.",
+      self_billing_document_invalid:
+        "Check the self-billing document and its net, VAT and gross totals.",
+    },
+    status: {
+      settled: "settled",
+      pending: "open",
+      error: "error",
+      corrected: "corrected",
+      calculated: "calculated",
+      no_data: "meter data missing",
+      price_missing: "price missing",
+      foerderung_beendet: "support ended",
+      jahreskontingent_erschoepft: "annual allowance exhausted",
+      sanctioned: "sanction applied",
+      kein_anspruch: "no entitlement",
+      fassung_nicht_tabelliert: "law version pending",
+      gehalten: "on hold",
+      unknown: "unknown",
+    },
     positionen: "Positions of the settlement",
     kwh: (n) => `${n} kWh`,
     ct: (n) => `${n} ct/kWh`,
@@ -1370,7 +1474,11 @@ export const en: Katalog = {
       "stornierung-beantworten": "Answer reversal",
     } as Record<string, string>,
     keiner: "This Klärfall does not exist",
-    zustand: { open: "open", resolved: "resolved", dispatched: "correction sent" },
+    zustand: {
+      open: "open",
+      resolved: "resolved",
+      dispatched: "correction sent",
+    },
     korrigieren: "Correct & send",
     erledigtKnopf: "Resolved",
     zuweisen: "Assign",
@@ -1393,6 +1501,7 @@ export const en: Katalog = {
     },
   },
   freigabeVorschau: {
+    nachrichtAbgelehnt: "Market communication rejected this message.",
     titel: "What is sent",
     urteil: {
       besteht: "The Prozessüberwachung accepts this decision as it is.",
@@ -1723,6 +1832,7 @@ export const en: Katalog = {
       "No process is known under this key. Check the spelling — or the message has not arrived yet.",
     creditor_name_not_configured:
       "SEPA needs the creditor's name — set `creditor_name` in accountingd's configuration.",
+    eeg_source_mismatch: "The EEG settlement came from an unexpected sender for this tenant.",
     eeg_nb_not_configured:
       "The EEG payout is owed by the Netzbetreiber, and its Marktpartner-ID is not set — set `[eeg] nb_mp_id` in accountingd's configuration.",
     eeg_debtor_not_configured:

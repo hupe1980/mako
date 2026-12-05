@@ -159,23 +159,35 @@ pub(super) fn gate_verdict(
     format_version: &mako_engine::version::FormatVersion,
     outbox: &[PendingOutbox],
 ) -> Result<(), DispatchError> {
+    inspect_gate(state, format_version, outbox, |_, _| {})
+}
+
+/// Expose each checked interchange to the rehearsal before returning the same gate verdict.
+pub(super) fn inspect_gate(
+    state: &CommandsApiState,
+    format_version: &mako_engine::version::FormatVersion,
+    outbox: &[PendingOutbox],
+    mut observe: impl FnMut(&PendingOutbox, &crate::edifact_renderer::GateCheck),
+) -> Result<(), DispatchError> {
     for pending in outbox {
         let message_type = &*pending.message_type;
-        let findings = if message_type == "UTILMD" {
-            crate::orchestrator::edifact_renderer::utilmd_ahb_findings(
-                pending,
-                state.tenant_id,
-                format_version,
-            )
+        let check = if message_type == "UTILMD" {
+            crate::edifact_renderer::utilmd_gate_check(pending, state.tenant_id, format_version)
         } else if GATED_MESSAGE_TYPES.contains(&message_type) {
-            edifact_findings(state, pending, format_version)
+            edifact_gate_check(state, pending, format_version)
         } else {
             continue;
         }
         .map_err(|e| {
             DispatchError::InvalidPayload(format!("the {message_type} does not render: {e}"))
         })?;
-        if !findings.is_empty() {
+        observe(pending, &check);
+        if !check.findings.is_empty() {
+            let findings: Vec<_> = check
+                .findings
+                .iter()
+                .map(|issue| issue.message.as_str())
+                .collect();
             return Err(DispatchError::InvalidPayload(format!(
                 "the {message_type} violates its AHB profile: {}",
                 findings.join("; ")
@@ -196,11 +208,11 @@ const GATED_MESSAGE_TYPES: &[&str] = &[
 /// Render `pending` as the outbox worker will — its own `sender`, else this
 /// deployment's, as the party; the release of `format_version` — parse it back
 /// and return what keeps it from being sent.
-fn edifact_findings(
+fn edifact_gate_check(
     state: &CommandsApiState,
     pending: &PendingOutbox,
     format_version: &mako_engine::version::FormatVersion,
-) -> Result<Vec<String>, String> {
+) -> Result<crate::edifact_renderer::GateCheck, String> {
     // The sender's role decides an AHB role Bedingung; this door knows it when
     // the deployment plays one AHB role. A combined deployment leaves it
     // undecided here, and the outbox's pre-send gate decides it per MP-ID.
@@ -212,7 +224,7 @@ fn edifact_findings(
         .next()
         .filter(|erste| rollen.all(|r| r == *erste))
         .map(str::to_owned);
-    edifact_findings_for_roles(
+    edifact_gate_check_for_roles(
         state,
         pending,
         format_version,
@@ -228,6 +240,22 @@ pub(super) fn edifact_findings_for_roles(
     date: time::Date,
     rollen: &edi_energy::profile::PartnerContext,
 ) -> Result<Vec<String>, String> {
+    Ok(
+        edifact_gate_check_for_roles(state, pending, format_version, date, rollen)?
+            .findings
+            .into_iter()
+            .map(|issue| issue.message)
+            .collect(),
+    )
+}
+
+fn edifact_gate_check_for_roles(
+    state: &CommandsApiState,
+    pending: &PendingOutbox,
+    format_version: &mako_engine::version::FormatVersion,
+    date: time::Date,
+    rollen: &edi_energy::profile::PartnerContext,
+) -> Result<crate::edifact_renderer::GateCheck, String> {
     use edi_energy::EdiEnergyMessage as _;
     use mako_engine::ids::{ConversationId, CorrelationId, EventId, ProcessId, StreamId};
     let registry = &*state.parties;
@@ -247,16 +275,15 @@ pub(super) fn edifact_findings_for_roles(
     let rendered = crate::orchestrator::edifact_renderer::render_to_wire_bytes(&msg, registry)
         .map_err(|e| e.to_string())?;
     let parsed = edi_energy::parse(&rendered.bytes).map_err(|e| e.to_string())?;
+    let profile_date = crate::edifact_renderer::outbound_profile_date(&msg, date);
     let report = parsed
-        .validate_on_date_with_partners(
-            crate::edifact_renderer::outbound_profile_date(&msg, date),
-            rollen,
-        )
+        .validate_on_date_with_partners(profile_date, rollen)
         .map_err(|e| e.to_string())?;
-    Ok(report
-        .sending_refusals()
-        .map(|e| e.message.to_string())
-        .collect())
+    Ok(crate::edifact_renderer::GateCheck {
+        profile_date,
+        findings: report.sending_refusals().cloned().collect(),
+        bytes: rendered.bytes,
+    })
 }
 
 /// What a 55013 carries beside its Grund.

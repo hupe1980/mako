@@ -261,7 +261,11 @@ pub trait EventPayload: Serialize + schemars::JsonSchema {
 /// `events/<type>.json`.
 #[must_use]
 pub fn event_schema<P: EventPayload>() -> (&'static str, Value) {
-    let mut schema = serde_json::to_value(schemars::schema_for!(P)).unwrap_or_default();
+    let mut schema = schemars::generate::SchemaSettings::draft2020_12()
+        .for_serialize()
+        .into_generator()
+        .into_root_schema_for::<P>()
+        .to_value();
     if let Some(obj) = schema.as_object_mut() {
         obj.insert("$id".to_owned(), Value::String(schema_url(P::TYPE)));
         if let Some(uri) = P::DATASCHEMA {
@@ -497,6 +501,9 @@ mod tests {
     #[derive(Serialize, schemars::JsonSchema)]
     struct Probe {
         malo_id: String,
+        reading: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        estimate: Option<i64>,
     }
 
     impl EventPayload for Probe {
@@ -510,6 +517,8 @@ mod tests {
             "51238696012",
             &Probe {
                 malo_id: "51238696012".into(),
+                reading: None,
+                estimate: None,
             },
         )
         .unwrap();
@@ -523,6 +532,11 @@ mod tests {
         assert_eq!(ty, "de.mako.probe");
         assert_eq!(schema["$id"], ce.dataschema.unwrap().as_str());
         assert!(schema["properties"]["malo_id"].is_object(), "{schema}");
+        let required = schema["required"].as_array().unwrap();
+        assert!(required.contains(&Value::from("reading")));
+        assert!(!required.contains(&Value::from("estimate")));
+        assert_eq!(ce.data.get("reading"), Some(&Value::Null));
+        assert!(ce.data.get("estimate").is_none());
     }
 
     #[test]

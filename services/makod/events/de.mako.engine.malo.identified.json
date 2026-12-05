@@ -1,0 +1,31 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "tx_id": {
+      "type": "string"
+    },
+    "malo_id": {
+      "type": "string"
+    },
+    "nb_mp_id": {
+      "type": "string"
+    },
+    "sender_market_partner_id": {
+      "type": "string"
+    },
+    "tenant_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "tx_id",
+    "malo_id",
+    "nb_mp_id",
+    "sender_market_partner_id",
+    "tenant_id"
+  ],
+  "title": "MaloIdentified",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.engine.malo.identified.json"
+}

@@ -882,6 +882,7 @@ pub(crate) async fn put_reading_order_external_ref(
 
 /// The `data` of `de.mako.messwert.reading.order.created`.
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub(crate) struct ReadingOrderCreated {
     #[schemars(extend("format" = "uuid"))]
     pub order_id: String,
@@ -909,6 +910,7 @@ impl mako_service::EventPayload for ReadingOrderCreated {
 
 /// The `data` of `de.mako.messwert.reading.order.completed`.
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub(crate) struct ReadingOrderCompleted {
     #[schemars(extend("format" = "uuid"))]
     pub order_id: String,
@@ -935,6 +937,7 @@ impl mako_service::EventPayload for ReadingOrderCompleted {
 
 /// The `data` of `de.mako.messwert.reading.order.failed`.
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub(crate) struct ReadingOrderFailed {
     #[schemars(extend("format" = "uuid"))]
     pub order_id: String,
@@ -976,6 +979,16 @@ pub(crate) fn event_schemas() -> Vec<(&'static str, serde_json::Value)> {
         mako_service::cloudevent::event_schema::<ReadingOrderCreated>(),
         mako_service::cloudevent::event_schema::<ReadingOrderCompleted>(),
         mako_service::cloudevent::event_schema::<ReadingOrderFailed>(),
+        mako_service::cloudevent::event_schema::<crate::events::ClsIssue>(),
+        mako_service::cloudevent::event_schema::<crate::events::ClsResolved>(),
+        mako_service::cloudevent::event_schema::<crate::events::CertExpiry>(),
+        mako_service::cloudevent::event_schema::<crate::events::ReadingStored>(),
+        mako_service::cloudevent::event_schema::<crate::server::quality_alert::QualityWarning>(),
+        mako_service::cloudevent::event_schema::<crate::events::ConfirmationOverdue>(),
+        mako_service::cloudevent::event_schema::<crate::events::DeliveryOverdue>(),
+        mako_service::cloudevent::event_schema::<crate::events::DeliveryResumed>(),
+        mako_service::cloudevent::event_schema::<crate::events::EsaDeliveryOverdue>(),
+        mako_service::cloudevent::event_schema::<crate::events::EsaDeliveryResumed>(),
     ]
 }
 

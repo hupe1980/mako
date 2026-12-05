@@ -1,0 +1,60 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "reversal_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "malo_id": {
+      "type": "string"
+    },
+    "lf_mp_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "mandatsref": {
+      "type": "string"
+    },
+    "original_msg_id": {
+      "type": "string"
+    },
+    "original_end_to_end_id": {
+      "type": "string"
+    },
+    "original_amount_ct": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "reversed_amount_ct": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "reason_code": {
+      "type": "string"
+    },
+    "ledger_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "reversal_id",
+    "malo_id",
+    "lf_mp_id",
+    "mandatsref",
+    "original_msg_id",
+    "original_end_to_end_id",
+    "original_amount_ct",
+    "reversed_amount_ct",
+    "reason_code",
+    "ledger_id"
+  ],
+  "title": "ReversalIssued",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.accounting.sepa.reversal-issued.json"
+}

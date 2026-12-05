@@ -260,6 +260,7 @@ fn geli_gas_lieferbeginn_survives_every_interleaving() {
                     }],
                     ..Default::default()
                 },
+                decommissioning: None,
                 abmeldungsanfrage: None,
             },
             C::ReceiveGnbAntwort {
@@ -398,6 +399,7 @@ fn lf_anmeldung_survives_every_interleaving() {
         name: "GPKE 55001 (NB answers the LF)",
         steps: vec![
             C::InitiateAnmeldung {
+                vorgangsnummer: "SUPPLIER-TX".to_owned(),
                 transaktionsgrund_ergaenzung: Some("ZW4".to_owned()),
                 tranchengroesse: None,
                 pid: pid(55_001),
@@ -415,7 +417,7 @@ fn lf_anmeldung_survives_every_interleaving() {
                 })),
             },
             C::HandleAntwort {
-                response_pid: pid(55_003),
+                response_pid: pid(55_002),
                 accepted: true,
                 reason: None,
                 response_ref: MessageRef::new("NB-1"),

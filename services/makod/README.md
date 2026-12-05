@@ -5,14 +5,15 @@ declares: it assembles the domain workflow crates into one process engine on a
 durable [SlateDB](https://github.com/slatedb/slatedb) event store, receives and
 sends EDIFACT over AS4, takes ERP commands over REST and serves the BDEW
 API-Webdienste Strom.
-Eight modules register **85 workflows** over 501 Prüfidentifikatoren; which
+Eight modules register **84 workflows** over 494 Prüfidentifikatoren; which
 ones run is decided by `[deployment] rollen`.
 
 makod answers detected format violations with APERAK Z35. Coded AHB findings use Z29 for a missing mandatory field and Z39 for an inadmissible code. Check an outbound file with `makotest validate outbound.edi --on YYYY-MM-DD --for-sending`.
 
 The process history shows the original market reference, receipt and deadlines.
 Use its `market_reference` to select the transaction when a Modell-2, 21029 or
-17116 decision has several candidates. The operator guide covers routing,
+17116 decision has several candidates. For an invoice number shared by several
+parties, submit the decision with the original `process_id`. The operator guide covers routing,
 equipment commissioning, billing offers and formula dispatch. [Operator guide](../../site/content/docs/services/makod.md)
 
 | | |
@@ -83,6 +84,12 @@ default) requires:
   `[[as4.partner]] quirks` and `[as4] lenient_receipts` are refused at load.
 
 A Strom Lieferbeginn confirmation derives the incumbent’s earlier end from the linked `A34` reply and the original application receipt (GPKE Teil 2, chapter 2.1.2, step 10, pp. 23–24).
+
+A business reply must identify one original for the addressed parties. Redispatch XML acknowledgements also match the document type, creation time and applicable revision. Unmatched acknowledgements go to operator review.
+
+Use `gpke.readings.request` (electricity) or `geli.readings.request` (gas) to order metering data. The answer identifies the order, product, delivery point and period. Use `gpke.readings.complain` for a missing or disputed electricity reading. For a disputed value, supply the delivered MSCONS reference.
+
+For a Gas master-data change, pass the received `process_id` to `geli.stammdaten-aenderung.beantworten`. The process supplies the original transaction and its addressed counterparty.
 
 AS4 evidence retains each signed receipt by leg. Routed EDIFACT, DVGW and Redispatch XML workflows use the first positive receipt’s wire timestamp (GPKE Teil 1, chapter 7, p. 27). REST and hosted delivery retain their first local receipt separately. A supplier inquiry must repeat its original application’s parties, transaction, date and receipt.
 

@@ -57,6 +57,59 @@ use mako_engine::{
 /// Kap. 3.1.
 pub const ABRECHNUNGSDATEN_PIDS: &[u32] = &[55_156, 55_220, 55_673, 55_614, 55_675];
 
+/// UTILMD Strom AHB 2.2, chapters 8.3 and 9.3.8, identifies the E03 reply to each change.
+#[must_use]
+pub const fn reply_to(pid: u32) -> Option<u32> {
+    Some(match pid {
+        55126 => 55156,
+        55218 => 55220,
+        55672 => 55673,
+        55613 => 55614,
+        55674 => 55675,
+        55553 => 55555,
+        _ => return None,
+    })
+}
+
+/// The original transaction an E03 quality reply must name.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct IssuedTransaction {
+    /// Prüfidentifikator of the issued change.
+    pub pid: u32,
+    /// Issuing participant.
+    pub sender: String,
+    /// Addressed participant.
+    pub receiver: String,
+    /// Original SG4 IDE.
+    pub vorgangsnummer: String,
+}
+
+impl From<mako_engine::payload::CompleteUtilmdPayload> for IssuedTransaction {
+    fn from(message: mako_engine::payload::CompleteUtilmdPayload) -> Self {
+        Self {
+            pid: message.pid,
+            sender: message.sender,
+            receiver: message.receiver,
+            vorgangsnummer: message.vorgangsnummer,
+        }
+    }
+}
+
+impl IssuedTransaction {
+    pub(crate) fn matches(
+        &self,
+        pid: u32,
+        sender: &str,
+        receiver: &str,
+        reference: Option<&str>,
+    ) -> bool {
+        reply_to(self.pid) == Some(pid)
+            && self.sender == receiver
+            && self.receiver == sender
+            && Some(self.vorgangsnummer.as_str()) == reference
+    }
+}
+
 /// The trees the Bearbeitungsstand on the inbound `pid` may name (IFTSTA AHB
 /// 2.1 Kap. 7.7, S. 62: `E_0595` to a LF, `[20]`; `E_0613` / `E_0618` to a
 /// ÜNB, `[29]`).
@@ -92,6 +145,8 @@ pub const BEARBEITUNGSSTAND_WINDOW_LABEL: &str = "gpke-abrechnungsdaten-bearbeit
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum AbrechnungsdatenEvent {
+    /// The reviewed billing-data change sent to the addressed counterparty.
+    Issued(crate::abrechnungsdaten::IssuedTransaction),
     /// A Rückmeldung / Bestellung arrived from the Lieferant.
     RueckmeldungErhalten {
         /// 55156, 55220 or 55673.
@@ -145,6 +200,7 @@ pub enum AbrechnungsdatenEvent {
 impl EventPayload for AbrechnungsdatenEvent {
     fn event_type(&self) -> &'static str {
         match self {
+            Self::Issued(_) => "AbrechnungsdatenIssued",
             Self::RueckmeldungErhalten { .. } => "AbrechnungsdatenRueckmeldungErhalten",
             Self::BearbeitungsstandGesendet { .. } => "AbrechnungsdatenBearbeitungsstandGesendet",
             Self::Abgebrochen { .. } => "AbrechnungsdatenAbgebrochen",
@@ -154,6 +210,11 @@ impl EventPayload for AbrechnungsdatenEvent {
 
     fn verlauf(&self) -> Option<Verlauf> {
         match self {
+            Self::Issued(original) => Some(Verlauf {
+                richtung: Richtung::Ausgang,
+                pid: Some(original.pid),
+                message_ref: Some(original.vorgangsnummer.clone()),
+            }),
             Self::RueckmeldungErhalten {
                 pruefidentifikator,
                 message_ref,
@@ -213,6 +274,8 @@ pub struct AbrechnungsdatenData {
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "status", content = "data")]
 pub enum AbrechnungsdatenState {
+    /// The reviewed billing-data change sent to the addressed counterparty.
+    Issued(crate::abrechnungsdaten::IssuedTransaction),
     /// No events yet.
     #[default]
     New,
@@ -250,6 +313,7 @@ impl AbrechnungsdatenState {
     #[must_use]
     pub const fn label(&self) -> &'static str {
         match self {
+            Self::Issued(_) => "Issued",
             Self::New => "New",
             Self::Eingegangen(_) => "Eingegangen",
             Self::Beantwortet { .. } => "Beantwortet",
@@ -280,8 +344,12 @@ impl AbrechnungsdatenState {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "command", content = "data")]
 pub enum AbrechnungsdatenCommand {
+    /// The reviewed billing-data change sent to the addressed counterparty.
+    Issue(Box<mako_engine::payload::CompleteUtilmdPayload>),
     /// An inbound 55156 / 55220 / 55673 arrived.
     ReceiveRueckmeldung {
+        /// Original SG4 IDE echoed by an E03 reply. A Z88 request stands alone.
+        original_transaction: Option<String>,
         /// The inbound PID.
         pid: Pruefidentifikator,
         /// The Lieferant.
@@ -368,7 +436,26 @@ impl Workflow for GpkeAbrechnungsdatenWorkflow {
         let lapsed = state;
         let state = state.offen();
         match command {
+            AbrechnungsdatenCommand::Issue(original) => {
+                if !matches!(state, AbrechnungsdatenState::New)
+                    || !matches!(original.pid, 55126 | 55218 | 55672 | 55613 | 55674)
+                {
+                    return Err(WorkflowError::rejected(
+                        "unexpected original for this process",
+                    ));
+                }
+                let queued = mako_engine::outbox::PendingOutbox::typed(
+                    &original.receiver,
+                    original.as_ref(),
+                );
+                Ok(WorkflowOutput::with_outbox(
+                    vec![AbrechnungsdatenEvent::Issued((*original).into())],
+                    vec![queued],
+                ))
+            }
+
             AbrechnungsdatenCommand::ReceiveRueckmeldung {
+                original_transaction,
                 pid,
                 sender,
                 receiver,
@@ -379,8 +466,20 @@ impl Workflow for GpkeAbrechnungsdatenWorkflow {
                 validation_passed,
                 validation_errors,
             } => {
-                if !matches!(state, AbrechnungsdatenState::New) {
-                    return Err(WorkflowError::invalid_state("New", state.label()));
+                let matches_original = match state {
+                    AbrechnungsdatenState::New => original_transaction.is_none(),
+                    AbrechnungsdatenState::Issued(original) => original.matches(
+                        pid.as_u32(),
+                        sender.as_str(),
+                        receiver.as_str(),
+                        original_transaction.as_deref(),
+                    ),
+                    _ => false,
+                };
+                if !matches_original {
+                    return Err(WorkflowError::rejected(
+                        "quality document does not match the issued transaction",
+                    ));
                 }
                 if !ABRECHNUNGSDATEN_PIDS.contains(&pid.as_u32()) {
                     return Err(WorkflowError::other(format!(
@@ -494,6 +593,9 @@ impl Workflow for GpkeAbrechnungsdatenWorkflow {
             other => other,
         };
         match event {
+            AbrechnungsdatenEvent::Issued(original) => {
+                AbrechnungsdatenState::Issued(original.clone())
+            }
             AbrechnungsdatenEvent::RueckmeldungErhalten {
                 pruefidentifikator,
                 sender,
@@ -552,6 +654,7 @@ mod tests {
 
     fn receive(code: u32) -> AbrechnungsdatenCommand {
         AbrechnungsdatenCommand::ReceiveRueckmeldung {
+            original_transaction: None,
             pid: pid(code),
             sender: MarktpartnerCode::new("4012345000023"),
             receiver: MarktpartnerCode::new("9900357000004"),

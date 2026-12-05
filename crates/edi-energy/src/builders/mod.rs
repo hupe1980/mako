@@ -71,6 +71,65 @@
 //! # }
 //! ```
 
+/// Validate one complete UNH…UNT message against the selected AHB column and parties.
+///
+/// # Errors
+/// Returns an error for inconsistent boundaries, release, message type, PID or AHB requirements.
+#[must_use = "only a complete validated message may be sent"]
+pub fn parse_profile_message(
+    wire: &str,
+    profile: &crate::Profile,
+    pid: u32,
+    roles: &crate::profile::PartnerContext,
+) -> Result<crate::AnyMessage, crate::Error> {
+    use crate::EdiEnergyMessage as _;
+    let invalid = || {
+        crate::Error::Serialize(format!(
+            "expected one complete message matching PID {pid} and its pinned release"
+        ))
+    };
+    let msg = crate::parse(wire.as_bytes())?;
+    let segments = edifact::from_bytes(wire.as_bytes()).collect::<Result<Vec<_>, _>>()?;
+    let mut frames = segments
+        .iter()
+        .filter(|s| matches!(s.tag.as_ref(), "UNA" | "UNB" | "UNH" | "UNT" | "UNZ"));
+    if frames.next().map(|s| s.tag.as_ref()) != Some("UNH")
+        || frames.next().map(|s| s.tag.as_ref()) != Some("UNT")
+        || frames.next().is_some()
+        || segments.first().map(|s| s.tag.as_ref()) != Some("UNH")
+        || segments.last().map(|s| s.tag.as_ref()) != Some("UNT")
+        || segments[0].component_str(1, 0) != Some(profile.message_type().as_str())
+        || msg.detect_pruefidentifikator()?.as_u32() != pid
+        || segments[0].component_str(1, 4) != Some(profile.release().as_str())
+    {
+        return Err(invalid());
+    }
+    let trailer = segments.last().ok_or_else(invalid)?;
+    if trailer
+        .component_str(0, 0)
+        .and_then(|v| v.parse::<usize>().ok())
+        != Some(segments.len())
+        || trailer.component_str(1, 0) != segments[0].component_str(0, 0)
+    {
+        return Err(invalid());
+    }
+    let failures: Vec<_> = profile
+        .validate_with_partners(
+            &segments,
+            crate::Pruefidentifikator::new(pid).ok(),
+            roles,
+            '.',
+        )
+        .into_iter()
+        .filter(crate::profile::validate::bars_sending)
+        .map(|finding| finding.message)
+        .collect();
+    if !failures.is_empty() {
+        return Err(crate::Error::Serialize(failures.join(", ")));
+    }
+    Ok(msg)
+}
+
 // ── Type-state marker types ───────────────────────────────────────────────────
 
 /// Marker type: this required builder field **has been set**.
@@ -400,7 +459,7 @@ pub use ordrsp::OrdrespBuilder;
 #[cfg(feature = "quotes")]
 mod quotes;
 #[cfg(feature = "quotes")]
-pub use quotes::{BillingOffer, DauerEinheit, QuotesBuilder};
+pub use quotes::{DauerEinheit, QuotationDocument, QuotesBuilder, quotation_backend_values};
 
 #[cfg(feature = "comdis")]
 mod comdis;

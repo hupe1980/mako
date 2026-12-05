@@ -90,6 +90,7 @@ pub const REHEARSABLE: &[&str] = {
         c::WIM_STEUERUNGSAUFTRAG_BESTAETIGEN,
         c::WIM_STEUERUNGSAUFTRAG_ABLEHNEN,
         c::WIM_PREISANFRAGE_ANGEBOT_SENDEN,
+        c::WIM_PREISANFRAGE_ANFRAGE_ABLEHNEN,
         c::WIM_WERTEBESTELLUNG_ANFRAGE_ABLEHNEN,
         c::WIM_WERTEBESTELLUNG_BESTELLUNG_BEANTWORTEN,
         c::WIM_WERTEBESTELLUNG_ABBESTELLUNG_BEANTWORTEN,
@@ -362,7 +363,7 @@ pub async fn rehearse(
 
     let (outcome, outbox) = PROBE
         .scope(RefCell::new(None), async {
-            let outcome = (desc.dispatch)(state, payload).await;
+            let outcome = super::in_rolle(&marktrolle, (desc.dispatch)(state, payload)).await;
             let outbox = PROBE.with(|cell| cell.borrow_mut().take());
             (outcome, outbox)
         })
@@ -378,22 +379,19 @@ pub async fn rehearse(
     };
     match (outcome, outbox) {
         (Err(DispatchError::Geprobt), Some((fv, outbox))) => {
-            let nachrichten = outbox
-                .iter()
-                .filter(|p| &*p.message_type == "UTILMD")
-                .filter_map(|p| nachricht(state, &fv, p))
-                .collect();
-            Ok(
-                match super::eog_stammdaten::gate_verdict(state, &fv, &outbox) {
-                    Ok(()) => probe(Urteil::Besteht, None, None, nachrichten),
-                    Err(e) => probe(
-                        Urteil::Abgelehnt,
-                        Some(Stufe::Pruefung),
-                        Some(crate::api::mcp_server::dispatch_error_to_string(e)),
-                        nachrichten,
-                    ),
-                },
-            )
+            let mut nachrichten = Vec::new();
+            let verdict = super::eog_stammdaten::inspect_gate(state, &fv, &outbox, |p, check| {
+                nachrichten.extend(nachricht(p, check));
+            });
+            Ok(match verdict {
+                Ok(()) => probe(Urteil::Besteht, None, None, nachrichten),
+                Err(e) => probe(
+                    Urteil::Abgelehnt,
+                    Some(Stufe::Pruefung),
+                    Some(crate::api::mcp_server::dispatch_error_to_string(e)),
+                    nachrichten,
+                ),
+            })
         }
         // The workflow refusing the command is the door's refusal — the real
         // run answers it `409 invalid_state` — not a failure underneath it.
@@ -421,18 +419,11 @@ pub async fn rehearse(
 /// The rendered message of `pending`, annotated against its own profile;
 /// `None` when it does not render — the verdict then carries why.
 fn nachricht(
-    state: &CommandsApiState,
-    format_version: &mako_engine::version::FormatVersion,
     pending: &PendingOutbox,
+    check: &crate::edifact_renderer::GateCheck,
 ) -> Option<ProbeNachricht> {
     use edi_energy::EdiEnergyMessage as _;
 
-    let check = crate::orchestrator::edifact_renderer::utilmd_gate_check(
-        pending,
-        state.tenant_id,
-        format_version,
-    )
-    .ok()?;
     let parsed = edi_energy::parse(&check.bytes).ok()?;
     // The message, `UNH` … `UNT`: the profile names no envelope segment, and
     // a finding's position counts from `UNH` = 1.
@@ -448,7 +439,7 @@ fn nachricht(
         .zip(parsed.detect_release().ok())
         .and_then(|(mt, release)| {
             edi_energy::registry::ReleaseRegistry::global()
-                .profile_on(mt, release, mako_fristen::heute())
+                .profile_on(mt, release, check.profile_date)
                 .ok()
         });
     let resolution = profile.map(|p| p.resolve(segments));
@@ -471,7 +462,7 @@ fn nachricht(
                 gruppe,
                 name: place.map(|(a, p)| p.structure.nodes[a.node].name.clone()),
                 text: edifact::segments_to_bytes(std::slice::from_ref(seg))
-                    .map(|b| latin1(&b).trim_end().to_owned())
+                    .map(|b| String::from_utf8_lossy(&b).trim_end().to_owned())
                     .unwrap_or_default(),
                 elemente: seg.elements.iter().map(element_text).collect(),
                 befunde: Vec::new(),

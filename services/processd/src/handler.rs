@@ -21,7 +21,7 @@
 //! | `versorgung.gap-detected` / `.eog-begonnen` / `.changed` | EoG gap closure | `role-nb-*` |
 //! | `process.initiated` 55007, 55010 | LF answers to NB-initiated GPKE | `role-lf-*` |
 //! | `process.initiated` 55039, 55168 | MSB-Wechsel the **MSB** answers | `role-msb-*` |
-//! | `process.initiated` REQOTE PIDs | REQOTE → auto QUOTES | `role-msb-*` |
+//! | `process.initiated` REQOTE PIDs | Operator-reviewed commercial offer | `role-msb-*` |
 //! | `makoworkflow = wim-steuerungsauftrag` | §14a auto-ORDRSP | `role-msb-*` |
 //! | *(anything else)* | *(ignored)* | — |
 //!
@@ -127,6 +127,30 @@ pub async fn handle_webhook(
 
     let ce_type = event["type"].as_str().unwrap_or("").to_owned();
 
+    #[cfg(feature = "role-msb")]
+    if ce_type == mako_events::mako::PROCESS_INITIATED {
+        let pid = |v: &serde_json::Value| v.as_u64().and_then(|n| u32::try_from(n).ok());
+        let payload = pid(&event["data"]["pid"]);
+        let envelope = pid(&event["makopid"]);
+        if let Some(workflow) = payload
+            .and_then(mako_wim::request_workflow)
+            .or_else(|| envelope.and_then(mako_wim::request_workflow))
+        {
+            if inbound_secret.is_none() {
+                return mako_service::ApiError::unauthorized("a REQOTE requires a signed receipt")
+                    .with_code("request_receipt_unverified")
+                    .into_response();
+            }
+            if payload != envelope
+                || event["makoworkflow"] != workflow
+                || event["source"] != mako_service::source("marktd", &state.tenant)
+            {
+                return mako_service::ApiError::unprocessable("invalid REQOTE receipt identity")
+                    .with_code("request_receipt_invalid")
+                    .into_response();
+            }
+        }
+    }
     #[cfg(feature = "role-msb")]
     if ce_type == mako_events::mako::PROCESS_INITIATED
         && (matches!(event["makopid"].as_u64(), Some(55_168 | 44_168))
@@ -473,7 +497,6 @@ pub async fn handle_webhook(
                     &state.identitaet,
                     &state.tenant,
                     state.msb_auto_accept,
-                    state.msb_auto_preisanfrage,
                     state.vertragd_url.clone(),
                     state.vertragd_api_key.clone(),
                 ),
@@ -505,27 +528,28 @@ pub async fn handle_webhook(
             .and_then(|v| v.as_u64())
             .or_else(|| event["data"].get("pid").and_then(|v| v.as_u64()))
             .unwrap_or(0) as u32;
-        if esa_module::ESA_ANSWERED_PIDS.contains(&pid)
-            && let Some(payload) = esa_module::EsaOrderPayload::parse(&event)
-        {
-            // WiM Strom Teil 2 Kap. 4 is a Strom process: the answer goes out
-            // under this MSB's Strom MP-ID, and without exactly one the order
-            // is not this deployment's to answer.
-            let Some(msb_mp_id) = state
-                .identitaet
-                .msb_fuer(mako_markt::domain::Sparte::Strom)
-                .map(str::to_owned)
+        if esa_module::ESA_ANSWERED_PIDS.contains(&pid) {
+            let Some(msb_mp_id) = event["data"]["msb_mp_id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
             else {
-                tracing::warn!(
-                    pid,
-                    "processd ESA: [identity] msb_mp_ids holds no single Strom MP-ID \
-                     (99…) — the ESA order is not answered here"
-                );
-                return StatusCode::OK.into_response();
+                return mako_service::ApiError::unprocessable("missing addressed MSB")
+                    .with_code("invalid_esa_order")
+                    .into_response();
+            };
+            if !state.identitaet.is_msb(msb_mp_id) {
+                return StatusCode::NO_CONTENT.into_response();
+            }
+            let Some(payload) = esa_module::EsaOrderPayload::parse(&event) else {
+                return mako_service::ApiError::unprocessable(
+                    "invalid ESA order identity or receipt time",
+                )
+                .with_code("invalid_esa_order")
+                .into_response();
             };
             let queue = crate::pg::PgApprovalQueue::new(state.pool.clone());
             let cfg = esa_module::EsaModuleConfig {
-                msb_mp_id,
+                msb_mp_id: msb_mp_id.to_owned(),
                 tenant: state.tenant.clone(),
                 auto_accept: state.esa_auto_accept,
                 auto_reject: state.esa_auto_reject,
@@ -776,27 +800,14 @@ pub async fn handle_webhook(
         };
     }
 
-    // ── 8. REQOTE Preisanfrage → auto QUOTES ──────────────────────────────
-    //
-    // The `auto_preisanfrage` switch is inside the handler rather than here:
-    // turning automation off means "an operator quotes", not "nobody answers",
-    // so the disabled path still has to produce an approval-queue entry with
-    // the WiM Antwortfrist on it.
+    // Commercial REQOTEs are addressed to the receiving MSB.
     #[cfg(feature = "role-msb")]
     {
         let queue = crate::pg::PgApprovalQueue::new(state.pool.clone());
         match msb_module::handle_preisanfrage_reqote(
             &event,
-            &msb_module::MsbModuleConfig::for_state(
-                &state.identitaet,
-                &state.tenant,
-                state.msb_auto_accept,
-                state.msb_auto_preisanfrage,
-                state.vertragd_url.clone(),
-                state.vertragd_api_key.clone(),
-            ),
-            &state.marktd,
-            &state.makod,
+            &state.identitaet,
+            &state.tenant,
             &queue,
         )
         .await

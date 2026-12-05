@@ -1024,7 +1024,7 @@ pub struct CreateAngebotRequest {
 }
 
 /// One commodity/site position within an Angebot.
-#[derive(Debug, Deserialize, Serialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AngebotPositionInput {
     pub product_code: String,
@@ -1041,15 +1041,19 @@ pub struct AngebotPositionInput {
     pub nb_mp_id: Option<String>,
     pub standort_bezeichnung: Option<String>,
     /// Estimated annual consumption (kWh).  Required for price calculation.
+    #[schemars(with = "String")]
     pub jahresverbrauch_kwh: Decimal,
     /// The Zweitarif split of `jahresverbrauch_kwh` across the HT and NT bands.
     ///
     /// Both are required for a product that prices an `ARBEITSPREIS_NT`, and
     /// they must add up to `jahresverbrauch_kwh`: without them the whole year
     /// would be quoted at the HT rate, which is the more expensive band.
+    #[schemars(with = "Option<String>")]
     pub jahresverbrauch_ht_kwh: Option<Decimal>,
+    #[schemars(with = "Option<String>")]
     pub jahresverbrauch_nt_kwh: Option<Decimal>,
     /// Peak power for RLM/C&I customers (kW) — required for capacity price.
+    #[schemars(with = "Option<String>")]
     pub leistung_kw: Option<Decimal>,
     /// Tag for scenario display (e.g. "Eintarif", "Zweitarif HT/NT").
     pub szenario_tag: Option<String>,
@@ -1060,38 +1064,46 @@ pub struct AngebotPositionInput {
     // Source: PreisblattNetznutzung published by the NB; also available via
     // `marktd GET /api/v1/preisblaetter/{nb_mp_id}`.
     /// NNE Arbeitspreis in ct/kWh (Strom) or ct/kWh_Hs (Gas).
+    #[schemars(with = "Option<String>")]
     pub nne_arbeitspreis_ct_per_kwh: Option<Decimal>,
     /// NNE Grundpreis in EUR/year.
+    #[schemars(with = "Option<String>")]
     pub nne_grundpreis_eur_per_year: Option<Decimal>,
     /// NNE Leistungspreis in EUR/kW/year — RLM/C&I only (≥ 2500 Jahresbenutzungsstunden).
+    #[schemars(with = "Option<String>")]
     pub nne_leistungspreis_eur_per_kw_year: Option<Decimal>,
     /// Konzessionsabgabe in ct/kWh (KAV §2).
     /// Typical value: 0.11–1.99 ct/kWh depending on municipality size.
+    #[schemars(with = "Option<String>")]
     pub ka_ct_per_kwh: Option<Decimal>,
 
     // ── Statutory levies ──────────────────────────────────────────────────────────
     // Defaults: Stromsteuer 2.05 ct/kWh (§3 StromStG), Gas Energiesteuer 0.55 ct/kWh.
     // For industry / §9a/§9b StromStG relief: set override to 0 or reduced rate.
     /// Stromsteuer override in ct/kWh (Strom). Default 2.05 (§3 StromStG).
+    #[schemars(with = "Option<String>")]
     pub stromsteuer_ct_per_kwh: Option<Decimal>,
     /// Energiesteuer Gas override in ct/kWh_Hs (Gas). Default 0.55 (§2 EnergieStG).
+    #[schemars(with = "Option<String>")]
     pub energiesteuer_gas_ct_per_kwh: Option<Decimal>,
     /// BEHG CO₂ levy override in ct/kWh_Hs (Gas only).
     ///
     /// Absent, the rate is derived from the dated `nehs_prices` series — the
     /// certificate price is market-formed since the 2026 auctions (§ 10 Abs. 1
     /// BEHG), so a constant baked in here quotes last year's CO₂ cost.
+    #[schemars(with = "Option<String>")]
     pub behg_gas_ct_per_kwh: Option<Decimal>,
 }
 
 /// One alternative pricing scenario.
-#[derive(Debug, Deserialize, Serialize, Clone)]
+#[derive(Debug, Deserialize, Serialize, Clone, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AngebotVariante {
     /// Human-readable label, e.g. "12 Monate Festpreis" / "24 Monate Festpreis".
     pub label: String,
     pub laufzeit_monate: i16,
     /// Percentage discount applied to the base Arbeitspreis (e.g. 5.0 = 5 %).
+    #[schemars(with = "Option<String>")]
     pub rabatt_pct: Option<Decimal>,
     /// Override product codes per position (index-aligned with top-level positionen).
     pub product_codes_override: Option<Vec<Option<String>>>,
@@ -1334,7 +1346,7 @@ pub async fn accept_angebot(
     id: Uuid,
     tenant: &str,
     gewaehlte_variante: Option<i16>,
-    angenommen: impl FnOnce(&AngebotRow) -> Option<mako_service::CloudEvent>,
+    angenommen: impl FnOnce(&AngebotRow) -> anyhow::Result<Option<mako_service::CloudEvent>>,
 ) -> Result<AngebotRow, AcceptError> {
     let angebot = fetch_angebot(pool, id, tenant)
         .await?
@@ -1384,7 +1396,7 @@ pub async fn accept_angebot(
     .fetch_optional(&mut *tx)
     .await?;
     let row = row.ok_or(AcceptError::Wettlauf)?;
-    if let Some(ce) = angenommen(&row) {
+    if let Some(ce) = angenommen(&row)? {
         mako_service::outbox::enqueue_to(&mut tx, ANGEBOT_TARGET, &ce).await?;
     }
     tx.commit().await?;

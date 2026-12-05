@@ -3,7 +3,7 @@
 //!
 //! | Function | Inbound | Answering PIDs | EBD | Frist |
 //! |---|---|---|---|---|
-//! | [`pruefe_anfrage`] | REQOTE 35003 | QUOTES 15003 | `E_0252` | 5 WT |
+//! | [`pruefe_anfrage`] | REQOTE 35003 | QUOTES 15003 / IFTSTA 21033 | `E_0252` | 5 WT |
 //! | [`pruefe_bestellung`] | ORDERS 17007 | 19011 / 19012 | `E_0256` | 2 WT |
 //! | [`pruefe_stornierung`] | ORDCHG 39002 | 19013 / 19014 | `E_0257` | 2 WT |
 //! | [`pruefe_beendigung`] | ORDERS 17008 | 19011 / 19012 | `E_0254` | 2 WT |
@@ -134,11 +134,8 @@ pub struct EsaAnfrage {
 
 /// Walk `E_0252` — the MSB's check of an ESA Anfrage von Werten.
 ///
-/// [`MsbEntscheidung::Accept`] here means „Angebot zur Anfrage erstellen": the
-/// tree's positive exits carry **no code**, because the QUOTES 15003 Angebot
-/// has no `AJT` segment — the priced offer *is* the agreement. The returned
-/// `Accept` therefore carries an empty Antwortcode, and the caller answers by
-/// pricing rather than by echoing a code.
+/// A positive decision produces a priced 15003. A refusal carries the tree and code in
+/// IFTSTA 21033 (EBD 4.3 ch. 8.25.1 pp. 616–617; IFTSTA AHB 2.1 ch. 6.8 pp. 36–38).
 ///
 /// # Panics
 ///

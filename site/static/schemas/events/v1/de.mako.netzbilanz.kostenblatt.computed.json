@@ -1,0 +1,61 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "record_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "activation_id": {
+      "type": "string"
+    },
+    "tr_id": {
+      "type": "string"
+    },
+    "malo_id": {
+      "type": "string"
+    },
+    "period_year": {
+      "type": "integer",
+      "format": "int16",
+      "minimum": -32768,
+      "maximum": 32767
+    },
+    "period_month": {
+      "type": "integer",
+      "format": "int16",
+      "minimum": -32768,
+      "maximum": 32767
+    },
+    "dispatch_kwh": {
+      "type": "string"
+    },
+    "einsatzkosten_eur": {
+      "type": "string"
+    },
+    "dispatch_source": {
+      "type": "string"
+    },
+    "coverage_pct": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "record_id",
+    "activation_id",
+    "tr_id",
+    "malo_id",
+    "period_year",
+    "period_month",
+    "dispatch_kwh",
+    "einsatzkosten_eur",
+    "dispatch_source",
+    "coverage_pct"
+  ],
+  "title": "CostSheetComputed",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.netzbilanz.kostenblatt.computed.json"
+}

@@ -21,6 +21,7 @@
 //! ingest dispatcher, exactly as two market partners would. Party identifiers
 //! are `mp_id`s (BDEW/DVGW market-participant codes), never "GLN".
 
+use mako_engine::deadline::DeadlineStore as _;
 use std::sync::Arc;
 
 use edi_energy::{AnyMessage, EdiEnergyMessage as _};
@@ -42,7 +43,16 @@ fn command_state(
     CommandsApiState {
         tenant_id: tenant,
         tenant: "stadtwerke-test".to_owned(),
-        parties: crate::support::single_party(sender_mp_id),
+        parties: Arc::new(
+            makod::party_registry::MpIdRegistry::from_config(&[makod::config::PartyConfig {
+                mp_id: sender_mp_id.to_owned(),
+                roles: vec![marktrolle.to_owned()],
+                primary: true,
+                agency: None,
+                as4: None,
+            }])
+            .unwrap(),
+        ),
         configured_marktrollen: vec![marktrolle.to_uppercase()],
         max_body_bytes: 1_048_576,
         snapshot_interval: 100,
@@ -123,6 +133,59 @@ fn party_registry() -> makod::party_registry::MpIdRegistry {
     .expect("valid registry")
 }
 
+/// Malformed 21033 consignments and foreign originals leave both ESA requests open.
+async fn check_wrong_refusal(dispatcher: &EdifactIngestDispatcher, valid: &str, msg: &AnyMessage) {
+    let AnyMessage::Iftsta(report) = msg else {
+        panic!("expected IFTSTA")
+    };
+    let original = report
+        .quotation_refusal()
+        .expect("addressed status")
+        .request;
+    let aav = format!("RFF+AAV:{original}'");
+    let status = "STS+Z20+Z32+A03:E_0252'";
+    let location = format!("LOC+172+{MALO_ID}'");
+    let displaced = valid
+        .replace(&aav, "")
+        .replace("CNI+1'", &format!("{aav}CNI+1'"));
+    for wrong in [
+        valid.replace(&aav, ""),
+        valid.replace(&aav, &format!("{aav}{aav}")),
+        valid.replace(&aav, &format!("{aav}RFF+AAV:unrelated'")),
+        displaced,
+        valid.replace(&aav, "RFF+AAV:unrelated'"),
+        valid.replace(MSB_MP_ID, "9900357000028"),
+        valid.replace(ESA_MP_ID, "9900357000028"),
+        valid.replace(&location, ""),
+        valid.replace(&location, "LOC+172+51238696781'"),
+        valid.replace(
+            &format!("NAD+MR+{ESA_MP_ID}::293"),
+            &format!("NAD+MR+{ESA_MP_ID}::332"),
+        ),
+        valid.replace("CNI+1'", "CNI+1'CNI+2'"),
+        valid.replace("CNI+1'", ""),
+        valid.replace(status, &format!("{status}{status}")),
+        valid.replace(":E_0252'", ":E_0207'"),
+        valid.replace("+A03:E_0252'", "+A99:E_0252'"),
+        valid.replace(&aav, &format!("{aav}GID+1'FTX+ACB+++unsolicited'")),
+    ] {
+        assert_ne!(wrong, valid);
+        let message = edi_energy::parse(wrong.as_bytes()).unwrap();
+        let outcome = dispatcher
+            .dispatch(
+                &message,
+                "wim-preisanfrage",
+                21033,
+                time::OffsetDateTime::now_utc(),
+            )
+            .await;
+        assert!(
+            matches!(outcome, Ok(IngestOutcome::Skipped { .. }) | Err(_)),
+            "{wrong}: {outcome:?}"
+        );
+    }
+}
+
 /// Drain every pending outbox entry, render it to wire, parse it, and hand it to
 /// the matching role's ingest dispatcher. Returns the ingest outcomes in order.
 ///
@@ -141,7 +204,10 @@ async fn relay_pending(
     let mut outcomes = Vec::new();
     for om in &pending {
         // ERP notices feed processd and APERAK acknowledges delivery. Neither advances the ESA handshake.
-        if matches!(&*om.message_type, "ProcessInitiated" | "APERAK") {
+        if om.message_type.as_ref() == "ProcessInitiated" {
+            continue;
+        }
+        if om.message_type.as_ref() == "APERAK" {
             OutboxStore::acknowledge(&**store, om.message_id)
                 .await
                 .expect("acknowledge");
@@ -159,6 +225,8 @@ async fn relay_pending(
             // Preisanfrage stream.
             ("REQOTE", 35003) => ("wim-wertebestellung", dispatcher_msb),
             ("QUOTES", 15003) => ("esa-wertebestellung", dispatcher_esa),
+            // A multi-role deployment registers one static owner for 21033 and routes by NAD+MR.
+            ("IFTSTA", 21033) => ("wim-preisanfrage", dispatcher_esa),
             ("ORDERS", 17007 | 17008) => ("wim-wertebestellung", dispatcher_msb),
             ("ORDCHG", 39002) => ("wim-wertebestellung", dispatcher_msb),
             ("ORDRSP", 19011..=19014) => ("esa-wertebestellung", dispatcher_esa),
@@ -185,12 +253,20 @@ async fn relay_pending(
                     .find(|s| s.tag == tag && s.component_str(0, 0) == Some(qualifier))
                     .unwrap()
             };
+            let original = raw("RFF", "AAV").component_str(0, 1).unwrap();
             let sender = raw("NAD", "MS").component_str(1, 0).unwrap();
             let receiver = raw("NAD", "MR").component_str(1, 0).unwrap();
             let location = raw("LOC", "172").component_str(1, 0).unwrap();
+            let aav = format!("RFF+AAV:{original}'");
+            let without_aav = valid.replace(&aav, "");
             for wrong in [
+                without_aav.replacen("BGM+", &format!("{aav}BGM+"), 1),
+                without_aav.replacen("NAD+MS+", &format!("{aav}NAD+MS+"), 1),
                 valid.replacen("RFF+AAV:", "RFF+ZZZ:", 1),
                 valid.replacen("RFF+AAV:", "RFF+AAV:unrelated'RFF+AAV:", 1),
+                valid.replacen("RFF+AAV:", &format!("RFF+AAV:{original}'RFF+AAV:"), 1),
+                valid.replacen("NAD+DP'", &format!("NAD+DP'RFF+AAV:{original}'"), 1),
+                valid.replacen("NAD+DP'", "NAD+DP'RFF+AAV:unrelated'", 1),
                 valid.replacen("RFF+AAV:", "RFF+AAV:other-", 1),
                 // Keep the interchange address consistent with NAD so this exercises process selection.
                 valid.replace(sender, "9900357000028"),
@@ -214,17 +290,292 @@ async fn relay_pending(
                     "wrong party, location or original must not move this request: {outcome:?}"
                 );
             }
+            for marker in ["PRI+CAL:", "PIA+5+", "CUX+2:", "BGM+"] {
+                let changed = valid.replace(marker, "ZZZ+");
+                assert_ne!(changed, valid);
+                let changed = edi_energy::parse(changed.as_bytes()).unwrap();
+                let outcome = dispatcher
+                    .dispatch(
+                        &changed,
+                        workflow_name,
+                        pid,
+                        time::OffsetDateTime::now_utc(),
+                    )
+                    .await;
+                assert!(
+                    matches!(outcome, Err(_) | Ok(IngestOutcome::Skipped { .. })),
+                    "{marker}: {outcome:?}"
+                );
+            }
         }
+        if pid == 21033 {
+            check_wrong_refusal(dispatcher, std::str::from_utf8(&wire.bytes).unwrap(), &msg).await;
+        }
+        let follow_up = matches!(pid, 17007 | 17008 | 39002 | 19011..=19014);
+        let wire_text = std::str::from_utf8(&wire.bytes).unwrap();
+        let other_unh = |unh: &str| {
+            wire_text
+                .replacen(
+                    &format!("UNH+{}+", msg.message_ref()),
+                    &format!("UNH+{unh}+"),
+                    1,
+                )
+                .replace(
+                    &format!("+{}'UNZ+", msg.message_ref()),
+                    &format!("+{unh}'UNZ+"),
+                )
+        };
+        let with_new_unh;
+        let delivery = if follow_up {
+            let party = |role: &str| {
+                msg.segments()
+                    .iter()
+                    .find(|s| s.tag == "NAD" && s.component_str(0, 0) == Some(role))
+                    .unwrap()
+                    .component_str(1, 0)
+                    .unwrap()
+            };
+            let qualifier = match pid {
+                17007 => "AAG",
+                17008 | 19013 | 19014 => "ACW",
+                _ => "ON",
+            };
+            let document = msg
+                .segments()
+                .iter()
+                .find(|s| s.tag == "RFF" && s.component_str(0, 0) == Some(qualifier))
+                .unwrap()
+                .component_str(0, 1)
+                .unwrap();
+            let reference = format!("RFF+{qualifier}:{document}'");
+            let missing = wire_text.replace(&reference, "");
+            for wrong in [
+                wire_text.replace(party("MS"), "9900357000028"),
+                wire_text.replace(party("MR"), "9900357000028"),
+                wire_text.replace(&reference, &format!("RFF+{qualifier}:OTHER'")),
+                wire_text.replace(&reference, &format!("{reference}{reference}")),
+                missing.replacen("BGM+", &format!("{reference}BGM+"), 1),
+                missing.replacen("UNT+", &format!("{reference}UNT+"), 1),
+            ] {
+                assert_ne!(wire_text, wrong);
+                let changed = edi_energy::parse(wrong.as_bytes()).unwrap();
+                let result = dispatcher
+                    .dispatch(
+                        &changed,
+                        workflow_name,
+                        pid,
+                        time::OffsetDateTime::now_utc(),
+                    )
+                    .await;
+                assert!(
+                    matches!(result, Ok(IngestOutcome::Skipped { .. }) | Err(_)),
+                    "{pid} accepts an unaddressed reference: {result:?}"
+                );
+            }
+            with_new_unh = edi_energy::parse(other_unh("FIRSTDELIVERY").as_bytes()).unwrap();
+            &with_new_unh
+        } else {
+            &msg
+        };
         let outcome = dispatcher
-            .dispatch(&msg, workflow_name, pid, time::OffsetDateTime::now_utc())
+            .dispatch(
+                delivery,
+                workflow_name,
+                pid,
+                time::OffsetDateTime::now_utc(),
+            )
             .await
             .unwrap_or_else(|e| panic!("dispatch {} failed: {e:?}", om.message_type));
+        if follow_up && matches!(outcome, IngestOutcome::Dispatched { .. }) {
+            let replay = edi_energy::parse(other_unh("SECONDDELIVERY").as_bytes()).unwrap();
+            let replayed = dispatcher
+                .dispatch(&replay, workflow_name, pid, time::OffsetDateTime::now_utc())
+                .await
+                .unwrap();
+            assert!(matches!(
+                replayed,
+                IngestOutcome::Skipped {
+                    reason: "receipt_already_dispatched",
+                    ..
+                }
+            ));
+            let datetime = msg
+                .segments()
+                .iter()
+                .find(|s| s.tag == "DTM" && s.component_str(0, 0) == Some("137"))
+                .unwrap()
+                .component_str(0, 1)
+                .unwrap();
+            let contradictory = other_unh("CHANGED").replacen(
+                &format!("DTM+137:{}", &datetime[..12]),
+                "DTM+137:202401080830",
+                1,
+            );
+            let contradictory = edi_energy::parse(contradictory.as_bytes()).unwrap();
+            assert!(
+                dispatcher
+                    .dispatch(
+                        &contradictory,
+                        workflow_name,
+                        pid,
+                        time::OffsetDateTime::now_utc()
+                    )
+                    .await
+                    .is_err()
+            );
+        }
+        if matches!(pid, 15003 | 21033) {
+            let IngestOutcome::Dispatched { process_id, .. } = &outcome else {
+                panic!("offer must address its request")
+            };
+            let stream = mako_engine::ids::StreamId::for_process(
+                TenantId::from_tenant(ESA_MP_ID),
+                process_id,
+            );
+            let validity = async || {
+                store
+                    .as_deadline_store()
+                    .for_stream(&stream)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .filter(|d| d.label() == mako_wim::esa_wertebestellung::BINDUNGSFRIST_LABEL)
+                    .map(|d| (d.deadline_id(), d.due_at()))
+                    .collect::<Vec<_>>()
+            };
+            let first = validity().await;
+            let text = std::str::from_utf8(&wire.bytes).unwrap();
+            let repeated = text
+                .replacen(&format!("UNH+{}+", msg.message_ref()), "UNH+REDLV+", 1)
+                .replace(&format!("+{}'UNZ+", msg.message_ref()), "+REDLV'UNZ+");
+            assert_ne!(repeated, text);
+            let replay = edi_energy::parse(repeated.as_bytes()).unwrap();
+            let replayed = dispatcher
+                .dispatch(&replay, workflow_name, pid, time::OffsetDateTime::now_utc())
+                .await
+                .unwrap();
+            assert!(
+                matches!(replayed, IngestOutcome::Dispatched { process_id: id, .. } if id == *process_id)
+            );
+            assert_eq!(first, validity().await);
+            let date = msg
+                .segments()
+                .iter()
+                .find(|s| s.tag == "DTM" && s.component_str(0, 0) == Some("137"))
+                .unwrap()
+                .component_str(0, 1)
+                .unwrap();
+            let changed = repeated.replacen(
+                &format!("DTM+137:{}", &date[..12]),
+                "DTM+137:202401080830",
+                1,
+            );
+            assert_ne!(repeated, changed);
+            let contradictory = edi_energy::parse(changed.as_bytes()).unwrap();
+            assert!(
+                dispatcher
+                    .dispatch(
+                        &contradictory,
+                        workflow_name,
+                        pid,
+                        time::OffsetDateTime::now_utc()
+                    )
+                    .await
+                    .is_err()
+            );
+            assert_eq!(first, validity().await);
+        }
         outcomes.push(outcome);
         OutboxStore::acknowledge(&**store, om.message_id)
             .await
             .expect("acknowledge");
     }
     outcomes
+}
+
+async fn current_esa_decision(
+    state: &CommandsApiState,
+    pid: u32,
+    product: &str,
+) -> (mako_engine::outbox::OutboxMessage, serde_json::Value) {
+    let events = state.store.pending_now(100).await.unwrap();
+    let mut notices = events.into_iter().filter(|m| {
+        m.tenant_id == state.tenant_id
+            && m.message_type.as_ref() == "ProcessInitiated"
+            && m.payload["pid"] == pid
+            && m.payload["messprodukt"] == product
+    });
+    let notice = notices.next().expect("pending ESA notification");
+    assert!(notices.next().is_none());
+    let body = serde_json::json!({"malo_id":notice.payload["malo_id"],"messprodukt":product,"esa_mp_id":notice.payload["esa_mp_id"],"request_document":notice.payload["request_document"],"process_id":notice.process_id});
+    (notice, body)
+}
+
+async fn issue_offer(state: &CommandsApiState, product: &str) {
+    let (notice, mut body) = current_esa_decision(state, 35003, product).await;
+    body["contact"] = "Messservice".into();
+    body["contact_comm"] = "msb@example.de".into();
+    body["obis"] = serde_json::json!(["1-1:1.29.0"]);
+    body["preise"] = serde_json::json!([{ "artikel_id": "9990001100002", "betrag": "0.004500" }]);
+    dispatch_command(
+        state,
+        mako_engine::envelope::Akteur::System,
+        "wim.wertebestellung.anbieten",
+        &body,
+    )
+    .await
+    .unwrap();
+    state.store.acknowledge(notice.message_id).await.unwrap();
+}
+
+/// The operator, automation and rehearsal take the same address from the durable notification.
+async fn answer_notified(
+    state: &CommandsApiState,
+    pid: u32,
+    product: &str,
+    command: &str,
+    code: &str,
+) {
+    let events = state.store.pending_now(100).await.unwrap();
+    let (notice, mut body) = current_esa_decision(state, pid, product).await;
+    body["antwort_code"] = code.into();
+    for (field, wrong) in [
+        ("process_id", uuid::Uuid::new_v4().to_string()),
+        ("request_document", "unrelated".to_owned()),
+        ("esa_mp_id", MSB_MP_ID.into()),
+    ] {
+        let mut bad = body.clone();
+        bad[field] = wrong.into();
+        assert!(
+            dispatch_command(state, mako_engine::envelope::Akteur::System, command, &bad)
+                .await
+                .is_err()
+        );
+        let rehearsal = makod::commands_api::probe::rehearse(state, command, "MSB".into(), &bad)
+            .await
+            .unwrap();
+        assert_eq!(
+            rehearsal.urteil,
+            makod::commands_api::probe::Urteil::Abgelehnt
+        );
+    }
+    let probe = makod::commands_api::probe::rehearse(state, command, "MSB".into(), &body)
+        .await
+        .unwrap();
+    assert_eq!(
+        probe.urteil,
+        makod::commands_api::probe::Urteil::Besteht,
+        "{:?}",
+        probe.grund
+    );
+    assert_eq!(
+        state.store.pending_now(100).await.unwrap().len(),
+        events.len()
+    );
+    dispatch_command(state, mako_engine::envelope::Akteur::System, command, &body)
+        .await
+        .unwrap();
+    state.store.acknowledge(notice.message_id).await.unwrap();
 }
 
 fn detect_pid(msg: &AnyMessage) -> u32 {
@@ -313,26 +664,8 @@ async fn esa_ordrsp_answer_correlates_by_order_reference_not_malo() {
         "REQOTE must spawn the MSB process; got {outcomes:?}"
     );
 
-    // 2. MSB answers with a QUOTES 15003 Angebot; the ESA resumes by the
-    //    REQOTE Belegnummer it echoes in `RFF+AAV` (`ZG-T16`).
-    // The Angebot is a **priced** offer: UC 4.1.1 has the ESA asking for „die
-    // Übermittlung von Werten und die damit verbundenen Kosten", and QUOTES AHB
-    // 1.1a Kap. 4.3 makes `SG4 CUX`, the `PIA+Z02` Artikel-IDs, the `SG31 PRI+CAL`
-    // prices and the `PIA+5 …:SRW` OBIS-Kennzahlen all Muss. That is also what
-    // tells an Angebot from an Ablehnung — `DTM+273` is Muss on both.
-    dispatch_command(
-        &msb,
-        mako_engine::envelope::Akteur::System,
-        "wim.wertebestellung.anbieten",
-        &serde_json::json!({
-            "contact": "Messservice", "contact_comm": "msb@example.de",
-            "malo_id": MALO_ID,
-            "obis": ["1-1:1.29.0"],
-            "preise": [{ "artikel_id": "9990001100002", "betrag": "0.004500" }],
-        }),
-    )
-    .await
-    .expect("anbieten");
+    // The ESA matches the backend offer to its REQOTE by RFF+AAV and reads the quoted register.
+    issue_offer(&msb, "9991000003056").await;
     let outcomes = relay_pending(&store, &registry, &dispatcher_esa, &dispatcher_msb).await;
     assert!(
         matches!(outcomes.as_slice(), [IngestOutcome::Dispatched { .. }]),
@@ -432,14 +765,14 @@ async fn esa_ordrsp_answer_correlates_by_order_reference_not_malo() {
     //    LOC. It must still resume the ESA process, via the `RFF+ON` reference
     //    to the ORDERS (`ZG-T14`). `A11` is `E_0256`'s only Zustimmungscode,
     //    and its Cluster — not a boolean — is what selects 19011 over 19012.
-    dispatch_command(
+    answer_notified(
         &msb,
-        mako_engine::envelope::Akteur::System,
+        17007,
+        "9991000003056",
         "wim.wertebestellung.bestellung-beantworten",
-        &serde_json::json!({ "malo_id": MALO_ID, "antwort_code": "A11" }),
+        "A11",
     )
-    .await
-    .expect("bestellung-beantworten");
+    .await;
     let outcomes = relay_pending(&store, &registry, &dispatcher_esa, &dispatcher_msb).await;
     assert!(
         matches!(
@@ -479,14 +812,14 @@ async fn esa_ordrsp_answer_correlates_by_order_reference_not_malo() {
     // 6. MSB confirms the Stornierung (ORDRSP 19013) — again no LOC; the ESA
     //    resumes by the ORDCHG's Belegnummer echoed in RFF+ACW.
     // `A04` — „Stornierung wird bestätigt", the Zustimmungscode of `E_0257`.
-    dispatch_command(
+    answer_notified(
         &msb,
-        mako_engine::envelope::Akteur::System,
+        39002,
+        "9991000003056",
         "wim.wertebestellung.stornierung-beantworten",
-        &serde_json::json!({ "malo_id": MALO_ID, "antwort_code": "A04" }),
+        "A04",
     )
-    .await
-    .expect("stornierung-beantworten");
+    .await;
     let outcomes = relay_pending(&store, &registry, &dispatcher_esa, &dispatcher_msb).await;
     assert!(
         matches!(
@@ -497,6 +830,166 @@ async fn esa_ordrsp_answer_correlates_by_order_reference_not_malo() {
             }]
         ),
         "the LOC-less ORDRSP 19013 must resume the ESA process by RFF+ACW; got {outcomes:?}"
+    );
+}
+
+/// REQOTE AHB 1.2 ch. 4.3 pp. 11–12 and QUOTES AHB 1.1a ch. 4.3 pp. 19–21.
+#[tokio::test]
+async fn each_addressed_esa_request_owns_its_answer_and_first_frist() {
+    use crate::e2e_esa_werteanfrage_reqote::{render, werteanfrage};
+    use mako_engine::ids::StreamId;
+    use mako_wim::wertebestellung::{ANGEBOT_WINDOW_LABEL, WORKFLOW_NAME};
+
+    let store = Arc::new(SlateDbStore::open_in_memory().await.unwrap());
+    let tenant = TenantId::from_tenant("esa-requests");
+    let msb = command_state(&store, tenant, MSB_MP_ID, "MSB");
+    let dispatcher =
+        EdifactIngestDispatcher::new(Arc::clone(&store), store.as_snapshot_store(), 100, tenant)
+            .with_mp_id_registry(Arc::new(party_registry()));
+    let received_at = time::macros::datetime!(2026-10-05 09:00 UTC);
+    let send = async |wire: &str, at| {
+        let msg = edi_energy::parse(wire.as_bytes()).unwrap();
+        dispatcher.dispatch(&msg, WORKFLOW_NAME, 35003, at).await
+    };
+    let mut payload = werteanfrage();
+    payload["document_id"] = serde_json::json!("ESA-REQUEST-1");
+    payload["message_ref"] = serde_json::json!("ABC123");
+    let wire = render(payload).unwrap();
+    for replacement in ["ZZZ+", "BGM+Z57+conflicting'BGM+"] {
+        let wrong = wire.replacen("BGM+", replacement, 1);
+        let outcome = send(&wrong, received_at).await;
+        assert!(
+            matches!(outcome, Err(_) | Ok(IngestOutcome::Skipped { .. })),
+            "{wrong}: {outcome:?}"
+        );
+    }
+    let later = received_at + time::Duration::days(2);
+    let other_esa = "9900357000028";
+    let other_msb = wire.replace(MSB_MP_ID, ESA_MP_ID);
+    assert!(matches!(
+        send(&other_msb, received_at).await.unwrap(),
+        IngestOutcome::Skipped {
+            reason: "unaddressed_recipient",
+            ..
+        }
+    ));
+    let IngestOutcome::Spawned {
+        process_id: first, ..
+    } = send(&wire, received_at).await.unwrap()
+    else {
+        panic!("first request must start a process")
+    };
+    let stream = StreamId::for_process(tenant, &first);
+    let fristen = async || {
+        store
+            .as_deadline_store()
+            .for_stream(&stream)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.label() == ANGEBOT_WINDOW_LABEL)
+            .map(|d| (d.deadline_id(), d.due_at()))
+            .collect::<Vec<_>>()
+    };
+    let initial = fristen().await;
+    assert_eq!(initial.len(), 1);
+    let repeated = wire.replace("ABC123", "DEF456");
+    assert_ne!(wire, repeated);
+    assert!(
+        matches!(send(&repeated, later).await.unwrap(), IngestOutcome::Dispatched { process_id, .. } if process_id == first)
+    );
+    assert_eq!(fristen().await, initial);
+    let changed = repeated.replace("Acme ESA Service", "Other contact");
+    assert_ne!(repeated, changed);
+    assert!(send(&changed, later).await.is_err());
+    let changed_location = repeated.replace(MALO_ID, "51238696781");
+    assert!(send(&changed_location, later).await.is_err());
+    let other = repeated.replace(ESA_MP_ID, other_esa);
+    let IngestOutcome::Spawned {
+        process_id: second, ..
+    } = send(&other, later).await.unwrap()
+    else {
+        panic!("another ESA owns its request")
+    };
+    assert_ne!(first, second);
+    let third_wire = repeated.replace("ESA-REQUEST-1", "ESA-REQUEST-2");
+    let IngestOutcome::Spawned {
+        process_id: third, ..
+    } = send(&third_wire, later).await.unwrap()
+    else {
+        panic!("another BGM owns its request")
+    };
+    assert_ne!(first, third);
+    let answer = async |body: &serde_json::Value| {
+        dispatch_command(
+            &msb,
+            mako_engine::envelope::Akteur::System,
+            "wim.wertebestellung.anfrage-ablehnen",
+            body,
+        )
+        .await
+    };
+    let mut body =
+        serde_json::json!({"malo_id":MALO_ID, "messprodukt":"9991000003056", "antwort_code":"A03"});
+    assert!(matches!(
+        answer(&body).await,
+        Err(DispatchError::InvalidPayload(_))
+    ));
+    body["request_document"] = serde_json::json!("ESA-REQUEST-1");
+    assert!(matches!(
+        answer(&body).await,
+        Err(DispatchError::InvalidPayload(_))
+    ));
+    body["esa_mp_id"] = serde_json::json!(other_esa);
+    body["process_id"] = serde_json::json!(first);
+    assert!(answer(&body).await.is_err());
+    body["process_id"] = serde_json::json!(second);
+    let queued = store.pending_now(100).await.unwrap().len();
+    let preview = makod::commands_api::probe::rehearse(
+        &msb,
+        "wim.wertebestellung.anfrage-ablehnen",
+        "MSB".to_owned(),
+        &body,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        preview.urteil,
+        makod::commands_api::probe::Urteil::Besteht,
+        "{:?}",
+        preview.grund
+    );
+    let [message] = preview.nachrichten.as_slice() else {
+        panic!("one refusal")
+    };
+    assert_eq!(message.pruefidentifikator, Some(21033));
+    assert_eq!(message.empfaenger, other_esa);
+    assert!(message.wire.contains("RFF+AAV:ESA-REQUEST-1'"));
+    assert_eq!(store.pending_now(100).await.unwrap().len(), queued);
+    answer(&body).await.unwrap();
+    let pending = store.pending_now(100).await.unwrap();
+    let refusals: Vec<_> = pending
+        .iter()
+        .filter(|e| e.message_type.as_ref() == "IFTSTA")
+        .collect();
+    assert_eq!(refusals.len(), 1);
+    assert_eq!(refusals[0].payload["pid"], 21033);
+    assert_eq!(refusals[0].payload["antwort_code"], "A03");
+    assert_eq!(refusals[0].payload["antwort_codeliste"], "E_0252");
+    assert_eq!(refusals[0].recipient.as_ref(), other_esa);
+    assert_eq!(refusals[0].payload["korrelation_ref"], "ESA-REQUEST-1");
+    assert!(
+        matches!(send(&other, later).await.unwrap(), IngestOutcome::Dispatched { process_id, .. } if process_id == second)
+    );
+    assert_eq!(
+        store
+            .pending_now(100)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|e| e.message_type.as_ref() == "IFTSTA")
+            .count(),
+        1
     );
 }
 
@@ -514,7 +1007,7 @@ async fn two_messprodukte_at_one_marktlokation_are_two_subscriptions() {
             .await
             .expect("in-memory store"),
     );
-    let tenant_esa = TenantId::new();
+    let tenant_esa = TenantId::from_tenant(ESA_MP_ID);
     let mut esa = command_state(&store, tenant_esa, ESA_MP_ID, "ESA");
     esa.marktd_client = Some(consent_registry(true, None).await);
 
@@ -569,11 +1062,288 @@ async fn two_messprodukte_at_one_marktlokation_are_two_subscriptions() {
         matches!(second, DispatchOutcome::Spawned { .. }),
         "{second:?}"
     );
-    assert_ne!(
-        format!("{first:?}"),
-        format!("{second:?}"),
-        "the two orders must be distinct processes"
+    let (
+        DispatchOutcome::Spawned { process_id: first },
+        DispatchOutcome::Spawned { process_id: second },
+    ) = (first, second)
+    else {
+        panic!("two ESA requests are open")
+    };
+    assert_ne!(first, second);
+    for id in [&first, &second] {
+        let stream = mako_engine::ids::StreamId::for_process(tenant_esa, id);
+        let deadlines = store.as_deadline_store().for_stream(&stream).await.unwrap();
+        assert_eq!(
+            deadlines
+                .iter()
+                .filter(|d| d.label() == mako_wim::esa_wertebestellung::ANGEBOT_WINDOW_LABEL)
+                .count(),
+            1
+        );
+    }
+    let tenant_msb = TenantId::from_tenant(MSB_MP_ID);
+    let msb = command_state(&store, tenant_msb, MSB_MP_ID, "MSB");
+    let registry = party_registry();
+    let dispatcher = |tenant| {
+        EdifactIngestDispatcher::new(Arc::clone(&store), store.as_snapshot_store(), 100, tenant)
+            .with_mp_id_registry(Arc::new(party_registry()))
+    };
+    let esa_dispatcher = dispatcher(tenant_esa);
+    let msb_dispatcher = dispatcher(tenant_msb);
+    let received = relay_pending(&store, &registry, &esa_dispatcher, &msb_dispatcher).await;
+    assert_eq!(received.len(), 2);
+    for (product, expected) in [("9991000003147", second), ("9991000003056", first)] {
+        answer_notified(
+            &msb,
+            35003,
+            product,
+            "wim.wertebestellung.anfrage-ablehnen",
+            "A03",
+        )
+        .await;
+        let outcomes = relay_pending(&store, &registry, &esa_dispatcher, &msb_dispatcher).await;
+        assert!(
+            matches!(outcomes.as_slice(), [IngestOutcome::Dispatched {workflow_name: "esa-wertebestellung", process_id}] if *process_id == expected),
+            "{outcomes:?}"
+        );
+    }
+}
+
+/// ORDRSP AHB 1.1b ch. 4.15 pp. 61–62 echoes the ORDERS BGM and its Abo mode.
+#[tokio::test]
+async fn two_orders_at_one_location_receive_their_own_replies_in_reverse_order() {
+    use mako_engine::envelope::Akteur;
+    use mako_engine::event_store::EventStore as _;
+    let store = Arc::new(SlateDbStore::open_in_memory().await.unwrap());
+    let tenant = TenantId::from_tenant(ESA_MP_ID);
+    let mut esa = command_state(&store, tenant, ESA_MP_ID, "ESA");
+    esa.marktd_client = Some(consent_registry(true, None).await);
+    let msb = command_state(&store, TenantId::from_tenant(MSB_MP_ID), MSB_MP_ID, "MSB");
+    let dispatcher = |state: &CommandsApiState| {
+        EdifactIngestDispatcher::new(
+            store.clone(),
+            store.as_snapshot_store(),
+            100,
+            state.tenant_id,
+        )
+        .with_mp_id_registry(Arc::new(party_registry()))
+    };
+    let esa_dispatcher = dispatcher(&esa);
+    let msb_dispatcher = dispatcher(&msb);
+    let parties = party_registry();
+    let mut orders = Vec::new();
+    for (product, mode) in [("9991000003056", "Z01"), ("9991000003147", "Z03")] {
+        let outcome=dispatch_command(&esa,Akteur::System,"esa.werteanfrage.stellen",&serde_json::json!({"contact":"Messservice","contact_comm":"esa@example.de","msb_mp_id":MSB_MP_ID,"malo_id":MALO_ID,"messprodukt":product,"abonnement":mode,"wunschtermin":"2026-03-01"})).await.unwrap();
+        let DispatchOutcome::Spawned { process_id } = outcome else {
+            panic!("expected a new order")
+        };
+        relay_pending(&store, &parties, &esa_dispatcher, &msb_dispatcher).await;
+        issue_offer(&msb, product).await;
+        relay_pending(&store, &parties, &esa_dispatcher, &msb_dispatcher).await;
+        dispatch_command(
+            &esa,
+            Akteur::System,
+            "esa.bestellung.beauftragen",
+            &serde_json::json!({"malo_id":MALO_ID,"messprodukt":product}),
+        )
+        .await
+        .unwrap();
+        relay_pending(&store, &parties, &esa_dispatcher, &msb_dispatcher).await;
+        let (_, address) = current_esa_decision(&msb, 17007, product).await;
+        orders.push((
+            process_id,
+            product,
+            address["request_document"].as_str().unwrap().to_owned(),
+        ));
+    }
+    let mut replies = Vec::new();
+    for (_, product, order) in &orders {
+        answer_notified(
+            &msb,
+            17007,
+            product,
+            "wim.wertebestellung.bestellung-beantworten",
+            "A11",
+        )
+        .await;
+        let native = store
+            .pending_now(100)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|m| {
+                m.message_type.as_ref() == "ORDRSP"
+                    && m.payload["korrelation_ref"] == order.as_str()
+            })
+            .unwrap();
+        let wire = makod::edifact_renderer::render_to_wire_bytes(&native, &parties).unwrap();
+        replies.push(String::from_utf8(wire.bytes).unwrap());
+    }
+    let receive = async |body: &str| {
+        esa_dispatcher
+            .dispatch(
+                &edi_energy::parse(body.as_bytes()).unwrap(),
+                "esa-wertebestellung",
+                19011,
+                time::OffsetDateTime::now_utc(),
+            )
+            .await
+    };
+    for (i, j) in [(1, 0), (0, 1)] {
+        let target = mako_engine::ids::StreamId::for_process(tenant, &orders[j].0);
+        let before = store.stream_version(&target).await.unwrap();
+        let crossed = replies[i].replace(
+            &format!("RFF+ON:{}", orders[i].2),
+            &format!("RFF+ON:{}", orders[j].2),
+        );
+        assert_ne!(crossed, replies[i]);
+        let wrong_tree = replies[i].replace("E_0256", "E_0254");
+        assert_ne!(wrong_tree, replies[i]);
+        assert!(matches!(
+            receive(&wrong_tree).await,
+            Err(_) | Ok(IngestOutcome::Skipped { .. })
+        ));
+        assert!(matches!(
+            receive(&crossed).await,
+            Err(_) | Ok(IngestOutcome::Skipped { .. })
+        ));
+        assert_eq!(store.stream_version(&target).await.unwrap(), before);
+    }
+    for i in [1, 0] {
+        let result = receive(&replies[i]).await;
+        assert!(
+            matches!(result, Ok(IngestOutcome::Dispatched{process_id,..}) if process_id==orders[i].0),
+            "{result:?}"
+        );
+    }
+}
+
+/// MSCONS AHB 3.2 ch. 11.2 pp. 130–133 binds a delivery to its order and location.
+#[tokio::test]
+async fn only_the_confirmed_addressed_order_receives_its_readings_once() {
+    use mako_engine::envelope::Akteur;
+    const PRODUCT: &str = "9991000003056";
+    let store = Arc::new(SlateDbStore::open_in_memory().await.unwrap());
+    let tenant = TenantId::from_tenant(ESA_MP_ID);
+    let mut esa = command_state(&store, tenant, ESA_MP_ID, "ESA");
+    esa.marktd_client = Some(consent_registry(true, None).await);
+    let msb = command_state(&store, TenantId::from_tenant(MSB_MP_ID), MSB_MP_ID, "MSB");
+    let dispatcher = |state: &CommandsApiState| {
+        EdifactIngestDispatcher::new(
+            store.clone(),
+            store.as_snapshot_store(),
+            100,
+            state.tenant_id,
+        )
+        .with_mp_id_registry(Arc::new(party_registry()))
+    };
+    let esa_dispatcher = dispatcher(&esa);
+    let msb_dispatcher = dispatcher(&msb);
+    let registry = party_registry();
+    let request=dispatch_command(&esa,Akteur::System,"esa.werteanfrage.stellen",&serde_json::json!({
+        "contact":"Messservice","contact_comm":"esa@example.de","msb_mp_id":MSB_MP_ID,"malo_id":MALO_ID,
+        "messprodukt":PRODUCT, "abonnement":"Z01","wunschtermin":"2026-03-01"
+    })).await.unwrap();
+    let DispatchOutcome::Spawned { process_id } = request else {
+        panic!("ESA request must open a process")
+    };
+    relay_pending(&store, &registry, &esa_dispatcher, &msb_dispatcher).await;
+    issue_offer(&msb, PRODUCT).await;
+    relay_pending(&store, &registry, &esa_dispatcher, &msb_dispatcher).await;
+    dispatch_command(
+        &esa,
+        Akteur::System,
+        "esa.bestellung.beauftragen",
+        &serde_json::json!({"malo_id":MALO_ID,"messprodukt":PRODUCT}),
+    )
+    .await
+    .unwrap();
+    relay_pending(&store, &registry, &esa_dispatcher, &msb_dispatcher).await;
+    let (_, address) = current_esa_decision(&msb, 17007, PRODUCT).await;
+    let order = address["request_document"].as_str().unwrap();
+    let wire = super::e2e_mscons_values_reach_the_erp::rendered_13027()
+        .replace("9900555000005", ESA_MP_ID)
+        .replace("51238696781", MALO_ID)
+        .replace("ORDERDOC0001", order)
+        .replace("1-0?:1.29.0", "1-1?:1.29.0");
+    let receive = |wire: String| {
+        let dispatcher = &esa_dispatcher;
+        async move {
+            let msg = edi_energy::parse(wire.as_bytes()).unwrap();
+            dispatcher
+                .dispatch(
+                    &msg,
+                    "gpke-messwerte",
+                    13027,
+                    time::OffsetDateTime::now_utc(),
+                )
+                .await
+        }
+    };
+    let refused = |outcome| matches!(outcome, Err(_) | Ok(IngestOutcome::Skipped { .. }));
+    assert!(
+        refused(receive(wire.clone()).await),
+        "an unconfirmed order cannot receive a delivery"
     );
+    answer_notified(
+        &msb,
+        17007,
+        PRODUCT,
+        "wim.wertebestellung.bestellung-beantworten",
+        "A11",
+    )
+    .await;
+    relay_pending(&store, &registry, &esa_dispatcher, &msb_dispatcher).await;
+    let reference = format!("RFF+AGI:{order}'");
+    assert!(wire.contains(&reference), "{wire}");
+    for (index, bad) in [
+        wire.replace(&reference, "RFF+AGI:UNRELATED'"),
+        wire.replace(&reference, "")
+            .replace("LIN+", &format!("{reference}LIN+")),
+        wire.replace(&reference, &format!("{reference}{reference}")),
+        wire.replace(MSB_MP_ID, "9900357000028"),
+        wire.replace(ESA_MP_ID, "9900357000028"),
+        wire.replace(MALO_ID, "51238696781"),
+        wire.replace("1-1?:1.29.0", "1-0?:1.29.0"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_ne!(bad, wire, "unchanged mutation {index}: {wire}");
+        let result = receive(bad).await;
+        assert!(
+            matches!(result, Err(_) | Ok(IngestOutcome::Skipped { .. })),
+            "mutation {index} delivered: {result:?}"
+        );
+    }
+    let outcome = receive(wire.clone()).await.unwrap();
+    assert!(
+        matches!(outcome,IngestOutcome::Dispatched{workflow_name:"esa-wertebestellung",process_id:id} if id==process_id),
+        "{outcome:?}"
+    );
+    let msg = edi_energy::parse(wire.as_bytes()).unwrap();
+    let replay = wire
+        .replace(&format!("UNH+{}+", msg.message_ref()), "UNH+2+")
+        .replace(&format!("+{}'UNZ+", msg.message_ref()), "+2'UNZ+");
+    let outcome = receive(replay).await.unwrap();
+    assert!(
+        matches!(
+            outcome,
+            IngestOutcome::Skipped {
+                reason: "receipt_already_dispatched",
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    let entries = store.pending_now(100).await.unwrap();
+    let delivered: Vec<_> = entries
+        .iter()
+        .filter(|m| m.payload["pid"] == 13027)
+        .collect();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].process_id, process_id);
+    assert_eq!(delivered[0].payload["reads"].as_array().unwrap().len(), 2);
 }
 
 /// A location-wide withdrawal stops each product once, including orders awaiting confirmation.
@@ -631,20 +1401,7 @@ async fn a_widerruf_stops_every_subscription_at_the_location() {
         .expect("werteanfrage");
         relay_pending(&store, &registry, &dispatcher_esa, &dispatcher_msb).await;
 
-        dispatch_command(
-            &msb,
-            mako_engine::envelope::Akteur::System,
-            "wim.wertebestellung.anbieten",
-            &serde_json::json!({
-            "contact": "Messservice", "contact_comm": "msb@example.de",
-                "malo_id": MALO_ID,
-                "messprodukt": messprodukt,
-                "obis": ["1-1:1.29.0"],
-                "preise": [{ "artikel_id": "9990001100002", "betrag": "0.004500" }],
-            }),
-        )
-        .await
-        .expect("anbieten");
+        issue_offer(&msb, messprodukt).await;
         relay_pending(&store, &registry, &dispatcher_esa, &dispatcher_msb).await;
 
         dispatch_command(
@@ -697,18 +1454,14 @@ async fn a_widerruf_stops_every_subscription_at_the_location() {
             );
         }
 
-        dispatch_command(
+        answer_notified(
             &msb,
-            mako_engine::envelope::Akteur::System,
+            17007,
+            messprodukt,
             "wim.wertebestellung.bestellung-beantworten",
-            &serde_json::json!({
-                "malo_id": MALO_ID,
-                "messprodukt": messprodukt,
-                "antwort_code": "A11",
-            }),
+            "A11",
         )
-        .await
-        .expect("bestellung-beantworten");
+        .await;
         relay_pending(&store, &registry, &dispatcher_esa, &dispatcher_msb).await;
     }
 
@@ -747,4 +1500,48 @@ async fn a_widerruf_stops_every_subscription_at_the_location() {
         "the one-shot subscription is stopped with an ORDCHG 39002, not a 17008 \
          E_0254 would refuse with A01"
     );
+    let received = relay_pending(&store, &registry, &dispatcher_esa, &dispatcher_msb).await;
+    assert!(matches!(
+        received.as_slice(),
+        [IngestOutcome::Dispatched {
+            workflow_name: "wim-wertebestellung",
+            ..
+        }]
+    ));
+    for (product, command, reason) in [
+        (
+            PRODUKTE[0].0,
+            "wim.wertebestellung.abbestellung-beantworten",
+            "A04",
+        ),
+        (
+            PRODUKTE[1].0,
+            "wim.wertebestellung.stornierung-beantworten",
+            "A02",
+        ),
+    ] {
+        answer_notified(
+            &msb,
+            if command.contains("abbestellung") {
+                17008
+            } else {
+                39002
+            },
+            product,
+            command,
+            reason,
+        )
+        .await;
+        let outcomes = relay_pending(&store, &registry, &dispatcher_esa, &dispatcher_msb).await;
+        assert!(
+            matches!(
+                outcomes.as_slice(),
+                [IngestOutcome::Dispatched {
+                    workflow_name: "esa-wertebestellung",
+                    ..
+                }]
+            ),
+            "{outcomes:?}"
+        );
+    }
 }

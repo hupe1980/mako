@@ -62,7 +62,9 @@ pub fn mdm_error(e: MdmError) -> ApiError {
     let code = e.error_code();
     match e {
         e @ MdmError::Internal(_) => ApiError::internal(e),
-        e @ MdmError::MakodSync(_) => ApiError::upstream("makod", e),
+        e @ (MdmError::MakodSync(_) | MdmError::MakodDelivery { .. }) => {
+            ApiError::upstream("makod", e)
+        }
         e @ (MdmError::InvalidMaloId { .. }
         | MdmError::InvalidMeloId { .. }
         | MdmError::InvalidMpId { .. }

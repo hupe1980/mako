@@ -61,6 +61,7 @@ pub struct Invoicd;
 impl Daemon for Invoicd {
     type Config = Config;
     const NAME: &'static str = "invoicd";
+    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     async fn migrate(_cfg: &Self::Config, pool: &PgPool) -> anyhow::Result<()> {
         sqlx::migrate!("./migrations")
@@ -83,7 +84,7 @@ impl Daemon for Invoicd {
     /// auto-dispute threshold that is no EUR amount and a Zahlungsziel ceiling
     /// of zero days.
     fn validate(cfg: &Config) -> Vec<mako_service::Befund> {
-        use mako_service::befund::{Befund, Bereich};
+        use mako_service::findings::{Befund, Bereich};
         let mut out = Vec::new();
         if let Err(e) = cfg.check_auth_posture() {
             let pfad = if cfg.oidc.is_none() {
@@ -877,7 +878,7 @@ async fn dispatch_answer(
     }
     let Some(invoice_ref) = target.invoice_ref else {
         return Err(ApiError::unprocessable(
-            "receipt has no INVOIC message reference — the answer cannot be routed",
+            "receipt has no INVOIC document number — the answer cannot be routed",
         ));
     };
     let Some(route) = route_for(target.pid as u32) else {
@@ -887,21 +888,22 @@ async fn dispatch_answer(
         )));
     };
 
-    let Some(payload) = target.antwort else {
+    let Some(mut payload) = target.antwort else {
         return Err(ApiError::unprocessable(
             "receipt has no recorded answer — it was never checked to an answer",
         ));
     };
+    let fields = payload
+        .as_object_mut()
+        .ok_or_else(|| ApiError::unprocessable("receipt answer must be an object"))?;
+    fields.insert("process_id".into(), serde_json::json!(target.process_id));
     let command = if target.outcome == "Dispute" {
         route.reject
     } else {
         route.accept
     };
 
-    // A distinct salt from the automatic dispatch: this is a second command for
-    // the same process, and reusing the key would make it indistinguishable
-    // from the attempt that failed.
-    let key = uuid::Uuid::new_v5(&target.process_id, b"manual-dispatch").to_string();
+    let key = route.answer_key(target.process_id, target.round);
     let cmd = mako_markt::makod_client::ForwardCommand {
         marktrolle: None,
         command: command.to_owned(),
@@ -911,16 +913,28 @@ async fn dispatch_answer(
     };
     match state.makod.post_command(&key, &cmd).await {
         Ok(_) => {
-            if let Err(e) = pg::receipts::mark_dispatched(
+            let event = crate::events::receipt_event(
+                &state.tenant,
+                &crate::handler::PaymentEventCtx {
+                    process_id: target.process_id,
+                    pid: route.pid,
+                    sender_mp_id: &target.sender_mp_id,
+                    outcome: &target.outcome,
+                    pay_by: target.pay_by.map(mako_fristen::berlin_date),
+                    findings_count: target.findings_count as usize,
+                    dispatched: true,
+                },
+            )
+            .map_err(ApiError::internal)?;
+            pg::receipts::conclude(
                 &state.pool,
                 &state.tenant,
                 target.process_id,
-                time::OffsetDateTime::now_utc(),
+                target.round,
+                Some(time::OffsetDateTime::now_utc()),
+                &event,
             )
-            .await
-            {
-                tracing::warn!(%e, process_id = %target.process_id, "invoicd: manual dispatch not recorded");
-            }
+            .await?;
             Ok(Json(serde_json::json!({
                 "dispatched":  true,
                 "process_id":  target.process_id,
@@ -1065,7 +1079,7 @@ pub async fn build(cfg: Arc<Config>, ctx: ServiceContext) -> anyhow::Result<Rout
     Ok(router(state, &subs)
         // Read-only: GET /admin/einrichtung (Cedar `read-config`) and
         // GET /api/v1/policy (Cedar `read-policy`), from the boot report.
-        .merge(mako_service::einrichtung::router(ctx.einrichtung.clone()))
+        .merge(mako_service::setup::router(ctx.einrichtung.clone()))
         .layer(Extension(cedar))
         .layer(Extension(expected_tenant))
         .layer(Extension(oidc))

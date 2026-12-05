@@ -174,6 +174,8 @@ pub enum CheckOutcome {
 /// in a REMADV or COMDIS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FindingKind {
+    /// DTM+137 is later than the original German receipt date (GS_002 Z43).
+    InvoiceDateAfterReceipt,
     /// A billing period is invalid (start ≥ end, or missing a boundary).
     PeriodInvalid,
     /// Line item `quantity × unit_price` does not match `gesamtpreis` (BO4E v202607).
@@ -461,6 +463,7 @@ impl FindingKind {
     pub const fn bezeichnung(self) -> &'static str {
         match self {
             Self::PeriodInvalid => "Abrechnungszeitraum ungültig",
+            Self::InvoiceDateAfterReceipt => "Rechnungsdatum nach Rechnungseingang",
             Self::ArithmeticError => "Rechenfehler in einer Position",
             Self::TotalMismatch => "Summe der Positionen weicht ab",
             Self::TariffDeviation => "Preis weicht vom Preisblatt ab",
@@ -879,7 +882,7 @@ impl InvoicCheckEngine {
     /// | PID | Fundstelle |
     /// |---|---|
     /// | 31001, 31002 | `E_0406` Prüfschritt 34, reached from Prüfschritt 28 „Ist der fällige Betrag ≥ Null?" answered no (EBD 4.3 Kap. 6.10.1, S. 108); INVOIC AHB 1.0b `[493] ∧ [21] ∧ [25]` for a Gas recipient (S. 16) |
-    /// | 31005 | INVOIC AHB 1.0b `[21] ∧ [25]` (S. 39); `E_0406` Prüfschritt 34 |
+    /// | 31005 | INVOIC AHB 1.0b `[21] ∧ [25]` (S. 39) |
     ///
     /// 31003 carries `[25]` for a Gas recipient only (`[493]`, S. 16) and no
     /// tree applies it to a Strom one — see
@@ -2157,6 +2160,25 @@ impl InvoicCheckEngine {
         // Stage 8: SKIPPED — position-level `TAX` is not published for 31004.
 
         CheckReport::from_findings(pid, rechnung, findings, computed_total)
+    }
+
+    /// Z43 compares the invoice date with its original receipt (EBD 4.3 ch. 11.2.1.1 p. 700 and ch. 11.3.1.1 p. 707).
+    #[must_use]
+    pub fn mmm_future_issue_date(rechnung: &Rechnung, received: time::Date) -> Option<Finding> {
+        let issued = mako_fristen::checked_in_berlin(rechnung.rechnungsdatum?)?.date();
+        (issued > received).then(|| {
+            Finding::dispute(
+                FindingKind::InvoiceDateAfterReceipt,
+                format!(
+                    "Das Rechnungsdatum {} liegt nach dem Rechnungseingang am {}.",
+                    datum(issued),
+                    datum(received)
+                ),
+                None,
+                None,
+                None,
+            )
+        })
     }
 
     /// MMM settlement price check: validate that the Mehrmengen / Mindermengen

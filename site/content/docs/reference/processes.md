@@ -62,7 +62,7 @@ per PID). Saturdays, Sundays and public holidays are not Werktage; 24.12. and
 | **GPKE Sperrung/Entsperrung (NB)** | ⚡ | `mako-gpke` `gpke-sperrung` | ORDERS 17115/17117 → ORDRSP 19116/19117 | ORDRSP 1. WT nach dem ÜT · Ausführung 6 WT · IFTSTA 1 WT nach Abschluss | BK6-24-174 Teil 2 Kap. 3.5 |
 | **GPKE Sperrung/Entsperrung (LF-Sicht)** | ⚡ | `mako-gpke` `gpke-sperrung-lf` | ORDERS 17115/17117 (out) · ORDCHG 39000 (out) · ORDRSP 19116/19117 · 19128/19129 · IFTSTA 21039 | Vorlauf 6 WT (nicht termingebunden) / 12 WT (termingebunden) | BK6-24-174 Teil 2 Kap. 3.5 |
 | **GPKE Abrechnung (INVOIC)** | ⚡ | `mako-gpke` `gpke-abrechnung` | INVOIC 31001/31002/31005/31006; REMADV; COMDIS | zum Zahlungsziel (`SG8 DTM+265`) | BK6-24-174 Teil 2 Kap. 3.3 |
-| **GPKE Datenabruf** | ⚡ | `mako-gpke` `gpke-datenabruf` (`gpke.datenabruf.anfordern` sends 17004) · `gpke-datenabruf-msb` (MSB side, `gpke.datenabruf.ablehnen` out of `E_0442` / `E_0219`–`E_0225` / `E_0226`–`E_0230`; `gpke.datenabruf.werte-senden` answers a 17102 for Lastgangdaten or Zählerstände) | ORDERS 17004/17102/17113 → ORDRSP rejection 19007/19102/19114 · MSCONS 13017/13018/13025 on a 17102 | **1 WT** on 17102 (GPKE Teil 4 Kap. 3.2 Nr. 4) · Ablehnung **2 WT** on 17004, **3 WT** on 17113 (WiM Teil 2 Kap. 2.6.3/2.7.3 Nr. 2) — the values themselves follow „Darstellung der zu übermittelnden Werte" | GPKE Teil 4 · WiM Teil 2 Kap. 2.6/2.7 |
+| **GPKE Datenabruf** | ⚡ | `mako-gpke` `gpke-datenabruf` (`gpke.datenabruf.anfordern` sends 17004, `gpke.readings.request` sends 17102, `gpke.readings.complain` sends 17113) · `gpke-datenabruf-msb` (MSB side, `gpke.datenabruf.ablehnen` out of `E_0442` / `E_0219`–`E_0225` / `E_0226`–`E_0230`; `gpke.datenabruf.werte-senden` answers a 17102 for Lastgangdaten or Zählerstände) | ORDERS 17004/17102/17113 → ORDRSP rejection 19007/19102/19114 · MSCONS 13017/13018/13025 on a 17102 | **1 WT** on 17102 (GPKE Teil 4 Kap. 3.2 Nr. 4) · Ablehnung **2 WT** on 17004, **3 WT** on 17113 (WiM Teil 2 Kap. 2.6.3/2.7.3 Nr. 2) — the values themselves follow „Darstellung der zu übermittelnden Werte" | GPKE Teil 4 · WiM Teil 2 Kap. 2.6/2.7 |
 | **GPKE Geschäftsdatenanfrage** | ⚡ | `mako-gpke` `gpke-geschaeftsdatenanfrage` | ORDERS 17132 → UTILMD 55035/55095/55060 · ORDRSP 19101 | **1 WT** (NB antwortet) | BK6-22-024 Anlage 1d Teil 4 Kap. 3.2 |
 | **GPKE Anfrage Bestellung (55555)** | ⚡ | `mako-gpke` `gpke-anfrage-bestellung` | UTILMD 55555 | nicht quantifiziert | BK6-22-024 Anlage 1d (GPKE Teil 4) |
 | **GPKE Allokationsliste Strom** | ⚡ | `mako-gpke` `gpke-allokationsliste` | ORDERS 17110/17114 · ORDRSP 19110/19115 · MSCONS 13014 | nicht quantifiziert | BK6-24-174 |
@@ -94,7 +94,7 @@ per PID). Saturdays, Sundays and public holidays are not Werktage; 24.12. and
 | **GeLi Gas Lieferantenwechsel** | 🔥 | `mako-geli-gas` `geli-gas-supplier-change` | UTILMD G 44001–44021 | Ablauf des **4. WT** (44001) · **3. WT** (44004/44007/44010/44016) · **2. WT** (44013) | BK7-24-01-009 Kap. 3.1–3.3 |
 | **GeLi Gas Lieferbeginn (LF-Sicht)** | 🔥 | `mako-geli-gas` `geli-gas-lf-anmeldung` | UTILMD G 44001 (out) · 44002/44003 (in) | Ablauf des **4. WT** (der GNB antwortet) | BK7-24-01-009 Kap. 3.2.3 |
 | **GeLi Gas Stornierung (GNB-Sicht)** | 🔥 | `mako-geli-gas` `geli-gas-stornierung` | UTILMD G 44022 (Nb-only inbound) | — **keine Festlegung quantifiziert sie**; Betreiberkonvention | GeLi Gas 2.0 Kap. 1.8 |
-| **GeLi Gas Stornierung (LF-Sicht)** | 🔥 | `mako-geli-gas` `geli-gas-stornierung-lf` | UTILMD G 44023/44024 (Lf-only inbound) | — (der GNB antwortet) | GeLi Gas 2.0 Kap. 1.8 |
+| **GeLi Gas Stornierung (LF-Sicht)** | 🔥 | `mako-geli-gas` `geli-gas-lf-anmeldung` | UTILMD G 44022 (out), 44023/44024 (in) | Antwortfrist des ursprünglichen Vorgangs | UTILMD AHB Gas 1.2 Kap. 5.2, S. 25–28 |
 | **GeLi Gas Sperrung (LF-Sicht)** | 🔥 | `mako-geli-gas` `geli-gas-sperrung-lf` | ORDERS 17115/17117 · ORDCHG 39000 | **1 WT** (Sparte-neutrale 17115/17117-Zeile) | BK6-24-174 GPKE Teil 2 Kap. 3.5 |
 | **GeLi Gas Sperrung (GNB-Sicht)** | 🔥 | `mako-geli-gas` `geli-gas-sperrung-nb` | ORDERS 17115–17117 · ORDCHG 39000/39001 · ORDRSP 19118/19119 | **1 WT** (17115/17117/39000) · **3 WT** (17116) | BK6-24-174 GPKE Teil 2 Kap. 3.5 |
 | **GeLi Gas AWH-Abrechnung** | 🔥 | `mako-geli-gas` `geli-gas-sperrprozesse-invoic` | INVOIC 31011 | das Zahlungsziel der Rechnung (`SG8 DTM+265`, Muss); ohne es wird die Rechnung abgewiesen | AWH Sperrprozesse Gas · INVOIC AHB 1.0b Kap. 3.1.5 |
@@ -131,7 +131,7 @@ per PID). Saturdays, Sundays and public holidays are not Werktage; 24.12. and
    - [Datenabruf und Stammdatenprozesse](#datenabruf-und-stammdatenprozesse)
    - [UTILTS — Berechnungsformeln und Zählzeitdefinitionen](#utilts-berechnungsformeln-und-zahlzeitdefinitionen)
    - [MSCONS — Zählerstandsübermittlung](#mscons-zahlerstandsubermittlung)
-   - [GPKE IFTSTA — Vollzugsmeldungen, Statusmeldungen, EnFG](#gpke-iftsta-vollzugsmeldungen-statusmeldungen-enfg-gpke-teil-2-3-4)
+   - [IFTSTA — quotation and configuration status](#iftsta-quotation-and-configuration-status)
 2. [WiM — Messstellenbetrieb](#wim-messstellenbetrieb)
    - [MSB-Wechsel](#msb-wechsel)
    - [Geräteübernahme](#gerateubernahme)
@@ -400,10 +400,12 @@ Data requests and configuration processes under GPKE Teil 4 (BK6-22-024).
 | Anfrage Daten der individuellen Bestellung | LF → NB | UTILMD **55555** | UTILMD 55553 | `mako-gpke` ✅ |
 | Anforderung von Werten | LF/NB/MSB → MSB | ORDERS **17004** | ORDRSP 19007 | `mako-gpke` ✅ |
 | Anfrage von Werten | LF → MSB/NB | ORDERS **17102** | ORDRSP 19102 | `mako-gpke` ✅ |
-| Reklamation von Werten | LF/NB/MSB/ÜNB → NB/MSB | ORDERS **17113** | ORDRSP 19114 | `mako-gpke` ✅ |
+| Reklamation von Werten | LF/NB/MSB/ÜNB → MSB | ORDERS **17113**, SG1 ACW identifies the disputed MSCONS | ORDRSP 19114 (SG1 ON) or corrected values (SG1 AGI) | `mako-gpke` ✅ |
 | Anfrage Stammdaten (Strom) | LF/MSB → NB | ORDERS **17132** | UTILMD 55035/55095 (LF) · 55060 (MSB) · ORDRSP 19101 | `mako-gpke` ✅ |
 | Anforderung Allokationsliste | LF → NB | ORDERS **17110** | ORDRSP 19110 | `mako-gpke` (LF) · `mako-gabi-gas` (GNB) ✅ |
 | Anforderung bilanzierte Menge | NB/LF → ÜNB | ORDERS **17114** | ORDRSP 19115 | `mako-gpke` ✅ |
+
+A 13019 correction at a Messlokation names the original 13017 in SG1 AGI. Its sender, recipient, point and final interval boundary must match the meter reading (MSCONS AHB 3.2 ch. 6.2, p. 18).
 
 #### Einrichtung der Konfigurationen aufgrund einer Zuordnung eines LF
 
@@ -424,14 +426,12 @@ from `gpke-konfiguration`; the receiving MSB runs the receiving side of
 
 #### Konfigurationsänderung — Bestellung, Reklamation, Beendigung
 
-One workflow, `gpke-konfiguration-aenderung`, holds both sides: the sender's
-ORDERS and the recipient's process, keyed apart (`konfiguration-auftrag:{NAD+MS}:{BGM DE 1004}`
-on the receiving side). Each role routes what it receives
-(Anwendungsübersicht 4.0 lfd. Nr. 22180–23240). The recipient answers with
-`gpke.konfiguration.beantworten`: 17130 on 19132, 17121 on 19120, 17118 on
-19127, 17129 on 19131, out of `E_0526` / `E_0527` / `E_0539` (ORDRSP AHB 1.1b
-Kap. 4.4, 4.6). The other answers' columns name trees mako does not carry
-(`E_0523`, `E_0533`, `E_0538`, `E_0540`, `E_0544`–`E_0552`) and are refused.
+`gpke.configuration.order` issues a checked ORDERS. The requester matches the
+ORDRSP’s SG1 RFF+ON to the order number, checks that the market parties are
+reversed and reads the decision from SG2 AJT. A 19133 reports the processing
+status. The recipient answers its own copy with `gpke.konfiguration.beantworten`.
+Both copies retain the original sender, recipient and BGM number (ORDRSP AHB
+1.1b ch. 4.4–4.7, pp. 23–42 and ch. 4.16, pp. 65–67).
 
 | Process | Sender → Recipient | ORDERS PID | Antwort | Crate |
 |---|---|---|---|---|
@@ -442,7 +442,7 @@ Kap. 4.4, 4.6). The other answers' columns name trees mako does not carry
 | Reklamation einer Konfiguration | NB · LF · MSB → MSB | **17128** | ORDRSP 19130 | `mako-gpke` ✅ |
 | Bestellung Beendigung einer Konfiguration | NB · LF · MSB → MSB | **17129** | ORDRSP 19131 | `mako-gpke` ✅ |
 | Bestellung einer Konfiguration | NB · LF → MSB · MSB → weiterer MSB | **17130** | ORDRSP 19132 | `mako-gpke` ✅ |
-| Bestellung Angebot einer Konfiguration | NB · LF → MSB | **17131** | — | `mako-gpke` ✅ |
+| Bestellung Angebot einer Konfiguration | NB · LF → MSB | **17131** | ORDRSP 19132 | `mako-gpke` ✅ |
 | Bestellung einer Konfigurationsänderung | MSB → weiterer MSB | **17118** | ORDRSP 19127 | `mako-gpke` ✅ |
 | Bestellung Änderung Abrechnungsdaten | LF → NB | **17133** | ORDRSP 19133 | `mako-gpke` ✅ |
 
@@ -450,8 +450,10 @@ Kap. 4.4, 4.6). The other answers' columns name trees mako does not carry
 
 ### UTILTS — Berechnungsformeln und Zählzeitdefinitionen
 
-**Workflow:** `gpke-utilts` — Inbound-only receive-and-store. No APERAK is triggered
-by the LF for UTILTS; the NB expects acknowledgement via CONTRL at transport level.
+`gpke-utilts` receives formulas and definitions. The issuing NB's
+`gpke-berechnungsformel` process receives the 25010 answer. Its SG6 RFF+TN must
+cite the issued 25001 IDE. The MSB reports one `E_0218` decision per original
+period and explains each `A99` in its own FTX+ACB (UTILTS AHB 1.1 ch. 5, pp. 9–11).
 
 | PID | Description | Sender → Empfänger |
 |---|---|---|
@@ -496,24 +498,15 @@ AHB 1.1 Kap. 2.4.1); the 45-minute window is UTILMD/ORDERS only.
 
 ---
 
-### GPKE IFTSTA — Vollzugsmeldungen, Statusmeldungen, EnFG (GPKE Teil 2/3/4)
+### IFTSTA — quotation and configuration status
 
-Vollzugsmeldungen, Konfigurationsänderung responses and EnFG status
-notifications, routed to the `mako-gpke` workflow they correlate with.
+The original request or configuration determines the receiving process.
 
 | IFTSTA PID | Description (IFTSTA AHB) | Sender → Empfänger | Crate |
 |---|---|---|---|
-| 21024 | Vollzugsmeldung Lieferantenwechsel | NB → LF | `mako-gpke` `gpke-supplier-change` ✅ |
-| 21025 | Vollzugsmeldung Einzug | NB → LF | `mako-gpke` `gpke-supplier-change` ✅ |
-| 21026 | Vollzugsmeldung Auszug | NB → LF | `mako-gpke` `gpke-supplier-change` ✅ |
-| 21027 | Vollzugsmeldung Netznutzung | NB → LF | `mako-gpke` `gpke-supplier-change` ✅ |
-| 21028 | Vollzugsmeldung | NB → LF | `mako-gpke` `gpke-supplier-change` ✅ |
-| 21033 | Statusmeldung Kündigung | MSB → NB/LF | `mako-gpke` `gpke-supplier-change` ✅ |
-| 21035 | Rückmeldung an Lieferstelle (GPKE Teil 2) | MSB → LF | `mako-gpke` `gpke-supplier-change` ✅ |
+| 21033 | Ablehnung der Anfrage | MSB → NB/LF/ESA | `mako-wim` `wim-preisanfrage` / `esa-wertebestellung` ✅ |
 | 21043 | Bestellungsantwort / -mitteilung (GPKE Teil 3) | NB → LF · MSB → MSB · MSB → NB · MSB → LF | `mako-gpke` `gpke-konfiguration-aenderung` ✅ |
 | 21044 | Bestellungsbeendigung (GPKE Teil 3) | MSB → NB · MSB → LF | `mako-gpke` `gpke-konfiguration-aenderung` ✅ |
-| 21045 | EnFG Informationen (GPKE Teil 4) | LF → NB | `mako-gpke` `gpke-supplier-change` ✅ |
-| 21047 | Bearbeitungsstandsmeldung (GPKE Teil 2/4) | NB → LF · NB → ÜNB · MSB → NB · MSB → LF | `mako-gpke` `gpke-supplier-change` ✅ |
 
 > PID 21042 (WiM / Umsetzungsstatus, „Bestellung (WiM)", **MSB → ESA**;
 > IFTSTA AHB 2.0g Kap. 6.10, STS 4405 = 105 „beendet") is a WiM Strom Teil 2
@@ -632,19 +625,16 @@ Kap. 4.5.2 Nr. 5, p. 80).
 **Workflow:** `wim-rechnungsabwicklung` (crate `mako-wim`) — BK6-24-174 Kap. 3.6.3.4–3.6.3.7
 
 The LF can take over invoice processing for the MSB ("Rechnungsabwicklung des
-Messstellenbetriebs über den Lieferanten"). The exchange starts with a
-Preisanfrage/Angebot pair and is ordered — and later ended — via ORDERS:
+Messstellenbetriebs über den Lieferanten"). The MSB can issue an offer on its own initiative or answer an LF request.
 
 | Step | Message | Direction | Antwort |
 |---|---|---|---|
 | Anfrage Rechnungsabwicklung | REQOTE **35002** | LF → MSB | QUOTES 15002 |
-| Angebot Rechnungsabwicklung | QUOTES **15002** | MSB → LF | — |
-| Bestellung | ORDERS **17005** | LF → MSB | — (answers the Angebot; **no ORDRSP** exists for 17005) |
+| Angebot Rechnungsabwicklung | QUOTES **15002** | MSB → LF | ORDERS 17005 or IFTSTA 21032 |
+| Bestellung / Ablehnung | ORDERS **17005** / IFTSTA **21032** | LF → MSB | Records the decision on the referenced offer |
 | Beendigung | ORDERS **17006** | **both directions** — MSB → LF (AD Kap. 2.9, EBD E_0206) · LF → MSB (AD Kap. 2.11, EBD E_0209) | ORDRSP 19009 (Bestätigung) / 19010 (Ablehnung) |
 
-ORDRSP 19009/19010 answer **only the Beendigung** (17006), never the
-Bestellung — the 17005 Bestellung itself is the answer to the QUOTES 15002
-Angebot.
+The offer decision matches the MSB, LF, MaLo and original offer number in `RFF+AAG`. A termination reply matches the two parties, the original 17006 in `RFF+ON`, the execution day and the decision tree of the answering role. ORDERS AHB 1.1b ch. 4.14 pp. 92–94, IFTSTA AHB 2.1 ch. 6.8 pp. 36–38, ORDRSP AHB 1.1b ch. 4.14 pp. 57–59.
 
 ### Technik-Änderung und Gerätekonfiguration
 
@@ -669,7 +659,7 @@ the requested date is less than 20 Werktage out.
 | Anfrage Angebot Änderung der Technik | NB / LF → MSB | REQOTE **35005** | QUOTES 15005 / IFTSTA 21033 | `E_0278` · `E_0281` | `mako-wim` ✅ |
 | Bestellung **nach Angebot** | NB → MSB | **17011** (`ZG-T24`) | ORDRSP 19005/19006 | `E_0279` | `mako-wim` ✅ |
 | Bestellung **nach Angebot** | LF → MSB | **17011** (`ZG-T24`) | ORDRSP 19005/19006 | `E_0283` | `mako-wim` ✅ |
-| Durchführung — Scheitermeldung | MSB → NB / LF | — | IFTSTA **21027** / **21025** | `E_0286` | `mako-wim` ✅ |
+| Durchführung — Scheitermeldung | MSB → NB / LF | — | IFTSTA **21027** / **21025** | `E_0286` | `mako-wim` (sent by the MSB) |
 | Bestellung einer Konfigurationsänderung (GPKE Teil 3) | MSB → weiterer MSB | **17118** | ORDRSP 19127 | — | `mako-gpke` `gpke-konfiguration-aenderung` |
 | Bestellung Änderung (GPKE Teil 3) | NB → MSB | **17121** | ORDRSP 19120 | `E_0526` | `mako-gpke` |
 
@@ -713,8 +703,8 @@ side**, not a bag of independent messages.
 
 | Step | Message | Direction | Antwort | Frist | EBD |
 |---|---|---|---|---|---|
-| Werteanfrage (UC 4.1 Nr. 1) | REQOTE **35003** | ESA → MSB | QUOTES 15003 | 5 WT | `E_0252` |
-| Angebot / Ablehnung (UC 4.1 Nr. 2) | QUOTES **15003** | MSB → ESA | — | Bindungsfrist | — |
+| Werteanfrage (UC 4.1 Nr. 1) | REQOTE **35003** | ESA → MSB | QUOTES 15003 / IFTSTA 21033 | 5 WT | `E_0252` |
+| Angebot / Ablehnung (UC 4.1 Nr. 2) | QUOTES **15003** / IFTSTA **21033** | MSB → ESA | `E_0252` on refusal | Bindungsfrist on offer | — |
 | Bestellung (UC 4.1 Nr. 3) | ORDERS **17007** | ESA → MSB | ORDRSP 19011/19012 | 2 WT | `E_0256` |
 | Wertelieferung (UC 4.2) | MSCONS **13027** | MSB → ESA | — | per Messprodukt | — |
 | Stornierung (UC 4.1 Nr. 5) | ORDCHG **39002** | ESA → MSB | ORDRSP 19013/19014 | 2 WT | `E_0257` |
@@ -727,8 +717,10 @@ sequenceDiagram
     participant ESA as ESA · esa-wertebestellung
     participant MSB as MSB · wim-wertebestellung
     ESA->>MSB: REQOTE 35003 Werteanfrage · LOC+172 · PIA Messprodukt · DTM+76
-    MSB-->>ESA: QUOTES 15003 Angebot · RFF+AAV · CUX · PRI je Artikel-ID · PIA OBIS · DTM+273/469
-    Note over ESA,MSB: 5 WT · E_0252 · keine Preisposition ⇒ Ablehnung der Anfrage
+    break Ablehnung der Anfrage
+        MSB-->>ESA: IFTSTA 21033 · E_0252 · RFF+AAV
+    end
+    MSB-->>ESA: QUOTES 15003 Angebot · RFF+AAV · PRI je Artikel-ID
     ESA->>MSB: ORDERS 17007 Bestellung · RFF+AAG · IMD+7081 · DTM+203 = max(Wunsch, DTM+469)
     MSB-->>ESA: ORDRSP 19011 / 19012 · RFF+ON · AJT code · E_0256
     loop per the ordered Messprodukt
@@ -757,12 +749,9 @@ shapes and the Marktlokations-ID format (`[950]`) serves both the Marktlokation
 and the **Tranche** (REQOTE AHB 1.2 Kap. 4.3, hints `[502]`/`[504]`), so the
 identifier cannot resolve it — and the Tranche carries a Pflichtprodukt.
 
-**The Angebot is a priced offer.** UC 4.1.1 has the ESA asking for „die
-Übermittlung von Werten **und die damit verbundenen Kosten**"; QUOTES AHB 1.1a
-Kap. 4.3 makes `SG4 CUX`, the `PIA+Z02` Artikel-IDs, one `SG31 PRI+CAL` each and one
-to 23 `PIA+5 … :SRW` OBIS-Kennzahlen Muss, alongside `DTM+469` and `DTM+273`. The
-**prices**, not the Bindungsfrist, tell an Angebot from an Ablehnung: `DTM+273` is
-Muss on the only published 15003 use case, so a refusal carries one too.
+**Offer or refusal.** QUOTES 15003 names the requested product, currency, start date, validity and one price per Artikel-ID. Only backend delivery (Z67) lists OBIS registers. A gateway offer uses Z68. [QUOTES AHB 1.1a, ch. 4.3, pp. 19–24](https://www.bdew-mako.de/api/downloadFile/12209#page=19)
+
+IFTSTA 21033 identifies the refused request in `RFF+AAV` and gives the `E_0252` reason. [IFTSTA AHB 2.1, ch. 6.8, pp. 36–38](https://www.bdew-mako.de/api/downloadFile/12163#page=36)
 
 **The Prüfidentifikator is not in BGM.** Every `BGM` DE 1004 row of the MSCONS,
 REQOTE, QUOTES, ORDERS, ORDCHG and ORDRSP handbooks reads „Dokumentennummer";
@@ -772,9 +761,7 @@ delivery, `Z09` on the IFTSTA. mako reads the PID from both locations and
 accepts only a plausible 5-digit code, so a numeric Belegnummer cannot outrank
 the real one.
 
-**Correlation.** Only the opening REQOTE is keyed on a location (`LOC+172`,
-Zuordnungsschlüssel `ZO-T17`). Every later step carries **no `LOC` at all** and
-is matched by the Belegnummer it echoes:
+**Correlation.** The REQOTE identifies the delivery point in `LOC+172`. The offer echoes that point and names the original request in `RFF+AAV`. Mako matches each follow-up to the original document type, BGM number and ESA/MSB pair. The ORDRSP must echo the order’s Abo mode. Redelivery with another UNH keeps the first order decision and deadline. An ESA receives 13027 readings only on its confirmed order. The order, the two MP-IDs and every delivery location must match before the readings reach the ERP. A repeated delivery produces a single record. For an LF, NB or MSB the original is a confirmed backend configuration order. [MSCONS AHB 3.2, ch. 11, pp. 130–133](https://www.bdew-mako.de/api/downloadFile/12172#page=130)
 
 | PID | Schlüssel | Segment | Points at |
 |---|---|---|---|
@@ -782,7 +769,7 @@ is matched by the Belegnummer it echoes:
 | 17007 | `ZG-T24` | `SG1 RFF+AAG` | the QUOTES Angebot |
 | 17008 | `ZG-T41` | `SG1 RFF+ACW` | the ORDERS Bestellung |
 | 39002 | `ZG-T51` | `SG1 RFF+ON` | the ORDERS Bestellung |
-| 19011 / 19012 | `ZG-T14` | `SG1 RFF+ON` | the ORDERS answered |
+| 19011 / 19012 | `ZG-T14` | `SG1 RFF+ON` | the 17007 order for Z01/Z03, or the 17008 withdrawal for Z02 |
 | 19013 / 19014 | `ZG-T50` | `SG1 RFF+ACW` | the ORDCHG |
 | 21042 | `ZG-T47` | `SG15 RFF+AGI` | the ORDERS Bestellung |
 | 13027 | `ZG-T42` (of `EZ-03`) | `SG1 RFF+AGI` | the ORDERS Bestellung |
@@ -874,7 +861,7 @@ several Prozessschritte.
 | 21018 | Verpflichtung gMSB 4 — Information über die Verpflichtung (**ab AHB 2.1 nur Strom**) | NB → MSBA |
 | 21036 | Gerätewechsel 6 — Zeitpunkt des Geräteausbaus | MSBN → MSBA |
 
-All PIDs above are routed to `mako-wim` `wim-device-change` ✅.
+The LF and the explicitly addressed MSBA receive independent copies. A 21007 to the LF keeps the MSBN transaction in SG15 `RFF+TN`. A 21011 keeps both `ACW` and `ADY`. A 21013 has neither reference and only updates an MSBN process when a single pending transaction matches both parties and the Messlokation. [IFTSTA AHB 2.1, ch. 6.1–6.2, pp. 17–20](https://www.bdew-mako.de/api/downloadFile/12163#page=17)
 
 **Three IFTSTA PIDs that look like status lines and are not**, each owned by its
 own workflow because each carries a decision:
@@ -927,8 +914,8 @@ decides them.
 | 23008 | Ergebnisbericht (gemeinsam) | MSB → LF/NB/Melder | `mako-wim` `wim-insrpt` ✅ |
 | 23005 | Informationsmeldung über die Störung (beide Sparten) | MSB → MSB (Strom) · MSB → NB (Gas) | `mako-wim` `wim-insrpt` ✅ |
 | 23009 | Informationsmeldung über die Behebung (beide Sparten) | MSB → MSB (Strom) · MSB → NB (Gas) | `mako-wim` `wim-insrpt` ✅ |
-| 23011 | Information über die Störung an betroffener Marktlokation (Strom) | MSB → LF/NB | `mako-wim` `wim-insrpt` ✅ |
-| 23012 | Information über das Ergebnis an betroffener Marktlokation (Strom) | MSB → LF/NB | `mako-wim` `wim-insrpt` ✅ |
+| 23011 | Information über die Störung an betroffener Marktlokation (Strom) | MSB → LF/NB/ÜNB | `mako-wim` `wim-insrpt` ✅ |
+| 23012 | Information über das Ergebnis an betroffener Marktlokation (Strom) | MSB → LF/NB/ÜNB | `mako-wim` `wim-insrpt` ✅ |
 
 > 23005/23009/23011/23012 accompany an answer rather than being one: they carry
 > no decision and do not close the process. The Weiterleitung 23011/23012 still
@@ -937,12 +924,17 @@ decides them.
 > the Use-Case. `wim-insrpt` tracks what is owed; only the Weiterleitung going
 > out discharges it.
 
-Both sides run in the same workflow. The Melder issues `SendStoerungsmeldung`;
-the MSB ingests the 23001 and answers through `wim.stoerung.bestaetigen` /
-`.ablehnen`, then `wim.stoerung.ergebnis-melden`. Neither Frist is in the
-message — the MSB's own device registry supplies the `messtechnik` the command
-takes, and absent it the fastest branch applies so an alert fires early rather
-than late.
+The Melder opens a report with `wim.stoerung.melden`. The MSB uses
+`wim.stoerung.bestaetigen` or `.ablehnen`, then `wim.stoerung.ergebnis-melden`.
+Each command takes the reviewed INSRPT in `nachricht`. Answers cite the request's
+SG3 DOC in SG4 AAV. Results cite the confirmation's DOC in SG4 TN. Both parties
+and the location must match (INSRPT AHB 1.1g, 11.12.2025, pp. 7, 15 and 19).
+
+`wim.stoerung.informieren` sends a reviewed notice for a `process_id` and
+`source_melo`. The 23009 and 23012 cite the issued 23005 or 23011 for the
+same recipient and location. The SG8 Z21 for NB and LF names the affected
+Messlokation (INSRPT AHB 1.1g, 11.12.2025, p. 21). The answer command takes the meter technology
+from the MSB's registry to size the result window.
 
 ---
 
@@ -1047,14 +1039,12 @@ Prozessschritt 5, wenn die Anmeldung bestätigt wurde" (AWH Kap. 2.5.2 Nr. 2 / 6
 | Stornierung (GNB-side, inbound) | LFN/LFA → GNB | UTILMD G **44022** | — | — | `mako-geli-gas` ✅ |
 | Stornierung (LF-side, inbound) | GNB → LFN/LFA | UTILMD G **44023/44024** | — | — | `mako-geli-gas` ✅ |
 
-> **PIDs 44022–44024** (Stornierung) are multi-domain: GeLi Gas 2.0 (supply
-> cancellation by LFN/LFA ↔ GNB) and WiM Gas (MSB-change cancellation by gMSB).
-> Role-conditional routing is implemented in `mako-geli-gas`:
-> - `Nb`-only: PID 44022 → `geli-gas-stornierung` (GNB receives Anfrage)
-> - `Lf`-only: PIDs 44023/44024 → `geli-gas-stornierung-lf` (LF receives GNB response)
-> - `Msb`/`Nmsb` add nothing: the recipient of a 44022 is the party that received
->   the Ursprungsnachricht, and the workflow resolves which process is meant from
->   `RFF+ACW` rather than from the deployment's Marktrolle
+> In GeLi Gas and WiM Gas, 44022 goes to the recipient of the original request
+> (UTILMD AHB Gas 1.2 ch. 5.2, pp. 25–28). The GNB or Altlieferant matches
+> the sender, recipient, category and SG6 RFF+ACW against its 44001, 44004
+> or 44016. The operator’s confirmation closes that request and queues 44023.
+> A refusal keeps it open. An already answered original receives 44024 with
+> `ZE1`. A withdrawal without a verified original can only be refused.
 
 ---
 

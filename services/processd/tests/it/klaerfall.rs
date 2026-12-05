@@ -494,7 +494,7 @@ mod db_scenarios {
             .enqueue(&entry)
             .await
             .unwrap();
-        let original = processd::klaerfall::freigabe_case(&pool, TENANT, parent)
+        let original = processd::klaerfall::freigabe_case(&pool, TENANT, entry.id)
             .await
             .unwrap()
             .unwrap();

@@ -11,7 +11,7 @@
 //! | `ActivationDocument` (ACO) | `ReceiveAco` | response window (Betreiberfrist) + [`ACK_FRIST`] |
 //! | `Stammdaten` | `Receive` | [`ACK_FRIST`] + forward window (Betreiberfrist) |
 //! | 6 ack-forward documents | `Receive` | [`ACK_FRIST`] |
-//! | `AcknowledgementDocument` | `ReceiveAck` via correlation | — |
+//! | `AcknowledgementDocument` | the uniquely addressed EIV sending | — |
 //!
 //! # Where the numbers come from
 //!
@@ -161,6 +161,12 @@ pub async fn dispatch_redispatch_xml(
     }
 
     match (&doc, kind) {
+        (Document::Activation(_), _) if doc.type_code() != Some(eiv::abruf::ABRUF_DOKUMENTTYP) => {
+            Ok(IngestOutcome::Skipped {
+                workflow_name: mako_redispatch::aktivierung::WORKFLOW_NAME,
+                reason: "process_not_found",
+            })
+        }
         (Document::Activation(d), _) => {
             let mrid = d.document_identification.v.as_str().to_owned();
             let ts = d.time_series.first();
@@ -210,33 +216,11 @@ pub async fn dispatch_redispatch_xml(
                 .await
         }
 
-        (Document::Acknowledgement(d), _) => {
-            let Some(recv_id) = d
-                .receiving_document_identification
-                .as_ref()
-                .map(|a| a.v.as_str().to_owned())
-            else {
-                return Ok(IngestOutcome::Skipped {
-                    workflow_name: mako_redispatch::aktivierung::WORKFLOW_NAME,
-                    reason: "ack_without_receiving_document_identification",
-                });
-            };
-            let cmd = AktivierungCommand::ReceiveAck {
-                ack_mrid: d.document_identification.v.as_str().to_owned(),
-                acknowledged_mrid: recv_id.clone(),
-                reason_code: String::new(),
-            };
-            // Correlation delivery: the process is registered under the MRID
-            // of the document being acknowledged.
-            dispatcher
-                .resume_redispatch::<AktivierungWorkflow>(
-                    inbound,
-                    &recv_id,
-                    mako_redispatch::aktivierung::WORKFLOW_NAME,
-                    cmd,
-                )
-                .await
-        }
+        // A received activation is an inbound original. It cannot own a receipt for a sending.
+        (Document::Acknowledgement(_), _) => Ok(IngestOutcome::Skipped {
+            workflow_name: "redispatch-xml",
+            reason: "process_not_found",
+        }),
 
         (Document::Stammdaten(d), _) => {
             let mrid = d.document_identification.as_str().to_owned();
@@ -352,8 +336,16 @@ async fn dispatch_an_eiv(
     match doc {
         Document::Activation(d) if doc.type_code() == Some(eiv::abruf::ABRUF_DOKUMENTTYP) => {
             let mrid = d.document_identification.v.as_str().to_owned();
+            let key = eiv::abruf::order_key(
+                doc.sender_id(),
+                doc.receiver_id(),
+                &mrid,
+                d.document_version.v.get(),
+            );
             let eingang = eiv::AbrufEingang {
-                mrid: mrid.clone(),
+                mrid,
+                version: d.document_version.v.get(),
+                digest: document_digest(doc)?,
                 sender: d.sender_identification.v.as_str().to_owned(),
                 empfaenger: d.receiver_identification.v.as_str().to_owned(),
                 ressourcen: d
@@ -367,27 +359,14 @@ async fn dispatch_an_eiv(
             dispatcher
                 .spawn_or_resume_redispatch::<eiv::AbrufWorkflow>(
                     inbound,
-                    &mrid,
+                    &key,
                     eiv::abruf::WORKFLOW_NAME,
                     eiv::AbrufCommand::Empfangen(eingang),
                     &[(EIV_ANTWORTFENSTER, now + antwortfenster)],
                 )
                 .await
         }
-        Document::Acknowledgement(d) => {
-            let Some(quittierte_mrid) = d
-                .receiving_document_identification
-                .as_ref()
-                .map(|a| a.v.as_str().to_owned())
-            else {
-                return Ok(IngestOutcome::Skipped {
-                    workflow_name: eiv::abruf::WORKFLOW_NAME,
-                    reason: "ack_without_receiving_document_identification",
-                });
-            };
-            let quittung = eiv_quittung(d);
-            dispatch_eiv_quittung(dispatcher, inbound, quittung, &quittierte_mrid).await
-        }
+        Document::Acknowledgement(d) => dispatch_eiv_quittung(dispatcher, inbound, d).await,
         _ => Ok(IngestOutcome::Skipped {
             workflow_name: eiv::abruf::WORKFLOW_NAME,
             reason: "no_eiv_workflow_for_this_document",
@@ -395,8 +374,49 @@ async fn dispatch_an_eiv(
     }
 }
 
-/// An `AcknowledgementDocument` as the EIV workflows read it: accepted when
-/// it carries `A01` and no `A02` (`AcknowledgementDocument` FB 1.0g S. 14).
+/// BDEW AcknowledgementDocument FB 1.0g, pp. 5–9 and AWT pp. 3–32.
+fn ack_key(
+    parties: (&str, &str),
+    document: &str,
+    kind: impl serde::Serialize,
+    version: Option<redispatch_xml::types::DocumentVersion>,
+    created: redispatch_xml::types::UtcDateTime,
+) -> String {
+    format!(
+        "redispatch-ack:{}",
+        serde_json::json!([parties, document, kind, version, created])
+    )
+}
+
+/// Hash the parsed document so XML formatting cannot change a business replay.
+pub(crate) fn document_digest(doc: &Document) -> Result<String, EngineError> {
+    use sha2::{Digest as _, Sha256};
+    let wire =
+        redispatch_xml::serialize(doc).map_err(|e| EngineError::Deserialization(e.to_string()))?;
+    Ok(hex::encode(Sha256::digest(wire)))
+}
+
+/// Only a sent document registers an address for an incoming acknowledgement.
+pub(crate) fn eiv_sending_key(doc: &Document) -> Option<String> {
+    let (version, created) = match doc {
+        Document::Activation(d) => (Some(d.document_version.v), d.creation_date_time.v),
+        Document::PlannedResourceSchedule(d) => {
+            (Some(d.document_version.v), d.document_date_time.v)
+        }
+        Document::Kostenblatt(d) => (Some(d.document_version.v), d.document_date_time.v),
+        Document::Unavailability(d) => (Some(d.revision_number), d.created_date_time),
+        Document::Stammdaten(d) => (None, d.erstellungszeitpunkt),
+        _ => return None,
+    };
+    Some(ack_key(
+        (doc.sender_id(), doc.receiver_id()),
+        doc.mrid(),
+        doc.type_code()?,
+        version,
+        created,
+    ))
+}
+
 struct EivQuittung {
     ack_mrid: String,
     angenommen: bool,
@@ -426,74 +446,112 @@ fn eiv_quittung(d: &redispatch_xml::AcknowledgementDocument) -> EivQuittung {
     }
 }
 
-/// Deliver an acknowledgement to the EIV process that sent the document it
-/// answers: the first of the EIV workflows holding that document's mRID.
+/// Select the original before running any workflow. All owned EIV sendings go to the DP.
 async fn dispatch_eiv_quittung(
     dispatcher: &EdifactIngestDispatcher,
     inbound: Inbound<'_>,
-    q: EivQuittung,
-    quittierte_mrid: &str,
+    d: &redispatch_xml::AcknowledgementDocument,
 ) -> Result<IngestOutcome, EngineError> {
+    let unmatched = IngestOutcome::Skipped {
+        workflow_name: "redispatch-xml",
+        reason: "process_not_found",
+    };
+    let (Some(id), Some(kind), Some(created)) = (
+        &d.receiving_document_identification,
+        &d.receiving_document_type,
+        &d.date_time_receiving_document,
+    ) else {
+        return Ok(unmatched);
+    };
+    if d.sender_role.v.code() != eiv::rollen::DATA_PROVIDER || d.receiving_payload_name.is_some() {
+        return Ok(unmatched);
+    }
+    let key = ack_key(
+        (
+            d.receiver_identification.v.as_str(),
+            d.sender_identification.v.as_str(),
+        ),
+        id.v.as_str(),
+        kind.v,
+        d.receiving_document_version.as_ref().map(|v| v.v),
+        created.v,
+    );
+    let owners = dispatcher.redispatch_ack_owners(&key).await?;
+    let owner = match owners.as_slice() {
+        [] => return Ok(unmatched),
+        [owner] => owner.clone(),
+        _ => {
+            return Ok(IngestOutcome::Skipped {
+                workflow_name: "redispatch-xml",
+                reason: "ambiguous_market_reference",
+            });
+        }
+    };
+    let q = eiv_quittung(d);
     let sendung = || eiv::SendungCommand::QuittungEmpfangen {
         ack_mrid: q.ack_mrid.clone(),
-        quittierte_mrid: quittierte_mrid.to_owned(),
+        quittierte_mrid: id.v.as_str().to_owned(),
         angenommen: q.angenommen,
         gruende: q.gruende.clone(),
     };
-    let attempts = [
-        dispatcher
-            .resume_redispatch::<eiv::PlanungsdatenSendungWorkflow>(
-                inbound,
-                quittierte_mrid,
-                eiv::planungsdaten::WORKFLOW_NAME,
-                sendung(),
-            )
-            .await?,
-        dispatcher
-            .resume_redispatch::<eiv::NichtbeanspruchbarkeitSendungWorkflow>(
-                inbound,
-                quittierte_mrid,
-                eiv::nichtbeanspruchbarkeit::WORKFLOW_NAME,
-                sendung(),
-            )
-            .await?,
-        dispatcher
-            .resume_redispatch::<eiv::StammdatenSendungWorkflow>(
-                inbound,
-                quittierte_mrid,
-                eiv::stammdaten::WORKFLOW_NAME,
-                sendung(),
-            )
-            .await?,
-        dispatcher
-            .resume_redispatch::<eiv::KostenblattSendungWorkflow>(
-                inbound,
-                quittierte_mrid,
-                eiv::kostenblatt::WORKFLOW_NAME,
-                sendung(),
-            )
-            .await?,
-        dispatcher
-            .resume_redispatch::<eiv::AbrufWorkflow>(
-                inbound,
-                quittierte_mrid,
-                eiv::abruf::WORKFLOW_NAME,
-                eiv::AbrufCommand::QuittungEmpfangen {
-                    ack_mrid: q.ack_mrid.clone(),
-                    quittierte_mrid: quittierte_mrid.to_owned(),
-                    angenommen: q.angenommen,
-                    gruende: q.gruende.clone(),
-                },
-            )
-            .await?,
-    ];
-    Ok(attempts
-        .into_iter()
-        .find(|o| matches!(o, IngestOutcome::Dispatched { .. }))
-        .unwrap_or(IngestOutcome::Skipped {
-            workflow_name: eiv::abruf::WORKFLOW_NAME,
-            reason: "process_not_found",
-        }))
+    match owner.workflow_id.name.as_ref() {
+        eiv::planungsdaten::WORKFLOW_NAME => {
+            dispatcher
+                .resume_identity::<eiv::PlanungsdatenSendungWorkflow>(
+                    inbound,
+                    eiv::planungsdaten::WORKFLOW_NAME,
+                    owner,
+                    sendung(),
+                )
+                .await
+        }
+        eiv::nichtbeanspruchbarkeit::WORKFLOW_NAME => {
+            dispatcher
+                .resume_identity::<eiv::NichtbeanspruchbarkeitSendungWorkflow>(
+                    inbound,
+                    eiv::nichtbeanspruchbarkeit::WORKFLOW_NAME,
+                    owner,
+                    sendung(),
+                )
+                .await
+        }
+        eiv::stammdaten::WORKFLOW_NAME => {
+            dispatcher
+                .resume_identity::<eiv::StammdatenSendungWorkflow>(
+                    inbound,
+                    eiv::stammdaten::WORKFLOW_NAME,
+                    owner,
+                    sendung(),
+                )
+                .await
+        }
+        eiv::kostenblatt::WORKFLOW_NAME => {
+            dispatcher
+                .resume_identity::<eiv::KostenblattSendungWorkflow>(
+                    inbound,
+                    eiv::kostenblatt::WORKFLOW_NAME,
+                    owner,
+                    sendung(),
+                )
+                .await
+        }
+        eiv::abruf::WORKFLOW_NAME => {
+            dispatcher
+                .resume_identity::<eiv::AbrufWorkflow>(
+                    inbound,
+                    eiv::abruf::WORKFLOW_NAME,
+                    owner,
+                    eiv::AbrufCommand::QuittungEmpfangen {
+                        ack_mrid: q.ack_mrid,
+                        quittierte_mrid: id.v.as_str().to_owned(),
+                        angenommen: q.angenommen,
+                        gruende: q.gruende,
+                    },
+                )
+                .await
+        }
+        _ => Ok(unmatched),
+    }
 }
 
 /// Monomorphised dispatch for the six macro-generated ack-forward workflows.
@@ -586,14 +644,7 @@ async fn dispatch_ack_forward(
 mod tests {
     use super::*;
 
-    /// Every acknowledgement window is the sourced 3-minute Frist.
-    ///
-    /// This module armed `now + 6 hours` for five ack windows and `now + 24
-    /// hours` for the Statusanfrage's, against a Frist of „unverzüglich, jedoch
-    /// spätestens 3 Minuten" (`AcknowledgementDocument` FB 1.0g). A window 120×
-    /// too long is not a lenient deadline, it is no deadline: the process it
-    /// watches has been settled for hours by the time it fires, so a late
-    /// `AcknowledgementDocument` was never once detected as late.
+    /// The ACK window is three minutes (AcknowledgementDocument FB 1.0g, ch. 3).
     #[test]
     fn every_acknowledgement_window_is_the_sourced_frist() {
         let now = OffsetDateTime::now_utc();

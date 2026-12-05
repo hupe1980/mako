@@ -5,15 +5,7 @@
 //! - PID 17104: Anfrage MSB Gas an NB Strom (MSB Gas → NB Strom)
 //!
 //! Rejection responses: ORDRSP 19103 / 19104.
-//! Data delivery is signalled via `NotifyDatenGeliefert` (actual data arrives via MSCONS).
-//!
-//! # State machine
-//!
-//! ```text
-//! New ──ReceiveAnfrage──► AnfrageGesendet ──ReceiveAblehnung──► Abgelehnt
-//!                                          ──NotifyDatenGeliefert──► DatenErhalten
-//!                                          ──TimeoutExpired──► DeadlineExpired
-//! ```
+//! An addressed MSCONS answers 17103 and UTILMD 55194 answers 17104.
 //!
 //! # Regulatory basis
 //!
@@ -68,6 +60,27 @@ fn receive_anfrage(anfrage_pid: u32) -> GeliGasDatenabrufCommand {
     }
 }
 
+fn issued_order(number: u32) -> GeliGasDatenabrufCommand {
+    if number == 17104 {
+        return GeliGasDatenabrufCommand::IssueMasterData {
+            document: "ORDER".into(),
+            sender: lf_mp_id(),
+            receiver: nb_mp_id(),
+            point: None,
+            message: "reviewed ORDERS".into(),
+        };
+    }
+    GeliGasDatenabrufCommand::InitiateAnfrage {
+        pid: pid(number),
+        sender: lf_mp_id(),
+        receiver: nb_mp_id(),
+        document_number: "ORDER".into(),
+        message_ref: msg("UNH"),
+        messlokation: mako_engine::types::MeLo::new("DE00056266802AO6G56M11SN51G21M24S"),
+        zeitspanne_von: time::macros::date!(2026 - 09 - 01),
+        zeitspanne_bis: time::macros::date!(2026 - 09 - 01),
+    }
+}
 // ── Tests ──────────────────────────────────────────────────────────────────────
 
 /// New → AnfrageGesendet: ORDERS 17103 (Brennwert) received.
@@ -115,7 +128,7 @@ async fn receive_msb_gas_anfrage_transitions_to_anfrage_gesendet() {
 async fn receive_rejection_19103_transitions_to_abgelehnt() {
     let p = make_process();
 
-    p.run(receive_anfrage(17103), RunOptions::system())
+    p.run(issued_order(17103), RunOptions::system())
         .await
         .expect("anfrage");
 
@@ -142,7 +155,7 @@ async fn receive_rejection_19103_transitions_to_abgelehnt() {
 async fn receive_rejection_19104_transitions_to_abgelehnt() {
     let p = make_process();
 
-    p.run(receive_anfrage(17104), RunOptions::system())
+    p.run(issued_order(17104), RunOptions::system())
         .await
         .expect("anfrage");
 
@@ -164,27 +177,28 @@ async fn receive_rejection_19104_transitions_to_abgelehnt() {
     );
 }
 
-/// AnfrageGesendet → DatenErhalten: MSCONS data arrived.
 #[tokio::test]
-async fn notify_daten_geliefert_transitions_to_daten_erhalten() {
+async fn master_data_answers_the_issued_order() {
     let p = make_process();
-
-    p.run(receive_anfrage(17103), RunOptions::system())
+    p.run(issued_order(17104), RunOptions::system())
         .await
-        .expect("anfrage");
-
+        .unwrap();
     p.run(
-        GeliGasDatenabrufCommand::NotifyDatenGeliefert,
+        GeliGasDatenabrufCommand::ReceiveMasterData {
+            original: "ORDER".into(),
+            issuer: nb_mp_id().as_str().into(),
+            recipient: lf_mp_id().as_str().into(),
+            points: vec!["DE00056266802AO6G56M11SN51G21M24S".into()],
+            document: "ANSWER".into(),
+        },
         RunOptions::system(),
     )
     .await
-    .expect("NotifyDatenGeliefert must succeed from AnfrageGesendet");
-
-    let state = p.state().await.expect("state");
-    assert!(
-        matches!(state, GeliGasDatenabrufState::DatenErhalten),
-        "expected DatenErhalten, got: {state:?}",
-    );
+    .unwrap();
+    assert!(matches!(
+        p.state().await.unwrap(),
+        GeliGasDatenabrufState::DatenErhalten
+    ));
 }
 
 /// AnfrageGesendet → FristAbgelaufen: the answer window lapses, and the
@@ -238,6 +252,7 @@ async fn anfrage_data_preserved_in_anfrage_gesendet() {
         GeliGasDatenabrufState::AnfrageGesendet {
             pid: state_pid,
             sender: state_sender,
+            ..
         } => {
             assert_eq!(*state_pid, pid(17103), "PID preserved");
             assert_eq!(*state_sender, sender, "sender preserved");
@@ -251,7 +266,7 @@ async fn anfrage_data_preserved_in_anfrage_gesendet() {
 async fn timeout_on_already_abgelehnt_is_idempotent() {
     let p = make_process();
 
-    p.run(receive_anfrage(17103), RunOptions::system())
+    p.run(issued_order(17103), RunOptions::system())
         .await
         .expect("anfrage");
 

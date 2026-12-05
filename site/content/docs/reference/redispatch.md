@@ -196,12 +196,10 @@ the originating workflow without routing by type.
 
 ---
 
-## IFTSTA EDIFACT integration
+## EDIFACT market documents
 
-Status messages are the only EDIFACT component of Redispatch 2.0. The
-`edi-energy` crate handles IFTSTA parsing; `mako-redispatch` registers all five
-Redispatch Prüfidentifikatoren in the `PidRouter`
-(`crates/mako-redispatch/src/lib.rs`):
+`mako-redispatch` registers the five market messages listed in BDEW’s
+*Anwendungsübersicht Prüfidentifikatoren 4.0* under Kommunikationsprozesse Redispatch.
 
 | PID | Nachricht | Inhalt | Von → An | EBD |
 |----:|-----------|--------|----------|-----|
@@ -209,11 +207,13 @@ Redispatch Prüfidentifikatoren in the `PidRouter`
 | 13022 | MSCONS | Einzelzeitreihe Ausfallarbeit | BTR ↔ NB · anfNB → ANB | — |
 | 17209 | ORDERS | Anforderung der Ausfallarbeit | anfNB → ANB | — |
 | **21037** | IFTSTA | Ansicht NB | NB → BTR | `E_0902` · `E_0901` |
-| **21038** | IFTSTA | Ansicht BTR | BTR → NB | `E_0900` |
+| **21038** | IFTSTA | Ansicht BTR | BTR → NB | `E_0900` · `E_0903` |
 
-`E_0902` and `E_0901` are executable in `mako-pruefung` (`role-mabis`); `E_0900`
-is the **Betreiber's** tree and is deliberately not, because mako does not play
-that role.
+For each status, makod checks the decision tree and whether the code agrees or
+refuses. For example, `A01` agrees under `E_0900` and refuses under `E_0903`.
+A contradictory assessment goes to the dead-letter queue with the original
+exchange unchanged. The NB decision functions are in `mako-pruefung`
+(`role-mabis`). [IFTSTA AHB 2.1, ch. 8, pp. 65–70](https://www.bdew-mako.de/api/downloadFile/12163) · [EBD 4.3, corrected 23 June 2026, ch. 16, pp. 787–790](https://www.bdew-mako.de/api/downloadFile/12242)
 
 Two properties of `E_0902` that a plain accept/reject would lose:
 
@@ -229,11 +229,13 @@ Two properties of `E_0902` that a plain accept/reject would lose:
 exactly **one** Gegenvorschlag is admissible per Ausfallarbeitszeitreihe
 (`A03`), and none at all once the series has been confirmed (`A01`).
 
-That is the complete EDIFACT half — every row in the BDEW *Anwendungsübersicht
-Prüfidentifikatoren 4.0* whose Prozessbeschreibung is „Kommunikationsprozesse
-Redispatch". There is **no ORDRSP in this family**: the ANB answers ORDERS 17209
-with MSCONS 13022 (Prozessschritt 2). All of them route to the
-`redispatch-aktivierung` workflow via conversation-ID lookup.
+An ORDERS 17209 or an unsolicited MSCONS opens an exchange identified by its
+PID, sender, recipient and BGM document number. A 13022 with `RFF+AGI` names
+the reverse-party request or earlier series it answers. Each IFTSTA status names
+the assessed MSCONS in `RFF+ACW`. The receiver applies the report when every
+status resolves to one exchange. A missing original or ambiguous reference
+requires operator review. See MSCONS AHB 3.2 ch. 8.5.1 p. 111 and IFTSTA AHB
+2.1 ch. 8 pp. 64–70.
 
 ### Eight PIDs that look like Redispatch and are not
 
@@ -467,14 +469,8 @@ if result.is_valid() {
 
 Both transport legs are wired end-to-end:
 
-1. **EDIFACT leg.** The five Redispatch PIDs — IFTSTA 21037/21038
-   Vollzugsmeldungen, MSCONS 13021/13022 and ORDERS 17209 — resolve via the
-   `PidRouter` to `redispatch-aktivierung` and are executed on the activation
-   process by the ingest dispatcher, spawned when none exists yet so no
-   Redispatch market message is silently dropped. The look-alike PIDs above
-   route to their own MaBiS workflows instead. Correlation key: the MaLo where
-   the message carries one, else the BGM document reference, else
-   `{sender}-{pid}`.
+1. **EDIFACT.** The `PidRouter` sends the five [market documents](#edifact-market-documents)
+   to `redispatch-aktivierung`. Each exchange keeps its own business document numbers.
 2. **XML leg.** The AS4 ingest sniffs XML payloads (first non-whitespace
    byte `<` — EDIFACT interchanges start with `UNA`/`UNB`) and hands them to
    `redispatch_xml_ingest::dispatch_redispatch_xml`: `redispatch-xml`

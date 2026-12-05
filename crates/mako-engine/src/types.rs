@@ -243,6 +243,49 @@ domain_id!(
 
 // ── MeteredInterval ───────────────────────────────────────────────────────────
 
+/// The values and delivery point requested by an LF on ORDERS 17102.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ReadingOrder {
+    /// ORDERS BGM DE1004.
+    pub document: String,
+    /// NAD+MS of the original ORDERS.
+    pub requester: String,
+    /// NAD+MR of the original ORDERS.
+    pub operator: String,
+    /// SG2 LOC+172.
+    pub point: String,
+    /// MSCONS column for the ordered IMD.
+    pub reply_pid: u32,
+    /// Beginning of the SG29 period, inclusive.
+    #[serde(with = "time::serde::rfc3339")]
+    pub from: time::OffsetDateTime,
+    /// End of the SG29 period.
+    #[serde(with = "time::serde::rfc3339")]
+    pub until: time::OffsetDateTime,
+}
+
+impl ReadingOrder {
+    /// Every returned value must be dated within the requested period.
+    #[must_use]
+    pub fn includes(&self, reads: &[MeteredInterval], meters: &[MeteredZaehlerstand]) -> bool {
+        let instant = |v: &str| {
+            time::OffsetDateTime::parse(v, &time::format_description::well_known::Rfc3339).ok()
+        };
+        if matches!(self.reply_pid, 13002 | 13017) {
+            return !meters.is_empty()
+                && meters
+                    .iter()
+                    .all(|z| instant(&z.at).is_some_and(|t| self.from <= t && t <= self.until));
+        }
+        !reads.is_empty()
+            && reads.iter().all(|r| {
+                instant(&r.dtm_from)
+                    .zip(instant(&r.dtm_to))
+                    .is_some_and(|(a, b)| self.from <= a && a < b && b <= self.until)
+            })
+    }
+}
+
 /// One decoded metered value from an MSCONS `SG9`/`SG10` group.
 ///
 /// # Why this lives here
@@ -379,6 +422,52 @@ impl MeteredZaehlerstand {
             "herkunft": self.herkunft(),
         })
     }
+}
+
+/// The reading delivery persisted for edmd, including the original order of an ESA Typ-2 delivery.
+#[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of this operation; a parameter struct would exist for this one call"
+)]
+pub fn metering_delivery_payload(
+    pid: Pruefidentifikator,
+    sender: &MarktpartnerCode,
+    location_id: &MaLo,
+    message_ref: &MessageRef,
+    reads: &[MeteredInterval],
+    zaehlerstaende: &[MeteredZaehlerstand],
+    bestellung_ref: Option<&str>,
+    document_date: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "pid": pid.as_u32(),
+        "malo_id": location_id.as_str(),
+        "sender": sender.as_str(),
+        "message_ref": message_ref.as_str(),
+        "sparte": "STROM",
+        // The `DTM+137` Nachrichtendatum, for the Lastgang PIDs whose
+        // Versions-Tupel ends in it — what `edmd` orders deliveries by.
+        "mscons_version": messwesen_version(pid.as_u32(), document_date),
+        // `SG1 RFF+AGI` on a 13027 — which ESA subscription these values are.
+        "bestellung_ref": bestellung_ref,
+        "reads": reads
+            .iter()
+            .map(|r| serde_json::json!({
+                "dtm_from": r.dtm_from,
+                "dtm_to": r.dtm_to,
+                "quantity_kwh": r.quantity,
+                "quality": r.quality(),
+                "obis_code": r.obis_code,
+                "melo_id": r.melo_id,
+                "herkunft": r.herkunft(),
+            }))
+            .collect::<Vec<_>>(),
+        "zaehlerstaende": zaehlerstaende
+            .iter()
+            .map(MeteredZaehlerstand::payload)
+            .collect::<Vec<_>>(),
+    })
 }
 
 /// [`MeteredInterval::quality`] and [`MeteredZaehlerstand::quality`].

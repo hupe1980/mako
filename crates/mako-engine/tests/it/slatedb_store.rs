@@ -533,7 +533,6 @@ async fn every_dead_letter_writes_one_notice() {
 
     sink.reject(&DeadLetterReason::NotDispatchable {
         workflow_name: "wim-geraeteubernahme".into(),
-        pid: mako_engine::ids::Pid::new(19016),
         reason: "pid_not_in_dispatch_table".into(),
         context: mako_engine::dead_letter::AuditContext::now()
             .with_pid(mako_engine::ids::Pid::new(19016))

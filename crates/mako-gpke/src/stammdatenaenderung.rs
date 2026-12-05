@@ -8,7 +8,7 @@
 //! 1. **Änderung** — the Verantwortlicher notifies the Berechtigter of changed
 //!    master data (`resp = --`, no back-reference). *Sofort nach Kenntnisnahme.*
 //! 2. **Rückmeldung** — the Berechtigter's **quality feedback** on the change.
-//! 3. **Bearbeitungsstand** — IFTSTA PID 21047 (handled by `gpke-supplier-change`).
+//! 3. **Bearbeitungsstand** — IFTSTA PID 21047 from the party responsible for the clearing transaction.
 //!
 //! ## Strom is quality feedback, not accept/reject
 //!
@@ -222,7 +222,7 @@ pub const STAMMDATEN_PAIRS: &[(u32, u32, StammdatenObjekt)] = &[
     // S14 — MSB → NB / LF / weiterer MSB, Daten auf individuelle Bestellung
     // (GPKE Teil 4 Kap. 1.4.4 Nr. 1/4/7, S. 12–14). Its Rückmeldung 55555
     // (lfd. Nr. 24370/24510/24640, „Reaktion auf" 55553) is answered by the MSB
-    // with IFTSTA 21047 in `gpke-anfrage-bestellung`, which owns it inbound —
+    // with IFTSTA 21047. `gpke-anfrage-bestellung` receives the 55555 —
     // see [`RUECKMELDUNG_ROUTED_ELSEWHERE`].
     (55553, 55555, StammdatenObjekt::IndividuelleBestellung),
     // S15 — NB → LF, the Abrechnungsdaten of GPKE Teil 2 Kap. 3.1.1.2 / 3.1.2.2
@@ -312,6 +312,8 @@ impl Qualitaet {
 pub enum StammdatenEvent {
     /// Inbound Änderung received (we are the Berechtigter).
     AenderungErhalten {
+        /// SG4 IDE+24 of the Änderung.
+        vorgangsnummer: String,
         /// Marktlokation the change concerns (LOC/IDE object id).
         location_id: MaLo,
         /// GLN of the Verantwortlicher (sender).
@@ -341,6 +343,8 @@ pub enum StammdatenEvent {
     },
     /// NB/initiator: we dispatched an Änderung (e.g. LF → NB 55109).
     AenderungGesendet {
+        /// SG4 IDE+24 of the Änderung.
+        vorgangsnummer: String,
         /// Marktlokation.
         location_id: MaLo,
         /// GLN of the Verantwortlicher (us).
@@ -436,6 +440,8 @@ impl EventPayload for StammdatenEvent {
 /// Business data captured when the process starts (either role).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct StammdatenData {
+    /// Original SG4 IDE+24 echoed by the Rückmeldung.
+    pub vorgangsnummer: String,
     /// Marktlokation.
     pub location_id: MaLo,
     /// GLN of the Verantwortlicher.
@@ -523,6 +529,8 @@ impl StammdatenState {
 pub enum StammdatenCommand {
     /// Berechtigter: inbound UTILMD Änderung received from the AS4 layer.
     ReceiveAenderung {
+        /// SG4 IDE+24 of the Änderung.
+        vorgangsnummer: String,
         /// Änderung PID.
         pid: Pruefidentifikator,
         /// GLN of the Verantwortlicher.
@@ -555,6 +563,8 @@ pub enum StammdatenCommand {
     },
     /// Verantwortlicher: dispatch an Änderung (ERP-initiated, e.g. LF → NB).
     SendAenderung {
+        /// SG4 IDE+24 of the Änderung.
+        vorgangsnummer: String,
         /// Änderung PID.
         pid: Pruefidentifikator,
         /// GLN of the Verantwortlicher (us).
@@ -652,6 +662,7 @@ impl Workflow for GpkeStammdatenaenderungWorkflow {
     fn apply(state: Self::State, event: &Self::Event) -> Self::State {
         match event {
             StammdatenEvent::AenderungErhalten {
+                vorgangsnummer,
                 location_id,
                 sender,
                 receiver,
@@ -660,6 +671,7 @@ impl Workflow for GpkeStammdatenaenderungWorkflow {
                 aenderungsdatum,
                 ..
             } => StammdatenState::Eingegangen(StammdatenData {
+                vorgangsnummer: vorgangsnummer.clone(),
                 location_id: location_id.clone(),
                 sender: sender.clone(),
                 receiver: receiver.clone(),
@@ -679,6 +691,7 @@ impl Workflow for GpkeStammdatenaenderungWorkflow {
                 other => other,
             },
             StammdatenEvent::AenderungGesendet {
+                vorgangsnummer,
                 location_id,
                 sender,
                 receiver,
@@ -686,6 +699,7 @@ impl Workflow for GpkeStammdatenaenderungWorkflow {
                 objekt,
                 aenderungsdatum,
             } => StammdatenState::Gesendet(StammdatenData {
+                vorgangsnummer: vorgangsnummer.clone(),
                 location_id: location_id.clone(),
                 sender: sender.clone(),
                 receiver: receiver.clone(),
@@ -728,6 +742,7 @@ impl Workflow for GpkeStammdatenaenderungWorkflow {
         match command {
             // ── Berechtigter: inbound Änderung ───────────────────────────────
             StammdatenCommand::ReceiveAenderung {
+                vorgangsnummer,
                 pid,
                 sender,
                 receiver,
@@ -751,6 +766,7 @@ impl Workflow for GpkeStammdatenaenderungWorkflow {
                 let receiver_gln = receiver.clone();
 
                 let mut events = vec![StammdatenEvent::AenderungErhalten {
+                    vorgangsnummer: vorgangsnummer.clone(),
                     location_id: location_id.clone(),
                     sender,
                     receiver,
@@ -804,6 +820,7 @@ impl Workflow for GpkeStammdatenaenderungWorkflow {
                 // patch is empty and they are acknowledged without an apply.
                 if objekt.hat_marktd_spalten() && patch.as_object().is_some_and(|o| !o.is_empty()) {
                     let data = StammdatenData {
+                        vorgangsnummer,
                         location_id,
                         sender: sender_mp_id,
                         receiver: receiver_gln,
@@ -848,6 +865,7 @@ impl Workflow for GpkeStammdatenaenderungWorkflow {
                 let outbox = vec![PendingOutbox::typed(
                     data.sender.as_str(),
                     &mako_engine::payload::UtilmdPayload {
+                        referenz_vorgangsnummer: Some(data.vorgangsnummer.clone()),
                         pid: response_pid.as_u32(),
                         sender: data.receiver.as_str().to_owned(),
                         receiver: Some(data.sender.as_str().to_owned()),
@@ -871,6 +889,7 @@ impl Workflow for GpkeStammdatenaenderungWorkflow {
 
             // ── Verantwortlicher: outbound Änderung ──────────────────────────
             StammdatenCommand::SendAenderung {
+                vorgangsnummer,
                 pid,
                 sender,
                 receiver,
@@ -898,6 +917,7 @@ impl Workflow for GpkeStammdatenaenderungWorkflow {
                 let utilmd = PendingOutbox::typed(
                     receiver.as_str(),
                     &mako_engine::payload::UtilmdPayload {
+                        vorgangsnummer: Some(vorgangsnummer.clone()),
                         pid: pid.as_u32(),
                         sender: sender.as_str().to_owned(),
                         receiver: Some(receiver.as_str().to_owned()),
@@ -911,6 +931,7 @@ impl Workflow for GpkeStammdatenaenderungWorkflow {
                 );
                 Ok(WorkflowOutput::with_outbox(
                     vec![StammdatenEvent::AenderungGesendet {
+                        vorgangsnummer,
                         location_id,
                         sender,
                         receiver,
@@ -926,10 +947,12 @@ impl Workflow for GpkeStammdatenaenderungWorkflow {
                 response_pid,
                 qualitaet,
             } => {
-                if !matches!(state, StammdatenState::Gesendet(_)) {
+                let StammdatenState::Gesendet(original) = state else {
                     return Err(WorkflowError::invalid_state("Gesendet", state.label()));
-                }
-                if !is_rueckmeldung_pid(response_pid.as_u32()) {
+                };
+                if rueckmeldung_pid_for(original.pruefidentifikator.as_u32())
+                    != Some(response_pid.as_u32())
+                {
                     return Err(WorkflowError::rejected(format!(
                         "PID {response_pid} is not a Stammdatenänderung Rückmeldung PID",
                     )));
@@ -978,6 +1001,7 @@ mod tests {
 
     fn receive_malo_cmd(patch: serde_json::Value, ok: bool) -> StammdatenCommand {
         StammdatenCommand::ReceiveAenderung {
+            vorgangsnummer: "CHANGE-TX".to_owned(),
             pid: pid(55616), // NB → LF, MaLo
             sender: mcod("9900357000004"),
             receiver: mcod("9900357000011"),
@@ -1288,6 +1312,7 @@ mod tests {
         let out = GpkeStammdatenaenderungWorkflow::handle(
             &StammdatenState::New,
             StammdatenCommand::SendAenderung {
+                vorgangsnummer: "CHANGE-TX".to_owned(),
                 pid: pid(55109), // LF → NB, MaLo
                 sender: mcod("9900357000011"),
                 receiver: mcod("9900357000004"),
@@ -1320,6 +1345,7 @@ mod tests {
     fn a_bundle_change_without_its_structure_is_refused() {
         use mako_engine::payload::{Stammdaten, StammdatenBlock, StammdatenSegment};
         let send = |stammdaten| StammdatenCommand::SendAenderung {
+            vorgangsnummer: "CHANGE-TX".to_owned(),
             pid: pid(55173),
             sender: mcod("9900357000004"),
             receiver: mcod("9900357000011"),

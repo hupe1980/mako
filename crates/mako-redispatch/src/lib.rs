@@ -85,8 +85,8 @@
 //! | 21037 | NB (VNB)    | Kommunikationsprozesse Redispatch — Ansicht NB |
 //! | 21038 | BTR         | Kommunikationsprozesse Redispatch — Ansicht BTR |
 //!
-//! These PIDs are registered into the `PidRouter` by [`RedispatchModule`] and
-//! route to the [`aktivierung`] workflow via conversation-ID lookup.
+//! The SG15 `RFF+ACW` identifies the assessed MSCONS between the two partners
+//! (IFTSTA AHB 2.1, ch. 8, pp. 65–70, note `[523]`).
 //!
 //! # Module overview
 //!
@@ -276,15 +276,6 @@ impl EngineModule for RedispatchModule {
     }
 
     fn register_pids(&self, router: &mut PidRouter) {
-        // Redispatch 2.0 uses XML document-type routing, not EDIFACT PIDs.
-        // EDIFACT IFTSTA Vollzugsmeldungen for Redispatch 2.0:
-        //
-        // PID 21037 — Vollzugsmeldung (NB view)
-        // PID 21038 — Vollzugsmeldung (BTR view)
-        //
-        // 21035/21036/21040 are NOT Redispatch PIDs (see aktivierung.rs).
-        // Source: IFTSTA AHB 2.1 + PID 4.0 (01.04.2026).
-        // These route to the Aktivierung workflow via conversation-ID lookup.
         for &pid in aktivierung::IFTSTA_PIDS {
             router.register(pid, aktivierung::WORKFLOW_NAME);
         }

@@ -1,11 +1,6 @@
-//! Rehearse a decision on a Freigabe: run the checks `approve` / `reject`
-//! run before they dispatch, and answer with the body the decision would send
-//! to makod — or the refusal — without claiming the entry or sending anything.
-//!
-//! The checks are the decision route's own (`decision_body` then
-//! `check_operator_code`), so a rehearsal refuses exactly what a decision
-//! refuses, in the same order: a frozen answer refuses an edit before any code
-//! is judged.
+//! Prepare the command body a queue decision would send to makod, without claiming the entry.
+//! Rehearsal and dispatch both call `decision_body` and `check_operator_code`.
+//! Before dispatch, makod also validates the rendered market message.
 
 use rmcp::schemars;
 use schemars::JsonSchema;
@@ -245,6 +240,8 @@ pub struct RehearseDecisionParams {
     /// The Entscheidungsbaum the code is stated from, where the caller names
     /// one; it must be the entry's.
     pub antwort_tree: Option<String>,
+    /// Reviewed QUOTES offer or IFTSTA refusal from UNH through UNT.
+    pub nachricht: Option<String>,
     /// Optional note accompanying the decision.
     pub bemerkung: Option<String>,
     /// Bilanzkreis of a held E/G confirmation.
@@ -301,6 +298,7 @@ impl crate::mcp_server::ProcessdMcpHandler {
             antwort_code: p.antwort_code,
             antwort_tree: p.antwort_tree,
             bemerkung: p.bemerkung,
+            nachricht: p.nachricht,
             bilanzkreis: p.bilanzkreis,
             versorgungsart: p.versorgungsart,
             abrechnungsintervall_monate: p.abrechnungsintervall_monate,

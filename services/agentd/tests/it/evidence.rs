@@ -372,6 +372,10 @@ async fn a_failed_runs_delivery_carries_the_reason_it_failed() {
         .await
         .expect("the seal projects to a delivery");
     let envelope = &messages[0].payload;
+    assert_eq!(
+        envelope["dataschema"],
+        mako_service::cloudevent::schema_url(mako_events::agent::DECISION_MADE)
+    );
     assert_eq!(envelope["partitionkey"], decision.run_id);
     assert_eq!(envelope["authtype"], "service_account");
     assert_eq!(envelope["authid"], AGENT);

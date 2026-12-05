@@ -25,7 +25,7 @@ for result in DvgwPlatform::default().parse_interchange(&raw) {
         println!("  {:?} {:?} {:?}", qty.value, qty.unit, qty.period);
     }
     if msg.message_type == DvgwMessageType::Nomint {
-        println!("  korrigiert {:?}", msg.original_nomination_ref()); // RFF+AGO
+        println!("  original {:?}", msg.original_nomination_ref()); // RFF+AGO
     }
     for issue in DvgwPlatform::validate_message(&msg).errors() {
         eprintln!("  {issue}");

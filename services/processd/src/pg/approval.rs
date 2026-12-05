@@ -38,6 +38,42 @@ impl std::str::FromStr for QueueStatus {
     }
 }
 
+/// Operator-visible reason for a failed approval handoff.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    sqlx::Type,
+    rmcp::schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "TEXT", rename_all = "snake_case")]
+pub enum DeliveryFailure {
+    CommandRefused,
+    ServiceUnavailable,
+    HandoffUnconfirmed,
+}
+
+impl DeliveryFailure {
+    pub(crate) fn from_error(error: &anyhow::Error) -> Self {
+        use mako_markt::error::MdmError;
+        match error.downcast_ref::<MdmError>() {
+            Some(MdmError::MakodConflict { .. }) => Self::CommandRefused,
+            Some(MdmError::MakodDelivery {
+                status: None | Some(408 | 429 | 500..=599),
+            }) => Self::ServiceUnavailable,
+            Some(MdmError::MakodDelivery {
+                status: Some(400..=499),
+            }) => Self::CommandRefused,
+            _ => Self::HandoffUnconfirmed,
+        }
+    }
+}
+
 /// Frozen approval facts for a confirmation with a dependent supplier notice.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct ApprovedDispatch {
@@ -54,6 +90,9 @@ pub struct ApprovalQueueEntry {
     pub tranche_review: Option<crate::freigabe::TrancheReview>,
     pub id: Uuid,
     pub process_id: Uuid,
+    /// Original BGM when the process has independently decidable documents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_document: Option<String>,
     pub pid: i32,
     pub malo_id: Option<String>,
     pub reason: String,
@@ -79,6 +118,8 @@ pub struct ApprovalQueueEntry {
     #[serde(skip)]
     pub(crate) last_dispatch_failure: Option<OffsetDateTime>,
     #[serde(skip)]
+    pub(crate) last_dispatch_failure_reason: Option<DeliveryFailure>,
+    #[serde(skip)]
     pub(crate) approved_dispatch: Option<ApprovedDispatch>,
     #[serde(skip)]
     pub(crate) dispatch_due_at: Option<OffsetDateTime>,
@@ -99,8 +140,7 @@ pub struct ApprovalQueueEntry {
     /// must draw its Antwortcode from. A code means something only inside its
     /// tree, so the decision routes check an operator's code against it.
     ///
-    /// `None` where the answer carries no EBD code at all: the ESA Werteanfrage
-    /// refusal (a QUOTES Begründung), the REQOTE Preisanfrage, the
+    /// `None` where the answer carries no EBD code, e.g. a commercial offer or the
     /// API-Webdienste Steuerungsauftrag.
     pub ablehnung_ebd: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
@@ -143,6 +183,7 @@ impl ApprovalQueueEntry {
             tranche_review: None,
             id: Uuid::new_v4(),
             process_id,
+            request_document: None,
             pid,
             malo_id,
             reason,
@@ -154,6 +195,7 @@ impl ApprovalQueueEntry {
             followup_payload: None,
             followup_deadline: None,
             last_dispatch_failure: None,
+            last_dispatch_failure_reason: None,
             approved_dispatch: None,
             dispatch_due_at: None,
             confirmation_accepted_at: None,
@@ -205,7 +247,7 @@ impl ApprovalQueueEntry {
     }
 
     /// Who a decision of this entry is attributed to, dispatching `command`
-    /// with `body` (before `approved_by`/`rejected_by` is added).
+    /// with the exact reviewed command body.
     ///
     /// The approval processd asserts to makod (`Mako-Akteur`), which makes it
     /// an [`Akteur::Freigabe`] naming processd as the relaying service.
@@ -289,13 +331,7 @@ impl ApprovalQueueEntry {
         self
     }
 
-    /// A decision where only *approving* sends a market message.
-    ///
-    /// The REQOTE Preisanfrage is the case: the AHB answer to it is a QUOTES,
-    /// and there is no „Preisanfrage ablehnen". Rejecting such an entry records
-    /// the operator's decision not to quote automatically and sends nothing —
-    /// which is why `reject_command` stays `None` rather than repeating the
-    /// approve command.
+    /// Only approval dispatches a market message, e.g. the equipment offer for REQOTE 35001.
     #[must_use]
     pub fn with_approve_command(mut self, approve: &str, marktrolle: Option<&str>) -> Self {
         self.approve_command = Some(approve.to_owned());
@@ -317,8 +353,8 @@ pub fn vorschlag_sha256(command: &str, body: &serde_json::Value) -> String {
 }
 
 /// Every column `map_entry` reads.
-const ENTRY_COLUMNS: &str = "id, process_id, pid, malo_id, reason, status, approve_command, \
-                             reject_command, marktrolle, followup_command, followup_payload, followup_deadline, last_dispatch_failure, \
+const ENTRY_COLUMNS: &str = "id, process_id, request_document, pid, malo_id, reason, status, approve_command, \
+                             reject_command, marktrolle, followup_command, followup_payload, followup_deadline, last_dispatch_failure, last_dispatch_failure_reason, \
                              answer_payload, reject_payload, ablehnung_ebd, approved_dispatch, dispatch_due_at, confirmation_accepted_at, \
                              expires_at, created_at, decided_at, decided_by, tenant, \
                              vorschlag_quelle, vorschlag_sha256, gesendet_sha256, tranche_review";
@@ -339,6 +375,7 @@ fn map_entry(row: &PgRow) -> Result<ApprovalQueueEntry, sqlx::Error> {
             .map(|v| v.0),
         id: row.try_get("id")?,
         process_id: row.try_get("process_id")?,
+        request_document: row.try_get("request_document")?,
         pid: row.try_get("pid")?,
         malo_id: row.try_get("malo_id")?,
         reason: row.try_get("reason")?,
@@ -350,6 +387,7 @@ fn map_entry(row: &PgRow) -> Result<ApprovalQueueEntry, sqlx::Error> {
         followup_payload: row.try_get("followup_payload")?,
         followup_deadline: row.try_get("followup_deadline")?,
         last_dispatch_failure: row.try_get("last_dispatch_failure")?,
+        last_dispatch_failure_reason: row.try_get("last_dispatch_failure_reason")?,
         dispatch_due_at: row.try_get("dispatch_due_at")?,
         confirmation_accepted_at: row.try_get("confirmation_accepted_at")?,
         approved_dispatch: row
@@ -398,12 +436,11 @@ impl PgApprovalQueue {
 
     /// Queue `entry` and open its `operator_decision` Klärfall in the same
     /// transaction: a Freigabe and its case are one record, so neither exists
-    /// without the other. A second entry for the process is not queued and
-    /// opens nothing.
+    /// without the other. Redelivery keeps the original decision and its deadline.
     pub async fn enqueue(&self, entry: &ApprovalQueueEntry) -> Result<(), sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         let queued = sqlx::query(
-            "INSERT INTO approval_queue (id, process_id, pid, malo_id, reason, status, approve_command, reject_command, marktrolle, followup_command, followup_payload, answer_payload, reject_payload, ablehnung_ebd, expires_at, created_at, tenant, vorschlag_quelle, vorschlag_sha256, followup_deadline, tranche_review) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) ON CONFLICT (process_id, tenant) DO NOTHING",
+            "INSERT INTO approval_queue (id, process_id, pid, malo_id, reason, status, approve_command, reject_command, marktrolle, followup_command, followup_payload, answer_payload, reject_payload, ablehnung_ebd, expires_at, created_at, tenant, vorschlag_quelle, vorschlag_sha256, followup_deadline, tranche_review, request_document) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) ON CONFLICT (tenant, process_id, (COALESCE(pid::text || ':' || request_document, ''))) DO NOTHING",
         )
         .bind(entry.id).bind(entry.process_id).bind(entry.pid).bind(&entry.malo_id)
         .bind(&entry.reason).bind(entry.status.to_string())
@@ -413,7 +450,7 @@ impl PgApprovalQueue {
         .bind(&entry.ablehnung_ebd)
         .bind(entry.expires_at).bind(entry.created_at).bind(&entry.tenant)
         .bind(serde_json::to_value(&entry.vorschlag_quelle).map_err(|e| sqlx::Error::Encode(Box::new(e)))?)
-        .bind(entry.proposal_sha256()).bind(entry.followup_deadline).bind(entry.tranche_review.as_ref().map(sqlx::types::Json))
+        .bind(entry.proposal_sha256()).bind(entry.followup_deadline).bind(entry.tranche_review.as_ref().map(sqlx::types::Json)).bind(&entry.request_document)
         .execute(&mut *tx).await?
         .rows_affected() == 1;
         if queued {
@@ -494,9 +531,10 @@ impl PgApprovalQueue {
     pub(crate) async fn dispatch_failed(
         &self,
         entry: &ApprovalQueueEntry,
+        reason: DeliveryFailure,
     ) -> Result<(), sqlx::Error> {
-        sqlx::query("UPDATE approval_queue SET last_dispatch_failure = now() WHERE id = $1 AND tenant = $2 AND dispatch_due_at = $3")
-            .bind(entry.id).bind(&entry.tenant).bind(entry.dispatch_due_at).execute(&self.pool).await?;
+        sqlx::query("UPDATE approval_queue SET last_dispatch_failure = now(), last_dispatch_failure_reason = $4 WHERE id = $1 AND tenant = $2 AND dispatch_due_at = $3")
+            .bind(entry.id).bind(&entry.tenant).bind(entry.dispatch_due_at).bind(reason).execute(&self.pool).await?;
         Ok(())
     }
 
@@ -505,7 +543,7 @@ impl PgApprovalQueue {
         &self,
         entry: &ApprovalQueueEntry,
     ) -> Result<bool, sqlx::Error> {
-        let result = sqlx::query("UPDATE approval_queue SET confirmation_accepted_at = now(), last_dispatch_failure = NULL \
+        let result = sqlx::query("UPDATE approval_queue SET confirmation_accepted_at = now(), last_dispatch_failure = NULL, last_dispatch_failure_reason = NULL \
                      WHERE id = $1 AND tenant = $2 AND dispatch_due_at = $3 AND confirmation_accepted_at IS NULL")
             .bind(entry.id).bind(&entry.tenant).bind(entry.dispatch_due_at).execute(&self.pool).await?;
         Ok(result.rows_affected() == 1)
@@ -515,7 +553,7 @@ impl PgApprovalQueue {
         &self,
         entry: &ApprovalQueueEntry,
     ) -> Result<bool, sqlx::Error> {
-        let result = sqlx::query("UPDATE approval_queue SET dispatch_due_at = NULL, last_dispatch_failure = NULL \
+        let result = sqlx::query("UPDATE approval_queue SET dispatch_due_at = NULL, last_dispatch_failure = NULL, last_dispatch_failure_reason = NULL \
                      WHERE id = $1 AND tenant = $2 AND dispatch_due_at = $3 AND confirmation_accepted_at IS NOT NULL")
             .bind(entry.id).bind(&entry.tenant).bind(entry.dispatch_due_at).execute(&self.pool).await?;
         Ok(result.rows_affected() == 1)
@@ -585,20 +623,23 @@ impl PgApprovalQueue {
         rows.iter().map(map_entry).collect()
     }
 
-    /// The entry of `process_id` — there is at most one per process.
-    pub async fn find_by_process(
+    pub(crate) async fn for_case(
         &self,
-        process_id: Uuid,
+        case_id: Uuid,
         tenant: &str,
     ) -> Result<Option<ApprovalQueueEntry>, sqlx::Error> {
-        let opt = sqlx::query(mako_service::sql::dynamic(format!(
-            "SELECT {ENTRY_COLUMNS} FROM approval_queue WHERE process_id = $1 AND tenant = $2"
+        let row = sqlx::query(mako_service::sql::dynamic(format!(
+            "SELECT {ENTRY_COLUMNS} FROM approval_queue q
+             WHERE q.tenant = $2 AND EXISTS (
+                 SELECT 1 FROM klaerfaelle k WHERE k.tenant = q.tenant AND k.id = $1
+                 AND (k.approval_id = q.id OR (k.approval_id IS NULL
+                      AND k.process_id = q.process_id AND q.request_document IS NULL)))"
         )))
-        .bind(process_id)
+        .bind(case_id)
         .bind(tenant)
         .fetch_optional(&self.pool)
         .await?;
-        opt.map(|r| map_entry(&r)).transpose()
+        row.as_ref().map(map_entry).transpose()
     }
 
     pub async fn find_by_id(
@@ -622,6 +663,10 @@ impl PgApprovalQueue {
 /// A field `makod` refuses an answer command without, beyond `process_id`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pflichtfeld {
+    /// The delivery point from the original commercial REQOTE.
+    QuoteLocation,
+    /// Complete reviewed EDIFACT answer from the MSB.
+    QuoteDocument,
     /// `malo_id` — the business key of a Marktlokation answer. The queue row's
     /// own `malo_id` column supplies it.
     MaloId,
@@ -634,9 +679,6 @@ pub enum Pflichtfeld {
     TxId,
     /// `antwort_code` — the EBD Antwortcode of `SG4 STS+E01` / `AJT`.
     Antwortcode,
-    /// `reason` — the Begründung of an answer that carries no code (the
-    /// QUOTES refusal of an ESA Werteanfrage rides `FTX+ACB`).
-    Begruendung,
     /// `bilanzkreis` — the LF's Bilanzkreis on an E/G Zustimmung (Strom
     /// `SG8 SEQ+Z79`, Gas `SG10 CCI+Z19`).
     Bilanzkreis,
@@ -690,12 +732,13 @@ impl Pflichtfeld {
                 .is_some_and(|v| !v.is_empty())
         };
         match self {
+            Self::QuoteLocation => has("location_id"),
+            Self::QuoteDocument => has("nachricht"),
             Self::MaloId => has("malo_id"),
             Self::MeloId => has("melo_id"),
             Self::Lokation => has("malo_id") || has("melo_id") || has("lokations_id"),
             Self::TxId => has("tx_id"),
             Self::Antwortcode => has("antwort_code"),
-            Self::Begruendung => has("reason"),
             Self::Bilanzkreis => has("bilanzkreis"),
             Self::Versorgungsart => has("versorgungsart"),
             Self::Abrechnungsintervall => body
@@ -716,12 +759,13 @@ impl Pflichtfeld {
     #[must_use]
     pub const fn key(self) -> &'static str {
         match self {
+            Self::QuoteLocation => "location_id",
+            Self::QuoteDocument => "nachricht",
             Self::MaloId => "malo_id",
             Self::MeloId => "melo_id",
             Self::Lokation => "malo_id | melo_id | lokations_id",
             Self::TxId => "tx_id",
             Self::Antwortcode => "antwort_code",
-            Self::Begruendung => "reason (stated as bemerkung)",
             Self::Bilanzkreis => "bilanzkreis",
             Self::Versorgungsart => "versorgungsart",
             Self::Abrechnungsintervall => "abrechnungsintervall_monate",
@@ -740,8 +784,8 @@ impl Pflichtfeld {
 /// command this table does not hold.
 pub const ANSWER_CONTRACTS: &[(&str, &[Pflichtfeld])] = {
     use Pflichtfeld::{
-        Abrechnungsintervall, Antwortcode, Begruendung, Bilanzkreis, Enfg, Lokation, MaloId,
-        MeloId, TxId, Versorgungsart,
+        Abrechnungsintervall, Antwortcode, Bilanzkreis, Enfg, Lokation, MaloId, MeloId, TxId,
+        Versorgungsart,
     };
     use mako_markt::commands as c;
     const MALO_CODE: &[Pflichtfeld] = &[MaloId, Antwortcode];
@@ -791,7 +835,14 @@ pub const ANSWER_CONTRACTS: &[(&str, &[Pflichtfeld])] = {
         // process's own Entscheidungsbaum.
         (c::WIM_GERAETEWECHSEL_BESTAETIGEN, &[MeloId]),
         (c::WIM_GERAETEWECHSEL_ABLEHNEN, &[MeloId]),
-        (c::WIM_PREISANFRAGE_ANGEBOT_SENDEN, &[MeloId]),
+        (
+            c::WIM_PREISANFRAGE_ANGEBOT_SENDEN,
+            &[Pflichtfeld::QuoteLocation, Pflichtfeld::QuoteDocument],
+        ),
+        (
+            c::WIM_PREISANFRAGE_ANFRAGE_ABLEHNEN,
+            &[Pflichtfeld::QuoteLocation, Pflichtfeld::QuoteDocument],
+        ),
         // §14a Steuerungsauftrag (`dispatch_steuerungsauftrag_endantwort`).
         (c::WIM_STEUERUNGSAUFTRAG_BESTAETIGEN, &[TxId]),
         (c::WIM_STEUERUNGSAUFTRAG_ABLEHNEN, &[TxId]),
@@ -800,7 +851,7 @@ pub const ANSWER_CONTRACTS: &[(&str, &[Pflichtfeld])] = {
         // (QUOTES AHB 1.1a Kap. 4.3, Muss), which no queue entry holds.
         (
             c::WIM_WERTEBESTELLUNG_ANFRAGE_ABLEHNEN,
-            &[Lokation, Begruendung],
+            &[Lokation, Antwortcode],
         ),
         (
             c::WIM_WERTEBESTELLUNG_BESTELLUNG_BEANTWORTEN,
@@ -833,7 +884,8 @@ pub fn fehlende_fakten(command: &str, frozen: Option<&serde_json::Value>) -> Vec
         .filter(|f| {
             matches!(
                 f,
-                Pflichtfeld::Bilanzkreis
+                Pflichtfeld::QuoteDocument
+                    | Pflichtfeld::Bilanzkreis
                     | Pflichtfeld::Versorgungsart
                     | Pflichtfeld::Abrechnungsintervall
                     | Pflichtfeld::Enfg
@@ -877,6 +929,9 @@ pub fn answer_contract(command: &str) -> Option<&'static [Pflichtfeld]> {
 )]
 #[serde(deny_unknown_fields)]
 pub struct OperatorAnswer {
+    /// Complete commercial QUOTES offer or IFTSTA refusal, from UNH through UNT.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nachricht: Option<String>,
     /// The EBD Antwortcode (`SG4 STS+E01` / `AJT`).
     #[serde(default)]
     pub antwort_code: Option<String>,
@@ -1009,6 +1064,18 @@ impl std::fmt::Display for DecisionRefusal {
     }
 }
 
+/// Whether the command accepts an operator note separate from its market answer.
+#[must_use]
+pub(crate) fn accepts_note(command: &str) -> bool {
+    use mako_markt::commands as c;
+    !matches!(
+        command,
+        c::WIM_PREISANFRAGE_ANGEBOT_SENDEN
+            | c::WIM_PREISANFRAGE_ANFRAGE_ABLEHNEN
+            | c::WIM_WERTEBESTELLUNG_ANFRAGE_ABLEHNEN
+    )
+}
+
 /// The body `command` is dispatched with when an operator decides `entry`.
 ///
 /// `frozen` is the entry's [`ApprovalQueueEntry::answer_payload`] or
@@ -1069,6 +1136,14 @@ pub fn decision_body(
         let Some(value) = value.as_ref().filter(|v| !v.is_empty()) else {
             continue;
         };
+        if contract.contains(&Pflichtfeld::QuoteDocument)
+            || key == "bemerkung" && !accepts_note(command)
+        {
+            return Err(DecisionRefusal::FactNotTaken {
+                command: command.into(),
+                field: key,
+            });
+        }
         // What was frozen is what is decided: a stated field may fill a gap,
         // never replace the answer the operator was shown.
         if body.contains_key(key) {
@@ -1079,7 +1154,16 @@ pub fn decision_body(
     // The facts an E/G Zustimmung states beside its code, where the entry's
     // own did not resolve: each only on a command that carries it, never over
     // a frozen one, and only a value its segment admits.
-    let fakten: [(Pflichtfeld, Option<serde_json::Value>); 3] = [
+    let fakten = [
+        (
+            Pflichtfeld::QuoteDocument,
+            operator
+                .nachricht
+                .as_ref()
+                .filter(|v| !v.trim().is_empty())
+                .cloned()
+                .map(serde_json::Value::String),
+        ),
         (
             Pflichtfeld::Bilanzkreis,
             operator
@@ -1245,6 +1329,31 @@ pub fn check_operator_code(
 #[cfg(test)]
 mod decision_tests {
     use super::*;
+
+    #[test]
+    fn handoff_failures_follow_the_transport_result() {
+        use mako_markt::error::MdmError;
+        for (error, expected) in [
+            (
+                MdmError::MakodDelivery { status: None },
+                DeliveryFailure::ServiceUnavailable,
+            ),
+            (
+                MdmError::MakodDelivery { status: Some(429) },
+                DeliveryFailure::ServiceUnavailable,
+            ),
+            (
+                MdmError::MakodDelivery { status: Some(422) },
+                DeliveryFailure::CommandRefused,
+            ),
+            (
+                MdmError::MakodSync("503".into()),
+                DeliveryFailure::HandoffUnconfirmed,
+            ),
+        ] {
+            assert_eq!(DeliveryFailure::from_error(&error.into()), expected);
+        }
+    }
 
     fn entry(approve: &str, reject: &str) -> ApprovalQueueEntry {
         ApprovalQueueEntry::pending(

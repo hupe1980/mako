@@ -31,6 +31,8 @@
 //! | [`config`] | configuration |
 //! | [`daemon`] | the [`Netzbilanzd`] daemon `mako_service::run` starts |
 
+mod events;
+
 pub mod ausfallarbeit_api;
 pub mod autorun;
 pub mod billing;

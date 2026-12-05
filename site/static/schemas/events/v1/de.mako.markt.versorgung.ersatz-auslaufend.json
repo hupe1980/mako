@@ -1,0 +1,58 @@
+{
+  "type": "object",
+  "properties": {
+    "tenant": {
+      "type": "string"
+    },
+    "malo_id": {
+      "type": "string"
+    },
+    "gv_mp_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "eog_seit": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date"
+    },
+    "haushaltskunde": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "phase": {
+      "$ref": "#/$defs/ExpiryPhase"
+    },
+    "legal_basis": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "tenant",
+    "malo_id",
+    "gv_mp_id",
+    "eog_seit",
+    "haushaltskunde",
+    "phase",
+    "legal_basis"
+  ],
+  "additionalProperties": false,
+  "title": "ExpiryNotice",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "ExpiryPhase": {
+      "type": "string",
+      "enum": [
+        "warning",
+        "expired"
+      ]
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.markt.versorgung.ersatz-auslaufend.json"
+}

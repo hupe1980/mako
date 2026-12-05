@@ -75,6 +75,7 @@ pub const PARTNER_EXTENSION: &str = "vertriebspartner";
 
 /// The `data` of `de.mako.webhook.test`.
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct WebhookTest {
     /// The endpoint the test was sent to.
     #[schemars(extend("format" = "uuid"))]
@@ -150,7 +151,7 @@ impl SubscriptionsConfig {
     /// named `default` or twice, or with no URL.
     #[must_use]
     pub fn befunde(&self) -> Vec<crate::Befund> {
-        use crate::befund::{Befund, Bereich};
+        use crate::findings::{Befund, Bereich};
         let mut out = Vec::new();
         if self.allow_loopback {
             out.push(

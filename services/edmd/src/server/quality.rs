@@ -85,7 +85,8 @@ pub(crate) async fn list_quality_assessments(
 /// ([`crate::domain::vee::validate_window`]). Outliers are its `SPIKE` rule —
 /// a Hampel test over a sliding window, robust to the outliers it is looking
 /// for — and its `SEASONAL` rule where one runs.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct QualityReport {
     pub intervals_accepted: usize,
     pub intervals_rejected: usize,
@@ -104,6 +105,7 @@ pub struct QualityReport {
     pub intervals_consistent: bool,
     pub has_warnings: bool,
     /// Delivered time inside the window over the window's length, in percent.
+    #[schemars(with = "String")]
     pub coverage_pct: rust_decimal::Decimal,
     /// Quality grade: "A" (clean) | "B" (warnings) | "C" (errors a substitute
     /// repairs) | "F" (blocking).
@@ -268,18 +270,33 @@ pub(crate) fn score_batch(reads: &[MeterRead]) -> Option<BatchQuality> {
 /// The compact `hampel` block an ingest response and its CloudEvent both carry.
 ///
 /// One renderer, so the two cannot describe the same batch differently.
-pub(crate) fn hampel_summary(q: &QualityReport) -> serde_json::Value {
-    serde_json::json!({
-        "grade": q.grade,
-        "coverage_pct": q.coverage_pct,
-        "gaps_detected": q.gaps_detected,
-        "outliers": q.outlier_intervals.len() + q.spike_intervals.len(),
-        "expected_intervals": q.expected_intervals,
-        "interval_secs": q.interval_secs,
-        "has_warnings": q.has_warnings,
-        "blocks_billing": q.grade == "F",
-        "algorithm": q.algorithm,
-    })
+pub(crate) fn hampel_summary(q: &QualityReport) -> QualitySummary<'_> {
+    QualitySummary {
+        grade: q.grade,
+        coverage_pct: q.coverage_pct,
+        gaps_detected: q.gaps_detected,
+        outliers: q.outlier_intervals.len() + q.spike_intervals.len(),
+        expected_intervals: q.expected_intervals,
+        interval_secs: q.interval_secs,
+        has_warnings: q.has_warnings,
+        blocks_billing: q.grade == "F",
+        algorithm: &q.algorithm,
+    }
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub(crate) struct QualitySummary<'a> {
+    pub grade: &'a str,
+    #[schemars(with = "String")]
+    pub coverage_pct: rust_decimal::Decimal,
+    pub gaps_detected: usize,
+    pub outliers: usize,
+    pub expected_intervals: Option<u32>,
+    pub interval_secs: Option<u32>,
+    pub has_warnings: bool,
+    pub blocks_billing: bool,
+    pub algorithm: &'a str,
 }
 
 /// Score a series over the window the caller asked about.
@@ -630,22 +647,22 @@ pub async fn post_quality_rescore(
     // Emit a quality warning CloudEvent if warranted.
     if quality.has_warnings {
         let event_id = uuid::Uuid::new_v4().to_string();
-        let ce = mako_service::CloudEvent::new(
+        let ce = mako_service::CloudEvent::typed(
             mako_service::source("edmd", &state.tenant),
-            mako_events::messwert::READING_QUALITY_WARNING,
             malo_id.clone(),
-            serde_json::json!({
-                "malo_id": malo_id,
-                "grade": quality.grade,
-                "gaps_detected": quality.gaps_detected,
-                "outlier_count": quality.outlier_intervals.len() + quality.spike_intervals.len(),
-                "coverage_pct": quality.coverage_pct,
-                "window_from": from_dt.to_string(),
-                "window_to": to_dt.to_string(),
-                "algorithm": quality.algorithm,
-                "trigger": "retroactive_rescore",
-            }),
+            &super::quality_alert::QualityWarning::Rescore {
+                malo_id: &malo_id,
+                grade: quality.grade,
+                gaps_detected: quality.gaps_detected,
+                outlier_count: quality.outlier_intervals.len() + quality.spike_intervals.len(),
+                coverage_pct: quality.coverage_pct,
+                window_from: from_dt.to_string(),
+                window_to: to_dt.to_string(),
+                algorithm: &quality.algorithm,
+                trigger: "retroactive_rescore",
+            },
         )
+        .expect("quality verdicts serialize to JSON")
         .with_id(event_id)
         .extension("tenantid", state.tenant.clone());
         state.emit(&ce).await;

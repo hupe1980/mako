@@ -14,7 +14,7 @@
 //! 7. Zero consumption → `netto_eur == 0` for commodity-only products
 //! 8. Pro-rata fraction in [0, 1] → `brutto_eur <= full_period_brutto_eur`
 
-use energy_billing::RoundMoney;
+use billing::Rounding::HalfAwayFromZero;
 use energy_billing::{
     BillingContext, BillingPeriod, GasMeterInput, GridInput, InvoiceType, MeterInput, Product,
     Quantities, RegulatoryRates,
@@ -43,11 +43,13 @@ fn base_ctx() -> BillingContext {
 /// Through the float's shortest decimal rendering, as a price typed into a form
 /// would arrive, rather than its binary expansion.
 fn to_decimal(f: f64) -> Decimal {
-    f.abs()
-        .to_string()
-        .parse::<Decimal>()
-        .unwrap_or(Decimal::ZERO)
-        .round_kfm(4)
+    HalfAwayFromZero.round(
+        f.abs()
+            .to_string()
+            .parse::<Decimal>()
+            .unwrap_or(Decimal::ZERO),
+        4,
+    )
 }
 
 // ── Strategy generators ───────────────────────────────────────────────────────
@@ -220,7 +222,7 @@ proptest! {
 
         // Expected netto: grundpreis only = gp_ct/day × days / 100
         let days = Decimal::from(31u32); // Jan 2026 = 31 days
-        let expected_netto = (gp / dec!(100) * days).round_kfm(5);
+        let expected_netto = HalfAwayFromZero.round(gp / dec!(100) * days, 5);
         let diff = (invoice.netto_eur - expected_netto).abs();
         prop_assert!(
             diff < dec!(0.01),
@@ -474,7 +476,7 @@ proptest! {
         // The Regelsatz levy is the whole difference to the Befreiung — the
         // line as the invoice states it: the exact amount, rounded once to the
         // cent (a five-decimal step first turns ….xx4995 into a cent too much).
-        let line = |x: Decimal| energy_billing::round_money(x, 2);
+        let line = |x: Decimal| billing::Rounding::HalfAwayFromZero.round(x, 2);
         let levy = regel.total_by_tag("stromsteuer");
         prop_assert_eq!(levy, line(kwh * dec!(0.0205)));
         prop_assert_eq!(befreit.total_by_tag("stromsteuer"), Decimal::ZERO);
@@ -503,7 +505,7 @@ proptest! {
         // A monthly price in cents, as a price sheet states one: each invoice
         // rounds its line to the cent, so a sub-cent price would make twelve
         // rounded months differ from one rounded year by rounding alone.
-        let gp = energy_billing::round_money(to_decimal(eur_per_month), 2);
+        let gp = billing::Rounding::HalfAwayFromZero.round(to_decimal(eur_per_month), 2);
         let tariff: Product = serde_json::from_value(serde_json::json!({
             "category": "WAERME",
             "waerme_grundpreis_eur_per_month": gp,
@@ -607,7 +609,7 @@ proptest! {
         let electricity = match split {
             Some(f) => {
                 let f = to_decimal(f).min(Decimal::ONE);
-                let ht_kwh = (kwh * f).round_kfm(3);
+                let ht_kwh = HalfAwayFromZero.round(kwh * f, 3);
                 MeterInput {
                     arbeitsmenge_kwh: kwh,
                     arbeitsmenge_ht_kwh: Some(ht_kwh),

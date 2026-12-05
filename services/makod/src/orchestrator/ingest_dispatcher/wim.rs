@@ -7,6 +7,190 @@ use super::*;
 use mako_service::market_reference::Direction;
 
 impl EdifactIngestDispatcher {
+    async fn resume_wim_document<W: Workflow>(
+        &self,
+        inbound: Inbound<'_>,
+        msg: &AnyMessage,
+        key: &str,
+        name: &'static str,
+        command: W::Command,
+        next: Option<&str>,
+    ) -> Result<IngestOutcome, EngineError>
+    where
+        W::Command: Clone,
+        W::State: serde::Serialize,
+    {
+        let receipt = match self.market_document_receipt(msg, name).await? {
+            Ok(receipt) => receipt,
+            Err(outcome) => return Ok(outcome),
+        };
+        let mut keys = vec![receipt.address.as_str(), receipt.contents.as_str()];
+        keys.extend(next);
+        self.resume_by_key_indexing::<W>(inbound, key, name, command, &[], &keys)
+            .await
+    }
+
+    /// ORDERS AHB 1.1b ch. 4.14.1 p. 92 and IFTSTA AHB 2.1 ch. 6.8 p. 38 identify the same offer.
+    async fn billing_offer_decision(
+        &self,
+        inbound: Inbound<'_>,
+        msg: &AnyMessage,
+        pid: u32,
+    ) -> Result<IngestOutcome, EngineError> {
+        use crate::orchestrator::market_reference::{
+            billing_offer_key, header_order_reference, quotation_parties_location,
+        };
+        use mako_wim::preisanfrage::PreisanfrageState;
+        use mako_wim::rechnungsabwicklung::{AngebotHerkunft, angebot_ablehnung_ebd};
+        let workflow = mako_wim::RECHNUNGSABWICKLUNG_WORKFLOW_NAME;
+        let address = match msg {
+            AnyMessage::Orders(order)
+                if pid == 17005
+                    && order.bgm().is_some_and(|b| b.document_code == "Z29")
+                    && adapters::order_mode(msg) == Some(mako_wim::esa::Abonnement::StartAbo) =>
+            {
+                quotation_parties_location(msg)
+                    .zip(header_order_reference(msg, "AAG"))
+                    .map(|((lf, msb, location), document)| (lf, msb, location, document, None))
+            }
+            AnyMessage::Iftsta(report) if pid == 21032 => report
+                .billing_offer_refusal()
+                .and_then(|r| Some((r.sender, r.receiver, r.location?, r.request, Some(r.tree)))),
+            _ => None,
+        };
+        let Some((lf, msb, location, document, tree)) = address else {
+            return Ok(IngestOutcome::Skipped {
+                workflow_name: workflow,
+                reason: "invalid_offer_reference",
+            });
+        };
+        let key = billing_offer_key(msb, lf, location, document);
+        let originals = self
+            .store
+            .as_process_registry()
+            .lookup_correlated(self.tenant_id, &key)
+            .await?;
+        let mut originals = originals
+            .into_iter()
+            .filter(|i| i.workflow_id.name.as_ref() == mako_wim::PREISANFRAGE_WORKFLOW_NAME);
+        let Some(original) = originals.next() else {
+            return Ok(IngestOutcome::Skipped {
+                workflow_name: workflow,
+                reason: "process_not_found",
+            });
+        };
+        if originals.next().is_some() {
+            return Ok(IngestOutcome::Skipped {
+                workflow_name: workflow,
+                reason: "ambiguous_market_reference",
+            });
+        }
+        let fv = original.workflow_id.format_version.clone();
+        if let Some(tree) = tree {
+            let process =
+                Process::<WimPreisanfrageWorkflow, _>::from_identity(self.store.clone(), original);
+            let origin = match process.state().await?.offen() {
+                PreisanfrageState::BillingOfferSent { .. } => AngebotHerkunft::AngebotDurchMsb,
+                _ => AngebotHerkunft::AnfrageDurchLf,
+            };
+            if tree != angebot_ablehnung_ebd(origin) {
+                return Ok(IngestOutcome::Skipped {
+                    workflow_name: workflow,
+                    reason: "wrong_offer_decision_tree",
+                });
+            }
+        }
+        let cmd = adapters::wim_rechnungsabwicklung_registry().dispatch(msg, &fv)?;
+        if matches!(
+            cmd,
+            mako_wim::RechnungsabwicklungCommand::ReceiveOrders {
+                validation_passed: false,
+                ..
+            }
+        ) {
+            return Ok(IngestOutcome::Skipped {
+                workflow_name: workflow,
+                reason: "invalid_offer_acceptance",
+            });
+        }
+        let receipt = match self.market_document_receipt(msg, workflow).await? {
+            Ok(receipt) => receipt,
+            Err(outcome) => return Ok(outcome),
+        };
+        self.spawn_or_resume_keyed::<mako_wim::WimRechnungsabwicklungWorkflow>(
+            inbound,
+            &key,
+            workflow,
+            cmd,
+            &fv,
+            &[],
+            &[location, &receipt.address, &receipt.contents],
+            Some(occupied_by_own_reference),
+        )
+        .await
+    }
+
+    async fn esa_value_delivery(
+        &self,
+        inbound: Inbound<'_>,
+        msg: &AnyMessage,
+        fv: &FormatVersion,
+    ) -> Result<IngestOutcome, EngineError> {
+        use mako_wim::esa_wertebestellung::{
+            EsaWertebestellungCommand, EsaWertebestellungWorkflow, ValueDelivery, WORKFLOW_NAME,
+        };
+        let refuse = |reason| IngestOutcome::Skipped {
+            workflow_name: WORKFLOW_NAME,
+            reason,
+        };
+        let key = esa_korrelation_key(msg, 13027);
+        let Some(((msb, esa), doc)) =
+            adapters::message_parties(msg).zip(adapters::document_number(msg))
+        else {
+            return Ok(refuse("no_correlation_key"));
+        };
+        let Some(order) = crate::orchestrator::market_reference::header_order_reference(msg, "AGI")
+        else {
+            return Ok(refuse("no_correlation_key"));
+        };
+        if key.is_empty() {
+            return Ok(refuse("no_correlation_key"));
+        }
+        let mako_gpke::MesswerteLieferungCommand::ReceiveMscons {
+            location_id,
+            document_date,
+            reads,
+            zaehlerstaende,
+            validation_passed,
+            ..
+        } = adapters::gpke_messwerte_registry().dispatch(msg, fv)?;
+        if !validation_passed
+            || reads.is_empty()
+            || !adapters::only_delivery_location(msg, location_id.as_str())
+        {
+            return Ok(refuse("invalid_esa_reading_delivery"));
+        }
+        let command = EsaWertebestellungCommand::ReceiveDelivery(Box::new(ValueDelivery {
+            msb: mako_engine::types::MarktpartnerCode::new(msb),
+            esa: mako_engine::types::MarktpartnerCode::new(esa),
+            location: location_id,
+            order: order.into(),
+            document: mako_engine::types::MessageRef::new(doc),
+            date: document_date,
+            reads,
+            register_reads: zaehlerstaende,
+        }));
+        self.resume_wim_document::<EsaWertebestellungWorkflow>(
+            inbound,
+            msg,
+            &key,
+            WORKFLOW_NAME,
+            command,
+            None,
+        )
+        .await
+    }
+
     /// Phase-2 dispatch arms for the WiM Strom workflow family:
     /// `wim-device-change`
     /// `wim-geraeteubernahme`
@@ -111,20 +295,6 @@ impl EdifactIngestDispatcher {
                     )
                     .await
                 }
-                // UTILMD 44183 „Ende MSB von NB" — the Gas NB informing the MSB
-                // of a Stilllegung. It asks nothing and is recorded against the
-                // Messlokation's open process, or skipped when there is none.
-                mako_wim::geraetewechsel::ENDE_MSB_VOM_NB_PID => {
-                    let cmd = adapters::wim_registry(received_at).dispatch(raw, &fv)?;
-                    let melo_id = extract_melo_from_utilmd(msg);
-                    self.resume_by_key::<WimDeviceChangeWorkflow>(
-                        inbound,
-                        &melo_id,
-                        "wim-device-change",
-                        cmd,
-                    )
-                    .await
-                }
                 // Antwort PIDs close an order **we** sent — resume, never spawn.
                 // An answer with no open order is Skipped rather than creating
                 // an orphan stream.
@@ -206,7 +376,7 @@ impl EdifactIngestDispatcher {
                     )
                     .await
                 }
-                p if mako_wim::geraetewechsel::GESAMTVORGANG_PIDS.contains(&p) => {
+                p @ (21007 | 21009..=21013 | 21015 | 21018 | 21036) => {
                     let workflow_name = "wim-device-change";
                     let AnyMessage::Iftsta(status) = msg else {
                         return Ok(IngestOutcome::Skipped {
@@ -220,19 +390,53 @@ impl EdifactIngestDispatcher {
                             reason: "missing_or_ambiguous_parties",
                         });
                     };
-                    let Some(location) = adapters::single_iftsta_location(status) else {
+                    let role = self.rolle_des_empfaengers(msg);
+                    let Some(detail) = adapters::device_status(status, p, role) else {
                         return Ok(IngestOutcome::Skipped {
                             workflow_name,
-                            reason: "missing_or_ambiguous_location",
+                            reason: "invalid_status_transaction",
                         });
                     };
-                    if matches!(p, 21009 | 21010) && adapters::iftsta_referenz(status).is_none() {
-                        return Ok(IngestOutcome::Skipped {
-                            workflow_name,
-                            reason: "missing_or_ambiguous_report_reference",
-                        });
+                    let previous_operator = self.mp_id_registry.as_ref().is_some_and(|r| {
+                        r.mp_id_for_role("AMSB") == Some(receiver)
+                            && r.mp_id_for_role("NMSB") != Some(receiver)
+                    });
+                    let independent = matches!(p, 21007 | 21015 | 21018 | 21036)
+                        || (matches!(p, 21011 | 21013) && role == Some("LF"))
+                        || (matches!(p, 21010 | 21011 | 21013) && previous_operator);
+                    if independent {
+                        let receipt = match self.market_document_receipt(msg, workflow_name).await?
+                        {
+                            Ok(receipt) => receipt,
+                            Err(outcome) => return Ok(outcome),
+                        };
+                        let cmd = adapters::wim_status_notice(
+                            msg,
+                            mako_engine::types::Pruefidentifikator::new(p)
+                                .map_err(EngineError::Deserialization)?,
+                            Some(detail),
+                        )?;
+                        return self
+                            .spawn_or_resume_keyed::<WimDeviceChangeWorkflow>(
+                                inbound,
+                                &receipt.address,
+                                workflow_name,
+                                cmd,
+                                &fv,
+                                &[],
+                                &[&receipt.contents],
+                                Some(occupied_by_own_reference),
+                            )
+                            .await;
                     }
-                    let answer_to = adapters::iftsta_answer_ref(status);
+                    let location = detail.location.as_str();
+                    let answer_to = detail
+                        .original_document
+                        .zip(detail.original_transaction)
+                        .map(|(d, v)| mako_wim::geraetewechsel::IftstaReferenz {
+                            dokumentennummer: d,
+                            vorgangsnummer: v,
+                        });
                     let mut matches = Vec::new();
                     for id in self
                         .store
@@ -270,17 +474,23 @@ impl EdifactIngestDispatcher {
                     )
                     .await
                 }
-                // IFTSTA status/Vollzugsmeldung (21007, 21009–21018, 21029–21032) —
-                // informational device-change status; resume by the MeLo carried in
-                // the IFTSTA's single LOC (per the AHB profile). Never spawns.
-                p if mako_wim::geraetewechsel::IFTSTA_PIDS.contains(&p) => {
+                // IFTSTA AHB 2.1 pp. 17, 23, 29; 2.0h p. 33; UTILMD Gas 1.2 ch. 6.4.
+                44183 => {
+                    let workflow = mako_wim::WORKFLOW_NAME;
+                    let receipt = match self.market_document_receipt(msg, workflow).await? {
+                        Ok(receipt) => receipt,
+                        Err(outcome) => return Ok(outcome),
+                    };
                     let cmd = adapters::wim_registry(received_at).dispatch(raw, &fv)?;
-                    let melo_id = extract_malo_from_msg(msg);
-                    self.resume_by_key::<WimDeviceChangeWorkflow>(
+                    self.spawn_or_resume_keyed::<WimDeviceChangeWorkflow>(
                         inbound,
-                        melo_id.as_str(),
-                        "wim-device-change",
+                        &receipt.address,
+                        workflow,
                         cmd,
+                        &fv,
+                        &[],
+                        &[&receipt.contents],
+                        Some(occupied_by_own_reference),
                     )
                     .await
                 }
@@ -372,7 +582,7 @@ impl EdifactIngestDispatcher {
             "wim-invoic" => match pid {
                 31009 | 31003 | 31004 => {
                     let mut cmd = adapters::wim_invoic_registry().dispatch(raw, &fv)?;
-                    let malo_id = rechnungsempfaenger_key(&extract_invoice_ref_from_invoic(msg));
+                    let (key, document_lookup) = inbound_invoice_keys(msg);
                     let zahlungsziel = zahlungsziel_due(msg, pid)?;
                     let due_at = if pid == fristen::vorlauf::MSB_RECHNUNG_PID {
                         let tag = fristen::berlin_date(zahlungsziel);
@@ -409,14 +619,15 @@ impl EdifactIngestDispatcher {
                     } else {
                         zahlungsziel
                     };
-                    self.spawn_or_resume_guarded::<WimInvoicWorkflow>(
+                    self.spawn_or_resume_keyed::<WimInvoicWorkflow>(
                         inbound,
-                        malo_id.as_str(),
+                        &key,
                         "wim-invoic",
                         cmd,
                         &fv,
                         &[(mako_wim::INVOIC_SETTLEMENT_WINDOW_LABEL, due_at)],
-                        occupied_by_own_reference,
+                        &[&document_lookup],
+                        Some(occupied_by_own_reference),
                     )
                     .await
                 }
@@ -426,7 +637,7 @@ impl EdifactIngestDispatcher {
                 // itemized Abweisungen owned by mako-wim.
                 33001..=33004 => {
                     let cmd = adapters::wim_invoic_remadv_registry().dispatch(raw, &fv)?;
-                    let invoice_ref = rechnungssteller_key(&extract_invoice_ref_from_remadv(msg));
+                    let invoice_ref = invoice_reply_key(msg);
                     self.resume_by_key::<WimInvoicWorkflow>(
                         inbound,
                         &invoice_ref,
@@ -439,8 +650,7 @@ impl EdifactIngestDispatcher {
                 // the same process by the invoice reference.
                 29001 => {
                     let cmd = adapters::wim_invoic_comdis_registry().dispatch(raw, &fv)?;
-                    let invoice_ref =
-                        rechnungsempfaenger_key(&extract_invoice_ref_from_comdis(msg));
+                    let invoice_ref = invoice_reply_key(msg);
                     self.resume_by_key::<WimInvoicWorkflow>(
                         inbound,
                         &invoice_ref,
@@ -454,63 +664,109 @@ impl EdifactIngestDispatcher {
                     reason: "pid_not_in_dispatch_table",
                 }),
             },
-            // ── WiM INSRPT (Strom) — PIDs 23001, 23003, 23004, 23008, 23011/23012 ──
-            // PIDs 23001: INSRPT Anfrage Störungsmeldung (gMSB → NB) — spawn.
-            // PIDs 23003/23004/23008/23011/23012: INSRPT Antwort — resume.
-            "wim-insrpt" => match pid {
-                23001 => {
-                    // Neither Frist is a function of the PID. Strom states
-                    // 3 Werktage for a kME ohne RLM or an mME and 1 for a kME
-                    // mit RLM or an iMS (WiM Strom Teil 2 Kap. 1.2 Nr. 2); Gas
-                    // states a flat 3, because it has no iMS rollout to branch
-                    // on (AWH WiM Gas 2.0 Kap. 4.3.2 Nr. 2). Neither number is
-                    // in the message — the MSB's own device registry decides
-                    // it. Until that lookup happens at ingest, the **shortest**
-                    // window the Sparte can state is registered: an alert that
-                    // fires early is visible, one that fires late is not.
-                    // `Messtechnik::RlmOderImsMsHs` is that shortest branch in
-                    // Strom, and in Gas every branch is the same 3 WT.
-                    //
-                    // The workflow returns the deadline with the event, so it
-                    // is registered on the same transaction as the receipt.
-                    let cmd = adapters::wim_insrpt_registry(
-                        received_at,
-                        self.sparte_of(msg),
-                        mako_fristen::antwort::Messtechnik::RlmOderImsMsHs,
-                    )
-                    .dispatch(raw, &fv)?;
-                    let melo_id = extract_melo_from_insrpt(msg);
-                    self.spawn_or_resume_guarded::<WimInsrptWorkflow>(
-                        inbound,
-                        &melo_id,
-                        "wim-insrpt",
-                        cmd,
-                        &fv,
-                        &[],
-                        |s| !s.is_terminal(),
-                    )
-                    .await
+            "wim-insrpt" => {
+                let workflow = mako_wim::INSRPT_WORKFLOW_NAME;
+                let AnyMessage::Insrpt(report) = msg else {
+                    return Ok(IngestOutcome::Skipped {
+                        workflow_name: workflow,
+                        reason: "invalid_inspection_report",
+                    });
+                };
+                let Some(tx) = report.transaction(pid) else {
+                    return Ok(IngestOutcome::Skipped {
+                        workflow_name: workflow,
+                        reason: "invalid_inspection_transaction",
+                    });
+                };
+                let cmd = adapters::wim_insrpt_registry(
+                    received_at,
+                    self.sparte_of(msg),
+                    mako_fristen::antwort::Messtechnik::RlmOderImsMsHs,
+                )
+                .dispatch(msg, &fv)?;
+                use crate::orchestrator::market_reference::inspection_key;
+                let own = inspection_key(
+                    Direction::Inbound,
+                    pid,
+                    tx.sender,
+                    tx.receiver,
+                    (tx.location, tx.affected_meter),
+                    tx.transaction,
+                );
+                if matches!(pid, 23001 | 23005 | 23011) {
+                    let receipt = match self.market_document_receipt(msg, workflow).await? {
+                        Ok(r) => r,
+                        Err(out) => return Ok(out),
+                    };
+                    return self
+                        .spawn_or_resume_keyed::<WimInsrptWorkflow>(
+                            inbound,
+                            &own,
+                            workflow,
+                            cmd,
+                            &fv,
+                            &[],
+                            &[tx.location, &receipt.address, &receipt.contents],
+                            Some(occupied_by_own_reference),
+                        )
+                        .await;
                 }
-                // 23005/23009 are the Gas Informationsmeldungen an den NB and
-                // 23011/23012 the Strom Weiterleitung an betroffene
-                // Marktlokationen. All four accompany an answer rather than
-                // being one, so they resume without closing the process.
-                23003 | 23004 | 23005 | 23008 | 23009 | 23011 | 23012 => {
-                    let cmd = adapters::wim_insrpt_registry(
-                        received_at,
-                        self.sparte_of(msg),
-                        mako_fristen::antwort::Messtechnik::RlmOderImsMsHs,
-                    )
-                    .dispatch(raw, &fv)?;
-                    let melo_id = extract_melo_from_insrpt(msg);
-                    self.resume_by_key::<WimInsrptWorkflow>(inbound, &melo_id, "wim-insrpt", cmd)
-                        .await
-                }
-                _ => Ok(IngestOutcome::Skipped {
-                    workflow_name: "wim-insrpt",
-                    reason: "pid_not_in_dispatch_table",
-                }),
-            },
+                let Some(original) = tx.original else {
+                    return Ok(IngestOutcome::Skipped {
+                        workflow_name: workflow,
+                        reason: "missing_inspection_reference",
+                    });
+                };
+                let key = match pid {
+                    23003 | 23004 => inspection_key(
+                        Direction::Outbound,
+                        23001,
+                        tx.receiver,
+                        tx.sender,
+                        (tx.location, tx.affected_meter),
+                        original,
+                    ),
+                    23008 => inspection_key(
+                        Direction::Inbound,
+                        23004,
+                        tx.sender,
+                        tx.receiver,
+                        (tx.location, tx.affected_meter),
+                        original,
+                    ),
+                    23009 => inspection_key(
+                        Direction::Inbound,
+                        23005,
+                        tx.sender,
+                        tx.receiver,
+                        (tx.location, tx.affected_meter),
+                        original,
+                    ),
+                    23012 => inspection_key(
+                        Direction::Inbound,
+                        23011,
+                        tx.sender,
+                        tx.receiver,
+                        (tx.location, tx.affected_meter),
+                        original,
+                    ),
+                    _ => {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: workflow,
+                            reason: "pid_not_in_dispatch_table",
+                        });
+                    }
+                };
+                self.resume_wim_document::<WimInsrptWorkflow>(
+                    inbound,
+                    msg,
+                    &key,
+                    workflow,
+                    cmd,
+                    (pid == 23004).then_some(own.as_str()),
+                )
+                .await
+            }
             // ── WiM ESA Wertebestellung (WiM Teil 2 Kap. 4) ───────────────────
             //
             // ORDERS 17007 (Bestellung), 17008 (Abbestellung) and ORDCHG 39002
@@ -524,6 +780,8 @@ impl EdifactIngestDispatcher {
                         adapters::wim_wertebestellung_registry(received_at).dispatch(raw, &fv)?;
                     let mako_wim::wertebestellung::WertebestellungCommand::ReceiveAnfrage {
                         document_number,
+                        esa,
+                        msb,
                         lokations_id,
                         gegenstand,
                         ..
@@ -533,58 +791,48 @@ impl EdifactIngestDispatcher {
                             "35003 requires a Werteanfrage".into(),
                         ));
                     };
-                    let anfrage_belegnr = document_number.clone();
+                    if self
+                        .mp_id_registry
+                        .as_ref()
+                        .is_some_and(|registry| registry.ahb_rolle(msb.as_str()) != Some("MSB"))
+                    {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: mako_wim::wertebestellung::WORKFLOW_NAME,
+                            reason: "unaddressed_recipient",
+                        });
+                    }
+                    let original = super::super::market_reference::received_esa_request_key(
+                        esa.as_str(),
+                        msb.as_str(),
+                        document_number,
+                    );
                     let location = lokations_id.clone();
                     let subscription_key =
                         mako_wim::esa::business_key(&location, &gegenstand.messprodukt);
-                    // Consent gate: a revoked consent or an unestablished
-                    // framework agreement answers the Werteanfrage with a
-                    // QUOTES 15003 Ablehnung instead of an Angebot.
+                    // Revocation and a rejected framework agreement have distinct E_0252 codes.
                     let cmd = self.gate_esa_consent(msg, cmd, None).await;
-                    // UC 4.1 Nr. 2: "spätester ÜT ist der 5. WT nach dem ÜT von
-                    // Nr. 1". The ÜT is the receipt instant the door recorded,
-                    // not the dispatch instant.
-                    let due_at = fristen::deadline_at_werktage(
-                        received_at,
-                        mako_wim::wertebestellung::ANGEBOT_FRIST_WT,
-                        HolidayCalendar::BdewMaKo,
-                    );
-                    // Also index under the REQOTE's own Belegnummer: our QUOTES
-                    // answer echoes it in `RFF+AAV`, and the ESA's ORDERS then
-                    // references our Angebot.
                     self.spawn_or_resume_keyed::<mako_wim::wertebestellung::WimWertebestellungWorkflow>(inbound,
-                        subscription_key.as_str(),
+                        &original,
                         mako_wim::wertebestellung::WORKFLOW_NAME,
                         cmd,
                         &fv,
-                        &[(mako_wim::wertebestellung::ANGEBOT_WINDOW_LABEL, due_at)],
-                        &[anfrage_belegnr.as_str(), location.as_str()],
-                        Some(mako_engine::workflow::OccupiesBusinessKey::occupies_business_key),
+                        &[],
+                        &[subscription_key.as_str(), location.as_str()],
+                        Some(occupied_by_own_reference),
                     )
                     .await
                 } else if pid == mako_wim::wertebestellung::STORNIERUNG_PID.as_u32() {
-                    // ORDCHG 39002 Stornierung carries no LOC — correlate by
-                    // the original Bestellung's Belegnummer echoed in `RFF+ON`
-                    // (`ZG-T51`). Resume only; a Stornierung without a running
-                    // order is an orphan. Index it under its own Belegnummer
-                    // too: our ORDRSP 19013/19014 answer echoes *that* in
-                    // `RFF+ACW`, and the ESA keys its process on it.
+                    // ORDCHG AHB 1.1 ch. 3.2 associates the change with the original ORDERS.
                     let cmd =
                         adapters::wim_wertebestellung_registry(received_at).dispatch(raw, &fv)?;
                     let key = esa_korrelation_key(msg, pid);
                     let cmd = self.gate_esa_consent(msg, cmd, None).await;
-                    let due_at = fristen::deadline_at_werktage(
-                        received_at,
-                        mako_wim::wertebestellung::ANTWORT_FRIST_WT,
-                        HolidayCalendar::BdewMaKo,
-                    );
-                    let ordchg_belegnr = msg.message_ref();
-                    self.resume_by_key_indexing::<mako_wim::wertebestellung::WimWertebestellungWorkflow>(inbound,
+                    self.resume_wim_document::<mako_wim::wertebestellung::WimWertebestellungWorkflow>(inbound,
+                        msg,
                         &key,
                         mako_wim::wertebestellung::WORKFLOW_NAME,
                         cmd,
-                        &[(mako_wim::wertebestellung::ANTWORT_WINDOW_LABEL, due_at)],
-                        &[ordchg_belegnr],
+                        None,
                     )
                     .await
                 } else if pid == mako_wim::wertebestellung::BESTELLUNG_PID.as_u32()
@@ -605,22 +853,23 @@ impl EdifactIngestDispatcher {
                     // so the location is read back off the running process.
                     let location = self.esa_location_of(&key).await;
                     let cmd = self.gate_esa_consent(msg, cmd, location.as_deref()).await;
-                    // UC 4.1 Nr. 4 / Nr. 6 and UC 4.3 Nr. 2: 2 WT nach dem ÜT.
-                    let due_at = fristen::deadline_at_werktage(
-                        received_at,
-                        mako_wim::wertebestellung::ANTWORT_FRIST_WT,
-                        HolidayCalendar::BdewMaKo,
-                    );
-                    // Index the process under this ORDERS' own Belegnummer too:
-                    // our ORDRSP answer echoes it in `RFF+ON`, and a later
-                    // ORDCHG Stornierung references it in `RFF+ON` as well.
-                    let order_belegnr = msg.message_ref();
-                    self.resume_by_key_indexing::<mako_wim::wertebestellung::WimWertebestellungWorkflow>(inbound,
+                    let order_key = if pid == 17007 {
+                        adapters::message_parties(msg)
+                            .zip(adapters::document_number(msg))
+                            .map(|((esa, msb), document)| {
+                                super::super::market_reference::esa_document_key(
+                                    esa, msb, pid, document,
+                                )
+                            })
+                    } else {
+                        None
+                    };
+                    self.resume_wim_document::<mako_wim::wertebestellung::WimWertebestellungWorkflow>(inbound,
+                        msg,
                         &key,
                         mako_wim::wertebestellung::WORKFLOW_NAME,
                         cmd,
-                        &[(mako_wim::wertebestellung::ANTWORT_WINDOW_LABEL, due_at)],
-                        &[order_belegnr],
+                        order_key.as_deref(),
                     )
                     .await
                 } else {
@@ -633,26 +882,42 @@ impl EdifactIngestDispatcher {
 
             // The ESA receives answers to its original price request, order or change.
             name if name == mako_wim::esa_wertebestellung::WORKFLOW_NAME => {
+                if pid == 13027 {
+                    return self.esa_value_delivery(inbound, msg, &fv).await;
+                }
                 if mako_wim::esa_wertebestellung::ESA_INBOUND_PIDS
                     .iter()
                     .any(|p| p.as_u32() == pid)
+                    || pid == mako_wim::wertebestellung::ANFRAGE_ABLEHNUNG_PID.as_u32()
                 {
                     let key = esa_korrelation_key(msg, pid);
-                    if pid == 15003 && key.is_empty() {
+                    if key.is_empty() {
                         return Ok(IngestOutcome::Skipped {
                             workflow_name: mako_wim::esa_wertebestellung::WORKFLOW_NAME,
                             reason: "no_correlation_key",
                         });
                     }
                     let cmd = adapters::esa_wertebestellung_registry().dispatch(raw, &fv)?;
-                    let outcome = self
-                        .resume_by_key::<mako_wim::esa_wertebestellung::EsaWertebestellungWorkflow>(
+                    use mako_wim::esa_wertebestellung::EsaWertebestellungWorkflow;
+                    let outcome = if matches!(pid, 15003 | 21033) {
+                        self.resume_by_key::<EsaWertebestellungWorkflow>(
                             inbound,
                             &key,
                             mako_wim::esa_wertebestellung::WORKFLOW_NAME,
                             cmd,
                         )
-                        .await?;
+                        .await?
+                    } else {
+                        self.resume_wim_document::<EsaWertebestellungWorkflow>(
+                            inbound,
+                            msg,
+                            &key,
+                            mako_wim::esa_wertebestellung::WORKFLOW_NAME,
+                            cmd,
+                            None,
+                        )
+                        .await?
+                    };
                     // An ORDRSP 19011 answering a Bestellung is the moment the
                     // MSB's Angebot stops being an offer and becomes the price
                     // agreement — and it is the **only** price basis an ESA has
@@ -660,7 +925,10 @@ impl EdifactIngestDispatcher {
                     // Entgelt for a Zusatzleistung to be agreed per request;
                     // there is no published Preisblatt for a Kapitel-4.6
                     // Messprodukt). File it where `invoicd` looks.
-                    if pid == mako_wim::esa_wertebestellung::BESTAETIGUNG_PID.as_u32() {
+                    if pid == mako_wim::esa_wertebestellung::BESTAETIGUNG_PID.as_u32()
+                        && matches!(outcome, IngestOutcome::Dispatched { .. })
+                        && adapters::order_mode(msg) != Some(mako_wim::esa::Abonnement::EndeAbo)
+                    {
                         self.record_accepted_angebot(&key).await;
                     }
                     Ok(outcome)
@@ -674,8 +942,22 @@ impl EdifactIngestDispatcher {
             // ── WiM Preisanfrage REQOTE (PIDs 35001/35002/35004/35005) ────────────────────
             "wim-preisanfrage" => {
                 if mako_wim::preisanfrage::REQOTE_PIDS.contains(&pid) {
-                    let cmd = adapters::wim_preisanfrage_registry().dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
+                    let Some((sender, receiver, location)) =
+                        crate::orchestrator::market_reference::quotation_parties_location(msg)
+                    else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: "wim-preisanfrage",
+                            reason: "no_correlation_key",
+                        });
+                    };
+                    let Some(document) = adapters::document_number(msg) else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: "wim-preisanfrage",
+                            reason: "no_correlation_key",
+                        });
+                    };
+                    let cmd =
+                        adapters::wim_preisanfrage_registry(received_at).dispatch(raw, &fv)?;
                     // Per-PID, from the same table processd sizes its operator
                     // queue by: 35001 → 4 WT, 35002 → 5 WT, 35005 → 5 WT.
                     // 35004 is GPKE Teil 3 and states no WiM window, so it
@@ -690,63 +972,113 @@ impl EdifactIngestDispatcher {
                             ),
                         )
                     });
-                    if pid == 35001 {
-                        let AnyMessage::Reqote(request) = msg else {
-                            return Err(EngineError::Deserialization(
-                                "expected equipment takeover REQOTE".into(),
-                            ));
-                        };
-                        let (sender, receiver) =
-                            adapters::message_parties(msg).ok_or_else(|| {
-                                EngineError::Deserialization(
-                                    "equipment quotation requires both parties".into(),
-                                )
-                            })?;
-                        let document = request
-                            .bgm()
-                            .and_then(|b| b.document_id.as_deref())
-                            .filter(|v| !v.is_empty())
-                            .ok_or_else(|| {
-                                EngineError::Deserialization(
-                                    "missing equipment quotation document".into(),
-                                )
-                            })?;
-                        let request_key =
-                            format!("wim-equipment-request:{sender}:{receiver}:{document}");
-                        let response_key = format!("wim-equipment-offer:{}", malo_id.as_str());
-                        return self
-                            .spawn_or_resume_keyed::<WimPreisanfrageWorkflow>(
-                                inbound,
-                                &request_key,
-                                "wim-preisanfrage",
-                                cmd,
-                                &fv,
-                                deadlines.as_slice(),
-                                &[&response_key],
-                                Some(occupied_by_own_reference),
-                            )
-                            .await;
-                    }
-                    self.spawn_or_resume_guarded::<WimPreisanfrageWorkflow>(
+                    let offer = mako_wim::preisanfrage::quotes_response_pid(pid)
+                        .expect("registered request PID");
+                    let key = crate::orchestrator::market_reference::price_request_key(
+                        Direction::Inbound,
+                        offer.as_u32(),
+                        sender,
+                        receiver,
+                        document,
+                    );
+                    self.spawn_or_resume_keyed::<WimPreisanfrageWorkflow>(
                         inbound,
-                        malo_id.as_str(),
+                        &key,
                         "wim-preisanfrage",
                         cmd,
                         &fv,
                         deadlines.as_slice(),
-                        mako_engine::workflow::OccupiesBusinessKey::occupies_business_key,
+                        &[location],
+                        Some(occupied_by_own_reference),
+                    )
+                    .await
+                } else if pid == 21033 {
+                    let Some(refusal) =
+                        crate::orchestrator::market_reference::quotation_refusal(msg)
+                    else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: "wim-preisanfrage",
+                            reason: "no_correlation_key",
+                        });
+                    };
+                    let Some((request_pid, _)) =
+                        mako_wim::preisanfrage::refused_request(refusal.tree)
+                    else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: "wim-preisanfrage",
+                            reason: "unknown_decision_tree",
+                        });
+                    };
+                    let offer = mako_wim::preisanfrage::quotes_response_pid(request_pid)
+                        .expect("known commercial request");
+                    let key = crate::orchestrator::market_reference::price_request_key(
+                        Direction::Outbound,
+                        offer.as_u32(),
+                        refusal.receiver,
+                        refusal.sender,
+                        refusal.request,
+                    );
+                    let command =
+                        adapters::wim_preisanfrage_registry(received_at).dispatch(raw, &fv)?;
+                    self.resume_by_key::<WimPreisanfrageWorkflow>(
+                        inbound,
+                        &key,
+                        "wim-preisanfrage",
+                        command,
                     )
                     .await
                 } else if mako_wim::preisanfrage::QUOTES_PIDS.contains(&pid) {
-                    // QUOTES 15001/15002/15004/15005: the MSB's Angebot answering our REQOTE —
-                    // resume the process by MaLo (QUOTES carries it in LOC).
-                    let cmd = adapters::wim_preisanfrage_registry().dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
-                    self.resume_by_key::<WimPreisanfrageWorkflow>(
+                    // QUOTES AHB 1.1a ch. 4.1/4.2/4.4/4.5, pp. 6, 16, 25 and 34.
+                    let Some(reference) =
+                        crate::orchestrator::market_reference::header_order_reference(msg, "AAV")
+                    else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: "wim-preisanfrage",
+                            reason: "no_correlation_key",
+                        });
+                    };
+                    let Some((sender, receiver, _)) =
+                        crate::orchestrator::market_reference::quotation_parties_location(msg)
+                    else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: "wim-preisanfrage",
+                            reason: "no_correlation_key",
+                        });
+                    };
+                    let key = crate::orchestrator::market_reference::price_request_key(
+                        Direction::Outbound,
+                        pid,
+                        receiver,
+                        sender,
+                        reference,
+                    );
+                    let cmd =
+                        adapters::wim_preisanfrage_registry(received_at).dispatch(raw, &fv)?;
+                    let next = if pid == 15004 {
+                        let Some(document) = adapters::document_number(msg) else {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: "wim-preisanfrage",
+                                reason: "no_correlation_key",
+                            });
+                        };
+                        Some(
+                            crate::orchestrator::market_reference::configuration_offer_key(
+                                Direction::Inbound,
+                                sender,
+                                receiver,
+                                document,
+                            ),
+                        )
+                    } else {
+                        None
+                    };
+                    self.resume_by_key_indexing::<WimPreisanfrageWorkflow>(
                         inbound,
-                        malo_id.as_str(),
+                        &key,
                         "wim-preisanfrage",
                         cmd,
+                        &[],
+                        next.as_deref().as_slice(),
                     )
                     .await
                 } else {
@@ -757,31 +1089,20 @@ impl EdifactIngestDispatcher {
                 }
             }
             // ── WiM Rechnungsabwicklung MSB über LF ──────────────────────────
-            // ORDERS 17005 (Bestellung — terminal on receipt, nothing answers
-            // it) and 17006 (Beendigung, either direction) spawn; ORDRSP
-            // 19009/19010 answer a Beendigung *mako* sent and resume that
-            // process by MaLo. Directions per BDEW PID overview 4.0 / AWH
-            // Aktivitätsdiagramme WiM V1.3 Kap. 2.8–2.11 (EBDs E_0206/E_0209).
             "wim-rechnungsabwicklung" => {
-                if mako_wim::RECHNUNGSABWICKLUNG_ORDERS_PIDS.contains(&pid) {
+                if matches!(pid, 17005 | 21032) {
+                    self.billing_offer_decision(inbound, msg, pid).await
+                } else if pid == 17006 {
                     let cmd = adapters::wim_rechnungsabwicklung_registry().dispatch(raw, &fv)?;
                     let malo_id = extract_malo_from_msg(msg);
-                    // Only the Beendigung 17006 opens a window. 17005 is
-                    // itself the answer to the Angebot — receiving it is the
-                    // arrangement taking effect and nothing replies to it, so a
-                    // deadline there would expire on a settled process.
-                    let deadlines = if pid == 17006 {
-                        vec![(
-                            mako_wim::RECHNUNGSABWICKLUNG_DEADLINE_LABEL,
-                            fristen::deadline_at_werktage(
-                                received_at,
-                                fristen::antwort::RECHNUNGSABWICKLUNG_WERKTAGE,
-                                HolidayCalendar::BdewMaKo,
-                            ),
-                        )]
-                    } else {
-                        Vec::new()
-                    };
+                    let deadlines = [(
+                        mako_wim::RECHNUNGSABWICKLUNG_DEADLINE_LABEL,
+                        fristen::deadline_at_werktage(
+                            received_at,
+                            fristen::antwort::RECHNUNGSABWICKLUNG_WERKTAGE,
+                            HolidayCalendar::BdewMaKo,
+                        ),
+                    )];
                     self.spawn_or_resume_guarded::<mako_wim::WimRechnungsabwicklungWorkflow>(
                         inbound,
                         malo_id.as_str(),
@@ -792,19 +1113,17 @@ impl EdifactIngestDispatcher {
                         mako_engine::workflow::OccupiesBusinessKey::occupies_business_key,
                     )
                     .await
-                } else if mako_wim::RECHNUNGSABWICKLUNG_ORDRSP_PIDS.contains(&pid)
-                    || pid == mako_wim::rechnungsabwicklung::RECHNUNGSABWICKLUNG_ABLEHNUNG_PID
-                {
-                    // 19009/19010 answer a Beendigung mako sent; IFTSTA 21032 is
-                    // the LF refusing an Angebot mako sent. Both resume — with
-                    // no open Vorgang there is nothing being answered.
+                } else if mako_wim::RECHNUNGSABWICKLUNG_ORDRSP_PIDS.contains(&pid) {
+                    let workflow = mako_wim::RECHNUNGSABWICKLUNG_WORKFLOW_NAME;
+                    let Some(key) = billing_end_reply_key(msg, pid) else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: workflow,
+                            reason: "invalid_billing_end_reply",
+                        });
+                    };
                     let cmd = adapters::wim_rechnungsabwicklung_registry().dispatch(raw, &fv)?;
-                    let malo_id = extract_malo_from_msg(msg);
-                    self.resume_by_key::<mako_wim::WimRechnungsabwicklungWorkflow>(
-                        inbound,
-                        malo_id.as_str(),
-                        "wim-rechnungsabwicklung",
-                        cmd,
+                    self.resume_wim_document::<mako_wim::WimRechnungsabwicklungWorkflow>(
+                        inbound, msg, &key, workflow, cmd, None,
                     )
                     .await
                 } else {
@@ -892,13 +1211,48 @@ impl EdifactIngestDispatcher {
                     .await
                 } else if mako_wim::TECHNIK_AENDERUNG_ORDRSP_PIDS.contains(&pid) {
                     // The 19005/19006 carries no Lokation: it names the 17011 by
-                    // its BGM DE 1004 in SG1 RFF+ON (ORDRSP AHB 1.1b Kap. 4.12,
-                    // Hinweise [513] / [543]), the key the sent Auftrag runs under.
+                    // its BGM DE 1004 in SG1 RFF+ON. ORDRSP AHB 1.1b ch. 4.12,
+                    // p. 52 distinguishes the Z12 request [513] from Z93 [543].
+                    let direct = matches!(msg, AnyMessage::Ordrsp(response) if response.bgm().is_some_and(|b| b.document_code == "Z12"));
+                    let reference =
+                        crate::orchestrator::market_reference::header_order_reference(msg, "ON");
+                    let (Some((msb, issuer)), Some(role @ ("NB" | "LF")), Some(document), true) = (
+                        adapters::message_parties(msg),
+                        self.rolle_des_empfaengers(msg),
+                        reference,
+                        direct,
+                    ) else {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: "wim-technik-aenderung",
+                            reason: "unaddressed_technology_order",
+                        });
+                    };
+                    let tree = if role == "NB" {
+                        mako_pruefung::codes::EBD_MESSLOKATIONSAENDERUNG_NB
+                    } else {
+                        mako_pruefung::codes::EBD_MESSLOKATIONSAENDERUNG_LF
+                    };
+                    let decision = order_answer_adjustment(msg)
+                        .filter(|(_, table)| *table == tree)
+                        .and_then(|(code, _)| mako_pruefung::codes::lookup(tree, code))
+                        .and_then(mako_pruefung::codes::AntwortCode::ist_zustimmung);
+                    if decision != Some(pid == mako_wim::technik_aenderung::BESTAETIGUNG_PID) {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: "wim-technik-aenderung",
+                            reason: "mismatched_order_decision",
+                        });
+                    }
+                    let original = crate::orchestrator::market_reference::order(
+                        Direction::Outbound,
+                        (issuer, role),
+                        (msb, "MSB"),
+                        document,
+                        17_011,
+                    );
                     let cmd = adapters::wim_technik_aenderung_registry().dispatch(raw, &fv)?;
-                    let order_ref = extract_order_ref_from_msg(msg);
                     self.resume_by_key::<WimTechnikAenderungWorkflow>(
                         inbound,
-                        &order_ref,
+                        &original.key(""),
                         "wim-technik-aenderung",
                         cmd,
                     )
@@ -919,25 +1273,49 @@ impl EdifactIngestDispatcher {
                 mako_wim::weiterverpflichtung::AUFTRAG_PID => {
                     let cmd = adapters::wim_weiterverpflichtung_registry(self.sparte_of(msg))
                         .dispatch(raw, &fv)?;
-                    let mako_wim::WeiterverpflichtungCommand::ReceiveAuftrag { melo_id, .. } = &cmd
+                    let mako_wim::WeiterverpflichtungCommand::ReceiveAuftrag {
+                        melo_id,
+                        nb,
+                        msba,
+                        dokumentennummer,
+                        ..
+                    } = &cmd
                     else {
                         unreachable!("the adapter builds ReceiveAuftrag");
                     };
-                    let key = melo_id.as_str().to_owned();
-                    // One Werktag, from the same table `processd` sizes its
-                    // operator queue by and raises the breach against.
-                    let process_due_at = antwort_due_at(pid, received_at);
-                    self.spawn_or_resume_guarded::<WimWeiterverpflichtungWorkflow>(
+                    let reference = crate::orchestrator::market_reference::continuation_order(
+                        nb.as_str(),
+                        msba.as_str(),
+                        dokumentennummer,
+                    );
+                    if !reference.is_valid()
+                        || self.mp_id_registry.as_ref().is_some_and(|r| {
+                            let addresses_msba = ["MSB", "AMSB"].into_iter().any(|role| {
+                                adapters::continuation_responder(r, role, msba.as_str())
+                            });
+                            !addresses_msba
+                                || r.ahb_rolle(nb.as_str()).is_some_and(|role| role != "NB")
+                        })
+                    {
+                        return Ok(IngestOutcome::Skipped {
+                            workflow_name: mako_wim::weiterverpflichtung::WORKFLOW_NAME,
+                            reason: "unaddressed_continuation_order",
+                        });
+                    }
+                    let location = melo_id.as_str().to_owned();
+                    let _guard = self.key_locks.acquire(&location).await;
+                    self.spawn_or_resume_keyed::<WimWeiterverpflichtungWorkflow>(
                         inbound,
-                        &key,
+                        &reference.key(""),
                         mako_wim::weiterverpflichtung::WORKFLOW_NAME,
                         cmd,
                         &fv,
                         &[(
                             mako_wim::WEITERVERPFLICHTUNG_ANTWORT_WINDOW_LABEL,
-                            process_due_at,
+                            antwort_due_at(pid, received_at),
                         )],
-                        mako_engine::workflow::OccupiesBusinessKey::occupies_business_key,
+                        &[&location],
+                        Some(occupied_by_own_reference),
                     )
                     .await
                 }
@@ -982,8 +1360,14 @@ impl EdifactIngestDispatcher {
                     })
                     .and_then(|r| r.ahb_rolle(receiver));
                 match pid {
-                    ersteinbau::SCHEITERN_PID if role == Some("MSB") => {
+                    ersteinbau::SCHEITERN_PID => {
                         let name = ersteinbau::WORKFLOW_NAME;
+                        if role != Some("MSB") {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: name,
+                                reason: "unsupported_ersteinbau_recipient",
+                            });
+                        }
                         let (Some(location), Some(failure)) = (
                             adapters::single_iftsta_location(i),
                             adapters::wmsb_failure(i, mako_fristen::berlin_date(received_at)),
@@ -1169,4 +1553,33 @@ impl EdifactIngestDispatcher {
             wf_name => unknown_workflow_skip(wf_name, pid),
         }
     }
+}
+
+fn billing_end_reply_key(msg: &AnyMessage, pid: u32) -> Option<String> {
+    use crate::orchestrator::market_reference::{billing_end_key, header_order_reference};
+    let AnyMessage::Ordrsp(reply) = msg else {
+        return None;
+    };
+    let (respondent, issuer) = adapters::message_parties(msg)?;
+    if reply.bgm()?.document_code != "Z29"
+        || adapters::order_mode(msg)? != mako_wim::esa::Abonnement::EndeAbo
+    {
+        return None;
+    }
+    let mut dates = reply.dtm().iter().filter(|d| d.qualifier == "203");
+    let date = dates.next()?;
+    if date.format.as_deref() != Some("303") || dates.next().is_some() {
+        return None;
+    }
+    let day = adapters::prozesstag(Some(date), mako_fristen::Sparte::Strom).ok()??;
+    let document = header_order_reference(msg, "ON")?;
+    let mut reasons = msg.segments().iter().filter(|s| s.tag == "AJT");
+    let reason = reasons.next()?;
+    if reasons.next().is_some() {
+        return None;
+    }
+    let tree = reason.component_str(1, 0)?;
+    let code = mako_pruefung::codes::lookup(tree, reason.component_str(0, 0)?)?;
+    (code.ist_zustimmung() == Some(pid == 19009))
+        .then(|| billing_end_key(issuer, respondent, document, &day, tree))
 }

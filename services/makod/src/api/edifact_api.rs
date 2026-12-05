@@ -1420,7 +1420,6 @@ async fn ingest_report(
                             state,
                             &DeadLetterReason::NotDispatchable {
                                 workflow_name: wf.to_owned(),
-                                pid: pid_val,
                                 reason: reason.to_owned(),
                                 context: AuditContext::from_interchange(
                                     &env.header.sender_id,

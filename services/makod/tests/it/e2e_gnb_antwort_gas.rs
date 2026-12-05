@@ -74,7 +74,7 @@ async fn gnb() -> (
 
 /// The profile's own skeleton of the answer, from the LF to this GNB, with the
 /// `SG4 STS+E01` code set to `code`.
-fn answer(pid: u32, code: &str) -> edi_energy::AnyMessage {
+fn answer_wire(pid: u32, code: &str) -> String {
     use edi_energy::profile::SkeletonParties;
     let wanted = edi_energy::Pruefidentifikator::new(pid).expect("five digits");
     let profile = edi_energy::ReleaseRegistry::global()
@@ -94,8 +94,11 @@ fn answer(pid: u32, code: &str) -> edi_energy::AnyMessage {
         .unwrap_or_else(|e| panic!("skeleton for {pid}: {e}"));
     let text = String::from_utf8(wire).expect("skeleton is UNOC text");
     let text = set_antwortcode(&text, code);
-    let text = set_element(&text, "LOC+172+", MALO);
-    edi_energy::parse(text.as_bytes()).unwrap_or_else(|e| panic!("answer {pid} parses: {e}"))
+    set_element(&text, "LOC+172+", MALO)
+}
+
+fn answer(pid: u32, code: &str) -> edi_energy::AnyMessage {
+    edi_energy::parse(answer_wire(pid, code).as_bytes()).expect("answer skeleton")
 }
 
 /// Replace DE 9013 of the `STS+E01` segment with `code`.
@@ -114,17 +117,6 @@ fn set_element(wire: &str, prefix: &str, value: &str) -> String {
             .find(['\'', ':', '+'])
             .unwrap_or_else(|| panic!("{prefix} is terminated"));
     format!("{}{value}{}", &wire[..at], &wire[end..])
-}
-
-fn malo_of(msg: &edi_energy::AnyMessage) -> String {
-    let edi_energy::AnyMessage::Utilmd(u) = msg else {
-        panic!("a UTILMD");
-    };
-    u.transactions()
-        .first()
-        .and_then(|t| t.lokation())
-        .expect("the answer names its Marktlokation")
-        .to_owned()
 }
 
 /// Start the GNB's 44013 through the ERP door and return its process.
@@ -163,9 +155,38 @@ async fn answered(
     mako_geli_gas::GasSupplierChangeEvent,
 ) {
     let (state, dispatcher) = gnb().await;
-    let msg = answer(pid, code);
-    let malo = malo_of(&msg);
-    let process = eog_anmelden(&state, &malo).await;
+    use mako_engine::outbox::OutboxStore as _;
+    let process = eog_anmelden(&state, MALO).await;
+    let originals = state.store.pending_now(100).await.unwrap();
+    let tx = originals
+        .iter()
+        .find(|m| m.payload["pid"] == 44013)
+        .unwrap()
+        .payload["vorgangsnummer"]
+        .as_str()
+        .unwrap();
+    let wire = set_element(&answer_wire(pid, code), "RFF+TN:", tx);
+    for other in [
+        wire.replace(tx, "OTHER"),
+        wire.replace(LF_MP, "9805550000010"),
+        wire.replace(GNB_MP, "9805550000010"),
+    ] {
+        let msg = edi_energy::parse(other.as_bytes()).unwrap();
+        let outcome = dispatcher
+            .dispatch(
+                &msg,
+                mako_geli_gas::WORKFLOW_NAME,
+                pid,
+                time::OffsetDateTime::now_utc(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, IngestOutcome::Skipped { .. }),
+            "{outcome:?}"
+        );
+    }
+    let msg = edi_energy::parse(wire.as_bytes()).unwrap();
 
     let outcome = dispatcher
         .dispatch(
@@ -264,6 +285,163 @@ async fn an_answer_without_its_anfrage_does_not_spawn() {
         assert!(
             !matches!(outcome, Ok(IngestOutcome::Spawned { .. })),
             "{pid} is an answer and must not open a process, got {outcome:?}"
+        );
+    }
+}
+
+/// AWH GeLi Gas 1.2 ch. 2.3 pp. 29–30; UTILMD Gas AHB 1.2 ch. 5.4 pp. 36–38.
+#[tokio::test]
+async fn each_decommission_answer_matches_the_issued_notice() {
+    use edi_energy::EdiEnergyMessage as _;
+    use mako_engine::outbox::OutboxStore as _;
+    use makod::commands_api::{DispatchOutcome, dispatch_command};
+
+    async fn issue(
+        state: &makod::commands_api::CommandsApiState,
+        payload: &serde_json::Value,
+    ) -> Result<DispatchOutcome, makod::commands_api::DispatchError> {
+        dispatch_command(
+            state,
+            mako_engine::envelope::Akteur::System,
+            "geli.decommission.notify",
+            payload,
+        )
+        .await
+    }
+
+    for (pid, decision) in [(44008, "E15"), (44009, "Z09")] {
+        let (mut state, dispatcher) = gnb().await;
+        let assigned = serde_json::json!({"lf_mp_id":LF_MP,"prozent":"100","tranche_id":null,
+            "status":"Aktiv","zuordnungsbeginn":"2025-01-01","process_id":null});
+        state.marktd_client = Some(Arc::new(
+            crate::support::stub_marktd_with_supply(
+                Some(crate::support::gas_stammdaten(MALO, GNB_MP)),
+                GNB_MP,
+                vec![assigned],
+            )
+            .await,
+        ));
+        let body = serde_json::json!({"malo_id":MALO, "supplier": LF_MP,
+            "distribution_grid_order":"DSO-ORDER-12", "end":"2026-10-01","balancing_end":"2026-11-01"});
+        for (field, invalid) in [
+            ("supplier", serde_json::json!("9805550000010")),
+            ("balancing_end", serde_json::Value::Null),
+            ("distribution_grid_order", serde_json::json!(" ")),
+        ] {
+            let mut bad = body.clone();
+            bad[field] = invalid;
+            assert!(issue(&state, &bad).await.is_err(), "{field}");
+        }
+        let DispatchOutcome::Spawned { process_id } = issue(&state, &body).await.unwrap() else {
+            panic!("expected a 44007")
+        };
+        assert!(issue(&state, &body).await.is_err());
+        let pending = state.store.pending_now(100).await.unwrap();
+        let [original] = pending.as_slice() else {
+            panic!("one 44007")
+        };
+        let local = Arc::new(super::e2e_loopback::hosted_registry(GNB_MP, LF_MP));
+        let transport = super::e2e_loopback::local_sender(&state.store, &local);
+        use mako_engine::builder::As4Sender as _;
+        transport.send(original).await.unwrap();
+        let ledger = makod::as4_evidence::As4Evidence::new((*state.store).clone(), state.tenant_id);
+        let receipt = ledger
+            .delivery_leg(process_id, 44007)
+            .await
+            .unwrap()
+            .expect("addressed LF commit");
+        assert_eq!(receipt.recipient, LF_MP);
+        assert!(
+            verlauf(&state, &process_id)
+                .await
+                .iter()
+                .any(|e| e.event_type.as_ref() == "GasDecommissionDelivered")
+        );
+        let sent = makod::edifact_renderer::render_to_wire_bytes(original, &state.parties).unwrap();
+        let original = edi_energy::parse(&sent.bytes).unwrap();
+        assert!(
+            original
+                .validate_on_date(mako_fristen::heute())
+                .unwrap()
+                .is_sendable()
+        );
+        let edi_energy::AnyMessage::Utilmd(u) = original else {
+            panic!("expected UTILMD")
+        };
+        let tx = &u.transactions()[0];
+        let reference = tx.vorgangsnummer().unwrap();
+        let mut wire = set_element(&answer_wire(pid, decision), "RFF+TN:", reference);
+        if pid == 44008 {
+            wire = wire
+                .replace("STS+7", "DTM+159:202611010500?+00:303'STS+7")
+                .replace("UNT+13+", "UNT+14+");
+        }
+        let before = verlauf(&state, &process_id).await.len();
+        let now = time::OffsetDateTime::now_utc();
+        for other in [
+            wire.replace(reference, "UNISSUED"),
+            wire.replace(MALO, "41373559241"),
+            wire.replace("Z33", "E03"),
+            wire.replace(LF_MP, "9805550000010"),
+            wire.replace("G_006", "G_099"),
+        ] {
+            let msg = edi_energy::parse(other.as_bytes()).unwrap();
+            assert!(matches!(
+                dispatcher
+                    .dispatch(&msg, mako_geli_gas::WORKFLOW_NAME, pid, now)
+                    .await
+                    .unwrap(),
+                IngestOutcome::Skipped { .. }
+            ));
+        }
+        if pid == 44008 {
+            for other in [
+                wire.replace("DTM+93:20261001", "DTM+93:20261002"),
+                wire.replace("DTM+159:20261101", "DTM+159:20261102"),
+            ] {
+                let msg = edi_energy::parse(other.as_bytes()).unwrap();
+                assert!(matches!(
+                    dispatcher
+                        .dispatch(&msg, mako_geli_gas::WORKFLOW_NAME, pid, now)
+                        .await
+                        .unwrap(),
+                    IngestOutcome::Skipped { .. }
+                ));
+            }
+        }
+        assert_eq!(verlauf(&state, &process_id).await.len(), before);
+        let msg = edi_energy::parse(wire.as_bytes()).unwrap();
+        assert!(
+            msg.validate_on_date(mako_fristen::heute())
+                .unwrap()
+                .is_sendable(),
+            "{wire}"
+        );
+        assert!(
+            matches!(dispatcher.dispatch(&msg,mako_geli_gas::WORKFLOW_NAME,pid,now).await.unwrap(),IngestOutcome::Dispatched{process_id:id,..} if id == process_id)
+        );
+        let after = verlauf(&state, &process_id).await.len();
+        let retry = edi_energy::parse(
+            wire.replace("UNH+1+", "UNH+2+")
+                .replace("+1'UNZ", "+2'UNZ")
+                .as_bytes(),
+        )
+        .unwrap();
+        dispatcher
+            .dispatch(&retry, mako_geli_gas::WORKFLOW_NAME, pid, now)
+            .await
+            .unwrap();
+        assert_eq!(verlauf(&state, &process_id).await.len(), after);
+        let changed = edi_energy::parse(
+            wire.replace("IDE+24+VORGANG0001", "IDE+24+OTHER")
+                .as_bytes(),
+        )
+        .unwrap();
+        assert!(
+            dispatcher
+                .dispatch(&changed, mako_geli_gas::WORKFLOW_NAME, pid, now)
+                .await
+                .is_err()
         );
     }
 }

@@ -674,3 +674,294 @@ async fn the_verteiler_antwort_is_not_implemented() {
         "{err:?}"
     );
 }
+
+fn inquiry_wire(pid: u32, sender: &str, receiver: &str) -> String {
+    let profile = edi_energy::ReleaseRegistry::global()
+        .profile_for_date_and_track(
+            edi_energy::MessageType::Utilmd,
+            mako_fristen::heute(),
+            edi_energy::ReleaseTrack::Gas,
+        )
+        .unwrap();
+    let wire = String::from_utf8(
+        profile
+            .skeleton_interchange(
+                profile.anwendungsfall(pid).unwrap(),
+                &edi_energy::profile::SkeletonParties {
+                    sender: sender.into(),
+                    receiver: receiver.into(),
+                },
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    wire[wire.find("UNH+").unwrap()..wire.find("UNZ+").unwrap()].to_owned()
+}
+
+#[tokio::test]
+async fn each_gas_inquiry_reply_requires_its_issued_original() {
+    use mako_geli_gas::stammdatenaenderung::{WORKFLOW_NAME, forwarded_inquiry, inquiry_roles};
+    use makod::commands_api::DispatchOutcome;
+    use makod::ingest_dispatcher::IngestOutcome;
+
+    for (original, response, list, code) in [
+        (44139, 44142, "G_0031", "ZG0"),
+        (44140, 44142, "G_0069", "ZG0"),
+        (44137, 44138, "G_0040", "ZG0"),
+        (44150, 44151, "G_0038", "ZG4"),
+        (44150, 44152, "G_0039", "ZG0"),
+        (44156, 44157, "G_0034", "ZG4"),
+        (44180, 44181, "G_0035", "ZG2"),
+        (44180, 44182, "G_0036", "ZJ5"),
+        (44143, 44145, "G_0047", "ZG2"),
+        (44143, 44146, "G_0048", "ZD3"),
+        (44162, 44163, "G_0044", "ZG2"),
+        (44162, 44164, "G_0046", "ZD3"),
+        (44147, 44149, "G_0044", "ZG2"),
+        (44148, 44149, "G_0044", "ZG2"),
+        (44165, 44167, "G_0043", "ZG0"),
+        (44166, 44167, "G_0043", "ZG2"),
+    ] {
+        let (role, peer_role) = inquiry_roles(original).unwrap();
+        let own = match role {
+            "LFG" => LF_MP,
+            "GMSB" => MSB_MP,
+            _ => GNB_MP,
+        };
+        let peer = match peer_role {
+            "LF" => LF_MP,
+            "MSB" => MSB_MP,
+            _ => GNB_MP,
+        };
+        let mut d = deployment(role == "LFG", None).await;
+        d.state.configured_marktrollen = vec![role.into()];
+        d.state.parties = Arc::new(
+            makod::party_registry::MpIdRegistry::from_config(&[makod::config::PartyConfig {
+                mp_id: own.into(),
+                roles: vec![role.into()],
+                primary: true,
+                agency: None,
+                as4: None,
+            }])
+            .unwrap(),
+        );
+        let original_wire = inquiry_wire(original, own, peer);
+        let mut body = serde_json::json!({"message":original_wire});
+        let issue = async |body: &serde_json::Value| {
+            dispatch_command(
+                &d.state,
+                mako_engine::envelope::Akteur::System,
+                "geli.master-data.inquire",
+                body,
+            )
+            .await
+        };
+        let deliver = async |pid: u32, wire: &str| {
+            let msg = edi_energy::parse(wire.as_bytes()).unwrap();
+            d.dispatcher
+                .dispatch(&msg, WORKFLOW_NAME, pid, time::OffsetDateTime::now_utc())
+                .await
+        };
+        assert!(
+            issue(&serde_json::json!({"message":inquiry_wire(original,peer,own)}))
+                .await
+                .is_err()
+        );
+        let parent = if let Some(upstream) = forwarded_inquiry(original) {
+            assert!(issue(&body).await.is_err());
+            let receipt = inquiry_wire(upstream, LF_MP, GNB_MP).replace("VORGANG0001", "PARENT");
+            let IngestOutcome::Spawned { process_id, .. } =
+                deliver(upstream, &receipt).await.unwrap()
+            else {
+                panic!("inbound {upstream}")
+            };
+            body["upstream_process_id"] = serde_json::json!(process_id);
+            Some(process_id)
+        } else {
+            None
+        };
+        let result = issue(&body)
+            .await
+            .unwrap_or_else(|e| panic!("original {original}: {e:?}"));
+        let expected = match result {
+            DispatchOutcome::Spawned { process_id } if parent.is_none() => process_id,
+            DispatchOutcome::Dispatched { process_id } if Some(process_id) == parent => process_id,
+            _ => panic!("unexpected issuing result: {result:?}"),
+        };
+        assert!(issue(&body).await.is_err());
+        let outbox = d.store.pending_now(64).await.unwrap();
+        let doc = outbox
+            .iter()
+            .find(|m| m.payload["pid"] == original)
+            .unwrap();
+        let (actual, _) = gated(doc, &d.registry);
+        let edi_energy::AnyMessage::Utilmd(u) = actual else {
+            panic!("not UTILMD")
+        };
+        let id = u.transactions()[0].vorgangsnummer().unwrap();
+        let mut raw = inquiry_wire(response, peer, own);
+        if response == 44167 && code == "ZG2" {
+            // Gas AHB 1.2 ch. 5.12.7 pp. 214–215: a MeLo confirmation carries its Ablesekarte address.
+            let (body, _) = raw.split_once("UNT+").unwrap();
+            let point = u.transactions()[0].meldepunkt().unwrap();
+            let segments = body.split_terminator('\'').count() + 3;
+            raw = format!(
+                "{body}NAD+Z05+++Mustermann:::::Z01+Musterstr. 1+Berlin++10115+DE'RFF+Z19:{point}'UNT+{segments}+1'"
+            );
+        }
+        let decision = raw
+            .split("STS+E01++")
+            .nth(1)
+            .unwrap()
+            .split('\'')
+            .next()
+            .unwrap();
+        let answer = raw.replace(&format!("REF{response}"), id).replace(
+            &format!("STS+E01++{decision}'"),
+            &format!("STS+E01++{code}:{list}'"),
+        );
+        for bad in [
+            answer.replace(&format!("RFF+TN:{id}'"), "RFF+TN:UNISSUED'"),
+            answer.replace(peer, "9800357000004"),
+            answer.replace(&format!("STS+E01++{code}:{list}'"), "STS+E01++E15:G_0016'"),
+            answer.replace("LOC+172+", "LOC+172+DIFFERENT"),
+        ] {
+            assert!(
+                !matches!(
+                    deliver(response, &bad).await,
+                    Ok(IngestOutcome::Dispatched { .. } | IngestOutcome::Spawned { .. })
+                ),
+                "crossed {original}→{response}"
+            );
+        }
+        let good = deliver(response, &answer)
+            .await
+            .unwrap_or_else(|e| panic!("{original}→{response}: {e:?}"));
+        assert!(
+            matches!(good,IngestOutcome::Dispatched{process_id,..} if process_id == expected),
+            "{original}→{response}: {good:?}"
+        );
+        let replay = answer
+            .replace("UNH+1+", "UNH+RETRY+")
+            .replace("+1'", "+RETRY'");
+        assert!(matches!(
+            deliver(response, &replay).await.unwrap(),
+            IngestOutcome::Skipped {
+                reason: "receipt_already_dispatched",
+                ..
+            }
+        ));
+    }
+}
+
+/// A changed 44020 member needs its issued 44019 under [81]; an added member starts independently (UTILMD Gas AHB 1.2 ch. 5.1 p. 18).
+#[tokio::test]
+async fn gas_list_correction_checks_the_kind_of_deviation_before_opening_a_process() {
+    use mako_engine::event_store::EventStore as _;
+    use makod::ingest_dispatcher::IngestOutcome;
+
+    let d = deployment(false, None).await;
+    let addition = inquiry_wire(44020, LF_MP, GNB_MP);
+    let change = addition.replace("FTX+ABO++Z03'", "FTX+ABO++Z05'");
+    let changed = change
+        .replace("RFF+Z13:44020'", "RFF+Z13:44020'RFF+TN:UNISSUED'")
+        .replace("UNT+12+", "UNT+13+");
+    let deliver = async |wire: &str| {
+        let msg = edi_energy::parse(wire.as_bytes()).unwrap();
+        d.dispatcher
+            .dispatch(
+                &msg,
+                "geli-gas-supplier-change",
+                44020,
+                time::OffsetDateTime::now_utc(),
+            )
+            .await
+            .unwrap()
+    };
+    assert!(matches!(
+        deliver(&changed).await,
+        IngestOutcome::Skipped {
+            reason: "missing_market_reference",
+            ..
+        }
+    ));
+    assert!(d.store.list_streams(None).await.unwrap().is_empty());
+    assert!(matches!(
+        deliver(&addition).await,
+        IngestOutcome::Spawned { .. }
+    ));
+    assert!(matches!(
+        deliver(&changed).await,
+        IngestOutcome::Skipped {
+            reason: "missing_market_reference",
+            ..
+        }
+    ));
+    assert!(matches!(
+        deliver(&addition).await,
+        IngestOutcome::Skipped {
+            reason: "receipt_already_dispatched",
+            ..
+        }
+    ));
+    assert_eq!(d.store.list_streams(None).await.unwrap().len(), 1);
+    assert!(matches!(
+        deliver(&change).await,
+        IngestOutcome::Skipped {
+            reason: "refused_at_door",
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn the_operator_answers_one_of_two_gas_inquiries_at_the_same_point() {
+    use mako_geli_gas::stammdatenaenderung::WORKFLOW_NAME;
+    use makod::ingest_dispatcher::IngestOutcome;
+
+    let d = deployment(false, None).await;
+    let original = inquiry_wire(44139, LF_MP, GNB_MP);
+    let mut ids = Vec::new();
+    for suffix in ["FIRST", "SECOND"] {
+        let wire = original
+            .replace("DOK44139", suffix)
+            .replace("VORGANG0001", suffix)
+            .replace("DE00056266802AO6G56M11SN51G21M24S", MALO);
+        let parsed = edi_energy::parse(wire.as_bytes()).unwrap();
+        let ingested = d
+            .dispatcher
+            .dispatch(
+                &parsed,
+                WORKFLOW_NAME,
+                44139,
+                time::OffsetDateTime::now_utc(),
+            )
+            .await
+            .unwrap();
+        let IngestOutcome::Spawned { process_id, .. } = ingested else {
+            panic!("{ingested:?}")
+        };
+        ids.push(process_id);
+    }
+    assert_ne!(ids[0], ids[1]);
+    let mut body = serde_json::json!({"malo_id":MALO,"antwort_code":"ZG0"});
+    let answer = async |body: &serde_json::Value| {
+        dispatch_command(
+            &d.state,
+            mako_engine::envelope::Akteur::System,
+            COMMAND,
+            body,
+        )
+        .await
+    };
+    assert!(matches!(
+        answer(&body).await,
+        Err(DispatchError::AmbiguousProcess { .. })
+    ));
+    body["process_id"] = serde_json::json!(ids[1]);
+    answer(&body).await.unwrap();
+    let pending = d.store.pending_now(64).await.unwrap();
+    let doc = pending.iter().find(|m| m.payload["pid"] == 44142).unwrap();
+    let (_, wire) = gated(doc, &d.registry);
+    assert!(wire.contains("RFF+TN:SECOND'"));
+}

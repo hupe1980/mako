@@ -32,8 +32,6 @@ pub struct CalculateRequest {
     /// Grid pass-through data. `billingd` does not fetch it from `marktd`; the
     /// caller supplies it.
     pub grid: Option<GridInput>,
-    /// EEG Gutschrift EUR for STROM/WAERMEPUMPE/WALLBOX (from `einsd`).
-    pub eeg_gutschrift_eur: Option<Decimal>,
     /// Invoice number — auto-generated when absent.
     pub rechnungsnummer: Option<String>,
     /// Gas meter input (GAS category).
@@ -364,7 +362,7 @@ pub(super) async fn calculate(
             &req.lf_mp_id,
             &rechnung_json,
             false,
-        );
+        )?;
         issue_record(&mut tx, &cfg, record_id, &ce).await?
     };
     persist_risk(&mut *tx, record_id, assessment.as_ref()).await?;
@@ -868,7 +866,7 @@ pub async fn post_release(
         &row.lf_mp_id,
         &row.rechnung_json,
         false,
-    );
+    )?;
     issue_record(&mut tx, cfg, row.id, &ce).await?;
     tx.commit().await?;
     Ok(Json(serde_json::json!({

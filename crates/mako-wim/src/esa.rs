@@ -1287,6 +1287,26 @@ impl Preistyp {
         }
     }
 
+    /// QUOTES AHB 1.1a ch. 4.3 pp. 22–24, conditions `[83]`–`[85]`.
+    #[must_use]
+    pub fn from_article(article: &str) -> Option<Self> {
+        match article.as_bytes() {
+            [.., b'0', b'1'] => Some(Self::Einrichtung),
+            [.., b'0', b'2'] => Some(Self::Betrieb),
+            [.., b'0', b'3'] => Some(Self::Transaktion),
+            _ => None,
+        }
+    }
+
+    /// QUOTES AHB 1.1a ch. 4.3 pp. 22–24, conditions `[86]`–`[88]`.
+    #[must_use]
+    pub const fn unit(self) -> &'static str {
+        match self {
+            Self::Betrieb => "DAY",
+            Self::Einrichtung | Self::Transaktion => "H87",
+        }
+    }
+
     /// Parse a `PRI` DE 5387 code.
     #[must_use]
     pub fn from_pri_code(code: &str) -> Option<Self> {
@@ -1299,13 +1319,7 @@ impl Preistyp {
     }
 }
 
-/// The substance of the MSB's QUOTES 15003 Angebot.
-///
-/// UC 4.1.1 says the ESA „fragt die Übermittlung von Werten **und die damit
-/// verbundenen Kosten**" and UC 4.1 Nr. 2 that the MSB states „wie hoch die
-/// damit verbundenen Kosten sind". The offer is therefore what the ESA orders
-/// against, what the MSB's later INVOIC 31009 is reconciled with, and what says
-/// which registers the subscription will deliver.
+/// Terms of the MSB’s QUOTES 15003 offer for ordering and invoice reconciliation.
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Angebot {
     /// `SG4 CUX` DE 6345 — the currency the prices are in. **Muss**; `EUR` is
@@ -1315,12 +1329,8 @@ pub struct Angebot {
     /// `SG31 PRI` — one entry per (Artikel-ID, Preistyp) the offer prices.
     #[serde(default)]
     pub preise: Vec<Preisposition>,
-    /// `SG27 PIA+5 …:SRW` — the OBIS-Kennzahlen the subscription will deliver.
-    ///
-    /// **Muss**, one to 23 per `SG27 LIN` (QUOTES AHB 1.1a condition `[2073]`).
-    /// This is the only place the ESA learns which registers to expect, and it
-    /// is what a delivery-surveillance sweep has to compare against —
-    /// `ZO-T21` of `EZ-03` routes an inbound MSCONS 13027 by exactly this.
+    /// OBIS registers on a backend line (Z67). A gateway line (Z68) leaves this empty.
+    /// QUOTES AHB 1.1a ch. 4.3, pp. 21–24, condition `[2073]`.
     #[serde(default)]
     pub obis_kennzahlen: Vec<String>,
     /// `DTM+279` — „Erforderliche Zeitspanne zur Einrichtung der Übermittlung
@@ -1332,16 +1342,22 @@ pub struct Angebot {
 }
 
 impl Angebot {
-    /// `true` when the offer prices nothing.
-    ///
-    /// `SG31 PRI` is **Muss** inside a `SG27 LIN` position, and the position
-    /// block is what a priced offer consists of — so a 15003 with no price is
-    /// the MSB saying it will not deliver. The QUOTES AHB publishes no
-    /// Ablehnung use case and `DTM+273` is Muss on the one it does publish, so
-    /// the absence of a Bindungsfrist cannot be the discriminator.
+    /// QUOTES AHB 1.1a ch. 4.3, pp. 21–24 requires article prices on both paths and OBIS registers on Z67.
     #[must_use]
-    pub fn ist_leer(&self) -> bool {
-        self.preise.is_empty() && self.obis_kennzahlen.is_empty()
+    pub fn prices_product(&self, code: &str) -> bool {
+        let Some(product) = messprodukt(code) else {
+            return false;
+        };
+        self.waehrung
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            && !self.preise.is_empty()
+            && self.preise.iter().all(|p| {
+                Preistyp::from_article(&p.artikel_id) == Some(p.preistyp)
+                    && p.einheit == p.preistyp.unit()
+                    && !p.betrag.trim().is_empty()
+            })
+            && (self.obis_kennzahlen.is_empty() == (product.weg == Uebertragungsweg::Smgw))
     }
 
     /// The offered price of one type, if the offer names it.
@@ -1428,7 +1444,7 @@ impl Korrelation {
 pub const fn korrelation(pid: u32) -> Option<Korrelation> {
     match pid {
         35003 => Some(Korrelation::Meldepunkt),
-        15003 => Some(Korrelation::AnfrageNummer),
+        15003 | 21033 => Some(Korrelation::AnfrageNummer),
         17007 => Some(Korrelation::AngebotsNummer),
         19011 | 19012 | 39002 => Some(Korrelation::AuftragsNummer),
         17008 | 19013 | 19014 => Some(Korrelation::VorherigeNachricht),
@@ -1659,6 +1675,7 @@ mod tests {
         for (pid, expected, qual) in [
             (35003, Korrelation::Meldepunkt, None),
             (15003, Korrelation::AnfrageNummer, Some("AAV")),
+            (21033, Korrelation::AnfrageNummer, Some("AAV")),
             (17007, Korrelation::AngebotsNummer, Some("AAG")),
             (17008, Korrelation::VorherigeNachricht, Some("ACW")),
             (39002, Korrelation::AuftragsNummer, Some("ON")),
@@ -1808,12 +1825,9 @@ mod tests {
         );
     }
 
-    /// An Angebot with no price is the MSB declining. `DTM+273` cannot be the
-    /// discriminator — QUOTES AHB 1.1a makes it Muss on the only published
-    /// 15003 use case, so a refusal carries one too.
     #[test]
-    fn an_offer_is_told_from_a_refusal_by_its_prices() {
-        assert!(Angebot::default().ist_leer());
+    fn an_offer_requires_currency_price_and_registers() {
+        assert!(!Angebot::default().prices_product("9991000003056"));
         let priced = Angebot {
             waehrung: Some("EUR".to_owned()),
             preise: vec![Preisposition {
@@ -1825,7 +1839,23 @@ mod tests {
             obis_kennzahlen: vec!["1-1:1.29.0".to_owned()],
             einrichtung_bis: None,
         };
-        assert!(!priced.ist_leer());
+        assert!(priced.prices_product("9991000003056"));
+        for incomplete in [
+            Angebot {
+                waehrung: None,
+                ..priced.clone()
+            },
+            Angebot {
+                preise: Vec::new(),
+                ..priced.clone()
+            },
+            Angebot {
+                obis_kennzahlen: Vec::new(),
+                ..priced.clone()
+            },
+        ] {
+            assert!(!incomplete.prices_product("9991000003056"));
+        }
         assert_eq!(
             priced.preis(Preistyp::Betrieb).map(|p| p.betrag.as_str()),
             Some("0.004500")

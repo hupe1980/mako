@@ -6,8 +6,7 @@
 //! (Code des Prüfschritts and its Codeliste) — and the second composite `C555`
 //! DE 4405 is empty. `edi_energy`'s typed `Sts` names DE 4405 `status_code`, so
 //! reading it is the obvious thing to write and yields nothing on every
-//! conformant message: a 55013's Transaktionsgrund came out empty, and every
-//! GPKE Rückmeldung read as `Uebernommen` whatever its code. The accessors that
+//! conformant message. The accessors that
 //! read `C556` are `UtilmdTransaction::transaktionsgrund()` and `antwort()`.
 //!
 //! An ORDRSP carries no `STS` at all — its Antwortcode is `SG2 AJT` — so a raw
@@ -31,12 +30,20 @@ const TREES: &[&str] = &[
 /// Functions admitted to read an `STS` segment raw, with why.
 const RAW_STS_READERS: &[(&str, &str)] = &[
     (
-        "iftsta_antwortcode",
-        "IFTSTA `STS+E01++<code>:<Codeliste>` — reads C556 (element 2) by position",
+        "wmsb_failure",
+        "IFTSTA AHB 2.1 ch. 6.4 pp. 25–27: the wMSB failure and its Z13 occupy one SG15 immediately after the SG14 location",
     ),
     (
-        "utilts_antwortcodes",
-        "UTILTS 25010 `STS+E01++<code>:E_0218::<Zeitraum>` — reads C556 (element 2) by position",
+        "device_status",
+        "IFTSTA AHB 2.1 ch. 6.1–6.5 pp. 17–29: the CNI scopes one SG15 STS category, status and its original-document references",
+    ),
+    (
+        "esa_follow_up_key",
+        "IFTSTA AHB 2.1 ch. 6.9 pp. 39–40: the Z21/105 status group owns the AGI naming the original order",
+    ),
+    (
+        "configuration_status",
+        "IFTSTA 21043/21044, AHB 2.1 ch. 7.4–5: SG15 C601 Z21, C555 status, C556 decision and the same group's RFF+AGI",
     ),
     (
         "ersteinbau_status",
@@ -47,8 +54,12 @@ const RAW_STS_READERS: &[(&str, &str)] = &[
         "IFTSTA 21039, AHB 2.1 ch. 7.2, pp. 45–47: the single CNI/SG15 report binds C601 Z37/Z38, C555 execution status and C556 EBD decision",
     ),
     (
-        "iftsta_datenstatus",
-        "IFTSTA `STS+Z04+A03:E_0026` — the IFTSTA MIG's Datenstatus rides C555 itself",
+        "assessed_documents",
+        "IFTSTA 21037/21038, AHB 2.1 ch. 8, pp. 65–70: STS starts SG15; RFF+ACW in that group names the assessed MSCONS",
+    ),
+    (
+        "series_status",
+        "IFTSTA AHB 2.1 ch. 5.1–5.3 pp. 6–13: a single EQD scopes the ZG-T11 triplet and its SG7. Z04 carries the Datenstatus code/tree in C555, Z01/Z02/Z03/Z13 carry a Prüfschritt in C556.",
     ),
 ];
 
@@ -154,7 +165,7 @@ mod tests {
     fn a_raw_sts_read_outside_the_readers_is_refused() {
         let src = "fn adapter() {\n    segs.iter().find(|s| s.tag == \"STS\");\n}\n";
         assert_eq!(scan(src).len(), 1);
-        let ok = "fn iftsta_datenstatus() {\n    segs.iter().find(|s| s.tag == \"STS\");\n}\n";
+        let ok = "fn series_status() {\n    segs.iter().find(|s| s.tag == \"STS\");\n}\n";
         assert!(scan(ok).is_empty());
     }
 

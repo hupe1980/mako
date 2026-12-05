@@ -261,21 +261,23 @@ pub async fn put_nb_contract(
         Ok(version) => {
             // Emit de.mako.markt.nb-contract.updated so ERP subscribers can rebuild
             // Vertrag caches without polling.
-            let evt = crate::events::markt_event(
+            let evt = match crate::events::typed_market_event(
                 &tenant.0,
-                mako_events::markt::NB_CONTRACT_UPDATED,
                 &id,
-                serde_json::json!({
-                    "version": version,
-                    "vertragsart": vertragsart,
-                    "sparte": sparte,
-                }),
+                &crate::events::records::GridContractUpdated {
+                    version,
+                    vertragsart,
+                    sparte: sparte.clone(),
+                },
                 crate::events::MarketExtensions {
                     marktmaloid: Some(evt_malo_id),
                     marktsparte: Some(sparte),
                     ..Default::default()
                 },
-            );
+            ) {
+                Ok(event) => event,
+                Err(error) => return mako_service::ApiError::internal(error).into_response(),
+            };
             let ctx = format!("nb_contract: durable enqueue for contract {id}");
             if let Err(e) = crate::outbox::enqueue(&mut tx, &evt).await {
                 return ApiError::internal(anyhow::Error::from(e).context(ctx)).into_response();

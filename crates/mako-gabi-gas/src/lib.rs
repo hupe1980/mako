@@ -108,7 +108,6 @@ pub use allocation::{
     WORKFLOW_NAME as ALLOCATION_WORKFLOW_NAME,
 };
 pub use invoic::{
-    COMDIS_RESUME_PATH as INVOIC_COMDIS_RESUME_PATH, GABI_GAS_COMDIS_ABLEHNUNG_PID,
     GABI_GAS_INVOIC_PIDS, GaBiGasInvoic, GaBiGasInvoicWorkflow,
     SETTLEMENT_WINDOW_LABEL as INVOIC_SETTLEMENT_WINDOW_LABEL,
     WORKFLOW_NAME as INVOIC_WORKFLOW_NAME,
@@ -124,11 +123,11 @@ pub use mmma::{
     ORDRSP_ABLEHNUNG_PID as MMMA_ORDRSP_ABLEHNUNG_PID, WORKFLOW_NAME as MMMA_WORKFLOW_NAME,
 };
 pub use nomination::{
-    GaBiGasNominationWorkflow, NOMINATION_PIDS, NOMINT_PIDS, NOMRES_DEADLINE_LABEL, NOMRES_PIDS,
-    NominationCommand, NominationCounterparty, NominationData, NominationEvent, NominationMenge,
-    NominationPosition, NominationRichtung, NominationState, NomresAcceptance, Renominierung,
-    WORKFLOW_NAME as NOMINATION_WORKFLOW_NAME, nomination_process_key, nomint_payload,
-    nomres_payload, single_direction_energy,
+    ForwardedOriginal, GaBiGasNominationWorkflow, NOMINATION_PIDS, NOMINT_PIDS,
+    NOMRES_DEADLINE_LABEL, NOMRES_PIDS, NominationCommand, NominationCounterparty, NominationData,
+    NominationEvent, NominationMenge, NominationPosition, NominationRichtung, NominationState,
+    NomresAcceptance, WORKFLOW_NAME as NOMINATION_WORKFLOW_NAME, nomint_payload, nomres_payload,
+    single_direction_energy,
 };
 
 // ── EngineModule ──────────────────────────────────────────────────────────────
@@ -142,8 +141,6 @@ pub use nomination::{
 /// - PID 31010 → `"gabi-gas-invoic"` ([`GaBiGasInvoicWorkflow`], Kapazitätsrechnung, NB → KN)
 /// - PID 31007 → `"gabi-gas-invoic"` (Aggreg. MMM-Rechnung Gas, NB → MGV; Gas-only)
 /// - PID 31008 → `"gabi-gas-invoic"` (Aggreg. MMM-selbst ausgest. Rechnung Gas, NB → MGV; Gas-only)
-/// - PID 33001 → `"gabi-gas-invoic"` (REMADV Zahlungsavis, invoicer role)
-/// - PID 29001 → `"gabi-gas-invoic"` (COMDIS Ablehnung REMADV, payer role)
 ///
 /// **MMM Allokationsliste Gas:**
 /// - PID 17110 → `"gabi-gas-mmma"` (Anforderung Allokationsliste, LF → NB; the GNB's receiver)
@@ -218,27 +215,6 @@ impl mako_engine::builder::EngineModule for GaBiGasModule {
         // platform, so the REMADV answering it is one this platform sends. The
         // inbound direction does not exist for the roles modelled here — see
         // the module docs on `invoic`.
-
-        // COMDIS 29001 — inbound Ablehnung REMADV (payer role).
-        //
-        // The FNB/VNB can reject the BKV's REMADV via COMDIS 29001.
-        //
-        // Source: COMDIS AHB 1.0, GaBi Gas, BK7.
-        //
-        // Sparte-qualified: 29001 is shared with the GPKE and WiM Strom billing
-        // families over a last-wins Sparte-agnostic table, so the Gas route has
-        // to be keyed on the recipient's Sparte to survive a dual-fuel build.
-        // The agnostic entry stays as the fallback a Gas-only deployment with a
-        // Sparte-neutral own party resolves through.
-        router.register(
-            invoic::GABI_GAS_COMDIS_ABLEHNUNG_PID.as_u32(),
-            "gabi-gas-invoic",
-        );
-        router.register_with_sparte(
-            invoic::GABI_GAS_COMDIS_ABLEHNUNG_PID.as_u32(),
-            mako_engine::types::Sparte::Gas,
-            "gabi-gas-invoic",
-        );
 
         // NOMINT / NOMRES Prüfidentifikatoren (DVGW, 70030–70039).
         for &pid in nomination::NOMINATION_PIDS {

@@ -1,0 +1,71 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "malo_id": {
+      "type": "string"
+    },
+    "lf_mp_id": {
+      "type": "string"
+    },
+    "year": {
+      "type": "integer",
+      "format": "int32"
+    },
+    "action": {
+      "type": "string"
+    },
+    "settlement_ct": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "settlement_eur": {
+      "type": "string"
+    },
+    "rechnung_sum_ct": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "abschlag_net_ct": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "zahlung_net_ct": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "verzugsschaden_ct": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "sonstige_ct": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "new_monthly_abschlag_ct": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "refund_issued": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "malo_id",
+    "lf_mp_id",
+    "year",
+    "action",
+    "settlement_ct",
+    "settlement_eur",
+    "rechnung_sum_ct",
+    "abschlag_net_ct",
+    "zahlung_net_ct",
+    "verzugsschaden_ct",
+    "sonstige_ct",
+    "new_monthly_abschlag_ct",
+    "refund_issued"
+  ],
+  "title": "YearClosed",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.accounting.jahresabschluss.abgeschlossen.json"
+}

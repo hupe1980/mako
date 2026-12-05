@@ -173,6 +173,7 @@ mod freigabe_antworten_tests {
             c::WIM_STEUERUNGSAUFTRAG_BESTAETIGEN,
             c::WIM_STEUERUNGSAUFTRAG_ABLEHNEN,
             c::WIM_PREISANFRAGE_ANGEBOT_SENDEN,
+            c::WIM_PREISANFRAGE_ANFRAGE_ABLEHNEN,
             c::WIM_WERTEBESTELLUNG_ANFRAGE_ABLEHNEN,
         ]);
         for pid in [17_007, 17_008, 39_002, 35_003] {

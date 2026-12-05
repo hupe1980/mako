@@ -65,11 +65,13 @@ pub const ENDE_ABO: &str = "Z02";
 /// `mako-gabi-gas` is the canonical source of truth for the Gas MMMA PID set.
 pub const MMMA_MSCONS_PIDS: &[u32] = &[13013];
 
-/// The key the GNB's process is filed under: the Anforderung's `BGM` DE 1004,
-/// which the 19110 echoes in `SG1 RFF+ON` (`[525]`), unique per sender.
+/// The addressed 17110 whose BGM the 19110 echoes in SG1 RFF+ON (ORDRSP AHB 1.1b ch. 4.2, p. 15).
 #[must_use]
-pub fn anforderung_key(lf: &str, dokumentennummer: &str) -> String {
-    format!("{WORKFLOW_NAME}:{lf}:{dokumentennummer}")
+pub fn anforderung_key(lf: &str, nb: &str, dokumentennummer: &str) -> String {
+    format!(
+        "{WORKFLOW_NAME}:{}",
+        serde_json::json!([lf, nb, dokumentennummer])
+    )
 }
 
 /// The Anforderung as the GNB received it.
@@ -86,6 +88,8 @@ pub struct Anforderung {
     /// `DTM+273` in `610` `CCYYMM` — from when resp. until when (inclusive)
     /// the Abonnement runs (`[515]`).
     pub monat: String,
+    /// Digest of the message body, excluding the transport references.
+    pub content_digest: String,
     /// Interchange reference of the inbound ORDERS.
     pub message_ref: MessageRef,
 }
@@ -180,6 +184,8 @@ pub enum MmmaState {
     },
     /// The Anforderung failed its AHB check.
     Ungueltig {
+        /// The received order.
+        anforderung: Anforderung,
         /// The findings.
         reason: String,
     },
@@ -306,8 +312,12 @@ impl Workflow for GaBiGasMmmaWorkflow {
             MmmaEvent::AnforderungEingegangen { anforderung } => MmmaState::Eingegangen {
                 anforderung: anforderung.clone(),
             },
-            MmmaEvent::AnforderungUngueltig { reason } => MmmaState::Ungueltig {
-                reason: reason.clone(),
+            MmmaEvent::AnforderungUngueltig { reason } => match state {
+                MmmaState::Eingegangen { anforderung } => MmmaState::Ungueltig {
+                    anforderung,
+                    reason: reason.clone(),
+                },
+                other => other,
             },
             MmmaEvent::AblehnungGesendet { ablehnung } => match state {
                 MmmaState::Eingegangen { anforderung } => MmmaState::Abgelehnt {
@@ -329,8 +339,20 @@ impl Workflow for GaBiGasMmmaWorkflow {
                 validation_passed,
                 validation_errors,
             } => {
-                if !matches!(state, MmmaState::New) {
-                    return Err(WorkflowError::invalid_state("New", state.label()));
+                if let MmmaState::Eingegangen { anforderung: held }
+                | MmmaState::Abgelehnt {
+                    anforderung: held, ..
+                }
+                | MmmaState::Ungueltig {
+                    anforderung: held, ..
+                } = state
+                {
+                    if held.content_digest == anforderung.content_digest {
+                        return Ok(WorkflowOutput::events(Vec::new()));
+                    }
+                    return Err(WorkflowError::rejected(
+                        "the addressed ORDERS document already exists with different content",
+                    ));
                 }
                 let mut events = vec![MmmaEvent::AnforderungEingegangen { anforderung }];
                 if !validation_passed {
@@ -364,6 +386,7 @@ mod tests {
             dokumentennummer: "ABO-1".to_owned(),
             abo: abo.to_owned(),
             monat: "202612".to_owned(),
+            content_digest: "received-order".into(),
             message_ref: MessageRef::new("IN-1"),
         }
     }

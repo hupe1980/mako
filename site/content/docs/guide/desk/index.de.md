@@ -5,7 +5,7 @@ weight = 3
 
 [extra]
 translated_from = "content/docs/guide/desk/index.md"
-source_sha256 = "2ead58a2d2ce951e3502cbe052591a8389177973bd926d07f39571628d0054dd"
+source_sha256 = "3b4cc48a93252eb98102cafbcbcbf14ca5def14b8855503b77e2093729620fc7"
 
 +++
 **mako Desk** ist deine Arbeitsoberfläche im Betrieb. Er liest die MCP-Tools
@@ -14,8 +14,10 @@ erhalten — und stellt dar, was sie antworten. Er rechnet nichts aus, was
 entscheidet: Jede Frist, jeder Betrag und jedes Ergebnis auf dem Bildschirm ist
 das, was ein Dienst geliefert hat.
 
-[![Eine Prozessseite: Zustand und nächste Frist, die Schritte, die Entscheidung, die auf dich wartet, der Verlauf neben den Details](prozesse-light.png)](prozesse-light.png)
-[![Eine Prozessseite: Zustand und nächste Frist, die Schritte, die Entscheidung, die auf dich wartet, der Verlauf neben den Details](prozesse-dark.png)](prozesse-dark.png)
+Bei aktiver Automatik kann eine Anmeldung nach bestandener Prüfung direkt bestätigt werden. Im Verlauf siehst du die eingegangene Anmeldung (55001) und die ausgehende Bestätigung (55002). Der Desk fragt dich nach einer Entscheidung, wenn der Vorgang zur Freigabe ansteht.
+
+[![Ein Lieferantenwechsel mit eingegangener Anmeldung und automatischer Bestätigung](prozesse-light.png)](prozesse-light.png)
+[![Ein Lieferantenwechsel mit eingegangener Anmeldung und automatischer Bestätigung](prozesse-dark.png)](prozesse-dark.png)
 
 ## Starten
 
@@ -93,8 +95,8 @@ Jede Prozessseite liest sich von oben nach unten gleich:
   entscheiden ist, hat keine Leiste.
 - **Verlauf und Nachweise** links, **Details** rechts — der Workflow und seine
   IDs, die Familie, die MP-ID der Gegenpartei, der Beginn, die Antwortfrist
-  mit ihrer Festlegung als Quelle. Sobald der Marktpartner geantwortet hat,
-  nennen die Details seinen Antwortcode mit dem Wortlaut des BDEW aus der
+  mit ihrer Festlegung als Quelle. Sobald eine Geschäftsantwort vorliegt,
+  siehst du ihren Antwortcode mit dem Wortlaut des BDEW aus der
   Liste, die die Antwort genannt hat, und diese Liste als Quelle; zu einem
   Code, für den der Katalog keinen Wortlaut hat, steht die Liste ohne
   Bedeutung.
@@ -366,7 +368,8 @@ hat, erscheint als Untergrenze („500+").
 **Fristen überschritten** zeigt offene Prozesse mit erfasster, überschrittener Antwortfrist, die älteste zuerst. Wähle eine Zeile, um Verlauf und Fundstelle zu sehen. **Prozessakte öffnen** führt dich direkt zu diesem Prozess. Das funktioniert auch mit einem geteilten Link, wenn der Prozess die Liste verlassen hat. Mit <kbd>↑</kbd> und <kbd>↓</kbd> wählst du die Zeile, mit <kbd>↵</kbd> öffnest du die Details. <kbd>esc</kbd> oder **Zurück zur Liste** führt dich zurück.
 
 **Dead Letters** (Netz) zählt jede Nachricht, die die Marktkommunikation nicht
-annehmen oder zustellen konnte, und listet die jüngsten. Der Lieferant sieht
+annehmen oder zustellen konnte, und listet die jüngsten. Unter **Details**
+findest du die Diagnose und den Code des Dienstes. Der Lieferant sieht
 außerdem **Rechnungsprüfung**, **Rechnungsdispute** und **Geparkte Buchungen**,
 die Messstelle **Ableseaufträge überfällig** — jeweils derselbe Lesevorgang wie
 ihre Zeile in Heute, die ein Klick öffnet.

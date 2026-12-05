@@ -31,6 +31,14 @@
 //! and that is what this test exercises. A one-Werktag deadline cited to Kap. 13.8
 //! is the plausible-looking claim this test exists to refuse.
 
+mod checked_assessment {
+    use mako_mabis::bilanzkreisabrechnung as domain;
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../crates/mako-mabis/examples/support/assessment.rs"
+    ));
+}
+use checked_assessment::assessment;
 use mako_engine::process::RunOptions;
 use mako_engine::{
     event_store::InMemoryEventStore,
@@ -117,6 +125,7 @@ impl MockBkv {
         self.process
             .run(
                 BillingCommand::ReceiveIftsta {
+                    evidence: None,
                     pid: Pruefidentifikator::new(pid).expect("valid PID"),
                     version: version(n),
                     datenstatus: Some(status),
@@ -133,21 +142,16 @@ impl MockBkv {
     /// This participant sends its Prüfmitteilung (IFTSTA 21005 → BIKO).
     /// `E_0064` decides a BK-SZR (Kategorie B): `A03` is its Zustimmung,
     /// `A02` its Ablehnung.
-    async fn pruefmitteilung(
-        &self,
-        n: u32,
-        antwortcode: &str,
-        grund: Option<&str>,
-    ) -> Result<(), String> {
+    async fn pruefmitteilung(&self, n: u32, antwortcode: &str) -> Result<(), String> {
         self.process
             .run(
-                BillingCommand::SendPruefmitteilung {
-                    version: version(n),
-                    pid: Pruefidentifikator::new(21_005).expect("21005"),
-                    antwortcode: antwortcode.to_owned(),
-                    grund: grund.map(ToOwned::to_owned),
-                    message_ref: MessageRef::new(format!("IFTSTA-PM-V{n}")),
-                },
+                assessment(
+                    version(n),
+                    21_005,
+                    "E_0064",
+                    antwortcode,
+                    &format!("IFTSTA-PM-V{n}"),
+                ),
                 RunOptions::system(),
             )
             .await
@@ -184,13 +188,9 @@ async fn full_settlement_lifecycle() {
         .expect("BIKO assigns Abrechnungsdaten automatically");
 
     // ── The check is negative; the Datenstatus does not move ─────────────────
-    bkv.pruefmitteilung(
-        1,
-        "A02",
-        Some("Summe weicht um 12 kWh von der eigenen Aggregation ab"),
-    )
-    .await
-    .expect("negative Prüfmitteilung");
+    bkv.pruefmitteilung(1, "A02")
+        .await
+        .expect("negative Prüfmitteilung");
 
     let state = bkv.state().await;
     let data = state.data().expect("open");
@@ -207,7 +207,7 @@ async fn full_settlement_lifecycle() {
     bkv.datenstatus(21_003, 2, Datenstatus::Pruefdaten)
         .await
         .expect("filed after the Erstaufschlag → Prüfdaten");
-    bkv.pruefmitteilung(2, "A03", None)
+    bkv.pruefmitteilung(2, "A03")
         .await
         .expect("positive Prüfmitteilung");
     bkv.datenstatus(21_003, 2, Datenstatus::Abrechnungsdaten)
@@ -271,6 +271,7 @@ async fn an_outbound_pruefmitteilung_cannot_arrive() {
             .process
             .run(
                 BillingCommand::ReceiveIftsta {
+                    evidence: None,
                     pid: Pruefidentifikator::new(pid).expect("valid"),
                     version: version(1),
                     datenstatus: Some(Datenstatus::Abrechnungsdaten),
@@ -306,18 +307,15 @@ async fn both_datenstatus_pids_are_accepted() {
     }
 }
 
-/// The BIKO can reject a Prüfmitteilung (IFTSTA 21002); it is then never
-/// forwarded, so the check has to be redone (Kap. 9.8.2 Nr. 2).
 #[tokio::test]
-async fn an_abgewiesene_pruefmitteilung_no_longer_stands() {
+async fn a_series_rejection_requires_an_outgoing_version() {
     let bkv = MockBkv::new();
     bkv.receive(1, monat().werktag(4)).await.expect("V1");
-    bkv.pruefmitteilung(1, "A03", None)
-        .await
-        .expect("check sent");
+    bkv.pruefmitteilung(1, "A03").await.expect("check sent");
     bkv.process
         .run(
             BillingCommand::ReceiveIftsta {
+                evidence: None,
                 pid: Pruefidentifikator::new(21_002).expect("21002"),
                 version: version(1),
                 datenstatus: None,
@@ -327,12 +325,12 @@ async fn an_abgewiesene_pruefmitteilung_no_longer_stands() {
             RunOptions::system(),
         )
         .await
-        .expect("Abweisung accepted");
+        .expect_err("the received version was filed by another participant");
 
     let state = bkv.state().await;
     let rec = state.data().unwrap().version(&version(1)).unwrap();
-    assert!(rec.pruefergebnis.is_none(), "the check no longer stands");
-    assert!(rec.pruefmitteilung_abgewiesen.is_some());
+    assert!(rec.assessment.is_some());
+    assert!(rec.series_rejection.is_none());
 }
 
 /// After the BKA window a later version enters the KBKA Clearingphase
@@ -349,7 +347,7 @@ async fn a_closed_settlement_refuses_versions_and_checks() {
     bkv.close(Abrechnungslauf::Kbka).await.expect("KBKA closed");
 
     assert!(bkv.receive(3, monat().werktag(40)).await.is_err());
-    assert!(bkv.pruefmitteilung(1, "A03", None).await.is_err());
+    assert!(bkv.pruefmitteilung(1, "A03").await.is_err());
 }
 
 /// The Abrechnungsstichtage of Tabelle 2 sit *after* the clearing window, so a

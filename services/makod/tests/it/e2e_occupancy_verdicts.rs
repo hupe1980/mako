@@ -13,6 +13,7 @@ use std::sync::Arc;
 use mako_engine::{ids::TenantId, store_slatedb::SlateDbStore};
 use makod::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};
 
+const SENDER: &str = "4012345000023";
 const OWN: &str = "4078901000029";
 
 /// A Marktlokation for the families whose skeleton leaves `LOC+172` empty.
@@ -45,7 +46,7 @@ fn skeleton(mt: edi_energy::MessageType, pid: u32) -> Vec<u8> {
         .skeleton_interchange(
             af,
             &SkeletonParties {
-                sender: "4012345000023".to_owned(),
+                sender: SENDER.to_owned(),
                 receiver: OWN.to_owned(),
             },
         )
@@ -88,26 +89,72 @@ async fn second_spawns_of(msg: edi_energy::AnyMessage, pid: u32, workflow: &str)
     }
 }
 
-/// MaBiS Clearingliste: a received list is settled once validated.
+/// Independent profile definitions carry their own BGM; an addressed redelivery stays on its first process.
 #[tokio::test]
 async fn a_settled_clearingliste_does_not_block_the_next_one() {
-    second_spawns(
-        edi_energy::MessageType::Utilmd,
-        55067,
-        "mabis-clearingliste",
+    let d = dispatcher().await;
+    let wire = String::from_utf8(skeleton(edi_energy::MessageType::Utilmd, 55073)).unwrap();
+    let receive = async |wire: String| {
+        d.dispatch(
+            &edi_energy::parse(wire.as_bytes()).unwrap(),
+            "mabis-clearingliste",
+            55073,
+            time::OffsetDateTime::now_utc(),
+        )
+        .await
+        .unwrap()
+    };
+    let first = receive(wire.clone()).await;
+    let IngestOutcome::Spawned { process_id: id, .. } = first else {
+        panic!("{first:?}");
+    };
+    let replay = receive(
+        wire.replace("UNH+1+", "UNH+AGAIN+")
+            .replace("+1'UNZ", "+AGAIN'UNZ"),
     )
     .await;
+    assert!(
+        matches!(
+            replay,
+            IngestOutcome::Skipped {
+                reason: "receipt_already_dispatched",
+                ..
+            }
+        ),
+        "{replay:?}"
+    );
+    let changed = wire.replace("DTM+137:202609302200", "DTM+137:202610012200");
+    assert_ne!(wire, changed);
+    assert!(
+        d.dispatch(
+            &edi_energy::parse(changed.as_bytes()).unwrap(),
+            "mabis-clearingliste",
+            55073,
+            time::OffsetDateTime::now_utc()
+        )
+        .await
+        .is_err()
+    );
+    let next = wire.replace("DOK55073", "ANOTHER");
+    assert_ne!(wire, next);
+    assert!(matches!(receive(next).await,IngestOutcome::Spawned {process_id,..} if process_id!=id));
 }
 
-/// WiM Rechnungsabwicklung: a recorded Bestellung (ORDERS 17005) is terminal.
 #[tokio::test]
-async fn a_recorded_rechnungsabwicklung_does_not_block_the_next_one() {
-    second_spawns(
-        edi_energy::MessageType::Orders,
-        17005,
-        "wim-rechnungsabwicklung",
-    )
-    .await;
+async fn a_billing_arrangement_requires_an_issued_offer() {
+    let d = dispatcher().await;
+    let order = located(edi_energy::MessageType::Orders, 17005);
+    assert!(matches!(
+        d.dispatch(
+            &order,
+            "wim-rechnungsabwicklung",
+            17005,
+            time::OffsetDateTime::now_utc()
+        )
+        .await
+        .unwrap(),
+        IngestOutcome::Skipped { .. }
+    ));
 }
 
 /// GPKE EoG: a Zuordnung being answered still holds the MaLo, so a second one
@@ -130,27 +177,80 @@ async fn a_live_eog_zuordnung_still_blocks_the_malo() {
     );
 }
 
-/// GPKE Messwerte: an MSCONS is settled once validated, so the next delivery
-/// for the same Marktlokation is its own process.
+/// Independent Strom deliveries at one point are identified by their BGM numbers.
 #[tokio::test]
-async fn a_settled_messwerte_delivery_does_not_block_the_next_one() {
-    second_spawns_of(
-        located(edi_energy::MessageType::Mscons, 13025),
-        13025,
-        "gpke-messwerte",
-    )
-    .await;
+async fn electricity_readings_distinguish_an_independent_document_from_a_replay() {
+    let d = dispatcher().await;
+    let wire = String::from_utf8(skeleton(edi_energy::MessageType::Mscons, 13025)).unwrap();
+    let wire = wire.replace("LOC+172'", "LOC+172+51238696012'");
+    let receive = async |wire: &str| {
+        let msg = edi_energy::parse(wire.as_bytes()).unwrap();
+        d.dispatch(
+            &msg,
+            "gpke-messwerte",
+            13025,
+            time::OffsetDateTime::now_utc(),
+        )
+        .await
+        .unwrap()
+    };
+    let IngestOutcome::Spawned {
+        process_id: first, ..
+    } = receive(&wire).await
+    else {
+        panic!("first delivery")
+    };
+    assert!(matches!(
+        receive(&wire).await,
+        IngestOutcome::Skipped {
+            reason: "receipt_already_dispatched",
+            ..
+        }
+    ));
+    let next = wire.replace("DOK13025", "OTHER");
+    assert_ne!(wire, next);
+    assert!(
+        matches!(receive(&next).await, IngestOutcome::Spawned {process_id,..} if process_id != first)
+    );
 }
 
-/// GeLi Gas MSCONS: the same for a Gas delivery.
+/// A gas delivery is independent by BGM and addressed parties, including after settlement.
 #[tokio::test]
-async fn a_settled_gas_mscons_delivery_does_not_block_the_next_one() {
-    second_spawns_of(
-        located(edi_energy::MessageType::Mscons, 13008),
-        13008,
-        "geli-gas-mscons",
-    )
-    .await;
+async fn gas_readings_distinguish_an_independent_document_from_a_replay() {
+    let d = dispatcher().await;
+    for pid in [13002, 13007, 13008, 13009] {
+        let wire = String::from_utf8(skeleton(edi_energy::MessageType::Mscons, pid)).unwrap();
+        let receive = async |wire: String| {
+            let msg = edi_energy::parse(wire.as_bytes()).unwrap();
+            d.dispatch(
+                &msg,
+                "geli-gas-mscons",
+                pid,
+                time::OffsetDateTime::now_utc(),
+            )
+            .await
+            .unwrap()
+        };
+        let result = receive(wire.clone()).await;
+        let IngestOutcome::Spawned {
+            process_id: first, ..
+        } = result
+        else {
+            panic!("{pid}: {result:?}")
+        };
+        assert!(matches!(
+            receive(wire.clone()).await,
+            IngestOutcome::Skipped {
+                reason: "receipt_already_dispatched",
+                ..
+            }
+        ));
+        let next = wire.replace(&format!("DOK{pid}"), "OTHER");
+        assert_ne!(wire, next);
+        assert!(
+            matches!(receive(next).await,IngestOutcome::Spawned{process_id,..} if process_id!=first)
+        );
+    }
 }
 
 /// Dispatch `msg`, settle the process it spawned with the `settle` commands,
@@ -182,7 +282,16 @@ async fn settled_then_second_spawns<W>(
     };
     let location = makod::ingest_dispatcher::extract_malo_from_msg(&msg);
     let key = match (pid, location.as_str()) {
-        (35001, location) => format!("wim-equipment-offer:{location}"),
+        (44022, _) => {
+            let edi_energy::AnyMessage::Utilmd(withdrawal) = &msg else {
+                panic!("44022 is a UTILMD");
+            };
+            let transaction = withdrawal.transactions()[0].vorgangsnummer().unwrap();
+            format!(
+                "gas-withdrawal:{}",
+                serde_json::json!([SENDER, OWN, transaction])
+            )
+        }
         (_, "") => makod::ingest_dispatcher::extract_sender_key(&msg),
         (_, location) => location.to_owned(),
     };
@@ -205,19 +314,38 @@ async fn settled_then_second_spawns<W>(
             .expect("the process settles");
     }
     // The original reference remains occupied after settlement; a new inquiry has a new reference.
-    let msg = if matches!(pid, 55010 | 35001) {
+    let msg = if matches!(pid, 17103 | 55010 | 35001 | 44022 | 44112) {
         let duplicate = d
             .dispatch(&msg, workflow, pid, time::OffsetDateTime::now_utc())
             .await;
-        assert!(!matches!(duplicate, Ok(IngestOutcome::Spawned { .. })));
-        let (mt, original, next) = if pid == 35001 {
+        if pid == 44022 {
+            assert!(matches!(
+                duplicate,
+                Ok(IngestOutcome::Skipped {
+                    reason: "withdrawal_already_recorded",
+                    ..
+                })
+            ));
+        } else {
+            assert!(!matches!(duplicate, Ok(IngestOutcome::Spawned { .. })));
+        }
+        let (mt, original, next) = if pid == 17103 {
+            (edi_energy::MessageType::Orders, "DOK17103", "NEXT17103")
+        } else if pid == 35001 {
             (edi_energy::MessageType::Reqote, "BGM+311+", "BGM+311+NEXT")
         } else {
             (edi_energy::MessageType::Utilmd, "IDE+24+", "IDE+24+NEXT")
         };
         let wire = String::from_utf8(skeleton(mt, pid)).unwrap();
         assert!(wire.contains(original));
-        edi_energy::parse(wire.replacen(original, next, 1).as_bytes()).unwrap()
+        let mut wire = wire.replacen(original, next, 1);
+        if pid == 44112 {
+            wire = wire.replacen("BGM+E03+", "BGM+E03+NEXT", 1);
+        }
+        if pid == 44022 {
+            wire = wire.replacen("DOK44022", "NEXT44022", 1);
+        }
+        edi_energy::parse(wire.as_bytes()).unwrap()
     } else {
         msg
     };
@@ -258,26 +386,6 @@ async fn an_answered_gas_stammdatenaenderung_does_not_block_the_next_one() {
         vec![mako_geli_gas::GasStammdatenCommand::SendAntwort {
             antwort_code: "E15".to_owned(),
         }],
-    )
-    .await;
-}
-
-/// GPKE Abrechnungsdaten: a Rückmeldung answered with its Bearbeitungsstand is
-/// settled (`AbrechnungsdatenState::is_terminal`).
-#[tokio::test]
-async fn an_answered_abrechnungsdaten_rueckmeldung_does_not_block_the_next_one() {
-    settled_then_second_spawns::<mako_gpke::GpkeAbrechnungsdatenWorkflow>(
-        fixture(edi_energy::MessageType::Utilmd, 55156),
-        55156,
-        "gpke-abrechnungsdaten",
-        vec![
-            mako_gpke::abrechnungsdaten::AbrechnungsdatenCommand::SendBearbeitungsstand {
-                antwort_code: "A05".to_owned(),
-                codeliste: "E_0595".to_owned(),
-                sendet_stammdatenaenderung: true,
-                bemerkung: None,
-            },
-        ],
     )
     .await;
 }
@@ -362,23 +470,52 @@ async fn a_refused_stornierung_does_not_block_the_next_one() {
 /// A distinct equipment quotation request at the same MeLo opens a new case after settlement.
 #[tokio::test]
 async fn a_concluded_preisanfrage_does_not_block_the_next_one() {
+    let request = fixture(edi_energy::MessageType::Reqote, 35001);
+    let doc = String::from_utf8(skeleton(edi_energy::MessageType::Quotes, 15001))
+        .unwrap()
+        .replace("REF15001", "DOK35001");
+    let header = doc
+        .split_once("UNH+")
+        .unwrap()
+        .1
+        .split("UNZ+")
+        .next()
+        .unwrap();
+    let wire = format!("UNH+{header}")
+        .replace(SENDER, "TEMP")
+        .replace(OWN, SENDER)
+        .replace("TEMP", OWN);
+    let profile = edi_energy::ReleaseRegistry::global()
+        .profile_for_date_and_track(
+            edi_energy::MessageType::Quotes,
+            time::macros::date!(2026 - 10 - 01),
+            edi_energy::ReleaseTrack::Short,
+        )
+        .unwrap();
+    let loc = makod::ingest_dispatcher::extract_malo_from_msg(&request);
+    let offer = edi_energy::builders::QuotationDocument::parse(
+        &wire,
+        profile,
+        15001,
+        (OWN, SENDER),
+        loc.as_str(),
+        Some("DOK35001"),
+        Some("MSB"),
+    )
+    .unwrap();
     settled_then_second_spawns::<mako_wim::WimPreisanfrageWorkflow>(
         fixture(edi_energy::MessageType::Reqote, 35001),
         35001,
         "wim-preisanfrage",
         vec![
-            mako_wim::PreisanfrageCommand::SendAngebot {
-                message_ref: mako_engine::types::MessageRef::new("ANGEBOT-1"),
-                location: MALO.to_owned(),
-            },
+            mako_wim::PreisanfrageCommand::SendAngebot(offer),
             mako_wim::PreisanfrageCommand::Abschliessen,
         ],
     )
     .await;
 }
 
-/// GeLi Gas Stornierung: an Anfrage Stornierung answered with its Ablehnung
-/// is settled, so the next one is its own process.
+/// Replaying a refused 44022 leaves the decision intact. A new withdrawal IDE opens a new case.
 #[tokio::test]
 async fn a_refused_gas_stornierung_does_not_block_the_next_one() {
     settled_then_second_spawns::<mako_geli_gas::GeliGasStornierungWorkflow>(
@@ -386,7 +523,9 @@ async fn a_refused_gas_stornierung_does_not_block_the_next_one() {
         44022,
         "geli-gas-stornierung",
         vec![mako_geli_gas::GeliGasStornierungCommand::SendAntwort {
-            ablehnung: Some(mako_geli_gas::StornoAblehnung::SchonBeantwortet),
+            ablehnung: Some(mako_geli_gas::StornoAblehnung::Sonstiges {
+                bemerkung: "Ursprungsvorgang unbekannt".into(),
+            }),
         }],
     )
     .await;
@@ -423,30 +562,37 @@ async fn a_recorded_preisliste_does_not_block_the_next_one() {
     .await;
 }
 
-/// GPKE Anfrage Daten der individuellen Bestellung (55555): answered is
-/// settled.
 #[tokio::test]
-async fn an_answered_anfrage_bestellung_does_not_block_the_next_one() {
-    settled_then_second_spawns::<mako_gpke::GpkeAnfrageBestellungWorkflow>(
-        fixture(edi_energy::MessageType::Utilmd, 55555),
-        55555,
-        "gpke-anfrage-bestellung",
-        vec![mako_gpke::AnfrageBestellungCommand::DispatchResponse {
-            data_provided: false,
-            reason: Some("keine Bestellung".to_owned()),
-        }],
-    )
-    .await;
-}
-
-/// GeLi Gas Datenabruf (GNB side): a delivered Datenabruf is settled.
-#[tokio::test]
-async fn a_delivered_datenabruf_does_not_block_the_next_one() {
-    settled_then_second_spawns::<mako_geli_gas::GeliGasDatenabrufWorkflow>(
-        fixture(edi_energy::MessageType::Orders, 17103),
-        17103,
-        mako_geli_gas::GELI_GAS_DATENABRUF_WORKFLOW_NAME,
-        vec![mako_geli_gas::GeliGasDatenabrufCommand::NotifyDatenGeliefert],
-    )
-    .await;
+async fn gas_data_requests_at_one_point_keep_their_own_documents() {
+    let d = dispatcher().await;
+    let wire = String::from_utf8(skeleton(edi_energy::MessageType::Orders, 17103)).unwrap();
+    let receive = async |wire: &str| {
+        let msg = edi_energy::parse(wire.as_bytes()).unwrap();
+        d.dispatch(
+            &msg,
+            mako_geli_gas::GELI_GAS_DATENABRUF_WORKFLOW_NAME,
+            17103,
+            time::OffsetDateTime::now_utc(),
+        )
+        .await
+        .unwrap()
+    };
+    let IngestOutcome::Spawned {
+        process_id: first, ..
+    } = receive(&wire).await
+    else {
+        panic!("first order")
+    };
+    assert!(matches!(
+        receive(&wire).await,
+        IngestOutcome::Skipped {
+            reason: "receipt_already_dispatched",
+            ..
+        }
+    ));
+    let next = wire.replace("DOK17103", "OTHER");
+    assert_ne!(wire, next);
+    assert!(
+        matches!(receive(&next).await, IngestOutcome::Spawned { process_id, .. } if process_id != first)
+    );
 }

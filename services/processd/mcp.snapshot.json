@@ -92,6 +92,14 @@
           ],
           "default": null
         },
+        "nachricht": {
+          "description": "The complete reviewed QUOTES offer or IFTSTA refusal, from UNH through UNT.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "stammdaten": {
           "description": "Complete Messlokation master data for a 55169/44169 assignment confirmation.",
           "type": [
@@ -127,6 +135,13 @@
           "description": "The answer an operator states on approve or reject.\n\nEvery field is optional because a held Accept carries its answer already;\nan escalated decision does not, and is refused without the ones its command\nneeds.",
           "type": "object",
           "properties": {
+            "nachricht": {
+              "description": "Complete commercial QUOTES offer or IFTSTA refusal, from UNH through UNT.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "antwort_code": {
               "description": "The EBD Antwortcode (`SG4 STS+E01` / `AJT`).",
               "type": [
@@ -347,6 +362,13 @@
           "description": "The answer an operator states on approve or reject.\n\nEvery field is optional because a held Accept carries its answer already;\nan escalated decision does not, and is refused without the ones its command\nneeds.",
           "type": "object",
           "properties": {
+            "nachricht": {
+              "description": "Complete commercial QUOTES offer or IFTSTA refusal, from UNH through UNT.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "antwort_code": {
               "description": "The EBD Antwortcode (`SG4 STS+E01` / `AJT`).",
               "type": [
@@ -1525,6 +1547,7 @@
         "total_completed",
         "total_rejected",
         "total_failed",
+        "total_cancelled",
         "antwortfrist_abgelaufen",
         "frist_breached",
         "with_published_frist",
@@ -1569,6 +1592,11 @@
           "minimum": 0
         },
         "total_failed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "total_cancelled": {
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -1991,6 +2019,7 @@
         "completed",
         "rejected",
         "failed",
+        "cancelled",
         "in_flight",
         "antwortfrist_abgelaufen",
         "frist_breached",
@@ -2008,7 +2037,7 @@
           "format": "int64"
         },
         "ended": {
-          "description": "`completed + rejected + failed` — the denominator.",
+          "description": "`completed + rejected + failed + cancelled` — the denominator.",
           "type": "integer",
           "format": "int64"
         },
@@ -2021,6 +2050,10 @@
           "format": "int64"
         },
         "failed": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "cancelled": {
           "type": "integer",
           "format": "int64"
         },
@@ -2274,6 +2307,15 @@
             "confirmation",
             "supplier_notice"
           ]
+        },
+        "DeliveryFailure": {
+          "description": "Operator-visible reason for a failed approval handoff.",
+          "type": "string",
+          "enum": [
+            "command_refused",
+            "service_unavailable",
+            "handoff_unconfirmed"
+          ]
         }
       },
       "required": [
@@ -2289,6 +2331,8 @@
         "codes_ablehnen",
         "fakten_freigeben",
         "fakten_ablehnen",
+        "bemerkung_freigeben",
+        "bemerkung_ablehnen",
         "kann_freigeben",
         "kann_ablehnen",
         "status",
@@ -2307,6 +2351,13 @@
         "process_id": {
           "description": "The market process the decision answers.",
           "type": "string"
+        },
+        "request_document": {
+          "description": "Business document awaiting this decision.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "pid": {
           "description": "BDEW Prüfidentifikator of the inbound message.",
@@ -2393,6 +2444,16 @@
             "$ref": "#/$defs/Fakt"
           }
         },
+        "bemerkung_freigeben": {
+          "description": "The approval command accepts a separate operator note.",
+          "type": "boolean",
+          "default": false
+        },
+        "bemerkung_ablehnen": {
+          "description": "The refusal command accepts a separate operator note.",
+          "type": "boolean",
+          "default": false
+        },
         "kann_freigeben": {
           "description": "Approving sends a market message.",
           "type": "boolean"
@@ -2429,6 +2490,17 @@
             "null"
           ],
           "format": "date-time"
+        },
+        "last_delivery_failure_reason": {
+          "description": "Category of the failed handoff, safe to show alongside its timestamp.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeliveryFailure"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "expires_at": {
           "description": "The business Antwortfrist less an hour of headroom, RFC 3339 in UTC.",
@@ -3643,6 +3715,13 @@
               "description": "The market process the decision answers.",
               "type": "string"
             },
+            "request_document": {
+              "description": "Business document awaiting this decision.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "pid": {
               "description": "BDEW Prüfidentifikator of the inbound message.",
               "type": "integer",
@@ -3728,6 +3807,16 @@
                 "$ref": "#/$defs/Fakt"
               }
             },
+            "bemerkung_freigeben": {
+              "description": "The approval command accepts a separate operator note.",
+              "type": "boolean",
+              "default": false
+            },
+            "bemerkung_ablehnen": {
+              "description": "The refusal command accepts a separate operator note.",
+              "type": "boolean",
+              "default": false
+            },
             "kann_freigeben": {
               "description": "Approving sends a market message.",
               "type": "boolean"
@@ -3764,6 +3853,17 @@
                 "null"
               ],
               "format": "date-time"
+            },
+            "last_delivery_failure_reason": {
+              "description": "Category of the failed handoff, safe to show alongside its timestamp.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DeliveryFailure"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "expires_at": {
               "description": "The business Antwortfrist less an hour of headroom, RFC 3339 in UTC.",
@@ -3811,6 +3911,8 @@
             "codes_ablehnen",
             "fakten_freigeben",
             "fakten_ablehnen",
+            "bemerkung_freigeben",
+            "bemerkung_ablehnen",
             "kann_freigeben",
             "kann_ablehnen",
             "status",
@@ -4020,6 +4122,15 @@
             "confirmation",
             "supplier_notice"
           ]
+        },
+        "DeliveryFailure": {
+          "description": "Operator-visible reason for a failed approval handoff.",
+          "type": "string",
+          "enum": [
+            "command_refused",
+            "service_unavailable",
+            "handoff_unconfirmed"
+          ]
         }
       },
       "required": [
@@ -4092,6 +4203,7 @@
             "completed",
             "rejected",
             "failed",
+            "cancelled",
             null
           ]
         },
@@ -4555,6 +4667,13 @@
             "null"
           ]
         },
+        "nachricht": {
+          "description": "Reviewed QUOTES offer or IFTSTA refusal from UNH through UNT.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "bemerkung": {
           "description": "Optional note accompanying the decision.",
           "type": [
@@ -4808,6 +4927,14 @@
           ],
           "default": null
         },
+        "nachricht": {
+          "description": "The complete reviewed QUOTES offer or IFTSTA refusal, from UNH through UNT.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "stammdaten": {
           "description": "Complete Messlokation master data for a 55169/44169 assignment confirmation.",
           "type": [
@@ -4843,6 +4970,13 @@
           "description": "The answer an operator states on approve or reject.\n\nEvery field is optional because a held Accept carries its answer already;\nan escalated decision does not, and is refused without the ones its command\nneeds.",
           "type": "object",
           "properties": {
+            "nachricht": {
+              "description": "Complete commercial QUOTES offer or IFTSTA refusal, from UNH through UNT.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "antwort_code": {
               "description": "The EBD Antwortcode (`SG4 STS+E01` / `AJT`).",
               "type": [

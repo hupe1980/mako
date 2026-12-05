@@ -25,7 +25,8 @@
 //! hold gate can be disabled (`hold_dispatch = false`) to run scoring in
 //! shadow mode.
 
-use energy_billing::{Invoice, PositionCategory, RoundMoney};
+use billing::Rounding::HalfAwayFromZero;
+use energy_billing::{Invoice, PositionCategory};
 use rust_decimal::{Decimal, dec};
 use serde::{Deserialize, Serialize};
 
@@ -144,8 +145,8 @@ impl RiskConfig {
     ///
     /// A finding when the thresholds are not strictly ascending or leave the
     /// 0–100 scale.
-    pub fn validate(&self) -> Vec<mako_service::befund::Befund> {
-        use mako_service::befund::Befund;
+    pub fn validate(&self) -> Vec<mako_service::findings::Befund> {
+        use mako_service::findings::Befund;
         let mut out = Vec::new();
         if !(self.sample_at < self.review_at && self.review_at < self.hold_at) {
             out.push(Befund::blockiert(
@@ -243,14 +244,14 @@ pub fn assess(
     // discipline at runtime, not just by construction).
     let subtotals = invoice.tax_subtotals(default_mwst_rate);
     let tax_sum: Decimal = subtotals.iter().map(|s| s.tax_amount_eur).sum();
-    if (tax_sum - invoice.mwst_eur.round_kfm(2)).abs() > dec!(0.01) {
+    if (tax_sum - HalfAwayFromZero.round(invoice.mwst_eur, 2)).abs() > dec!(0.01) {
         add(
             "TAX_BREAKDOWN_MISMATCH",
             60,
             format!(
                 "Σ Steuerbeträge {} € ≠ gesamtsteuer {} €",
                 tax_sum,
-                invoice.mwst_eur.round_kfm(2)
+                HalfAwayFromZero.round(invoice.mwst_eur, 2)
             ),
         );
     }
@@ -370,8 +371,8 @@ pub fn assess(
         && avg > Decimal::ZERO
     {
         {
-            let brutto = invoice.brutto_eur.round_kfm(2);
-            let deviation_pct = ((brutto - avg) / avg * dec!(100)).round_kfm(1);
+            let brutto = HalfAwayFromZero.round(invoice.brutto_eur, 2);
+            let deviation_pct = HalfAwayFromZero.round((brutto - avg) / avg * dec!(100), 1);
             if deviation_pct.abs() > dec!(50) {
                 add(
                     "ROLLING_DEVIATION",

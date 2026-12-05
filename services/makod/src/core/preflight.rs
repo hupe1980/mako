@@ -26,7 +26,7 @@
 use std::collections::HashMap;
 
 use crate::as4_clients::{As4Clients, As4Setup};
-use mako_service::befund::{Befund, Bereich};
+use mako_service::findings::{Befund, Bereich};
 
 use crate::cedar_authz::{CedarAuthorizer, DefaultPolicy, NamedKey};
 

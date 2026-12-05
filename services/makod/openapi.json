@@ -10,7 +10,7 @@
     "license": {
       "name": "MIT OR Apache-2.0"
     },
-    "version": "0.50.0"
+    "version": "0.51.0"
   },
   "paths": {
     "/admin/malo/stats": {
@@ -978,7 +978,7 @@
               "string",
               "null"
             ],
-            "description": "The reference of the message this command filed (`UNH` DE 0062), when\nthe command files one whose reference is fixed at acceptance —\n`mabis.summenzeitreihe.uebermitteln`. It is what the counterparty's\nanswer names, so a caller records it rather than a placeholder.",
+            "description": "The reference of the message this command filed (`UNH` DE 0062), when\nthe command files one whose reference is fixed at acceptance —\n`mabis.summenzeitreihe.uebermitteln`. The BIKO identifies\nthe original separately by its point, month and Erstellungszeitpunkt.",
             "example": "3181967a02d14d"
           },
           "process_id": {

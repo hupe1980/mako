@@ -33,7 +33,7 @@ fn actions_used_in_code() -> std::collections::BTreeSet<String> {
         found.insert(rest[..close].to_owned());
         rest = &rest[close..];
     }
-    // Checked by `mako_service::einrichtung::router`, one crate over.
+    // Checked by `mako_service::setup::router`, one crate over.
     found.extend(["read-policy".to_owned(), "read-config".to_owned()]);
     found
 }

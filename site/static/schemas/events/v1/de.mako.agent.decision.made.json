@@ -1,0 +1,362 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "run": {
+      "type": "string",
+      "pattern": "^run_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "case": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^case_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "outcome": {
+      "type": "string"
+    },
+    "chain_head": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "exhaustion": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BudgetExceeded"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "live_spend": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DecisionSpend"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "run",
+    "case",
+    "outcome",
+    "chain_head"
+  ],
+  "title": "DecisionMade",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "BudgetExceeded": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "limit": {
+              "type": "string",
+              "const": "steps"
+            },
+            "allowed": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "limit",
+            "allowed"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "limit": {
+              "type": "string",
+              "const": "effects"
+            },
+            "allowed": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "used": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "limit",
+            "allowed",
+            "used"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "limit": {
+              "type": "string",
+              "const": "replans"
+            },
+            "allowed": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "limit",
+            "allowed"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "limit": {
+              "type": "string",
+              "const": "denials"
+            },
+            "allowed": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "limit",
+            "allowed"
+          ],
+          "description": "The run was refused by the policy more often than it is allowed to be.\n\nNot a policy failure — a *probing* ceiling. See\n[`Budget::max_denials`]."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "limit": {
+              "type": "string",
+              "const": "recorded"
+            },
+            "recorded_limit": {
+              "type": "string"
+            },
+            "used": {
+              "type": "string"
+            },
+            "ceiling": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Ceiling"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The ceiling the record names; `None` for one an older build wrote."
+            }
+          },
+          "required": [
+            "limit",
+            "recorded_limit",
+            "used"
+          ],
+          "description": "A refusal read back from the journal.\n\nCarries the recorded limit rather than the one in force now, because a\nrun replayed under a larger budget still stopped where it stopped."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "limit": {
+              "type": "string",
+              "const": "tokens"
+            },
+            "allowed": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "used": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "limit",
+            "allowed",
+            "used"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "limit": {
+              "type": "string",
+              "const": "money"
+            },
+            "allowed": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "used": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "limit",
+            "allowed",
+            "used"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "limit": {
+              "type": "string",
+              "const": "wallclock"
+            },
+            "allowed": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "used": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "limit",
+            "allowed",
+            "used"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "limit": {
+              "type": "string",
+              "const": "egress"
+            },
+            "allowed": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "used": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "attempted": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "limit",
+            "allowed",
+            "used",
+            "attempted"
+          ],
+          "description": "The run tried to send more than it may.\n\nCarries `attempted` as well as `used`, which the metered ceilings cannot:\nthis one is checked against a size known before dispatch, so an operator\nraising the limit sees both where the run stood and what it was about to\nsend — and can tell a ceiling that is too low from one call that is too\nbig."
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "limit": {
+              "type": "string",
+              "const": "rate"
+            },
+            "grant": {
+              "type": "string"
+            },
+            "allowed": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "window_seconds": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "reached": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "limit",
+            "grant",
+            "allowed",
+            "window_seconds",
+            "reached"
+          ],
+          "description": "A tool's cross-run rate ceiling had no room for this call.\n\nNot this run's consumption: the count is the tenant's, across runs, so\n`reached` is how many calls to `grant` already fell in the window. The\nwindow slides, so a resume once enough of them have aged out continues\nthe run."
+        }
+      ],
+      "description": "Which limit stopped the run, and where it stood.\n\nCarries the numbers rather than a message: an operator raising a limit needs\nto know what it actually reached, and \"budget exhausted\" does not say.\n\n# Why the messages state a rule and not a tally\n\nEvery metered ceiling here is a **pre-dispatch gate on reaching the limit**:\nnothing further starts once the figure is at the ceiling, because a step that\nwould exceed it must not half-run and then be stopped. The refusal is\ntherefore raised at `used == allowed`, where *`{allowed} permitted, {used}\nconsumed`* prints two equal numbers beside the word *exhausted* and reads\nlike an off-by-one. Telling otherwise means finding the comparison in this\nfile, and a refusal message is the one artifact put in front of somebody who\nnever will. So each states its rule. [`Egress`](Self::Egress) is the\nexception twice over: an outbound size is known before dispatch, so that\nceiling is exact rather than reached, and its message says what the refused\ncall would have sent."
+    },
+    "Ceiling": {
+      "type": "string",
+      "enum": [
+        "steps",
+        "effects",
+        "replans",
+        "denials",
+        "tokens",
+        "money",
+        "wallclock",
+        "egress_bytes",
+        "rate"
+      ],
+      "description": "A budget ceiling, as a refusal names it on the record and in its metric."
+    },
+    "DecisionSpend": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "minor_units": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      }
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.agent.decision.made.json"
+}

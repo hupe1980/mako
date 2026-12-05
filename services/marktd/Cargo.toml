@@ -23,10 +23,11 @@ path = "src/lib.rs"
 edi-energy = { workspace = true }
 mako-fristen = { workspace = true }
 mako-events = { workspace = true }
-mako-markt = { path = "../../crates/mako-markt", features = ["makod-client"] }
+mako-markt = { path = "../../crates/mako-markt", features = ["makod-client", "json-schema"] }
 # The Kapitel-4.6 Messprodukt catalogue: the ESA product registry refuses a
 # code the Marktrolle may not order, and folds in the dated Pflicht rule.
 mako-wim   = { workspace = true }
+mako-engine = { workspace = true }
 metering   = { workspace = true, features = ["serde"] }
 rubo4e    = { workspace = true }
 
@@ -65,7 +66,6 @@ tokio      = { version = "1", features = ["full"] }
 serde_json = { workspace = true }
 # The NB's answer to an Anmeldung, built by its workflow, is the event the
 # supply projection is held against.
-mako-engine   = { workspace = true }
 mako-gpke     = { workspace = true }
 mako-geli-gas = { workspace = true }
 # A 55071 / 55072 reaches the store as the outbox entry its workflow writes,

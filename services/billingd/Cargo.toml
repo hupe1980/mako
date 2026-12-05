@@ -24,10 +24,10 @@ billing = { workspace = true }
 mako-fristen = { workspace = true }
 mako-events = { workspace = true }
 mako-service = { workspace = true, features = ["oidc", "cedar", "otel", "metrics", "mcp"] }
-energy-billing = { workspace = true, features = ["eeg", "bo4e", "en16931"] }
+energy-billing = { workspace = true, features = ["bo4e", "en16931"] }
 rmcp         = { workspace = true }
 schemars     = { workspace = true }
-mako-markt   = { workspace = true, features = ["marktd-client"] }
+mako-markt   = { workspace = true, features = ["marktd-client", "json-schema"] }
 # The single gas-quality normaliser; see `mako_geli_gas::gas_quality`.
 mako-geli-gas = { path = "../../crates/mako-geli-gas" }
 rubo4e       = { workspace = true }

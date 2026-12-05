@@ -109,12 +109,11 @@ struct QuotesBuilderInner {
     /// SG31 prices as `(5118 Betrag, 5387 Preisart, 6411 Mengeneinheit)`.
     preise: Vec<(String, String, String)>,
     bindungsfrist: Option<String>,
-    reason: Option<String>,
     // Additive ESA-Angebot (PID 15003) content — only emitted when set, so the
     // Geräteübernahme Angebote (15001/15002) that share this builder are unaffected.
     currency: Option<String>,
     contact: Option<(String, String)>,
-    product: Option<String>,
+    product: Option<(String, String)>,
     price: Option<String>,
 }
 
@@ -175,7 +174,6 @@ impl QuotesBuilder<Unset, Unset> {
                 obis: Vec::new(),
                 preise: Vec::new(),
                 bindungsfrist: None,
-                reason: None,
                 currency: None,
                 contact: None,
                 product: None,
@@ -265,11 +263,7 @@ impl<S, R> QuotesBuilder<S, R> {
     ///
     /// **This is a duration, not a date.** QUOTES AHB 1.1a Kap. 4.3 gives DE 2380
     /// as „Zeitraum“ with condition `[908]` („Mögliche Werte: 1 bis n“) and
-    /// DE 2379 as `802` Monat / `803` Woche / `804` Tag. Rendering a
-    /// A `CCYYMMDD` here is an eight-digit number where the AHB expects a
-    /// count, and a receiver parsing it as a date finds none — which is how
-    /// an Angebot gets read as an Ablehnung, since the segment's presence is
-    /// what tells the two apart.
+    /// DE 2379 as `802` Monat / `803` Woche / `804` Tag.
     ///
     /// Use [`DauerEinheit`] for `unit`.
     pub fn bindungsfrist(mut self, count: impl Into<String>, unit: DauerEinheit) -> Self {
@@ -341,15 +335,6 @@ impl<S, R> QuotesBuilder<S, R> {
         self
     }
 
-    /// Set the rejection reason — emits `FTX+ACB` free text (Ablehnung).
-    ///
-    /// DE 4451 `ACB` ("Additional information") is the only FTX qualifier the
-    /// QUOTES MIG permits.
-    pub fn reason(mut self, text: impl Into<String>) -> Self {
-        self.inner.reason = Some(text.into());
-        self
-    }
-
     /// Add an SG1 reference `RFF+<qual>:<value>`. **Additive** — call once per
     /// reference the AHB requires.
     ///
@@ -374,9 +359,9 @@ impl<S, R> QuotesBuilder<S, R> {
         self
     }
 
-    /// Set the SG27 line-item product — emits `LIN+1` and `PIA+5+<product>:SRW`.
-    pub fn product(mut self, product: impl Into<String>) -> Self {
-        self.inner.product = Some(product.into());
+    /// Set the SG27 LIN qualifier and its PIA+5 product (DE7143 Z11).
+    pub fn product(mut self, qualifier: impl Into<String>, product: impl Into<String>) -> Self {
+        self.inner.product = Some((qualifier.into(), product.into()));
         self
     }
 
@@ -386,10 +371,6 @@ impl<S, R> QuotesBuilder<S, R> {
         self
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one linear procedure; splitting it would scatter its steps across helpers used once"
-    )]
     fn to_bytes(&self) -> Result<Vec<u8>, Error> {
         let dtm_val = self
             .inner
@@ -447,11 +428,6 @@ impl<S, R> QuotesBuilder<S, R> {
             let (count, unit) = bf.split_once('\u{1}').unwrap_or((bf.as_str(), "804"));
             emit_comp!(w, "DTM", ["273", count, unit]);
         }
-        // Ablehnungsgrund (Ablehnung der Anfrage) — top-level FTX (DE 4451 = ACB),
-        // before the SG1 reference group.
-        if let Some(reason) = &self.inner.reason {
-            emit_comp!(w, "FTX", ["ACB"], [""], [""], [reason]);
-        }
         // ── SG1: references ──────────────────────────────────────────────────
         // The MIG lists the Referenz places (`RFF+AAG`, `RFF+ON`, `RFF+AAV`)
         // before the Prüfidentifikator's.
@@ -502,8 +478,8 @@ impl<S, R> QuotesBuilder<S, R> {
         // `LIN+1+Z67` introduces the offered Messprodukt; `PIA+5+<code>:Z11`
         // names it (7143 is the *second* component of C212), `PIA+Z02` the
         // Artikel-IDs and `PIA+5+<obis>:SRW` the OBIS-Kennzahlen.
-        if let Some(product) = &self.inner.product {
-            emit_seg!(w, "LIN", "1", "Z67");
+        if let Some((qualifier, product)) = &self.inner.product {
+            emit_seg!(w, "LIN", "1", qualifier);
             emit_comp!(w, "PIA", ["5"], [product, "Z11"]);
             for id in &self.inner.artikel_ids {
                 emit_comp!(w, "PIA", ["Z02"], [id, "Z09"]);
@@ -560,112 +536,172 @@ impl QuotesBuilder<Set, Set> {
     }
 }
 
-/// An unsolicited 15002 market document validated for the elected MSB, LF and `MaLo`.
+/// A complete REQOTE or QUOTES validated against its column and market parties.
 #[derive(Debug, Clone)]
-pub struct BillingOffer {
+pub struct QuotationDocument {
     sender: String,
     receiver: String,
     location: String,
     document_id: String,
+    backend_values: bool,
+    pid: u32,
+    request: Option<String>,
     wire: String,
 }
 
-impl BillingOffer {
-    /// Validate one QUOTES message against its active profile and addressed assignment.
+/// QUOTES AHB 1.1a ch. 4.4.2 p. 30 identifies a backend metering product in SG27 LIN DE1229.
+#[must_use]
+pub fn quotation_backend_values(segments: &[edifact::OwnedSegment]) -> bool {
+    segments
+        .iter()
+        .any(|s| s.tag == "LIN" && s.component_str(1, 0) == Some("Z67"))
+}
+
+/// BGM DE1004 after matching the parties, SG11 delivery location and optional SG1 reference.
+fn addressed_quotation_number<'a>(
+    segments: &'a [edifact::Segment<'_>],
+    sender: &str,
+    receiver: &str,
+    location: &str,
+    request: Option<&str>,
+) -> Option<&'a str> {
+    let one = |tag: &str, qualifier: &str, expected: &str| {
+        let mut matching = segments
+            .iter()
+            .filter(|s| s.tag == tag && s.component_str(0, 0) == Some(qualifier));
+        matching.next().and_then(|s| s.component_str(1, 0)) == Some(expected)
+            && matching.next().is_none()
+    };
+    if !one("NAD", "MS", sender) || !one("NAD", "MR", receiver) || !one("LOC", "172", location) {
+        return None;
+    }
+    let body = &segments[..segments
+        .iter()
+        .position(|s| s.tag == "LIN")
+        .unwrap_or(segments.len())];
+    let mut dp = body
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.tag == "NAD" && s.component_str(0, 0) == Some("DP"));
+    let (start, _) = dp.next()?;
+    if dp.next().is_some()
+        || !body[start + 1..]
+            .iter()
+            .take_while(|s| s.tag != "NAD")
+            .any(|s| {
+                s.tag == "LOC"
+                    && s.component_str(0, 0) == Some("172")
+                    && s.component_str(1, 0) == Some(location)
+            })
+    {
+        return None;
+    }
+    let header_end = body.iter().position(|s| s.tag == "NAD")?;
+    let mut references = segments
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.tag == "RFF" && s.component_str(0, 0) == Some("AAV"));
+    match (references.next(), request) {
+        (None, None) => {}
+        (Some((i, reference)), Some(original))
+            if i < header_end
+                && reference.component_str(0, 1) == Some(original)
+                && references.next().is_none() => {}
+        _ => return None,
+    }
+    let mut bgms = segments.iter().filter(|s| s.tag == "BGM");
+    let document_id = bgms
+        .next()
+        .and_then(|s| s.component_str(1, 0))
+        .filter(|s| !s.trim().is_empty())?;
+    if bgms.next().is_some() {
+        return None;
+    }
+    Some(document_id)
+}
+
+impl QuotationDocument {
+    /// Check a standalone UNH…UNT, its SG11 location and, for a solicited offer, its SG1 RFF+AAV.
     ///
     /// # Errors
-    /// Returns an error for a different transaction, release, addressee, or invalid AHB column.
-    #[must_use = "only a validated offer may be dispatched"]
+    /// Returns an error for an invalid envelope, profile violation or mismatched business identity.
+    #[must_use = "only a validated document may be dispatched"]
     pub fn parse(
         wire: &str,
         profile: &crate::Profile,
-        sender: &str,
-        receiver: &str,
+        pid: u32,
+        parties: (&str, &str),
         location: &str,
+        request: Option<&str>,
+        requester_role: Option<&str>,
     ) -> Result<Self, crate::Error> {
         use crate::EdiEnergyMessage as _;
+        let (sender, receiver) = parties;
         let invalid = || {
-            crate::Error::Serialize(
-                "expected a single unsolicited QUOTES 15002 for the assigned MSB, LF and `MaLo`"
-                    .into(),
-            )
+            crate::Error::Serialize(format!(
+                "expected one addressed quotation document for PID {pid} with its original reference"
+            ))
         };
-        let crate::AnyMessage::Quotes(offer) = crate::parse(wire.as_bytes())? else {
-            return Err(invalid());
+        let expected = match (pid, request) {
+            (35001 | 35002 | 35004 | 35005, None) => crate::MessageType::Reqote,
+            (15002, _) | (15001 | 15004 | 15005, Some(_)) => crate::MessageType::Quotes,
+            _ => return Err(invalid()),
         };
-        let segments = edifact::from_bytes(wire.as_bytes()).collect::<Result<Vec<_>, _>>()?;
-        let mut frames = segments
-            .iter()
-            .filter(|s| matches!(s.tag.as_ref(), "UNA" | "UNB" | "UNH" | "UNT" | "UNZ"));
-        if frames.next().map(|s| s.tag.as_ref()) != Some("UNH")
-            || frames.next().map(|s| s.tag.as_ref()) != Some("UNT")
-            || frames.next().is_some()
-            || segments.first().map(|s| s.tag.as_ref()) != Some("UNH")
-            || segments.last().map(|s| s.tag.as_ref()) != Some("UNT")
-            || offer.detect_pruefidentifikator()?.as_u32() != 15002
-            || profile.message_type() != crate::MessageType::Quotes
-            || segments[0].component_str(1, 4) != Some(profile.release().as_str())
-            || segments
-                .iter()
-                .any(|s| s.tag == "RFF" && s.component_str(0, 0) == Some("AAV"))
-        {
+        if profile.message_type() != expected {
             return Err(invalid());
         }
-        let trailer = segments.last().ok_or_else(invalid)?;
-        if trailer
-            .component_str(0, 0)
-            .and_then(|n| n.parse::<usize>().ok())
-            != Some(segments.len())
-            || trailer.component_str(1, 0) != segments[0].component_str(0, 0)
-        {
-            return Err(invalid());
-        }
-        let one = |tag: &str, qualifier: &str, expected: &str| {
-            let mut matching = segments
-                .iter()
-                .filter(|s| s.tag == tag && s.component_str(0, 0) == Some(qualifier));
-            matching.next().and_then(|s| s.component_str(1, 0)) == Some(expected)
-                && matching.next().is_none()
+        let requester = match (pid, requester_role) {
+            (35001 | 15001, None | Some("MSB")) => Some("MSB"),
+            (35002 | 15002, None | Some("LF")) => Some("LF"),
+            (35004 | 35005 | 15004 | 15005, role @ Some("NB" | "LF")) => role,
+            (15004 | 15005, None) => None,
+            _ => return Err(invalid()),
         };
-        if !one("NAD", "MS", sender) || !one("NAD", "MR", receiver) || !one("LOC", "172", location)
-        {
-            return Err(invalid());
-        }
-        let document_id = segments
-            .iter()
-            .find(|s| s.tag == "BGM" && s.component_str(0, 0) == Some("Z29"))
-            .and_then(|s| s.component_str(1, 0))
-            .filter(|s| !s.is_empty())
-            .ok_or_else(invalid)?;
-        let roles =
-            crate::profile::PartnerContext::from_roles(Some("MSB".into()), Some("LF".into()));
-        let failures: Vec<_> = profile
-            .validate_with_partners(
-                &segments,
-                crate::Pruefidentifikator::new(15002).ok(),
-                &roles,
-                '.',
-            )
-            .into_iter()
-            .filter(crate::profile::validate::bars_sending)
-            .map(|finding| finding.message)
-            .collect();
-        if !failures.is_empty() {
-            return Err(crate::Error::Serialize(failures.join(", ")));
-        }
+        let requester = requester.map(str::to_owned);
+        let msb = Some("MSB".to_owned());
+        let roles = if expected == crate::MessageType::Reqote {
+            crate::profile::PartnerContext::from_roles(requester, msb)
+        } else {
+            crate::profile::PartnerContext::from_roles(msb, requester)
+        };
+        let msg = super::parse_profile_message(wire, profile, pid, &roles)?;
+        let document_id =
+            addressed_quotation_number(msg.segments(), sender, receiver, location, request)
+                .ok_or_else(invalid)?;
         Ok(Self {
             sender: sender.into(),
             receiver: receiver.into(),
             location: location.into(),
             document_id: document_id.into(),
+            backend_values: quotation_backend_values(msg.segments()),
+            pid,
+            request: request.map(str::to_owned),
             wire: wire.into(),
         })
     }
 
-    /// The named parties and `MaLo` must belong to the same election.
+    /// Whether the offer includes backend Typ-2 readings.
     #[must_use]
-    pub fn addresses(&self, msb: &str, lf: &str, malo: &str) -> bool {
-        self.sender == msb && self.receiver == lf && self.location == malo
+    pub fn backend_values(&self) -> bool {
+        self.backend_values
+    }
+
+    /// The validated Prüfidentifikator.
+    #[must_use]
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// The original REQOTE document in SG1 RFF+AAV.
+    #[must_use]
+    pub fn request(&self) -> Option<&str> {
+        self.request.as_deref()
+    }
+
+    /// Whether both parties and the location match the validated document.
+    #[must_use]
+    pub fn addresses(&self, sender: &str, receiver: &str, location: &str) -> bool {
+        self.sender == sender && self.receiver == receiver && self.location == location
     }
 
     /// BGM document identifier of the approved offer.
@@ -696,7 +732,15 @@ mod billing_offer_tests {
             )
             .unwrap();
         let parse = |s: &str| {
-            BillingOffer::parse(s, profile, "4012345000023", "9900357000004", "51238696012")
+            QuotationDocument::parse(
+                s,
+                profile,
+                15002,
+                ("4012345000023", "9900357000004"),
+                "51238696012",
+                None,
+                Some("LF"),
+            )
         };
         let offer = parse(WIRE).unwrap();
         assert_eq!(offer.document_id(), "OFFER1");
@@ -709,6 +753,9 @@ mod billing_offer_tests {
             WIRE.replace("1.3c", "1.3b"),
             WIRE.replace("NAD+MR+9900357000004", "NAD+MR+4012345000023"),
             WIRE.replace("RFF+Z13", "RFF+AAV:OTHER'RFF+Z13"),
+            WIRE.replace("LIN+1++", "RFF+AAV:LATE'LIN+1++")
+                .replace("UNT+16+", "UNT+17+"),
+            WIRE.replace("NAD+DP'LOC+172+51238696012'", "LOC+172+51238696012'NAD+DP'"),
             format!("{WIRE}{WIRE}"),
         ] {
             assert!(parse(&invalid).is_err());

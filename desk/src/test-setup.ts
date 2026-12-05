@@ -1,5 +1,8 @@
 import { configure } from "@testing-library/react";
 
+// The router restores scroll after navigation. jsdom has no layout viewport.
+window.scrollTo = () => {};
+
 // Route and query updates can span several turns on a shared CI runner.
 configure({ asyncUtilTimeout: 4000 });
 

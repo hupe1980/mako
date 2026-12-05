@@ -80,7 +80,7 @@ fn the_policy_and_the_code_name_the_same_actions() {
     let mut expected = used.clone();
     expected.insert("use-mcp".to_owned());
     // `read-policy` and `read-config` are checked by
-    // `mako_service::einrichtung::router`, the one handler that serves
+    // `mako_service::setup::router`, the one handler that serves
     // `GET /api/v1/policy` and `GET /admin/einrichtung` for every daemon.
     expected.insert("read-policy".to_owned());
     expected.insert("read-config".to_owned());

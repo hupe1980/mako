@@ -1,0 +1,36 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "record_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "malo_id": {
+      "type": "string"
+    },
+    "lf_mp_id": {
+      "type": "string"
+    },
+    "is_correction": {
+      "type": "boolean"
+    },
+    "schlussrechnung": {
+      "type": "boolean"
+    },
+    "rechnung": {
+      "$ref": "https://raw.githubusercontent.com/BO4E/BO4E-Schemas/v202607.1.0/src/bo4e_schemas/bo/Rechnung.json"
+    }
+  },
+  "required": [
+    "record_id",
+    "malo_id",
+    "lf_mp_id",
+    "is_correction",
+    "schlussrechnung",
+    "rechnung"
+  ],
+  "title": "InvoiceIssued",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.billing.rechnung.erstellt.json"
+}

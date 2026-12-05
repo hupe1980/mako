@@ -1,0 +1,73 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "tenant": {
+      "type": "string"
+    },
+    "stale_hours": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "undispatched_count": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "drafts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/OverdueDraft"
+      }
+    },
+    "action": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "tenant",
+    "stale_hours",
+    "undispatched_count",
+    "drafts",
+    "action"
+  ],
+  "title": "DispatchOverdue",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "OverdueDraft": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "draft_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "malo_id": {
+          "type": "string"
+        },
+        "rechnungsnummer": {
+          "type": "string"
+        },
+        "check_outcome": {
+          "type": "string"
+        },
+        "due_date": {
+          "type": "string",
+          "format": "date"
+        },
+        "zu_zahlen_eur": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "draft_id",
+        "malo_id",
+        "rechnungsnummer",
+        "check_outcome",
+        "due_date",
+        "zu_zahlen_eur"
+      ]
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.netzbilanz.invoic.dispatch-overdue.json"
+}

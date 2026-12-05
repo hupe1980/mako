@@ -502,15 +502,18 @@ pub async fn sweep_ersatzversorgung_timer(
     .fetch_all(&mut *tx)
     .await?;
 
-    for (phase, hits) in [("warning", &warned), ("expired", &expired)] {
+    for (phase, hits) in [
+        (ExpiryPhase::Warning, &warned),
+        (ExpiryPhase::Expired, &expired),
+    ] {
         for hit in hits {
             warn!(
                 malo_id = %hit.malo_id,
-                phase,
+                ?phase,
                 eog_seit = ?hit.eog_seit,
                 haushaltskunde = ?hit.haushaltskunde,
                 "processd EoG: §38 Abs. 4 EnWG 3-month maximum — {}",
-                if phase == "expired" {
+                if matches!(phase, ExpiryPhase::Expired) {
                     "Ersatzversorgung ended by law; Haushaltskunde → Grundversorgung \
                      (automatic, no market message); otherwise secure BK assignment \
                      or interrupt (operator action)"
@@ -532,28 +535,51 @@ pub async fn sweep_ersatzversorgung_timer(
 /// enqueued for; the worker delivering to `notify_webhook_url` drains it.
 pub const EOG_NOTIFY_TARGET: &str = "eog-notify";
 
-/// Enqueue a `de.mako.markt.versorgung.ersatz-auslaufend` CloudEvent for the
-/// configured notify webhook, on the sweep's transaction.
+#[derive(Clone, Copy, Debug, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum ExpiryPhase {
+    Warning,
+    Expired,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[schemars(extend("additionalProperties" = false))]
+pub(crate) struct ExpiryNotice<'a> {
+    tenant: &'a str,
+    malo_id: &'a str,
+    gv_mp_id: Option<&'a str>,
+    #[schemars(extend("format" = "date"))]
+    eog_seit: Option<String>,
+    haushaltskunde: Option<bool>,
+    phase: ExpiryPhase,
+    legal_basis: &'static str,
+}
+
+impl mako_service::cloudevent::EventPayload for ExpiryNotice<'_> {
+    const TYPE: &'static str = mako_events::markt::VERSORGUNG_ERSATZ_AUSLAUFEND;
+}
+
 async fn notify_ersatz_auslaufend(
     conn: &mut sqlx::PgConnection,
     tenant: &str,
     hit: &EogTimerHit,
-    phase: &str,
+    phase: ExpiryPhase,
 ) -> Result<(), sqlx::Error> {
-    let ce = mako_service::CloudEvent::new(
+    let notice = ExpiryNotice {
+        tenant,
+        malo_id: &hit.malo_id,
+        gv_mp_id: hit.gv_mp_id.as_deref(),
+        eog_seit: hit.eog_seit.map(|date| date.to_string()),
+        haushaltskunde: hit.haushaltskunde,
+        phase,
+        legal_basis: "§38 Abs. 4 S. 1 EnWG",
+    };
+    let ce = mako_service::CloudEvent::typed(
         mako_service::source("processd", tenant),
-        mako_events::markt::VERSORGUNG_ERSATZ_AUSLAUFEND,
         &hit.malo_id,
-        serde_json::json!({
-            "tenant":         tenant,
-            "malo_id":        hit.malo_id,
-            "gv_mp_id":       hit.gv_mp_id,
-            "eog_seit":       hit.eog_seit.map(|d| d.to_string()),
-            "haushaltskunde": hit.haushaltskunde,
-            "phase":          phase,
-            "legal_basis":    "§38 Abs. 4 S. 1 EnWG",
-        }),
-    );
+        &notice,
+    )
+    .map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
     mako_service::outbox::enqueue_to(conn, EOG_NOTIFY_TARGET, &ce).await
 }
 

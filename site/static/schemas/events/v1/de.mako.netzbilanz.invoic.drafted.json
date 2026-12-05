@@ -1,0 +1,89 @@
+{
+  "anyOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "draft_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "malo_id": {
+          "type": "string"
+        },
+        "rechnungsnummer": {
+          "type": "string"
+        },
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "check_outcome": {
+          "type": "string"
+        },
+        "brutto_eur": {
+          "type": "string"
+        },
+        "zu_zahlen_eur": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "draft_id",
+        "tenant",
+        "malo_id",
+        "rechnungsnummer",
+        "pid",
+        "check_outcome",
+        "brutto_eur",
+        "zu_zahlen_eur"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "draft_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "rechnungsart": {
+          "$ref": "#/$defs/Adjustment"
+        },
+        "original_draft_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "rechnungsnummer": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "draft_id",
+        "tenant",
+        "rechnungsart",
+        "original_draft_id",
+        "rechnungsnummer"
+      ]
+    }
+  ],
+  "title": "Drafted",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "Adjustment": {
+      "type": "string",
+      "enum": [
+        "STORNORECHNUNG",
+        "KORREKTURRECHNUNG"
+      ]
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.netzbilanz.invoic.drafted.json"
+}

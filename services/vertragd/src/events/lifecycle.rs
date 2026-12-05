@@ -21,6 +21,7 @@ pub struct KuendigungWiderrufen {
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Bestaetigung {
     pub erforderlich: bool,
     pub form: &'static str,
@@ -48,6 +49,7 @@ pub struct Gekuendigt {
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Kuendigung {
     #[schemars(with = "String", extend("format" = "uuid"))]
     pub vertrag_id: Uuid,
@@ -67,6 +69,7 @@ pub struct Kuendigung {
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Tarifwechsel {
     #[schemars(with = "String", extend("format" = "uuid"))]
     pub vertrag_id: Uuid,
@@ -84,6 +87,7 @@ pub struct Tarifwechsel {
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct PreisgarantieHinterlegt {
     #[schemars(with = "String", extend("format" = "uuid"))]
     pub vertrag_id: Uuid,
@@ -245,6 +249,7 @@ pub struct SupplyCreated<P = CreationDetail> {
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[schemars(extend("propertyNames" = serde_json::json!({"pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*$"}), "additionalProperties" = serde_json::json!({"type": "object"})))]
 struct ProductExtensions<P> {
     #[serde(rename = "de.mako")]
     detail: P,
@@ -253,6 +258,7 @@ struct ProductExtensions<P> {
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct CreationDetail {
     #[serde(rename = "type")]
     #[schemars(extend("const" = mako_events::vertrag::ERSTELLT))]
@@ -264,6 +270,7 @@ pub struct CreationDetail {
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub(super) struct EnergyLocation {
     pub(super) marktlokation: String,
 }
@@ -451,6 +458,7 @@ impl<P: LifecycleFact> mako_service::EventPayload for ProductTransition<P> {
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub(crate) struct ProductReason {
     pub(super) code: ReasonCode,
 }
@@ -537,6 +545,7 @@ pub struct EmergencySupplyStarted {
 }
 
 #[derive(serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 struct EmergencyReason {
     #[schemars(extend("const" = "ersatzversorgung"))]
     code: &'static str,
@@ -625,6 +634,7 @@ impl SupplyEnded {
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct AblaufAnkuendigung {
     #[schemars(with = "String", extend("format" = "uuid"))]
     pub vertrag_id: Uuid,
@@ -644,6 +654,7 @@ pub struct AblaufAnkuendigung {
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Bestellnachweis {
     #[schemars(with = "String", extend("format" = "uuid"))]
     pub id: Uuid,
@@ -685,6 +696,7 @@ pub struct BestellungAbgelehnt {
 }
 
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Widerrufsfrist {
     #[schemars(extend("format" = "date"))]
     pub beginn: Option<String>,
@@ -695,6 +707,8 @@ pub struct Widerrufsfrist {
 }
 
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+// The flattened profile fact adds its event type to this closed record.
+#[schemars(inline, deny_unknown_fields)]
 pub struct WiderrufEingegangen {
     #[schemars(with = "String", extend("format" = "uuid"))]
     pub bestellung_id: Uuid,
@@ -705,6 +719,7 @@ pub struct WiderrufEingegangen {
 }
 
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Widerruf {
     #[schemars(with = "String", extend("format" = "uuid"))]
     pub widerruf_id: Uuid,
@@ -721,6 +736,7 @@ pub struct Widerruf {
 }
 
 #[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct WiderrufTermine {
     #[schemars(extend("format" = "date"))]
     pub beginn: Option<String>,
@@ -736,6 +752,7 @@ pub struct TarifwechselGeplant(pub Tarifwechsel);
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
+#[schemars(deny_unknown_fields)]
 pub enum Sonderkuendigungsrecht {
     Gewaehrt {
         #[schemars(extend("const" = true))]
@@ -781,6 +798,7 @@ impl Bestaetigung {
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 #[serde(tag = "art", rename_all = "UPPERCASE")]
+#[schemars(deny_unknown_fields)]
 pub enum Verlaengerungsart {
     Unbefristet {
         kuendigungsfrist: &'static str,

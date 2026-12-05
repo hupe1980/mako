@@ -239,7 +239,12 @@ pub const MODULE_TABLE: &[ModuleRow] = &[
     //   (`GpkeModule::register_pids_with_roles`).
     ModuleRow {
         name: "gpke",
-        rollen: &[Rolle::LfStrom, Rolle::NbStrom, Rolle::MsbStrom],
+        rollen: &[
+            Rolle::LfStrom,
+            Rolle::NbStrom,
+            Rolle::MsbStrom,
+            Rolle::LfGas,
+        ],
         build: || Box::new(mako_gpke::GpkeModule),
     },
     // WimModule — Messstellenbetrieb in **beiden Sparten**: 55039/55042/
@@ -265,7 +270,7 @@ pub const MODULE_TABLE: &[ModuleRow] = &[
         rollen: &[Rolle::LfGas, Rolle::NbGas, Rolle::MsbGas, Rolle::MsbStrom],
         build: || Box::new(mako_geli_gas::GeliGasModule),
     },
-    // GaBiGasModule — INVOIC 31007/31008/31010 + REMADV 33001 +
+    // GaBiGasModule — INVOIC 31007/31008/31010 +
     //   COMDIS 29001 + MSCONS 13013 Allokationsliste. BKV/MGV interactions
     //   are GNB-side (BK7-24-01-008); the Lieferant Gas receives the 13013
     //   (NB an LF) and registers that alone.
@@ -348,7 +353,14 @@ pub fn modules_for(rollen: &BTreeSet<Rolle>) -> Vec<Box<dyn mako_engine::builder
         .iter()
         .filter(|row| row.rollen.iter().any(|r| rollen.contains(r)))
         .map(|row| {
-            if row.name == "geli-gas"
+            if row.name == "gpke"
+                && ![Rolle::LfStrom, Rolle::NbStrom, Rolle::MsbStrom]
+                    .iter()
+                    .any(|r| rollen.contains(r))
+            {
+                Box::new(mako_gpke::allokationsliste::GasSupplierReplies)
+                    as Box<dyn mako_engine::builder::EngineModule>
+            } else if row.name == "geli-gas"
                 && ![Rolle::LfGas, Rolle::NbGas, Rolle::MsbGas]
                     .iter()
                     .any(|r| rollen.contains(r))
@@ -433,7 +445,7 @@ pub(crate) fn build_engine(
 /// here: a hand-written table of workflow names drifts, and a registry absent
 /// from it is never checked at all.
 pub(crate) fn adapter_befunde() -> Vec<mako_service::Befund> {
-    use mako_service::befund::{Befund, Bereich};
+    use mako_service::findings::{Befund, Bereich};
     let known = adapters::known_fvs();
     if known.is_empty() {
         return vec![
@@ -1084,12 +1096,9 @@ mod tests {
     /// it is hand-maintained, so it can name a workflow whose arm was never
     /// written. Such a message reaches `dispatch_inner`, falls through the
     /// family match to `unknown_workflow_skip`, and is dropped while the
-    /// startup log claims full coverage. Four DVGW workflows were in exactly
-    /// that state.
+    /// startup log claims full coverage.
     ///
-    /// The arms are read out of the per-family submodule sources rather than
-    /// listed again here: a second hand-maintained list is the defect this
-    /// test exists to prevent.
+    /// Read the central and per-family match arms to check the advertised names.
     #[test]
     fn every_certified_workflow_has_a_dispatch_arm() {
         use ingest_dispatcher::EdifactIngestDispatcher;
@@ -1132,6 +1141,10 @@ mod tests {
         // renamed constant changes the value and the assertion below catches it.
         const CONSTANT_ARMS: &[(&str, &str)] = &[
             (
+                "mako_redispatch::aktivierung::WORKFLOW_NAME",
+                mako_redispatch::aktivierung::WORKFLOW_NAME,
+            ),
+            (
                 "EmobAnmeldungWorkflow::WORKFLOW_NAME",
                 mako_emob::EmobAnmeldungWorkflow::WORKFLOW_NAME,
             ),
@@ -1166,7 +1179,11 @@ mod tests {
         ];
 
         let mut arms: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        for (_, src) in SOURCES {
+        let (_, central) = include_str!("../orchestrator/ingest_dispatcher/mod.rs")
+            .split_once("        match workflow_name {")
+            .expect("dispatch_inner matches the workflow name");
+        let (central_arms, _) = central.split_once("\n        }").expect("end of the match");
+        for src in SOURCES.iter().map(|(_, src)| *src).chain([central_arms]) {
             for line in src.lines() {
                 let trimmed = line.trim();
                 if !trimmed.contains("=>") {

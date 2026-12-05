@@ -258,18 +258,23 @@ pub fn monatliche_exposition(verstoesse: &[Pflichtverstoss], leistung_kw: Decima
 }
 
 /// What one month adds to the § 52 claim, and how it is met.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Sect52Monat {
     /// The running claim the month's receipt states.
+    #[schemars(with = "String", extend("format" = "decimal"))]
     pub anspruch_kumuliert_eur: Decimal,
     /// What this month adds to the last settled month's running claim. Negative
     /// where Abs. 3 Satz 1 Nr. 1 reduces the claim „zurück bis zum Beginn": the
     /// difference is owed back to the operator.
+    #[schemars(with = "String", extend("format" = "decimal"))]
     pub monat_eur: Decimal,
     /// Set off against the month's § 19 Abs. 1 claim (Abs. 6 Satz 2).
+    #[schemars(with = "String", extend("format" = "decimal"))]
     pub aufgerechnet_eur: Decimal,
     /// Owed by the operator apart from the payout, due on the 15th of the
     /// following month (Abs. 6 Satz 1).
+    #[schemars(with = "String", extend("format" = "decimal"))]
     pub rest_eur: Decimal,
 }
 

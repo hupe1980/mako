@@ -1,0 +1,36 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "reason": {
+      "type": "string"
+    },
+    "undelivered_message_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "undelivered_message_type": {
+      "type": "string"
+    },
+    "recipient": {
+      "type": "string"
+    },
+    "pid": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "reason",
+    "undelivered_message_id",
+    "undelivered_message_type",
+    "recipient"
+  ],
+  "title": "ProcessFailed",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.engine.process.failed.json"
+}

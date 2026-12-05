@@ -26,8 +26,8 @@ fn config(extra: serde_json::Value) -> Config {
 /// the other tests' subject.
 fn lf_befunde(
     cfg: &Config,
-) -> Result<Vec<mako_service::Befund>, mako_service::befund::Verweigerung> {
-    mako_service::befund::als_ergebnis(cfg.lf.validate())
+) -> Result<Vec<mako_service::Befund>, mako_service::findings::Verweigerung> {
+    mako_service::findings::als_ergebnis(cfg.lf.validate())
 }
 
 fn oidc() -> serde_json::Value {
@@ -164,7 +164,7 @@ fn startup_refuses_an_ambiguous_bilanzkreis_table() {
 #[test]
 fn a_config_with_two_defects_reports_both() {
     use mako_service::Daemon as _;
-    use mako_service::befund::Bereich;
+    use mako_service::findings::Bereich;
     let row = serde_json::json!({ "sparte": "gas", "standard": ["BK1"] });
     let cfg = config(serde_json::json!({
         "webhook": { "inbound_secret": "s3cret" },

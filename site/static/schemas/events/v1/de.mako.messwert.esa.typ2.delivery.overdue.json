@@ -1,0 +1,52 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "malo_id": {
+      "type": "string"
+    },
+    "obis_code": {
+      "type": "string"
+    },
+    "bestellung_ref": {
+      "type": "string"
+    },
+    "last_interval_end": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "hours_silent": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "interval_count": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "window_from": {
+      "type": "string"
+    },
+    "legal_basis": {
+      "type": "string"
+    },
+    "recommended_action": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "malo_id",
+    "obis_code",
+    "bestellung_ref",
+    "last_interval_end",
+    "hours_silent",
+    "interval_count",
+    "window_from",
+    "legal_basis",
+    "recommended_action"
+  ],
+  "title": "EsaDeliveryOverdue",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.messwert.esa.typ2.delivery.overdue.json"
+}

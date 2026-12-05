@@ -7,11 +7,9 @@ weight = 28
 Netzbetreiber, on port **`:9180`**.
 
 It registers feed-in plants under every EEG (2000–2023) and CHP plants under the
-KWKG, settles them monthly under **12 settlement models** on the ten formula
-schemes of
+KWKG and settles them monthly using
 [`eeg-billing`](https://github.com/hupe1980/mako/tree/main/crates/eeg-billing)
-(pure, `Decimal` only, no I/O), and issues the § 14 UStG Gutschrift each payment
-rests on.
+for electricity purchases and market support.
 
 **Einspeisevergütung** is the fixed tariff the NB pays for fed-in electricity;
 in **Direktvermarktung** the operator sells on the market and the NB pays a
@@ -442,7 +440,7 @@ mandatory.
 
 | Field | Meaning |
 |---|---|
-| `ust_status` | `KLEINUNTERNEHMER` (§ 19 UStG → 0 %, EN 16931 category `E`) or `REGELBESTEUERUNG` (19 %, `S`; default) |
+| `ust_status` | `KLEINUNTERNEHMER` (§ 19 UStG, category `E`), `REGELBESTEUERUNG` (19 %, `S`), `REVERSE_CHARGE` or `UNDECLARED` (default) |
 | `bank_iban` / `bank_bic` / `zahlungsempfaenger` | Payout account, forwarded in the settlement event for accountingd's pain.001 |
 | `zahlungsempfaenger_anschrift` | The payee's postal address, the pain.001's `Cdtr/PstlAdr`: `town`, `country` (ISO 3166-1 alpha-2), `street`, `building_number`, `post_code`, `country_subdivision`. Given, town and country are required and the address replaces the stored one whole; omitted keeps it |
 | `mastr_akteur_id` | MaStR Marktakteursnummer (`SEE…`/`ABR…`) |
@@ -474,8 +472,9 @@ refused `422 incomplete_postal_address`, with a country that is not an ISO
 3166-1 alpha-2 country `422 invalid_country_code`. The country is stored
 upper-cased and blank parts as absent.
 
-An unknown `ust_status` aborts the settlement. § 12 Abs. 3 UStG (0 % on PV
-hardware) is not a feed-in category.
+An undeclared status or a request for reverse charge holds the electricity purchase
+until the required tax evidence is verified. The statutory hardware rate (§ 12 Abs. 3 UStG)
+applies to supplies of PV systems.
 
 ---
 
@@ -1022,15 +1021,26 @@ block past its Förderdauer is allocated and then dropped.
 
 ## § 14 UStG Gutschrift
 
-EEG feed-in is settled by **Gutschrift** (§ 14 Abs. 2 Satz 2 UStG). For every
-billable settlement `run_settlement` builds one (`settlement_to_gutschrift`, VAT
-from `einspeiser.ust_status`), stores it as a BO4E `rubo4e::current::Rechnung`
-in `settlement_receipts.rechnung_json` with `gutschrift_nummer`
-(`GS-EEG-<tr>-<year>-<month>`), and passes it through the BO4E outbound gate
-first.
+For an electricity purchase, the Netzbetreiber issues a BO4E Gutschrift
+using the plant operator’s declared VAT status. The native receipt carries its
+number, VAT and gross payable. A pure Marktprämie is a grant outside VAT and
+carries category `O` without a tax invoice. [BMF UStAE, section 2.5(4), (5), (18), pp. 51–55](https://www.bundesfinanzministerium.de/Content/DE/Downloads/BMF_Schreiben/Steuerarten/Umsatzsteuer/Umsatzsteuer-Anwendungserlass/Umsatzsteuer-Anwendungserlass-aktuell.pdf?__blob=publicationFile)
 
-One that fails the gate is dropped with a warning and the settlement is stored
-without a document. Non-billable statuses issue none.
+An undeclared purchase VAT status holds payment. `REVERSE_CHARGE` requires
+verified reseller evidence for the operator and purchaser. For combined charges
+or a purchaser requiring verification, einsd preserves the
+calculated entitlement and shows the payout hold in the result and receipt
+history. A missing or inconsistent purchase document also holds payment.
+
+The settlement history exposes the signed net entitlement in `rated_charges`
+(`rated-charge@1`). A credit is negative. A correction under the same VAT
+treatment states the difference. A change of VAT treatment reverses the open
+amount under its original treatment and records a new line. An unchanged
+entitlement adds no line. Each plant and month retains its payee and supply point.
+
+Accountingd pays the native settlement receipt and applies any § 52 setoff.
+The rated lines contain the MaLo, service period and rating evidence digest.
+They carry no bank details or payout instruction.
 
 ---
 
@@ -1049,9 +1059,9 @@ whose pain.002 status is `ACSC`, recorded Aufrechnungen, and the operators'
 Rückzahlungen as negative amounts — § 13 Abs. 1 Satz 1 Nr. 1 EnFG reimburses
 the payments „abzüglich der Rückzahlungen nach § 26 Absatz 1 Satz 3" EEG 2023,
 under which „zu hohe … Abschläge" are refunded). A settled receipt
-with no such payment contributes nothing; the receipt only says which head a
-payment belongs to. The cents a plant was paid in the month must equal one of
-its decided receipts (`calculated`, `foerderung_beendet`, `sanctioned`,
+with no such payment contributes nothing. Receipts identify the statutory head
+and the document VAT to exclude. The cents paid must match the gross of one of
+the plant’s decided receipts (`calculated`, `foerderung_beendet`, `sanctioned`,
 `kein_anspruch`, `jahreskontingent_erschoepft`) rounded kaufmännisch to the
 cent; any other amount is refused with the plant, the cents and the receipts.
 

@@ -22,7 +22,7 @@
 //! newtype provides overflow-safe EUR arithmetic. No `f32`/`f64` appears anywhere
 //! in settlement calculations.
 
-use crate::rounding::RoundMoney;
+use billing::Rounding::HalfAwayFromZero;
 use rust_decimal::Decimal;
 
 // ── Sparte ────────────────────────────────────────────────────────────────────
@@ -918,7 +918,7 @@ impl BillingPositionKind {
 /// Carries raw numbers for the service layer to map into the required format
 /// (BO4E `Rechnungsposition`, EN16931 UBL, etc.).
 ///
-/// Invariant: `net_eur == (quantity × unit_price_eur).round_kfm(2)` — one
+/// Invariant: `net_eur` is quantity × unit price rounded to cents — one
 /// kaufmännische rounding to the cent, the precision INVOIC `MOA+203` admits.
 /// The pricing formula behind a spot-linked Netzentgelt position.
 ///
@@ -1914,11 +1914,7 @@ impl SettlementResult {
     /// Should equal `total_eur`. A mismatch indicates a calculation bug.
     #[must_use]
     pub fn recomputed_total(&self) -> Decimal {
-        self.positions
-            .iter()
-            .map(|p| p.net_eur)
-            .sum::<Decimal>()
-            .round_kfm(2)
+        HalfAwayFromZero.round(self.positions.iter().map(|p| p.net_eur).sum::<Decimal>(), 2)
     }
 }
 

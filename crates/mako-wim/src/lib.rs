@@ -175,6 +175,19 @@ pub use preisanfrage::{
     PreisanfrageState, QUOTES_PIDS, REQOTE_PIDS, WORKFLOW_NAME as PREISANFRAGE_WORKFLOW_NAME,
     WimPreisanfrageWorkflow, antwort_frist_werktage as preisanfrage_antwort_frist_werktage,
 };
+
+/// The MSB workflow that receives a REQOTE price or values request.
+#[must_use]
+pub fn request_workflow(pid: u32) -> Option<&'static str> {
+    if pid == wertebestellung::ANFRAGE_PID.as_u32() {
+        Some(wertebestellung::WORKFLOW_NAME)
+    } else {
+        REQOTE_PIDS
+            .contains(&pid)
+            .then_some(preisanfrage::WORKFLOW_NAME)
+    }
+}
+
 pub use preisliste::{
     PRICAT_PIDS, PreislisteCommand, PreislisteData, PreislisteEvent, PreislisteState,
     WORKFLOW_NAME as PREISLISTE_WORKFLOW_NAME, WimPreislisteWorkflow,
@@ -330,17 +343,16 @@ impl mako_engine::builder::EngineModule for WimModule {
             router.register(antwort_pid, "wim-device-change");
         }
 
-        // ORDERS 17002 → ORDRSP 19003/19004 — Weiterverpflichtung des MSB
-        // (WiM Teil 1 Kap. 2.4.2 Nr. 5/6, `E_0203`).
-        //
-        // Only the inbound leg is registered. 19003/19004 are *our* answer,
-        // rendered from the outbox — the NB-side receiver (mako sending 17002
-        // and awaiting the MSBA's ORDRSP) is not implemented, and registering
-        // an outbound-only PID would claim a dispatch arm that can never fire.
-        router.register(
-            weiterverpflichtung::AUFTRAG_PID,
-            weiterverpflichtung::WORKFLOW_NAME,
-        );
+        // ORDERS AHB 1.1b ch. 4.11, pp. 81–82. 17002 addresses the outgoing MSB.
+        if roles.is_all()
+            || roles.contains(mako_engine::marktrolle::Marktrolle::Msb)
+            || roles.contains(mako_engine::marktrolle::Marktrolle::Amsb)
+        {
+            router.register(
+                weiterverpflichtung::AUFTRAG_PID,
+                weiterverpflichtung::WORKFLOW_NAME,
+            );
+        }
 
         // ORDERS 17001/17009 — Geräteübernahme Bestellung and Anzeige
         // Gerätewechselabsicht.
@@ -382,6 +394,14 @@ impl mako_engine::builder::EngineModule for WimModule {
             .chain(preisanfrage::QUOTES_PIDS)
         {
             router.register(pid, "wim-preisanfrage");
+        }
+
+        // IFTSTA AHB 2.1 ch. 6.8 pp. 36–38. NAD+MR resolves the workflow on mixed deployments.
+        use mako_engine::marktrolle::Marktrolle;
+        if roles.is_all() || roles.contains(Marktrolle::Nb) || roles.contains(Marktrolle::Lf) {
+            router.register(21_033, preisanfrage::WORKFLOW_NAME);
+        } else if roles.contains(Marktrolle::Esa) {
+            router.register(21_033, esa_wertebestellung::WORKFLOW_NAME);
         }
 
         // PRICAT 27001–27003 (Preisliste).
@@ -495,17 +515,7 @@ impl mako_engine::builder::EngineModule for WimModule {
             router.register(pid, "wim-invoic");
         }
 
-        // COMDIS 29001 — inbound Ablehnung REMADV (invoicer rejects payer's REMADV).
-        //
-        // Shared PID with GPKE billing. The router dispatches to the correct
-        // workflow instance via conversation ID correlation.
-        //
-        // Source: COMDIS AHB 1.0, WiM Strom Teil 1 (BK6-24-174 Anlage 2a).
-        //
-        // Sparte-qualified for the same reason GPKE is: 29001 is also a GaBi Gas
-        // PID, and only the recipient's Sparte separates the two families. Which
-        // of the two **Strom** billing workflows a cold 29001 reaches is decided
-        // by conversation-ID correlation, as it is today.
+        // An addressed invoice selects its payer workflow (COMDIS AHB 1.0h ch. 9, p. 6).
         router.register(invoic::WIM_COMDIS_ABLEHNUNG_PID.as_u32(), "wim-invoic");
         router.register_with_sparte(
             invoic::WIM_COMDIS_ABLEHNUNG_PID.as_u32(),
@@ -536,6 +546,11 @@ impl mako_engine::builder::EngineModule for WimModule {
         // Kap. 3.5.2 Nr. 1–4, S. 61–64; IFTSTA AHB 2.1 Kap. 6.7, S. 31–34).
         for &pid in ersteinbau::ERSTEINBAU_PIDS {
             router.register(pid, ersteinbau::WORKFLOW_NAME);
+        }
+
+        // A wMSB reports its failed Ersteinbau to the gMSB (WiM Teil 1 ch. 3.5.2 no. 6, p. 63).
+        if roles.contains(Marktrolle::Msb) {
+            router.register(ersteinbau::SCHEITERN_PID, ersteinbau::WORKFLOW_NAME);
         }
 
         // `wim-steuerungsauftrag` is intentionally NOT registered here.

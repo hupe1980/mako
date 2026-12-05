@@ -146,9 +146,7 @@ pub struct ClearinglisteData {
     pub receiver: MarktpartnerCode,
     /// Billing period this clearing list covers (e.g. `"2025-09"`).
     ///
-    /// Extracted from the DTM segment with date qualifier `137`
-    /// (document date / Erstellungsdatum) or derived from the UNB header date.
-    /// May be empty if the period cannot be extracted from the UTILMD payload.
+    /// Header DTM+157 on a list issued for a balancing month.
     pub billing_period: BillingPeriod,
     /// EDIFACT document date (`YYYYMMDD`).
     pub document_date: String,

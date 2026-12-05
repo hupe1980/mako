@@ -22,9 +22,8 @@
 //! | Bestätigung / Ablehnung Kündigung (LFA → LFN) | 44017–44018 |
 //! | Bestandsliste / Änderungsmeldung | 44019–44021 |
 //!
-//! Stornierung splits by role. The LF side sends 44022 (ERP-initiated) and
-//! receives 44023 / 44024 into `geli-gas-stornierung-lf`; a `Nb`-only deployment
-//! takes all three into `geli-gas-stornierung` instead.
+//! The LF sends 44022 and receives 44023/44024 on its original request. The
+//! addressed GNB or Altlieferant decides 44022 on its copy of that request.
 //!
 //! ## Architecture
 //!
@@ -155,6 +154,7 @@ pub mod sperrung_msb;
 pub mod sperrung_nb;
 pub mod stammdatenaenderung;
 pub mod stornierung;
+pub mod withdrawal;
 pub mod zuordnungsmeldung;
 
 pub use stammdatenaenderung::{
@@ -183,12 +183,7 @@ pub use lf_anmeldung::{
     GeliGasLfAnmeldungData, GeliGasLfAnmeldungEvent, GeliGasLfAnmeldungState,
     GeliGasLfAnmeldungWorkflow, WORKFLOW_NAME as LF_ANMELDUNG_WORKFLOW_NAME,
 };
-pub use lf_stornierung::{
-    ANFRAGE_PID_LF as STORNIERUNG_ANFRAGE_PID_LF, ANTWORT_PIDS_LF as STORNIERUNG_ANTWORT_PIDS_LF,
-    GNB_RESPONSE_WINDOW_LABEL as STORNIERUNG_LF_RESPONSE_WINDOW_LABEL,
-    GeliGasLfStornierungWorkflow, LfStornierungCommand, LfStornierungData, LfStornierungEvent,
-    LfStornierungState, WORKFLOW_NAME as STORNIERUNG_LF_WORKFLOW_NAME,
-};
+pub use lf_stornierung::ANTWORT_PIDS_LF as STORNIERUNG_ANTWORT_PIDS_LF;
 pub use lieferbeginn::{
     ANFRAGE_PIDS as LIEFERBEGINN_ANFRAGE_PIDS, ANTWORT_PIDS as LIEFERBEGINN_ANTWORT_PIDS,
     AbmeldungsanfrageStand, GNB_ANTWORT_PIDS, GasProcessVariant, GasSupplierChangeCommand,
@@ -249,22 +244,9 @@ pub use zuordnungsmeldung::{
 ///   44014/44015 — only when the deployment holds the `Nb` role
 /// - PID 31011 → `"geli-gas-sperrprozesse-invoic"`
 ///   (`GeliGasSperrprozesseInvoicWorkflow`, Rechnung sonstige Leistung AWH, VNB → LFN/LFA)
-/// - PIDs 44022–44024 → `"geli-gas-stornierung"` when `Nb`-only deployment
-///   (`GeliGasStornierungWorkflow`; GNB receives Anfrage, sends Bestätigung/Ablehnung)
-/// - PIDs 44023–44024 → `"geli-gas-stornierung-lf"` when `Lf`-only deployment (no `Msb`/`Nmsb`)
-///   (`GeliGasLfStornierungWorkflow`; LF receives GNB response to outbound 44022)
-///
-/// ## Stornierung PIDs 44022–44024 — multi-domain routing
-///
-/// PIDs 44022–44024 are multi-domain (GeLi Gas 2.0 + WiM Gas per BDEW PID 3.3/4.0 xlsx).
-/// Routing is role-conditional via `register_pids_with_roles`:
-///
-/// | Role | Registered PIDs | Workflow |
-/// |---|---|---|
-/// | `Nb`-only | 44022, 44023, 44024 | `geli-gas-stornierung` (GNB-side) |
-/// | `Lf`-only (no `Msb`/`Nmsb`) | 44023, 44024 (inbound responses) | `geli-gas-stornierung-lf` (LF-side) |
-/// | `Nb + Lf` | 44022 → GNB-side; 44023/44024 → LF-side | both workflows |
-/// | `Msb`/`Nmsb` alone | nothing — neither side of the exchange | — |
+/// - PID 44022 → `geli-gas-stornierung` on deployments holding `Nb` or `Lf`.
+/// - PIDs 44023/44024 → the original supplier request in `geli-gas-lf-anmeldung`
+///   on deployments holding `Lf` (UTILMD AHB Gas 1.2 ch. 5.2, pp. 25–28).
 pub struct GeliGasModule;
 
 impl GeliGasModule {
@@ -326,6 +308,13 @@ impl GeliGasModule {
         for &pid in mscons::MSCONS_PIDS {
             router.register(pid, mscons::WORKFLOW_NAME);
         }
+
+        router.register(19102, mscons::WORKFLOW_NAME);
+        router.register_with_sparte(
+            19102,
+            mako_engine::types::Sparte::Gas,
+            mscons::WORKFLOW_NAME,
+        );
 
         // Gas Datenabruf — LF/MSB Gas requests Gas-specific metered values.
         //
@@ -411,6 +400,16 @@ impl GeliGasModule {
             invoic::SPERRPROZESSE_INVOIC_PID.as_u32(),
             invoic::WORKFLOW_NAME,
         );
+        // PID overview 4.0, p. 30, row 12760: the LF receives the issuer's notice for 31011.
+        router.register(
+            mako_invoic::COMDIS_ABLEHNUNG_PID.as_u32(),
+            invoic::WORKFLOW_NAME,
+        );
+        router.register_with_sparte(
+            mako_invoic::COMDIS_ABLEHNUNG_PID.as_u32(),
+            mako_engine::types::Sparte::Gas,
+            invoic::WORKFLOW_NAME,
+        );
     }
 }
 
@@ -431,15 +430,9 @@ impl mako_engine::builder::EngineModule for GeliGasModule {
             WorkflowDriver::of::<lf_anmeldung::GeliGasLfAnmeldungWorkflow>(
                 lf_anmeldung::WORKFLOW_NAME,
             ),
-            // GNB-side: receives 44022 from LFN/LFA, sends 44023/44024 response.
-            // Registered when Nb-only (no Msb/Nmsb). For all() and gMSB, `WimModule` owns these.
+            // Keep an unmatched 44022 available for a documented refusal.
             WorkflowDriver::of::<stornierung::GeliGasStornierungWorkflow>(
                 stornierung::WORKFLOW_NAME,
-            ),
-            // LF-side: LFN/LFA sends 44022 outbound, receives 44023/44024 inbound.
-            // Registered when Lf-only (no Msb/Nmsb). Outbound 44022 is ERP-initiated.
-            WorkflowDriver::of::<lf_stornierung::GeliGasLfStornierungWorkflow>(
-                lf_stornierung::WORKFLOW_NAME,
             ),
             WorkflowDriver::of::<mscons::GeliGasMsconsWorkflow>(mscons::WORKFLOW_NAME),
             WorkflowDriver::of::<datenabruf::GeliGasDatenabrufWorkflow>(datenabruf::WORKFLOW_NAME),
@@ -549,39 +542,7 @@ impl mako_engine::builder::EngineModule for GeliGasModule {
 
         // Register all unconditional GeLi Gas PIDs first.
         Self::register_core(router);
-        // PIDs 44022–44024: Stornierung — GeLi Gas context (LFN/LFA cancels supply change).
-        //
-        // Routing decision:
-        // PIDs 44022–44024: Stornierung — role-conditional routing.
-        //
-        // See GeliGasModule doc-comment for the full routing table.
-        //
-        // GNB-side (`Nb`-only, no `Msb`/`Nmsb`):
-        //   Register all three PIDs so the GNB correlates inbound 44022 and can route
-        //   44023/44024 outbound responses back via process ID.
-        //
-        // LF-side (`Lf` set, no `Msb`/`Nmsb`):
-        //   Register only 44023/44024 (inbound GNB responses). PID 44022 is ERP-initiated
-        //   outbound and does not need PID-router registration.
-        //   Combined Nb+Lf deployments work without conflict: different PIDs, different workflows.
-        //
-        // The Stornierung workflow itself is Use-Case-agnostic: it resolves the
-        // Ursprungsprozess from `RFF+ACW`, so one owner serves the GeLi Gas
-        // Lieferbeginn/-ende *and* the WiM Gas MSB-Wechsel.
-
-        // 44022 is inbound wherever this deployment can be the *recipient* of a
-        // Stornierungsanfrage, which is every NB: GeLi Gas and WiM Gas both send
-        // it to the same party („Beteiligte wie bei der Ursprungsnachricht",
-        // PID-Übersicht 4.0 rows 37030/39000). The `Msb` role adds nothing —
-        // §41 MsbG puts the gMSB inside the NB's own legal entity in most grids,
-        // and a combined GNB/gMSB receives the Anfrage exactly once.
-        let has_nb = roles.is_all() || roles.contains(Marktrolle::Nb);
-        // LF role (lf-only OR integrated): register LFN-side response PIDs.
-        // On integrated deployments, the LF *receives* 44002/44003 and 44005/44006 from GNB;
-        // the NB only ever *sends* them, so routing to lf-anmeldung is correct.
-        let has_lf_role = roles.contains(Marktrolle::Lf) || roles.is_all();
-        // LF stornierung: the LF side receives 44023/44024 as answers to a 44022
-        // it sent. Disjoint from the NB side's 44022, so no exclusion is needed.
+        let has_nb = roles.contains(Marktrolle::Nb);
         let has_lf = roles.contains(Marktrolle::Lf);
 
         if has_nb {
@@ -593,15 +554,16 @@ impl mako_engine::builder::EngineModule for GeliGasModule {
             for &pid in lieferbeginn::GNB_ANTWORT_PIDS {
                 router.register(pid, lieferbeginn::WORKFLOW_NAME);
             }
-            // Only 44022 is inbound on the GNB side — 44023/44024 are outbound responses
-            // dispatched via the outbox and do not need PID-router registration.
+        }
+        // The supplier can be the recipient of a cancelled Kündigung.
+        if has_nb || has_lf {
             router.register_with_module(
                 stornierung::ANFRAGE_PID.as_u32(),
                 stornierung::WORKFLOW_NAME,
                 "geli-gas",
             );
         }
-        if has_lf_role {
+        if has_lf {
             // LF (or integrated): 44002/44003 and 44005/44006 are the GNB's
             // confirmations/rejections of an outbound 44001/44004 this LF sent.
             // Route them to the LFN-side workflow, overriding the unconditional
@@ -611,10 +573,8 @@ impl mako_engine::builder::EngineModule for GeliGasModule {
                 // receives these PIDs inbound, so this override is safe.
                 router.register(pid, lf_anmeldung::WORKFLOW_NAME);
             }
-        }
-        if has_lf {
             for &pid in lf_stornierung::ANTWORT_PIDS_LF {
-                router.register_with_module(pid, lf_stornierung::WORKFLOW_NAME, "geli-gas");
+                router.register_with_module(pid, lf_anmeldung::WORKFLOW_NAME, "geli-gas");
             }
         }
     }

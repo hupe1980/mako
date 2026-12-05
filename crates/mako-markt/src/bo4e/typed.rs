@@ -66,6 +66,29 @@ pub const REJECTION_SENTINEL: &str = "\u{1}bo4e-rejection\u{1}";
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bo4e<T>(T);
 
+// A published native event embeds the document under the same BO4E release its gate reads.
+#[cfg(feature = "json-schema")]
+macro_rules! document_schema {
+    ($name:ident) => {
+        impl schemars::JsonSchema for Bo4e<rubo4e::current::$name> {
+            fn inline_schema() -> bool { true }
+            fn schema_name() -> std::borrow::Cow<'static, str> { stringify!($name).into() }
+            fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                let reference = format!(
+                    "https://raw.githubusercontent.com/BO4E/BO4E-Schemas/v{}/src/bo4e_schemas/bo/{}.json",
+                    rubo4e::current::$name::SCHEMA_VERSION, stringify!($name)
+                );
+                schemars::json_schema!({"$ref": reference})
+            }
+        }
+    };
+}
+
+#[cfg(feature = "json-schema")]
+document_schema!(Rechnung);
+#[cfg(feature = "json-schema")]
+document_schema!(Angebot);
+
 impl<T> Bo4e<T> {
     /// The typed BO, borrowed.
     pub const fn get(&self) -> &T {

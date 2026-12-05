@@ -4,8 +4,8 @@
 
 The INVOIC settle/dispute state machine of German market communication, written
 once and shared by every billing family. An invoice is issued; the recipient
-settles or disputes it with a REMADV; the issuer may refuse that REMADV with a
-COMDIS. GPKE, WiM, GaBi Gas and GeLi Gas each register a family here instead of
+settles or disputes it with a REMADV. A COMDIS 29001 identifies a previously
+disputed invoice by issuer, payer and document number (COMDIS AHB 1.0h, pp. 7–8). GPKE, WiM, GaBi Gas and GeLi Gas each register a family here instead of
 implementing the process; the checks an inbound invoice runs are
 [`invoic-checker`](https://crates.io/crates/invoic-checker)'s.
 
@@ -34,7 +34,7 @@ impl InvoicFamily for GpkeAbrechnung {
     const DEADLINE_LABEL: &'static str = ABRECHNUNG_WINDOW_LABEL;
     const INVOIC_PIDS: &'static [u32] = GPKE_INVOIC_PIDS;
     const SENDS_INVOIC: bool = true;   // this deployment issues invoices
-    const ANSWERS_COMDIS: bool = true; // the family exchanges COMDIS 29001
+    const CORRECTNESS_INVOICE_PIDS: &'static [u32] = &[31001, 31002];
 }
 
 pub type GpkeAbrechnungWorkflow = InvoicWorkflow<GpkeAbrechnung>;
@@ -42,12 +42,12 @@ pub type GpkeAbrechnungWorkflow = InvoicWorkflow<GpkeAbrechnung>;
 
 ## What it covers
 
-| Family | Crate | PIDs | Issuer | COMDIS |
+| Family | Crate | PIDs | Issuer | Originals accepting an inbound COMDIS 29001 |
 |---|---|---|---|---|
-| `GpkeAbrechnung` | `mako-gpke` | 31001, 31002, 31005, 31006 | ✅ | ✅ |
-| `WimInvoic` | `mako-wim` | 31003, 31004, 31009 | ✅ | ✅ |
-| `GaBiGasInvoic` | `mako-gabi-gas` | 31007, 31008, 31010 | — | ✅ |
-| `GeliGasSperrprozesseInvoic` | `mako-geli-gas` | 31011 | ✅ | — |
+| `GpkeAbrechnung` | `mako-gpke` | 31001, 31002, 31005, 31006 | ✅ | 31001, 31002 |
+| `WimInvoic` | `mako-wim` | 31003, 31004, 31009 | ✅ | 31009 |
+| `GaBiGasInvoic` | `mako-gabi-gas` | 31007, 31008, 31010 | — | — |
+| `GeliGasSperrprozesseInvoic` | `mako-geli-gas` | 31011 | ✅ | 31011 |
 
 ```text
 ── Recipient (payer) ────────────────────────────────────────────────
@@ -62,7 +62,7 @@ InvoicSent ──ReceiveRemadv 33001──► PaymentConfirmed
            ╰─ReceiveRemadv 33002/3/4──► PaymentDisputed
 
 ── Payer, after its REMADV was refused ──────────────────────────────
-any settled/sent state ──ReceiveComdis 29001──► ComdisRejected
+Disputed ──ReceiveComdis 29001──► ComdisRejected
 
 InvoicReceived / ValidationPassed ──settlement window lapses──► FristAbgelaufen
 ```
@@ -81,9 +81,11 @@ InvoicReceived / ValidationPassed ──settlement window lapses──► FristA
 
 ## Sources
 
+The PID overview 4.0 identifies the original invoice types in rows 12760, 21530, 21650, 23630, 23740, 31260, 32600, 36240, 36350 and 38840.
+
 - INVOIC AHB 1.0
-- REMADV AHB 1.0a Kap. 3
-- COMDIS AHB 1.0
+- [REMADV AHB 1.0a, ch. 3](https://www.bdew-mako.de/api/downloadFile/11949)
+- [COMDIS AHB 1.0h, pp. 7–8](https://www.bdew-mako.de/api/downloadFile/11920)
 
 Operator reference: [invoicd](https://hupe1980.github.io/mako/docs/services/invoicd/) ·
 API: <https://docs.rs/mako-invoic>

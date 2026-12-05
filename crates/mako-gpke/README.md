@@ -32,23 +32,24 @@ assert!(ctx.registered_workflows().contains(&mako_gpke::wechselprozesse::WORKFLO
 
 | Process | Workflows (`gpke-…`) | PIDs |
 |---|---|---|
-| Anmeldung / Abmeldung (NB) | `supplier-change` | UTILMD 55001/55004/55077 → 55002/55003 · 55005/55006 · 55078/55080; IFTSTA Vollzugsmeldungen |
+| Anmeldung / Abmeldung (NB) | `supplier-change` | UTILMD 55001/55004/55077 → 55002/55003 · 55005/55006 · 55078/55080 |
 | Lieferant side | `lf-anmeldung` | sends 55001/55004/55016/55077/55600/55601, receives their answers |
 | Kündigung (LFN → LFA) | `kuendigung` | 55016 → 55017/55018 |
 | Stornierung | `stornierung` | 55022 → 55023/55024 |
 | Lieferende von NB an LF | `nb-lieferende`, `lf-abmeldung` | 55007 → 55008/55009 |
 | Beendigung der Zuordnung | `beendigung-zuordnung` | 55010 → 55011/55012, correlated by the issuing NB, responding LF and inquiry reference |
-| Ersatz-/Grundversorgung (§§ 36, 38 EnWG) | `eog` | 55013 → 55014/55015 |
+| Ersatz-/Grundversorgung (§§ 36, 38 EnWG) | `eog` | 55013 → 55014/55015; after silence, the NB’s final 55013 (Z89) cites its announcement |
 | Zuordnungsmeldungen | `zuordnungsmeldung`, `ankuendigung-zuordnung-lf`, `generation-assignment` | 55036–55038, 55611; 55607 → 55608/55609 |
 | Neuanlage | `neuanlage` | 55600/55601 → 55602–55605 |
 | Stammdatenänderung (GPKE Teil 4) | `stammdatenaenderung` | 55615–55694, 55109/55110; Rückmeldung A01/A02 |
 | Messwerte | `messwerte` | MSCONS 13005/13006/13015–13019/13025/13027 |
-| Datenabruf | `datenabruf`, `datenabruf-msb`, `anfrage-bestellung` | ORDERS 17004/17102/17113, UTILMD 55555 |
+| Datenabruf | `datenabruf`, `datenabruf-msb`, `anfrage-bestellung` | ORDERS 17004/17102/17113, ORDRSP 19007/19102/19114, UTILMD 55555 |
 | Geschäftsdatenanfrage | `geschaeftsdatenanfrage` | ORDERS 17132 → UTILMD 55035/55095 (LF), 55060 (MSB), or ORDRSP 19101; replies quote the original ORDERS number and reverse its parties |
-| Allokationsliste | `allokationsliste` | ORDERS 17110/17114, ORDRSP 19110/19115, MSCONS 13014 |
-| Konfiguration (GPKE Teil 3) | `konfiguration`, `konfiguration-aenderung` | ORDERS 17134/17135, 17118/17120–17123/17128–17131/17133; ORDRSP 19120/19121/19123/19124/19127/19130–19133 |
+| Allokationsliste | `allokationsliste` | Gas 17110/19110. Strom 13014 is independent except for the ÜNB’s April-format reply to 17114 (MSCONS AHB 3.1g and 3.2, ch. 10.3 p. 127) |
+| Konfiguration (GPKE Teil 3) | `konfiguration`, `konfiguration-aenderung` | ORDERS 17134/17135, 17118/17120–17123/17128–17131/17133; ORDRSP 19120/19121/19123/19124/19127/19130–19133 cite the issued order number and its parties |
 | Sperrung | `sperrung`, `sperrung-lf`, `sperrung-msb` | ORDERS 17115–17117, ORDCHG 39000/39001, ORDRSP 19116–19119/19128/19129 |
 | Netznutzungsabrechnung | `abrechnung`, `abrechnungsdaten` | INVOIC 31001/31002/31005/31006; 55156/55220/55614/55673/55675 → IFTSTA 21047 |
+| Berechnungsformel | `berechnungsformel` | UTILTS 25001 → 25010; market parties, original IDE and period IDs must match |
 | Kommunikationsdaten, Netzzustand | `partin`, `utilts` | PARTIN 37000–37006, UTILTS 25001/25004–25010 |
 
 An Anmeldung's `ReceiveUtilmd` carries the `bilanzkreis` it registers into

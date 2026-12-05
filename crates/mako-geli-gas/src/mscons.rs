@@ -107,10 +107,19 @@ pub struct GasMsconsDatenData {
 
 // ── Domain events ─────────────────────────────────────────────────────────────
 
+use mako_engine::types::ReadingOrder;
+
 /// Events emitted by the GeLi Gas MSCONS data delivery workflow.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum GasMsconsDatenEvent {
+    /// The LF issued an addressed 17102.
+    OrderIssued(ReadingOrder),
+    /// The NB refused the order on 19102.
+    OrderRefused {
+        /// BGM of the ORDRSP.
+        document: String,
+    },
     /// Inbound Gas MSCONS received; AHB validation not yet performed.
     MsconsDatenErhalten {
         /// BDEW Prüfidentifikator.
@@ -156,6 +165,8 @@ pub enum GasMsconsDatenEvent {
 impl EventPayload for GasMsconsDatenEvent {
     fn event_type(&self) -> &'static str {
         match self {
+            Self::OrderIssued(_) => "GasReadingOrderIssued",
+            Self::OrderRefused { .. } => "GasReadingOrderRefused",
             Self::MsconsDatenErhalten { .. } => "GasMsconsDatenErhalten",
             Self::ValidationPassed { .. } => "GasMsconsDatenValidationPassed",
             Self::ValidationFailed { .. } => "GasMsconsDatenValidationFailed",
@@ -167,6 +178,16 @@ impl EventPayload for GasMsconsDatenEvent {
     /// and `ValidationFailed` queues nothing.
     fn verlauf(&self) -> Option<Verlauf> {
         match self {
+            Self::OrderIssued(order) => Some(Verlauf {
+                richtung: Richtung::Ausgang,
+                pid: Some(17102),
+                message_ref: Some(order.document.clone()),
+            }),
+            Self::OrderRefused { document } => Some(Verlauf {
+                richtung: Richtung::Eingang,
+                pid: Some(19102),
+                message_ref: Some(document.clone()),
+            }),
             Self::MsconsDatenErhalten {
                 pruefidentifikator,
                 message_ref,
@@ -195,6 +216,15 @@ impl EventPayload for GasMsconsDatenEvent {
 #[serde(tag = "status", content = "data")]
 #[derive(Default)]
 pub enum GasMsconsDatenState {
+    /// A valid order can receive more than one profile version for the requested period.
+    Ordered {
+        /// Issued business order.
+        order: ReadingOrder,
+        /// At least one validated delivery has arrived.
+        delivered: bool,
+    },
+    /// The NB refused an outstanding request.
+    Refused,
     /// No events yet.
     #[default]
     New,
@@ -218,6 +248,8 @@ impl mako_engine::workflow::OccupiesBusinessKey for GasMsconsDatenState {
         match self {
             // Received, not yet validated — never left standing by one
             // command, so read as live.
+            Self::Ordered { delivered, .. } => !delivered,
+            Self::Refused => false,
             Self::DatenErhalten(_) => true,
             Self::New | Self::ValidationPassed(_) | Self::ValidationFailed { .. } => false,
         }
@@ -229,6 +261,13 @@ impl GasMsconsDatenState {
     #[must_use]
     pub fn label(&self) -> &'static str {
         match self {
+            Self::Ordered {
+                delivered: false, ..
+            } => "Ordered",
+            Self::Ordered {
+                delivered: true, ..
+            } => "Delivered",
+            Self::Refused => "Refused",
             Self::New => "New",
             Self::DatenErhalten(_) => "DatenErhalten",
             Self::ValidationPassed(_) => "ValidationPassed",
@@ -242,8 +281,31 @@ impl GasMsconsDatenState {
 /// Commands for the GeLi Gas MSCONS data delivery workflow.
 #[derive(Clone)]
 pub enum GasMsconsDatenCommand {
+    /// Issue the validated ORDERS together with its business identity.
+    Issue {
+        /// Addressed order and expected delivery PID.
+        order: ReadingOrder,
+        /// Validated ORDERS from UNH to UNT.
+        message: String,
+    },
+    /// Receive the NB's addressed 19102.
+    Refuse {
+        /// Original ORDERS number in SG1 RFF+ON.
+        original: String,
+        /// NAD+MS of the ORDRSP.
+        issuer: String,
+        /// NAD+MR of the ORDRSP.
+        recipient: String,
+        /// BGM number of the ORDRSP.
+        document: String,
+    },
+
     /// Inbound Gas MSCONS received from NB or MSB.
     ReceiveMscons {
+        /// Original ORDERS or MSCONS number from SG1 RFF+AGI.
+        original: Option<String>,
+        /// NAD+MR.
+        recipient: String,
         /// BDEW Prüfidentifikator of the inbound MSCONS.
         pid: Pruefidentifikator,
         /// GLN of the NB or MSB sender.
@@ -350,6 +412,11 @@ impl Workflow for GeliGasMsconsWorkflow {
 
     fn apply(state: Self::State, event: &Self::Event) -> Self::State {
         match event {
+            GasMsconsDatenEvent::OrderIssued(order) => GasMsconsDatenState::Ordered {
+                order: order.clone(),
+                delivered: false,
+            },
+            GasMsconsDatenEvent::OrderRefused { .. } => GasMsconsDatenState::Refused,
             GasMsconsDatenEvent::MsconsDatenErhalten {
                 pruefidentifikator,
                 sender,
@@ -378,7 +445,12 @@ impl Workflow for GeliGasMsconsWorkflow {
                 }
             }
             GasMsconsDatenEvent::ValidationPassed { .. } => {
-                if let GasMsconsDatenState::DatenErhalten(data) = state {
+                if let GasMsconsDatenState::Ordered { order, .. } = state {
+                    GasMsconsDatenState::Ordered {
+                        order,
+                        delivered: true,
+                    }
+                } else if let GasMsconsDatenState::DatenErhalten(data) = state {
                     GasMsconsDatenState::ValidationPassed(data)
                 } else {
                     state
@@ -397,7 +469,42 @@ impl Workflow for GeliGasMsconsWorkflow {
         cmd: Self::Command,
     ) -> Result<WorkflowOutput<Self::Event>, WorkflowError> {
         match cmd {
+            GasMsconsDatenCommand::Issue { order, message } => {
+                if !matches!(state, GasMsconsDatenState::New)
+                    || !matches!(order.reply_pid, 13002 | 13008 | 13009)
+                {
+                    return Err(WorkflowError::rejected("invalid gas reading order"));
+                }
+                let payload = mako_engine::payload::ReviewedOrderPayload(
+                    mako_engine::payload::InvoicPayload {
+                        sender: order.requester.clone(),
+                        receiver: order.operator.clone(),
+                        nachricht: message,
+                    },
+                );
+                let send = PendingOutbox::typed(&order.operator, &payload);
+                Ok(WorkflowOutput::with_outbox(
+                    vec![GasMsconsDatenEvent::OrderIssued(order)],
+                    vec![send],
+                ))
+            }
+            GasMsconsDatenCommand::Refuse {
+                original,
+                issuer,
+                recipient,
+                document,
+            } => {
+                if !matches!(state,GasMsconsDatenState::Ordered{order,delivered:false} if order.document==original && order.operator==issuer && order.requester==recipient)
+                {
+                    return Err(WorkflowError::rejected(
+                        "ORDRSP does not match an outstanding gas reading order",
+                    ));
+                }
+                Ok(vec![GasMsconsDatenEvent::OrderRefused { document }].into())
+            }
             GasMsconsDatenCommand::ReceiveMscons {
+                original,
+                recipient,
                 pid,
                 sender,
                 location_id,
@@ -416,8 +523,21 @@ impl Workflow for GeliGasMsconsWorkflow {
                         "expected a Gas MSCONS PID ({MSCONS_PIDS:?}), got {pid}",
                     )));
                 }
-                if !matches!(state, GasMsconsDatenState::New) {
-                    return Ok(WorkflowOutput::events(vec![]));
+                match state {
+                    GasMsconsDatenState::New => {}
+                    GasMsconsDatenState::Ordered { order, .. }
+                        if validation_passed
+                            && order.reply_pid == pid.as_u32()
+                            && original.as_deref() == Some(&order.document)
+                            && order.requester == recipient
+                            && order.operator == sender.as_str()
+                            && order.point == location_id.as_str()
+                            && order.includes(&reads, &zaehlerstaende) => {}
+                    _ => {
+                        return Err(WorkflowError::rejected(
+                            "MSCONS does not match its addressed reading order",
+                        ));
+                    }
                 }
                 let erp_payload = erp_payload(
                     pid,
@@ -473,6 +593,8 @@ mod tests {
         let out = GeliGasMsconsWorkflow::handle(
             &GasMsconsDatenState::New,
             GasMsconsDatenCommand::ReceiveMscons {
+                original: None,
+                recipient: String::new(),
                 pid: Pruefidentifikator::new(13_002).unwrap(),
                 sender: MarktpartnerCode::new("9800000000004"),
                 location_id: MaLo::new("51238696012"),
@@ -527,6 +649,8 @@ mod tests {
         let out = GeliGasMsconsWorkflow::handle(
             &GasMsconsDatenState::New,
             GasMsconsDatenCommand::ReceiveMscons {
+                original: None,
+                recipient: String::new(),
                 pid: Pruefidentifikator::new(13_008).unwrap(),
                 sender: MarktpartnerCode::new("9800000000004"),
                 location_id: MaLo::new("51238696012"),

@@ -1,7 +1,6 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ProductTransition",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "profile": {
       "type": "string",
@@ -43,7 +42,6 @@
       "$ref": "#/$defs/ProductExtensions"
     }
   },
-  "additionalProperties": false,
   "required": [
     "profile",
     "state",
@@ -65,6 +63,8 @@
       "reason"
     ]
   },
+  "title": "ProductTransition",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "PreviousState": {
       "type": "string",
@@ -77,6 +77,7 @@
     },
     "ProductReason": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "code": {
           "$ref": "#/$defs/ReasonCode"
@@ -96,6 +97,7 @@
     },
     "SupplyProduct": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "id": {
           "type": "string",
@@ -107,7 +109,6 @@
           "pattern": "\\S"
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "number"
@@ -115,6 +116,7 @@
     },
     "EffectiveDate": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "date": {
           "type": "string",
@@ -125,7 +127,6 @@
           "const": "Europe/Berlin"
         }
       },
-      "additionalProperties": false,
       "required": [
         "date",
         "zone"
@@ -161,10 +162,17 @@
       },
       "required": [
         "de.mako"
-      ]
+      ],
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*$"
+      },
+      "additionalProperties": {
+        "type": "object"
+      }
     },
     "NativeFact": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "type": {
           "type": "string"
@@ -220,37 +228,38 @@
       ]
     },
     "Kuendigungsgrund": {
-      "description": "Why a contract is being terminated. The reason, not the contract, decides\nthe notice period — a Sonderkündigung overrides whatever the contract says.",
       "oneOf": [
         {
-          "description": "Ordinary termination on the contractual notice period.",
           "type": "string",
-          "const": "ORDENTLICH"
+          "const": "ORDENTLICH",
+          "description": "Ordinary termination on the contractual notice period."
         },
         {
-          "description": "The incumbent supplier exercises its contractual ordinary termination right.",
           "type": "string",
-          "const": "SUPPLIER_ORDINARY"
+          "const": "SUPPLIER_ORDINARY",
+          "description": "The incumbent supplier exercises its contractual ordinary termination right."
         },
         {
-          "description": "§ 41 Abs. 5 Satz 4 EnWG / § 5 Abs. 3 GVV — the supplier changed prices or\nterms, so the customer terminates without notice, effective the day the\nchange would take effect.",
           "type": "string",
-          "const": "PREISANPASSUNG"
+          "const": "PREISANPASSUNG",
+          "description": "§ 41 Abs. 5 Satz 4 EnWG / § 5 Abs. 3 GVV — the supplier changed prices or\nterms, so the customer terminates without notice, effective the day the\nchange would take effect."
         },
         {
-          "description": "§ 41b Abs. 5 EnWG — Haushaltskunde moving house: six weeks.",
           "type": "string",
-          "const": "UMZUG"
+          "const": "UMZUG",
+          "description": "§ 41b Abs. 5 EnWG — Haushaltskunde moving house: six weeks."
         },
         {
-          "description": "Termination declared by the new supplier on the customer's behalf in a\nLieferantenwechsel. Same period as an ordinary one; it exists as its own\nreason because § 41 Abs. 8 Nr. 3 EnWG obliges the outgoing supplier to\nreturn an electronic Kündigungsbestätigung to that supplier as well.",
           "type": "string",
-          "const": "LIEFERANTENWECHSEL"
+          "const": "LIEFERANTENWECHSEL",
+          "description": "Termination declared by the new supplier on the customer's behalf in a\nLieferantenwechsel. Same period as an ordinary one; it exists as its own\nreason because § 41 Abs. 8 Nr. 3 EnWG obliges the outgoing supplier to\nreturn an electronic Kündigungsbestätigung to that supplier as well."
         }
-      ]
+      ],
+      "description": "Why a contract is being terminated. The reason, not the contract, decides\nthe notice period — a Sonderkündigung overrides whatever the contract says."
     },
     "Bestaetigung": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "erforderlich": {
           "type": "boolean"
@@ -275,6 +284,7 @@
     },
     "EnergyLocation": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "marktlokation": {
           "type": "string"

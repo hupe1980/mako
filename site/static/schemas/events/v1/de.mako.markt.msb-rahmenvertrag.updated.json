@@ -1,0 +1,92 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "sparte": {
+      "type": "string"
+    },
+    "nb_mp_id": {
+      "type": "string"
+    },
+    "msb_mp_id": {
+      "type": "string"
+    },
+    "fassung": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "$ref": "#/$defs/MsbRvStatus"
+    },
+    "version": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "valid_from": {
+      "type": "string",
+      "format": "date"
+    },
+    "valid_to": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date"
+    },
+    "signed_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "id",
+    "sparte",
+    "nb_mp_id",
+    "msb_mp_id",
+    "fassung",
+    "status",
+    "version",
+    "valid_from",
+    "valid_to",
+    "signed_at"
+  ],
+  "title": "MeteringContractUpdated",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "MsbRvStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "angeboten",
+          "description": "Published/offered by the NB; not yet concluded."
+        },
+        {
+          "type": "string",
+          "const": "abgeschlossen",
+          "description": "Concluded between NB and MSB."
+        },
+        {
+          "type": "string",
+          "const": "anpassung_erforderlich",
+          "description": "Gas only: a contract concluded before GeLi Gas 3.0 that Tenor 15 Satz 2\nrequires to be adapted to the current Fassung."
+        },
+        {
+          "type": "string",
+          "const": "beendet",
+          "description": "Ended."
+        }
+      ],
+      "description": "Lifecycle state of an MSB framework contract."
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.markt.msb-rahmenvertrag.updated.json"
+}

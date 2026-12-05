@@ -3,7 +3,8 @@
 //! Split out of the flat `adapters` module; shared helpers live in `super`.
 
 use super::*;
-use crate::orchestrator::ingest_dispatcher::extract_malo_from_msg;
+use edi_energy::{UtilmdTransaction, messages::utilmd::UtilmdMessage};
+use mako_mabis::listenabgleich::ListContext;
 use mako_mabis::{
     AbonnementVorgang, AnforderungCommand, BillingCommand, CCI_BEZEICHNUNG_SUMMENZEITREIHE,
     CCI_KLASSENTYP_VERANTWORTLICHER, ListenabgleichCommand, MabisAnforderungWorkflow,
@@ -12,17 +13,6 @@ use mako_mabis::{
 };
 // ── MABIS Bilanzkreisabrechnung (PID 13003) ───────────────────────────────────
 
-/// Build an [`AdapterRegistry`] for [`MabisBillingWorkflow`].
-///
-/// MaBiS billing commands (`ReceiveSummenzeitreihe`, `ReceivePruefmitteilung`,
-/// …) for MSCONS PID 13003 are constructed by the billing aggregation layer,
-/// not by direct EDIFACT downcast. However, inbound **IFTSTA** messages with
-/// MaBiS PIDs 21000–21007 must be handled here so they are not dead-lettered.
-///
-/// The adapter matches on `AnyMessage::Iftsta` and constructs
-/// [`BillingCommand::ReceiveIftsta`]. Any other message type is rejected with
-/// an error directing callers to use the aggregation layer.
-#[must_use]
 /// The `CCYYMM` Bilanzierungsmonat at the head of a `DTM` value.
 ///
 /// The value is a wire string a counterparty controls. `str::get` is what makes
@@ -35,6 +25,8 @@ fn billing_period_head(raw: &str) -> BillingPeriod {
     BillingPeriod::new(raw.get(..6).unwrap_or(""))
 }
 
+/// Read one BIKO status report or rejection.
+#[must_use]
 pub fn mabis_registry() -> AdapterRegistry<MabisBillingWorkflow> {
     let mut registry = AdapterRegistry::new();
     registry.register(FnAdapter::new(
@@ -57,27 +49,7 @@ pub fn mabis_registry() -> AdapterRegistry<MabisBillingWorkflow> {
     registry
 }
 
-// ── MaBiS Clearingliste (PIDs 55065, 55069, 55070) ────────────────────────────
-
-/// Build an [`AdapterRegistry`] for [`MabisClearinglisteWorkflow`].
-///
-/// Handles inbound UTILMD Clearingliste messages in the MaBiS settlement cycle:
-///
-/// | PID   | Process name (AHB)              | Direction       |
-/// |-------|---------------------------------|-----------------|
-/// | 55065 | Lieferantenclearingliste        | NB → LF         |
-/// | 55069 | Clearingliste DZR               | BIKO → NB / ÜNB |
-/// | 55070 | Clearingliste BAS               | BIKO → BKV      |
-///
-/// Extracts UTILMD header fields (sender, receiver, document date, message ref)
-/// and constructs a [`ClearinglisteCommand::ReceiveClearingliste`].
-///
-/// The `billing_period` field is derived from the UTILMD document date
-/// (DTM qualifier `"137"`) by truncating to `YYYYMM` format. If no document
-/// date segment is present, the field is left empty.
-///
-/// **Regulatory basis**: BNetzA BK6-24-174 Anlage 3 MaBiS — Clearingverfahren.
-/// No outbound APERAK deadline is associated with receiving these messages.
+/// Extract the record-only `MaBiS` clearing list for the participant receiving it.
 #[must_use]
 pub fn mabis_clearingliste_registry() -> AdapterRegistry<MabisClearinglisteWorkflow> {
     let mut registry = AdapterRegistry::new();
@@ -116,8 +88,13 @@ pub fn mabis_clearingliste_registry() -> AdapterRegistry<MabisClearinglisteWorkf
                 .unwrap_or("")
                 .to_owned();
 
-            // Derive billing period from document date: `YYYYMMDD` → `YYYYMM`.
-            let billing_period = billing_period_head(&document_date_str);
+            let billing_period = u
+                .dtm()
+                .iter()
+                .find(|d| d.qualifier == "157")
+                .and_then(|d| d.value_str())
+                .map(billing_period_head)
+                .unwrap_or_else(|| BillingPeriod::new(""));
 
             Ok(ClearinglisteCommand::ReceiveClearingliste {
                 pid,
@@ -142,16 +119,53 @@ pub fn mabis_clearingliste_registry() -> AdapterRegistry<MabisClearinglisteWorkf
 
 // ── MaBiS-ZP lifecycle (UTILMD Aktivierung/Deaktivierung) ─────────────────────
 
+// UTILMD Strom AHB 2.2 ch. 13.16 pp. 933–934 [594], [662].
+fn assignment_names_both_series(
+    tx: &edi_energy::UtilmdTransaction,
+    first: &str,
+    second: Option<&str>,
+) -> bool {
+    let mut points = std::collections::BTreeSet::new();
+    let mut series = std::collections::BTreeSet::new();
+    for group in tx
+        .sequences
+        .iter()
+        .filter(|g| g.seq.action.as_deref() == Some("Z22"))
+    {
+        let mut references = group.references.iter().filter(|r| r.qualifier == "AVE");
+        let mut kinds = group
+            .characteristics
+            .iter()
+            .filter(|c| c.cci.characteristic_id.as_deref() == Some("ZB4"))
+            .flat_map(|c| &c.values);
+        let Some(point) = references.next().and_then(|r| r.reference.as_deref()) else {
+            return false;
+        };
+        let Some(kind) = kinds.next().and_then(|v| v.value_code.as_deref()) else {
+            return false;
+        };
+        if references.next().is_some()
+            || kinds.next().is_some()
+            || !points.insert(point)
+            || !series.insert(kind)
+        {
+            return false;
+        }
+    }
+    points.len() == 2
+        && points.contains(first)
+        && second.is_some_and(|p| points.contains(p))
+        && series.contains("ZA5")
+        && series.contains("ZF1")
+}
+
 /// Build an [`AdapterRegistry`] for [`MabisZpLifecycleWorkflow`].
 ///
 /// Converts an inbound UTILMD carrying one of the lifecycle Anfrage PIDs into
 /// [`ZpLifecycleCommand::ReceiveAnfrage`]. The PID→family mapping lives in
 /// `mako_mabis::zp_lifecycle`; this adapter only extracts fields.
 ///
-/// The MaBiS-Zählpunkt is read from the `LOC` segment. It is the identifier the
-/// whole family is keyed on, so an Anfrage without one cannot be correlated to
-/// anything — the workflow records it as received and the empty value surfaces
-/// in the read model rather than being silently substituted.
+/// The original IDE scopes both `Z15` points on 55235/55236 and one point on the other requests.
 #[must_use]
 pub fn mabis_zp_lifecycle_registry(
     aktiviert: Option<ZpSerie>,
@@ -197,7 +211,7 @@ pub fn mabis_zp_lifecycle_registry(
             // alone does not say what was activated. The Aktivierung 55062
             // carries the discriminator: `SG10 CCI+++ZB4 / CAV` DE 7111 names
             // the Summenzeitreihe and `SG10 CCI+6` DE 7037 the responsible role
-            // (UTILMD AHB Strom 2.2 Kap. 13.1, S. 1100). The Deaktivierung 55063
+            // (UTILMD AHB Strom 2.2 Kap. 13.1, S. 835–836). The Deaktivierung 55063
             // carries neither, so it takes the series the caller read off the
             // MaBiS-ZP's activation (`aktiviert`). Nothing is guessed: there are
             // eleven wrong answers.
@@ -208,19 +222,55 @@ pub fn mabis_zp_lifecycle_registry(
             })?;
             let serie = zp_serie_from_utilmd(msg, pid.as_u32(), aktiviert)?;
 
+            let [transaction] = u.transactions() else {
+                return Err(EngineError::Deserialization(
+                    "MaBiS-ZP request requires one transaction".into(),
+                ));
+            };
+            if transaction.ide.qualifier != "24" {
+                return Err(EngineError::Deserialization(
+                    "MaBiS-ZP request requires IDE+24".into(),
+                ));
+            }
+            let (requester, respondent) = super::message_parties(msg).ok_or_else(|| {
+                EngineError::Deserialization(
+                    "MaBiS-ZP request requires both addressed parties".into(),
+                )
+            })?;
+            let mut locations = transaction
+                .locations
+                .iter()
+                .filter(|l| l.qualifier == "Z15");
+            let primary = locations
+                .next()
+                .and_then(|l| l.location_id.as_deref())
+                .unwrap_or_default();
+            let related_point = locations.next().and_then(|l| l.location_id.clone());
+            if locations.next().is_some() {
+                return Err(EngineError::Deserialization(
+                    "too many Z15 points in a MaBiS-ZP request".into(),
+                ));
+            }
+            if pid.as_u32() == 55235
+                && !assignment_names_both_series(transaction, primary, related_point.as_deref())
+            {
+                return Err(EngineError::Deserialization(
+                    "55235 requires one SG8 description for each Z15, naming NZR and NGZ".into(),
+                ));
+            }
+            let original = mako_mabis::zp_lifecycle::ZpRequestReference {
+                related_point,
+                document: super::document_number(msg).unwrap_or_default().into(),
+                transaction: transaction.vorgangsnummer().unwrap_or_default().into(),
+            };
             Ok(ZpLifecycleCommand::ReceiveAnfrage {
+                original,
                 pid,
                 serie,
                 vorgang,
-                mabis_zp_id: extract_malo_from_msg(msg).as_str().to_owned(),
-                sender: MarktpartnerCode::new(
-                    u.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""),
-                ),
-                receiver: MarktpartnerCode::new(
-                    u.receiver()
-                        .and_then(|n| n.party_id.as_deref())
-                        .unwrap_or(""),
-                ),
+                mabis_zp_id: primary.to_owned(),
+                sender: MarktpartnerCode::new(requester),
+                receiver: MarktpartnerCode::new(respondent),
                 billing_period,
                 document_date,
                 message_ref: MessageRef::new(msg.message_ref()),
@@ -285,7 +335,14 @@ pub fn mabis_zp_lifecycle_antwort_registry() -> AdapterRegistry<MabisZpLifecycle
                 .and_then(convert_pid)?;
 
             let tx = u.transactions();
-            let vorgang = tx.first();
+            let vorgang = tx.first().filter(|t| {
+                tx.len() == 1
+                    && t.sts
+                        .iter()
+                        .filter(|s| s.category.as_deref() == Some("E01"))
+                        .count()
+                        == 1
+            });
             let antwort = vorgang.and_then(|t| t.antwort()).ok_or_else(|| {
                 EngineError::Deserialization(format!(
                     "MaBiS-ZP Antwort adapter: PID {pid} carries no SG4 STS+E01 — the \
@@ -324,6 +381,7 @@ pub fn mabis_zp_lifecycle_antwort_registry() -> AdapterRegistry<MabisZpLifecycle
             });
 
             Ok(ZpLifecycleCommand::ReceiveAntwort {
+                code: antwort.code.clone(),
                 pid,
                 bestaetigt,
                 grund,
@@ -342,14 +400,7 @@ pub fn mabis_zp_lifecycle_antwort_registry() -> AdapterRegistry<MabisZpLifecycle
 /// Converts an inbound ORDERS carrying a MaBiS Anforderung PID into
 /// [`AnforderungCommand::ReceiveAnforderung`].
 ///
-/// **`vorgang` cannot be read from the PID.** Five of the eight codes carry both
-/// the start and the end of an Abonnement, so the direction lives in the message
-/// body. Until the ORDERS AHB entries for this band are curated there is no
-/// qualifier to key on, and defaulting silently to `Bestellung` would turn every
-/// unsubscribe into a subscribe. The adapter therefore reads the BGM message
-/// function: `1` (Cancellation) marks an Abbestellung, anything else a
-/// Bestellung — and the workflow still rejects an Abbestellung on a one-shot
-/// code, so a wrong read fails loudly rather than flipping the meaning.
+/// The header IMD identifies Start Abo, Ende Abo or ohne Abo (ORDERS AHB 1.1b ch. 5.1–5.4).
 #[must_use]
 pub fn mabis_anforderung_registry() -> AdapterRegistry<MabisAnforderungWorkflow> {
     let mut registry = AdapterRegistry::new();
@@ -379,14 +430,71 @@ pub fn mabis_anforderung_registry() -> AdapterRegistry<MabisAnforderungWorkflow>
 
             let (validation_passed, validation_errors) = super::ahb_verdict(msg);
 
-            // BGM DE1225 message function `1` = Cancellation.
-            let vorgang = if o.bgm().and_then(|b| b.function.as_deref()) == Some("1") {
-                AbonnementVorgang::Abbestellung
-            } else {
-                AbonnementVorgang::Bestellung
+            // ORDERS AHB 1.1b ch. 5.1–5.4, pp. 117–125: IMD DE 7081 identifies the subscription operation.
+            let mut modes = o
+                .segments()
+                .iter()
+                .take_while(|s| !matches!(s.tag.as_ref(), "RFF" | "NAD" | "LIN"))
+                .filter(|s| s.tag == "IMD");
+            let mode = modes
+                .next()
+                .and_then(|s| s.component_str(1, 0))
+                .filter(|_| modes.next().is_none());
+            let vorgang = match mode {
+                Some("Z01") => AbonnementVorgang::Bestellung,
+                Some("Z02") => AbonnementVorgang::Abbestellung,
+                Some("Z03") => AbonnementVorgang::OhneAbo,
+                _ => {
+                    return Err(EngineError::Deserialization(
+                        "MaBiS order requires a single header IMD subscription mode".into(),
+                    ));
+                }
             };
 
+            let segments = o.segments();
+            let field =
+                |tag: &str, qualifier: &str, element| -> Result<Option<String>, EngineError> {
+                    let mut values = segments
+                        .iter()
+                        .filter(|s| s.tag == tag && s.component_str(0, 0) == Some(qualifier));
+                    let Some(segment) = values.next() else {
+                        return Ok(None);
+                    };
+                    segment
+                        .component_str(element, if element == 0 { 1 } else { 0 })
+                        .filter(|v| !v.is_empty() && values.next().is_none())
+                        .map(|v| Some(v.to_owned()))
+                        .ok_or_else(|| {
+                            EngineError::Deserialization(format!(
+                                "ambiguous or empty {tag}+{qualifier}"
+                            ))
+                        })
+                };
+            let date = field("DTM", "203", 0)?
+                .map(|date| {
+                    edifact::DtmValue::parse(&date, "303")
+                        .and_then(|v| v.to_offset_date_time())
+                        .map(mako_fristen::berlin_date)
+                        .map(|d| d.to_string())
+                        .map_err(|_| EngineError::Deserialization("invalid DTM+203".into()))
+                })
+                .transpose()?;
+            let document = document_number(msg).ok_or_else(|| {
+                EngineError::Deserialization("MaBiS order requires a unique BGM document".into())
+            })?;
             Ok(AnforderungCommand::ReceiveAnforderung {
+                document: document.to_owned(),
+                angaben: mako_mabis::anforderung::AnforderungAngaben {
+                    ausfuehrungsdatum: date,
+                    zeitintervall: field("DTM", "273", 0)?,
+                    version: field("RFF", "AUU", 0)?,
+                    meldepunkt: field("LOC", "172", 1)?,
+                    bilanzkreis: field("LOC", "237", 1)?,
+                    bilanzierungsgebiet: field("LOC", "107", 1)?,
+                    regelzone: field("LOC", "231", 1)?,
+                    list_issuer_role: None,
+                    profilgruppe: None,
+                },
                 pid,
                 vorgang,
                 sender: MarktpartnerCode::new(
@@ -408,11 +516,74 @@ pub fn mabis_anforderung_registry() -> AdapterRegistry<MabisAnforderungWorkflow>
 
 // ── MaBiS Listenabgleich (UTILMD list + correction leg) ───────────────────────
 
+/// Only the list head describes the issued series. Member references may describe corrected data.
+fn list_context(u: &UtilmdMessage) -> Result<(&UtilmdTransaction, ListContext), EngineError> {
+    fn one<T>(mut values: impl Iterator<Item = T>, field: &str) -> Result<T, EngineError> {
+        let first = values.next().filter(|_| values.next().is_none());
+        first.ok_or_else(|| {
+            EngineError::Deserialization(format!("MaBiS list requires exactly one {field}"))
+        })
+    }
+    let head = one(
+        u.transactions()
+            .iter()
+            .filter(|t| t.ide.qualifier == edi_energy::utilmd_codes::IDE_LISTE),
+        "IDE+Z01 head",
+    )?;
+    let date = one(
+        u.dtm()
+            .iter()
+            .filter(|d| d.qualifier == edi_energy::utilmd_codes::dtm::AENDERUNG_ZUM),
+        "DTM+157 balancing month",
+    )?;
+    let month = date
+        .value_str()
+        .filter(|m| {
+            date.format.as_deref() == Some("610") && edifact::DtmValue::parse(m, "610").is_ok()
+        })
+        .ok_or_else(|| {
+            EngineError::Deserialization(
+                "MaBiS balancing month requires DTM+157 in 610 format".into(),
+            )
+        })?;
+    let location = one(
+        head.locations.iter().filter(|l| l.qualifier == "Z15"),
+        "list-head LOC+Z15",
+    )?
+    .location_id
+    .as_deref()
+    .filter(|v| !v.is_empty())
+    .ok_or_else(|| EngineError::Deserialization("empty MaBiS-Zählpunkt".into()))?;
+    let sequence = one(
+        head.sequences.iter().filter(|s| {
+            s.seq.action.as_deref() == Some(edi_energy::utilmd_codes::SEQ_SUMMENZEITREIHE)
+        }),
+        "list-head SEQ+Z22",
+    )?;
+    let version = one(
+        sequence
+            .references
+            .iter()
+            .filter(|r| r.qualifier == edi_energy::utilmd_codes::RFF_ZEITREIHE),
+        "list-head RFF+AUU",
+    )?
+    .reference
+    .as_deref()
+    .filter(|v| !v.is_empty())
+    .ok_or_else(|| EngineError::Deserialization("empty MaBiS time series version".into()))?;
+    Ok((
+        head,
+        ListContext {
+            billing_period: BillingPeriod::new(format!("{}-{}", &month[..4], &month[4..])),
+            mabis_zaehlpunkt: location.to_owned(),
+            zeitreihen_version: version.to_owned(),
+        },
+    ))
+}
+
 /// Build an [`AdapterRegistry`] for [`MabisListenabgleichWorkflow`].
 ///
-/// Converts an inbound UTILMD carrying one of the list PIDs (55195, 55201,
-/// 55223) into [`ListenabgleichCommand::ReceiveListe`]. The list→reply mapping
-/// lives in `mako_mabis::listenabgleich`; this adapter only extracts fields.
+/// Extract the addressed list head and its `DTM+157` balancing period.
 #[must_use]
 pub fn mabis_listenabgleich_registry() -> AdapterRegistry<MabisListenabgleichWorkflow> {
     let mut registry = AdapterRegistry::new();
@@ -442,56 +613,14 @@ pub fn mabis_listenabgleich_registry() -> AdapterRegistry<MabisListenabgleichWor
 
             let (validation_passed, validation_errors) = super::ahb_verdict(msg);
 
-            let document_date = u
-                .dtm()
-                .iter()
-                .find(|d| d.is_document_date())
-                .and_then(|d| d.value_str())
-                .unwrap_or("")
-                .to_owned();
-            // `DTM+157` Gültigkeit, Beginndatum in `610` `CCYYMM` — the
-            // Bilanzierungsmonat the list covers (UTILMD AHB Strom 2.2
-            // Kap. 13.4). The Dokumentendatum is when the list was *made*: a
-            // December list distributed in January reconciles December, and
-            // reading `DTM+137` for it settles the wrong month.
-            let billing_period = u
-                .dtm()
-                .iter()
-                .find(|d| d.qualifier == "157")
-                .and_then(|d| d.value_str())
-                .map_or_else(|| billing_period_head(&document_date), billing_period_head);
-
-            // The `IDE+Z01` head carries what the whole list is about: its
-            // Listennummer, the MaBiS-Zählpunkt in `SG5 LOC+Z15`, and the
-            // Version der Zeitreihe in `SG8 RFF+AUU`. The answer has to name
-            // all three back.
-            let transaktionen = u.transactions();
-            let kopf = transaktionen
-                .iter()
-                .find(|t| t.ide.qualifier == edi_energy::utilmd_codes::IDE_LISTE);
-            let listennummer = kopf
-                .and_then(|t| t.vorgangsnummer())
-                .unwrap_or_default()
-                .to_owned();
-            let mabis_zaehlpunkt = kopf
-                .and_then(|t| t.location(edi_energy::Lokationstyp::MabisZaehlpunkt))
-                .unwrap_or_default()
-                .to_owned();
-            let zeitreihen_version = kopf
-                .and_then(|t| {
-                    t.sequences.iter().find_map(|seq| {
-                        seq.references
-                            .iter()
-                            .find(|r| r.qualifier == edi_energy::utilmd_codes::RFF_ZEITREIHE)
-                            .and_then(|r| r.reference.clone())
-                    })
-                })
-                .unwrap_or_default();
+            let (head, context) = list_context(u)?;
+            let listennummer = head.vorgangsnummer().unwrap_or_default().to_owned();
 
             Ok(ListenabgleichCommand::ReceiveListe {
+                original_order: None,
                 pid,
-                mabis_zaehlpunkt,
-                zeitreihen_version,
+                mabis_zaehlpunkt: context.mabis_zaehlpunkt,
+                zeitreihen_version: context.zeitreihen_version,
                 listennummer,
                 sender: MarktpartnerCode::new(
                     u.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""),
@@ -501,7 +630,7 @@ pub fn mabis_listenabgleich_registry() -> AdapterRegistry<MabisListenabgleichWor
                         .and_then(|n| n.party_id.as_deref())
                         .unwrap_or(""),
                 ),
-                billing_period,
+                billing_period: context.billing_period,
                 message_ref: MessageRef::new(msg.message_ref()),
                 validation_passed,
                 validation_errors,
@@ -514,29 +643,33 @@ pub fn mabis_listenabgleich_registry() -> AdapterRegistry<MabisListenabgleichWor
 /// The Listennummer a Korrekturliste / Prüfmitteilung answers: its head's
 /// `SG6 RFF+TN` („Es ist die Listennummer aus der Lieferanten- bzw.
 /// Bilanzierungsgebietsclearingliste zu verwenden", UTILMD AHB Strom 2.2
-/// Kap. 13.2, Bedingung `[631]`, S. 1112). The distributor's process runs
+/// Kap. 13.2, Bedingung `[631]`, S. 843). The distributor's process runs
 /// under it ([`mako_mabis::listenabgleich::liste_key`]).
 #[must_use]
 pub fn mabis_korrekturliste_referenz(msg: &AnyMessage) -> Option<String> {
     let AnyMessage::Utilmd(u) = msg else {
         return None;
     };
-    u.transactions()
+    let mut heads = u
+        .transactions()
         .iter()
-        .find(|t| t.ide.qualifier == edi_energy::utilmd_codes::IDE_LISTE)?
+        .filter(|t| t.ide.qualifier == edi_energy::utilmd_codes::IDE_LISTE);
+    let head = heads.next()?;
+    if heads.next().is_some() {
+        return None;
+    }
+    let mut refs = head
         .references
         .iter()
-        .find(|r| r.qualifier == edi_energy::utilmd_codes::rff::REFERENZ_VORGANGSNUMMER)
-        .and_then(|r| r.reference.clone())
-        .filter(|r| !r.is_empty())
+        .filter(|r| r.qualifier == edi_energy::utilmd_codes::rff::REFERENZ_VORGANGSNUMMER);
+    let reference = refs.next()?.reference.as_ref().filter(|r| !r.is_empty())?;
+    refs.next().is_none().then(|| reference.clone())
 }
 
-/// Build an [`AdapterRegistry`] carrying a received Korrekturliste (55066 /
-/// 55202) into [`ListenabgleichCommand::ReceiveKorrektur`].
+/// Map the list recipient’s correction or whole-list refusal to the issuing process.
 ///
 /// The head's `STS+E01` and its `IDE+24` members are mutually exclusive
-/// (Bedingungen `[238]` / `[630]`, UTILMD AHB Strom 2.2 Kap. 13.2, S. 1110 /
-/// 1114). The sent list determines the decision tree for the answer.
+/// (Bedingungen `[238]` / `[630]`, UTILMD AHB Strom 2.2 Kap. 13.2, S. 842–843). The sent list determines the decision tree for the answer.
 #[must_use]
 pub fn mabis_listenabgleich_korrektur_registry() -> AdapterRegistry<MabisListenabgleichWorkflow> {
     let mut registry = AdapterRegistry::new();
@@ -562,54 +695,92 @@ pub fn mabis_listenabgleich_korrektur_registry() -> AdapterRegistry<MabisListena
                 })
                 .and_then(convert_pid)?;
 
+            let (kopf, context) = list_context(u)?;
             let transaktionen = u.transactions();
-            let kopf = transaktionen
-                .iter()
-                .find(|t| t.ide.qualifier == edi_energy::utilmd_codes::IDE_LISTE);
             let mitglieder: Vec<_> = transaktionen
                 .iter()
                 .filter(|t| t.ide.qualifier != edi_energy::utilmd_codes::IDE_LISTE)
                 .collect();
 
-            let mut codeliste = kopf
-                .and_then(|t| t.antwort())
-                .and_then(|a| a.codeliste.clone());
-            let antwort = match kopf.and_then(|t| t.antwort()) {
+            let mut codeliste = kopf.antwort().and_then(|a| a.codeliste.clone());
+            let antwort = match kopf.antwort() {
                 Some(kopfstatus) if mitglieder.is_empty() => {
+                    if codeliste.is_none() {
+                        return Err(EngineError::Deserialization(
+                            "MaBiS whole-list status requires its decision tree (DE 1131)".into(),
+                        ));
+                    }
                     mako_mabis::listenabgleich::EingehendeAntwort::GesamtAblehnung {
                         antwortcode: kopfstatus.code.clone(),
                     }
                 }
-                Some(_) => return Err(EngineError::Deserialization(
-                    "MaBiS Korrekturliste: a whole-list status excludes member positions".into()
-                )),
+                Some(_) => {
+                    return Err(EngineError::Deserialization(
+                        "MaBiS Korrekturliste: a whole-list status excludes member positions"
+                            .into(),
+                    ));
+                }
                 None => {
                     let mut positionen = Vec::with_capacity(mitglieder.len());
                     for (i, t) in mitglieder.iter().enumerate() {
-                        let malo = t.marktlokation().unwrap_or_default().to_owned();
+                        let malo = t
+                            .marktlokation()
+                            .or_else(|| t.tranche())
+                            .ok_or_else(|| {
+                                EngineError::Deserialization(format!(
+                                    "MaBiS correction member {} has no Marktlokation or Tranche",
+                                    i + 1
+                                ))
+                            })?
+                            .to_owned();
                         let status = t.antwort().ok_or_else(|| {
                             EngineError::Deserialization(format!(
                                 "MaBiS Korrekturliste adapter: IDE+24 #{} has no STS+E01",
                                 i + 1
                             ))
                         })?;
-                        if let Some(tree) = &status.codeliste {
-                            if codeliste.as_ref().is_some_and(|c| c != tree) {
-                                return Err(EngineError::Deserialization(format!(
-                                    "MaBiS Korrekturliste: IDE+24 #{} names a different decision tree",
-                                    i + 1
-                                )));
-                            }
-                            codeliste.get_or_insert_with(|| tree.clone());
+                        let tree = status.codeliste.as_ref().ok_or_else(|| {
+                            EngineError::Deserialization(format!(
+                                "MaBiS correction member {} has no decision tree (DE 1131)",
+                                i + 1
+                            ))
+                        })?;
+                        if codeliste.as_ref().is_some_and(|c| c != tree) {
+                            return Err(EngineError::Deserialization(format!(
+                                "MaBiS Korrekturliste: IDE+24 #{} names a different decision tree",
+                                i + 1
+                            )));
                         }
+                        codeliste.get_or_insert_with(|| tree.clone());
                         positionen.push((malo, status.code.clone()));
                     }
-                    mako_mabis::listenabgleich::EingehendeAntwort::Korrekturliste { positionen }
+                    let member_segments = u
+                        .segments()
+                        .iter()
+                        .skip_while(|s| {
+                            s.tag != "IDE"
+                                || s.element_str(0) != Some(edi_energy::utilmd_codes::IDE_VORGANG)
+                        })
+                        .take_while(|s| s.tag != "UNT")
+                        .map(|s| mako_mabis::listenabgleich::ReceivedMemberSegment {
+                            tag: s.tag.to_string(),
+                            elements: s
+                                .elements
+                                .iter()
+                                .map(|e| e.components().map(str::to_owned).collect())
+                                .collect(),
+                        })
+                        .collect();
+                    mako_mabis::listenabgleich::EingehendeAntwort::Korrekturliste {
+                        positionen,
+                        member_segments,
+                    }
                 }
             };
 
             Ok(ListenabgleichCommand::ReceiveKorrektur {
                 pid,
+                context,
                 message_ref: MessageRef::new(msg.message_ref()),
                 codeliste,
                 antwort,
@@ -672,7 +843,37 @@ pub fn mabis_summenzeitreihe_registry(
                 })
                 .and_then(convert_pid)?;
 
-            let mabis_zp_raw = extract_malo_from_msg(msg);
+            let segs = m.segments();
+            let invalid = || {
+                EngineError::Deserialization(
+                    "MSCONS requires one addressed SG6 point, version and month".into(),
+                )
+            };
+            let (loc_at, loc) = single_segment(segs, "LOC", None).ok_or_else(|| {
+                EngineError::Deserialization(
+                    "MSCONS requires one SG6 LOC+172 delivery point".into(),
+                )
+            })?;
+            let (version_at, ver) = single_segment(segs, "DTM", Some("293")).ok_or_else(|| {
+                EngineError::Deserialization("MSCONS requires one DTM+293 version".into())
+            })?;
+            let (month_at, period) = single_segment(segs, "DTM", Some("492")).ok_or_else(|| {
+                EngineError::Deserialization("MSCONS requires one DTM+492 balancing month".into())
+            })?;
+            if loc.component_str(0, 0) != Some("172")
+                || loc_at >= version_at
+                || loc_at >= month_at
+                || ver.component_str(0, 2) != Some("304")
+                || period.component_str(0, 2) != Some("610")
+                || segs[loc_at + 1..=version_at.max(month_at)]
+                    .iter()
+                    .any(|s| matches!(s.tag.as_ref(), "LIN" | "QTY" | "NAD" | "UNS"))
+            {
+                return Err(invalid());
+            }
+            let mabis_zp_raw = loc.component_str(1, 0).ok_or_else(invalid)?;
+            let (sender, recipient) = message_parties(msg).ok_or_else(invalid)?;
+
             let zeitreihe = mako_mabis::zeitreihe_aus_pid(pid.as_u32())
                 .or(aktiviert)
                 .ok_or_else(|| {
@@ -681,57 +882,27 @@ pub fn mabis_summenzeitreihe_registry(
                          Aktivierung (55062) naming its Summenzeitreihe, and MSCONS {pid} \
                          does not name one — a version is sent only for an activated \
                          MaBiS-ZP (BK6-24-174 Anlage 3 Kap. 7.4.1)",
-                        mabis_zp_raw.as_str()
+                        mabis_zp_raw
                     ))
                 })?;
 
-            let mabis_zp =
-                mako_mabis::MabisZaehlpunktId::new(mabis_zp_raw.as_str()).map_err(|e| {
-                    EngineError::Deserialization(format!(
-                        "MaBiS Summenzeitreihe adapter: SG6 LOC+172 Meldepunkt: {e}"
-                    ))
-                })?;
+            let mabis_zp = mako_mabis::MabisZaehlpunktId::new(mabis_zp_raw).map_err(|e| {
+                EngineError::Deserialization(format!(
+                    "MaBiS Summenzeitreihe adapter: SG6 LOC+172 Meldepunkt: {e}"
+                ))
+            })?;
 
             // SG6 DTM+293 — the Erstellungszeitpunkt that *is* the version.
-            let version = m
-                .segments()
-                .iter()
-                .filter(|s| s.tag == "DTM")
-                .find(|s| s.component_str(0, 0) == Some("293"))
-                .and_then(|s| s.component_str(0, 1))
-                .ok_or_else(|| {
-                    EngineError::Deserialization(
-                        "MaBiS Summenzeitreihe adapter: SG6 DTM+293 (Versionsangabe) is \
-                         missing — the version cannot be matched against the BIKO's copy"
-                            .into(),
-                    )
-                })
-                .and_then(|v| {
-                    mako_mabis::SzrVersion::new(v).map_err(|e| {
-                        EngineError::Deserialization(format!(
-                            "MaBiS Summenzeitreihe adapter: DTM+293 '{v}': {e}"
-                        ))
-                    })
-                })?;
-
-            // SG6 DTM+492 in `610` `CCYYMM` — the Bilanzierungsmonat the
-            // version covers, beside the Versionsangabe in the same Versions-
-            // Tupel (MSCONS AHB 3.2 Kap. 3, S. 14; Segmentliste S. 97). The
-            // Nachrichtendatum `DTM+137` is when the version was *made*: a
-            // September version sent in October belongs to September's windows.
-            let monat_raw = m
-                .segments()
-                .iter()
-                .filter(|s| s.tag == "DTM")
-                .find(|s| s.component_str(0, 0) == Some("492"))
-                .and_then(|s| s.component_str(0, 1))
-                .ok_or_else(|| {
-                    EngineError::Deserialization(
-                        "MaBiS Summenzeitreihe adapter: SG6 DTM+492 (Bilanzierungsmonat) is \
-                         missing — the version cannot be placed in a Clearingfenster"
-                            .into(),
-                    )
-                })?;
+            let stamp = ver
+                .component_str(0, 1)
+                .filter(|s| valid_utc_version(s))
+                .ok_or_else(invalid)?;
+            let version = mako_mabis::SzrVersion::new(stamp)
+                .map_err(|e| EngineError::Deserialization(e.to_string()))?;
+            let monat_raw = period
+                .component_str(0, 1)
+                .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_digit()))
+                .ok_or_else(invalid)?;
             let bilanzierungsmonat = billing_period_head(monat_raw);
 
             // Which phase the arrival falls in — the calendar decides, not the
@@ -760,14 +931,8 @@ pub fn mabis_summenzeitreihe_registry(
                 im_erstaufschlag,
                 clearing_ende,
                 kbka_clearing_ende,
-                absender: MarktpartnerCode::new(
-                    m.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""),
-                ),
-                biko_id: mako_engine::types::BikoId::new(
-                    m.receiver()
-                        .and_then(|n| n.party_id.as_deref())
-                        .unwrap_or(""),
-                ),
+                absender: MarktpartnerCode::new(sender),
+                biko_id: mako_engine::types::BikoId::new(recipient),
                 message_ref: MessageRef::new(msg.message_ref()),
             })
         },
@@ -826,17 +991,34 @@ pub fn mabis_anforderung_ablehnung_registry() -> AdapterRegistry<MabisAnforderun
             // `SG2 AJT+<code>+<EBD>` — the Antwortcode (DE 4465) and the tree it
             // belongs to (DE 1082), Muss on the 19204 (ORDRSP AHB, Nr 00015).
             // The ORDRSP MIG defines no `STS` segment at all.
-            let ajt = o.ajt().ok_or_else(|| {
-                EngineError::Deserialization(
-                    "MaBiS Ablehnung adapter: no SG2 AJT — the Ablehnung carries no \
+            let ajt = o
+                .ajt()
+                .filter(|_| o.segments().iter().filter(|s| s.tag == "AJT").count() == 1)
+                .ok_or_else(|| {
+                    EngineError::Deserialization(
+                        "MaBiS Ablehnung adapter: no SG2 AJT — the Ablehnung carries no \
                      Antwortcode"
-                        .into(),
-                )
-            })?;
+                            .into(),
+                    )
+                })?;
             let code = ajt.antwortcode.clone();
             let ebd = ajt.ebd.clone().unwrap_or_default();
 
+            let (respondent, requester) = super::message_parties(msg).ok_or_else(|| {
+                EngineError::Deserialization("19204 requires both addressed parties".into())
+            })?;
+            let document = crate::orchestrator::market_reference::header_order_reference(msg, "ON")
+                .ok_or_else(|| {
+                    EngineError::Deserialization(
+                        "19204 requires the original ORDERS document in SG1 RFF+ON".into(),
+                    )
+                })?;
             Ok(AnforderungCommand::ReceiveAblehnung {
+                original: mako_mabis::anforderung::OrderAddress {
+                    requester: MarktpartnerCode::new(requester),
+                    respondent: MarktpartnerCode::new(respondent),
+                    document: document.into(),
+                },
                 pid,
                 ebd,
                 code,
@@ -875,27 +1057,15 @@ pub fn mabis_profil_reklamation_registry() -> AdapterRegistry<MabisProfilWorkflo
                 ));
             };
             let (validation_passed, validation_errors) = super::ahb_verdict(msg);
-            let kopf = super::msb_eingang::orders_kopf(o);
-            let segs = o.segments();
-            let antwortcode = segs
-                .iter()
-                .filter(|s| s.tag == "FTX")
-                .find(|s| s.component_str(0, 0) == Some("AFH"))
-                .and_then(|s| s.component_str(2, 0))
-                .unwrap_or("")
-                .to_owned();
-            let reklamierte_nachricht = segs
-                .iter()
-                .filter(|s| s.tag == "RFF")
-                .find(|s| s.component_str(0, 0) == Some("ACW"))
-                .and_then(|s| s.component_str(0, 1))
-                .unwrap_or("")
-                .to_owned();
+            let invalid=|| EngineError::Deserialization("17211 requires its addressed original MSCONS in SG1 RFF+ACW and the E_0100 decision".into());
+            let (lf,nb)=message_parties(msg).ok_or_else(invalid)?;
+            let document=document_number(msg).ok_or_else(invalid)?;
+            let af=single_segment(o.segments(),"FTX",Some("AFH")).ok_or_else(invalid)?.1;
+            let antwortcode=af.component_str(2,0).ok_or_else(invalid)?.to_owned();
+            let reklamierte_nachricht=crate::orchestrator::market_reference::header_order_reference(msg,"ACW").ok_or_else(invalid)?.to_owned();
             Ok(ProfilCommand::ReceiveReklamation {
                 reklamation: mako_mabis::ReklamationEingang {
-                    lf: MarktpartnerCode::new(kopf.sender),
-                    nb: MarktpartnerCode::new(kopf.empfaenger),
-                    dokumentennummer: kopf.dokumentennummer,
+                    lf:MarktpartnerCode::new(lf),nb:MarktpartnerCode::new(nb),dokumentennummer:document.into(),
                     reklamierte_nachricht,
                     antwortcode,
                     message_ref: MessageRef::new(msg.message_ref()),
@@ -933,37 +1103,46 @@ pub fn mabis_profil_registry() -> AdapterRegistry<MabisProfilWorkflow> {
 
             let (validation_passed, validation_errors) = super::ahb_verdict(msg);
 
-            // The Bilanzierungsmonat and the profile version both come from the
-            // document date; the AHB carries the version as an ascending
-            // Erstellungszeitpunkt, of which only the ordinal matters here.
-            let document_date = m
-                .dtm()
+            // MSCONS AHB 3.2 ch. 8.1.4: SG6 DTM+157 dates a Profilschar;
+            // DTM+293 supplies its version independently of the document date.
+            let (sender, recipient) = message_parties(msg).ok_or_else(|| {
+                EngineError::Deserialization(
+                    "the profile must have one sender and recipient".into(),
+                )
+            })?;
+            let document = super::document_number(msg).ok_or_else(|| {
+                EngineError::Deserialization("the profile must have one BGM document".into())
+            })?;
+            let measures = m
+                .segments()
                 .iter()
-                .find(|d| d.is_document_date())
-                .and_then(|d| d.value_str())
-                .unwrap_or("")
-                .to_owned();
-            let bilanzierungsmonat = billing_period_head(&document_date);
-
+                .take_while(|s| s.tag.as_ref() != "LIN")
+                .collect::<Vec<_>>();
+            let value = |qualifier: &str, fmt: &str| {
+                let mut dtms = measures.iter().filter(|s| {
+                    s.tag.as_ref() == "DTM" && s.component_str(0, 0) == Some(qualifier)
+                });
+                let first = dtms.next()?;
+                (dtms.next().is_none() && first.component_str(0, 2) == Some(fmt))
+                    .then(|| first.component_str(0, 1))
+                    .flatten()
+            };
+            let valid_from_month = value("157", "610")
+                .filter(|v| bilanzierungsmonat_aus(v).is_some())
+                .map(BillingPeriod::new);
+            let version = value("293", "304")
+                .filter(|v| valid_utc_version(v))
+                .map(SzrVersion::new)
+                .transpose()
+                .map_err(|e| EngineError::Deserialization(e.to_string()))?;
             Ok(ProfilCommand::ReceiveProfile {
                 pid,
-                sender: MarktpartnerCode::new(
-                    m.sender().and_then(|n| n.party_id.as_deref()).unwrap_or(""),
-                ),
-                receiver: MarktpartnerCode::new(
-                    m.receiver()
-                        .and_then(|n| n.party_id.as_deref())
-                        .unwrap_or(""),
-                ),
-                bilanzierungsmonat,
-                version: 0,
+                sender: MarktpartnerCode::new(sender),
+                receiver: MarktpartnerCode::new(recipient),
+                valid_from_month,
+                version,
                 message_ref: MessageRef::new(msg.message_ref()),
-                // `BGM` DE 1004 — what a Reklamation 17211 names in `SG1
-                // RFF+ACW` (ORDERS AHB 1.1b Kap. 5.5, `[525]`).
-                dokumentennummer: m
-                    .bgm()
-                    .and_then(|b| b.document_id.clone())
-                    .unwrap_or_default(),
+                dokumentennummer: document.into(),
                 validation_passed,
                 validation_errors,
             })
@@ -1061,6 +1240,177 @@ fn utilmd_merkmal_of_class(
     klassentyp: &str,
 ) -> Option<String> {
     super::cci_merkmal_of_class(u.segments(), klassentyp).map(str::to_owned)
+}
+
+/// ZG-T11 identifies one status recipient's series version (IFTSTA AHB 2.1 ch. 5.2–5.3 pp. 9–13).
+pub(crate) struct SeriesStatus<'a> {
+    pub point: &'a str,
+    pub month: &'a str,
+    pub version: SzrVersion,
+    pub tree: &'a str,
+    pub code: &'a str,
+    category: &'a str,
+    result: &'a str,
+    pub evidence: mako_mabis::bilanzkreisabrechnung::StatusEvidence,
+}
+
+impl SeriesStatus<'_> {
+    pub(crate) fn assessment(
+        &self,
+        pid: Pruefidentifikator,
+    ) -> mako_mabis::bilanzkreisabrechnung::SeriesAssessment {
+        mako_mabis::bilanzkreisabrechnung::SeriesAssessment {
+            pid,
+            version: self.version.clone(),
+            at: self.evidence.at.clone(),
+            status: mako_mabis::bilanzkreisabrechnung::AdditionalStatus {
+                category: self.category.into(),
+                result: self.result.into(),
+                code: self.code.into(),
+                tree: self.tree.into(),
+            },
+        }
+    }
+}
+
+fn single_segment<'a>(
+    segments: &'a [OwnedSegment],
+    tag: &str,
+    qualifier: Option<&str>,
+) -> Option<(usize, &'a OwnedSegment)> {
+    let mut matching = segments.iter().enumerate().filter(|(_, s)| {
+        s.tag == tag && qualifier.is_none_or(|q| s.component_str(0, 0) == Some(q))
+    });
+    let item = matching.next()?;
+    matching.next().is_none().then_some(item)
+}
+
+pub(crate) fn series_status(msg: &AnyMessage, pid: u32) -> Option<SeriesStatus<'_>> {
+    let AnyMessage::Iftsta(m) = msg else {
+        return None;
+    };
+    let segments = m.segments();
+    let (eqd_at, eqd) = single_segment(segments, "EQD", None)?;
+    let (pid_at, _) = single_segment(segments, "RFF", Some("Z13"))?;
+    let (auu_at, auu) = single_segment(segments, "RFF", Some("AUU"))?;
+    let (loc_at, loc) = single_segment(segments, "LOC", None)?;
+    let (month_at, period) = single_segment(segments, "DTM", Some("492"))?;
+    let (time_at, assigned) = single_segment(segments, "DTM", Some("334"))?;
+    let (doc_at, document) = single_segment(segments, "DTM", Some("137"))?;
+    let (status_at, status) = match pid {
+        21_000 | 21_001 | 21_005 => single_segment(segments, "STS", None)?,
+        21_002 => single_segment(segments, "STS", Some("Z02"))?,
+        21_003 | 21_004 => single_segment(segments, "STS", Some("Z04"))?,
+        _ => return None,
+    };
+    let point = loc.component_str(1, 0)?;
+    let month = period.component_str(0, 1)?;
+    let at = assigned.component_str(0, 1)?;
+    let issued = document.component_str(0, 1)?.strip_suffix("+00")?;
+    let issued = format!("{issued}00+00");
+    if eqd.component_str(0, 0) != Some("Z01")
+        || eqd.component_str(1, 0) != Some("1")
+        || !(doc_at < eqd_at
+            && eqd_at < pid_at
+            && pid_at < auu_at
+            && auu_at < loc_at
+            && loc_at < month_at
+            && month_at < time_at
+            && time_at < status_at)
+        || loc.component_str(0, 0) != Some("172")
+        || mako_mabis::MabisZaehlpunktId::new(point).is_err()
+        || month.len() != 6
+        || !month.bytes().all(|b| b.is_ascii_digit())
+        || bilanzierungsmonat_aus(month).is_none()
+        || period.component_str(0, 2) != Some("610")
+        || assigned.component_str(0, 2) != Some("304")
+        || document.component_str(0, 2) != Some("303")
+        || !valid_utc_version(at)
+        || !valid_utc_version(&issued)
+        || at > issued.as_str()
+    {
+        return None;
+    }
+    let element = if matches!(pid, 21_003 | 21_004) { 1 } else { 2 };
+    let tree = status.component_str(element, 1)?;
+    let code = status.component_str(element, 0)?;
+    let version = auu.component_str(0, 1)?;
+    if !valid_utc_version(version) || version > at {
+        return None;
+    }
+    let mut supplementary = Vec::new();
+    for (pos, s) in segments.iter().enumerate().filter(|(_, s)| s.tag == "STS") {
+        if pos == status_at {
+            continue;
+        }
+        let category = s.component_str(0, 0)?;
+        if pos <= time_at
+            || !matches!((pid, category), (21_003 | 21_004, "Z03") | (21_004, "Z13"))
+            || supplementary.iter().any(
+                |e: &mako_mabis::bilanzkreisabrechnung::AdditionalStatus| e.category == category,
+            )
+        {
+            return None;
+        }
+        supplementary.push(mako_mabis::bilanzkreisabrechnung::AdditionalStatus {
+            category: category.to_owned(),
+            result: s.component_str(1, 0).unwrap_or_default().into(),
+            code: s.component_str(2, 0)?.into(),
+            tree: s.component_str(2, 1)?.into(),
+        });
+    }
+    Some(SeriesStatus {
+        point,
+        month,
+        version: SzrVersion::new(version).ok()?,
+        tree,
+        code,
+        category: status.component_str(0, 0)?,
+        result: status.component_str(1, 0).unwrap_or_default(),
+        evidence: mako_mabis::bilanzkreisabrechnung::StatusEvidence {
+            at: at.into(),
+            tree: tree.into(),
+            supplementary,
+        },
+    })
+}
+
+fn valid_utc_version(s: &str) -> bool {
+    let Some(stamp) = s.strip_suffix("+00") else {
+        return false;
+    };
+    time::PrimitiveDateTime::parse(
+        stamp,
+        time::macros::format_description!("[year][month][day][hour][minute][second]"),
+    )
+    .is_ok()
+}
+
+fn build_mabis_iftsta_command(msg: &AnyMessage) -> Result<BillingCommand, EngineError> {
+    let pid = msg
+        .detect_pruefidentifikator()
+        .map_err(|e| EngineError::Deserialization(e.to_string()))
+        .and_then(convert_pid)?;
+    let raw = pid.as_u32();
+    if !IFTSTA_DATENSTATUS_PIDS.contains(&raw) && raw != IFTSTA_ABWEISUNG_PID {
+        return Err(EngineError::Deserialization(format!(
+            "IFTSTA {pid} is not a BIKO reply"
+        )));
+    }
+    let status = series_status(msg, raw).ok_or_else(|| {
+        EngineError::Deserialization(format!(
+            "IFTSTA {pid} needs one addressed ZG-T11, status time and decision"
+        ))
+    })?;
+    Ok(BillingCommand::ReceiveIftsta {
+        pid,
+        version: status.version,
+        evidence: Some(status.evidence),
+        datenstatus: Datenstatus::from_code(status.code).filter(|_| raw != IFTSTA_ABWEISUNG_PID),
+        abweisungsgrund: (raw == IFTSTA_ABWEISUNG_PID)
+            .then(|| format!("{}/{}", status.tree, status.code)),
+        message_ref: MessageRef::new(msg.message_ref()),
+    })
 }
 
 #[cfg(test)]

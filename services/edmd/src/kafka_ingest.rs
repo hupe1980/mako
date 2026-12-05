@@ -479,9 +479,11 @@ async fn store_reads(
         period_from,
         period_to,
         validation: &validation,
-        hampel: hampel
-            .as_ref()
-            .map(|q| crate::server::hampel_summary(&q.report)),
+        hampel: hampel.as_ref().map(|q| {
+            crate::server::quality_alert::QualityEvidence::Summary(crate::server::hampel_summary(
+                &q.report,
+            ))
+        }),
     };
     crate::server::quality_alert::raise_quality_warning(repo.pool(), tenant, &alert).await;
     Ok(n)

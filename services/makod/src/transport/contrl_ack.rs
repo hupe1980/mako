@@ -1486,9 +1486,19 @@ mod quittung_tests {
 
     fn notice(raw: &[u8]) -> mako_engine::outbox::OutboxMessage {
         let msg = parse(raw);
-        super::quittung_notice(&msg, TenantId::new())
+        let notice = super::quittung_notice(&msg, TenantId::new())
             .map(|(notice, _)| notice)
-            .expect("one notice per Quittung")
+            .expect("one notice per Quittung");
+        let event = crate::core::erp_adapter::erp_event(&notice)
+            .unwrap()
+            .unwrap();
+        let envelope = crate::core::erp_adapter::cloud_event_json(event).unwrap();
+        assert_eq!(envelope["data"], notice.payload);
+        assert_eq!(
+            envelope["dataschema"],
+            mako_service::cloudevent::schema_url(envelope["type"].as_str().unwrap())
+        );
+        notice
     }
 
     /// A Verarbeitbarkeitsfehlermeldung reaches the ERP as `AperakRejected`,

@@ -342,23 +342,22 @@ pub async fn post_vpp_billing(
             ));
         }
     }
-    let ce = mako_service::CloudEvent::new(
+    let ce = mako_service::CloudEvent::typed(
         mako_service::source("billingd", &cfg.tenant),
-        mako_events::vpp::SETTLEMENT_BERECHNET,
-        vpp_id.clone(),
-        serde_json::json!({
-            "record_id": record_id.to_string(),
-            "vpp_id": vpp_id,
-            "malo_id": req.malo_id,
-            "lf_mp_id": req.lf_mp_id,
-            "total_flexibility_kwh": total_flex_kwh.to_string(),
-            "total_netto_eur": total_netto.to_string(),
-            "total_brutto_eur": total_brutto.to_string(),
-            "dispatch_count": billed_events,
-            "trigger": "manual",
-            "rechnung": rechnung_json,
-        }),
-    );
+        &vpp_id,
+        &crate::events::VppSettlement::Manual {
+            record_id: record_id.to_string(),
+            vpp_id: &vpp_id,
+            malo_id: &req.malo_id,
+            lf_mp_id: &req.lf_mp_id,
+            total_flexibility_kwh: total_flex_kwh.to_string(),
+            total_netto_eur: total_netto.to_string(),
+            total_brutto_eur: total_brutto.to_string(),
+            dispatch_count: billed_events,
+            rechnung: serde_json::from_value(rechnung_json.clone()).map_err(anyhow::Error::from)?,
+        },
+    )
+    .map_err(anyhow::Error::from)?;
     issue_record(&mut tx, cfg, record_id, &ce).await?;
     crate::einvoice::store(&mut tx, record_id, &invoice, cfg, &req.malo_id).await?;
     tx.commit().await?;
@@ -869,24 +868,29 @@ pub async fn post_vpp_webhook(
     // The VPP dispatch subscriber keys on `de.mako.vpp.settlement.berechnet`, so the
     // event carries that type directly (never the Rechnung helper's type).
     {
-        let ce = mako_service::CloudEvent::new(
+        let rechnung = match serde_json::from_value(rechnung_json) {
+            Ok(document) => document,
+            Err(error) => return ApiError::internal(error).into_response(),
+        };
+        let ce = match mako_service::CloudEvent::typed(
             mako_service::source("billingd", &cfg.tenant),
-            mako_events::vpp::SETTLEMENT_BERECHNET,
             &contract.vpp_id,
-            serde_json::json!({
-                "record_id":          record_id.to_string(),
-                "vpp_id":             contract.vpp_id,
-                "malo_id":            contract.malo_id,
-                "aggregator_mp_id":   contract.aggregator_mp_id,
-                "tx_id":              tx_id,
-                "sr_id":              location_id,
-                "flexibility_kwh":    flexibility_kwh.to_string(),
-                "total_netto_eur":    position_netto.to_string(),
-                "total_brutto_eur":   total_brutto.to_string(),
-                "trigger":            "auto",
-                "rechnung":           rechnung_json,
-            }),
-        );
+            &crate::events::VppSettlement::Auto {
+                record_id: record_id.to_string(),
+                vpp_id: &contract.vpp_id,
+                malo_id: &contract.malo_id,
+                aggregator_mp_id: &contract.aggregator_mp_id,
+                tx_id: &tx_id,
+                sr_id: &location_id,
+                flexibility_kwh: flexibility_kwh.to_string(),
+                total_netto_eur: position_netto.to_string(),
+                total_brutto_eur: total_brutto.to_string(),
+                rechnung,
+            },
+        ) {
+            Ok(event) => event,
+            Err(error) => return ApiError::internal(error).into_response(),
+        };
         if let Err(e) = issue_record(&mut tx, cfg, record_id, &ce).await {
             tracing::error!(tx_id, error = %e, "billingd: vpp settlement issuance failed");
             return ApiError::internal(e).into_response();
@@ -963,7 +967,7 @@ fn dispatch_energy(
     power
         .checked_mul(seconds)
         .and_then(|kw_s| kw_s.checked_div(Decimal::from(3600)))
-        .map(|kwh| kwh.round_kfm(6))
+        .map(|kwh| HalfAwayFromZero.round(kwh, 6))
         .ok_or_else(|| dispatch_evidence_error("dispatch quantity exceeds decimal precision"))
 }
 

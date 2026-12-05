@@ -1,8 +1,6 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "KuendigungNeulieferantEingegangen",
-  "description": "The `data` of `de.mako.vertrag.kuendigung-neulieferant.eingegangen`.",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "vertrag_id": {
       "type": "string",
@@ -12,23 +10,23 @@
       "type": "string"
     },
     "customer_id": {
-      "description": "The Kunde the contract is with — the customer number of the portfolio\nroute.",
       "type": "string",
+      "description": "The Kunde the contract is with — the customer number of the portfolio\nroute.",
       "format": "uuid"
     },
     "erp_contract_id": {
-      "description": "The caller's contract reference, where the contract was created with one.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "The caller's contract reference, where the contract was created with one."
     },
     "bestellreferenz": {
-      "description": "The front end's order reference, where the contract came from an order.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "The front end's order reference, where the contract came from an order."
     },
     "komp_id": {
       "type": "string",
@@ -44,36 +42,43 @@
       ]
     },
     "lieferbeginn": {
-      "description": "The day supply begins, as the contract holds it.",
       "type": "string",
+      "description": "The day supply begins, as the contract holds it.",
       "format": "date"
     },
     "neulieferant": {
-      "description": "The new supplier that sent the Kündigung.",
-      "type": "string"
+      "type": "string",
+      "description": "The new supplier that sent the Kündigung."
     },
     "kuendigung_zum": {
-      "description": "The end it asks for (`DTM+93`); absent where it asks for the\nnächstmöglicher Termin.",
       "type": [
         "string",
         "null"
       ],
+      "description": "The end it asks for (`DTM+93`); absent where it asks for the\nnächstmöglicher Termin.",
       "format": "date"
     },
     "naechstmoeglicher_termin": {
-      "description": "It asks for the nächstmöglicher Termin (`DTM+471`).",
-      "type": "boolean"
+      "type": "boolean",
+      "description": "It asks for the nächstmöglicher Termin (`DTM+471`)."
     }
   },
   "required": [
     "vertrag_id",
     "vertrags_nr",
     "customer_id",
+    "erp_contract_id",
+    "bestellreferenz",
     "komp_id",
     "sparte",
+    "malo_id",
     "lieferbeginn",
     "neulieferant",
+    "kuendigung_zum",
     "naechstmoeglicher_termin"
   ],
+  "description": "The `data` of `de.mako.vertrag.kuendigung-neulieferant.eingegangen`.",
+  "title": "KuendigungNeulieferantEingegangen",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.kuendigung-neulieferant.eingegangen.json"
 }

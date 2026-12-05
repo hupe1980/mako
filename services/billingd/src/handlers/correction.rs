@@ -239,7 +239,7 @@ impl Cancellation {
             &original.lf_mp_id,
             &corrected_json,
             true,
-        );
+        )?;
         issue_record(&mut *tx, cfg, correction_id, &ce).await?;
 
         // The correction credits the original: reuse its EN 16931 model as a credit

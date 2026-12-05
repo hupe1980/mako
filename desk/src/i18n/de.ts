@@ -145,6 +145,7 @@ export const de = {
     zustand: {
       initiated: "begonnen",
       running: "läuft",
+      cancelled: "storniert",
       antwortfrist_abgelaufen: "ohne Bestätigung",
       completed: "abgeschlossen",
       rejected: "abgelehnt",
@@ -156,8 +157,8 @@ export const de = {
       prozess: "Frist des Prozesses",
     },
     antwort: {
-      titel: "Antwort des Marktpartners",
-      fehler: "Die Antwort des Marktpartners ließ sich nicht lesen",
+      titel: "Geschäftsantwort",
+      fehler: "Die Geschäftsantwort ließ sich nicht lesen",
     },
   },
   verlauf: {
@@ -219,7 +220,49 @@ export const de = {
     leer: "Keine Dead Letters.",
     leerText: "Jede Nachricht wurde angenommen oder zugestellt.",
     spalteZeitpunkt: "Zeitpunkt",
-    spalteKategorie: "Kategorie",
+    details: "Details",
+    unknown: "Nachricht pr\u00fcfen",
+    reasons: {
+      unknown_pid: "Unbekannter Prüfidentifikator",
+      unknown_conversation: "Kein passender Vorgang",
+      version_mismatch: "Abweichende Formatversion",
+      duplicate_message: "Nachricht mehrfach eingegangen",
+      processing_error: "Verarbeitung fehlgeschlagen",
+      test_message: "Testnachricht",
+      missing_interchange_party: "Marktpartner fehlt",
+      not_dispatchable: "Nachricht keinem Vorgang zugeordnet",
+      outbox_exhausted: "Zustellung endgültig fehlgeschlagen",
+      process_not_found:
+        "Kein Vorgang passt zur angegebenen Referenz. Prüfe das ursprüngliche Dokument und die Marktpartner.",
+      unaddressed_continuation_order:
+        "Der Weiterverpflichtungsauftrag passt nicht zu den angegebenen Marktpartnern oder zur Auftragsreferenz.",
+      ambiguous_market_reference:
+        "Mehrere Vorgänge passen zur Referenz. Prüfe das ursprüngliche Dokument und die Marktpartner.",
+      xml_dispatch_refused:
+        "Prüfe das Redispatch-Dokument und den Zustand des ursprünglichen Vorgangs.",
+      xml_parse_or_validation_failed: "Prüfe Aufbau und Pflichtfelder des Redispatch-Dokuments.",
+      invalid_redispatch_assessment:
+        "Redispatch-Bewertung widersprüchlich. Prüfe Status, Entscheidungsbaum und Antwortcode.",
+      multiple_invoice_documents:
+        "Die Antwort betrifft mehrere Rechnungen. Prüfe die Rechnungen gemeinsam.",
+      invoice_has_no_correctness_round: "Für diese Rechnung ist keine Richtigstellung vorgesehen.",
+      invalid_reading_delivery: "Prüfe Messpunkt, Messprodukt und Zeitraum der Lieferung.",
+      unexpected_reading_product: "Das Messprodukt passt nicht zur ursprünglichen Bestellung.",
+      unverified_metering_original:
+        "Die Abrechnungsdaten der ursprünglichen Meldung sind ungeprüft.",
+      original_already_cancelled:
+        "Für das ursprüngliche Dokument liegt bereits eine Stornierung vor.",
+      unmatched_mabis_order:
+        "Prüfe Bestellnummer, Zählpunkt und Abrechnungsmonat der MaBiS-Bestellung.",
+      mismatched_order_decision:
+        "Die Antwort passt nicht zur Bestellung. Prüfe Bestellnummer und Bestellart.",
+      missing_inspection_reference:
+        "Die Prüfmeldung enthält keine eindeutige Referenz auf den ursprünglichen Vorgang.",
+      invalid_inspection_transaction:
+        "Prüfe Vorgangsnummer, Geräte und Messlokation der Prüfmeldung.",
+      invalid_offer_reference: "Prüfe Angebotsnummer und Marktpartner im ursprünglichen Angebot.",
+      no_correlation_key: "Die Referenz auf den ursprünglichen Vorgang fehlt.",
+    },
     spalteWas: "Was geschah",
     zeitpunktUnlesbar: "Zeitpunkt unlesbar",
     juengste: (n: string, gesamt: string, dienst: string) =>
@@ -548,7 +591,12 @@ export const de = {
     deliveredAt: (weg: string, at: string) => `${weg}: Zustellung bestätigt am ${at}`,
     portalAt: (at: string) => `Im Kundenportal bereitgestellt am ${at}`,
     openedAt: (at: string) => `Im Kundenportal geöffnet am ${at}`,
-    channel: { PORTAL: "Kundenportal", EMAIL: "E-Mail", POST: "Post", ERP: "ERP" },
+    channel: {
+      PORTAL: "Kundenportal",
+      EMAIL: "E-Mail",
+      POST: "Post",
+      ERP: "ERP",
+    },
     state: {
       SENT: "versendet",
       PENDING: "ausstehend",
@@ -635,7 +683,11 @@ export const de = {
         b: "Wie steht die Anmeldung?",
         c: "Welche Frist läuft zuerst ab?",
       },
-      malo: { a: "Was kam zuletzt an?", b: "Was ist hier offen?", c: "Wann endet die Frist?" },
+      malo: {
+        a: "Was kam zuletzt an?",
+        b: "Was ist hier offen?",
+        c: "Wann endet die Frist?",
+      },
       process: {
         a: "Was kam zuletzt an?",
         b: "Worauf wartet der Prozess?",
@@ -741,11 +793,17 @@ export const de = {
     gehaltenVerweigert: "Der Rechnungseingang lässt dich hier nichts feststellen",
     offeneSchritte: "Offene Prüfschritte",
     nichtFeststellbar: "Hier nicht festzustellen — es fehlt ein Datensatz, kein Urteil",
+    mmmEvidence:
+      "Prüfe Vertragszeitraum, Netznutzungsmenge, bilanzierte Menge und Abrechnungspreis anhand der Belege. Die Mehr-/Mindermengenrechnung ist bis dahin offen.",
     gehaltenText:
       "Gehalten: der Entscheidungsbaum erreichte Prüfschritte, die kein Datensatz beantwortet; eine Antwort ging noch nicht hinaus.",
   },
   tasten: {
-    gruppe: { ueberall: "Überall", listen: "Listen", entscheiden: "Entscheiden" },
+    gruppe: {
+      ueberall: "Überall",
+      listen: "Listen",
+      entscheiden: "Entscheiden",
+    },
     palette: "Suchen oder Befehl",
     sheet: "Tastaturkürzel",
     fragen: "Den Assistenten fragen",
@@ -868,6 +926,9 @@ export const de = {
     warum: "Warum?",
   },
   freigabenAnsicht: {
+    requestDocument: (id: string) => `Beleg ${id}`,
+    refusalDocument: "Ablehnung (IFTSTA von UNH bis UNT)",
+    quoteDocument: "Angebot (QUOTES von UNH bis UNT)",
     assignmentMasterFile: "Stammdaten der Messlokation (JSON-Datei)",
     invalidMasterFile:
       "Die Datei enthält kein gültiges Stammdatenobjekt. Wähle den JSON-Export der Messlokation.",
@@ -894,13 +955,21 @@ export const de = {
     vorschlagBereitTitel: "Vorschlag des Assistenten bereit",
     vorschlagBereit: "Vorschlag bereit",
     ersten: (n: string) => `Die ersten ${n} — mehr liegen an.`,
-    art: { gehalten: "Antwort steht fest", eskaliert: "Antwort offen" } as Record<string, string>,
+    art: {
+      gehalten: "Antwort steht fest",
+      eskaliert: "Antwort offen",
+    } as Record<string, string>,
     prozess: (id: string) => `Prozess ${id}`,
     entschieden: "Entschieden.",
     entschiedenText: "Deine Entscheidung ist gespeichert.",
     meldefrist: "Frist für die Meldung",
-    versuchFehler: (at: string) =>
-      `Die Übergabe ist am ${at} fehlgeschlagen. Der Versanddienst versucht es erneut.`,
+    versuchFehler: (at: string, reason: string) =>
+      `Letzter fehlgeschlagener Versuch am ${at}. ${reason} Der nächste Versuch erfolgt automatisch.`,
+    fehlergrund: {
+      command_refused: "Der Versanddienst hat den Auftrag abgelehnt.",
+      service_unavailable: "Der Versanddienst war vorübergehend nicht verfügbar.",
+      handoff_unconfirmed: "Die Übergabe konnte nicht bestätigt werden.",
+    },
     versand: {
       confirmation:
         "Die Bestätigung wird zugestellt. Du musst die Anmeldung nicht erneut freigeben.",
@@ -1129,7 +1198,13 @@ export const de = {
     erzeugung: "Erzeugung",
     qualitaet: (note: string, abdeckung: string, luecken: string) =>
       `Qualität ${note} · ${abdeckung} % abgedeckt · ${luecken} Lücken`,
-    note: { A: "sehr gut", B: "gut", C: "ausreichend", D: "mangelhaft", F: "ungenügend" },
+    note: {
+      A: "sehr gut",
+      B: "gut",
+      C: "ausreichend",
+      D: "mangelhaft",
+      F: "ungenügend",
+    },
     korrekturen: "Korrekturen",
     korrektur: (ab: string, alt: string, neu: string, grund: string) =>
       `${ab}: ${alt} kWh → ${neu} kWh — ${grund}`,
@@ -1286,7 +1361,11 @@ export const de = {
     erneuern: "Schlüssel erneuern",
     liste: "Zustellungen",
     keineZustellung: "Noch keine Zustellung an diesen Endpunkt.",
-    status: { pending: "ausstehend", delivered: "zugestellt", dead_lettered: "verworfen" },
+    status: {
+      pending: "ausstehend",
+      delivered: "zugestellt",
+      dead_lettered: "verworfen",
+    },
     ms: (n: string) => `${n} ms`,
     erneut: "Erneut senden",
     abgelehnt: "Der Dienst hat das nicht angenommen",
@@ -1297,7 +1376,11 @@ export const de = {
       Marktpraemie: "Marktprämie",
       Mieterstromzuschlag: "Mieterstromzuschlag",
     },
-    anlagenstatus: { aktiv: "in Betrieb", stillgelegt: "stillgelegt", geplant: "geplant" },
+    anlagenstatus: {
+      aktiv: "in Betrieb",
+      stillgelegt: "stillgelegt",
+      geplant: "geplant",
+    },
     titel: (art: string, kwp: string) => `${art} · ${kwp} kWp`,
     eeg: (jahr: string) => `EEG ${jahr}`,
     inbetrieb: (tag: string) => `in Betrieb seit ${tag}`,
@@ -1308,7 +1391,33 @@ export const de = {
     keineAbrechnung: "Für diese Anlage ist noch nichts abgerechnet.",
     monat: (m: string, j: string) => `${m}/${j}`,
     bezahlt: "ausgezahlt",
-    status: { settled: "abgerechnet", pending: "offen", error: "Fehler", corrected: "korrigiert" },
+    payoutHeld: "Auszahlung angehalten",
+    payoutHolds: {
+      purchase_vat_undeclared:
+        "Erfasse die Umsatzsteuererklärung des Anlagenbetreibers für den Stromverkauf.",
+      reseller_evidence_missing:
+        "Prüfe die Wiederverkäufernachweise des Anlagenbetreibers und des Stromkäufers.",
+      component_tax_review:
+        "Prüfe den Stromkäufer und die steuerliche Behandlung der einzelnen Abrechnungspositionen.",
+      self_billing_document_invalid:
+        "Prüfe die Gutschrift und ihre Netto-, Steuer- und Bruttobeträge.",
+    } as Record<string, string>,
+    status: {
+      settled: "abgerechnet",
+      pending: "offen",
+      error: "Fehler",
+      corrected: "korrigiert",
+      calculated: "berechnet",
+      no_data: "Messdaten fehlen",
+      price_missing: "Preis fehlt",
+      foerderung_beendet: "Förderung beendet",
+      jahreskontingent_erschoepft: "Jahreskontingent ausgeschöpft",
+      sanctioned: "mit Sanktion",
+      kein_anspruch: "kein Anspruch",
+      fassung_nicht_tabelliert: "Gesetzesfassung offen",
+      gehalten: "angehalten",
+      unknown: "unbekannt",
+    },
     positionen: "Positionen der Abrechnung",
     kwh: (n: string) => `${n} kWh`,
     ct: (n: string) => `${n} ct/kWh`,
@@ -1406,7 +1515,11 @@ export const de = {
       "stornierung-beantworten": "Stornierung beantworten",
     } as Record<string, string>,
     keiner: "Diesen Klärfall gibt es nicht",
-    zustand: { open: "offen", resolved: "erledigt", dispatched: "korrigiert gesendet" },
+    zustand: {
+      open: "offen",
+      resolved: "erledigt",
+      dispatched: "korrigiert gesendet",
+    },
     korrigieren: "Korrigieren & senden",
     erledigtKnopf: "Erledigt",
     zuweisen: "Zuweisen",
@@ -1429,6 +1542,7 @@ export const de = {
     },
   },
   freigabeVorschau: {
+    nachrichtAbgelehnt: "Die Marktkommunikation lehnt diese Nachricht ab.",
     titel: "Was gesendet wird",
     urteil: {
       besteht: "Die Prozessüberwachung nimmt diese Entscheidung so an.",
@@ -1782,6 +1896,8 @@ export const de = {
     malo_not_found: "Diese MaLo ist nicht bekannt.",
     creditor_name_not_configured:
       "Für SEPA fehlt der Name des Zahlungsempfängers — trag `creditor_name` in die Konfiguration von accountingd ein.",
+    eeg_source_mismatch:
+      "Die EEG-Abrechnung stammt nicht vom zuständigen Absender dieses Mandanten.",
     eeg_nb_not_configured:
       "Die EEG-Zahlung schuldet der Netzbetreiber, und für ihn fehlt die Marktpartner-ID — trag `[eeg] nb_mp_id` in die Konfiguration von accountingd ein.",
     eeg_debtor_not_configured:

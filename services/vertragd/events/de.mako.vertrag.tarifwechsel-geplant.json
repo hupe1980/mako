@@ -1,7 +1,6 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Tarifwechsel",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "vertrag_id": {
       "type": "string",
@@ -46,6 +45,8 @@
   "required": [
     "vertrag_id",
     "komp_id",
+    "malo_id",
+    "old_product_code",
     "new_product_code",
     "wirksamkeit",
     "geplant",
@@ -53,26 +54,29 @@
     "preisanpassungsanzeige_erforderlich",
     "sonderkuendigungsrecht"
   ],
+  "title": "Tarifwechsel",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "Initiator": {
-      "description": "The party that changes the tariff.",
       "oneOf": [
         {
-          "description": "The supplier exercises its price-change right.",
           "type": "string",
-          "const": "LIEFERANT"
+          "const": "LIEFERANT",
+          "description": "The supplier exercises its price-change right."
         },
         {
-          "description": "The customer chooses the tariff.",
           "type": "string",
-          "const": "KUNDE"
+          "const": "KUNDE",
+          "description": "The customer chooses the tariff."
         }
-      ]
+      ],
+      "description": "The party that changes the tariff."
     },
     "Sonderkuendigungsrecht": {
       "anyOf": [
         {
           "type": "object",
+          "additionalProperties": false,
           "properties": {
             "besteht": {
               "type": "boolean",
@@ -98,6 +102,7 @@
         },
         {
           "type": "object",
+          "additionalProperties": false,
           "properties": {
             "besteht": {
               "type": "boolean",

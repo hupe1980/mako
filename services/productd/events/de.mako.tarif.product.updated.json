@@ -1,0 +1,27 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "lf_mp_id": {
+      "type": "string"
+    },
+    "product_code": {
+      "type": "string"
+    },
+    "category": {
+      "type": "string"
+    },
+    "product_status": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "lf_mp_id",
+    "product_code",
+    "category",
+    "product_status"
+  ],
+  "title": "ProductUpdated",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.tarif.product.updated.json"
+}

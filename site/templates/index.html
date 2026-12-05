@@ -12,8 +12,8 @@
     <a class="hero-pill" href="{{ get_url(path='@/tools.md') | safe }}"><strong>Tools</strong> — the EDIFACT validator and four energy calculators, in your browser <span aria-hidden="true">→</span></a>
     <h1 class="hero-title">Market communication and settlement<br>for German electricity and gas.</h1>
     <p class="hero-sub">Check an EDIFACT message against its BDEW profile. Follow a change of supplier
-      from Anmeldung to reply. In the Desk, inspect the rule behind a finding and decide
-      whether to send the proposed answer.</p>
+      from Anmeldung to automatic confirmation. When a case needs a decision, the Desk
+      shows the finding and its rule.</p>
     <div class="hero-cta">
       <a class="btn btn-primary" href="{{ get_url(path='@/docs/guide/getting-started.md') | safe }}">Get started</a>
       <a class="btn btn-ghost" href="{{ get_url(path='@/validator.md') | safe }}">Check a message</a>
@@ -32,18 +32,18 @@
 <section class="stats" aria-label="Scope">
   <div class="stats-inner">
     <div><strong>483 / 483</strong><span>published Prüfidentifikatoren imported</span></div>
-    <div><strong>501</strong><span>Prüfidentifikatoren routed</span></div>
-    <div><strong>85</strong><span>MaKo workflows</span></div>
+    <div><strong>494</strong><span>Prüfidentifikatoren routed</span></div>
+    <div><strong>84</strong><span>MaKo workflows</span></div>
     <div><strong>17</strong><span>EDI@Energy message types</span></div>
     <div><strong>14</strong><span>services</span></div>
     <div><strong>6</strong><span>deployable roles</span></div>
   </div>
   <p class="stats-note wrap">Every one of the 483 Prüfidentifikatoren the BDEW
-    Anwendungsübersicht publishes is imported. Of the 501 Prüfidentifikatoren routed,
-    463 appear in that overview, five more in binding AHB editions and 33 in DVGW formats.
-    <strong>466</strong> additionally carry validated AHB segment rules. See the
+    Anwendungsübersicht publishes is imported. Of the 494 Prüfidentifikatoren routed,
+    458 appear in that overview, three more in binding AHB editions and 33 in DVGW formats.
+    <strong>459</strong> additionally carry validated AHB segment rules. See the
     <a href="{{ get_url(path='@/docs/regulatory/pid-reference.md') | safe }}">PID reference</a>
-    for the 20 overview codes without a route.</p>
+    for the 25 overview codes without a route.</p>
 </section>
 
 <section class="roles section-pad" aria-labelledby="who">
@@ -79,9 +79,8 @@
       <div class="card">
         <h3><span class="role-abbr">ESA</span> Energieserviceanbieter</h3>
         <p class="role-gloss">Energy service provider</p>
-        <p>Orders measured values under the § 34 MsbG Wertebestellung, quotes its own
-          measurement products, and invoices the service against the quotation the
-          counterparty accepted.</p>
+        <p>Requests a quote from the meter operator, orders the metered values and checks
+          the invoice against the accepted offer.</p>
         <a class="card-count" href="{{ get_url(path='@/docs/services/makod.md') | safe }}">makod — ESA messages →</a>
       </div>
       <div class="card">

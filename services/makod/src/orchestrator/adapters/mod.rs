@@ -64,6 +64,7 @@ pub(crate) fn lf_vorgangsdaten(
     let grund = first.and_then(|t| t.transaktionsgrund());
     Ok(mako_engine::lf_vorgang::LfVorgangsdaten {
         gas_anmeldung: None,
+        balancing_end: prozesstag(sg4_dtm(first, "159"), utilmd_sparte(u))?,
         transaktionsgrund: grund.as_ref().map(|g| g.grund.clone()),
         transaktionsgrund_ergaenzung: grund.and_then(|g| g.ergaenzung),
         vorgangsnummer: first
@@ -235,10 +236,9 @@ use mako_gabi_gas::{
 };
 use mako_geli_gas::{
     GasKommunikationsdatenCommand, GasMsconsDatenCommand, GasSperrungLfCommand,
-    GasSperrungNbCommand, GasSupplierChangeCommand, GeliGasLfStornierungWorkflow,
-    GeliGasMsconsWorkflow, GeliGasPartinWorkflow, GeliGasSperrprozesseInvoicWorkflow,
-    GeliGasSperrungLfWorkflow, GeliGasSperrungNbWorkflow, GeliGasStornierungCommand,
-    GeliGasStornierungWorkflow, GeliGasSupplierChangeWorkflow, LfStornierungCommand,
+    GasSperrungNbCommand, GasSupplierChangeCommand, GeliGasMsconsWorkflow, GeliGasPartinWorkflow,
+    GeliGasSperrprozesseInvoicWorkflow, GeliGasSperrungLfWorkflow, GeliGasSperrungNbWorkflow,
+    GeliGasStornierungCommand, GeliGasStornierungWorkflow, GeliGasSupplierChangeWorkflow,
 };
 use mako_gpke::{
     AbrechnungsdatenCommand as GpkeAbrechnungsdatenCommand, AllokationslisteCommand,
@@ -257,9 +257,8 @@ use mako_gpke::{
     SperrungMsbCommand, SupplierChangeCommand, UtiltsKonfigCommand, WerteAnfrage,
 };
 use mako_mabis::{
-    BillingCommand, ClearinglisteCommand, Datenstatus, IFTSTA_ABWEISUNG_PID,
-    IFTSTA_DATENSTATUS_PIDS, MabisBillingWorkflow, MabisClearinglisteWorkflow,
-    RFF_QUALIFIER_VERSION, STS_KATEGORIE_DATENSTATUS, SzrVersion,
+    ClearinglisteCommand, Datenstatus, IFTSTA_ABWEISUNG_PID, IFTSTA_DATENSTATUS_PIDS,
+    MabisBillingWorkflow, MabisClearinglisteWorkflow, SzrVersion,
 };
 use mako_wim::{
     DeviceChangeCommand, GeraeteubernahmeCommand, PreisanfrageCommand, PreislisteCommand,
@@ -703,37 +702,6 @@ pub(crate) fn mscons_zaehlerstaende(
 
 // ── IFTSTA extraction helpers ─────────────────────────────────────────────────
 
-/// Extract a [`SupplierChangeCommand::ReceiveVollzugsmeldung`] from an IFTSTA
-/// message routed to the GPKE supplier-change workflow (PIDs 21024–21033).
-///
-/// Called from `gpke_registry()` when `msg` is `AnyMessage::Iftsta`.
-fn build_gpke_iftsta_command(msg: &AnyMessage) -> Result<SupplierChangeCommand, EngineError> {
-    let AnyMessage::Iftsta(i) = msg else {
-        return Err(EngineError::Deserialization(
-            "GPKE IFTSTA adapter: expected AnyMessage::Iftsta".into(),
-        ));
-    };
-    let pid = msg
-        .detect_pruefidentifikator()
-        .map_err(|e| {
-            EngineError::Deserialization(format!("GPKE IFTSTA adapter: PID detection failed: {e}"))
-        })
-        .and_then(convert_pid)?;
-    let (validation_passed, validation_errors) = ahb_verdict(msg);
-    Ok(SupplierChangeCommand::ReceiveVollzugsmeldung {
-        pid,
-        sender: MarktpartnerCode::new(i.sender().and_then(|n| n.party_id.as_deref()).unwrap_or("")),
-        receiver: MarktpartnerCode::new(
-            i.receiver()
-                .and_then(|n| n.party_id.as_deref())
-                .unwrap_or(""),
-        ),
-        message_ref: MessageRef::new(msg.message_ref()),
-        validation_passed,
-        validation_errors,
-    })
-}
-
 /// Extract a [`DeviceChangeCommand::ReceiveInformation`] from an IFTSTA message
 /// routed to the WiM device-change workflow (PIDs 21009–21018).
 ///
@@ -753,7 +721,6 @@ fn build_wim_iftsta_command(
             EngineError::Deserialization(format!("WiM IFTSTA adapter: PID detection failed: {e}"))
         })
         .and_then(convert_pid)?;
-    let (validation_passed, validation_errors) = ahb_verdict(msg);
     // The Gesamtvorgang leg is not informational: it is what makes a Zuordnung
     // constitutive (WiM Teil 1 Kap. 2.1.1). 21009/21010 report the outcome and
     // 21011/21012/21013 answer it; the takeover rides `SG15 DTM+293` on 21010
@@ -784,7 +751,20 @@ fn build_wim_iftsta_command(
         });
     }
 
+    wim_status_notice(msg, pid, None)
+}
+
+pub(crate) fn wim_status_notice(
+    msg: &AnyMessage,
+    pid: Pruefidentifikator,
+    status: Option<mako_wim::geraetewechsel::StatusNotice>,
+) -> Result<DeviceChangeCommand, EngineError> {
+    let AnyMessage::Iftsta(i) = msg else {
+        return Err(EngineError::Deserialization("expected IFTSTA".into()));
+    };
+    let (validation_passed, validation_errors) = ahb_verdict(msg);
     Ok(DeviceChangeCommand::ReceiveInformation {
+        status,
         pid,
         sender: MarktpartnerCode::new(i.sender().and_then(|n| n.party_id.as_deref()).unwrap_or("")),
         receiver: MarktpartnerCode::new(
@@ -814,9 +794,113 @@ fn iftsta_zuordnungsbeginn(
         .or_else(|_| prozesstag(dtm, mako_fristen::Sparte::Gas))
 }
 
+/// SG6 RFF+TN identifies exactly one original for a single SG4 IDE+24.
+pub(crate) fn original_utilmd_transaction(
+    u: &edi_energy::messages::utilmd::UtilmdMessage,
+) -> Option<&str> {
+    let [tx] = u.transactions() else { return None };
+    if tx.ide.qualifier != "24" || tx.vorgangsnummer()?.trim().is_empty() {
+        return None;
+    }
+    if u.segments()
+        .iter()
+        .filter(|s| s.tag == "RFF" && s.component_str(0, 0) == Some("TN"))
+        .count()
+        != 1
+    {
+        return None;
+    }
+    let mut references = tx
+        .references
+        .iter()
+        .filter(|r| r.qualifier == edi_energy::utilmd_codes::rff::REFERENZ_VORGANGSNUMMER);
+    let id = references.next()?.reference.as_deref()?;
+    (!id.trim().is_empty() && references.next().is_none()).then_some(id)
+}
+
 /// The unique market sender and recipient in the message header.
 pub(crate) fn message_parties(msg: &AnyMessage) -> Option<(&str, &str)> {
     Some((message_party(msg, "MS")?, message_party(msg, "MR")?))
+}
+
+/// Every SG6 in this delivery names the location on the order (MSCONS AHB 3.2 ch. 11.1 p. 130).
+pub(crate) fn only_delivery_location(msg: &AnyMessage, expected: &str) -> bool {
+    let mut locations = msg.segments().iter().filter(|s| s.tag == "LOC").peekable();
+    !expected.is_empty()
+        && locations.peek().is_some()
+        && locations.all(|s| {
+            s.component_str(0, 0) == Some("172") && s.component_str(1, 0) == Some(expected)
+        })
+}
+
+/// Unique business document number in BGM DE 1004.
+pub(super) fn document_number(msg: &AnyMessage) -> Option<&str> {
+    let mut bgms = msg.segments().iter().filter(|s| s.tag == "BGM");
+    let number = bgms.next()?.component_str(1, 0)?;
+    (!number.trim().is_empty() && bgms.next().is_none()).then_some(number)
+}
+
+pub(crate) fn invoice_address(msg: &AnyMessage) -> Option<(&str, &str, &str)> {
+    let (issuer, payer) = message_parties(msg)?;
+    Some((issuer, payer, document_number(msg)?))
+}
+
+fn invoice_payment_command(raw: &dyn Any, _: &FormatVersion) -> Result<InvoicCommand, EngineError> {
+    let msg = raw
+        .downcast_ref::<AnyMessage>()
+        .filter(|msg| matches!(msg, AnyMessage::Remadv(_)))
+        .ok_or_else(|| EngineError::Deserialization("expected REMADV payment advice".into()))?;
+    let pid = msg
+        .detect_pruefidentifikator()
+        .map_err(|error| EngineError::Deserialization(error.to_string()))
+        .and_then(convert_pid)?;
+    let (payer, issuer) = message_parties(msg).ok_or_else(|| {
+        EngineError::Deserialization("REMADV requires both addressed parties".into())
+    })?;
+    let invoice =
+        crate::ingest_dispatcher::single_invoice_document(msg.segments()).ok_or_else(|| {
+            EngineError::Deserialization("REMADV requires one original invoice in DOC".into())
+        })?;
+    let number = document_number(msg).ok_or_else(|| {
+        EngineError::Deserialization("REMADV requires its own document number in BGM".into())
+    })?;
+    Ok(InvoicCommand::ReceiveRemadv {
+        pid,
+        recipient: MarktpartnerCode::new(issuer),
+        sender: MarktpartnerCode::new(payer),
+        invoice_ref: MessageRef::new(invoice),
+        remadv_ref: MessageRef::new(number),
+    })
+}
+
+fn invoice_correctness_command(
+    raw: &dyn Any,
+    _: &FormatVersion,
+) -> Result<InvoicCommand, EngineError> {
+    let msg = raw
+        .downcast_ref::<AnyMessage>()
+        .filter(|msg| matches!(msg, AnyMessage::Comdis(_)))
+        .ok_or_else(|| {
+            EngineError::Deserialization("expected a COMDIS correctness notice".into())
+        })?;
+    let (issuer, payer) = message_parties(msg).ok_or_else(|| {
+        EngineError::Deserialization("COMDIS requires both addressed parties".into())
+    })?;
+    let invoice =
+        crate::ingest_dispatcher::single_invoice_document(msg.segments()).ok_or_else(|| {
+            EngineError::Deserialization("COMDIS requires one original invoice in DOC".into())
+        })?;
+    let number = document_number(msg).ok_or_else(|| {
+        EngineError::Deserialization("COMDIS requires its own document number in BGM".into())
+    })?;
+    Ok(InvoicCommand::ReceiveComdis {
+        original: mako_invoic::InvoiceParties {
+            sender: MarktpartnerCode::new(issuer),
+            recipient: MarktpartnerCode::new(payer),
+            invoice_ref: MessageRef::new(invoice),
+        },
+        comdis_ref: MessageRef::new(number),
+    })
 }
 
 /// The unique MP-ID at the requested NAD qualifier.
@@ -874,142 +958,6 @@ pub(crate) fn ersteinbau_status<'a>(
         && status.component_str(0, 0) == Some("Z19")
         && status.component_str(1, 0) == Some(expected))
     .then_some(status)
-}
-
-/// Read the IFTSTA Antwortcode from C556 DE 9013.
-fn iftsta_antwortcode(i: &edi_energy::messages::iftsta::IftstaMessage) -> Option<String> {
-    i.segments()
-        .iter()
-        .filter(|s| s.tag == "STS")
-        .find_map(|s| {
-            // `STS+E01++<code>:<Codeliste>` — the code is the third composite,
-            // DE 9013. The second is DE 4405, a status from another catalogue:
-            // reading it when 9013 is absent would pass a status off as an
-            // `E_0233` answer.
-            s.component_str(2, 0).filter(|v| !v.is_empty())
-        })
-        .map(ToOwned::to_owned)
-}
-
-/// The Versionsangabe of the Summenzeitreihe an inbound MaBiS IFTSTA refers to.
-///
-/// `SG4 RFF+AUU`, DE 1154 `an17`. The MIG is explicit that this *is* the
-/// version: „Die Versionsangabe erfolgt über den Erstellungszeitpunkt, der in
-/// der MSCONS übermittelt wurde. Beispiel: `RFF+AUU:20110503121544?+00`"
-/// (IFTSTA MIG 2.1). It is the key the BIKO and this participant match on, so
-/// it is taken verbatim rather than reformatted.
-fn iftsta_szr_version(i: &edi_energy::messages::iftsta::IftstaMessage) -> Option<&str> {
-    i.segments()
-        .iter()
-        .filter(|s| s.tag == "RFF")
-        .find(|s| s.component_str(0, 0) == Some(RFF_QUALIFIER_VERSION))
-        .and_then(|s| s.component_str(0, 1))
-}
-
-/// The `(code, EBD)` pair of an `STS+Z04` Datenstatus segment.
-///
-/// `STS+Z04+<DE 4405>:<DE 1131>` — Statuskategorie `Z04` „Datenstatus zur
-/// Summenzeitreihe", the code, then the EBD it was read against; the MIG's own
-/// example is `STS+Z04+A03:E_0026`.
-///
-/// The category is matched exactly. An IFTSTA can carry other `STS` segments
-/// (a Prüfmitteilung result, for one), and reading the first one found would
-/// take a code out of the wrong catalogue.
-fn iftsta_datenstatus(
-    i: &edi_energy::messages::iftsta::IftstaMessage,
-) -> Option<(Datenstatus, Option<String>)> {
-    let sts = i
-        .segments()
-        .iter()
-        .filter(|s| s.tag == "STS")
-        .find(|s| s.component_str(0, 0) == Some(STS_KATEGORIE_DATENSTATUS))?;
-    let code = sts.component_str(1, 0)?;
-    let ebd = sts.component_str(1, 1).map(str::to_owned);
-    Datenstatus::from_code(code).map(|ds| (ds, ebd))
-}
-
-/// Extract a [`BillingCommand::ReceiveIftsta`] from an IFTSTA message routed to
-/// the MaBiS billing workflow.
-///
-/// Called from `mabis_registry()` when `msg` is `AnyMessage::Iftsta`.
-///
-/// # Only three of the six PIDs arrive here
-///
-/// | PID | Meaning | Direction |
-/// |----:|---------|-----------|
-/// | 21002 | Abweisung einer Prüfmitteilung | BIKO → NB/ÜNB |
-/// | 21003 | Datenstatus / Weiterleitung Prüfmitteilung | BIKO → NB/ÜNB |
-/// | 21004 | Datenstatus / Weiterleitung Prüfmitteilung | BIKO → BKV/NB |
-///
-/// 21000, 21001 and 21005 are **this participant's own outbound
-/// Prüfmitteilungen** and are refused here: recording one as an arrival would
-/// enter a check nobody performed. The workflow refuses them too, so the two
-/// halves cannot drift.
-fn build_mabis_iftsta_command(msg: &AnyMessage) -> Result<BillingCommand, EngineError> {
-    let AnyMessage::Iftsta(i) = msg else {
-        return Err(EngineError::Deserialization(
-            "MaBiS IFTSTA adapter: expected AnyMessage::Iftsta".into(),
-        ));
-    };
-    let pid = msg
-        .detect_pruefidentifikator()
-        .map_err(|e| {
-            EngineError::Deserialization(format!("MaBiS IFTSTA adapter: PID detection failed: {e}"))
-        })
-        .and_then(convert_pid)?;
-
-    let raw = pid.as_u32();
-    if !IFTSTA_DATENSTATUS_PIDS.contains(&raw) && raw != IFTSTA_ABWEISUNG_PID {
-        return Err(EngineError::Deserialization(format!(
-            "MaBiS IFTSTA adapter: PID {raw} is an outbound Prüfmitteilung of this \
-             participant (21000/21001/21005), not an arrival"
-        )));
-    }
-
-    let version = iftsta_szr_version(i)
-        .ok_or_else(|| {
-            EngineError::Deserialization(
-                "MaBiS IFTSTA adapter: SG4 RFF+AUU (Versionsangabe der Summenzeitreihe) \
-                 is missing — the message cannot be matched to a version"
-                    .into(),
-            )
-        })
-        .and_then(|v| {
-            SzrVersion::new(v).map_err(|e| {
-                EngineError::Deserialization(format!(
-                    "MaBiS IFTSTA adapter: RFF+AUU '{v}' is not an Erstellungszeitpunkt: {e}"
-                ))
-            })
-        })?;
-
-    let (datenstatus, abweisungsgrund) = if IFTSTA_DATENSTATUS_PIDS.contains(&raw) {
-        let (ds, _ebd) = iftsta_datenstatus(i).ok_or_else(|| {
-            EngineError::Deserialization(format!(
-                "MaBiS IFTSTA adapter: PID {raw} carries a Datenstatus but no readable \
-                 STS+{STS_KATEGORIE_DATENSTATUS} segment was found"
-            ))
-        })?;
-        (Some(ds), None)
-    } else {
-        // 21002 Abweisung. The reason rides the FTX free text; without one the
-        // workflow refuses, because an Abweisung nobody can act on wastes the
-        // only correction leg the process has.
-        let grund = i
-            .segments()
-            .iter()
-            .find(|s| s.tag == "FTX")
-            .and_then(|s| s.component_str(3, 0))
-            .map(str::to_owned);
-        (None, grund)
-    };
-
-    Ok(BillingCommand::ReceiveIftsta {
-        pid,
-        version,
-        datenstatus,
-        abweisungsgrund,
-        message_ref: MessageRef::new(msg.message_ref()),
-    })
 }
 
 /// Accept-predicate shared by every adapter in this module.
@@ -1095,7 +1043,7 @@ coverage_table! {
     gabi_gas_allocation_registry,
     gabi_gas_mehr_mindermengen_registry,
     gabi_gas_mmma_registry,
-    gabi_gas_comdis_registry,
+    geli_gas_correctness_registry,
     gabi_gas_invoic_registry,
     gabi_gas_nomination_registry,
     geli_gas_datenabruf_ablehnung_registry,
@@ -1107,13 +1055,13 @@ coverage_table! {
     geli_gas_partin_registry,
     geli_gas_registry(time::OffsetDateTime::UNIX_EPOCH),
     geli_gas_sperrprozesse_invoic_registry,
+    geli_gas_payment_registry,
     geli_gas_sperrung_lf_registry,
     geli_gas_sperrung_msb_registry,
     geli_gas_sperrung_nb_registry,
     geli_gas_sperrung_nb_response_registry,
     geli_gas_sperrung_nb_stornierung_registry,
     geli_gas_stammdaten_registry(time::OffsetDateTime::UNIX_EPOCH),
-    geli_gas_stornierung_lf_registry,
     geli_gas_stornierung_registry,
     geli_gas_zuordnungsmeldung_registry,
     gpke_abrechnung_comdis_registry,
@@ -1167,7 +1115,7 @@ coverage_table! {
     wim_invoic_comdis_registry,
     wim_invoic_registry,
     wim_invoic_remadv_registry,
-    wim_preisanfrage_registry,
+    wim_preisanfrage_registry(time::OffsetDateTime::UNIX_EPOCH),
     wim_preisliste_registry,
     wim_rechnungsabwicklung_registry,
     wim_registry(time::OffsetDateTime::UNIX_EPOCH),
@@ -2925,7 +2873,7 @@ mod dtm_codec_tests {
 }
 
 /// Digest the message content independently of transport and delivery references.
-fn message_content_digest(
+pub(super) fn message_content_digest(
     release: &str,
     segments: &[edifact::Segment],
 ) -> Result<String, EngineError> {

@@ -69,7 +69,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("the counterparty's answer", () => {
+describe("the business response", () => {
   it("shows the code with processd's wording and the list it came from", async () => {
     const calls = processd({
       structuredContent: projection({
@@ -80,6 +80,7 @@ describe("the counterparty's answer", () => {
     });
     show();
     expect(await screen.findByText("A02")).toBeTruthy();
+    expect(screen.getByText("Geschäftsantwort")).toBeTruthy();
     expect(screen.getByText("Wortlaut aus E_0622")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Quelle: E_0622" })).toBeTruthy();
     expect(calls).toEqual(["processd/get_process"]);
@@ -99,6 +100,6 @@ describe("the counterparty's answer", () => {
     const calls = processd({ structuredContent: projection({}) });
     show();
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    expect(screen.queryByText("Antwort des Marktpartners")).toBeNull();
+    expect(screen.queryByText("Geschäftsantwort")).toBeNull();
   });
 });

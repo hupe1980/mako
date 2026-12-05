@@ -320,14 +320,15 @@ pub async fn settle_plant(
         0
     };
 
-    // §14c UStG: a Gutschrift states the Umsatzsteuer of the party it credits.
-    // `eeg_anlagen.einspeiser_id` is NOT NULL behind a foreign key, so this
-    // resolves for every plant that exists.
-    let einspeiser = crate::pg_einspeiser::find_for_anlage(pool, &cfg.tenant, &anlage.tr_id)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("plant {} no longer exists", anlage.tr_id))?;
-
     let mut tx = pool.begin().await?;
+    let einspeiser = crate::pg_einspeiser::settlement_operator(&mut tx, &cfg.tenant, anlage)
+        .await?
+        .ok_or_else(|| {
+            Verweigert(format!(
+                "Plant {} or its supply point or payee changed during settlement; reload the plant",
+                anlage.tr_id
+            ))
+        })?;
 
     // ── §21 Abs. 1 Satz 1 Nr. 3 — how long the Ausfallvergütung has run ──────
     // Read inside the transaction so the count and the receipt it produces are

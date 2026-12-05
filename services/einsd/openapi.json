@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.50.0"
+    "version": "0.51.0"
   },
   "paths": {
     "/api/v1/anlagen": {
@@ -1538,6 +1538,16 @@
         "operationId": "explain_settlement",
         "parameters": [
           {
+            "name": "receipt_id",
+            "in": "query",
+            "description": "Receipt whose positions to show. Omit for the latest in the period.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
             "name": "tr_id",
             "in": "path",
             "description": "TechnischeRessource ID of the plant",
@@ -1569,7 +1579,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The newest receipt for the month with its positions",
+            "description": "The selected receipt for the month with its positions",
             "content": {
               "application/json": {
                 "schema": {
@@ -2735,7 +2745,7 @@
       },
       "AbrechnungsErklaerung": {
         "type": "object",
-        "description": "`explain_settlement`'s answer: the newest receipt for the month and its\npositions as stored.",
+        "description": "The selected monthly receipt and its stored positions.",
         "required": [
           "tr_id",
           "billing_year",
@@ -3577,7 +3587,7 @@
           },
           "ust_status": {
             "type": "string",
-            "description": "`KLEINUNTERNEHMER` (§ 19 UStG, 0 %) or `REGELBESTEUERUNG`\n(§ 12 Abs. 1 UStG, 19 %)."
+            "description": "Purchase VAT declaration: `KLEINUNTERNEHMER`, `REGELBESTEUERUNG`, `REVERSE_CHARGE` or `UNDECLARED`."
           },
           "zahlungsempfaenger": {
             "type": [
@@ -3948,6 +3958,18 @@
           "is_correction": {
             "type": "boolean"
           },
+          "payout_hold_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A tax or document evidence code that holds automatic payment."
+          },
+          "rated_charges": {
+            "type": "array",
+            "items": {},
+            "description": "Immutable rated-charge@1 lines issued against this receipt, in booking order."
+          },
           "settled_at": {
             "type": "string",
             "format": "date-time"
@@ -4111,7 +4133,7 @@
               "string",
               "null"
             ],
-            "description": "Omitted keeps the stored value on an update and defaults to\n`REGELBESTEUERUNG` on a create — the § 19 election is a declaration, and\nsilence is not one."
+            "description": "Omit to keep the declaration. New operators start as `UNDECLARED`.\n`REVERSE_CHARGE` holds payment for verified generator and purchaser reseller evidence."
           },
           "zahlungsempfaenger": {
             "type": [

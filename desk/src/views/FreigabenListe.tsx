@@ -42,7 +42,10 @@ function Detail({ f }: { f: Freigabe }) {
               <p className="m-0">{k.versand[f.pending_delivery]}</p>
               {f.last_delivery_failure && (
                 <p className="m-0 text-soon">
-                  {k.versuchFehler(formatInstant(f.last_delivery_failure))}
+                  {k.versuchFehler(
+                    formatInstant(f.last_delivery_failure),
+                    k.fehlergrund[f.last_delivery_failure_reason ?? "handoff_unconfirmed"],
+                  )}
                 </p>
               )}
               {f.notice_deadline && (
@@ -65,6 +68,7 @@ function Detail({ f }: { f: Freigabe }) {
           <div className="min-w-0 flex-1">
             <p className="m-0 text-caption font-semibold text-text-2">
               {eintrag(k.art, f.art)} · PID <span>{f.pid}</span>
+              {f.request_document && <> · {k.requestDocument(f.request_document)}</>}
             </p>
             <h2 className="m-0 mt-1 text-title2 font-semibold">{grund}</h2>
             {grund !== f.grund && (
@@ -228,6 +232,7 @@ export function FreigabenView() {
                       </span>
                       <span className="block text-caption text-text-2">
                         {eintrag(k.art, f.art)} · PID <span>{f.pid}</span>
+                        {f.request_document && <> · {k.requestDocument(f.request_document)}</>}
                         {f.malo_id && (
                           <>
                             {" · "}

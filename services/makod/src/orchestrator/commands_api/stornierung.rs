@@ -160,6 +160,29 @@ async fn dispatch_geli_stornierung_antwort(
     ablehnen: bool,
 ) -> Result<DispatchOutcome, DispatchError> {
     use mako_geli_gas::{GeliGasStornierungCommand, GeliGasStornierungWorkflow, StornoAblehnung};
+    let mut payload = payload.clone();
+    let requester = payload
+        .as_object_mut()
+        .and_then(|b| b.remove("requester_mp_id"))
+        .and_then(|id| id.as_str().map(str::to_owned))
+        .filter(|id| edi_energy::AgencyCode::for_mp_id(id).is_some())
+        .ok_or_else(|| {
+            DispatchError::InvalidPayload("requester_mp_id must name the 44022 sender".into())
+        })?;
+    let own = super::ROLLE
+        .try_with(|role| {
+            state
+                .parties
+                .mp_id_for_role(role)
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    DispatchError::InvalidPayload(
+                        "configure an MP-ID for the receiving Gas role".into(),
+                    )
+                })
+        })
+        .unwrap_or_else(|_| state.own_mp_id(&["GNB", "LFG"], "marktrolle"))?;
+    let payload = &payload;
     let (key, ablehnung) = if ablehnen {
         let body: AblehnungBody = parse_body(payload)?;
         let ablehnung = match grund(&body, mako_geli_gas::stornierung::ABLEHNUNG_CODELISTE)? {
@@ -172,9 +195,31 @@ async fn dispatch_geli_stornierung_antwort(
         let body: BestaetigungBody = parse_body(payload)?;
         (vorgang_id(&body.vorgang_id)?.to_owned(), None)
     };
+    let case_key =
+        crate::orchestrator::market_reference::incoming_gas_withdrawal(&requester, &own, &key);
+    match super::find_identity(state, &case_key, mako_geli_gas::lieferbeginn::WORKFLOW_NAME).await {
+        Ok(identity) => {
+            let decision = ablehnung.map_or(
+                mako_geli_gas::withdrawal::Decision::Confirm,
+                mako_geli_gas::withdrawal::Decision::Refuse,
+            );
+            return super::dispatch_to_identity::<mako_geli_gas::GeliGasSupplierChangeWorkflow, _>(
+                state,
+                identity,
+                &[],
+                move || mako_geli_gas::GasSupplierChangeCommand::DecideWithdrawal {
+                    transaction: key,
+                    decision,
+                },
+            )
+            .await;
+        }
+        Err(DispatchError::ProcessNotFound { .. }) if ablehnen => {}
+        Err(e) => return Err(e),
+    }
     dispatch_to_process::<GeliGasStornierungWorkflow, _>(
         state,
-        &key,
+        &case_key,
         mako_geli_gas::STORNIERUNG_WORKFLOW_NAME,
         move || GeliGasStornierungCommand::SendAntwort { ablehnung },
     )

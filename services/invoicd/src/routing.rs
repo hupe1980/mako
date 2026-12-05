@@ -21,8 +21,8 @@
 //! | 31002 | NN-Rechnung (Netznutzung, both Sparten) | NNE price sheet | `gpke.abrechnung.*` |
 //! | 31003 | WiM-Rechnung (Dienstleistungen im Messwesen, **beide Sparten**) | `PreisblattMessung` | `wim.rechnung.*` |
 //! | 31004 | Stornorechnung — **Sparte-neutral, any process** | arithmetic only | `invoic.stornorechnung.*` |
-//! | 31005 | MMM-Rechnung Strom | NNE sheet + MMM Strom prices | `gpke.abrechnung.*` |
-//! | 31006 | MMM Mehrmenge, selbst ausgestellt | NNE sheet + MMM Strom prices | `gpke.abrechnung.*` |
+//! | 31005 | MMM-Rechnung Strom/Gas | NNE sheet + sector MMM prices | `gpke.abrechnung.*` |
+//! | 31006 | MMM, selbst ausgestellt (Strom/Gas) | NNE sheet + sector MMM prices | `gpke.abrechnung.*` |
 //! | 31007 | GaBi Gas MMM-Rechnung | NNE sheet + MMM Gas prices | `gabi.rechnung.*` |
 //! | 31008 | GaBi Gas MMM, selbst ausgestellt | NNE sheet + MMM Gas prices | `gabi.rechnung.*` |
 //! | 31009 | WiM MSB-Rechnung | `PreisblattMessung` + AufAbschlag | `wim.rechnung.*` |
@@ -42,14 +42,8 @@ use mako_markt::commands;
 pub enum CheckKind {
     /// Stages 1–5 against `PreisblattNetznutzung` from the sending NB.
     Netznutzung,
-    /// [`Self::Netznutzung`] plus stage 6 against the nationwide monthly Strom
-    /// Mehr-/Mindermengenpreise.
-    ///
-    /// The Strom prices are one BDEW series for the whole market (§ 13 Abs. 3
-    /// StromNZV until 31.12.2025, GPKE Teil 1 Kap. 8.4 from 01.01.2026), so the
-    /// application month alone identifies them — the sending NB is not part of
-    /// the key.
-    NetznutzungMitMmmStrom,
+    /// Individual NB-to-LF MMM (31005/31006) with the reference series for its Sparte.
+    MmmIndividual,
     /// [`Self::Netznutzung`] plus stage 6 against the Gas Mehr-/Mindermengen-
     /// Abrechnungspreise of the Marktgebietsverantwortlicher.
     ///
@@ -79,11 +73,20 @@ pub struct PidRoute {
     pub accept: &'static str,
     /// Command dispatched when it is disputed.
     pub reject: &'static str,
-    /// Salt for the per-process idempotency key.
-    ///
-    /// Distinct per route so an accept and a later manual re-dispatch of the
-    /// same process are separate commands in `makod`'s log rather than one.
+    /// Salt identifying this invoice workflow in makod’s command deduplication.
     pub salt: &'static [u8],
+}
+
+impl PidRoute {
+    /// All attempts to send the same round’s answer have one command key.
+    pub(crate) fn answer_key(&self, process_id: uuid::Uuid, round: i16) -> String {
+        if round == 2 {
+            uuid::Uuid::new_v5(&process_id, &[self.salt, b"/second-round"].concat())
+        } else {
+            uuid::Uuid::new_v5(&process_id, self.salt)
+        }
+        .to_string()
+    }
 }
 
 /// Every INVOIC PID `invoicd` answers.
@@ -130,14 +133,14 @@ pub const ROUTES: &[PidRoute] = &[
     },
     PidRoute {
         pid: 31005,
-        check: CheckKind::NetznutzungMitMmmStrom,
+        check: CheckKind::MmmIndividual,
         accept: commands::GPKE_ABRECHNUNG_ANNEHMEN,
         reject: commands::GPKE_ABRECHNUNG_ABLEHNEN,
         salt: b"gpke",
     },
     PidRoute {
         pid: 31006,
-        check: CheckKind::NetznutzungMitMmmStrom,
+        check: CheckKind::MmmIndividual,
         accept: commands::GPKE_ABRECHNUNG_ANNEHMEN,
         reject: commands::GPKE_ABRECHNUNG_ABLEHNEN,
         salt: b"gpke",
@@ -331,7 +334,7 @@ mod tests {
         for pid in [31005u32, 31006] {
             assert_eq!(
                 route_for(pid).expect("routed").check,
-                CheckKind::NetznutzungMitMmmStrom
+                CheckKind::MmmIndividual
             );
         }
         for pid in [31007u32, 31008] {

@@ -6,7 +6,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };
-use grid_billing::RoundMoney;
+use billing::Rounding::HalfAwayFromZero;
 use mako_service::{ApiError, ApiResult, Json, cedar::CedarEnforcer, oidc::Claims};
 use rubo4e::current::{Energiemix, Tarifinfo, Tarifmerkmal, Tarifpreisblatt, Tariftyp};
 use rust_decimal::Decimal;
@@ -473,17 +473,19 @@ pub async fn put_product(
     // run against it. This is the only emitter of the agent's
     // `de.mako.tarif.product.updated` trigger, so it commits with the version it
     // announces.
-    let announcement = mako_service::CloudEvent::new(
+    let announcement = match mako_service::CloudEvent::typed(
         mako_service::source("productd", &cfg.tenant),
-        mako_events::tarif::PRODUCT_UPDATED,
         &product_code,
-        serde_json::json!({
-            "lf_mp_id": lf_mp_id,
-            "product_code": product_code,
-            "category": category,
-            "product_status": status,
-        }),
-    )
+        &crate::events::ProductUpdated {
+            lf_mp_id: lf_mp_id.to_string(),
+            product_code: product_code.to_string(),
+            category,
+            product_status: status,
+        },
+    ) {
+        Ok(event) => event,
+        Err(error) => return ApiError::internal(error).into_response(),
+    }
     .extension("tenantid", cfg.tenant.clone());
     match upsert_product_announced(
         &pool,
@@ -1684,21 +1686,21 @@ pub fn compute_cost_breakdown(
         nb_mp_id: pos.nb_mp_id.clone(),
         standort_bezeichnung: pos.standort_bezeichnung.clone(),
         jahresverbrauch_kwh: verbrauch,
-        supply_netto_eur: supply_netto_eur.round_kfm(2),
-        nne_netto_eur: nne_netto_eur.round_kfm(2),
-        ka_eur: ka_eur.round_kfm(2),
-        levies_eur: levies_eur.round_kfm(2),
+        supply_netto_eur: HalfAwayFromZero.round(supply_netto_eur, 2),
+        nne_netto_eur: HalfAwayFromZero.round(nne_netto_eur, 2),
+        ka_eur: HalfAwayFromZero.round(ka_eur, 2),
+        levies_eur: HalfAwayFromZero.round(levies_eur, 2),
         co2kostaufg_preis_eur_per_t: co2kostaufg.map(|(p, _)| p),
         co2kostaufg_rechtsgrundlage: co2kostaufg.map(|(_, q)| q),
         co2kostaufg_hinweis,
-        total_netto_eur: total_netto_eur.round_kfm(2),
-        total_brutto_eur: total_brutto_eur.round_kfm(2),
+        total_netto_eur: HalfAwayFromZero.round(total_netto_eur, 2),
+        total_brutto_eur: HalfAwayFromZero.round(total_brutto_eur, 2),
         mwst_satz: satz,
-        arbeitspreis_ct_per_kwh: arbeitspreis_ct_per_kwh.map(|ct| ct.round_kfm(4)),
-        arbeitspreis_ht_ct_per_kwh: ap_ht_ct.map(|ct| (ct * rabatt).round_kfm(4)),
-        arbeitspreis_nt_ct_per_kwh: ap_nt_ct.map(|ct| (ct * rabatt).round_kfm(4)),
+        arbeitspreis_ct_per_kwh: arbeitspreis_ct_per_kwh.map(|ct| HalfAwayFromZero.round(ct, 4)),
+        arbeitspreis_ht_ct_per_kwh: ap_ht_ct.map(|ct| HalfAwayFromZero.round(ct * rabatt, 4)),
+        arbeitspreis_nt_ct_per_kwh: ap_nt_ct.map(|ct| HalfAwayFromZero.round(ct * rabatt, 4)),
         grundpreis_eur_per_year: grundpreis_ct
-            .map(|gp| (gp * dec!(365) / Decimal::ONE_HUNDRED).round_kfm(2)),
+            .map(|gp| HalfAwayFromZero.round(gp * dec!(365) / Decimal::ONE_HUNDRED, 2)),
     })
 }
 
@@ -2394,31 +2396,15 @@ pub async fn get_angebot_comparison(
 
     let lf_mp_id = angebot.lf_mp_id.clone();
 
-    // Deserialise positions from JSONB.
-    let positionen: Vec<crate::pg::AngebotPositionInput> =
-        match serde_json::from_value(angebot.positionen.clone()) {
-            Ok(p) => p,
-            Err(e) => {
-                return ApiError::internal(anyhow::anyhow!("cannot deserialise positionen: {e}"))
-                    .into_response();
-            }
-        };
-
-    // Unlike `positionen` above, an Angebot legitimately has no variants, so a
-    // deserialization failure and an absent list are not the same thing — the
-    // first is logged rather than silently rendered as the second.
-    let varianten: Vec<crate::pg::AngebotVariante> = if angebot.varianten.is_null() {
-        Vec::new()
-    } else {
-        serde_json::from_value(angebot.varianten.clone()).unwrap_or_else(|e| {
-            tracing::error!(
-                angebot_id = %angebot.id,
-                error = %e,
-                "schema drift: stored Angebot varianten do not deserialise — \
-                 rendering the offer without them"
-            );
-            Vec::new()
-        })
+    let positionen = match serde_json::from_value::<Vec<crate::events::StoredPosition>>(
+        angebot.positionen.clone(),
+    ) {
+        Ok(rows) => rows.into_iter().map(|row| row.input).collect::<Vec<_>>(),
+        Err(e) => return ApiError::internal(e).into_response(),
+    };
+    let varianten = match crate::events::stored_variants(&angebot.varianten) {
+        Ok(rows) => rows,
+        Err(e) => return ApiError::internal(e).into_response(),
     };
 
     // The Stichtag is the proposed Lieferbeginn where the quotation names one:
@@ -2444,7 +2430,8 @@ pub async fn get_angebot_comparison(
         rabatt_pct: None,
         overrides: None,
     }];
-    for (i, v) in varianten.iter().enumerate() {
+    for (i, variant) in varianten.iter().enumerate() {
+        let v = &variant.input;
         plan.push(ScenarioPlan {
             label: if v.label.is_empty() {
                 format!("Variante {}", i + 1)
@@ -2484,8 +2471,8 @@ pub async fn get_angebot_comparison(
             ist_basis: row.ist_basis,
             variante_index: row.variante_index,
             rabatt_pct: row.rabatt_pct,
-            jahreskosten_netto_eur: netto.round_kfm(2),
-            jahreskosten_brutto_eur: brutto.round_kfm(2),
+            jahreskosten_netto_eur: HalfAwayFromZero.round(netto, 2),
+            jahreskosten_brutto_eur: HalfAwayFromZero.round(brutto, 2),
             ersparnis_vs_basis_eur: None,
             positionen_detail: priced.into_iter().map(|p| p.breakdown).collect(),
         });
@@ -2495,7 +2482,8 @@ pub async fn get_angebot_comparison(
     // is the first row by construction.
     let base_total = szenarien[0].jahreskosten_netto_eur;
     for s in szenarien.iter_mut().skip(1) {
-        s.ersparnis_vs_basis_eur = Some((base_total - s.jahreskosten_netto_eur).round_kfm(2));
+        s.ersparnis_vs_basis_eur =
+            Some(HalfAwayFromZero.round(base_total - s.jahreskosten_netto_eur, 2));
     }
 
     // Project the priced scenarios into the BO4E `Angebot` and persist it: this
@@ -2627,30 +2615,29 @@ pub async fn post_angebot_annehmen(
 ) -> ApiResult<Json<serde_json::Value>> {
     authorize(&cedar, &claims, "entscheiden-angebot", &cfg.tenant)?;
     let angebot = accept_angebot(&pool, id, &cfg.tenant, req.gewaehlte_variante, |angebot| {
-        cfg.erp_webhook_url.as_ref()?;
-        Some(mako_service::CloudEvent::new(
+        if cfg.erp_webhook_url.is_none() {
+            return Ok(None);
+        }
+        let payload = crate::events::OfferAccepted {
+            angebot_id: angebot.id.to_string(),
+            angebotsnummer: &angebot.angebotsnummer,
+            customer_id: angebot.customer_id.map(|id| id.to_string()),
+            interessent_name: angebot.interessent_name.as_deref(),
+            lf_mp_id: &angebot.lf_mp_id,
+            lieferbeginn: angebot.lieferbeginn.map(|d| d.to_string()),
+            laufzeit_monate: angebot.laufzeit_monate,
+            gewaehlte_variante: angebot.gewaehlte_variante,
+            bo4e: serde_json::from_value(angebot.bo4e.clone())?,
+            positionen: serde_json::from_value(angebot.positionen.clone())?,
+            varianten: crate::events::stored_variants(&angebot.varianten)?,
+            jahreskosten_netto_eur: angebot.jahreskosten_netto_eur,
+            jahreskosten_brutto_eur: angebot.jahreskosten_brutto_eur,
+        };
+        Ok(Some(mako_service::CloudEvent::typed(
             mako_service::source("productd", &cfg.tenant),
-            mako_events::tarif::ANGEBOT_ANGENOMMEN,
             angebot.id.to_string(),
-            serde_json::json!({
-                "angebot_id": angebot.id,
-                "angebotsnummer": angebot.angebotsnummer,
-                "customer_id": angebot.customer_id,
-                "interessent_name": angebot.interessent_name,
-                "lf_mp_id": angebot.lf_mp_id,
-                "lieferbeginn": angebot.lieferbeginn.map(|d| d.to_string()),
-                "laufzeit_monate": angebot.laufzeit_monate,
-                "gewaehlte_variante": angebot.gewaehlte_variante,
-                // The BO4E `Angebot` for the priced quotation. Consumers build
-                // the contract from the same object the customer was quoted,
-                // rather than re-deriving it from the scalars below.
-                "bo4e": angebot.bo4e,
-                "positionen": angebot.positionen,
-                "varianten": angebot.varianten,
-                "jahreskosten_netto_eur": angebot.jahreskosten_netto_eur,
-                "jahreskosten_brutto_eur": angebot.jahreskosten_brutto_eur,
-            }),
-        ))
+            &payload,
+        )?))
     })
     .await
     .map_err(accept_error_response)?;
@@ -3648,8 +3635,8 @@ pub async fn get_comparison_feed(
             };
             let brutto = netto
                 .zip(satz)
-                .map(|(n, s)| (n * (Decimal::ONE + s)).round_kfm(2));
-            let netto = netto.map(|n| n.round_kfm(2));
+                .map(|(n, s)| HalfAwayFromZero.round(n * (Decimal::ONE + s), 2));
+            let netto = netto.map(|n| HalfAwayFromZero.round(n, 2));
 
             Ok(crate::pg::ComparisonFeedEntry {
                 product_code: row.product_code.clone(),

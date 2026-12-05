@@ -139,6 +139,7 @@ pub(super) fn cmd_wim_msb_rechnung_stellen<'a>(
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CorrectnessRequest {
+    process_id: Option<mako_engine::ids::ProcessId>,
     invoice_ref: String,
     reason: String,
     contact: String,
@@ -155,10 +156,16 @@ pub(super) fn cmd_wim_correctness_notice<'a>(
         let request: CorrectnessRequest = serde_json::from_value(payload.clone())
             .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
         let key = crate::ingest_dispatcher::rechnungssteller_key(&request.invoice_ref);
-        dispatch_to_process_in_version::<WimInvoicWorkflow, _>(
+        let identity = find_correlated_identity(
             state,
             &key,
             mako_wim::invoic::WORKFLOW_NAME,
+            request.process_id,
+        )
+        .await?;
+        dispatch_to_identity_in_version::<WimInvoicWorkflow, _>(
+            state,
+            identity,
             |current, version| {
                 let mako_invoic::InvoicState::PaymentDisputed {
                     data,
@@ -265,6 +272,7 @@ mod tests {
             }),
         };
         let request = CorrectnessRequest {
+            process_id: None,
             invoice_ref: "MSB-123".into(),
             contact: "Messwesen".into(),
             contact_comm: "messwesen@example.org".into(),

@@ -31,7 +31,7 @@
 //! - Plants commissioned **before 2023**, whose values come from their own EEG
 //!   version and are imported per plant.
 
-use grid_billing::RoundMoney;
+use billing::Rounding::HalfAwayFromZero;
 use rust_decimal::Decimal;
 use rust_decimal::dec;
 use time::{Date, Month};
@@ -347,7 +347,7 @@ pub fn verguetungssatz_rows() -> Vec<VerguetungssatzRow> {
     );
 
     for row in &mut out {
-        row.verguetungssatz_ct = row.verguetungssatz_ct.round_kfm(4);
+        row.verguetungssatz_ct = HalfAwayFromZero.round(row.verguetungssatz_ct, 4);
     }
     out
 }

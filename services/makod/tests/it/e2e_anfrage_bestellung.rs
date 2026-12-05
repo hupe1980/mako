@@ -160,6 +160,7 @@ impl MockNb {
                 );
                 assert!(!document_date.is_empty(), "document_date must be non-empty");
                 AnfrageBestellungCommand::ReceiveAnfrage {
+                    original_transaction: None,
                     pid,
                     sender,
                     receiver,
@@ -282,6 +283,7 @@ async fn e2e_anfrage_bestellung_validation_failure() {
     nb.process
         .run(
             AnfrageBestellungCommand::ReceiveAnfrage {
+                original_transaction: None,
                 pid: mako_engine::types::Pruefidentifikator::new(55555).unwrap(),
                 sender: mako_engine::types::MarktpartnerCode::new(LFN_ID),
                 receiver: mako_engine::types::MarktpartnerCode::new(NB_ID),

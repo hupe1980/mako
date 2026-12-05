@@ -47,7 +47,7 @@ async fn api() -> (axum::Router, utoipa::openapi::OpenApi) {
         tenant: TENANT.to_owned(),
     });
     let einrichtung = Arc::new(makod::einrichtung_api::EinrichtungState {
-        einrichtung: Arc::new(mako_service::einrichtung::Einrichtung {
+        einrichtung: Arc::new(mako_service::setup::Einrichtung {
             dienst: "makod".to_owned(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             bereit: true,

@@ -1,0 +1,77 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "due_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Pain008GroupInfo"
+      }
+    },
+    "account_count": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "total_ct": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "document_path": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "due_date",
+    "groups",
+    "account_count",
+    "total_ct",
+    "document_path"
+  ],
+  "title": "CollectionDue",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "Pain008GroupInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scheme": {
+          "type": "string",
+          "description": "Scheme of the block: `\"CORE\"` or `\"B2B\"`. One `PmtInf` carries exactly\none, because the two are different rulebooks with different refund rights."
+        },
+        "sequence_type": {
+          "type": "string",
+          "description": "SEPA SequenceType of the block (`\"FRST\"`, `\"RCUR\"`, `\"FNAL\"`, `\"OOFF\"`)."
+        },
+        "payment_info_id": {
+          "type": "string",
+          "description": "`PmtInfId` of the block — the key the bank echoes in `NtryDtls/Btch`."
+        },
+        "entry_count": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "Mandate entries in this block."
+        },
+        "total_ct": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Total amount in ct in this block."
+        }
+      },
+      "required": [
+        "scheme",
+        "sequence_type",
+        "payment_info_id",
+        "entry_count",
+        "total_ct"
+      ],
+      "description": "Summary of one `PmtInf` block inside a [`Pain008Run`]."
+    }
+  },
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.accounting.payment.due.json"
+}

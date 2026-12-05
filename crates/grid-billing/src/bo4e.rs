@@ -9,8 +9,8 @@
 //! - settlement-level `mako:legal_references` and (when present)
 //!   `mako:settlement_warnings` ZusatzAttribute
 
-use crate::rounding::RoundMoney;
 use crate::{InvoiceDocument, QuantityUnit, SettlementResult};
+use billing::Rounding::HalfAwayFromZero;
 use rubo4e::current::{
     Betrag, Menge, Mengeneinheit, NetznutzungRechnungsart, NetznutzungRechnungstyp, Preis,
     Rechnung, Rechnungsposition, Rechnungstyp, Steuerart, Steuerbetrag, Vorauszahlung,
@@ -195,7 +195,11 @@ pub fn into_rechnung(document: &InvoiceDocument) -> Rechnung {
                 )
                 .lieferungszeitraum(lz.clone())
                 .positions_menge(Menge::builder().wert(menge).einheit(einheit).build())
-                .einzelpreis(Preis::builder().wert(p.unit_price_eur.round_kfm(6)).build())
+                .einzelpreis(
+                    Preis::builder()
+                        .wert(HalfAwayFromZero.round(p.unit_price_eur, 6))
+                        .build(),
+                )
                 .gesamtpreis(Betrag::builder().wert(p.net_eur).build())
                 // The calculation trace travels with the position it explains.
                 // grid-billing computes why each amount is what it is — the
@@ -639,8 +643,10 @@ mod tests {
         assert_eq!(wert(&rechnung.gesamtnetto), netto);
         assert_eq!(
             steuer,
-            (netto * rust_decimal::Decimal::from(19) / rust_decimal::Decimal::from(100))
-                .round_kfm(2)
+            HalfAwayFromZero.round(
+                netto * rust_decimal::Decimal::from(19) / rust_decimal::Decimal::from(100),
+                2
+            )
         );
         assert_eq!(wert(&rechnung.gesamtbrutto), netto + steuer);
         assert_eq!(

@@ -188,6 +188,7 @@ pub async fn gate_inbound<G: ConsentGate>(
             lokations_id,
             gegenstand,
             document_number,
+            content_digest,
             message_ref,
             quittung,
             ..
@@ -199,17 +200,24 @@ pub async fn gate_inbound<G: ConsentGate>(
             lokations_id,
             gegenstand,
             document_number,
+            content_digest,
             message_ref,
             quittung,
-            consent_block: Some(decision.reason),
+            consent_block: match decision.code {
+                ConsentCode::FrameworkRejected => Some("A03".into()),
+                ConsentCode::Revoked | ConsentCode::NoConsent => Some("A04".into()),
+                ConsentCode::Active | ConsentCode::SelfAssertion => None,
+            },
         },
         C::ReceiveBestellung {
+            document_number,
             pid,
             message_ref,
             abonnement,
             quittung,
             ..
         } => C::ReceiveBestellung {
+            document_number,
             pid,
             message_ref,
             abonnement,
@@ -321,6 +329,7 @@ mod tests {
             lokations_id: "57685676748".to_owned(),
             gegenstand: gegenstand(),
             document_number: "REQ-1".into(),
+            content_digest: "request-content".into(),
             message_ref: MessageRef::new("MSG-1"),
             quittung: Zustellquittung::positive(OffsetDateTime::UNIX_EPOCH),
             consent_block: None,
@@ -331,6 +340,7 @@ mod tests {
         WertebestellungCommand::ReceiveBestellung {
             pid: Pruefidentifikator::const_new(17007),
             message_ref: MessageRef::new("MSG-2"),
+            document_number: "MSG-2".into(),
             abonnement: crate::esa::Abonnement::StartAbo,
             quittung: Zustellquittung::positive(OffsetDateTime::UNIX_EPOCH),
             consent_block: None,
@@ -367,7 +377,7 @@ mod tests {
         let (esa, msb, loc) = ids();
         let gate = FakeGate::blocking("Einwilligung widerrufen");
         let cmd = gate_inbound(anfrage(), &esa, &msb, &loc, &gate).await;
-        assert_eq!(consent_block(&cmd), Some("Einwilligung widerrufen"));
+        assert_eq!(consent_block(&cmd), Some("A04"));
         let cmd = gate_inbound(bestellung(), &esa, &msb, &loc, &gate).await;
         assert_eq!(consent_block(&cmd), Some("Einwilligung widerrufen"));
     }
@@ -392,7 +402,7 @@ mod tests {
             &FakeGate::blocking("widerrufen"),
         )
         .await;
-        assert_eq!(consent_block(&cmd), Some("widerrufen"));
+        assert_eq!(consent_block(&cmd), Some("A04"));
         // The Bestellung has no location of its own → nothing to check → pass.
         let cmd = gate_inbound(
             bestellung(),
@@ -411,6 +421,7 @@ mod tests {
         let storno = WertebestellungCommand::ReceiveStornierung {
             pid: Pruefidentifikator::const_new(39002),
             message_ref: MessageRef::new("MSG-3"),
+            document_number: "MSG-3".into(),
             quittung: Zustellquittung::positive(OffsetDateTime::UNIX_EPOCH),
         };
         let cmd = gate_inbound(

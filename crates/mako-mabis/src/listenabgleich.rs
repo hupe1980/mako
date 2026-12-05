@@ -59,14 +59,8 @@
 //!
 //! # Both ends of the list
 //!
-//! The Netzbetreiber distributes 55065 and 55201 itself
-//! ([`ListenabgleichCommand::SendListe`]) and the Lieferant's Korrekturliste
-//! 55066 / 55202 resumes that process
-//! ([`ListenabgleichCommand::ReceiveKorrektur`]). Every code it carries is
-//! checked against the tree the Lieferant must have answered from — the one
-//! the list's own sender role and Anforderungsart select — so a code from
-//! another tree is refused rather than recorded under a meaning it does not
-//! have.
+//! `SendListe` records the issuer, recipient, list number and decision tree.
+//! `ReceiveKorrektur` checks the addressed reply against that tree.
 //!
 //! # Regulatory basis
 //!
@@ -116,8 +110,7 @@
 //! Head status and members are **mutually exclusive** — Bedingung `[238]`
 //! marks the head `STS+E01` Muss „wenn SG4 IDE+24 (Vorgang) nicht vorhanden",
 //! and `[630]`: „wenn die Liste abgelehnt wird, ist kein Vorgang enthalten".
-//! So a whole-list Ablehnung renders as a single Vorgang and a Korrekturliste
-//! as a list, which is the same split the two commands make.
+//! A whole-list Ablehnung puts its status on the `IDE+Z01` head.
 
 use mako_engine::envelope::{Antwortcode, Richtung, Verlauf};
 use mako_engine::{
@@ -127,7 +120,18 @@ use mako_engine::{
     types::{BillingPeriod, MarktpartnerCode, MessageRef, Pruefidentifikator},
     workflow::{CommandPayload, EventPayload, Workflow, WorkflowOutput},
 };
-use mako_pruefung::mabis::Korrekturposition;
+/// The disputed member and the reason the receiver objects to it.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Korrekturposition {
+    /// The member data to communicate to the issuer.
+    #[serde(flatten)]
+    pub member: mako_engine::payload::ListenMitglied,
+    /// The original `IDE+24`, when the objection concerns a listed member.
+    pub referenz_vorgangsnummer: Option<String>,
+    /// The reason evaluated against the decision tree.
+    pub grund: mako_pruefung::mabis::Korrekturgrund,
+}
 
 // ── List table ────────────────────────────────────────────────────────────────
 
@@ -149,7 +153,7 @@ pub enum ListenTyp {
 ///
 /// The Lieferant's 17202 / 17210 orders a list either once or as an
 /// Abonnement, and the list echoes that order in `SG1 RFF+AAV` („Angabe des
-/// BGM DE1004 aus der ORDERS", UTILMD AHB Strom 2.2 Kap. 13.2, S. 1110).
+/// BGM DE1004 aus der ORDERS", UTILMD AHB Strom 2.2 Kap. 13.2, S. 841).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Anforderungsart {
@@ -157,6 +161,15 @@ pub enum Anforderungsart {
     Einzelanforderung,
     /// A list delivered under a running Abonnement („gültige Abonnierung").
     Abonnement,
+}
+
+/// Facts the filed ORDERS supplies when a distributor's list reaches its recipient.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ListOrder {
+    /// Subscription or one-time order.
+    pub mode: Anforderungsart,
+    /// The market role of the original ORDERS recipient.
+    pub issuer_role: String,
 }
 
 impl Anforderungsart {
@@ -334,12 +347,23 @@ pub fn familie_for(liste: u32) -> Option<&'static ListenFamilie> {
     LISTEN_FAMILIEN.iter().find(|f| f.liste == liste)
 }
 
-/// The business key a list this participant distributes runs under: its
-/// Listennummer, which the answer echoes in its head's `SG6 RFF+TN` (UTILMD AHB
-/// Strom 2.2 Kap. 13.2, Bedingung `[631]`).
+/// An issued list is identified by its PID, original parties and Listennummer
+/// (UTILMD AHB Strom 2.2 ch. 13.2, p. 843, condition `[631]`).
 #[must_use]
-pub fn liste_key(listennummer: &str) -> String {
-    format!("mabis-liste:{listennummer}")
+pub fn liste_key(pid: u32, sender: &str, receiver: &str, listennummer: &str) -> String {
+    mako_engine::registry::reference_tag(&serde_json::json!((
+        "mabis-liste",
+        pid,
+        sender,
+        receiver,
+        listennummer
+    )))
+}
+
+/// The receiving role needs its own assessment even when both parties share a deployment.
+#[must_use]
+pub fn received_list_key(pid: u32, sender: &str, receiver: &str, list_number: &str) -> String {
+    format!("received:{}", liste_key(pid, sender, receiver, list_number))
 }
 
 /// Look up the family a Korrekturliste / Prüfmitteilung PID answers.
@@ -367,6 +391,8 @@ pub const WORKFLOW_NAME: &str = "mabis-listenabgleich";
 /// Data captured when a list is received.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ListenabgleichData {
+    /// Issued order mode observed under the echoed AAV.
+    pub original_order: Option<ListOrder>,
     /// Prüfidentifikator of the inbound list.
     pub pruefidentifikator: Pruefidentifikator,
     /// Which list was received.
@@ -411,12 +437,35 @@ pub struct GesendeteListe {
     pub listennummer: String,
     /// `SG5 LOC+Z15` — the MaBiS-Zählpunkt.
     pub mabis_zaehlpunkt: String,
+    /// The head's `SEQ+Z22/RFF+AUU`. A missing original version cannot match a reply.
+    #[serde(default)]
+    pub zeitreihen_version: String,
     /// The tree the receiver must answer from: the list's sender role and
     /// Anforderungsart select it, and every code the answer carries is checked
     /// against it.
     pub antwort_ebd: String,
     /// How many Marktlokationen the list named.
     pub positionen: u32,
+}
+
+/// Settlement series identified by the original list head and its reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListContext {
+    /// `DTM+157:610` as YYYY-MM.
+    pub billing_period: BillingPeriod,
+    /// The `IDE+Z01` head's `LOC+Z15`.
+    pub mabis_zaehlpunkt: String,
+    /// The `IDE+Z01` head's `SEQ+Z22/RFF+AUU`.
+    pub zeitreihen_version: String,
+}
+
+/// A received member segment preserved in wire order for reconciliation.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReceivedMemberSegment {
+    /// EDIFACT segment tag.
+    pub tag: String,
+    /// Ordered data elements and their components.
+    pub elements: Vec<Vec<String>>,
 }
 
 /// What a received Korrekturliste / Prüfmitteilung states.
@@ -426,6 +475,8 @@ pub enum EingehendeAntwort {
     Korrekturliste {
         /// The disputed positions.
         positionen: Vec<(String, String)>,
+        /// The received `IDE+24` members with their original references, dates and balancing data.
+        member_segments: Vec<ReceivedMemberSegment>,
     },
     /// The whole list is refused (head `STS+E01`, no `IDE+24`).
     GesamtAblehnung {
@@ -442,6 +493,8 @@ pub enum EingehendeAntwort {
 pub enum ListenabgleichEvent {
     /// Inbound list received and recorded.
     ListeErhalten {
+        /// Subscription mode of the addressed order.
+        original_order: Option<ListOrder>,
         /// Prüfidentifikator of the list.
         pruefidentifikator: Pruefidentifikator,
         /// Which list was received.
@@ -493,6 +546,9 @@ pub enum ListenabgleichEvent {
         message_ref: MessageRef,
         /// The disputed positions, each with its code.
         positionen: Vec<(String, String)>,
+        /// The member data to reconcile, in received segment order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        member_segments: Vec<ReceivedMemberSegment>,
         /// The tree every code was checked against.
         codeliste: String,
     },
@@ -675,6 +731,8 @@ impl ListenabgleichState {
 pub enum ListenabgleichCommand {
     /// Inbound list received from the AS4 layer.
     ReceiveListe {
+        /// Subscription mode of the addressed order.
+        original_order: Option<ListOrder>,
         /// Prüfidentifikator of the inbound UTILMD.
         pid: Pruefidentifikator,
         /// GLN of the distributing party.
@@ -738,16 +796,16 @@ pub enum ListenabgleichCommand {
         /// „Liegt der Eingang innerhalb der Clearingphase DZÜ?" (`E_0070`).
         innerhalb_clearingphase: Option<bool>,
     },
-    /// Distribute a list (55065 / 55201) and wait for its Korrekturliste.
+    /// Distribute a `MaBiS` list and wait for its addressed correction.
     SendListe {
         /// Prüfidentifikator of the list.
         pid: Pruefidentifikator,
-        /// The role this participant distributes it as (`"NB"`).
+        /// The issuing role, NB or ÜNB.
         sender_rolle: String,
         /// How the receiver ordered it; selects the tree it answers from.
         anforderungsart: Option<Anforderungsart>,
         /// `SG1 RFF+AAV` — the `BGM` DE 1004 of the ORDERS that ordered it.
-        anfrage_referenz: String,
+        anfrage_referenz: Option<String>,
         /// MP-ID of this participant.
         sender: MarktpartnerCode,
         /// MP-ID of the receiver.
@@ -770,6 +828,8 @@ pub enum ListenabgleichCommand {
     ReceiveKorrektur {
         /// Prüfidentifikator of the answer (55066 / 55202).
         pid: Pruefidentifikator,
+        /// The settlement series the reply names in its list head.
+        context: ListContext,
         /// EDIFACT message reference.
         message_ref: MessageRef,
         /// `STS+E01` DE 1131 as written on the wire, when present.
@@ -803,7 +863,18 @@ fn answer_shape<'a>(
     let antwort_pid = Pruefidentifikator::new(familie.antwort).map_err(|e| {
         WorkflowError::rejected(format!("invalid Antwort PID {}: {e}", familie.antwort))
     })?;
-    let ebd = tree_for(familie, sender_rolle, art)?;
+    if let Some(order) = &data.original_order
+        && (order.issuer_role != sender_rolle || art.is_some_and(|mode| mode != order.mode))
+    {
+        return Err(WorkflowError::rejected(
+            "the selected issuer role or subscription mode differs from the original order",
+        ));
+    }
+    let ebd = tree_for(
+        familie,
+        sender_rolle,
+        data.original_order.as_ref().map(|o| o.mode).or(art),
+    )?;
     Ok((familie, ebd, antwort_pid))
 }
 
@@ -867,6 +938,7 @@ impl Workflow for MabisListenabgleichWorkflow {
     fn apply(state: Self::State, event: &Self::Event) -> Self::State {
         match event {
             ListenabgleichEvent::ListeErhalten {
+                original_order,
                 pruefidentifikator,
                 typ,
                 mabis_zaehlpunkt,
@@ -877,6 +949,7 @@ impl Workflow for MabisListenabgleichWorkflow {
                 billing_period,
                 message_ref,
             } => ListenabgleichState::ListeErhalten(Box::new(ListenabgleichData {
+                original_order: original_order.clone(),
                 mabis_zaehlpunkt: mabis_zaehlpunkt.clone(),
                 zeitreihen_version: zeitreihen_version.clone(),
                 listennummer: listennummer.clone(),
@@ -945,6 +1018,7 @@ impl Workflow for MabisListenabgleichWorkflow {
     ) -> Result<WorkflowOutput<Self::Event>, WorkflowError> {
         match command {
             ListenabgleichCommand::ReceiveListe {
+                original_order,
                 pid,
                 mabis_zaehlpunkt,
                 zeitreihen_version,
@@ -975,6 +1049,7 @@ impl Workflow for MabisListenabgleichWorkflow {
                 }
 
                 Ok(vec![ListenabgleichEvent::ListeErhalten {
+                    original_order,
                     pruefidentifikator: pid,
                     mabis_zaehlpunkt,
                     zeitreihen_version,
@@ -1026,10 +1101,6 @@ impl Workflow for MabisListenabgleichWorkflow {
                 }
 
                 let korrekturen = u32::try_from(eintraege.len()).unwrap_or(u32::MAX);
-                // The answer travels back the way the list came, so the parties
-                // swap. `antwort_codeliste` is the DE 1131 key the renderer
-                // reads; the per-position codes ride `positionen`, which the
-                // renderer refuses rather than flattening — see below.
                 let outbox = PendingOutbox::typed(
                     data.sender.as_str(),
                     &UtilmdPayload {
@@ -1047,10 +1118,9 @@ impl Workflow for MabisListenabgleichWorkflow {
                         positionen: eintraege
                             .iter()
                             .map(|(pos, code)| ListenPosition {
-                                malo: pos.malo.clone(),
+                                member: pos.member.clone(),
                                 referenz_vorgangsnummer: pos.referenz_vorgangsnummer.clone(),
                                 antwort_code: code.code.to_owned(),
-                                ..Default::default()
                             })
                             .collect(),
                         billing_period: Some(data.billing_period.as_str().to_owned()),
@@ -1176,8 +1246,17 @@ impl Workflow for MabisListenabgleichWorkflow {
                     ))
                 })?;
                 let ebd = tree_for(familie, &sender_rolle, anforderungsart)?;
+                let ordered = !matches!(familie.typ, ListenTyp::DzuListe);
+                if ordered != anfrage_referenz.is_some()
+                    || anfrage_referenz
+                        .as_ref()
+                        .is_some_and(|r| r.trim().is_empty())
+                {
+                    return Err(WorkflowError::rejected(format!(
+                        "SendListe {pid}: the ORDERS reference is required for an ordered list and forbidden for a DZÜ list"
+                    )));
+                }
                 for (feld, wert) in [
-                    ("anfrage_referenz", &anfrage_referenz),
                     ("listennummer", &listennummer),
                     ("mabis_zaehlpunkt", &mabis_zaehlpunkt),
                     ("zeitreihen_version", &zeitreihen_version),
@@ -1188,7 +1267,12 @@ impl Workflow for MabisListenabgleichWorkflow {
                         )));
                     }
                 }
-                if positionen.is_empty() {
+                if positionen.is_empty()
+                    && !matches!(
+                        familie.typ,
+                        ListenTyp::Bilanzierungsgebietsclearingliste | ListenTyp::DzuListe
+                    )
+                {
                     return Err(WorkflowError::rejected(format!(
                         "SendListe {pid}: eine Liste nennt mindestens eine Marktlokation \
                          (UTILMD AHB Strom 2.2 Kap. 13.2, Bedingung [523])"
@@ -1202,6 +1286,7 @@ impl Workflow for MabisListenabgleichWorkflow {
                     billing_period: billing_period.clone(),
                     listennummer: listennummer.clone(),
                     mabis_zaehlpunkt: mabis_zaehlpunkt.clone(),
+                    zeitreihen_version: zeitreihen_version.clone(),
                     antwort_ebd: ebd.to_owned(),
                     positionen: u32::try_from(positionen.len()).unwrap_or(u32::MAX),
                 };
@@ -1211,7 +1296,7 @@ impl Workflow for MabisListenabgleichWorkflow {
                         pid: familie.liste,
                         sender: sender.as_str().to_owned(),
                         receiver: Some(receiver.as_str().to_owned()),
-                        anfrage_referenz: Some(anfrage_referenz),
+                        anfrage_referenz,
                         mabis_zaehlpunkt: Some(mabis_zaehlpunkt),
                         zeitreihen_version: Some(zeitreihen_version),
                         listennummer: Some(listennummer),
@@ -1229,6 +1314,7 @@ impl Workflow for MabisListenabgleichWorkflow {
 
             ListenabgleichCommand::ReceiveKorrektur {
                 pid,
+                context,
                 message_ref,
                 codeliste,
                 antwort,
@@ -1251,6 +1337,15 @@ impl Workflow for MabisListenabgleichWorkflow {
                         familie.liste, familie.antwort
                     )));
                 }
+                if context.billing_period != liste.billing_period
+                    || context.mabis_zaehlpunkt != liste.mabis_zaehlpunkt
+                    || context.zeitreihen_version.is_empty()
+                    || context.zeitreihen_version != liste.zeitreihen_version
+                {
+                    return Err(WorkflowError::rejected(
+                        "the reply's balancing month, MaBiS-Zählpunkt or time series version differs from the issued list",
+                    ));
+                }
                 // The tree is the one the list's sender role and Anforderungsart
                 // select. A DE 1131 naming another one states a code from a
                 // Codeliste this list is not answered from.
@@ -1264,7 +1359,10 @@ impl Workflow for MabisListenabgleichWorkflow {
                     )));
                 }
                 match antwort {
-                    EingehendeAntwort::Korrekturliste { positionen } => {
+                    EingehendeAntwort::Korrekturliste {
+                        positionen,
+                        member_segments,
+                    } => {
                         if positionen.is_empty() {
                             return Err(WorkflowError::rejected(
                                 "a correction must identify a disputed position",
@@ -1281,6 +1379,7 @@ impl Workflow for MabisListenabgleichWorkflow {
                             antwort_pid: pid,
                             message_ref,
                             positionen,
+                            member_segments,
                             codeliste: ebd.to_owned(),
                         }]
                         .into())
@@ -1318,7 +1417,10 @@ mod tests {
     fn pos(n: usize, grund: mako_pruefung::mabis::Korrekturgrund) -> Korrekturposition {
         Korrekturposition {
             referenz_vorgangsnummer: Some("ORIGINAL-1".to_owned()),
-            malo: format!("5123869678{n}"),
+            member: mako_engine::payload::ListenMitglied {
+                malo: format!("5123869678{n}"),
+                ..Default::default()
+            },
             grund,
         }
     }
@@ -1354,6 +1456,7 @@ mod tests {
 
     fn receive(pid: u32) -> ListenabgleichCommand {
         ListenabgleichCommand::ReceiveListe {
+            original_order: None,
             pid: Pruefidentifikator::new(pid).expect("valid PID"),
             mabis_zaehlpunkt: "DE0004096999000000000000000000009".to_owned(),
             zeitreihen_version: "20270115T090000000".to_owned(),
@@ -1673,6 +1776,7 @@ mod tests {
     #[test]
     fn validation_failure_is_terminal_and_owes_nothing() {
         let cmd = ListenabgleichCommand::ReceiveListe {
+            original_order: None,
             pid: Pruefidentifikator::new(55195).expect("valid PID"),
             mabis_zaehlpunkt: "DE0004096999000000000000000000009".to_owned(),
             zeitreihen_version: "20270115T090000000".to_owned(),
@@ -1875,7 +1979,7 @@ mod tests {
             pid: Pruefidentifikator::new(pid).expect("valid PID"),
             sender_rolle: "NB".to_owned(),
             anforderungsart: art,
-            anfrage_referenz: "ORD-17202-1".to_owned(),
+            anfrage_referenz: Some("ORD-17202-1".to_owned()),
             sender: mp("9900987654321"),
             receiver: mp("9900123456789"),
             billing_period: BillingPeriod::new("2026-07"),
@@ -1884,18 +1988,28 @@ mod tests {
             zeitreihen_version: "20260801090000+00".to_owned(),
             positionen: vec![mako_engine::payload::ListenMitglied {
                 malo: "51238696012".to_owned(),
-                bilanzierungsbeginn: "202606302200".to_owned(),
+                bilanzierungsbeginn: Some("202606302200".to_owned()),
                 ..Default::default()
             }],
+        }
+    }
+
+    fn issued_context() -> ListContext {
+        ListContext {
+            billing_period: BillingPeriod::new("2026-07"),
+            mabis_zaehlpunkt: "DE0004096999000000000000000000009".into(),
+            zeitreihen_version: "20260801090000+00".into(),
         }
     }
 
     fn korrekturliste(pid: u32, codes: &[&str], codeliste: Option<&str>) -> ListenabgleichCommand {
         ListenabgleichCommand::ReceiveKorrektur {
             pid: Pruefidentifikator::new(pid).expect("valid PID"),
+            context: issued_context(),
             message_ref: MessageRef::new("KORR-1"),
             codeliste: codeliste.map(str::to_owned),
             antwort: EingehendeAntwort::Korrekturliste {
+                member_segments: vec![],
                 positionen: codes
                     .iter()
                     .map(|c| ("51238696012".to_owned(), (*c).to_owned()))
@@ -1977,6 +2091,7 @@ mod tests {
             &state,
             ListenabgleichCommand::ReceiveKorrektur {
                 pid: Pruefidentifikator::const_new(55_202),
+                context: issued_context(),
                 message_ref: MessageRef::new("KORR-2"),
                 codeliste: Some("E_0096".to_owned()),
                 antwort: EingehendeAntwort::GesamtAblehnung {
@@ -2005,7 +2120,7 @@ mod tests {
             anfrage_referenz, ..
         } = &mut ohne
         {
-            anfrage_referenz.clear();
+            *anfrage_referenz = None;
         }
         assert!(MabisListenabgleichWorkflow::handle(&ListenabgleichState::New, ohne).is_err());
     }

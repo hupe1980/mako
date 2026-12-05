@@ -159,6 +159,17 @@ impl Profilart {
         }
     }
 
+    /// E_0100 ch. 7.11.1 pp. 442–443 branches on whether the delivery is a Profilschar.
+    #[must_use]
+    pub fn permits_complaint(self, code: &str) -> bool {
+        match code {
+            "A01" => true,
+            "A02" => self != Self::Profilschar,
+            "A03" | "A04" | "A05" | "A06" => self == Self::Profilschar,
+            _ => false,
+        }
+    }
+
     /// Canonical BDEW name.
     #[must_use]
     pub fn label(self) -> &'static str {
@@ -179,15 +190,14 @@ pub struct ProfilData {
     pub pruefidentifikator: Pruefidentifikator,
     /// Which artefact arrived.
     pub art: Profilart,
-    /// GLN of the NB that published it.
+    /// MP-ID of the NB that published it.
     pub sender: MarktpartnerCode,
-    /// GLN of the receiving LF or MSB.
+    /// MP-ID of the receiving LF or MSB.
     pub receiver: MarktpartnerCode,
-    /// Bilanzierungsmonat the values cover.
-    pub bilanzierungsmonat: BillingPeriod,
-    /// Version of the profile. Kap. 6.5.1: „Der NB übermittelt für jeden
-    /// Zeitraum das Profil mit der höchsten Versionsnummer."
-    pub version: u32,
+    /// Start month of a Profilschar when given in SG6 DTM+157.
+    pub valid_from_month: Option<BillingPeriod>,
+    /// Erstellungszeitpunkt from SG6 DTM+293, when supplied.
+    pub version: Option<crate::SzrVersion>,
     /// EDIFACT message reference.
     pub message_ref: MessageRef,
     /// `BGM` DE 1004 of the delivery — what a Reklamation names in `SG1
@@ -214,11 +224,16 @@ pub struct ReklamationEingang {
     pub message_ref: MessageRef,
 }
 
-/// The key the NB's record of a Reklamation is filed under: the sender and
-/// the 17211's `BGM` DE 1004 — the ORDERS names no Lokation.
+/// Address of the MSCONS named by SG1 RFF+ACW (ORDERS AHB 1.1b ch. 5.5 pp. 126–127).
 #[must_use]
-pub fn reklamation_key(lf: &str, dokumentennummer: &str) -> String {
-    format!("{WORKFLOW_NAME}:reklamation:{lf}:{dokumentennummer}")
+pub fn issued_profile_key(nb: &str, lf: &str, document: &str) -> String {
+    mako_engine::registry::reference_tag(&serde_json::json!((
+        WORKFLOW_NAME,
+        "issued",
+        nb,
+        lf,
+        document
+    )))
 }
 
 // ── Domain events ────────────────────────────────────────────────────────────
@@ -227,20 +242,22 @@ pub fn reklamation_key(lf: &str, dokumentennummer: &str) -> String {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum ProfilEvent {
+    /// An issued profile available to the addressed recipient.
+    ProfileIssued(Box<ProfilData>),
     /// Profile delivery received and recorded.
     ProfileErhalten {
         /// MSCONS Prüfidentifikator.
         pruefidentifikator: Pruefidentifikator,
         /// Which artefact arrived.
         art: Profilart,
-        /// GLN of the publishing NB.
+        /// MP-ID of the publishing NB.
         sender: MarktpartnerCode,
-        /// GLN of the receiving LF or MSB.
+        /// MP-ID of the receiving LF or MSB.
         receiver: MarktpartnerCode,
-        /// Bilanzierungsmonat the values cover.
-        bilanzierungsmonat: BillingPeriod,
+        /// Start month of a Profilschar when given in SG6 DTM+157.
+        valid_from_month: Option<BillingPeriod>,
         /// Profile version.
-        version: u32,
+        version: Option<crate::SzrVersion>,
         /// EDIFACT message reference.
         message_ref: MessageRef,
         /// `BGM` DE 1004 of the delivery.
@@ -280,6 +297,7 @@ pub enum ProfilEvent {
 impl EventPayload for ProfilEvent {
     fn event_type(&self) -> &'static str {
         match self {
+            Self::ProfileIssued(_) => "MabisProfileIssued",
             Self::ProfileErhalten { .. } => "MabisProfileErhalten",
             Self::Erfasst { .. } => "MabisProfileErfasst",
             Self::ReklamationGesendet { .. } => "MabisProfilReklamationGesendet",
@@ -290,6 +308,11 @@ impl EventPayload for ProfilEvent {
 
     fn verlauf(&self) -> Option<Verlauf> {
         match self {
+            Self::ProfileIssued(d) => Some(Verlauf {
+                richtung: Richtung::Ausgang,
+                pid: Some(d.pruefidentifikator.as_u32()),
+                message_ref: Some(d.message_ref.as_str().into()),
+            }),
             Self::ProfileErhalten {
                 pruefidentifikator,
                 message_ref,
@@ -340,6 +363,13 @@ pub enum ProfilState {
     /// No events yet.
     #[default]
     New,
+    /// Issued delivery and complaints against it.
+    Issued {
+        /// The issued MSCONS.
+        delivery: Box<ProfilData>,
+        /// Each distinct 17211 filed by its receiver.
+        complaints: Vec<ReklamationEingang>,
+    },
     /// Delivery received; the LF may still check it.
     Erhalten(Box<ProfilData>),
     /// Checked and accepted (terminal).
@@ -356,11 +386,6 @@ pub enum ProfilState {
         /// Validation error summary.
         reason: String,
     },
-    /// The NB holds a Reklamation. Nothing is answered on the wire: „Bei einer
-    /// erforderlichen Anpassung erfolgt dies unverzüglich über eine Korrektur
-    /// durch den NB" (BK6-24-174 Anlage 3 Kap. 6.5.2 Nr. 2, S. 69) — a new
-    /// version of the profile, which stays valid meanwhile.
-    ReklamationErhalten(Box<ReklamationEingang>),
 }
 
 impl mako_engine::workflow::OccupiesBusinessKey for ProfilState {
@@ -382,7 +407,7 @@ impl ProfilState {
             Self::Erfasst(_) => "Erfasst",
             Self::Reklamiert { .. } => "Reklamiert",
             Self::ValidationFailed { .. } => "ValidationFailed",
-            Self::ReklamationErhalten(_) => "ReklamationErhalten",
+            Self::Issued { .. } => "Issued",
         }
     }
 
@@ -391,7 +416,8 @@ impl ProfilState {
     pub fn data(&self) -> Option<&ProfilData> {
         match self {
             Self::Erhalten(d) | Self::Erfasst(d) | Self::Reklamiert { data: d, .. } => Some(d),
-            Self::New | Self::ValidationFailed { .. } | Self::ReklamationErhalten(_) => None,
+            Self::Issued { delivery, .. } => Some(delivery),
+            Self::New | Self::ValidationFailed { .. } => None,
         }
     }
 
@@ -402,7 +428,7 @@ impl ProfilState {
     pub fn profil_gilt(&self) -> bool {
         matches!(
             self,
-            Self::Erhalten(_) | Self::Erfasst(_) | Self::Reklamiert { .. }
+            Self::Issued { .. } | Self::Erhalten(_) | Self::Erfasst(_) | Self::Reklamiert { .. }
         )
     }
 }
@@ -412,18 +438,25 @@ impl ProfilState {
 /// Commands for the Profil workflow.
 #[derive(Clone)]
 pub enum ProfilCommand {
+    /// Issue the reviewed MSCONS and index its original BGM.
+    IssueProfile {
+        /// Fields read from the reviewed MSCONS.
+        delivery: Box<ProfilData>,
+        /// The complete validated message.
+        wire: String,
+    },
     /// Inbound MSCONS profile delivery.
     ReceiveProfile {
         /// MSCONS Prüfidentifikator (13010 / 13011 / 13012).
         pid: Pruefidentifikator,
-        /// GLN of the publishing NB.
+        /// MP-ID of the publishing NB.
         sender: MarktpartnerCode,
-        /// GLN of the receiving LF or MSB.
+        /// MP-ID of the receiving LF or MSB.
         receiver: MarktpartnerCode,
-        /// Bilanzierungsmonat the values cover.
-        bilanzierungsmonat: BillingPeriod,
+        /// Start month of a Profilschar when given in SG6 DTM+157.
+        valid_from_month: Option<BillingPeriod>,
         /// Profile version.
-        version: u32,
+        version: Option<crate::SzrVersion>,
         /// EDIFACT message reference.
         message_ref: MessageRef,
         /// `BGM` DE 1004 of the delivery.
@@ -478,12 +511,16 @@ impl Workflow for MabisProfilWorkflow {
 
     fn apply(state: Self::State, event: &Self::Event) -> Self::State {
         match event {
+            ProfilEvent::ProfileIssued(data) => ProfilState::Issued {
+                delivery: data.clone(),
+                complaints: Vec::new(),
+            },
             ProfilEvent::ProfileErhalten {
                 pruefidentifikator,
                 art,
                 sender,
                 receiver,
-                bilanzierungsmonat,
+                valid_from_month,
                 version,
                 message_ref,
                 dokumentennummer,
@@ -492,8 +529,8 @@ impl Workflow for MabisProfilWorkflow {
                 art: *art,
                 sender: sender.clone(),
                 receiver: receiver.clone(),
-                bilanzierungsmonat: bilanzierungsmonat.clone(),
-                version: *version,
+                valid_from_month: valid_from_month.clone(),
+                version: version.clone(),
                 message_ref: message_ref.clone(),
                 dokumentennummer: dokumentennummer.clone(),
             })),
@@ -516,7 +553,19 @@ impl Workflow for MabisProfilWorkflow {
             },
 
             ProfilEvent::ReklamationErhalten { reklamation } => {
-                ProfilState::ReklamationErhalten(reklamation.clone())
+                if let ProfilState::Issued {
+                    delivery,
+                    mut complaints,
+                } = state
+                {
+                    complaints.push(*reklamation.clone());
+                    ProfilState::Issued {
+                        delivery,
+                        complaints,
+                    }
+                } else {
+                    state
+                }
             }
         }
     }
@@ -526,11 +575,37 @@ impl Workflow for MabisProfilWorkflow {
         command: Self::Command,
     ) -> Result<WorkflowOutput<Self::Event>, WorkflowError> {
         match command {
+            ProfilCommand::IssueProfile { delivery, wire } => {
+                if !matches!(state, ProfilState::New)
+                    || delivery.sender.as_str().is_empty()
+                    || delivery.receiver.as_str().is_empty()
+                    || delivery.dokumentennummer.is_empty()
+                    || delivery.art.pid() != delivery.pruefidentifikator.as_u32()
+                    || wire.is_empty()
+                {
+                    return Err(WorkflowError::rejected(
+                        "a profile needs one addressed, validated original",
+                    ));
+                }
+                let message = mako_engine::payload::ProfileDeliveryPayload(
+                    mako_engine::payload::InvoicPayload {
+                        sender: delivery.sender.as_str().to_owned(),
+                        receiver: delivery.receiver.as_str().to_owned(),
+                        nachricht: wire,
+                    },
+                );
+                let outbox = PendingOutbox::typed(delivery.receiver.as_str(), &message);
+                Ok(WorkflowOutput::with_outbox(
+                    vec![ProfilEvent::ProfileIssued(delivery)],
+                    vec![outbox],
+                ))
+            }
+
             ProfilCommand::ReceiveProfile {
                 pid,
                 sender,
                 receiver,
-                bilanzierungsmonat,
+                valid_from_month,
                 version,
                 message_ref,
                 dokumentennummer,
@@ -558,7 +633,7 @@ impl Workflow for MabisProfilWorkflow {
                     art,
                     sender,
                     receiver,
-                    bilanzierungsmonat,
+                    valid_from_month,
                     version,
                     message_ref,
                     dokumentennummer,
@@ -571,14 +646,36 @@ impl Workflow for MabisProfilWorkflow {
                 validation_passed,
                 validation_errors,
             } => {
-                if !matches!(state, ProfilState::New) {
-                    return Err(WorkflowError::invalid_state("New", state.label()));
-                }
+                let ProfilState::Issued {
+                    delivery,
+                    complaints,
+                } = state
+                else {
+                    return Err(WorkflowError::invalid_state("Issued", state.label()));
+                };
                 if !validation_passed {
-                    return Ok(vec![ProfilEvent::ValidationFailed {
-                        reason: validation_errors.join("; "),
-                    }]
-                    .into());
+                    return Err(WorkflowError::rejected(validation_errors.join("; ")));
+                }
+                if reklamation.nb != delivery.sender
+                    || reklamation.lf != delivery.receiver
+                    || reklamation.reklamierte_nachricht != delivery.dokumentennummer
+                    || !delivery.art.permits_complaint(&reklamation.antwortcode)
+                {
+                    return Err(WorkflowError::rejected(
+                        "the 17211 does not address this profile and its E_0100 branch",
+                    ));
+                }
+                if let Some(known) = complaints
+                    .iter()
+                    .find(|r| r.dokumentennummer == reklamation.dokumentennummer)
+                {
+                    return if known.antwortcode == reklamation.antwortcode {
+                        Ok(vec![].into())
+                    } else {
+                        Err(WorkflowError::rejected(
+                            "conflicting decision for a recorded complaint document",
+                        ))
+                    };
                 }
                 Ok(vec![ProfilEvent::ReklamationErhalten {
                     reklamation: Box::new(reklamation),
@@ -619,9 +716,7 @@ impl Workflow for MabisProfilWorkflow {
                     },
                 )?;
                 // `E_0100` Prüfschritt 2 splits and the halves never rejoin.
-                if data.art == Profilart::NormiertesProfil
-                    && matches!(code.code, "A03" | "A04" | "A05" | "A06")
-                {
+                if !data.art.permits_complaint(code.code) {
                     return Err(WorkflowError::rejected(format!(
                         "{} ist im Profilschar-Zweig von {REKLAMATION_EBD} \
                          veröffentlicht und für ein normiertes Profil nicht \
@@ -692,8 +787,8 @@ mod tests {
             pid: Pruefidentifikator::new(pid).expect("valid PID"),
             sender: mp("9900123456789"),
             receiver: mp("9900987654321"),
-            bilanzierungsmonat: BillingPeriod::new("2026-01"),
-            version: 3,
+            valid_from_month: None,
+            version: Some(crate::SzrVersion::new("20260101120000+00").expect("version")),
             message_ref: MessageRef::new("MSCONS-PROFIL-1"),
             dokumentennummer: "PROFIL-DOK-1".to_owned(),
             validation_passed: true,
@@ -911,8 +1006,8 @@ mod tests {
             pid: Pruefidentifikator::new(13_010).expect("valid PID"),
             sender: mp("9900123456789"),
             receiver: mp("9900987654321"),
-            bilanzierungsmonat: BillingPeriod::new("2026-01"),
-            version: 3,
+            valid_from_month: None,
+            version: Some(crate::SzrVersion::new("20260101120000+00").expect("version")),
             message_ref: MessageRef::new("MSCONS-PROFIL-1"),
             dokumentennummer: "PROFIL-DOK-1".to_owned(),
             validation_passed: false,

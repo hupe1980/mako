@@ -77,6 +77,7 @@ pub struct KpiReportView {
     pub total_completed: u64,
     pub total_rejected: u64,
     pub total_failed: u64,
+    pub total_cancelled: u64,
     /// The GPKE / GeLi Gas Lieferantenwechsel reporting its own Antwortfrist
     /// lapse — not an APERAK delivery window.
     pub antwortfrist_abgelaufen: u64,
@@ -115,6 +116,7 @@ impl From<crate::obs::domain::KpiReport> for KpiReportView {
             total_completed: r.total_completed,
             total_rejected: r.total_rejected,
             total_failed: r.total_failed,
+            total_cancelled: r.total_cancelled,
             antwortfrist_abgelaufen: r.total_antwortfrist_abgelaufen,
             frist_breached: r.total_frist_breached,
             with_published_frist: r.total_with_frist,
@@ -134,11 +136,12 @@ pub struct ProcessStpRate {
     /// The window, in days back from now.
     pub days: i32,
     pub total_started: i64,
-    /// `completed + rejected + failed` — the denominator.
+    /// `completed + rejected + failed + cancelled` — the denominator.
     pub ended: i64,
     pub completed: i64,
     pub rejected: i64,
     pub failed: i64,
+    pub cancelled: i64,
     /// Initiated or running.
     pub in_flight: i64,
     /// A lapsed Antwortfrist the workflow reported: not an ending, the
@@ -152,7 +155,7 @@ pub struct ProcessStpRate {
     pub note: &'static str,
 }
 
-const PROCESS_STP_NOTE: &str = "stp_rate = completed / (completed + rejected + failed). \
+const PROCESS_STP_NOTE: &str = "stp_rate = completed / (completed + rejected + failed + cancelled). \
 antwortfrist_abgelaufen is a lapsed Antwortfrist the supplier-change workflow reported and is \
 not an ending — the answer can still arrive. No regulatory STP target exists.";
 
@@ -691,13 +694,13 @@ impl ProcessdMcpHandler {
 
     /// Rolling STP (Straight-Through Processing) rate across all families.
     ///
-    /// The denominator is processes that **ended** — completed, rejected or
+    /// The denominator is processes that **ended** — completed, rejected, cancelled or
     /// failed. An `antwortfrist_abgelaufen` is not an ending: the Antwortfrist lapsed and
     /// the answer can still arrive, so counting it as a terminal failure
     /// understates the rate for as long as the process stays open.
     #[tool(
         description = "Rolling STP rate over processes that ended in the last N days. \
-                       Denominator is completed + rejected + failed; in-flight and \
+                       Denominator is completed + rejected + failed + cancelled; in-flight and \
                        antwortfrist_abgelaufen processes are reported separately because neither has \
                        ended. Null when nothing ended in the window. No regulatory target \
                        exists — compare against your own operating goal.",
@@ -716,6 +719,7 @@ impl ProcessdMcpHandler {
                 COUNT(*) FILTER (WHERE state = 'completed')      AS completed,
                 COUNT(*) FILTER (WHERE state = 'rejected')       AS rejected,
                 COUNT(*) FILTER (WHERE state = 'failed')         AS failed,
+                COUNT(*) FILTER (WHERE state = 'cancelled') AS cancelled,
                 COUNT(*) FILTER (WHERE state = 'antwortfrist_abgelaufen') AS antwortfrist_abgelaufen,
                 COUNT(*) FILTER (WHERE state IN ('initiated','running')) AS in_flight,
                 COUNT(*) FILTER (
@@ -734,7 +738,8 @@ impl ProcessdMcpHandler {
 
         let n = |name: &str| -> i64 { row.try_get(name).unwrap_or(0) };
         let (completed, rejected, failed) = (n("completed"), n("rejected"), n("failed"));
-        let ended = completed + rejected + failed;
+        let cancelled = n("cancelled");
+        let ended = completed + rejected + failed + cancelled;
         #[expect(
             clippy::cast_precision_loss,
             reason = "a count or ratio reported as a float, never a money amount"
@@ -751,6 +756,7 @@ impl ProcessdMcpHandler {
             completed,
             rejected,
             failed,
+            cancelled,
             in_flight: n("in_flight"),
             antwortfrist_abgelaufen: n("antwortfrist_abgelaufen"),
             frist_breached: n("frist_breached"),
@@ -1068,7 +1074,7 @@ fn antwort_examples() -> String {
 fn audit_kpi_prompt_text() -> String {
     String::from(
         "1. Use `get_kpi_report` with a PID and a `YYYY-MM` period.\n\
-         2. Read `total_initiated`, `total_completed`, `total_rejected`, `total_failed`, \
+         2. Read `total_initiated`, `total_completed`, `total_rejected`, `total_failed`, `total_cancelled`, \
          `antwortfrist_abgelaufen`, `frist_breached`, `frist_compliance_rate` and \
          `avg_cycle_time_hours`. `frist_breached` is the business Antwortfrist measured \
          against `deadline_at`; `antwortfrist_abgelaufen` counts the GPKE / GeLi Gas supplier-change \
@@ -1136,7 +1142,7 @@ pub(crate) fn instructions() -> String {
              Any target is the operator's own; say whose it is.\n\
              \n\
              ## Process states\n\
-             `initiated` → `running` → `completed` | `rejected` | `failed`; `antwortfrist_abgelaufen` \
+             `initiated` → `running` → `completed` | `rejected` | `cancelled` | `failed`; `antwortfrist_abgelaufen` \
              is not terminal — the answer can still arrive after the Antwortfrist lapsed.",
         aperak = aperak_frist_sentence(),
         antwort = antwort_examples(),
@@ -1278,8 +1284,7 @@ mod schema_tests {
             .clone()
     }
 
-    /// The documented states are exactly the process states, in their wire
-    /// spelling: no `cancelled`, which nothing emits, and `failed` present.
+    /// Every projected state is available as a filter under its wire spelling.
     #[test]
     fn the_state_filter_lists_exactly_the_process_states() {
         let listed: Vec<String> = enum_of(&params_schema(), "state")
@@ -1288,7 +1293,6 @@ mod schema_tests {
             .collect();
         let states: Vec<String> = ProcessState::ALL.map(|s| s.as_str().to_owned()).to_vec();
         assert_eq!(listed, states);
-        assert!(!listed.iter().any(|s| s == "cancelled"));
     }
 
     /// The documented families are exactly the ones the projection writes.

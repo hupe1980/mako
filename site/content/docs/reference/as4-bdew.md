@@ -318,7 +318,7 @@ including delivery to a hosted applicant. Configure the applicant as a partner
 so the sender can obtain and retain its signed receipt. If that receipt is
 missing, the dependent 55037 stays held. The NB case keeps the first retained
 evidence for each leg. A completed internal delivery is labeled local.
-[GPKE Teil 2, chapter 2.1.2 step 10, pp. 23–24](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_GPKE_Teil2_Lesefassung.pdf?__blob=publicationFile&v=1#page=23)
+[GPKE Teil 2, chapter 2.1.2 step 10, pp. 23–24](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_GPKE_Teil2_Lesefassung.pdf?__blob=publicationFile#page=23)
 
 One limit, `mako_as4::constants::MAX_MESSAGE_BYTES` (64 MiB), bounds both the
 request an inbox reads and what its payloads decompress to: gzip expanding the

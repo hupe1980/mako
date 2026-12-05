@@ -13,7 +13,7 @@
 use processd::esa_module::{ESA_ANSWERED_PIDS, EsaOrderPayload};
 
 /// The MSB's **own** answers. An event never carries one as `makopid`.
-const ANSWER_PIDS: &[u32] = &[15_003, 19_011, 19_012, 19_013, 19_014];
+const ANSWER_PIDS: &[u32] = &[15_003, 19_011, 19_012, 19_013, 19_014, 21_033];
 
 #[test]
 fn no_esa_trigger_is_an_answer_pid() {
@@ -65,7 +65,7 @@ fn parse_accepts_the_claimed_pids_and_rejects_the_answers() {
             "subject": "0195f1a0-0000-7000-8000-000000000001",
             "makopid": pid,
             "time": "2026-03-02T08:00:00Z",
-            "data": { "malo_id": "51238696012", "abonnement": "Z01" },
+            "data": { "pid": pid, "request_document":"REQUEST", "malo_id": "51238696012", "abonnement": "Z01" },
         })
     };
     for pid in ESA_ANSWERED_PIDS {
@@ -74,6 +74,9 @@ fn parse_accepts_the_claimed_pids_and_rejects_the_answers() {
             "the module must react to {pid}"
         );
     }
+    let mut conflicting = event(35003);
+    conflicting["data"]["pid"] = serde_json::json!(17007);
+    assert!(EsaOrderPayload::parse(&conflicting).is_none());
     for pid in ANSWER_PIDS {
         assert!(
             EsaOrderPayload::parse(&event(*pid)).is_none(),
@@ -118,6 +121,7 @@ fn the_msb_workflow_emits_what_this_module_parses() {
                 abonnement: mako_wim::esa::Abonnement::StartAbo,
                 smgw: None,
             }),
+            content_digest: "request-content".into(),
             document_number: String::from("REQ-1"),
             message_ref: MessageRef::new("REQ-1"),
             quittung: Zustellquittung::positive(time::macros::datetime!(2026-03-02 09:00 UTC)),
@@ -145,6 +149,7 @@ fn the_msb_workflow_emits_what_this_module_parses() {
 
     let parsed = EsaOrderPayload::parse(&event).expect("the module must parse its own trigger");
     assert_eq!(parsed.pid, pid);
+    assert_eq!(parsed.request_document, "REQ-1");
     assert_eq!(parsed.lokations_id, "51238696012");
     assert_eq!(parsed.esa_mp_id, "9900555000005");
     assert_eq!(parsed.messprodukt, "9991000003056");

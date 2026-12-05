@@ -1,0 +1,60 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "malo_id": {
+      "type": "string"
+    },
+    "device_id": {
+      "type": "string"
+    },
+    "issue_type": {
+      "type": "string"
+    },
+    "severity": {
+      "type": "string"
+    },
+    "cert_serial": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cert_type": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "days_to_expiry": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "int32"
+    },
+    "channel_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "description": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "malo_id",
+    "device_id",
+    "issue_type",
+    "severity",
+    "cert_serial",
+    "cert_type",
+    "days_to_expiry",
+    "channel_id",
+    "description"
+  ],
+  "title": "ClsIssue",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.messwert.cls.compliance-issue.json"
+}

@@ -21,7 +21,7 @@ use crate::config::PartyConfig;
 
 /// One deployment role: a Marktrolle in one Sparte. The setup interview asks
 /// for the same type, so every role makod loads is one it can propose.
-pub use mako_service::einrichtung::befragung::Rolle;
+pub use mako_service::setup::interview::Rolle;
 
 /// Check `rollen` against the `[[party]]` table and return the declared set,
 /// refusing with every finding joined.
@@ -65,7 +65,7 @@ pub fn pruefe_rollen(
     rollen: &[Rolle],
     parties: &[PartyConfig],
 ) -> (BTreeSet<Rolle>, Vec<mako_service::Befund>) {
-    use mako_service::befund::{Befund, Bereich};
+    use mako_service::findings::{Befund, Bereich};
     let mut out = Vec::new();
     if rollen.is_empty() {
         out.push(

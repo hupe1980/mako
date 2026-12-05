@@ -27,10 +27,6 @@ const RECORD_ONLY: &[(&str, &str)] = &[
         "an ALOCAT Allokation is recorded; the receiver answers it with no business message",
     ),
     (
-        "geli-gas-mscons",
-        "Gas Messwerte are recorded; the receiver owes no business answer",
-    ),
-    (
         "geli-gas-partin",
         "PARTIN Kommunikationsdaten are recorded; PARTIN carries no business answer",
     ),
@@ -68,24 +64,8 @@ const OHNE_KOMMANDO: &[(&str, &str)] = &[
         "the GNB's `BestaetigueSperrung` has no door",
     ),
     (
-        "gpke-allokationsliste",
-        "the LF's Anforderung 17110 (`SendAnforderung`) has no door",
-    ),
-    (
         "gpke-anfrage-bestellung",
         "the MSB's Bearbeitungsstand (`DispatchResponse`) has no door",
-    ),
-    (
-        "mabis-anforderung",
-        "the Anforderung (`SendAnforderung`) has no door",
-    ),
-    (
-        "mabis-profile",
-        "the Reklamation 17211 out of `E_0100` (`SendReklamation`) has no door",
-    ),
-    (
-        "mabis-zp-lifecycle",
-        "the MaBiS-ZP Anfrage and Antwort (`SendAnfrage` / `SendAntwort`) have no door",
     ),
     (
         "redispatch-aktivierung",

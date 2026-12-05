@@ -1,7 +1,6 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Notice",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "profile": {
       "type": "string",
@@ -32,7 +31,6 @@
       "$ref": "#/$defs/ProductExtensions"
     }
   },
-  "additionalProperties": false,
   "required": [
     "profile",
     "product",
@@ -55,9 +53,12 @@
       ]
     }
   },
+  "title": "Notice",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "SupplyProduct": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "id": {
           "type": "string",
@@ -69,7 +70,6 @@
           "pattern": "\\S"
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "number"
@@ -77,6 +77,7 @@
     },
     "EffectiveDate": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "date": {
           "type": "string",
@@ -87,7 +88,6 @@
           "const": "Europe/Berlin"
         }
       },
-      "additionalProperties": false,
       "required": [
         "date",
         "zone"
@@ -105,12 +105,12 @@
       ]
     },
     "PassThrough": {
-      "description": "Operator-confirmed, unchanged pass-through under § 41 Abs. 6 EnWG.",
       "type": "string",
       "enum": [
         "vat-rate",
         "aggregate-relief"
-      ]
+      ],
+      "description": "Operator-confirmed, unchanged pass-through under § 41 Abs. 6 EnWG."
     },
     "ProductExtensions": {
       "type": "object",
@@ -131,10 +131,17 @@
       },
       "required": [
         "de.mako"
-      ]
+      ],
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)*$"
+      },
+      "additionalProperties": {
+        "type": "object"
+      }
     },
     "NativeFact": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "type": {
           "type": "string"
@@ -221,7 +228,9 @@
         "vertrag_id",
         "customer_id",
         "komp_id",
+        "malo_id",
         "sparte",
+        "current_product_code",
         "new_product_code",
         "wirksamkeit",
         "vorlauf_tage",
@@ -229,17 +238,18 @@
         "fruehestens_wirksam",
         "frist_gewahrt",
         "rechtsgrundlage",
+        "dokument_id",
+        "anlass",
         "umfang",
         "umfang_vollstaendig",
         "sonderkuendigungsrecht"
       ]
     },
     "PreisPosition": {
-      "description": "One price line as it changes.",
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "pass_through": {
-          "description": "Set only when this entire line is the unchanged statutory adjustment.",
           "anyOf": [
             {
               "$ref": "#/$defs/PassThrough"
@@ -247,7 +257,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Set only when this entire line is the unchanged statutory adjustment."
         },
         "bezeichnung": {
           "type": "string"
@@ -262,18 +273,19 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "bezeichnung",
         "einheit",
         "bisher",
         "neu"
-      ]
+      ],
+      "description": "One price line as it changes."
     },
     "Sonderkuendigungsrecht": {
       "anyOf": [
         {
           "type": "object",
+          "additionalProperties": false,
           "properties": {
             "besteht": {
               "type": "boolean",
@@ -299,6 +311,7 @@
         },
         {
           "type": "object",
+          "additionalProperties": false,
           "properties": {
             "besteht": {
               "type": "boolean",
@@ -313,6 +326,7 @@
     },
     "EnergyLocation": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "marktlokation": {
           "type": "string"

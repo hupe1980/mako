@@ -1,0 +1,58 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "malo_id": {
+      "type": "string"
+    },
+    "lf_mp_id": {
+      "type": "string"
+    },
+    "principal_ct": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "interest_ct": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "interest_eur": {
+      "type": "string"
+    },
+    "rate_pct": {
+      "type": "string"
+    },
+    "period_from": {
+      "type": "string",
+      "format": "date"
+    },
+    "period_to": {
+      "type": "string",
+      "format": "date"
+    },
+    "rechtsgrundlage": {
+      "type": "string"
+    },
+    "invoice_reference": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "malo_id",
+    "lf_mp_id",
+    "principal_ct",
+    "interest_ct",
+    "interest_eur",
+    "rate_pct",
+    "period_from",
+    "period_to",
+    "rechtsgrundlage",
+    "invoice_reference"
+  ],
+  "title": "InterestCharged",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.accounting.interest.charged.json"
+}

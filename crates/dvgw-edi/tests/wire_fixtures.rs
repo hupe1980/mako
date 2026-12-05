@@ -45,11 +45,11 @@ UNZ+1+IC1'";
 /// NOMINT 4.6 §3.2.
 const NOMINT: &[u8] = b"UNB+UNOA:3+9870009700005:502+9870009700005:502+180104:2056+IC2'\
 UNH+1+ORDERS:D:07A:UN:DVGW18'\
-BGM+01G::332+NOMINT00052'\
+BGM+Y7G::332+NOMINT00052'\
 DTM+Z05:0:805'\
 DTM+137:201801042056:203'\
 DTM+Z01:201801050400201801060400:719'\
-RFF+Z13:70030'\
+RFF+Z13:70034'\
 RFF+AGO:1234'\
 DTM+9:201801042056:203'\
 NAD+MS+9870009700005::332'\
@@ -143,7 +143,10 @@ fn nomint_and_nomres_are_identified_by_their_document_codes() {
     let platform = DvgwPlatform::default();
     let nomint = platform.parse(NOMINT).expect("NOMINT must parse");
     assert_eq!(nomint.message_type, DvgwMessageType::Nomint);
-    assert_eq!(nomint.document, DvgwDocument::NominierungTransportkunde);
+    assert_eq!(
+        nomint.document,
+        DvgwDocument::NominierungsweitergabeNetzbetreiber
+    );
     assert_eq!(nomint.carrier.as_str(), "ORDERS");
 
     let nomres = platform.parse(NOMRES_VHP).expect("NOMRES must parse");
@@ -351,7 +354,7 @@ fn the_document_must_be_the_one_the_anwendungsfall_publishes() {
 
 /// NOMINT 4.6 §2: `DTM+9` is Erforderlich beside `RFF+AGO`.
 #[test]
-fn a_re_nomination_names_when_the_original_was_processed() {
+fn a_forward_names_when_the_original_was_processed() {
     let msg = DvgwPlatform::default().parse(NOMINT).unwrap();
     assert_eq!(
         msg.original_nomination_datetime,
@@ -418,7 +421,7 @@ fn the_admitted_units_follow_the_family() {
 
 #[test]
 fn a_carrier_that_contradicts_the_document_code_is_refused() {
-    // NOMINT's 01G rides ORDERS; claiming ORDRSP is a message no sender emits.
+    // NOMINT's Y7G rides ORDERS; claiming ORDRSP is a message no sender emits.
     let broken = NOMINT.to_vec();
     let broken = String::from_utf8(broken)
         .unwrap()
@@ -429,7 +432,7 @@ fn a_carrier_that_contradicts_the_document_code_is_refused() {
     assert!(matches!(
         err,
         Error::CarrierMismatch {
-            document: "01G",
+            document: "Y7G",
             ..
         }
     ));
@@ -459,11 +462,11 @@ fn the_pruefidentifikator_comes_from_rff_z13() {
 }
 
 #[test]
-fn rff_ago_not_rff_z13_correlates_a_re_nomination() {
+fn a_forward_names_its_original_bgm() {
     let msg = DvgwPlatform::default().parse(NOMINT).unwrap();
     assert_eq!(msg.original_nomination_ref(), Some("1234"));
     // RFF+Z13 is the process code, so it must not be mistaken for a back-reference.
-    assert_eq!(msg.pruefidentifikator.unwrap().as_u32(), 70_030);
+    assert_eq!(msg.pruefidentifikator.unwrap().as_u32(), 70_034);
 }
 
 // ── Dates ────────────────────────────────────────────────────────────────────
@@ -703,11 +706,11 @@ fn a_built_nomint_parses_back_and_validates() {
         start: datetime!(2026-03-01 05:00 UTC),
         end: datetime!(2026-03-02 05:00 UTC),
     };
-    let wire = MessageBuilder::new(DvgwDocument::NominierungTransportkunde)
+    let wire = MessageBuilder::new(DvgwDocument::NominierungsweitergabeNetzbetreiber)
         .message_ref("1")
         .document_number("NOMINT00052")
         .version("DVGW17")
-        .pruefidentifikator(70_030)
+        .pruefidentifikator(70_034)
         .message_datetime(datetime!(2026-02-28 20:56 UTC))
         .validity_period(gas_day)
         .sender("9870009700005")
@@ -728,9 +731,9 @@ fn a_built_nomint_parses_back_and_validates() {
         rendered.starts_with("UNH+1+ORDERS:D:07A:UN:DVGW17'"),
         "{rendered}"
     );
-    assert!(rendered.contains("BGM+01G::332+NOMINT00052'"));
+    assert!(rendered.contains("BGM+Y7G::332+NOMINT00052'"));
     assert!(rendered.contains("DTM+Z01:202603010500202603020500:719'"));
-    assert!(rendered.contains("RFF+Z13:70030'RFF+AGO:1234'DTM+9:202602281800:203'"));
+    assert!(rendered.contains("RFF+Z13:70034'RFF+AGO:1234'DTM+9:202602281800:203'"));
 
     let report = DvgwPlatform::default().validate(&wire).unwrap();
     let errors: Vec<String> = report.errors().map(ToString::to_string).collect();
@@ -858,7 +861,7 @@ fn sniff_separates_dvgw_from_bdew_by_the_document_code() {
     );
     assert_eq!(
         dvgw_edi::sniff(NOMINT),
-        Some(DvgwDocument::NominierungTransportkunde)
+        Some(DvgwDocument::NominierungsweitergabeNetzbetreiber)
     );
     assert_eq!(
         dvgw_edi::sniff(NOMRES_VHP),

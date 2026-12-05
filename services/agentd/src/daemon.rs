@@ -30,6 +30,7 @@ pub struct Agentd;
 impl Daemon for Agentd {
     type Config = AgentdConfig;
     const NAME: &'static str = "agentd";
+    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     /// agentplane's instrument catalogue, bridged onto mako's Prometheus
     /// registry.
@@ -570,7 +571,7 @@ impl Daemon for Agentd {
         // GET /api/v1/policy (Cedar `read-policy`), from the boot report —
         // behind the same verifier and tenant pin as every route below, and
         // the Cedar policy that covers only these two reads.
-        let einrichtung = mako_service::einrichtung::router(ctx.einrichtung.clone())
+        let einrichtung = mako_service::setup::router(ctx.einrichtung.clone())
             .layer(Extension(Arc::new(
                 mako_service::cedar::CedarEnforcer::from_policy_str(include_str!(
                     "../policies/agentd.cedar"

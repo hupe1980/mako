@@ -37,9 +37,7 @@ use time::macros::datetime;
 /// the `2099-01-01` open Bindungsfrist the tests use.
 const JETZT: time::OffsetDateTime = datetime!(2026-02-02 09:00 UTC);
 
-/// A priced Angebot, which is what tells an offer from a refusal — the QUOTES
-/// AHB 1.1a makes `DTM+273` Muss on the only published 15003 use case, so the
-/// Bindungsfrist cannot.
+/// SG31 PRI and the requested OBIS register on a 15003 offer.
 fn angebot() -> Box<Angebot> {
     Box::new(Angebot {
         waehrung: Some("EUR".to_owned()),
@@ -100,6 +98,8 @@ fn an_offer_names_the_exact_request_parties_and_meldepunkt_on_every_level() {
         assert_eq!(output.outbox[0].payload["message_ref"], "UNH-35003");
         assert_eq!(output.outbox[0].payload["document_id"], "ESA-WA-1");
         let answer = |request| C::ReceiveAngebot {
+            messprodukt: product.code.into(),
+            content_digest: "quote-content".into(),
             request,
             document_number: "OFFER-BGM".into(),
             message_ref: mref("UNH-15003"),
@@ -111,6 +111,16 @@ fn an_offer_names_the_exact_request_parties_and_meldepunkt_on_every_level() {
             location: location.into(),
             ..original_request()
         };
+        let mut other_product = answer(request.clone());
+        if let C::ReceiveAngebot { messprodukt, .. } = &mut other_product {
+            *messprodukt = mako_wim::esa::BACKEND_PRODUKTE
+                .iter()
+                .find(|p| p.code != product.code)
+                .unwrap()
+                .code
+                .into();
+        }
+        assert!(W::handle(&asked, other_product).is_err());
         for wrong in [
             mako_wim::esa_wertebestellung::QuotedRequest {
                 document: "UNH-35003".into(),
@@ -185,11 +195,36 @@ fn step(
 }
 
 /// Drive up to a confirmed, running delivery.
+fn delivery(state: &S) -> C {
+    let order = state.data().unwrap();
+    C::ReceiveDelivery(Box::new(mako_wim::esa_wertebestellung::ValueDelivery {
+        msb: order.msb.clone(),
+        esa: order.esa.clone(),
+        location: mako_engine::types::MaLo::new(order.lokations_id.as_str()),
+        order: order.bestellung_ref.clone().unwrap(),
+        document: mref("MSCONS-1"),
+        date: "20261204".into(),
+        reads: vec![mako_engine::types::MeteredInterval {
+            obis_code: Some("1-1:1.29.0".into()),
+            melo_id: None,
+            dtm_from: "2026-12-03T22:00:00Z".into(),
+            dtm_to: "2026-12-03T22:15:00Z".into(),
+            quantity: "4".into(),
+            unit: Some("KWH".into()),
+            qualifier: "220".into(),
+            plausibilisierung: Vec::new(),
+        }],
+        register_reads: Vec::new(),
+    }))
+}
+
 fn beliefert() -> S {
     let (s, _) = step(&S::default(), werteanfrage()).unwrap();
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            messprodukt: "9991000003056".into(),
+            content_digest: "quote-content".into(),
             request: original_request(),
             angebot: angebot(),
             fruehester_start: None,
@@ -210,6 +245,8 @@ fn beliefert() -> S {
     let (s, _) = step(
         &s,
         C::ReceiveBestaetigung {
+            abonnement: mako_wim::esa::Abonnement::StartAbo,
+            original_document: "ESA-BE-1".into(),
             message_ref: mref("RSP-1"),
             antwort: zustimmung_bestellung(),
             smgw_quelle: None,
@@ -275,6 +312,8 @@ fn bestellung_emits_orders_17007() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            messprodukt: "9991000003056".into(),
+            content_digest: "quote-content".into(),
             request: original_request(),
             angebot: angebot(),
             fruehester_start: None,
@@ -312,6 +351,8 @@ fn ordering_after_the_bindungsfrist_is_refused() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            messprodukt: "9991000003056".into(),
+            content_digest: "quote-content".into(),
             request: original_request(),
             angebot: angebot(),
             fruehester_start: None,
@@ -336,7 +377,7 @@ fn ordering_after_the_bindungsfrist_is_refused() {
 fn abbestellung_is_the_revocation_path_and_ends_delivery() {
     let s = beliefert();
     // A running delivery closes the Stornierung window.
-    let (s, _) = step(&s, C::MarkLieferungBegonnen).unwrap();
+    let (s, _) = step(&s, delivery(&s)).unwrap();
     // Stornierung is refused after Lieferbeginn.
     assert!(
         W::handle(
@@ -367,12 +408,27 @@ fn abbestellung_is_the_revocation_path_and_ends_delivery() {
         ob.payload["pid"].as_u64(),
         Some(u64::from(ABBESTELLUNG_PID.as_u32()))
     );
+    assert!(
+        step(
+            &s,
+            C::ReceiveBestaetigung {
+                abonnement: mako_wim::esa::Abonnement::StartAbo,
+                original_document: "ESA-BE-1".into(),
+                message_ref: mref("OTHER-UNH"),
+                antwort: zustimmung_bestellung(),
+                smgw_quelle: None,
+            }
+        )
+        .is_err()
+    );
     // The MSB confirms with ORDRSP 19011 → Beendet.
     let (s, _) = step(
         &s,
         C::ReceiveBestaetigung {
+            abonnement: mako_wim::esa::Abonnement::EndeAbo,
+            original_document: "ESA-AB-1".into(),
             message_ref: mref("RSP-AB"),
-            antwort: zustimmung_bestellung(),
+            antwort: Some(Antwort::new("A05", Some(EBD_ESA_BEENDIGUNG.to_owned()))),
             smgw_quelle: None,
         },
     )
@@ -385,7 +441,7 @@ fn a_19011_confirms_the_bestellung_but_a_19011_after_abbestellung_ends_it() {
     // Same PID, resolved against the current state.
     let s = beliefert(); // reached via ReceiveBestaetigung in BestellungGesendet
     assert_eq!(s.label(), "Beliefert");
-    let (s, _) = step(&s, C::MarkLieferungBegonnen).unwrap();
+    let (s, _) = step(&s, delivery(&s)).unwrap();
     let (s, _) = step(
         &s,
         C::SendAbbestellung {
@@ -399,8 +455,10 @@ fn a_19011_confirms_the_bestellung_but_a_19011_after_abbestellung_ends_it() {
     let (s, _) = step(
         &s,
         C::ReceiveBestaetigung {
+            abonnement: mako_wim::esa::Abonnement::EndeAbo,
+            original_document: "ESA-AB-1".into(),
             message_ref: mref("R"),
-            antwort: zustimmung_bestellung(),
+            antwort: Some(Antwort::new("A05", Some(EBD_ESA_BEENDIGUNG.to_owned()))),
             smgw_quelle: None,
         },
     )
@@ -414,6 +472,8 @@ fn a_rejected_bestellung_ends_the_process() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            messprodukt: "9991000003056".into(),
+            content_digest: "quote-content".into(),
             request: original_request(),
             angebot: angebot(),
             fruehester_start: None,
@@ -434,6 +494,8 @@ fn a_rejected_bestellung_ends_the_process() {
     let (s, _) = step(
         &s,
         C::ReceiveAblehnung {
+            abonnement: mako_wim::esa::Abonnement::StartAbo,
+            original_document: "ESA-BE-1".into(),
             message_ref: mref("RSP-REJ"),
             antwort: Some(Antwort::new("A09", Some(EBD_ESA_BESTELLUNG.to_owned()))),
         },
@@ -463,6 +525,7 @@ fn stornierung_before_delivery_voids_the_order() {
     let (s, _) = step(
         &s,
         C::ReceiveStornierungAntwort {
+            original_document: "ESA-ST-1".into(),
             pid: STORNO_BESTAETIGUNG_PID,
             message_ref: mref("RSP-ST"),
             antwort: Some(Antwort::new("A04", Some(EBD_ESA_STORNIERUNG.to_owned()))),
@@ -493,6 +556,8 @@ fn a_missed_angebot_window_leaves_the_anfrage_open() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            messprodukt: "9991000003056".into(),
+            content_digest: "quote-content".into(),
             request: original_request(),
             angebot: angebot(),
             fruehester_start: None,
@@ -507,21 +572,32 @@ fn a_missed_angebot_window_leaves_the_anfrage_open() {
     let _ = BESTAETIGUNG_PID;
 }
 
-/// A QUOTES 15003 with no Bindungsfrist is an Ablehnung der Anfrage → the
-/// process ends in Abgelehnt (distinct from an Angebot).
+/// The original ESA request closes on its addressed IFTSTA 21033 refusal.
 #[test]
 fn an_anfrage_ablehnung_ends_the_process() {
     let (s, _) = step(&S::default(), werteanfrage()).unwrap();
-    let (s, _) = step(
+    let (s, out) = step(
         &s,
         C::ReceiveAnfrageAblehnung {
+            content_digest: "quote-content".into(),
             request: original_request(),
             document_number: "OFFER-DECLINED".into(),
             message_ref: mref("QUO-REJ"),
-            reason: Some("Messprodukt nicht lieferbar".to_owned()),
+            antwort_code: "A02".into(),
         },
     )
     .unwrap();
+    use mako_engine::workflow::EventPayload as _;
+    assert_eq!(
+        out.events[0].antwort(),
+        Some(mako_engine::envelope::Antwortcode::new(
+            "A02",
+            Some("E_0252")
+        ))
+    );
+    let history = out.events[0].verlauf().unwrap();
+    assert_eq!(history.pid, Some(21033));
+    assert_eq!(history.message_ref.as_deref(), Some("OFFER-DECLINED"));
     assert_eq!(s.label(), "Abgelehnt");
 }
 
@@ -567,6 +643,8 @@ fn bestellung_references_the_angebot_and_carries_no_location() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            messprodukt: "9991000003056".into(),
+            content_digest: "quote-content".into(),
             request: original_request(),
             angebot: angebot(),
             fruehester_start: None,
@@ -751,20 +829,15 @@ fn the_msb_may_end_a_delivery_with_a_stornierung_in_flight() {
     assert!(!s.occupies_business_key());
 }
 
-/// **The prices tell an Angebot from an Ablehnung — never the Bindungsfrist.**
-/// QUOTES AHB 1.1a Kap. 4.3 makes `DTM+273` Muss on the only 15003 use case it
-/// publishes, so a refusal carries one too; what a priced offer has is the
-/// `SG31 PRI` position block and the `PIA+5 …:SRW` OBIS list.
-///
-/// `AngebotErhalten` means „an offer stands that the ESA may order against".
-/// Letting an unpriced 15003 create it parked the process in a state whose
-/// Bindungsfrist could only ever expire, holding the business key meanwhile.
+/// A malformed offer cannot close the ESA request as a refusal.
 #[test]
 fn an_unpriced_quotes_is_not_an_angebot() {
     let (s, _) = step(&S::default(), werteanfrage()).unwrap();
     let err = W::handle(
         &s,
         C::ReceiveAngebot {
+            messprodukt: "9991000003056".into(),
+            content_digest: "quote-content".into(),
             request: original_request(),
             angebot: Box::default(),
             fruehester_start: None,
@@ -774,23 +847,7 @@ fn an_unpriced_quotes_is_not_an_angebot() {
         },
     )
     .unwrap_err();
-    assert!(
-        err.to_string().contains("ReceiveAnfrageAblehnung"),
-        "got: {err}"
-    );
-
-    // The same message through the Ablehnung path ends the process cleanly.
-    let (s, _) = step(
-        &s,
-        C::ReceiveAnfrageAblehnung {
-            request: original_request(),
-            document_number: "OFFER-DECLINED".into(),
-            message_ref: mref("QUO-LEER"),
-            reason: Some("Gerätetechnik misst die angeforderten Werte nicht".to_owned()),
-        },
-    )
-    .unwrap();
-    assert_eq!(s.label(), "Abgelehnt");
+    assert!(err.to_string().contains("priced offer"), "got: {err}");
 }
 
 /// UC 4.1 Nr. 3 admits no Bestellung past the Bindungsfrist, so `AngebotErhalten`
@@ -806,6 +863,8 @@ fn a_lapsed_bindungsfrist_releases_the_business_key() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            messprodukt: "9991000003056".into(),
+            content_digest: "quote-content".into(),
             request: original_request(),
             angebot: angebot(),
             fruehester_start: None,
@@ -853,6 +912,8 @@ fn a_missed_ordrsp_window_does_not_void_an_authorised_delivery() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            messprodukt: "9991000003056".into(),
+            content_digest: "quote-content".into(),
             request: original_request(),
             angebot: angebot(),
             fruehester_start: None,
@@ -903,10 +964,11 @@ fn a_refused_stornierung_does_not_reset_the_delivery_flag() {
     .unwrap();
     // The first values land while the Stornierung is still in flight — exactly
     // the case `E_0257` `A02` exists for.
-    let (s, _) = step(&s, C::MarkLieferungBegonnen).unwrap();
+    let (s, _) = step(&s, delivery(&s)).unwrap();
     let (s, _) = step(
         &s,
         C::ReceiveStornierungAntwort {
+            original_document: "ESA-ST-1".into(),
             pid: STORNO_ABLEHNUNG_PID,
             message_ref: mref("RSP-ST-REJ"),
             antwort: Some(Antwort::new("A02", Some(EBD_ESA_STORNIERUNG.to_owned()))),
@@ -954,6 +1016,8 @@ fn a_one_shot_is_stornierbar_not_abbestellbar() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            messprodukt: "9991000003056".into(),
+            content_digest: "quote-content".into(),
             request: original_request(),
             angebot: angebot(),
             fruehester_start: None,
@@ -974,6 +1038,8 @@ fn a_one_shot_is_stornierbar_not_abbestellbar() {
     let (s, _) = step(
         &s,
         C::ReceiveBestaetigung {
+            abonnement: mako_wim::esa::Abonnement::OhneAbo,
+            original_document: "ESA-BE-1".into(),
             message_ref: mref("RSP-1"),
             antwort: zustimmung_bestellung(),
             smgw_quelle: None,
@@ -1013,6 +1079,8 @@ fn the_bestellung_honours_the_offered_earliest_start() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            messprodukt: "9991000003056".into(),
+            content_digest: "quote-content".into(),
             request: original_request(),
             angebot: angebot(),
             // Later than the 2026-03-01 Wunschtermin.
@@ -1047,6 +1115,8 @@ fn an_earlier_offered_start_does_not_move_the_wunschtermin() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            messprodukt: "9991000003056".into(),
+            content_digest: "quote-content".into(),
             request: original_request(),
             angebot: angebot(),
             fruehester_start: Some(datetime!(2026-01-01 00:00 UTC)),
@@ -1081,6 +1151,8 @@ fn a_refusal_carries_its_published_antwortcode() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            messprodukt: "9991000003056".into(),
+            content_digest: "quote-content".into(),
             request: original_request(),
             angebot: angebot(),
             fruehester_start: None,
@@ -1101,6 +1173,8 @@ fn a_refusal_carries_its_published_antwortcode() {
     let (s, out) = step(
         &s,
         C::ReceiveAblehnung {
+            abonnement: mako_wim::esa::Abonnement::StartAbo,
+            original_document: "ESA-BE-1".into(),
             message_ref: mref("RSP-REJ"),
             antwort: Some(Antwort::new("A08", Some(EBD_ESA_BESTELLUNG.to_owned()))),
         },
@@ -1127,6 +1201,8 @@ fn an_answer_whose_cluster_contradicts_its_pid_is_recorded() {
     let (s, _) = step(
         &s,
         C::ReceiveAngebot {
+            messprodukt: "9991000003056".into(),
+            content_digest: "quote-content".into(),
             request: original_request(),
             angebot: angebot(),
             fruehester_start: None,
@@ -1147,6 +1223,8 @@ fn an_answer_whose_cluster_contradicts_its_pid_is_recorded() {
     let (s, out) = step(
         &s,
         C::ReceiveBestaetigung {
+            abonnement: mako_wim::esa::Abonnement::StartAbo,
+            original_document: "ESA-BE-1".into(),
             message_ref: mref("RSP-1"),
             // `A08` is an Ablehnungscode on a Bestätigungs-PID.
             antwort: Some(Antwort::new("A08", Some(EBD_ESA_BESTELLUNG.to_owned()))),
@@ -1191,7 +1269,7 @@ fn the_offer_survives_into_the_running_subscription() {
 #[test]
 fn a_refused_abbestellung_keeps_the_code_and_the_delivery() {
     let s = beliefert();
-    let (s, _) = step(&s, C::MarkLieferungBegonnen).unwrap();
+    let (s, _) = step(&s, delivery(&s)).unwrap();
     let (s, _) = step(
         &s,
         C::SendAbbestellung {
@@ -1205,6 +1283,8 @@ fn a_refused_abbestellung_keeps_the_code_and_the_delivery() {
     let (s, out) = step(
         &s,
         C::ReceiveAblehnung {
+            abonnement: mako_wim::esa::Abonnement::EndeAbo,
+            original_document: "ESA-AB-1".into(),
             message_ref: mref("RSP-AB-REJ"),
             antwort: Some(Antwort::new("A04", Some(EBD_ESA_BEENDIGUNG.to_owned()))),
         },

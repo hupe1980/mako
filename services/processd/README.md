@@ -9,6 +9,8 @@ decisions it keeps the process read model (per-PID KPIs, the overdue list, the
 § 7a Abs. 5 EnWG Gleichbehandlung evidence) and, in an NB build, the
 Sperrauftrag queue that records field visits and reports their outcomes to `makod`.
 
+Each ESA request, order or withdrawal held for review has its own queue entry, document number and deadline.
+
 A joint 55036 stays in NB review. The Desk shows the dated shares, and the decision preview explains the approval hold.
 
 For IFTSTA 21029, the open-process list and process detail carry the addressed market reference and the party’s answer responsibility.
@@ -28,6 +30,8 @@ a binary answers for. Among the NB answers: `E_0622` refuses an Anmeldung whose
 Bilanzkreis no Zuordnungsermächtigung covers (Prüfschritt 60 verbrauchend, 260
 erzeugend), and a Gas Anmeldung on an assigned Marktlokation first asks the LFA
 with UTILMD 44010.
+
+The Desk previews the complete QUOTES offer against the original commercial request. For 35002, 35004 and 35005 the MSB can submit an IFTSTA 21033 refusal.
 
 ## Run
 

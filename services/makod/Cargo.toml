@@ -52,7 +52,7 @@ edifact          = { workspace = true }
 mako-as4     = { path = "../../crates/mako-as4" }
 energy-api   = { path = "../../crates/energy-api", features = ["server", "client"] }
 rubo4e       = { workspace = true }
-mako-markt   = { path = "../../crates/mako-markt", features = ["marktd-client"] }
+mako-markt   = { path = "../../crates/mako-markt", features = ["marktd-client", "json-schema"] }
 rust_decimal = { workspace = true }
 asx          = { workspace = true }
 # `RequestBodyTimeoutLayer` bounds how long the AS4 inbox waits for a body.

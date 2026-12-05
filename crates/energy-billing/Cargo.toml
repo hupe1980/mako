@@ -13,14 +13,13 @@ rust-version.workspace = true
 
 [dependencies]
 hex.workspace = true
-bigdecimal = { workspace = true }
+bnum = "0.12"
 # BO4E bridge (feature `bo4e`): typed Rechnung/Steuerbetrag construction.
 rubo4e = { workspace = true, optional = true }
 billing             = { workspace = true }
 grid-billing        = { workspace = true }
 # EN 16931 semantic model bridge (feature `en16931`): `Invoice::to_en16931()`.
 en16931             = { workspace = true, optional = true }
-eeg-billing         = { workspace = true, features = ["serde"], optional = true }
 rust_decimal        = { workspace = true }
 serde               = { workspace = true, features = ["derive"] }
 thiserror           = { workspace = true }
@@ -30,9 +29,6 @@ time                = { workspace = true }
 tracing             = { version = "0.1", default-features = false }
 
 [features]
-## Enable EEG settlement delegation to `eeg-billing`.
-## Required for `EegProvider` full-accuracy path (`quantities.eeg_full`).
-eeg = ["dep:eeg-billing"]
 ## BO4E bridge: `Invoice::to_rechnung()`/`to_rechnung_json()`,
 ## `TaxSubtotal::to_bo4e()`, `InvoiceType::rechnungstyp()`. Off by default so
 ## the core billing engine stays rubo4e-free (billing-crate policy).

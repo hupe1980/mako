@@ -372,7 +372,12 @@ examples:
     while read -r crate ex; do
         src=$(cargo metadata --no-deps --format-version 1 | \
             python3 -c "import json,sys;m=json.load(sys.stdin);print(next(t['src_path'] for p in m['packages'] if p['name']=='$crate' for t in p['targets'] if t['name']=='$ex' and 'example' in t['kind']))")
-        out=$(cargo run -q -p "$crate" --all-features --example "$ex" 2>&1)
+        example=(cargo run -q -p "$crate" --all-features --example "$ex" --)
+        if [[ "$crate/$ex" == mako-service/heartbeat ]]; then
+            export HEARTBEAT_CONFIG="$PWD/crates/mako-service/examples/heartbeat.toml"
+            example+=(--check-config)
+        fi
+        out=$("${example[@]}" 2>&1)
         code=$?
         if grep -q '_EXAMPLE_EXPECTS_VALIDATION_FINDINGS' "$src"; then
             if [ $code -ne 0 ]; then
@@ -825,9 +830,7 @@ check-openapi-routes:
 api-catalog-check:
     cargo xtask api-catalog --check
 
-# The event catalog page and the per-type JSON Schemas are generated from
-# mako_events and the committed `events/*.json`; refuse a stale one, and a type
-# that left the untyped ratchet without a schema.
+# Every emitted type has a producer schema. The site publishes its exact snapshot.
 #
 # Refuse a stale event catalog page or event schema
 [group('guards')]
@@ -1264,6 +1267,16 @@ semver *crates:
 check-publishable:
     #!/usr/bin/env bash
     set -euo pipefail
+    cargo metadata --format-version 1 --no-deps --locked | python3 -c '
+    import json, sys
+    from pathlib import Path
+    for package in json.load(sys.stdin)["packages"]:
+        if package["publish"] == []:
+            continue
+        readme = package["readme"]
+        if not readme or not (Path(package["manifest_path"]).parent / readme).is_file():
+            sys.exit("Missing package README for " + package["name"])
+    '
     # The publish order in .github/workflows/release.yml is the source of truth.
     crates=$(grep -oE 'cargo publish -p [a-z0-9-]+' .github/workflows/release.yml \
              | awk '{print $NF}' | sort -u)

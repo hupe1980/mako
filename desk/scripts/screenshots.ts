@@ -28,6 +28,11 @@ const out = resolve(desk, "../site/content/docs/guide/desk");
 const NOW = "2026-11-04T09:20:00Z"; // 10:20 in Berlin
 
 const KEY = "51238696012";
+const acceptedMeaning = "Zustimmung (Prüfschritt 60)";
+const confirmedSwitch = {
+  malo: "51238696781",
+  id: "f1838ab8-0b4a-409f-90aa-48fdfcb27503",
+};
 // The recorded run every question here starts: four reads about KEY's two
 // processes, then the answer after a pause the trail is photographed in.
 const RUN = "bebildert";
@@ -199,6 +204,42 @@ function vertragdAnswer(message: {
 // What each process recorded, as the workflow stated its messages
 // (makod `get_process_history`).
 const histories: Record<string, unknown> = {
+  [confirmedSwitch.id]: {
+    process_id: confirmedSwitch.id,
+    workflow_name: "gpke-supplier-change",
+    eintraege: [
+      {
+        sequence: 1,
+        recorded_at: "2026-11-04T08:12:00Z",
+        event_type: "SupplierChangeInitiated",
+        richtung: "eingang",
+        pid: 55001,
+        message_ref: "UTILMD-2026-11-04-0018",
+        akteur: "system",
+      },
+      {
+        sequence: 2,
+        recorded_at: "2026-11-04T08:12:01Z",
+        event_type: "SupplierChangeValidationPassed",
+        richtung: "ausgang",
+        pid: null,
+        message_ref: null,
+        akteur: "system",
+      },
+      {
+        sequence: 3,
+        recorded_at: "2026-11-04T08:12:02Z",
+        event_type: "SupplierChangeAntwortGesendet",
+        richtung: "ausgang",
+        pid: 55002,
+        message_ref: null,
+        antwortcode: "A51",
+        codeliste: "E_0623",
+        bedeutung: acceptedMeaning,
+        akteur: "system",
+      },
+    ],
+  },
   "43991093-7780-467a-a6e6-38701f9587ef": {
     process_id: "43991093-7780-467a-a6e6-38701f9587ef",
     workflow_name: "gpke-supplier-change",
@@ -277,6 +318,22 @@ function answer(message: {
     return {
       content: [],
       structuredContent: histories[message.params.arguments?.process_id ?? ""],
+    };
+  }
+  if (message.params?.arguments?.business_key === confirmedSwitch.malo) {
+    return {
+      content: [],
+      structuredContent: {
+        business_key: confirmedSwitch.malo,
+        processes: [
+          {
+            stream_id: `process/9900357000004/${confirmedSwitch.id}`,
+            process_id: confirmedSwitch.id,
+            workflow_name: "gpke-supplier-change",
+            deadlines: [],
+          },
+        ],
+      },
     };
   }
   if (message.params?.arguments?.business_key === KEY) {
@@ -401,6 +458,8 @@ const freigaben = [
     },
     fakten_freigeben: [],
     fakten_ablehnen: [],
+    bemerkung_freigeben: true,
+    bemerkung_ablehnen: true,
     kann_freigeben: true,
     kann_ablehnen: true,
     status: "Pending",
@@ -414,6 +473,22 @@ const freigaben = [
 // processd's read model of the two processes under KEY, as `get_process`
 // states them for the Prozess page.
 const projektionen: Record<string, Record<string, unknown>> = {
+  [confirmedSwitch.id]: {
+    malo_id: confirmedSwitch.malo,
+    partner_mp_id: "9900000000002",
+    pid: 55001,
+    family: "gpke",
+    workflow_name: "gpke-supplier-change",
+    state: "completed",
+    started_at: "2026-11-04T08:12:00Z",
+    last_event_at: "2026-11-04T08:12:02Z",
+    deadline_at: null,
+    deadline_source: null,
+    antwort_code: "A51",
+    antwort_codeliste: "E_0623",
+    bedeutung: acceptedMeaning,
+    initiator_is_affiliate: false,
+  },
   "43991093-7780-467a-a6e6-38701f9587ef": {
     pid: 55001,
     family: "gpke",
@@ -469,9 +544,11 @@ function processdAnswer(message: {
     };
   }
   if (message.params?.name === "list_pending_approvals") {
+    const id = message.params.arguments?.process_id;
+    const pending = id ? freigaben.filter((entry) => entry.process_id === id) : freigaben;
     return {
       content: [],
-      structuredContent: { freigaben, count: freigaben.length, saturated: false },
+      structuredContent: { freigaben: pending, count: pending.length, saturated: false },
     };
   }
   if (message.params?.name === "count_open_processes") {
@@ -827,11 +904,16 @@ try {
     await page.clock.install({ time: new Date(NOW) });
     await page.addInitScript(() => localStorage.setItem("mako-desk.rolle", "netz"));
 
+    await page.goto(`${base}prozess?key=${confirmedSwitch.malo}`);
+    await page.getByText("PID 55002", { exact: true }).first().waitFor();
+    await page.getByText("automatisch", { exact: true }).first().waitFor();
+    if (await page.getByRole("region", { name: "Wartet auf deine Entscheidung" }).count()) {
+      throw new Error("An automatically confirmed registration must have no pending decision");
+    }
+    await shot(page, "prozesse", theme);
+
     await page.goto(`${base}prozess?key=${KEY}`);
     await page.getByRole("navigation", { name: `2 Prozesse unter ${KEY}` }).waitFor();
-    await page.getByRole("region", { name: "Wartet auf deine Entscheidung" }).waitFor();
-    await page.getByRole("list", { name: "Nachweise" }).waitFor();
-    await shot(page, "prozesse", theme);
 
     // A question about the MaLo while the assistant reads: the numbered
     // trail, the hairline, Stop in the place of Fragen.

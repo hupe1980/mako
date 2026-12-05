@@ -264,6 +264,10 @@ fn every_rehearsable_command_is_registered() {
 async fn spawn_process_refuses_inside_a_rehearsal() {
     let state = lfg_state().await;
     let cmd = GeliGasLfAnmeldungCommand::InitiateAnmeldung {
+        document: mako_geli_gas::lf_anmeldung::GasDocument {
+            number: "DOC-1".into(),
+            transaction: "TX-1".into(),
+        },
         pid: Pruefidentifikator::new(44004).expect("PID"),
         sender: MarktpartnerCode::new(LF_MP_ID),
         receiver: MarktpartnerCode::new(GNB_MP_ID),

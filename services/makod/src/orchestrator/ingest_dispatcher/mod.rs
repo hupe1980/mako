@@ -25,9 +25,8 @@
 //!   Uses `lookup_correlated` by business key; returns [`IngestOutcome::Skipped`]
 //!   if no process is found (not an error — peer may have sent an orphan message).
 //!
-//! The correlation key is untyped by design: a MaLo for most GPKE flows, a MeLo
-//! for WiM, an invoice reference for INVOIC/REMADV, and the echoed order
-//! reference for the LOC-less ORDRSP/ORDCHG answers.
+//! Replies use the document or transaction reference prescribed for their PID and
+//! the addressed market parties. A location can index independent processes.
 //!
 //! ## Combined-role loopback
 //!
@@ -59,10 +58,9 @@ use mako_gabi_gas::{
     GaBiGasMehrMindermengenWorkflow, GaBiGasNominationWorkflow, NominationCommand,
 };
 use mako_geli_gas::{
-    GeliGasDatenabrufWorkflow, GeliGasLfAnmeldungWorkflow, GeliGasLfStornierungWorkflow,
-    GeliGasMsconsWorkflow, GeliGasPartinWorkflow, GeliGasSperrprozesseInvoicWorkflow,
-    GeliGasSperrungLfWorkflow, GeliGasSperrungNbWorkflow, GeliGasStornierungWorkflow,
-    GeliGasSupplierChangeWorkflow,
+    GeliGasDatenabrufWorkflow, GeliGasLfAnmeldungWorkflow, GeliGasMsconsWorkflow,
+    GeliGasPartinWorkflow, GeliGasSperrprozesseInvoicWorkflow, GeliGasSperrungLfWorkflow,
+    GeliGasSperrungNbWorkflow, GeliGasStornierungWorkflow, GeliGasSupplierChangeWorkflow,
 };
 use mako_gpke::{
     GpkeAbrechnungWorkflow, GpkeAllokationslisteWorkflow, GpkeAnfrageBestellungWorkflow,
@@ -223,20 +221,11 @@ pub const SKIP_WORKFLOW_NOT_DISPATCHED: &str = "workflow_not_in_dispatch_table";
 /// but the `match pid` inside that arm has no branch for it".
 pub const SKIP_PID_NOT_DISPATCHED_PREFIX: &str = "pid_not_in_";
 
+const MULTIPLE_INVOICE_DOCUMENTS: &str = "multiple_invoice_documents";
+const NO_INVOICE_CORRECTNESS_ROUND: &str = "invoice_has_no_correctness_round";
+
 impl IngestOutcome {
-    /// The skip reason when this outcome means **mako** dropped the message,
-    /// as opposed to the peer having sent an orphan.
-    ///
-    /// Two very different things share the `Skipped` variant. `process_not_found`
-    /// and `no_correlation_key` are normal traffic: a counterparty answered a
-    /// process that has already closed, or sent a message carrying nothing to
-    /// correlate on. Recording those would bury the audit trail in noise.
-    ///
-    /// A `pid_not_in_*` or [`SKIP_WORKFLOW_NOT_DISPATCHED`] reason is the
-    /// opposite: the `PidRouter` resolved the PID, so mako told the transport it
-    /// handles this message, acknowledged it, and then dropped it. That is a
-    /// coverage bug on this side and an acknowledged-but-unprocessed inbound
-    /// message under § 147 AO / GoBD — the callers dead-letter it.
+    /// Return the audit reason when an acknowledged message needs dead-letter handling.
     #[must_use]
     pub fn coverage_gap(&self) -> Option<(&'static str, &'static str)> {
         match self {
@@ -244,6 +233,19 @@ impl IngestOutcome {
                 workflow_name,
                 reason,
             } if *reason == SKIP_WORKFLOW_NOT_DISPATCHED
+                || matches!(
+                    *reason,
+                    MULTIPLE_INVOICE_DOCUMENTS
+                        | NO_INVOICE_CORRECTNESS_ROUND
+                        | "ambiguous_market_reference"
+                        | "unaddressed_continuation_order"
+                        | "clearing_case_evidence_required"
+                        | "unmatched_mabis_order"
+                        | "unverified_metering_original"
+                        | redispatch::INVALID_ASSESSMENT
+                )
+                || (*workflow_name == mako_redispatch::aktivierung::WORKFLOW_NAME
+                    && *reason == "no_correlation_key")
                 || reason.starts_with(SKIP_PID_NOT_DISPATCHED_PREFIX) =>
             {
                 Some((workflow_name, reason))
@@ -257,15 +259,9 @@ impl IngestOutcome {
 /// key — the ingest-side equivalent of
 /// [`mako_engine::workflow::OccupiesBusinessKey::occupies_business_key`].
 ///
-/// A parameter rather than a `W::State: OccupiesBusinessKey` bound because
-/// 45 dispatch arms consult workflow state — 36
-/// through that trait, 9 through an inherent state predicate — and the
-/// verdict is domain knowledge that belongs in the workflow's own crate — makod
-/// only *consumes* what a crate has already published (that trait, or an
-/// inherent predicate such as `is_terminal()` or `occupies_announcement_key()`). The four INVOIC families, the Modell-2 and GDA requests, the NB and MSB blocking orders, GPKE supplier-change requests, 55010, the gMSB instruction and inquiry, the Technik order, the equipment quotation request
-/// and the Redispatch Aktivierung pass [`occupied_by_own_reference`]. An arm without a verdict would decide on
-/// index presence alone; `cargo xtask check-occupancy` counts those arms and
-/// refuses any.
+/// 22 dispatch arms consult workflow state — 19 through that trait, 3 through an inherent state predicate.
+/// A document keyed by its own reference stays occupied after settlement, so a replay
+/// cannot start a second process. These arms use [`occupied_by_own_reference`].
 type Occupancy<W> = fn(&<W as Workflow>::State) -> bool;
 
 /// What the door knows about one inbound message beyond its content: when it
@@ -673,6 +669,66 @@ pub(crate) fn business_key_locks() -> Arc<BusinessKeyLocks> {
     Arc::clone(LOCKS.get_or_init(|| Arc::new(BusinessKeyLocks::default())))
 }
 
+struct MarketDocumentReceipt {
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+    address: String,
+    contents: String,
+}
+
+impl EdifactIngestDispatcher {
+    /// Index the business document with its events so a redelivery under another UNH has one effect.
+    async fn market_document_receipt(
+        &self,
+        msg: &AnyMessage,
+        name: &'static str,
+    ) -> Result<Result<MarketDocumentReceipt, IngestOutcome>, EngineError> {
+        let pid = msg
+            .detect_pruefidentifikator()
+            .map_err(|e| EngineError::Deserialization(e.to_string()))?
+            .as_u32();
+        let document = match msg {
+            AnyMessage::Insrpt(report) => report
+                .transaction(pid)
+                .map(|t| ((t.sender, t.receiver), t.transaction)),
+            _ => adapters::message_parties(msg).zip(adapters::document_number(msg)),
+        };
+        let Some(((sender, receiver), doc)) = document else {
+            return Ok(Err(IngestOutcome::Skipped {
+                workflow_name: name,
+                reason: "no_correlation_key",
+            }));
+        };
+        let address =
+            serde_json::json!(["inbound-market-document", sender, receiver, pid, doc]).to_string();
+        let release = msg
+            .detect_release()
+            .map_err(|e| EngineError::Deserialization(e.to_string()))?;
+        let digest = adapters::message_content_digest(release.as_str(), msg.segments())?;
+        let contents = format!("inbound-market-content:{digest}");
+        match self.claim_receipt(&address).await? {
+            Ok(guard) => Ok(Ok(MarketDocumentReceipt {
+                _guard: guard,
+                address,
+                contents,
+            })),
+            Err(duplicate) => {
+                if self
+                    .store
+                    .as_process_registry()
+                    .lookup_correlated(self.tenant_id, &contents)
+                    .await?
+                    .is_empty()
+                {
+                    return Err(EngineError::Deserialization(
+                        "Market document number already records different business content".into(),
+                    ));
+                }
+                Ok(Err(duplicate))
+            }
+        }
+    }
+}
+
 impl EdifactIngestDispatcher {
     /// All workflow names that have a dispatch arm in [`Self::dispatch`].
     ///
@@ -702,7 +758,6 @@ impl EdifactIngestDispatcher {
         "geli-gas-sperrung-nb",
         "geli-gas-stammdatenaenderung",
         "geli-gas-stornierung",
-        "geli-gas-stornierung-lf",
         "geli-gas-supplier-change",
         "geli-gas-zuordnungsmeldung",
         "gpke-abrechnung",
@@ -1151,6 +1206,44 @@ impl EdifactIngestDispatcher {
         }
     }
 
+    /// Persist the XML review and its AS4 receipt together, including after redelivery.
+    pub(crate) async fn hold_redispatch_xml(
+        &self,
+        key: &str,
+        workflow: &str,
+        reason: &str,
+        context: mako_engine::dead_letter::AuditContext,
+    ) -> Result<(), EngineError> {
+        use mako_engine::dead_letter::{DeadLetterReason, DeadLetterSink as _};
+        let Ok(_guard) = self.claim_receipt(key).await? else {
+            return Ok(());
+        };
+        let process_id = ProcessId::new();
+        let marker = CorrelationEntry {
+            tenant_id: self.tenant_id,
+            tag: key.to_owned(),
+            process_id,
+            identity: ProcessIdentity::new(
+                process_id,
+                self.tenant_id,
+                WorkflowId::new(workflow, "FV2026-02-19"),
+            ),
+        };
+        self.store
+            .as_dead_letter_sink(self.tenant_id)
+            .reject_answered(
+                &DeadLetterReason::NotDispatchable {
+                    workflow_name: workflow.into(),
+                    reason: reason.into(),
+                    context,
+                },
+                &[],
+                &[],
+                Some(&marker),
+            )
+            .await
+    }
+
     /// Route an accepted AS4 interchange member once across a receipt or claim retry.
     pub(crate) async fn dispatch_with_receipt(
         &self,
@@ -1176,12 +1269,56 @@ impl EdifactIngestDispatcher {
             None => received_at,
         };
         // A shared reply PID belongs to the workflow that issued its original document.
+        let invoice_reply = matches!(
+            (msg, pid),
+            (AnyMessage::Remadv(_), 33001..=33004) | (AnyMessage::Comdis(_), 29001)
+        );
         let (family, owners) = if pid == 19101 && matches!(msg, AnyMessage::Ordrsp(_)) {
             ("geschaeftsdatenanfrage", self.gda_reply_owners(msg).await?)
-        } else {
+        } else if pid == 19102 && matches!(msg, AnyMessage::Ordrsp(_)) {
+            use super::market_reference::{answered_order_key, header_order_reference};
+            let key =
+                header_order_reference(msg, "ON").and_then(|n| answered_order_key(msg, 17102, n));
+            let mut owners = match key {
+                Some(key) => {
+                    self.store
+                        .as_process_registry()
+                        .lookup_correlated(self.tenant_id, &key)
+                        .await?
+                }
+                None => Vec::new(),
+            };
+            owners.retain(|id| {
+                matches!(
+                    id.workflow_id.name.as_ref(),
+                    "gpke-datenabruf" | "geli-gas-mscons"
+                )
+            });
+            ("datenabruf", owners)
+        } else if invoice_reply {
             ("invoice", self.invoice_owners(msg).await?)
+        } else {
+            ("", Vec::new())
         };
+        let price_refusal = pid == 21_033 && matches!(msg, AnyMessage::Iftsta(_));
+        let requester = price_refusal
+            .then(|| self.rolle_des_empfaengers(msg))
+            .flatten();
         let effective_name = match owners.as_slice() {
+            [] if pid == 13027 => match self.rolle_des_empfaengers(msg) {
+                Some("ESA") => mako_wim::esa_wertebestellung::WORKFLOW_NAME,
+                Some("MSB" | "NB" | "LF") => "gpke-messwerte",
+                _ => {
+                    return Ok(IngestOutcome::Skipped {
+                        workflow_name: "gpke-messwerte",
+                        reason: "unqualified_delivery_recipient",
+                    });
+                }
+            },
+            [] if price_refusal && requester == Some("ESA") => {
+                mako_wim::esa_wertebestellung::WORKFLOW_NAME
+            }
+            [] if price_refusal => mako_wim::preisanfrage::WORKFLOW_NAME,
             [] if pid == mako_wim::ersteinbau::SCHEITERN_PID
                 && self.rolle_des_empfaengers(msg) == Some("MSB")
                 && self.sparte_of(msg) == mako_engine::types::Sparte::Strom =>
@@ -1206,6 +1343,28 @@ impl EdifactIngestDispatcher {
         let outcome = if let Some(answer) = self.door_refusal(msg, received_at) {
             self.refuse_at_door(msg, effective_name, &answer, aperak, receipt_key)
                 .await
+        } else if price_refusal && !matches!(requester, Some("ESA" | "NB" | "LF")) {
+            Ok(IngestOutcome::Skipped {
+                workflow_name: mako_wim::preisanfrage::WORKFLOW_NAME,
+                reason: "process_not_found",
+            })
+        } else if invoice_reply
+            && msg
+                .segments()
+                .iter()
+                .filter(|s| s.tag == "DOC")
+                .nth(1)
+                .is_some()
+        {
+            Ok(IngestOutcome::Skipped {
+                workflow_name: "invoice",
+                reason: MULTIPLE_INVOICE_DOCUMENTS,
+            })
+        } else if invoice_reply && owners.is_empty() {
+            Ok(IngestOutcome::Skipped {
+                workflow_name: "invoice",
+                reason: "process_not_found",
+            })
         } else {
             let anerkennung = aperak.and_then(|w| {
                 door_aperak(msg, w.only_with_aperak, self.weist_ab(Fehlerklasse::Fmt))
@@ -1251,8 +1410,7 @@ impl EdifactIngestDispatcher {
                 pid,
                 workflow = %workflow_name,
                 reason,
-                "ingest: PID is registered to this workflow but has no dispatch arm — \
-                 inbound message dropped (coverage bug); the caller dead-letters it"
+                "inbound message requires dead-letter handling"
             );
         }
         outcome
@@ -1267,7 +1425,7 @@ impl EdifactIngestDispatcher {
         window: Option<AperakWindow>,
         receipt_key: Option<&str>,
     ) -> Result<IngestOutcome, EngineError> {
-        self.persist_protocol_answer(msg, workflow_name, answer, window, receipt_key)
+        self.record_protocol_outcome(msg, workflow_name, Some(answer), window, receipt_key, None)
             .await?;
         tracing::warn!(
             workflow = %workflow_name,
@@ -1285,22 +1443,28 @@ impl EdifactIngestDispatcher {
         })
     }
 
-    async fn persist_protocol_answer(
+    /// Store the response, its deadline, the review record and the receipt in one transaction.
+    async fn record_protocol_outcome(
         &self,
         msg: &AnyMessage,
         workflow_name: &str,
-        answer: &mako_engine::outbox::OutboxMessage,
+        answer: Option<&mako_engine::outbox::OutboxMessage>,
         window: Option<AperakWindow>,
         receipt_key: Option<&str>,
+        review: Option<&mako_engine::dead_letter::DeadLetterReason>,
     ) -> Result<(), EngineError> {
+        use mako_engine::dead_letter::DeadLetterSink as _;
         let workflow = WorkflowId::new(workflow_name, detect_format_version(msg).as_str());
-        let receipt = receipt_key.map(|key| CorrelationEntry {
-            tenant_id: self.tenant_id,
-            tag: key.to_owned(),
-            process_id: answer.process_id,
-            identity: ProcessIdentity::new(answer.process_id, self.tenant_id, workflow.clone()),
+        let receipt = receipt_key.map(|key| {
+            let process_id = answer.map_or_else(ProcessId::new, |a| a.process_id);
+            CorrelationEntry {
+                tenant_id: self.tenant_id,
+                tag: key.to_owned(),
+                process_id,
+                identity: ProcessIdentity::new(process_id, self.tenant_id, workflow.clone()),
+            }
         });
-        let deadline = window.map(|window| {
+        let deadline = answer.zip(window).map(|(answer, window)| {
             Deadline::new(
                 answer.stream_id.clone(),
                 answer.process_id,
@@ -1310,13 +1474,17 @@ impl EdifactIngestDispatcher {
                 window.due_at,
             )
         });
-        self.store
-            .enqueue_protocol_answer(
-                std::slice::from_ref(answer),
-                deadline.as_slice(),
-                receipt.as_ref(),
-            )
-            .await
+        let answers = answer.map(std::slice::from_ref).unwrap_or_default();
+        if let Some(reason) = review {
+            self.store
+                .as_dead_letter_sink(self.tenant_id)
+                .reject_answered(reason, answers, deadline.as_slice(), receipt.as_ref())
+                .await
+        } else {
+            self.store
+                .enqueue_protocol_answer(answers, deadline.as_slice(), receipt.as_ref())
+                .await
+        }
     }
 
     /// Answer a follow-up no process takes with `Z33` „Referenziertes
@@ -1341,43 +1509,44 @@ impl EdifactIngestDispatcher {
         receipt_key: Option<&str>,
         received_at: OffsetDateTime,
     ) -> Result<(), EngineError> {
-        use mako_engine::dead_letter::DeadLetterSink as _;
+        use mako_engine::dead_letter::{AuditContext, DeadLetterReason};
         if !z33_owed(pid) {
             return Ok(());
         }
-        if self.unbekannter_vorgang == crate::core::config::UnbekannterVorgang::ZurPruefung {
-            let Some(p) = mako_engine::ids::Pid::from_u32(pid) else {
-                return Ok(());
-            };
-            return self
-                .store
-                .as_dead_letter_sink(self.tenant_id)
-                .reject(
-                    &mako_engine::dead_letter::DeadLetterReason::NotDispatchable {
-                        workflow_name: workflow_name.to_owned(),
-                        pid: p,
-                        reason: "process_not_found — held for review \
-                             ([policy.ingest] unbekannter_vorgang = zur_pruefung)"
-                            .to_owned(),
-                        context: mako_engine::dead_letter::AuditContext::now()
-                            .with_pid(p)
-                            .with_message_ref(msg.message_ref())
-                            .with_tenant_id(self.tenant_id.to_string()),
-                    },
-                )
-                .await;
-        }
-        let Some(answer) = crate::edifact_api::fehlermeldung_ohne_prozess(
-            msg,
-            mako_engine::erc::codes::Z33,
-            "der referenzierte Geschäftsvorfall liegt beim Empfänger nicht vor".to_owned(),
-            self.tenant_id,
-            received_at,
-        ) else {
-            return Ok(());
+        let held = self.unbekannter_vorgang == crate::core::config::UnbekannterVorgang::ZurPruefung;
+        // A multi-series Redispatch report can need reconciliation even after its sender receives Z33.
+        let review =
+            (held || matches!(pid, 21037 | 21038)).then(|| DeadLetterReason::NotDispatchable {
+                workflow_name: workflow_name.to_owned(),
+                reason: "process_not_found".into(),
+                context: AuditContext::now()
+                    .with_pid(mako_engine::ids::Pid::new(pid))
+                    .with_message_ref(msg.message_ref())
+                    .with_tenant_id(self.tenant_id.to_string()),
+            });
+        let answer = if held {
+            None
+        } else {
+            crate::edifact_api::fehlermeldung_ohne_prozess(
+                msg,
+                mako_engine::erc::codes::Z33,
+                "der referenzierte Geschäftsvorfall liegt beim Empfänger nicht vor".to_owned(),
+                self.tenant_id,
+                received_at,
+            )
         };
-        self.persist_protocol_answer(msg, workflow_name, &answer, window, receipt_key)
-            .await
+        if answer.is_none() && review.is_none() {
+            return Ok(());
+        }
+        self.record_protocol_outcome(
+            msg,
+            workflow_name,
+            answer.as_ref(),
+            window,
+            receipt_key,
+            review.as_ref(),
+        )
+        .await
     }
 
     /// Execute a **DVGW** message against its workflow.
@@ -1432,32 +1601,12 @@ impl EdifactIngestDispatcher {
                 pid,
                 workflow = %workflow_name,
                 reason,
-                "ingest: PID is registered to this workflow but has no dispatch arm — \
-                 inbound message dropped (coverage bug); the caller dead-letters it"
+                "inbound message requires dead-letter handling"
             );
         }
         outcome
     }
 
-    /// Conversation-ID routing for reply messages whose PID is shared across
-    /// same-Sparte billing families (REMADV / COMDIS).
-    ///
-    /// Returns the workflow name of the open process registered under the reply's
-    /// referenced invoice (RFF+Z13), when that differs from the statically resolved
-    /// `static_name`. Returns `None` — leaving the static route in force — when the
-    /// message is not a correlation-routed reply, carries no reference, or has no
-    /// correlated open process (an orphan reply is still `Skipped` downstream, as
-    /// before). This never mis-books: it only redirects a reply to the family that
-    /// already owns the invoice it answers.
-    ///
-    /// **INVOIC 31004 needs no override yet.** The Stornorechnung is
-    /// Sparte-neutral (INVOIC AHB Kap. 3.1.2) and cancels an invoice from any
-    /// billing family, so it looks like the same collision — but today it is
-    /// single-owner: only `mako_wim::invoic` registers it (`WIM_INVOIC_PIDS`),
-    /// and `wim-invoic` is the one arm that dispatches it. An override becomes
-    /// necessary the moment a second domain crate owns its own invoices' Storno,
-    /// because the static route would then send half the Stornos to the wrong
-    /// family.
     /// The Marktrolle of the own MP-ID `msg` is addressed to (`NAD+MR`): one
     /// MP-ID names one role (Allgemeine Festlegungen 6.1d Kap. 2.13).
     fn rolle_des_empfaengers(&self, msg: &AnyMessage) -> Option<&'static str> {
@@ -1476,11 +1625,7 @@ impl EdifactIngestDispatcher {
     }
 
     async fn invoice_owners(&self, msg: &AnyMessage) -> Result<Vec<ProcessIdentity>, EngineError> {
-        let key = match msg {
-            AnyMessage::Remadv(_) => rechnungssteller_key(&extract_invoice_ref_from_remadv(msg)),
-            AnyMessage::Comdis(_) => rechnungsempfaenger_key(&extract_invoice_ref_from_comdis(msg)),
-            _ => return Ok(Vec::new()),
-        };
+        let key = invoice_reply_key(msg);
         if key.is_empty() {
             return Ok(Vec::new());
         }
@@ -1513,8 +1658,8 @@ impl EdifactIngestDispatcher {
             }
             n if n.starts_with("mabis-") => Box::pin(self.dispatch_mabis(msg, n, pid, inbound)),
             n if n.starts_with("emob-") => Box::pin(self.dispatch_emob(msg, n, pid, inbound)),
-            n if n.starts_with("redispatch-") => {
-                Box::pin(self.dispatch_redispatch(msg, n, pid, inbound))
+            mako_redispatch::aktivierung::WORKFLOW_NAME => {
+                Box::pin(self.dispatch_redispatch(msg, pid, inbound))
             }
             other => Box::pin(std::future::ready(unknown_workflow_skip(other, pid))),
         }
@@ -1560,24 +1705,13 @@ impl EdifactIngestDispatcher {
         .await
     }
 
-    /// Resume an existing Redispatch process by business key (no spawn).
-    ///
-    /// Used for correlation-routed documents (`AcknowledgementDocument`):
-    /// the key is the MRID of the document being acknowledged, under which
-    /// the target process was registered at spawn.
-    pub(crate) async fn resume_redispatch<W>(
+    pub(crate) async fn redispatch_ack_owners(
         &self,
-        inbound: Inbound<'_>,
         key: &str,
-        workflow_name_static: &'static str,
-        cmd: W::Command,
-    ) -> Result<IngestOutcome, EngineError>
-    where
-        W: Workflow + 'static,
-        W::Command: CommandPayload + Clone,
-        W::State: serde::Serialize,
-    {
-        self.resume_by_key::<W>(inbound, key, workflow_name_static, cmd)
+    ) -> Result<Vec<ProcessIdentity>, EngineError> {
+        self.store
+            .as_process_registry()
+            .lookup_correlated(self.tenant_id, key)
             .await
     }
 
@@ -1918,7 +2052,7 @@ impl EdifactIngestDispatcher {
             .await
     }
 
-    async fn resume_identity<W>(
+    pub(crate) async fn resume_identity<W>(
         &self,
         inbound: Inbound<'_>,
         workflow_name_static: &'static str,
@@ -2067,18 +2201,24 @@ fn response_identity(
     }
 }
 
-/// The correlation key of an ESA-Wertebestellung message, taken from the
-/// Zuordnungsschlüssel the BDEW *Anwendungsübersicht der Prüfidentifikatoren*
-/// 4.0 publishes for its PID.
-///
-/// Only the opening REQOTE 35003 is keyed on a location (`ZO-T17`,
-/// `LOC+172`). Every later step is keyed on a **Belegnummer** the message
-/// echoes, and a conformant ORDERS, ORDCHG, ORDRSP or IFTSTA of Kapitel 4
-/// carries no `LOC` at all — so extracting a MaLo from them yields nothing.
-///
-/// The IFTSTA puts its reference in `SG15 RFF+AGI`; the rest use `SG1 RFF`.
-/// Both are plain `RFF` segments on the wire, so one scan covers them.
+/// Match the addressed ESA business document under the reference qualifier published for this PID.
 pub fn esa_korrelation_key(msg: &AnyMessage, pid: u32) -> String {
+    if pid == mako_wim::wertebestellung::ANFRAGE_ABLEHNUNG_PID.as_u32() {
+        let Some(report) = super::market_reference::quotation_refusal(msg)
+            .filter(|r| r.tree == mako_pruefung::codes::EBD_ESA_ANFRAGE)
+        else {
+            return String::new();
+        };
+        let Some(location) = report.location else {
+            return String::new();
+        };
+        return super::market_reference::esa_request_key(
+            report.receiver,
+            report.sender,
+            location,
+            report.request,
+        );
+    }
     let Some(korrelation) = mako_wim::esa::korrelation(pid) else {
         return String::new();
     };
@@ -2091,34 +2231,74 @@ pub fn esa_korrelation_key(msg: &AnyMessage, pid: u32) -> String {
         let Some(document) = super::market_reference::header_order_reference(msg, qualifier) else {
             return String::new();
         };
-        let Some((msb, esa, location)) = super::market_reference::esa_request_parties_location(msg)
+        let Some((msb, esa, location)) = super::market_reference::quotation_parties_location(msg)
         else {
             return String::new();
         };
         return super::market_reference::esa_request_key(esa, msb, location, document);
     }
-    msg.segments()
-        .iter()
-        .find(|s| s.tag == "RFF" && s.component_str(0, 0) == Some(qualifier))
-        .and_then(|s| s.component_str(0, 1))
-        .unwrap_or_default()
-        .to_owned()
+    esa_follow_up_key(msg, pid, qualifier).unwrap_or_default()
 }
 
-/// The key the **Rechnungssteller's** process of an invoice runs under: the
-/// one that sent it and that a REMADV answers.
-///
-/// An invoice's two sides are two processes. On a deployment that both sends
-/// and receives one — the NB's Netznutzungsrechnung to its own LF, delivered
-/// in-process — a bare document number would name both, and the payer's
-/// INVOIC would resume the invoicer's process.
+fn esa_follow_up_key(msg: &AnyMessage, pid: u32, qualifier: &str) -> Option<String> {
+    use super::market_reference::{esa_document_key, header_order_reference};
+    let (sender, receiver) = adapters::message_parties(msg)?;
+    adapters::document_number(msg)?;
+    let (esa, msb, original_pid) = match pid {
+        17007 => (sender, receiver, 15003),
+        17008 | 39002 => (sender, receiver, 17007),
+        19013 | 19014 => (receiver, sender, 39002),
+        19011 | 19012 => {
+            let mode = adapters::order_mode(msg)?;
+            (
+                receiver,
+                sender,
+                if mode == mako_wim::esa::Abonnement::EndeAbo {
+                    17008
+                } else {
+                    17007
+                },
+            )
+        }
+        21042 | 13027 => (receiver, sender, 17007),
+        _ => return None,
+    };
+    let original = if pid == 21042 {
+        // IFTSTA AHB 2.1 ch. 6.9 pp. 39–40 places AGI in the single Z21/105 status.
+        let mut segments = msg.segments().iter();
+        segments.find(|s| s.tag == "CNI")?;
+        let status = segments.next()?;
+        if status.tag != "STS"
+            || status.component_str(0, 0) != Some("Z21")
+            || status.component_str(1, 0) != Some("105")
+            || segments
+                .clone()
+                .any(|s| matches!(s.tag.as_ref(), "CNI" | "STS"))
+        {
+            return None;
+        }
+        let mut refs = segments.take_while(|s| s.tag == "RFF");
+        refs.find(|s| s.component_str(0, 0) == Some(qualifier))?
+            .component_str(0, 1)?
+    } else {
+        header_order_reference(msg, qualifier)?
+    };
+    let count = msg
+        .segments()
+        .iter()
+        .filter(|s| s.tag == "RFF" && s.component_str(0, 0) == Some(qualifier))
+        .count();
+    (count == 1 && !original.trim().is_empty())
+        .then(|| esa_document_key(esa, msb, original_pid, original))
+}
+
+/// Operator lookup for issued invoices sharing this document number.
 #[must_use]
 pub fn rechnungssteller_key(invoice_ref: &str) -> String {
     seitenschluessel("rechnung-steller", invoice_ref)
 }
 
-/// The key the **Rechnungsempfänger's** process of an invoice runs under: the
-/// one that received it, answers it with a REMADV and receives the COMDIS.
+/// Operator lookup for received invoices sharing this document number.
 #[must_use]
 pub fn rechnungsempfaenger_key(invoice_ref: &str) -> String {
     seitenschluessel("rechnung-empfaenger", invoice_ref)
@@ -2134,22 +2314,42 @@ fn seitenschluessel(seite: &str, invoice_ref: &str) -> String {
     }
 }
 
-/// The Rechnungsnummer of an inbound INVOIC — `BGM` DE1004 (INVOIC MIG,
-/// place 00004) — the key its process is registered under, so the REMADV
-/// and COMDIS that name it in `DOC` DE1004 find it. Not the UNH message
-/// reference: that numbers the message inside its interchange and is reused
-/// by every sender.
-///
-/// Returns an empty string when the message is not an INVOIC.
-pub fn extract_invoice_ref_from_invoic(msg: &AnyMessage) -> String {
+/// Correlation address of the invoice issued by these parties.
+#[must_use]
+pub fn issued_invoice_key(issuer: &str, payer: &str, number: &str) -> String {
+    format!(
+        "issued-invoice:{}",
+        serde_json::json!([issuer, payer, number])
+    )
+}
+
+fn received_invoice_key(issuer: &str, payer: &str, number: &str) -> String {
+    format!(
+        "received-invoice:{}",
+        serde_json::json!([issuer, payer, number])
+    )
+}
+
+fn inbound_invoice_keys(msg: &AnyMessage) -> (String, String) {
+    let Some((issuer, payer, number)) = adapters::invoice_address(msg) else {
+        return (String::new(), String::new());
+    };
+    (
+        received_invoice_key(issuer, payer, number),
+        rechnungsempfaenger_key(number),
+    )
+}
+
+fn invoice_reply_key(msg: &AnyMessage) -> String {
+    let (Some((sender, receiver)), Some(number)) = (
+        adapters::message_parties(msg),
+        single_invoice_document(msg.segments()),
+    ) else {
+        return String::new();
+    };
     match msg {
-        AnyMessage::Invoic(i) => i
-            .segments()
-            .iter()
-            .find(|s| s.tag == "BGM")
-            .and_then(|s| s.component_str(1, 0))
-            .unwrap_or_default()
-            .to_owned(),
+        AnyMessage::Remadv(_) => issued_invoice_key(receiver, sender, number),
+        AnyMessage::Comdis(_) => received_invoice_key(sender, receiver, number),
         _ => String::new(),
     }
 }
@@ -2235,50 +2435,11 @@ pub(crate) fn zahlungsziel_due(
     })
 }
 
-/// Envelope facts (sender NAD+MS, receiver NAD+MR, BGM document number) for
-/// Redispatch EDIFACT messages (IFTSTA/MSCONS/ORDERS/ORDRSP).
-fn redispatch_envelope(msg: &AnyMessage) -> (String, String, String) {
-    let segs = match msg {
-        AnyMessage::Iftsta(m) => m.segments(),
-        AnyMessage::Mscons(m) => m.segments(),
-        AnyMessage::Orders(o) => o.segments(),
-        AnyMessage::Ordrsp(o) => o.segments(),
-        _ => return (String::new(), String::new(), String::new()),
-    };
-    let party = |qualifier: &str| {
-        segs.iter()
-            .find(|s| s.tag == "NAD" && s.component_str(0, 0) == Some(qualifier))
-            .and_then(|s| s.component_str(1, 0))
-            .unwrap_or("")
-            .to_owned()
-    };
-    let message_ref = segs
-        .iter()
-        .find(|s| s.tag == "BGM")
-        .and_then(|s| s.component_str(1, 0))
-        .unwrap_or("")
-        .to_owned();
-    (party("MS"), party("MR"), message_ref)
-}
-
-/// Correlate a Redispatch message by a location or its own document number.
-fn redispatch_process_key(msg: &AnyMessage, document_number: &str) -> String {
-    let location = extract_malo_from_msg(msg);
-    if location.as_str().is_empty() {
-        document_number.to_owned()
-    } else {
-        location.into()
-    }
-}
-
 pub fn extract_malo_from_msg(msg: &AnyMessage) -> MaLo {
     let segs = match msg {
         AnyMessage::Orders(o) => o.segments(),
         AnyMessage::Ordrsp(o) => o.segments(),
         AnyMessage::Utilmd(u) => u.segments(),
-        // MSCONS carries the MaLo in LOC (same convention as ORDERS/ORDRSP).
-        // Used by gpke-allokationsliste to correlate MSCONS 13013/13014 with the
-        // process that was spawned when the LF sent ORDERS 17110/17114.
         AnyMessage::Mscons(m) => m.segments(),
         // REQOTE/QUOTES carry the addressed location in LOC — the ESA
         // Wertebestellung handshake correlates on it.
@@ -2448,6 +2609,19 @@ fn supplier_suspension_reply_key(
     supplier_suspension_ordrsp_key(msg, pid, mako_engine::types::Sparte::Strom)
 }
 
+/// The one SG2 AJT decision and its code list on an ORDRSP.
+pub(crate) fn order_answer_adjustment(msg: &AnyMessage) -> Option<(&str, &str)> {
+    let mut adjustments = msg.segments().iter().filter(|s| s.tag == "AJT");
+    let adjustment = adjustments.next()?;
+    if adjustments.next().is_some() {
+        return None;
+    }
+    Some((
+        adjustment.component_str(0, 0)?,
+        adjustment.component_str(1, 0)?,
+    ))
+}
+
 /// ORDRSP AHB 1.1b ch. 4.3.1–2, pp. 18, 22. AJT names the operation's EBD and decision cluster.
 /// EBD 4.3 ch. 6.12–6.14, pp. 239–251 and ch. 18.2–18.4, pp. 811–823.
 fn suspension_reply_operation(
@@ -2460,13 +2634,7 @@ fn suspension_reply_operation(
         return None;
     };
     let operation = reply.bgm()?.document_code.as_str();
-    let mut adjustments = msg.segments().iter().filter(|s| s.tag == "AJT");
-    let adjustment = adjustments.next()?;
-    if adjustments.next().is_some() {
-        return None;
-    }
-    let code = adjustment.component_str(0, 0)?;
-    let table = adjustment.component_str(1, 0)?;
+    let (code, table) = order_answer_adjustment(msg)?;
     let (strom, gas, valid) = match (pid, operation) {
         (19116, "Z51") => ("E_0470", "E_1000", matches!(code, "A08" | "A09")),
         (19117, "Z51") => (
@@ -2561,29 +2729,6 @@ fn blocking_order_reply_key(
     }
 }
 
-/// Extract the first echoed order reference from an ORDRSP / ORDCHG, under
-/// either `RFF+ACW` or `RFF+ON`.
-///
-/// A **shape-agnostic** fallback for the non-ESA processes that use these
-/// messages. The ESA Wertebestellung has a per-PID Zuordnungsschlüssel — an
-/// ORDRSP 19011 keys on `ON` and a 19013 on `ACW`, which point at *different*
-/// messages — so it uses [`esa_korrelation_key`] instead, and never this.
-///
-/// Empty when the message carries neither.
-pub fn extract_order_ref_from_msg(msg: &AnyMessage) -> String {
-    let segs = match msg {
-        AnyMessage::Ordrsp(o) => o.segments(),
-        AnyMessage::Ordchg(o) => o.segments(),
-        _ => return String::new(),
-    };
-    segs.iter()
-        .find(|s| s.tag == "RFF" && matches!(s.component_str(0, 0), Some("ACW" | "ON")))
-        .and_then(|s| s.component_str(0, 1))
-        .filter(|v| !v.is_empty())
-        .unwrap_or("")
-        .to_owned()
-}
-
 /// Extract the sender MP-ID from the message's `NAD+MS` segment.
 ///
 /// Empty when the message carries no sender NAD.
@@ -2643,53 +2788,11 @@ pub fn extract_melo_from_utilmd(msg: &AnyMessage) -> String {
         .to_owned()
 }
 
-/// Extract the Messlokation an INSRPT concerns, from its mandatory `LOC+172`.
-///
-/// The INSRPT is not a UTILMD and has no transactions: reading it with the
-/// UTILMD extractor returned the empty string, which keyed every
-/// Störungsmeldung of every Messlokation onto one business key.
-pub fn extract_melo_from_insrpt(msg: &AnyMessage) -> String {
-    let AnyMessage::Insrpt(i) = msg else {
-        return String::new();
-    };
-    i.segments()
-        .iter()
-        .find(|s| s.tag == "LOC" && s.component_str(0, 0) == Some("172"))
-        .and_then(|s| s.component_str(1, 0))
-        .unwrap_or_default()
-        .to_owned()
-}
-
-/// The Rechnungsnummer a REMADV answers, for process correlation.
-///
-/// It is `DOC` DE1004 „Dokumentennummer" (REMADV MIG, place 00012) — the
-/// number the INVOIC stated in `BGM` DE1004 and the key the invoice's process
-/// is registered under. `RFF+Z13` is the REMADV's own Prüfidentifikator and
-/// names no invoice. The first `DOC` is read; empty when there is none, which
-/// the caller skips as uncorrelatable.
-pub fn extract_invoice_ref_from_remadv(msg: &AnyMessage) -> String {
-    match msg {
-        AnyMessage::Remadv(r) => dokumentennummer(r.segments()),
-        _ => String::new(),
-    }
-}
-
-/// The Rechnungsnummer a COMDIS answers — `DOC` DE1004 (COMDIS MIG, place
-/// 00010), as for [`extract_invoice_ref_from_remadv`].
-pub fn extract_invoice_ref_from_comdis(msg: &AnyMessage) -> String {
-    match msg {
-        AnyMessage::Comdis(c) => dokumentennummer(c.segments()),
-        _ => String::new(),
-    }
-}
-
-fn dokumentennummer(segments: &[edifact::Segment]) -> String {
-    segments
-        .iter()
-        .find(|s| s.tag == "DOC")
-        .and_then(|s| s.component_str(1, 0))
-        .unwrap_or_default()
-        .to_owned()
+/// DOC DE1004 names the original INVOIC BGM (REMADV AHB 1.0a pp. 8–9, COMDIS AHB 1.0h pp. 7–8).
+pub(crate) fn single_invoice_document<'a>(segments: &'a [edifact::Segment<'_>]) -> Option<&'a str> {
+    let mut docs = segments.iter().filter(|s| s.tag == "DOC");
+    let number = docs.next()?.component_str(1, 0)?;
+    (!number.trim().is_empty() && docs.next().is_none()).then_some(number)
 }
 
 /// Detect the BDEW format version to dispatch a message under.
@@ -2792,6 +2895,7 @@ mod gabi_gas;
 mod geli_gas;
 mod gpke;
 mod mabis;
+pub(crate) use mabis::{activation_series, match_list_order};
 mod redispatch;
 mod wim;
 

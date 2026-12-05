@@ -1,0 +1,7 @@
+tenant = "local-demo"
+
+[http]
+addr = "127.0.0.1:8080"
+
+[database]
+url = "postgres://localhost/heartbeat"

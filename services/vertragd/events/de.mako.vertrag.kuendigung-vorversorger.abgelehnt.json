@@ -1,8 +1,6 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "KuendigungVorversorgerAbgelehnt",
-  "description": "The `data` of `de.mako.vertrag.kuendigung-vorversorger.abgelehnt`.",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "vertrag_id": {
       "type": "string",
@@ -12,23 +10,23 @@
       "type": "string"
     },
     "customer_id": {
-      "description": "The Kunde the contract is with — the customer number of the portfolio\nroute.",
       "type": "string",
+      "description": "The Kunde the contract is with — the customer number of the portfolio\nroute.",
       "format": "uuid"
     },
     "erp_contract_id": {
-      "description": "The caller's contract reference, where the contract was created with one.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "The caller's contract reference, where the contract was created with one."
     },
     "bestellreferenz": {
-      "description": "The front end's order reference, where the contract came from an order.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "The front end's order reference, where the contract came from an order."
     },
     "komp_id": {
       "type": "string",
@@ -44,8 +42,8 @@
       ]
     },
     "lieferbeginn": {
-      "description": "The day supply begins, as the contract holds it.",
       "type": "string",
+      "description": "The day supply begins, as the contract holds it.",
       "format": "date"
     },
     "vorversorger_mp_id": {
@@ -70,7 +68,6 @@
       ]
     },
     "klasse": {
-      "description": "What the code means for the Anmeldung.",
       "anyOf": [
         {
           "$ref": "#/$defs/Klasse"
@@ -78,7 +75,8 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "description": "What the code means for the Anmeldung."
     },
     "reaktion": {
       "$ref": "#/$defs/Reaktion"
@@ -88,50 +86,60 @@
     "vertrag_id",
     "vertrags_nr",
     "customer_id",
+    "erp_contract_id",
+    "bestellreferenz",
     "komp_id",
     "sparte",
+    "malo_id",
     "lieferbeginn",
     "vorversorger_mp_id",
+    "antwortcode",
+    "codeliste",
+    "reason",
+    "klasse",
     "reaktion"
   ],
+  "description": "The `data` of `de.mako.vertrag.kuendigung-vorversorger.abgelehnt`.",
+  "title": "KuendigungVorversorgerAbgelehnt",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "Klasse": {
-      "description": "What an answer to the Kündigung means for the Anmeldung.",
       "oneOf": [
         {
-          "description": "The old supplier confirmed.",
           "type": "string",
-          "const": "zustimmung"
+          "const": "zustimmung",
+          "description": "The old supplier confirmed."
         },
         {
-          "description": "It confirmed for another date — „Zustimmung mit Terminänderung\"\n(`E_3001` Z01, the date in `DTM+471`). The Anmeldung waits: the\nconfirmed date is not read from the answer, and a Lieferbeginn\nbefore it would meet a bound contract.",
           "type": "string",
-          "const": "zustimmung_mit_terminaenderung"
+          "const": "zustimmung_mit_terminaenderung",
+          "description": "It confirmed for another date — „Zustimmung mit Terminänderung\"\n(`E_3001` Z01, the date in `DTM+471`). The Anmeldung waits: the\nconfirmed date is not read from the answer, and a Lieferbeginn\nbefore it would meet a bound contract."
         },
         {
-          "description": "„Zum Kündigungstermin besteht kein Vertragsverhältnis mehr\" and its\nkin: there is nothing to terminate.",
           "type": "string",
-          "const": "kein_vertrag"
+          "const": "kein_vertrag",
+          "description": "„Zum Kündigungstermin besteht kein Vertragsverhältnis mehr\" and its\nkin: there is nothing to terminate."
         },
         {
-          "description": "The old contract is still bound.",
           "type": "string",
-          "const": "vertragsbindung"
+          "const": "vertragsbindung",
+          "description": "The old contract is still bound."
         },
         {
-          "description": "Date passed, Vollmacht not accepted, or Sonstiges: the Kündigung itself\nhas to be fixed.",
           "type": "string",
-          "const": "sonstige"
+          "const": "sonstige",
+          "description": "Date passed, Vollmacht not accepted, or Sonstiges: the Kündigung itself\nhas to be fixed."
         }
-      ]
+      ],
+      "description": "What an answer to the Kündigung means for the Anmeldung."
     },
     "Reaktion": {
-      "description": "Whether the Anmeldung goes out after the answer.",
       "type": "string",
       "enum": [
         "angemeldet",
         "gehalten"
-      ]
+      ],
+      "description": "Whether the Anmeldung goes out after the answer."
     }
   },
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.vertrag.kuendigung-vorversorger.abgelehnt.json"

@@ -1083,7 +1083,7 @@ impl BillingdMcpHandler {
                  **4. Invoice Generation (billingd)**\n                 POST /api/v1/billing/{malo_id}/calculate { lf_mp_id, nb_mp_id, period_from, period_to }\n                 → productd → edmd → grid (NNE, from the request) → §14a discount → EEG credit\n                 → Rechnung BO4E persisted; CloudEvent de.mako.billing.rechnung.erstellt\n                 Use `list_billing_records` to verify; `get_xrechnung` for B2G XML.\n
                  **5. Account Posting (accountingd)**\n                 de.mako.billing.rechnung.erstellt → accountingd debit entry (Rechnungsbetrag)\n                 Check balance: accountingd `get_balance`\n                 Monthly SEPA: accountingd `run_sepa_collection` → pain.008 XML\n                 Payment receipt: accountingd `import_payments` (CAMT.054)\n
                  **6. Dunning & Collections (if overdue)**\n                 `list_overdue` → Mahnstufe 1 (reminder) → 2 (fee) → 3 (Sperrauftrag)\n                 Mahnstufe 3 → de.mako.accounting.sperrauftrag → ORDERS 17115 to the NB → IFTSTA 21039 back\n
-                 **Annual Jahresabschluss:**\n                 billingd annual settlement → accountingd `trigger_jahresabschluss` → `update_abschlag` with new rate.\n                 ⚠ EEG note: EEG Gutschrift in Rechnung is already netted in the debit amount. \n                 Do NOT separately book de.mako.eeg.verguetung.berechnet credits for the same period.\n\n                 **Monthly Abschlagslauf (automated advance payment cycle):**\n                 accountingd `run_abschlag_cycle` on each billing_day → raises the Abschlagsforderungen (debits).\n                 Then `run_sepa_collection` N-5 bank days before due date → generates pain.008 XML.\n                 Import bank statement: `import_payments` (CAMT.054) to match SEPA returns.\n\n                 **Bilanzielle Abgrenzung (HGB §250 — period-end accruals):**\n                 At Monats-/Jahresabschluss: use accountingd `compute_bilanzielle_abgrenzung`.\n                 pRAP (passive): advance payments collected > energy billed → book as liability.\n                 aRAP (active): unbilled energy → edmd GET /billing-period/{malo_id} × tariff.\n                 ERP journals: Dr. Umsatzerlöse / Cr. pRAP 0990; Dr. FLL 1400 / Cr. Erlöse."
+                 **Annual Jahresabschluss:**\n                 billingd annual settlement → accountingd `trigger_jahresabschluss` → `update_abschlag` with new rate.\n                 **Monthly Abschlagslauf (automated advance payment cycle):**\n                 accountingd `run_abschlag_cycle` on each billing_day → raises the Abschlagsforderungen (debits).\n                 Then `run_sepa_collection` N-5 bank days before due date → generates pain.008 XML.\n                 Import bank statement: `import_payments` (CAMT.054) to match SEPA returns.\n\n                 **Bilanzielle Abgrenzung (HGB §250 — period-end accruals):**\n                 At Monats-/Jahresabschluss: use accountingd `compute_bilanzielle_abgrenzung`.\n                 pRAP (passive): advance payments collected > energy billed → book as liability.\n                 aRAP (active): unbilled energy → edmd GET /billing-period/{malo_id} × tariff.\n                 ERP journals: Dr. Umsatzerlöse / Cr. pRAP 0990; Dr. FLL 1400 / Cr. Erlöse."
             ),
         ]
     }
@@ -1206,32 +1206,8 @@ unpriced intervals would silently under-bill.",
             ),
             PromptMessage::new_text(
                 Role::Assistant,
-                "EEG billing in billingd covers two categories:\n\n\
-                **Category `EEG` — Vergütung (statutory feed-in tariff, §21 EEG)**\n\
-                Used when the plant receives a fixed kWh rate for 20 years.\n\
-                In productd: set `eeg_verguetungssatz_ct_per_kwh` (e.g. 8.51 for ≤10 kWp solar 2024).\n\
-                Optional additions:\n\
-                - `eeg_marktpraemie_ct_per_kwh`: Gleitende Marktprämie (§20 EEG, Direktvermarktung)\n\
-                - `eeg_managementpraemie_ct_per_kwh`: Managementprämie (0.4 ct/kWh ≤100 MW)\n\
-                No KWKG Zuschlag: § 6 Abs. 1 KWKG makes it the Netzbetreiber's, settled by einsd.\n\
-                Input: `eeg_meter { einspeisung_kwh: 500 }`\n\
-                Output: GUTSCHRIFT Rechnung (LF pays the plant owner)\n\n\
-                **Category `EINSPEISUNG` — Direktvermarktung (market price, §20 EEG)**\n\
-                Used when the Direktvermarkter sells to the spot market.\n\
-                In productd: set `marktwert_ct_per_kwh` (e.g. current EPEX monthly average).\n\
-                Optional: `vermarktungsgebuehr_ct_per_kwh` (Direktvermarkter service fee deducted).\n\
-                Input: `eeg_meter { einspeisung_kwh: 800 }`\n\
-                Output: GUTSCHRIFT Rechnung (net settlement: Marktwert − Gebühr)\n\n\
-                **Typical workflow:**\n\
-                1. GET einsd /api/v1/anlagen/{tr_id} → verify Fördermodell and Vergütungssatz\n\
-                2. GET einsd /api/v1/settlements → check if einsd already settled this month\n\
-                3. GET edmd /api/v1/deliveries/{malo_id} → verify Einspeisung kWh available\n\
-                4. POST /api/v1/billing/{malo_id}/preview with eeg_meter override\n\
-                5. POST /api/v1/billing/{malo_id}/calculate → creates a credit Rechnung (negative)\n\
-                6. accountingd books the credit from de.mako.billing.rechnung.erstellt (is_correction)\n\n\
-                ⚠ **Double-booking risk**: If einsd already emitted de.mako.eeg.verguetung.berechnet\n\
-                for this period, do NOT also run EEG billing in billingd — that would double-credit\n\
-                the plant owner. Choose one path: einsd settlement OR billingd EEG billing, not both.",
+                "For a Netzbetreiber’s EEG or KWKG settlement, use einsd. Its receipt goes directly to accountingd.\n\n\
+                 For an independent supplier feed-in contract, select its product in productd. The EEG category credits the configured tariff; EINSPEISUNG uses the market value and contractual marketing fee. Preview the metered export for the period before issuing the supplier document. Only one issuer may credit the same entitlement.",
             ),
         ]
     }

@@ -309,6 +309,9 @@ async fn mount_inbox_with(clients: As4Clients, loopback: &Loopback, dispatch: bo
     let dispatcher = if dispatch {
         // 55001 — Anmeldung Lieferbeginn (LF → NB), spawn-capable on the NB side.
         pid_router.register(55001, "gpke-supplier-change");
+        for pid in [13022, 21038] {
+            pid_router.register(pid, mako_redispatch::aktivierung::WORKFLOW_NAME);
+        }
         pid_router.register(21029, "wim-ersteinbau");
         Some(Arc::new(
             makod::ingest_dispatcher::EdifactIngestDispatcher::new(
@@ -994,6 +997,66 @@ async fn an_interchange_from_a_configured_partner_is_routed() {
     assert_eq!(inbox.log.take(), ["claim"]);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unresolved_redispatch_assessment_records_one_review_and_accepts_a_corrected_report() {
+    use super::e2e_unrouted_receivers::redispatch_wire;
+    use mako_engine::{event_store::EventStore, ids::StreamId, registry::ProcessRegistry as _};
+    use mako_redispatch::aktivierung::document_key;
+    let pki = Pki::new();
+    let loopback = Loopback::new();
+    let inbox = mount_inbox(&pki, &loopback, UnbekannteAbsender::NurKonfigurierte, true).await;
+    let partner = pki.counterparty(&pki.partner, &loopback);
+    let send = async |wire: String, id: &str| {
+        partner
+            .send(push(&pki.own.partner(OWN_URL), wire.into_bytes(), id))
+            .await
+            .unwrap();
+    };
+    send(
+        redispatch_wire(13022, PARTNER, OWN, "SERIES", &[]),
+        "series",
+    )
+    .await;
+    let registry = inbox.store.as_process_registry();
+    let tenant = mako_engine::ids::TenantId::from_tenant(OWN);
+    let series = registry
+        .lookup_correlated(tenant, &document_key(13022, PARTNER, OWN, "SERIES"))
+        .await
+        .unwrap();
+    assert_eq!(series.len(), 1);
+    let stream = StreamId::for_process(tenant, &series[0].process_id);
+    let before = inbox.store.load(&stream).await.unwrap().len();
+    let unresolved = redispatch_wire(21038, PARTNER, OWN, "ASSESS", &["SERIES", "UNKNOWN"]);
+    send(unresolved.clone(), "unmatched").await;
+    send(unresolved, "unmatched").await;
+    let review = inbox.store.list_dead_letters(10).await.unwrap();
+    assert_eq!(review.len(), 1);
+    assert_eq!(review[0].reason_code.as_deref(), Some("process_not_found"));
+    assert_eq!(inbox.store.load(&stream).await.unwrap().len(), before);
+    let assessment = document_key(21038, PARTNER, OWN, "ASSESS");
+    assert!(
+        registry
+            .lookup_correlated(tenant, &assessment)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    send(
+        redispatch_wire(21038, PARTNER, OWN, "ASSESS", &["SERIES"]),
+        "corrected",
+    )
+    .await;
+    assert_eq!(
+        registry
+            .lookup_correlated(tenant, &assessment)
+            .await
+            .unwrap()[0]
+            .process_id,
+        series[0].process_id
+    );
+    assert_eq!(inbox.store.load(&stream).await.unwrap().len(), before + 1);
+}
+
 /// A retry after the workflow commit can reconstruct the first receipt and committed member.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unsettled_claim_keeps_the_committed_receipt_and_workflow() {
@@ -1157,6 +1220,33 @@ async fn redispatch_receipt_binds_the_xml_parties_and_preserves_the_first_market
             |e| e.received_at == Some(at) && e.receipt_key.as_deref() == Some(new_key.as_str())
         )
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_orphan_xml_acknowledgement_has_one_review_after_redelivery() {
+    use redispatch_xml::documents::acknowledgement::AckReceivingDocType;
+    let pki = Pki::new();
+    let loopback = Loopback::new();
+    let inbox = mount_inbox(&pki, &loopback, UnbekannteAbsender::NurKonfigurierte, true).await;
+    let partner = pki.counterparty(&pki.partner, &loopback);
+    let doc = super::e2e_redispatch_eiv::quittung(
+        "ACK-ABSENT",
+        "ABSENT",
+        AckReceivingDocType::DayAheadPlan,
+        true,
+    )
+    .replace("9900000000010", PARTNER)
+    .replace("9900000000003", OWN)
+    .replace(r#"<ReceiverRole v="A27"/>"#, r#"<ReceiverRole v="A18"/>"#);
+    let message = push(&pki.own.partner(OWN_URL), doc.into_bytes(), "unmatched-xml");
+    inbox
+        .lose_settlement
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(partner.send(message.clone()).await.is_err());
+    partner.send(message).await.unwrap();
+    let held = inbox.store.list_dead_letters(10).await.unwrap();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].reason_code.as_deref(), Some("process_not_found"));
 }
 
 /// A refused message is durably dead-lettered before its claim is

@@ -8,6 +8,34 @@ use agentplane::{
     push::{Projection, PushMessage, PushNamespace, RunCompleted},
 };
 
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DecisionMade {
+    run: agentplane::core::RunId,
+    case: Option<agentplane::core::CaseId>,
+    outcome: String,
+    chain_head: agentplane::core::Digest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exhaustion: Option<agentplane::core::BudgetExceeded>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live_spend: Option<DecisionSpend>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DecisionSpend {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    minor_units: Option<u64>,
+}
+
+impl mako_service::EventPayload for DecisionMade {
+    const TYPE: &'static str = mako_events::agent::DECISION_MADE;
+}
+
 /// Project the seal with the identity of the agent declared at admission.
 #[derive(Debug)]
 pub struct DecisionProjection {
@@ -46,6 +74,12 @@ impl Projection for DecisionProjection {
             .expect("catalogued decision type");
         for msg in &mut messages {
             let ce = &mut msg.payload;
+            let data: DecisionMade = serde_json::from_value(ce["data"].take())
+                .map_err(|error| StoreError::Backend(error.to_string()))?;
+            ce["data"] = serde_json::to_value(data)
+                .map_err(|error| StoreError::Backend(error.to_string()))?;
+            ce["dataschema"] =
+                mako_service::cloudevent::schema_url(mako_events::agent::DECISION_MADE).into();
             ce["partitionkey"] = run.clone().into();
             ce["correlationid"] = record
                 .body
@@ -67,5 +101,15 @@ impl Projection for DecisionProjection {
 
     fn namespace(&self) -> PushNamespace {
         self.event.namespace()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_committed_event_schemas_are_current() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("events");
+        let schema = mako_service::cloudevent::event_schema::<super::DecisionMade>();
+        mako_service::cloudevent::compare_event_schemas(&dir, &[schema]).unwrap();
     }
 }

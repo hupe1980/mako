@@ -28,24 +28,26 @@ pub(super) async fn dispatch_gabi_gas_invoic(
         .to_owned();
     let message_ref = remadv_message_ref(payload);
     let antwort = remadv_antwort(payload);
-    dispatch_to_process::<GaBiGasInvoicWorkflow, _>(
+    let identity = decision_identity(
         state,
         &crate::ingest_dispatcher::rechnungsempfaenger_key(&invoice_ref),
         GABI_GAS_INVOIC_WORKFLOW_NAME,
-        move || {
-            if settle {
-                InvoicCommand::SettleInvoice {
-                    message_ref: message_ref.clone(),
-                }
-            } else {
-                InvoicCommand::DisputeInvoice {
-                    message_ref: message_ref.clone(),
-                    reason: reason.clone(),
-                    antwort: antwort.clone(),
-                }
-            }
-        },
+        payload,
     )
+    .await?;
+    dispatch_to_identity::<GaBiGasInvoicWorkflow, _>(state, identity, &[], move || {
+        if settle {
+            InvoicCommand::SettleInvoice {
+                message_ref: message_ref.clone(),
+            }
+        } else {
+            InvoicCommand::DisputeInvoice {
+                message_ref: message_ref.clone(),
+                reason: reason.clone(),
+                antwort: antwort.clone(),
+            }
+        }
+    })
     .await
 }
 
@@ -191,7 +193,7 @@ pub(super) async fn dispatch_gabi_nominierung_senden(
             DispatchError::InvalidPayload(
                 "payload must contain \"pruefidentifikator\" — 70030 at a physical point, \
                  70031 at the Virtueller Handelspunkt, 70032 Flexibilitätsübertragung, \
-                 70033 gebündelt, 70034 Weitergabe zwischen Netzbetreibern"
+                 70033 gebündelt"
                     .into(),
             )
         })?;
@@ -212,59 +214,56 @@ pub(super) async fn dispatch_gabi_nominierung_senden(
         .to_owned();
     // The Transportkunde nominates — in the Rollenmodell the BKV.
     let sender_eic = state.own_mp_id(&["BKV"], "")?;
-    let corrects = match payload.get("korrigiert") {
-        None => None,
-        Some(c) => {
-            let reference = c
-                .get("nomination_ref")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    DispatchError::InvalidPayload(
-                        "\"korrigiert\" needs the \"nomination_ref\" of the nomination it \
-                         corrects"
-                            .into(),
-                    )
-                })?;
-            let raw = c
-                .get("processed_at")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| {
-                    DispatchError::InvalidPayload(
-                        "\"korrigiert\" needs \"processed_at\" (RFC 3339) — NOMINT marks the \
-                     DTM+9 beside RFF+AGO Erforderlich"
-                            .into(),
-                    )
-                })?;
-            let processed_at =
-                time::OffsetDateTime::parse(raw, &time::format_description::well_known::Rfc3339)
-                    .map_err(|e| {
-                        DispatchError::InvalidPayload(format!(
-                            "\"processed_at\" is not RFC 3339: {e}"
-                        ))
-                    })?;
-            Some(mako_gabi_gas::Renominierung {
-                nomination_ref: mako_engine::types::MessageRef::new(reference),
-                processed_at,
-            })
-        }
+    let invalid = |s: &str| DispatchError::InvalidPayload(s.into());
+    let response = mako_gabi_gas::nomination::confirmation_pid(pruefidentifikator)
+        .ok_or_else(|| invalid("the BKV can issue NOMINT 70030, 70031, 70032 or 70033"))?;
+    if payload.get("korrigiert").is_some() {
+        return Err(invalid(
+            "SG1 RFF+AGO is reserved for 70034 forwarding between network operators",
+        ));
+    }
+    let business_key = mako_gabi_gas::nomination::nomination_reply_key(
+        mako_gabi_gas::nomination::NominationRichtung::Gesendet,
+        &sender_eic,
+        &receiver_eic,
+        response,
+        gas_day,
+        &positions,
+    );
+    let lock = crate::ingest_dispatcher::business_key_locks();
+    let _guard = lock.acquire(&business_key).await;
+    if let Some(known) = state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, &business_key)
+        .await?
+        .into_iter()
+        .find(|id| id.workflow_id.name.as_ref() == GABI_GAS_NOMINATION_WORKFLOW_NAME)
+    {
+        return Err(DispatchError::DuplicateProcess {
+            process_id: known.process_id,
+            malo_id: business_key,
+        });
+    }
+    let deadline = gas_day.nomres_deadline_utc();
+    let command = NominationCommand::SendNomination {
+        pruefidentifikator,
+        sender_eic,
+        receiver_eic,
+        gas_day,
+        nomination_ref,
+        positions,
     };
-    let business_key = mako_gabi_gas::nomination_process_key(gas_day, &positions);
-    dispatch_to_process::<GaBiGasNominationWorkflow, _>(
-        state,
-        &business_key,
-        GABI_GAS_NOMINATION_WORKFLOW_NAME,
-        move || NominationCommand::SendNomination {
-            pruefidentifikator,
-            sender_eic,
-            receiver_eic,
-            gas_day,
-            nomination_ref,
-            positions,
-            corrects,
-        },
+    let process_id = spawn_process::<GaBiGasNominationWorkflow>(
+        &state.store,
+        state.tenant_id,
+        WorkflowId::new(GABI_GAS_NOMINATION_WORKFLOW_NAME, latest_format_version()),
+        command,
+        &[(mako_gabi_gas::NOMRES_DEADLINE_LABEL, deadline)],
+        &[&business_key],
     )
-    .await
+    .await?;
+    Ok(DispatchOutcome::Spawned { process_id })
 }
 
 /// Answer a nomination addressed to this tenant: the NOMRES the NB or MGV owes.
@@ -281,8 +280,7 @@ pub(super) async fn dispatch_gabi_nominierung_beantworten(
         .and_then(|v| u32::try_from(v).ok())
         .ok_or_else(|| {
             DispatchError::InvalidPayload(
-                "payload must contain \"pruefidentifikator\" — 70035 Matching, 70036 \
-                 Bestätigung, 70037 VHP-Matching, 70038 VHP-Bestätigung, 70039 \
+                "payload must contain \"pruefidentifikator\" — 70036 Bestätigung, 70038 VHP-Bestätigung or 70039 \
                  Bestätigung Flexibilitätsübertragung"
                     .into(),
             )
@@ -311,7 +309,34 @@ pub(super) async fn dispatch_gabi_nominierung_beantworten(
         None => None,
     };
     let nomres_ref = message_ref_of(payload, "nomres_ref");
-    let business_key = mako_gabi_gas::nomination_process_key(gas_day, &nominated);
+    let requester = payload
+        .get("nomination_sender")
+        .and_then(serde_json::Value::as_str)
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            DispatchError::InvalidPayload(
+                "the original NOMINT must name its nomination_sender".into(),
+            )
+        })?;
+    let selected = payload
+        .get("responder")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| DispatchError::InvalidPayload(format!("responder: {e}")))?;
+    let responder = super::geschaeftsdatenanfrage::issuing_party(
+        state,
+        &["GNB", "NB", "MGV"],
+        selected.as_ref(),
+    )?;
+    let business_key = mako_gabi_gas::nomination::nomination_reply_key(
+        mako_gabi_gas::nomination::NominationRichtung::Empfangen,
+        requester,
+        responder,
+        pruefidentifikator,
+        gas_day,
+        &nominated,
+    );
     dispatch_to_process::<GaBiGasNominationWorkflow, _>(
         state,
         &business_key,
@@ -440,6 +465,122 @@ pub(super) fn cmd_gabi_mehrmindermengen_melden<'a>(
 
 // ── MMM Allokationsliste Gas — the GNB's Ablehnung (ORDRSP 19110) ────────────
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GasSubscription {
+    nb_mp_id: rubo4e::identifiers::MarktpartnerId,
+    document: String,
+    month: String,
+}
+
+pub(super) fn cmd_gabi_allokationsliste_abonnieren<'a>(
+    state: &'a CommandsApiState,
+    payload: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    Box::pin(async move {
+        use mako_engine::workflow::Workflow as _;
+        use mako_gpke::allokationsliste::{
+            AllokationslisteCommand, AllokationslisteState, GpkeAllokationslisteWorkflow,
+            WORKFLOW_NAME,
+        };
+        let body: GasSubscription = serde_json::from_value(payload.clone())
+            .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        let nb = body.nb_mp_id.as_ref();
+        let lf = state.own_mp_id(&["LFG"], "")?;
+        let document = body.document.as_str();
+        if document.trim().is_empty()
+            || document.trim() != document
+            || document.chars().count() > 35
+        {
+            return Err(DispatchError::InvalidPayload(
+                "document must identify the ORDERS in BGM DE 1004 (an..35)".into(),
+            ));
+        }
+        let start = time::Date::parse(
+            &format!("{}-01", body.month),
+            time::macros::format_description!("[year]-[month]-[day]"),
+        )
+        .map_err(|_| DispatchError::InvalidPayload("month must be YYYY-MM".into()))?;
+        // ORDERS AHB 1.1b ch. 4.2 p. 23 [514]: the current Liefermonat is the earliest start.
+        let now = mako_fristen::berlin_now();
+        let gas_day = if now.hour() < 6 {
+            now.date().previous_day().expect("current gas day")
+        } else {
+            now.date()
+        };
+        if (start.year(), start.month()) < (gas_day.year(), gas_day.month()) {
+            return Err(DispatchError::InvalidPayload(
+                "month precedes the current Gas delivery month".into(),
+            ));
+        }
+        let key = mako_gabi_gas::mmma::anforderung_key(&lf, nb, document);
+        let command = AllokationslisteCommand::SendAnforderung {
+            orders_pid: mako_gabi_gas::mmma::ORDERS_ANFRAGE_PID,
+            nb_mp_id: MarktpartnerCode::new(nb),
+            malo: None,
+            message_ref: MessageRef::new(crate::edifact_renderer::msg_ref_from_uuid(
+                &uuid::Uuid::new_v4().to_string(),
+            )),
+            payload: serde_json::json!({"sender": lf, "document_id": document, "abonnement": "Z01", "zeitintervall": body.month.replace('-', "")}),
+        };
+        let fv = latest_format_version();
+        let planned =
+            GpkeAllokationslisteWorkflow::handle(&AllokationslisteState::New, command.clone())
+                .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+        super::eog_stammdaten::refuse_what_the_gate_refuses(state, &fv, &planned.outbox)?;
+        let _guard = crate::ingest_dispatcher::business_key_locks()
+            .acquire(&key)
+            .await;
+        use mako_engine::registry::ProcessRegistry as _;
+        if let Some(original) = state
+            .store
+            .as_process_registry()
+            .lookup_correlated(state.tenant_id, &key)
+            .await
+            .map_err(DispatchError::Engine)?
+            .into_iter()
+            .find(|id| id.workflow_id.name.as_ref() == WORKFLOW_NAME)
+        {
+            let process_id = original.process_id;
+            let issued =
+                mako_engine::process::Process::<GpkeAllokationslisteWorkflow, _>::from_identity(
+                    state.store.clone(),
+                    original,
+                );
+            let held = match issued.state().await? {
+                AllokationslisteState::AnforderungGesendet(original)
+                | AllokationslisteState::Abgelehnt {
+                    anforderung: original,
+                    ..
+                }
+                | AllokationslisteState::DatenErhalten {
+                    anforderung: original,
+                    ..
+                } => original.subscription,
+                AllokationslisteState::New | AllokationslisteState::Einzelmeldung(_) => None,
+            };
+            if held.is_some_and(|s| s.month == body.month.replace('-', "")) {
+                return Ok(DispatchOutcome::Dispatched { process_id });
+            }
+            return Err(DispatchError::InvalidPayload(format!(
+                "ORDERS {document} already identifies a different subscription"
+            )));
+        }
+        let process_id = spawn_process::<GpkeAllokationslisteWorkflow>(
+            &state.store,
+            state.tenant_id,
+            WorkflowId::new(WORKFLOW_NAME, fv),
+            command,
+            &[],
+            &[&key],
+        )
+        .await?;
+        Ok(DispatchOutcome::Spawned { process_id })
+    })
+}
+
 /// Body of `gabi.allokationsliste.ablehnen`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -482,11 +623,14 @@ async fn dispatch_gabi_allokationsliste_ablehnung(
     };
     let key = mako_gabi_gas::mmma::anforderung_key(
         &nonempty(&body.lf_mp_id, "lf_mp_id")?,
+        &state.own_mp_id(&["GNB"], "")?,
         &nonempty(&body.dokumentennummer, "dokumentennummer")?,
     );
     let cmd = MmmaCommand::SendAblehnung {
         antwortcode: nonempty(&body.antwortcode, "antwortcode")?,
-        message_ref: MessageRef::new(uuid::Uuid::new_v4().simple().to_string()),
+        message_ref: MessageRef::new(crate::edifact_renderer::msg_ref_from_uuid(
+            &uuid::Uuid::new_v4().to_string(),
+        )),
     };
     dispatch_to_process_in_version::<GaBiGasMmmaWorkflow, _>(
         state,

@@ -139,28 +139,35 @@ pub struct Aktuell {
 /// current receipt (a higher `ketten_folge`) is the difference to it; one
 /// written before — overtaken in delivery — changes nothing.
 #[must_use]
-pub fn gutschrift_delta(anspruch_ct: i64, ketten_folge: i64, aktuell: Option<Aktuell>) -> i64 {
-    match aktuell {
-        None => anspruch_ct,
-        Some(a) if ketten_folge > a.ketten_folge => anspruch_ct.saturating_sub(a.anspruch_ct),
-        Some(_) => 0,
-    }
+pub fn gutschrift_delta(
+    anspruch_ct: i64,
+    ketten_folge: i64,
+    aktuell: Option<Aktuell>,
+) -> Option<i64> {
+    let previous = match aktuell {
+        Some(a) if ketten_folge <= a.ketten_folge => return Some(0),
+        Some(a) => a.anspruch_ct,
+        None => 0,
+    };
+    anspruch_ct.checked_sub(previous).filter(|v| *v != i64::MIN)
 }
 
 /// One receipt, as the CloudEvent announced it.
 #[derive(Debug, Clone)]
 pub struct Beleg {
     pub source_ce_id: String,
+    /// The event type and its full receipt payload bound to this delivery identity.
+    pub receipt_digest: [u8; 32],
     pub art: Art,
     pub receipt_id: Uuid,
     pub korrektur_von: Option<Uuid>,
     pub tr_id: String,
     pub malo_id: String,
-    pub account_id: Uuid,
     pub billing_year: i16,
     pub billing_month: i16,
-    /// The receipt's settlement, in ct (kaufmännisch rounded).
+    /// Gross payable and the VAT stated on its supporting document, both in cents.
     pub anspruch_ct: i64,
+    pub vat_ct: i64,
     /// Its place in the chain, as einsd wrote it.
     pub ketten_folge: i64,
     pub bank_iban: Option<String>,
@@ -178,14 +185,15 @@ pub struct Beleg {
 pub struct Erfasst {
     /// `false` for a replay of a receipt already recorded.
     pub neu: bool,
-    /// What its ledger entry books (positive = credit). A draft is staged under
-    /// the CloudEvent id exactly when this is non-zero.
-    pub gutschrift_delta_ct: i64,
+    /// The gross or its VAT allocation changed and has a staged booking.
+    pub has_booking: bool,
 }
 
 /// Why a receipt was not recorded.
 #[derive(Debug, thiserror::Error)]
 pub enum ErfassFehler {
+    #[error("the settlement event ID already identifies a different receipt")]
+    ConflictingReplay,
     /// Another receipt already holds the chain position this one claims, so it
     /// is not a receipt einsd wrote.
     #[error(
@@ -229,7 +237,7 @@ async fn sperre_kette(
 ///
 /// A replay returns what the first delivery recorded and stages nothing new.
 /// The caller books the staged draft (`booking::book` under the CloudEvent id)
-/// after the commit when [`Erfasst::gutschrift_delta_ct`] is non-zero.
+/// after the commit when [`Erfasst::has_booking`] is true.
 ///
 /// # Errors
 ///
@@ -251,17 +259,20 @@ pub async fn erfasse(
         beleg.billing_month,
     )
     .await?;
-    let bekannt: Option<i64> = sqlx::query_scalar(
-        "SELECT gutschrift_delta_ct FROM eeg_belege WHERE tenant = $1 AND source_ce_id = $2",
+    let bekannt: Option<(bool, Vec<u8>)> = sqlx::query_as(
+        "SELECT gutschrift_delta_ct <> 0 OR vat_delta_ct <> 0, receipt_digest FROM eeg_belege WHERE tenant = $1 AND source_ce_id = $2",
     )
     .bind(tenant)
     .bind(&beleg.source_ce_id)
     .fetch_optional(&mut *conn)
     .await?;
-    if let Some(delta) = bekannt {
+    if let Some((has_booking, digest)) = bekannt {
+        if digest != beleg.receipt_digest {
+            return Err(ErfassFehler::ConflictingReplay);
+        }
         return Ok(Erfasst {
             neu: false,
-            gutschrift_delta_ct: delta,
+            has_booking,
         });
     }
     let belegt_von: Option<String> = sqlx::query_scalar(
@@ -286,7 +297,7 @@ pub async fn erfasse(
         });
     }
     let aktuell = sqlx::query(
-        "SELECT anspruch_ct, ketten_folge FROM eeg_belege
+        "SELECT anspruch_ct, ketten_folge, vat_ct FROM eeg_belege
           WHERE tenant = $1 AND tr_id = $2 AND billing_year = $3 AND billing_month = $4
           ORDER BY ketten_folge DESC
           LIMIT 1",
@@ -296,22 +307,37 @@ pub async fn erfasse(
     .bind(beleg.billing_year)
     .bind(beleg.billing_month)
     .fetch_optional(&mut *conn)
-    .await?
-    .map(|r| Aktuell {
+    .await?;
+    let previous_vat = aktuell.as_ref().map_or(0, |r| r.get("vat_ct"));
+    let aktuell = aktuell.map(|r| Aktuell {
         anspruch_ct: r.get("anspruch_ct"),
         ketten_folge: r.get("ketten_folge"),
     });
     let wird_aktuell = aktuell.is_none_or(|a| beleg.ketten_folge > a.ketten_folge);
-    let delta = gutschrift_delta(beleg.anspruch_ct, beleg.ketten_folge, aktuell);
-    sqlx::query(
+    let delta = gutschrift_delta(beleg.anspruch_ct, beleg.ketten_folge, aktuell)
+        .ok_or_else(|| anyhow::anyhow!("gross change exceeds the ledger range"))?;
+    let vat_delta = gutschrift_delta(
+        beleg.vat_ct,
+        beleg.ketten_folge,
+        aktuell.map(|a| Aktuell {
+            anspruch_ct: previous_vat,
+            ..a
+        }),
+    )
+    .ok_or_else(|| anyhow::anyhow!("VAT change exceeds the ledger range"))?;
+    let has_booking = delta != 0 || vat_delta != 0;
+    let account_id =
+        crate::pg::upsert_account(&mut *conn, &beleg.malo_id, nb_mp_id, tenant).await?;
+    let inserted = sqlx::query(
         "INSERT INTO eeg_belege
              (tenant, source_ce_id, art, receipt_id, korrektur_von, tr_id, malo_id, account_id,
               billing_year, billing_month, anspruch_ct, gutschrift_delta_ct, ketten_folge,
               bank_iban, zahlungsempfaenger,
               creditor_town, creditor_country, creditor_street, creditor_building_number,
-              creditor_post_code, creditor_country_subdivision)
+              creditor_post_code, creditor_country_subdivision, receipt_digest, vat_ct, vat_delta_ct)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-                 $16, $17, $18, $19, $20, $21)",
+                 $16, $17, $18, $19, $20, $21, $22, $23, $24)
+         ON CONFLICT (tenant, source_ce_id) DO NOTHING",
     )
     .bind(tenant)
     .bind(&beleg.source_ce_id)
@@ -320,7 +346,7 @@ pub async fn erfasse(
     .bind(beleg.korrektur_von)
     .bind(&beleg.tr_id)
     .bind(&beleg.malo_id)
-    .bind(beleg.account_id)
+    .bind(account_id)
     .bind(beleg.billing_year)
     .bind(beleg.billing_month)
     .bind(beleg.anspruch_ct)
@@ -334,15 +360,22 @@ pub async fn erfasse(
     .bind(&beleg.anschrift.building_number)
     .bind(&beleg.anschrift.post_code)
     .bind(&beleg.anschrift.country_subdivision)
+    .bind(beleg.receipt_digest.as_slice())
+    .bind(beleg.vat_ct)
+    .bind(vat_delta)
     .execute(&mut *conn)
     .await?;
-    if delta != 0 {
-        let draft = crate::pg::draft(
+    // The period lock serializes matching receipts. Only another period can win this ID.
+    if inserted.rows_affected() == 0 {
+        return Err(ErfassFehler::ConflictingReplay);
+    }
+    if has_booking {
+        let mut draft = crate::pg::draft(
             &beleg.malo_id,
             nb_mp_id,
             beleg.art.entry_type(),
             // The Kontokorrent sign: a credit to the operator is negative.
-            delta.saturating_neg(),
+            -delta,
             &beleg.source_ce_id,
             Some(&beleg.source_ce_id),
             Some(&beleg.tr_id),
@@ -351,6 +384,7 @@ pub async fn erfasse(
             Some(beleg.art.beschreibung()),
             None,
         );
+        draft.eeg_vat_ct = vat_delta;
         crate::booking::stage(conn, ledger, tenant, &draft)
             .await
             .map_err(anyhow::Error::from)?;
@@ -360,7 +394,7 @@ pub async fn erfasse(
     }
     Ok(Erfasst {
         neu: true,
-        gutschrift_delta_ct: delta,
+        has_booking,
     })
 }
 
@@ -1042,19 +1076,22 @@ mod tests {
 
     #[test]
     fn the_ledger_books_what_a_receipt_changes() {
-        assert_eq!(gutschrift_delta(10_000, 1, None), 10_000);
+        assert_eq!(gutschrift_delta(10_000, 1, None), Some(10_000));
         let a = aktuell(10_000, 1);
-        assert_eq!(gutschrift_delta(11_000, 2, Some(a)), 1_000);
-        assert_eq!(gutschrift_delta(9_000, 2, Some(a)), -1_000);
+        assert_eq!(gutschrift_delta(11_000, 2, Some(a)), Some(1_000));
+        assert_eq!(gutschrift_delta(9_000, 2, Some(a)), Some(-1_000));
         // Overtaken: written before the current receipt, it changes nothing.
         let b = aktuell(11_000, 2);
-        assert_eq!(gutschrift_delta(10_000, 1, Some(b)), 0);
+        assert_eq!(gutschrift_delta(10_000, 1, Some(b)), Some(0));
     }
 
     /// A zero receipt after a paid one is the whole amount owed back.
     #[test]
     fn a_zero_receipt_owes_back_what_was_paid() {
-        assert_eq!(gutschrift_delta(0, 2, Some(aktuell(10_000, 1))), -10_000);
+        assert_eq!(
+            gutschrift_delta(0, 2, Some(aktuell(10_000, 1))),
+            Some(-10_000)
+        );
         assert_eq!(
             ausgleich(0, 10_000),
             Ausgleich {

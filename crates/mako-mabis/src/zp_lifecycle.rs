@@ -156,12 +156,7 @@
 //! `DTM+159` Bilanzierungsende on a Deaktivierung, never a Vertragsdatum
 //! (UTILMD AHB Strom 2.2 Kap. 13.3).
 //!
-//! The 55064 answer carries `SG4 STS+E01` DE 1131 — which of the twelve
-//! Entscheidungsbäume decided it — but **not** DE 9013. Only `E_0010` and
-//! `E_0020` have walks in `mako_pruefung::mabis::zp`; the other ten publish
-//! codes this workspace has not catalogued, and a fabricated Prüfschritt on a
-//! message that settles a Bilanzkreisabrechnung is worse than an absent one.
-//!
+//! A 55064 carries the tree and its decision in SG4 STS+E01. The issued series and operation determine which tree applies.
 
 use mako_engine::envelope::{Richtung, Verlauf};
 use mako_engine::{
@@ -780,9 +775,40 @@ pub const WORKFLOW_NAME: &str = "mabis-zp-lifecycle";
 
 // ── Domain data ───────────────────────────────────────────────────────────────
 
+/// BGM DE1004 and IDE DE7402 of one MaBiS-ZP request.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ZpRequestReference {
+    /// The other Z15 of the NGZ/NZR assignment (UTILMD AHB Strom 2.2 ch. 13.16 p. 933).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related_point: Option<String>,
+    /// Document number assigned by the requesting party.
+    pub document: String,
+    /// Transaction number returned in the answer's SG6 RFF+TN.
+    pub transaction: String,
+}
+
+impl ZpRequestReference {
+    fn identifies(&self, series: ZpSerie, primary: &str) -> bool {
+        !self.document.trim().is_empty()
+            && !self.transaction.trim().is_empty()
+            && crate::MabisZaehlpunktId::new(primary).is_ok()
+            && match (series, self.related_point.as_deref()) {
+                (ZpSerie::NetzgangzeitreiheNzr, Some(related)) => {
+                    related != primary && crate::MabisZaehlpunktId::new(related).is_ok()
+                }
+                (ZpSerie::NetzgangzeitreiheNzr, None) | (_, Some(_)) => false,
+                (_, None) => true,
+            }
+    }
+}
+
 /// Data captured when a lifecycle Anfrage is received.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ZpLifecycleData {
+    /// The peer's recorded reply code and explanation, for exact redelivery.
+    pub reply: Option<(String, Option<String>)>,
+    /// Original document and transaction of the request.
+    pub original: Option<ZpRequestReference>,
     /// Prüfidentifikator of the inbound Anfrage.
     pub pruefidentifikator: Pruefidentifikator,
     /// Activation or deactivation.
@@ -811,6 +837,8 @@ pub struct ZpLifecycleData {
 pub enum ZpLifecycleEvent {
     /// Inbound Anfrage received and recorded.
     AnfrageErhalten {
+        /// The request’s BGM document and IDE transaction numbers.
+        original: Option<ZpRequestReference>,
         /// Prüfidentifikator of the Anfrage.
         pruefidentifikator: Pruefidentifikator,
         /// Activation or deactivation.
@@ -835,6 +863,8 @@ pub enum ZpLifecycleEvent {
     },
     /// Outbound Anfrage dispatched to the answering party.
     AnfrageGesendet {
+        /// The request’s BGM document and IDE transaction numbers.
+        original: ZpRequestReference,
         /// Prüfidentifikator of the Anfrage, taken from [`ZP_FAMILIEN`].
         pruefidentifikator: Pruefidentifikator,
         /// Activation or deactivation.
@@ -856,6 +886,8 @@ pub enum ZpLifecycleEvent {
     },
     /// Inbound Antwort to an Anfrage this participant sent.
     AntwortErhalten {
+        /// The peer's decision code (STS DE 9013).
+        code: String,
         /// Antwort Prüfidentifikator that arrived.
         antwort_pid: Pruefidentifikator,
         /// EBD the Antwortcode was read against — `SG4 STS+E01` DE 1131.
@@ -985,6 +1017,8 @@ pub enum ZpLifecycleState {
     Bestaetigt(Box<ZpLifecycleData>),
     /// Antwort sent rejecting the Anfrage (terminal).
     Abgelehnt {
+        /// The outbound request when the peer issues the refusal.
+        sent_request: Option<Box<ZpLifecycleData>>,
         /// Rejection reason.
         grund: String,
     },
@@ -1010,6 +1044,16 @@ impl mako_engine::workflow::OccupiesBusinessKey for ZpLifecycleState {
 }
 
 impl ZpLifecycleState {
+    /// Original issued by this participant, including its concluded reply.
+    #[must_use]
+    pub fn sent_request(&self) -> Option<&ZpLifecycleData> {
+        match self {
+            Self::AnfrageGesendet(d) | Self::AntwortBestaetigt(d) => Some(d),
+            Self::Abgelehnt { sent_request, .. } => sent_request.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Stable string label for the current variant.
     #[must_use]
     pub fn label(&self) -> &'static str {
@@ -1126,6 +1170,8 @@ pub fn zuordnungsermaechtigung_payload(
 pub enum ZpLifecycleCommand {
     /// Inbound Anfrage received from the AS4 layer.
     ReceiveAnfrage {
+        /// The request’s BGM document and IDE transaction numbers.
+        original: ZpRequestReference,
         /// Prüfidentifikator of the inbound UTILMD.
         ///
         /// Checked against the family, not used to find it: 55062/55063 are
@@ -1196,6 +1242,10 @@ pub enum ZpLifecycleCommand {
     /// get right, and [`ZP_FAMILIEN`] already pairs it with the (series,
     /// Vorgang) the caller names.
     SendAnfrage {
+        /// The validated UNH–UNT when the issuer supplies a complete document.
+        reviewed_message: Option<String>,
+        /// The request’s BGM document and IDE transaction numbers.
+        original: ZpRequestReference,
         /// Which Summenzeitreihe — and axis — the MaBiS-Zählpunkt belongs to.
         serie: ZpSerie,
         /// Activation or deactivation.
@@ -1229,6 +1279,8 @@ pub enum ZpLifecycleCommand {
     /// spätestens jedoch 1 WT nach Erhalt der Aktivierung" resp. „der
     /// Deaktivierung".
     ReceiveAntwort {
+        /// The peer's decision code (STS DE 9013).
+        code: String,
         /// Antwort Prüfidentifikator of the inbound UTILMD.
         ///
         /// Checked against the family the Anfrage was sent for: an answer
@@ -1291,6 +1343,7 @@ impl Workflow for MabisZpLifecycleWorkflow {
     fn apply(state: Self::State, event: &Self::Event) -> Self::State {
         match event {
             ZpLifecycleEvent::AnfrageErhalten {
+                original,
                 pruefidentifikator,
                 vorgang,
                 serie,
@@ -1302,6 +1355,8 @@ impl Workflow for MabisZpLifecycleWorkflow {
                 message_ref,
                 ..
             } => ZpLifecycleState::AnfrageErhalten(Box::new(ZpLifecycleData {
+                reply: None,
+                original: original.clone(),
                 pruefidentifikator: *pruefidentifikator,
                 vorgang: *vorgang,
                 serie: *serie,
@@ -1314,6 +1369,7 @@ impl Workflow for MabisZpLifecycleWorkflow {
             })),
 
             ZpLifecycleEvent::AnfrageGesendet {
+                original,
                 pruefidentifikator,
                 vorgang,
                 serie,
@@ -1324,6 +1380,8 @@ impl Workflow for MabisZpLifecycleWorkflow {
                 document_date,
                 message_ref,
             } => ZpLifecycleState::AnfrageGesendet(Box::new(ZpLifecycleData {
+                reply: None,
+                original: Some(original.clone()),
                 pruefidentifikator: *pruefidentifikator,
                 vorgang: *vorgang,
                 serie: *serie,
@@ -1340,13 +1398,18 @@ impl Workflow for MabisZpLifecycleWorkflow {
             })),
 
             ZpLifecycleEvent::AntwortErhalten {
-                bestaetigt, grund, ..
+                bestaetigt,
+                code,
+                grund,
+                ..
             } => match state {
-                ZpLifecycleState::AnfrageGesendet(d) => {
+                ZpLifecycleState::AnfrageGesendet(mut d) => {
+                    d.reply = Some((code.clone(), grund.clone()));
                     if *bestaetigt {
                         ZpLifecycleState::AntwortBestaetigt(d)
                     } else {
                         ZpLifecycleState::Abgelehnt {
+                            sent_request: Some(d),
                             grund: grund.clone().unwrap_or_default(),
                         }
                     }
@@ -1367,6 +1430,7 @@ impl Workflow for MabisZpLifecycleWorkflow {
                         ZpLifecycleState::Bestaetigt(d)
                     } else {
                         ZpLifecycleState::Abgelehnt {
+                            sent_request: None,
                             grund: grund.clone().unwrap_or_default(),
                         }
                     }
@@ -1391,6 +1455,7 @@ impl Workflow for MabisZpLifecycleWorkflow {
     ) -> Result<WorkflowOutput<Self::Event>, WorkflowError> {
         match command {
             ZpLifecycleCommand::ReceiveAnfrage {
+                original,
                 pid,
                 serie,
                 vorgang,
@@ -1406,6 +1471,12 @@ impl Workflow for MabisZpLifecycleWorkflow {
                 if !matches!(state, ZpLifecycleState::New) {
                     // Idempotent: a redelivered Anfrage is a no-op.
                     return Ok(vec![].into());
+                }
+
+                if !original.identifies(serie, mabis_zp_id.as_str()) {
+                    return Err(WorkflowError::rejected(
+                        "a MaBiS-ZP request requires BGM, IDE and the delivery points of its series",
+                    ));
                 }
 
                 let Some(familie) = familie_for(serie, vorgang) else {
@@ -1466,6 +1537,7 @@ impl Workflow for MabisZpLifecycleWorkflow {
                 }
 
                 let erhalten = ZpLifecycleEvent::AnfrageErhalten {
+                    original: Some(original),
                     pruefidentifikator: pid,
                     vorgang: familie.vorgang,
                     serie: familie.serie,
@@ -1528,6 +1600,7 @@ impl Workflow for MabisZpLifecycleWorkflow {
                 let payload = zuordnungsermaechtigung_payload(pid, vorgang, &sender, &angaben);
                 let events = vec![
                     ZpLifecycleEvent::AnfrageErhalten {
+                        original: None,
                         pruefidentifikator: pid,
                         vorgang: familie.vorgang,
                         serie: familie.serie,
@@ -1553,6 +1626,8 @@ impl Workflow for MabisZpLifecycleWorkflow {
             }
 
             ZpLifecycleCommand::SendAnfrage {
+                reviewed_message,
+                original,
                 serie,
                 vorgang,
                 mabis_zp_id,
@@ -1565,6 +1640,12 @@ impl Workflow for MabisZpLifecycleWorkflow {
                 if !matches!(state, ZpLifecycleState::New) {
                     // Idempotent: a retried dispatch is a no-op.
                     return Ok(vec![].into());
+                }
+
+                if !original.identifies(serie, mabis_zp_id.as_str()) {
+                    return Err(WorkflowError::rejected(
+                        "a MaBiS-ZP request requires BGM, IDE and the delivery points of its series",
+                    ));
                 }
 
                 let Some(familie) = familie_for(serie, vorgang) else {
@@ -1605,6 +1686,9 @@ impl Workflow for MabisZpLifecycleWorkflow {
                 // Kap. 13.3).
                 let mut payload = UtilmdPayload {
                     pid: familie.anfrage,
+                    document_number: Some(original.document.clone()),
+                    related_mabis_point: original.related_point.clone(),
+                    vorgangsnummer: Some(original.transaction.clone()),
                     sender: sender.as_str().to_owned(),
                     receiver: Some(empfaenger.as_str().to_owned()),
                     mabis_zaehlpunkt: Some(mabis_zp_id.as_str().to_owned()),
@@ -1618,10 +1702,24 @@ impl Workflow for MabisZpLifecycleWorkflow {
                         payload.bilanzierungsende = Some(document_date.clone());
                     }
                 }
-                let outbox = PendingOutbox::typed(empfaenger.as_str(), &payload);
+                let outbox = if let Some(wire) = reviewed_message {
+                    PendingOutbox::typed(
+                        empfaenger.as_str(),
+                        &mako_engine::payload::CompleteUtilmdPayload {
+                            pid: familie.anfrage,
+                            sender: sender.as_str().into(),
+                            receiver: empfaenger.as_str().into(),
+                            vorgangsnummer: original.transaction.clone(),
+                            nachricht: wire,
+                        },
+                    )
+                } else {
+                    PendingOutbox::typed(empfaenger.as_str(), &payload)
+                };
 
                 Ok(WorkflowOutput {
                     events: vec![ZpLifecycleEvent::AnfrageGesendet {
+                        original,
                         pruefidentifikator: pid,
                         vorgang: familie.vorgang,
                         serie: familie.serie,
@@ -1639,26 +1737,18 @@ impl Workflow for MabisZpLifecycleWorkflow {
 
             ZpLifecycleCommand::ReceiveAntwort {
                 pid,
+                code,
                 bestaetigt,
                 grund,
                 ebd,
                 message_ref,
             } => {
-                let data = match state {
-                    ZpLifecycleState::AnfrageGesendet(data) => data,
-                    // A redelivered Antwort is a no-op, like a redelivered
-                    // Anfrage.
-                    ZpLifecycleState::AntwortBestaetigt(_) | ZpLifecycleState::Abgelehnt { .. } => {
-                        return Ok(vec![].into());
-                    }
-                    other => {
-                        return Err(WorkflowError::rejected(format!(
-                            "ReceiveAntwort requires state AnfrageGesendet, got {}",
-                            other.label()
-                        )));
-                    }
-                };
-
+                let data = state.sent_request().ok_or_else(|| {
+                    WorkflowError::rejected(format!(
+                        "ReceiveAntwort requires state AnfrageGesendet, got {}",
+                        state.label()
+                    ))
+                })?;
                 let familie = familie_for(data.serie, data.vorgang).ok_or_else(|| {
                     WorkflowError::rejected(format!(
                         "keine Familie für {} / {:?}",
@@ -1686,6 +1776,21 @@ impl Workflow for MabisZpLifecycleWorkflow {
                     )));
                 }
 
+                if familie.antwort_ebd != Some(ebd.as_str())
+                    || antwort_ist_zustimmung(&ebd, &code) != Some(bestaetigt)
+                {
+                    return Err(WorkflowError::rejected(
+                        "the decision does not belong to the issued MaBiS-ZP request",
+                    ));
+                }
+                if let Some((accepted_code, accepted_reason)) = &data.reply {
+                    if accepted_code == &code && accepted_reason == &grund {
+                        return Ok(vec![].into());
+                    }
+                    return Err(WorkflowError::rejected(
+                        "a different reply is already recorded",
+                    ));
+                }
                 if !bestaetigt && grund.as_ref().is_none_or(|g| g.trim().is_empty()) {
                     return Err(WorkflowError::rejected(
                         "a rejecting Antwort requires a reason".to_owned(),
@@ -1693,6 +1798,7 @@ impl Workflow for MabisZpLifecycleWorkflow {
                 }
 
                 Ok(vec![ZpLifecycleEvent::AntwortErhalten {
+                    code,
                     antwort_pid: pid,
                     ebd,
                     bestaetigt,
@@ -1743,6 +1849,21 @@ impl Workflow for MabisZpLifecycleWorkflow {
                 // Anfrage came, so the parties swap.
                 let mut payload = UtilmdPayload {
                     pid: antwort_pid_code,
+                    related_mabis_point: data
+                        .original
+                        .as_ref()
+                        .and_then(|r| r.related_point.clone()),
+                    referenz_vorgangsnummer: Some(
+                        data.original
+                            .as_ref()
+                            .ok_or_else(|| {
+                                WorkflowError::rejected(
+                                    "the MaBiS-ZP request has no original transaction",
+                                )
+                            })?
+                            .transaction
+                            .clone(),
+                    ),
                     sender: data.receiver.as_str().to_owned(),
                     receiver: Some(data.sender.as_str().to_owned()),
                     mabis_zaehlpunkt: Some(data.mabis_zp_id.clone()),
@@ -1816,6 +1937,10 @@ impl Workflow for MabisZpLifecycleWorkflow {
                         pid: weiterleitung,
                         sender: data.receiver.as_str().to_owned(),
                         receiver: Some(empfaenger.as_str().to_owned()),
+                        related_mabis_point: data
+                            .original
+                            .as_ref()
+                            .and_then(|r| r.related_point.clone()),
                         mabis_zaehlpunkt: Some(data.mabis_zp_id.clone()),
                         bilanzierungsbeginn: Some(data.document_date.clone()),
                         ..Default::default()
@@ -1872,6 +1997,12 @@ mod tests {
 
     fn receive_with_pid(serie: ZpSerie, vorgang: ZpVorgang, pid: u32) -> ZpLifecycleCommand {
         ZpLifecycleCommand::ReceiveAnfrage {
+            original: ZpRequestReference {
+                document: "DOC-1".into(),
+                transaction: "TX-1".into(),
+                related_point: (serie == ZpSerie::NetzgangzeitreiheNzr)
+                    .then(|| "DE0004096999000000000000000000009".into()),
+            },
             pid: Pruefidentifikator::new(pid).expect("valid PID"),
             serie,
             vorgang,
@@ -1930,6 +2061,13 @@ mod tests {
 
     fn send(serie: ZpSerie, vorgang: ZpVorgang) -> ZpLifecycleCommand {
         ZpLifecycleCommand::SendAnfrage {
+            reviewed_message: None,
+            original: ZpRequestReference {
+                document: "DOC-1".into(),
+                transaction: "TX-1".into(),
+                related_point: (serie == ZpSerie::NetzgangzeitreiheNzr)
+                    .then(|| "DE0004096999000000000000000000009".into()),
+            },
             serie,
             vorgang,
             mabis_zp_id: crate::MabisZaehlpunktId::new(ZP).expect("33 characters"),
@@ -1949,11 +2087,21 @@ mod tests {
     }
 
     fn antwort(pid: u32, bestaetigt: bool, grund: Option<&str>) -> ZpLifecycleCommand {
+        let ebd = if pid == 55210 { "E_0078" } else { "E_0071" };
+        let code = if bestaetigt {
+            mako_pruefung::mabis::codes::zustimmung(ebd).unwrap().code
+        } else {
+            ["A01", "A02", "A03", "A04", "A05", "A06"]
+                .into_iter()
+                .find(|code| antwort_ist_zustimmung(ebd, code) == Some(false))
+                .unwrap()
+        };
         ZpLifecycleCommand::ReceiveAntwort {
+            code: code.into(),
             pid: Pruefidentifikator::new(pid).expect("valid PID"),
             bestaetigt,
             grund: grund.map(ToOwned::to_owned),
-            ebd: "E_0071".to_owned(),
+            ebd: ebd.into(),
             message_ref: MessageRef::new("MSG-IN-1"),
         }
     }
@@ -2435,7 +2583,7 @@ mod tests {
             .iter()
             .fold(state, MabisZpLifecycleWorkflow::apply);
         assert_eq!(state.label(), "Abgelehnt");
-        let ZpLifecycleState::Abgelehnt { grund } = state else {
+        let ZpLifecycleState::Abgelehnt { grund, .. } = state else {
             panic!("expected Abgelehnt");
         };
         assert_eq!(grund, "Bilanzierungsgebiet nicht gültig");
@@ -2626,6 +2774,7 @@ mod tests {
     fn validation_failure_is_terminal_and_emits_nothing() {
         let cmd = match receive(ZpSerie::NetzzeitreiheBiko, ZpVorgang::Aktivierung) {
             ZpLifecycleCommand::ReceiveAnfrage {
+                original,
                 pid,
                 serie,
                 vorgang,
@@ -2637,6 +2786,7 @@ mod tests {
                 message_ref,
                 ..
             } => ZpLifecycleCommand::ReceiveAnfrage {
+                original,
                 pid,
                 serie,
                 vorgang,

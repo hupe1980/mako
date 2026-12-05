@@ -30,7 +30,7 @@ use makod::commands_api::{CommandsApiState, DispatchOutcome, dispatch_command};
 use makod::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};
 use redispatch_xml::Document;
 use redispatch_xml::documents::acknowledgement::{
-    AckReason, AckReasonCode, AcknowledgementDocument,
+    AckReason, AckReasonCode, AckReceivingDocType, AcknowledgementDocument,
 };
 use redispatch_xml::documents::activation::{
     ActivationDocType, ActivationDocument, ActivationProcessType, ActivationTimeSeries,
@@ -156,8 +156,115 @@ pub(super) fn plan(mrid: &str) -> String {
     })
 }
 
+fn reduced_master_data(id: &str) -> String {
+    use redispatch_xml::documents::stammdaten::*;
+    let party = |id| StammdatenParticipantRef {
+        code: mp(id).v,
+        codierung: Codierung::Nde,
+    };
+    xml(Stammdaten {
+        document_identification: doc_id(id).v,
+        document_type: StammdatenDocType::Reduced,
+        erstellungszeitpunkt: now().v,
+        sender: party(EIV_MP_ID),
+        senderrolle: StammdatenSenderRole::ResourceProvider,
+        empfaenger: party(ANB_MP_ID),
+        empfaengerrolle: StammdatenReceiverRole::DataProvider,
+        ref_dokument_id: None,
+        original_sender: None,
+        original_dokument_id: None,
+        original_erstellungszeitpunkt: None,
+        gueltig_ab: now().v,
+        meldungsstatus: Meldungsstatus::Deactivation,
+        sr_objekte: vec![],
+        existenzende: None,
+        bilanzkreis_ausgleichsfahrplan_anf_nb: None,
+    })
+}
+
+fn unavailability(id: &str) -> String {
+    use redispatch_xml::documents::unavailability::*;
+    use redispatch_xml::types::{SimpleContent, UtcMinuteDateTime};
+    let party = |id: &str| SimpleContent {
+        value: id.to_owned(),
+        coding_scheme: CodingScheme::Nde,
+    };
+    xml(UnavailabilityMarketDocument {
+        m_rid: doc_id(id).v,
+        revision_number: DocumentVersion::new(1).unwrap(),
+        doc_type: UnavailabilityDocType::ForcedUnavailability,
+        process_type: UnavailabilityProcessType::OutageInfo,
+        created_date_time: now().v,
+        sender_m_rid: party(EIV_MP_ID),
+        sender_market_role: UnavailabilityMarketRoleType::ResourceProvider,
+        receiver_m_rid: party(ANB_MP_ID),
+        receiver_market_role: UnavailabilityMarketRoleType::DataProvider,
+        unavailability_time_interval: UnavailabilityTimeInterval {
+            start: UtcMinuteDateTime::new(datetime!(2026-11-21 23:00 UTC)).unwrap(),
+            end: UtcMinuteDateTime::new(datetime!(2026-11-22 23:00 UTC)).unwrap(),
+        },
+        doc_status: Some(DocStatus {
+            value: "A13".into(),
+        }),
+        time_series: vec![],
+    })
+}
+
+fn cost_sheet(id: &str) -> String {
+    use redispatch_xml::documents::kostenblatt::*;
+    xml(Kostenblatt {
+        original_sender_identification: None,
+        original_document_identification: None,
+        original_document_version: None,
+        original_document_date_time: None,
+        document_identification: doc_id(id),
+        document_version: AttrV {
+            v: DocumentVersion::new(1).unwrap(),
+        },
+        document_type: AttrV {
+            v: KostenblattDocType::Kostenblatt,
+        },
+        process_type: AttrV {
+            v: KostenblattProcessType::Forecast,
+        },
+        sender_identification: mp(EIV_MP_ID),
+        sender_role: AttrV {
+            v: MarketRoleType::ResourceProvider,
+        },
+        receiver_identification: mp(ANB_MP_ID),
+        receiver_role: AttrV {
+            v: MarketRoleType::DataProvider,
+        },
+        document_date_time: now(),
+        time_period_covered: interval(),
+        time_series: vec![CostTimeSeries {
+            time_series_identification: doc_id("COST-1"),
+            business_type: AttrV {
+                v: CostBusinessType::StartupCosts,
+            },
+            product: AttrV {
+                v: Product::ActivePower,
+            },
+            measurement_unit: AttrV { v: "MAW".into() },
+            period: period(),
+            resource_provider: None,
+            status: None,
+            original_time_series_identification: None,
+            curve_type: None,
+            direction: None,
+            connecting_area: None,
+            resource_object: None,
+        }],
+    })
+}
+
 /// The DP's acknowledgement of `quittiert`, to the EIV.
-fn quittung(mrid: &str, quittiert: &str, angenommen: bool) -> String {
+pub(super) fn quittung(
+    mrid: &str,
+    quittiert: &str,
+    kind: AckReceivingDocType,
+    angenommen: bool,
+) -> String {
     let reasons = if angenommen {
         vec![AckReason {
             code: AttrV {
@@ -193,10 +300,14 @@ fn quittung(mrid: &str, quittiert: &str, angenommen: bool) -> String {
             v: MarketRoleType::ResourceProvider,
         },
         receiving_document_identification: Some(doc_id(quittiert)),
-        receiving_document_version: None,
-        receiving_document_type: None,
+        receiving_document_version: (kind != AckReceivingDocType::ReducedMasterData).then(|| {
+            AttrV {
+                v: DocumentVersion::new(1).unwrap(),
+            }
+        }),
+        receiving_document_type: Some(AttrV { v: kind }),
         receiving_payload_name: None,
-        date_time_receiving_document: None,
+        date_time_receiving_document: Some(now()),
         time_series_rejections: vec![],
         reasons,
     })
@@ -226,8 +337,13 @@ fn aktivierung(
         receiver_role: AttrV { v: receiver_role },
         creation_date_time: now(),
         activation_time_interval: interval(),
-        order_identification: None,
-        order_identification_version: None,
+        order_identification: (typ == ActivationDocType::ActivationResponse)
+            .then(|| doc_id("ACO-1")),
+        order_identification_version: (typ == ActivationDocType::ActivationResponse).then(|| {
+            AttrV {
+                v: DocumentVersion::new(1).unwrap(),
+            }
+        }),
         time_series: vec![ActivationTimeSeries {
             allocation_identification: doc_id("AL-1"),
             resource_provider: None,
@@ -367,14 +483,172 @@ async fn mako_as_eiv_against_mako_as_anb() {
         "{at_anb:?}"
     );
 
-    // 2. A positive acknowledgement records it.
-    let back = ingest(&eiv_ingest, quittung("ACK-1", "PRSD-1", true)).await;
-    assert!(matches!(back, IngestOutcome::Dispatched { .. }), "{back:?}");
-    assert!(matches!(
-        state_of::<eiv::PlanungsdatenSendungWorkflow>(&store, tenant_eiv, "PRSD-1").await,
-        eiv::SendungState::Bestaetigt { .. }
-    ));
+    // One document number can occur in several independently acknowledged families.
+    for (command, wire, kind) in [
+        (
+            "redispatch.eiv.stammdaten.senden",
+            reduced_master_data("SHARED"),
+            AckReceivingDocType::ReducedMasterData,
+        ),
+        (
+            "redispatch.eiv.nichtbeanspruchbarkeit.senden",
+            unavailability("SHARED"),
+            AckReceivingDocType::ForcedUnavailability,
+        ),
+        (
+            "redispatch.eiv.kostenblatt.senden",
+            cost_sheet("SHARED"),
+            AckReceivingDocType::Kostenblatt,
+        ),
+    ] {
+        let issued = dispatch_command(
+            &eiv_state,
+            Akteur::System,
+            command,
+            &serde_json::json!({"dokument":wire}),
+        )
+        .await
+        .unwrap();
+        let reply = quittung("ACK-SHARED", "SHARED", kind, true);
+        let received = ingest(&eiv_ingest, reply).await;
+        assert!(
+            matches!((issued,received), (DispatchOutcome::Spawned {process_id:a}, IngestOutcome::Dispatched {process_id:b,..}) if a == b),
+            "{command}"
+        );
+    }
 
+    // Two recorded owners make the receipt ambiguous even when both match the full XML address.
+    {
+        let ambiguous = quittung("AMB-ACK", "AMB", AckReceivingDocType::DayAheadPlan, true);
+        let key = format!(
+            "redispatch-ack:{}",
+            serde_json::json!([
+                [EIV_MP_ID, ANB_MP_ID],
+                "AMB",
+                AckReceivingDocType::DayAheadPlan,
+                redispatch_xml::types::DocumentVersion::new(1).unwrap(),
+                "2026-11-21T10:00:00Z"
+            ])
+        );
+        let registry = store.as_process_registry();
+        for _ in 0..2 {
+            let process_id = mako_engine::ids::ProcessId::new();
+            let identity = mako_engine::ids::ProcessIdentity::new(
+                process_id,
+                tenant_eiv,
+                mako_engine::version::WorkflowId::new(
+                    "redispatch-eiv-planungsdaten",
+                    "FV2026-02-19",
+                ),
+            );
+            registry
+                .register_correlated(tenant_eiv, &key, process_id, identity)
+                .await
+                .unwrap();
+        }
+        let result = ingest(&eiv_ingest, ambiguous).await;
+        assert!(
+            matches!(
+                result,
+                IngestOutcome::Skipped {
+                    reason: "ambiguous_market_reference",
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
+    }
+
+    let receipt = quittung("ACK-1", "PRSD-1", AckReceivingDocType::DayAheadPlan, true);
+    for (field, wrong) in [
+        (
+            r#"<ReceivingDocumentVersion v="1"/>"#,
+            r#"<ReceivingDocumentVersion v="2"/>"#,
+        ),
+        (
+            r#"<ReceivingDocumentType v="A14"/>"#,
+            r#"<ReceivingDocumentType v="A41"/>"#,
+        ),
+        (
+            r#"<DateTimeReceivingDocument v="2026-11-21T10:00:00Z"/>"#,
+            r#"<DateTimeReceivingDocument v="2026-11-21T10:00:01Z"/>"#,
+        ),
+        (r#"<ReceivingDocumentType v="A14"/>"#, ""),
+        (ANB_MP_ID, "9900000000003"),
+        (EIV_MP_ID, "9900000000010"),
+        (r#"<SenderRole v="A39"/>"#, r#"<SenderRole v="A18"/>"#),
+    ] {
+        let other = receipt.replace(field, wrong);
+        assert_ne!(other, receipt, "test must change {field}");
+        let result = ingest(&eiv_ingest, other).await;
+        assert!(
+            matches!(result, IngestOutcome::Skipped { .. }),
+            "{field}: {result:?}"
+        );
+    }
+    let revised =
+        plan("PRSD-1").replace(r#"<DocumentVersion v="1"/>"#, r#"<DocumentVersion v="2"/>"#);
+    let revision_body = serde_json::json!({ "dokument": revised });
+    let send_revision = || {
+        dispatch_command(
+            &eiv_state,
+            Akteur::System,
+            "redispatch.eiv.planungsdaten.senden",
+            // The two versions deliberately have the same document ID.
+            &revision_body,
+        )
+    };
+    let DispatchOutcome::Spawned {
+        process_id: revised_id,
+    } = send_revision().await.unwrap()
+    else {
+        panic!("revision must be registered")
+    };
+    let second_receipt = receipt.replace(
+        r#"<ReceivingDocumentVersion v="1"/>"#,
+        r#"<ReceivingDocumentVersion v="2"/>"#,
+    );
+    assert!(
+        matches!(ingest(&eiv_ingest, second_receipt.clone()).await, IngestOutcome::Dispatched {process_id, ..} if process_id == revised_id)
+    );
+    assert!(
+        matches!(send_revision().await.unwrap(), DispatchOutcome::Dispatched { process_id } if process_id == revised_id)
+    );
+    let changed = revision_body["dokument"]
+        .as_str()
+        .unwrap()
+        .replace("TS-1", "TS-2");
+    assert_ne!(changed, revision_body["dokument"]);
+    assert!(
+        dispatch_command(
+            &eiv_state,
+            Akteur::System,
+            "redispatch.eiv.planungsdaten.senden",
+            &serde_json::json!({"dokument":changed})
+        )
+        .await
+        .is_err()
+    );
+    let foreign_sender = plan("FOREIGN").replace(EIV_MP_ID, ANB_MP_ID);
+    assert!(
+        dispatch_command(
+            &eiv_state,
+            Akteur::System,
+            "redispatch.eiv.planungsdaten.senden",
+            &serde_json::json!({"dokument":foreign_sender})
+        )
+        .await
+        .is_err()
+    );
+    // 2. A positive acknowledgement records it.
+    let back = ingest(
+        &eiv_ingest,
+        quittung("ACK-1", "PRSD-1", AckReceivingDocType::DayAheadPlan, true),
+    )
+    .await;
+    assert!(
+        matches!((&back, &out), (IngestOutcome::Dispatched { process_id, .. }, DispatchOutcome::Spawned { process_id: original }) if process_id == original)
+    );
     // 3. A negative one opens a Klärfall naming the document and the reason.
     dispatch_command(
         &eiv_state,
@@ -384,7 +658,11 @@ async fn mako_as_eiv_against_mako_as_anb() {
     )
     .await
     .expect("the second plan is accepted");
-    ingest(&eiv_ingest, quittung("ACK-2", "PRSD-2", false)).await;
+    ingest(
+        &eiv_ingest,
+        quittung("ACK-2", "PRSD-2", AckReceivingDocType::DayAheadPlan, false),
+    )
+    .await;
     assert!(matches!(
         state_of::<eiv::PlanungsdatenSendungWorkflow>(&store, tenant_eiv, "PRSD-2").await,
         eiv::SendungState::Klaerfall {
@@ -432,13 +710,14 @@ async fn mako_as_eiv_against_mako_as_anb() {
         matches!(not_ours, IngestOutcome::Skipped { .. }),
         "a Netzbetreiber deployment answered as EIV: {not_ours:?}"
     );
+    let aco_key = eiv::abruf::order_key(ANB_MP_ID, EIV_MP_ID, "ACO-1", 1);
     let opened = ingest(&eiv_ingest, aco).await;
     assert!(
         matches!(opened, IngestOutcome::Spawned { .. }),
         "{opened:?}"
     );
     assert!(matches!(
-        state_of::<eiv::AbrufWorkflow>(&store, tenant_eiv, "ACO-1").await,
+        state_of::<eiv::AbrufWorkflow>(&store, tenant_eiv, &aco_key).await,
         eiv::AbrufState::EntscheidungOffen(_)
     ));
 
@@ -450,6 +729,36 @@ async fn mako_as_eiv_against_mako_as_anb() {
         (EIV_MP_ID, MarketRoleType::ResourceProvider),
         (ANB_MP_ID, MarketRoleType::DataProvider),
     );
+    assert!(matches!(
+        ingest(&anb_ingest, rueckmeldung.clone()).await,
+        IngestOutcome::Skipped { .. }
+    ));
+    for changed in [
+        rueckmeldung.replace(
+            r#"<OrderIdentification v="ACO-1"/>"#,
+            r#"<OrderIdentification v="ACO-2"/>"#,
+        ),
+        rueckmeldung.replace(
+            r#"<OrderIdentificationVersion v="1"/>"#,
+            r#"<OrderIdentificationVersion v="2"/>"#,
+        ),
+        rueckmeldung.replace(r#"<OrderIdentificationVersion v="1"/>"#, ""),
+    ] {
+        assert_ne!(changed, rueckmeldung);
+        let body = serde_json::json!({ "abruf_mrid": "ACO-1", "dokument": changed });
+        assert!(
+            dispatch_command(
+                &eiv_state,
+                Akteur::Person {
+                    principal: "disponentin".into()
+                },
+                "redispatch.eiv.abruf.freigeben",
+                &body
+            )
+            .await
+            .is_err()
+        );
+    }
     let body = serde_json::json!({ "abruf_mrid": "ACO-1", "dokument": rueckmeldung });
     assert!(
         dispatch_command(
@@ -476,7 +785,7 @@ async fn mako_as_eiv_against_mako_as_anb() {
         matches!(released, DispatchOutcome::Dispatched { .. }),
         "{released:?}"
     );
-    match state_of::<eiv::AbrufWorkflow>(&store, tenant_eiv, "ACO-1").await {
+    match state_of::<eiv::AbrufWorkflow>(&store, tenant_eiv, &aco_key).await {
         eiv::AbrufState::Freigegeben(akte) => assert_eq!(
             akte.freigabe.unwrap().freigegeben_von,
             "disponentin",
@@ -486,10 +795,19 @@ async fn mako_as_eiv_against_mako_as_anb() {
     }
 
     // 7. The DP's acknowledgement of the Rückmeldung closes the activation.
-    let back = ingest(&eiv_ingest, quittung("ACK-3", "ACR-1", true)).await;
+    let back = ingest(
+        &eiv_ingest,
+        quittung(
+            "ACK-3",
+            "ACR-1",
+            AckReceivingDocType::ActivationResponse,
+            true,
+        ),
+    )
+    .await;
     assert!(matches!(back, IngestOutcome::Dispatched { .. }), "{back:?}");
     assert!(matches!(
-        state_of::<eiv::AbrufWorkflow>(&store, tenant_eiv, "ACO-1").await,
+        state_of::<eiv::AbrufWorkflow>(&store, tenant_eiv, &aco_key).await,
         eiv::AbrufState::Bestaetigt { .. }
     ));
 }

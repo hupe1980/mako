@@ -168,7 +168,7 @@ pub struct NominationData {
     pub receiver_eic: String,
     /// Gas day for this nomination.
     pub gas_day: GasDay,
-    /// NOMINT document reference (from BGM element 1 — used for NOMRES correlation).
+    /// NOMINT document number from BGM DE1004.
     pub nomination_ref: MessageRef,
     /// Nominated quantity with optional NOMRES acceptance breakdown.
     ///
@@ -176,24 +176,11 @@ pub struct NominationData {
     /// (e.g. a cancellation or renomination-to-zero).
     pub quantity: Option<NominationQuantity>,
 
-    /// The positions this tenant nominated — what its NOMINT states, empty
-    /// for a nomination received from a counterparty.
+    /// The positions in the original NOMINT.
     pub positions: Vec<NominationPosition>,
 
-    /// Reference to the prior NOMINT that this re-nomination corrects.
-    ///
-    /// The BKV may submit corrections within the intraday
-    /// re-nomination window. Each correcting NOMINT references the previous
-    /// NOMINT's `nomination_ref` via this field, creating an auditable
-    /// nomination correction chain.
-    ///
-    /// `None` for the initial (day-ahead D-1 13:00 CET) nomination.
-    pub corrects_nomination_ref: Option<MessageRef>,
-
-    /// Sequence number of this nomination in the correction chain.
-    ///
-    /// 0 = initial day-ahead nomination, 1 = first intraday correction, etc.
-    pub correction_sequence: u32,
+    /// SG1 original and its processing time for a forwarded 70034.
+    pub forwarded_original: Option<ForwardedOriginal>,
 }
 
 /// Which end of the nomination a process holds.
@@ -247,38 +234,35 @@ impl NominationMenge {
     }
 }
 
-/// A re-nomination names the nomination it corrects (`RFF+AGO`) and when
-/// that one was processed (`DTM+9`).
+/// SG1 RFF+AGO and DTM+9 on a forwarded 70034 (NOMINT 4.6 ch. 4 p. 26).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Renominierung {
-    /// The corrected nomination's Dokumentennummer.
+pub struct ForwardedOriginal {
+    /// The original nomination's Dokumentennummer.
     pub nomination_ref: MessageRef,
-    /// When the corrected nomination was processed, UTC.
+    /// When the original nomination was processed, UTC.
     #[serde(with = "time::serde::rfc3339")]
     pub processed_at: time::OffsetDateTime,
 }
 
-/// The process key a nomination is filed under — the business key the NOMRES
-/// answering it also resolves to (`dvgw_edi::CorrelationKey::nominierung`).
-///
-/// The pair has no published Zuordnungstupel, so the sender assembling the key
-/// and the receiver reading it off the wire must land on the same string; both
-/// build it through `dvgw-edi` rather than formatting it twice.
-///
-/// The key names the nomination's **first** position, which is what the
-/// receiver reads: `LOC` of the first `LIN` and its Bilanzkreise.
+/// The response carries no request BGM, so both sides address the parties, day and complete set of positions.
 #[must_use]
-pub fn nomination_process_key(gas_day: GasDay, positions: &[NominationPosition]) -> String {
-    let first = positions.first();
-    dvgw_edi::CorrelationKey::nominierung(
+pub fn nomination_reply_key(
+    direction: NominationRichtung,
+    sender: &str,
+    receiver: &str,
+    pid: u32,
+    gas_day: GasDay,
+    positions: &[NominationPosition],
+) -> String {
+    mako_engine::registry::reference_tag(&serde_json::json!((
+        "gabi-nomination",
+        direction,
+        sender,
+        receiver,
+        pid,
         gas_day.date,
-        first.map_or("", |p| p.ort.as_str()),
-        first.map_or("", |p| p.bilanzkreis_intern.as_str()),
-        first
-            .and_then(|p| p.bilanzkreis_extern.as_deref())
-            .unwrap_or_default(),
-    )
-    .to_string()
+        position_addresses(positions)
+    )))
 }
 
 /// Σ(rate × duration) across `positions`, but only when they state one
@@ -295,6 +279,40 @@ pub fn single_direction_energy(positions: &[NominationPosition]) -> Option<rust_
     (by_direction.len() == 1)
         .then(|| by_direction.into_values().next())
         .flatten()
+}
+
+/// The deciding response for a Transportkunde's nomination (NOMINT 4.6 ch. 4 pp. 25–27, NOMRES 4.7 ch. 3.3 pp. 24–26).
+#[must_use]
+pub fn confirmation_pid(request: u32) -> Option<u32> {
+    match request {
+        70_030 | 70_033 => Some(70_036),
+        70_031 => Some(70_038),
+        70_032 => Some(70_039),
+        _ => None,
+    }
+}
+
+/// Positions are identified by their point, direction and balancing accounts; confirmed quantities may differ.
+fn same_positions(original: &[NominationPosition], reply: &[NominationPosition]) -> bool {
+    !original.is_empty() && position_addresses(original) == position_addresses(reply)
+}
+type PositionAddress<'a> = (&'a str, &'a str, &'a str, &'a str, Option<&'a str>);
+
+fn position_addresses(
+    positions: &[NominationPosition],
+) -> std::collections::BTreeSet<PositionAddress<'_>> {
+    positions
+        .iter()
+        .map(|p| {
+            (
+                p.ort_qualifier.as_str(),
+                p.ort.as_str(),
+                p.richtung.as_str(),
+                p.bilanzkreis_intern.as_str(),
+                p.bilanzkreis_extern.as_deref(),
+            )
+        })
+        .collect()
 }
 
 /// The outbox payload `makod` renders as the NOMRES: the nomination's own
@@ -316,7 +334,6 @@ pub fn nomres_payload(
         gas_day,
         nomres_ref,
         positions,
-        None,
     );
     if let Some(items) = payload["positions"].as_array_mut() {
         for item in items {
@@ -335,7 +352,6 @@ pub fn nomint_payload(
     gas_day: GasDay,
     nomination_ref: &MessageRef,
     positions: &[NominationPosition],
-    corrects: Option<&Renominierung>,
 ) -> serde_json::Value {
     let rfc3339 = |t: time::OffsetDateTime| {
         t.format(&time::format_description::well_known::Rfc3339)
@@ -360,7 +376,7 @@ pub fn nomint_payload(
             })
         })
         .collect();
-    let mut payload = serde_json::json!({
+    serde_json::json!({
         "pid": pruefidentifikator,
         "sender": sender_eic,
         "receiver": receiver_eic,
@@ -368,14 +384,7 @@ pub fn nomint_payload(
         "message_ref": nomination_ref.as_str(),
         "validity_period": { "start": rfc3339(gas_day.start_utc()), "end": rfc3339(gas_day.end_utc()) },
         "positions": positions,
-    });
-    if let Some(c) = corrects {
-        payload["original_nomination"] = serde_json::json!({
-            "reference": c.nomination_ref.as_str(),
-            "processed_at": rfc3339(c.processed_at),
-        });
-    }
-    payload
+    })
 }
 
 // ── Events ────────────────────────────────────────────────────────────────────
@@ -407,11 +416,11 @@ pub enum NominationEvent {
         nominated_kwh: Option<rust_decimal::Decimal>,
         /// What the NOMINT states, position by position.
         positions: Vec<NominationPosition>,
-        /// The nomination this one corrects, for a re-nomination.
-        corrects: Option<Renominierung>,
     },
     /// A Transportkunde's NOMINT arrived at this tenant (NB/MGV).
     NominationReceived {
+        /// Original filed by the Transportkunde, required on 70034.
+        forwarded: Option<ForwardedOriginal>,
         /// The Prüfidentifikator (70030–70034).
         pruefidentifikator: u32,
         /// Whether this tenant answers as FNB or MGV.
@@ -556,6 +565,8 @@ pub enum NominationState {
     /// No NOMINT yet.
     #[default]
     New,
+    /// An NB received a 70034 with its original BGM and processing instant.
+    Forwarded(NominationData),
     /// A NOMINT is on file and its NOMRES outstanding.
     Open(NominationData),
     /// NOMRES received — nomination accepted in full (terminal).
@@ -580,6 +591,7 @@ impl NominationState {
         match self {
             Self::New => "New",
             Self::Open(_) => "Open",
+            Self::Forwarded(_) => "Forwarded",
             Self::Accepted(_) => "Accepted",
             Self::PartiallyAccepted(_) => "PartiallyAccepted",
             Self::Rejected { .. } => "Rejected",
@@ -592,7 +604,8 @@ impl NominationState {
     pub fn is_terminal(&self) -> bool {
         matches!(
             self,
-            Self::Accepted(_)
+            Self::Forwarded(_)
+                | Self::Accepted(_)
                 | Self::PartiallyAccepted(_)
                 | Self::Rejected { .. }
                 | Self::DeadlineExpired(_)
@@ -624,8 +637,6 @@ pub enum NominationCommand {
         nomination_ref: MessageRef,
         /// What is nominated: the NOMINT's positions. At least one.
         positions: Vec<NominationPosition>,
-        /// The nomination this one corrects, for a re-nomination.
-        corrects: Option<Renominierung>,
     },
 
     /// A Transportkunde's NOMINT arrived (PIDs 70030–70034) — this tenant is
@@ -633,6 +644,8 @@ pub enum NominationCommand {
     ///
     /// Constructed by the DVGW adapter in `makod`.
     ReceiveNomint {
+        /// Original filed by the Transportkunde, required on 70034.
+        forwarded: Option<ForwardedOriginal>,
         /// The Prüfidentifikator (70030–70034).
         pruefidentifikator: u32,
         /// EIC code of the nominating BKV.
@@ -672,12 +685,16 @@ pub enum NominationCommand {
         confirmed: Option<Vec<NominationPosition>>,
     },
 
-    /// Inbound NOMRES received from the NB or MGV (PIDs 70035–70039).
-    ///
-    /// Constructed by the DVGW adapter in `makod` when a NOMRES arrives on the
-    /// inbound channel. The `nomination_ref` must match the one in the outbound
-    /// NOMINT to correlate correctly.
+    /// A confirmation of the addressed NOMINT arrived.
     ReceiveNomres {
+        /// Deciding NOMRES PID.
+        pruefidentifikator: u32,
+        /// The responding NB or MGV (NAD+MS).
+        sender: String,
+        /// The Transportkunde addressed by the reply (NAD+MR).
+        receiver: String,
+        /// Positions confirmed for the recipient.
+        positions: Vec<NominationPosition>,
         /// NOMRES message reference.
         nomres_ref: MessageRef,
         /// Overall acceptance status from the leading STS segment.
@@ -760,7 +777,6 @@ impl Workflow for GaBiGasNominationWorkflow {
                 nomination_ref,
                 nominated_kwh,
                 positions,
-                corrects,
             } => NominationState::Open(NominationData {
                 richtung: NominationRichtung::Gesendet,
                 pruefidentifikator: *pruefidentifikator,
@@ -771,8 +787,7 @@ impl Workflow for GaBiGasNominationWorkflow {
                 nomination_ref: nomination_ref.clone(),
                 quantity: nominated_kwh.map(NominationQuantity::submitted),
                 positions: positions.clone(),
-                corrects_nomination_ref: corrects.as_ref().map(|c| c.nomination_ref.clone()),
-                correction_sequence: u32::from(corrects.is_some()),
+                forwarded_original: None,
             }),
             NominationEvent::NominationReceived {
                 pruefidentifikator,
@@ -783,19 +798,26 @@ impl Workflow for GaBiGasNominationWorkflow {
                 nomination_ref,
                 nominated_kwh,
                 positions,
-            } => NominationState::Open(NominationData {
-                richtung: NominationRichtung::Empfangen,
-                pruefidentifikator: *pruefidentifikator,
-                counterparty: *counterparty,
-                sender_eic: sender_eic.clone(),
-                receiver_eic: receiver_eic.clone(),
-                gas_day: *gas_day,
-                nomination_ref: nomination_ref.clone(),
-                quantity: nominated_kwh.map(NominationQuantity::submitted),
-                positions: positions.clone(),
-                corrects_nomination_ref: None,
-                correction_sequence: 0,
-            }),
+                forwarded,
+            } => {
+                let data = NominationData {
+                    richtung: NominationRichtung::Empfangen,
+                    pruefidentifikator: *pruefidentifikator,
+                    counterparty: *counterparty,
+                    sender_eic: sender_eic.clone(),
+                    receiver_eic: receiver_eic.clone(),
+                    gas_day: *gas_day,
+                    nomination_ref: nomination_ref.clone(),
+                    quantity: nominated_kwh.map(NominationQuantity::submitted),
+                    positions: positions.clone(),
+                    forwarded_original: forwarded.clone(),
+                };
+                if forwarded.is_some() {
+                    NominationState::Forwarded(data)
+                } else {
+                    NominationState::Open(data)
+                }
+            }
             NominationEvent::NomresSent {
                 acceptance,
                 confirmed_kwh,
@@ -876,10 +898,14 @@ impl Workflow for GaBiGasNominationWorkflow {
                 gas_day,
                 nomination_ref,
                 positions,
-                corrects,
             } => {
                 if !matches!(state, NominationState::New) {
                     return Err(WorkflowError::invalid_state("New", state.label()));
+                }
+                if confirmation_pid(pruefidentifikator).is_none() {
+                    return Err(WorkflowError::rejected(
+                        "the BKV can nominate on 70030, 70031, 70032 or 70033",
+                    ));
                 }
                 let counterparty = nomint_counterparty(pruefidentifikator)?;
                 if positions.is_empty() || positions.iter().any(|p| p.mengen.is_empty()) {
@@ -898,7 +924,6 @@ impl Workflow for GaBiGasNominationWorkflow {
                         gas_day,
                         &nomination_ref,
                         &positions,
-                        corrects.as_ref(),
                     ),
                 );
                 Ok(WorkflowOutput {
@@ -911,7 +936,6 @@ impl Workflow for GaBiGasNominationWorkflow {
                         nomination_ref,
                         nominated_kwh,
                         positions,
-                        corrects,
                     }],
                     outbox: vec![outbox],
                     deadlines: Vec::new(),
@@ -924,11 +948,28 @@ impl Workflow for GaBiGasNominationWorkflow {
                 receiver_eic,
                 gas_day,
                 nomination_ref,
+                forwarded,
                 positions,
                 nominated_kwh,
             } => {
+                if let NominationState::Forwarded(prior) = state
+                    && prior.forwarded_original == forwarded
+                    && prior.nomination_ref == nomination_ref
+                    && prior.sender_eic == sender_eic
+                    && prior.receiver_eic == receiver_eic
+                    && prior.gas_day == gas_day
+                    && prior.positions == positions
+                    && prior.pruefidentifikator == pruefidentifikator
+                {
+                    return Ok(WorkflowOutput::events(vec![]));
+                }
                 if !matches!(state, NominationState::New) {
                     return Err(WorkflowError::invalid_state("New", state.label()));
+                }
+                if (pruefidentifikator == 70_034) != forwarded.is_some() {
+                    return Err(WorkflowError::rejected(
+                        "only a forwarded 70034 names an original NOMINT",
+                    ));
                 }
                 let counterparty = nomint_counterparty(pruefidentifikator)?;
                 Ok(vec![NominationEvent::NominationReceived {
@@ -940,6 +981,7 @@ impl Workflow for GaBiGasNominationWorkflow {
                     nomination_ref,
                     nominated_kwh,
                     positions,
+                    forwarded,
                 }]
                 .into())
             }
@@ -959,10 +1001,9 @@ impl Workflow for GaBiGasNominationWorkflow {
                          answering it comes from the counterparty",
                     ));
                 }
-                if !NOMRES_PIDS.contains(&pruefidentifikator) {
+                if confirmation_pid(open.pruefidentifikator) != Some(pruefidentifikator) {
                     return Err(WorkflowError::rejected(format!(
-                        "PID {pruefidentifikator} is not a NOMRES Prüfidentifikator \
-                         (expected one of 70035–70039)"
+                        "PID {pruefidentifikator} is not the confirmation for this nomination"
                     )));
                 }
                 // `16G` Bestätigt where the answer decides, `17G` Nominiert
@@ -972,10 +1013,9 @@ impl Workflow for GaBiGasNominationWorkflow {
                     NomresAcceptance::Rejected | NomresAcceptance::Other(_) => "17G",
                 };
                 let positions = confirmed.as_ref().unwrap_or(&open.positions);
-                if positions.is_empty() {
+                if !same_positions(&open.positions, positions) {
                     return Err(WorkflowError::rejected(
-                        "the answer restates the nomination's positions, and none are on \
-                         file — pass `confirmed`",
+                        "the response positions must identify the original nomination",
                     ));
                 }
                 let confirmed_kwh = single_direction_energy(positions);
@@ -1005,6 +1045,10 @@ impl Workflow for GaBiGasNominationWorkflow {
             }
 
             NominationCommand::ReceiveNomres {
+                pruefidentifikator,
+                sender,
+                receiver,
+                positions,
                 nomres_ref,
                 acceptance,
                 gas_day,
@@ -1018,6 +1062,17 @@ impl Workflow for GaBiGasNominationWorkflow {
                     return Err(WorkflowError::rejected(
                         "this process holds a nomination addressed to this tenant; it owes \
                          the NOMRES rather than receiving one",
+                    ));
+                }
+
+                if confirmation_pid(sent.pruefidentifikator) != Some(pruefidentifikator)
+                    || sender != sent.receiver_eic
+                    || receiver != sent.sender_eic
+                    || gas_day != sent.gas_day
+                    || !same_positions(&sent.positions, &positions)
+                {
+                    return Err(WorkflowError::rejected(
+                        "the NOMRES does not identify this addressed nomination",
                     ));
                 }
 
@@ -1201,7 +1256,6 @@ mod verlauf {
             nomination_ref: MessageRef::new("NOM-1"),
             nominated_kwh: None,
             positions: Vec::new(),
-            corrects: None,
         };
         assert_eq!(
             sent.verlauf(),

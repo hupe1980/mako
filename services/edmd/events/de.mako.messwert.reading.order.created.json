@@ -1,19 +1,17 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ReadingOrderCreated",
-  "description": "The `data` of `de.mako.messwert.reading.order.created`.",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "order_id": {
       "type": "string",
       "format": "uuid"
     },
     "external_ref": {
-      "description": "The executing system's own reference, where the order carries one.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "The executing system's own reference, where the order carries one."
     },
     "malo_id": {
       "type": "string"
@@ -25,12 +23,12 @@
       ]
     },
     "anlass": {
-      "description": "Why the reading is wanted: `JAHRESABLESUNG`, `LIEFERBEGINN`, …",
-      "type": "string"
+      "type": "string",
+      "description": "Why the reading is wanted: `JAHRESABLESUNG`, `LIEFERBEGINN`, …"
     },
     "auftraggeber_rolle": {
-      "description": "The Marktrolle that ordered it.",
-      "type": "string"
+      "type": "string",
+      "description": "The Marktrolle that ordered it."
     },
     "ausfuehrender_msb": {
       "type": [
@@ -39,8 +37,8 @@
       ]
     },
     "sparte": {
-      "description": "`STROM`, `GAS`, `WAERME` or `WASSER` — it fixes the register's unit.",
-      "type": "string"
+      "type": "string",
+      "description": "`STROM`, `GAS`, `WAERME` or `WASSER` — it fixes the register's unit."
     },
     "obis_code": {
       "type": [
@@ -62,11 +60,19 @@
   },
   "required": [
     "order_id",
+    "external_ref",
     "malo_id",
+    "melo_id",
     "anlass",
     "auftraggeber_rolle",
+    "ausfuehrender_msb",
     "sparte",
-    "geplant_am"
+    "obis_code",
+    "geplant_am",
+    "ausfuehrt_bis"
   ],
+  "description": "The `data` of `de.mako.messwert.reading.order.created`.",
+  "title": "ReadingOrderCreated",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.messwert.reading.order.created.json"
 }

@@ -36,7 +36,7 @@ const MALO: &str = "51238696781";
 const ORDER_REF: &str = "ORDERDOC0001";
 
 /// Render the MSB-side delivery and hand back the wire bytes.
-fn rendered_13027() -> String {
+pub(super) fn rendered_13027() -> String {
     let payload = serde_json::json!({
         "pid": 13027_u32,
         "sender_mp_id": MSB,
@@ -161,7 +161,26 @@ fn the_erp_payload_is_one_edmd_can_store() {
         .iter()
         .find(|o| &*o.message_type == "ProcessCompleted")
         .expect("a validated delivery notifies the ERP");
-    let data = &completed.payload;
+    let message = OutboxMessage::new(
+        StreamId::new("process/test/mscons"),
+        ProcessId::new(),
+        TenantId::new(),
+        CorrelationId::new(),
+        ConversationId::new(),
+        EventId::new(),
+        completed.message_type.clone(),
+        completed.recipient.clone(),
+        completed.payload.clone(),
+    );
+    let event = makod::erp_adapter::erp_event(&message)
+        .expect("ERP notice")
+        .expect("the workflow produces a valid lifecycle record");
+    let envelope = makod::erp_adapter::cloud_event_json(event).expect("CloudEvent");
+    assert_eq!(
+        envelope["dataschema"],
+        mako_service::cloudevent::schema_url(mako_events::mako::PROCESS_COMPLETED)
+    );
+    let data = &envelope["data"];
 
     // `edmd` reads this first and drops the event when it is empty or absent.
     assert_eq!(data["malo_id"].as_str(), Some(MALO));

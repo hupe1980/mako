@@ -1,7 +1,7 @@
 //! The decisions that shape a Messkonzept, each with its choices, its euros
 //! where a source fixes them, and the inputs it still lacks.
 
-use grid_billing::RoundMoney;
+use billing::Rounding::HalfAwayFromZero;
 use grid_billing::msbg::{
     Entgeltschuldner, MessstellenKategorie, PflichtEinstufung, Preisobergrenze,
     preisobergrenze_eur_per_jahr,
@@ -86,7 +86,7 @@ fn net_ct(aw: Decimal) -> Decimal {
 }
 
 fn eur(ct_times_kwh: Decimal) -> Decimal {
-    (ct_times_kwh / Decimal::ONE_HUNDRED).round_kfm(2)
+    HalfAwayFromZero.round(ct_times_kwh / Decimal::ONE_HUNDRED, 2)
 }
 
 impl Netzanschluss {
@@ -175,7 +175,9 @@ impl Netzanschluss {
         {
             facts.push((
                 "modul2_from_kwh",
-                (p * Decimal::ONE_HUNDRED / s).round_kfm(0).to_string(),
+                HalfAwayFromZero
+                    .round(p * Decimal::ONE_HUNDRED / s, 0)
+                    .to_string(),
             ));
         }
         Decision {

@@ -3361,6 +3361,7 @@ impl ConsentDecision {
 // ── §20b EnWG Netzzugangsplattform ────────────────────────────────────────────
 
 /// Use case of a §20b EnWG Netzzugangsplattform request (Abs. 2 Nr. 1–3).
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NetzzugangAntragTyp {
@@ -3376,7 +3377,7 @@ pub enum NetzzugangAntragTyp {
 }
 
 impl NetzzugangAntragTyp {
-    /// Stable snake_case string used in SQL CHECK constraints and JSON.
+    /// Storage key in the SQL CHECK constraint.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -3390,6 +3391,7 @@ impl NetzzugangAntragTyp {
 /// Action on a §20b request. `Registrierung` applies only to
 /// [`NetzzugangAntragTyp::EnergySharingVereinbarung`]; the other two use cases
 /// carry the statutory Bestellung/Änderung/Abbestellung triple.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NetzzugangAktion {
@@ -3423,6 +3425,7 @@ impl NetzzugangAktion {
 /// operator's ERP webhook for manual submission via the NB Webportal),
 /// `Bestaetigt`/`Abgelehnt` when the answer arrives, `Fehlgeschlagen` when
 /// delivery exhausted its retries.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NetzzugangStatus {
@@ -3458,11 +3461,13 @@ impl NetzzugangStatus {
 /// Abs. 3 as of 2026-07); the record is transport-agnostic: the payload is the
 /// canonical JSON the adapter delivers, `platform_ref` is the platform's
 /// reference once one is assigned.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetzzugangAntrag {
     /// Request ID (UUID).
     #[serde(default)]
+    #[cfg_attr(feature = "json-schema", schemars(with = "String", extend("format" = "uuid")))]
     pub id: Uuid,
     /// Tenant identifier — data-isolation key written to every database row. Typically the operator's BDEW- or DVGW-Codenummer, but any stable unique string is valid.
     #[serde(default)]
@@ -3489,9 +3494,11 @@ pub struct NetzzugangAntrag {
     pub platform_ref: Option<String>,
     /// When the request was recorded (UTC).
     #[serde(default = "unix_epoch", with = "time::serde::rfc3339")]
+    #[cfg_attr(feature = "json-schema", schemars(with = "String", extend("format" = "date-time")))]
     pub created_at: time::OffsetDateTime,
     /// When the request was first marked `uebermittelt`; `None` before that.
     #[serde(default, with = "time::serde::rfc3339::option")]
+    #[cfg_attr(feature = "json-schema", schemars(with = "Option<String>", extend("format" = "date-time")))]
     pub submitted_at: Option<time::OffsetDateTime>,
 }
 

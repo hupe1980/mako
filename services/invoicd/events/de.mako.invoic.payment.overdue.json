@@ -1,0 +1,41 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "receipt_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "process_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "pid": {
+      "type": "integer",
+      "format": "int16",
+      "minimum": -32768,
+      "maximum": 32767
+    },
+    "sender_mp_id": {
+      "type": "string"
+    },
+    "pay_by": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "tenant": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "receipt_id",
+    "process_id",
+    "pid",
+    "sender_mp_id",
+    "pay_by",
+    "tenant"
+  ],
+  "title": "PaymentOverdue",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.invoic.payment.overdue.json"
+}

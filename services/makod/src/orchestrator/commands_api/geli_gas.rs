@@ -172,11 +172,20 @@ pub(super) async fn dispatch_geli_gas_datenabruf_anfragen(
 
     let pid = Pruefidentifikator::new(17103).map_err(DispatchError::InvalidPayload)?;
     let message_ref = MessageRef::new(format!("DATENABRUF-{}", uuid::Uuid::new_v4()));
+    let requester = state.own_mp_id(&["LFG"], "")?;
+    let document_number = uuid::Uuid::new_v4().simple().to_string();
+    let key = mako_service::market_reference::document_key(
+        pid.as_u32(),
+        &requester,
+        gnb_mp_id.as_str(),
+        &document_number,
+    );
     let domain_cmd = GeliGasDatenabrufCommand::InitiateAnfrage {
         pid,
-        sender: MarktpartnerCode::new(state.own_mp_id(&["LFG"], "")?),
+        sender: MarktpartnerCode::new(requester),
         receiver: gnb_mp_id,
         message_ref,
+        document_number,
         messlokation: melo,
         zeitspanne_von,
         zeitspanne_bis,
@@ -195,7 +204,7 @@ pub(super) async fn dispatch_geli_gas_datenabruf_anfragen(
         workflow_id,
         domain_cmd,
         &[(mako_geli_gas::datenabruf::ANTWORT_WINDOW_LABEL, due_at)],
-        &[malo_id.as_str()],
+        &[&key, malo_id.as_str()],
     )
     .await?;
 
@@ -322,18 +331,27 @@ pub(super) async fn dispatch_geli_eog_anmelden(
     );
 
     let pid = Pruefidentifikator::new(EOG_GAS_PID).map_err(DispatchError::InvalidPayload)?;
-    let message_ref = MessageRef::new(format!("EOG-GAS-{}", uuid::Uuid::new_v4()));
+    let transaction = super::vorgangsnummer::neu("EOG");
+    let gnb = state.own_mp_id(&["GNB"], "")?;
+    let reply_key = crate::orchestrator::market_reference::gas_reply_key(
+        EOG_GAS_PID,
+        &gnb,
+        &gv_mp_id,
+        "E01",
+        &transaction,
+    );
     let domain_cmd = GasSupplierChangeCommand::InitiateGnbProcess {
         pid,
-        sender: MarktpartnerCode::new(state.own_mp_id(&["GNB"], "")?),
+        sender: MarktpartnerCode::new(gnb),
         receiver: MarktpartnerCode::new(gv_mp_id),
         malo_id: malo_id.clone(),
         document_date,
         process_date,
-        message_ref,
+        message_ref: MessageRef::new(transaction),
         transaktionsgrund: Some(transaktionsgrund),
         bilanzierungsbeginn: Some(bilanzierungsbeginn),
         stammdaten,
+        decommissioning: None,
         abmeldungsanfrage: None,
     };
     {
@@ -387,7 +405,7 @@ pub(super) async fn dispatch_geli_eog_anmelden(
         workflow_id,
         domain_cmd,
         &[(mako_geli_gas::LIEFERBEGINN_RESPONSE_WINDOW_LABEL, due_at)],
-        &[&gnb_key],
+        &[&gnb_key, &reply_key],
     )
     .await?;
 
@@ -506,6 +524,7 @@ async fn dispatch_geli_beendigung_zuordnung_anfragen(
         ),
         bilanzierungsbeginn: None,
         stammdaten: mako_engine::payload::Stammdaten::default(),
+        decommissioning: None,
         abmeldungsanfrage: Some(Box::new(mako_geli_gas::GnbAbmeldungsanfrage {
             anmeldung_process_id: body.anmeldung_process_id.trim().to_owned(),
             anmeldung_vorgangsnummer: body.anmeldung_vorgangsnummer,
@@ -670,106 +689,82 @@ fn confirmed_end(
     })
 }
 
-/// Dispatch `geli.stornierung.initiieren` — LFN/LFA initiates a Gas
-/// supply-change cancellation (UTILMD G 44022 outbound to GNB).
-///
-/// ## Required payload fields
-///
-/// | Field         | Type   | Notes |
-/// |---------------|--------|-------|
-/// | `malo_id`     | string | Gas Marktlokations-ID (11-digit EIC) |
-/// | `bgm_qualifier` | string (opt.) | `E01`=Kündigung (default), `E02`=Rücktritt, `E35`=Sperrung |
-///
-/// Spawns a new [`GeliGasLfStornierungWorkflow`] keyed on `malo_id`. The
-/// GNB's answer is due within the **original** message's Antwortfrist: a
-/// Stornierung is admissible only while that message is unanswered (GeLi Gas
-/// 3.0 Kap. 2.7), and no Festlegung gives the Stornierung a window of its own.
-/// The window is therefore the one the running Anmeldung, Abmeldung or
-/// Kündigung registered; with none running, the Stornierung is refused.
+/// Cancel the LF's unanswered Gas request at its original recipient (GeLi Gas 3.0 ch. 2.7).
 pub(super) async fn dispatch_geli_gas_stornierung_initiieren(
     state: &CommandsApiState,
     payload: &serde_json::Value,
 ) -> Result<DispatchOutcome, DispatchError> {
-    use mako_geli_gas::{
-        GeliGasLfStornierungWorkflow, LfStornierungCommand, STORNIERUNG_LF_WORKFLOW_NAME,
-    };
-
-    let malo_id = extract_malo_id(payload)?;
-    let bgm_qualifier = payload
-        .get("bgm_qualifier")
-        .and_then(|v| v.as_str())
-        .unwrap_or("E01")
-        .to_owned();
-
-    let malo_record = state
-        .malo_cache
-        .get(malo_id.as_str())
-        .await
-        .map_err(|e| DispatchError::Engine(mako_engine::error::EngineError::store(e.to_string())))?
-        .ok_or_else(|| DispatchError::MaloNotFound(malo_id.to_string()))?;
-
-    let gnb_mp_id = malo_record
-        .data_market_location
-        .data_market_location_network_operators
-        .iter()
-        .max_by_key(|p| (p.execution_time_until.is_none(), &p.execution_time_from))
-        .map(|p| MarktpartnerCode::new(format!("{:013}", p.market_partner_id)))
-        .ok_or_else(|| {
-            DispatchError::InvalidPayload(format!(
-                "MaLo {malo_id} has no network_operator entry — GNB MP-ID cannot be resolved",
-            ))
-        })?;
-
-    let pid = Pruefidentifikator::new(44022).map_err(DispatchError::InvalidPayload)?;
-    let domain_cmd = LfStornierungCommand::InitiateStornierung {
-        pid,
-        sender: MarktpartnerCode::new(state.own_mp_id(&["LFG"], "")?),
-        receiver: gnb_mp_id,
-        malo: malo_id.clone(),
-        bgm_qualifier,
-    };
-
-    // The message being cancelled: the running LF process on this MaLo. Its
-    // answer window bounds the Stornierung's.
-    let original = original_antwortfrist(state, malo_id.as_str()).await?;
-
-    // Duplicate guard — only a Stornierung still awaiting the GNB blocks a new
-    // one. See `find_occupying_process`.
-    let occupancy = find_occupying_process::<GeliGasLfStornierungWorkflow>(
-        state,
-        malo_id.as_str(),
-        STORNIERUNG_LF_WORKFLOW_NAME,
-    )
-    .await?;
-    if let Some(dup_id) = occupancy.process {
-        tracing::warn!(
-            malo_id = %malo_id,
-            process_id = %dup_id,
-            "geli.stornierung.initiieren refused: active stornierung already exists for this MaLo",
-        );
-        return Err(DispatchError::DuplicateProcess {
-            process_id: dup_id,
-            malo_id: malo_id.into(),
-        });
+    use mako_engine::workflow::Workflow as _;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        malo_id: String,
     }
-
-    let workflow_id = WorkflowId::new(STORNIERUNG_LF_WORKFLOW_NAME, latest_format_version());
-
-    let deadlines: Vec<(&'static str, time::OffsetDateTime)> = original
-        .map(|due_at| (mako_geli_gas::STORNIERUNG_LF_RESPONSE_WINDOW_LABEL, due_at))
-        .into_iter()
-        .collect();
-    let process_id = spawn_process::<GeliGasLfStornierungWorkflow>(
-        &state.store,
-        state.tenant_id,
-        workflow_id,
-        domain_cmd,
-        &deadlines,
-        &[malo_id.as_str()],
+    let body: Request = mako_service::json_from_value(payload.clone())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let malo = extract_malo_id(&serde_json::json!({"malo_id": body.malo_id}))?;
+    let no_original = || {
+        DispatchError::InvalidPayload(format!(
+            "no unanswered Gas request for {malo} (GeLi Gas 3.0 Kap. 2.7)"
+        ))
+    };
+    let parent = match find_identity(
+        state,
+        malo.as_str(),
+        mako_geli_gas::LF_ANMELDUNG_WORKFLOW_NAME,
     )
+    .await
+    {
+        Err(DispatchError::ProcessNotFound { .. }) => return Err(no_original()),
+        other => other?,
+    };
+    let parent_id = parent.process_id;
+    let original = mako_engine::process::Process::<GeliGasLfAnmeldungWorkflow, _>::from_identity(
+        state.store.clone(),
+        parent.clone(),
+    )
+    .state()
     .await?;
+    let mako_geli_gas::GeliGasLfAnmeldungState::Pending(request) = original.offen() else {
+        return Err(no_original());
+    };
+    let category =
+        mako_geli_gas::lf_anmeldung::request_category(request.pruefidentifikator.as_u32())
+            .ok_or_else(no_original)?;
+    let receipts = crate::as4_evidence::As4Evidence::new((*state.store).clone(), state.tenant_id);
+    if receipts
+        .delivery_leg(parent_id, request.pruefidentifikator.as_u32())
+        .await?
+        .is_none_or(|leg| leg.recipient != request.receiver.as_str())
+    {
+        return Err(DispatchError::InvalidPayload(
+            "the original Gas request has no confirmed delivery".into(),
+        ));
+    }
+    let document = fresh_gas_document();
+    let key = crate::orchestrator::market_reference::gas_reply_key(
+        44_022,
+        request.sender.as_str(),
+        request.receiver.as_str(),
+        category,
+        &document.transaction,
+    );
+    let command = GeliGasLfAnmeldungCommand::RequestCancellation { document };
+    let out = GeliGasLfAnmeldungWorkflow::handle(&original, command.clone())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    super::eog_stammdaten::refuse_what_the_gate_refuses(
+        state,
+        &parent.workflow_id.format_version,
+        &out.outbox,
+    )?;
+    dispatch_to_identity::<GeliGasLfAnmeldungWorkflow, _>(state, parent, &[&key], || command).await
+}
 
-    Ok(DispatchOutcome::Spawned { process_id })
+fn fresh_gas_document() -> mako_geli_gas::lf_anmeldung::GasDocument {
+    mako_geli_gas::lf_anmeldung::GasDocument {
+        number: super::vorgangsnummer::neu("D"),
+        transaction: super::vorgangsnummer::neu("T"),
+    }
 }
 
 /// Dispatch a GeLi Gas LFN-side Anmeldung (44001), Abmeldung (44004) or
@@ -955,9 +950,21 @@ async fn spawn_geli_lf_anmeldung(
     } = anfrage;
 
     let pid = Pruefidentifikator::new(pid_code).map_err(DispatchError::InvalidPayload)?;
+    let document = fresh_gas_document();
+    let sender = state.own_mp_id(&["LFG"], "")?;
+    let category = mako_geli_gas::lf_anmeldung::request_category(pid_code)
+        .ok_or_else(|| DispatchError::InvalidPayload("unknown Gas request category".into()))?;
+    let key = crate::orchestrator::market_reference::gas_reply_key(
+        pid_code,
+        &sender,
+        receiver.as_str(),
+        category,
+        &document.transaction,
+    );
     let domain_cmd = GeliGasLfAnmeldungCommand::InitiateAnmeldung {
+        document,
         pid,
-        sender: MarktpartnerCode::new(state.own_mp_id(&["LFG"], "")?),
+        sender: MarktpartnerCode::new(sender),
         receiver,
         malo_id: malo_id.clone(),
         process_date,
@@ -1023,7 +1030,7 @@ async fn spawn_geli_lf_anmeldung(
         workflow_id,
         domain_cmd,
         &deadlines,
-        &[malo_id.as_str()],
+        &[malo_id.as_str(), &key],
     )
     .await?;
 
@@ -1121,7 +1128,7 @@ pub(super) async fn dispatch_geli_gas_antwort(
     // The tree the code was resolved in rides the event, so the Verlauf
     // reads its wording: a Lieferbeginn is answered from two.
     let antwort_ebd = tree.to_owned();
-    let identity = supplier_decision_identity(
+    let identity = decision_identity(
         state,
         malo_id.as_str(),
         mako_geli_gas::WORKFLOW_NAME,
@@ -1350,24 +1357,26 @@ pub(super) async fn dispatch_geli_gas_invoic(
         .to_owned();
     let message_ref = remadv_message_ref(payload);
     let antwort = remadv_antwort(payload);
-    dispatch_to_process::<GeliGasSperrprozesseInvoicWorkflow, _>(
+    let identity = decision_identity(
         state,
         &crate::ingest_dispatcher::rechnungsempfaenger_key(&invoice_ref),
         GELI_GAS_SPERRPROZESSE_INVOIC_WORKFLOW_NAME,
-        move || {
-            if settle {
-                InvoicCommand::SettleInvoice {
-                    message_ref: message_ref.clone(),
-                }
-            } else {
-                InvoicCommand::DisputeInvoice {
-                    message_ref: message_ref.clone(),
-                    reason: reason.clone(),
-                    antwort: antwort.clone(),
-                }
-            }
-        },
+        payload,
     )
+    .await?;
+    dispatch_to_identity::<GeliGasSperrprozesseInvoicWorkflow, _>(state, identity, &[], move || {
+        if settle {
+            InvoicCommand::SettleInvoice {
+                message_ref: message_ref.clone(),
+            }
+        } else {
+            InvoicCommand::DisputeInvoice {
+                message_ref: message_ref.clone(),
+                reason: reason.clone(),
+                antwort: antwort.clone(),
+            }
+        }
+    })
     .await
 }
 
@@ -1715,8 +1724,7 @@ async fn answer_gas_supplier_change(
     } else {
         malo_id.as_str().to_owned()
     };
-    let identity =
-        supplier_decision_identity(state, &key, mako_geli_gas::WORKFLOW_NAME, payload).await?;
+    let identity = decision_identity(state, &key, mako_geli_gas::WORKFLOW_NAME, payload).await?;
     dispatch_to_identity::<GeliGasSupplierChangeWorkflow, _>(state, identity, &[], move || {
         GasSupplierChangeCommand::SendAntwort {
             bilanzierungsbeginn: None,
@@ -1901,41 +1909,339 @@ async fn dispatch_geli_zuordnungsmeldung(
     .await
 }
 
-/// The Antwortfrist of the message a Gas Stornierung cancels — the GNB answer
-/// window the running Anmeldung, Abmeldung or Kündigung on `malo_id`
-/// registered. `None` when that message's PID has no published window.
-///
-/// # Errors
-///
-/// [`DispatchError::InvalidPayload`] when no such message is running: a
-/// Stornierung of a message already answered is not possible (GeLi Gas 3.0
-/// Kap. 2.7), only a manual Rückabwicklung.
-async fn original_antwortfrist(
-    state: &CommandsApiState,
-    malo_id: &str,
-) -> Result<Option<time::OffsetDateTime>, DispatchError> {
-    use mako_engine::deadline::DeadlineStore as _;
-    use mako_geli_gas::{GeliGasLfAnmeldungWorkflow, lf_anmeldung::WORKFLOW_NAME};
+pub(super) fn cmd_gas_decommission<'a>(
+    state: &'a CommandsApiState,
+    payload: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    Box::pin(issue_decommission_notice(state, payload))
+}
 
-    let occupancy =
-        find_occupying_process::<GeliGasLfAnmeldungWorkflow>(state, malo_id, WORKFLOW_NAME).await?;
-    let Some(process_id) = occupancy.process else {
-        return Err(DispatchError::InvalidPayload(format!(
-            "für die Gas-MaLo {malo_id} läuft keine unbeantwortete Anmeldung, Abmeldung oder \
-             Kündigung — eine Stornierung ist nicht mehr möglich (GeLi Gas 3.0 Kap. 2.7)"
-        )));
-    };
-    let stream = mako_engine::ids::StreamId::for_process(state.tenant_id, &process_id);
-    let registered = state
-        .store
-        .as_deadline_store()
-        .for_stream(&stream)
+/// AWH GeLi Gas 1.2 ch. 2.3 pp. 29–30: the GNB addresses each assigned current or future LF.
+async fn issue_decommission_notice(
+    state: &CommandsApiState,
+    payload: &serde_json::Value,
+) -> Result<DispatchOutcome, DispatchError> {
+    use mako_engine::workflow::Workflow as _;
+    use mako_geli_gas::lieferbeginn::GasDecommissioning;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        distribution_grid_order: String,
+        malo_id: MaloId,
+        supplier: rubo4e::identifiers::MarktpartnerId,
+        end: String,
+        balancing_end: Option<String>,
+    }
+    let body: Request = mako_service::json_from_value(payload.clone())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let invalid = |s: &str| DispatchError::InvalidPayload(s.into());
+    let day = super::eog_stammdaten::stichtag(&body.end)?;
+    let previous = day
+        .previous_day()
+        .ok_or_else(|| invalid("invalid Gas end date"))?;
+    let order = body.distribution_grid_order.trim();
+    let point = body.malo_id.as_ref();
+    let peer: &str = body.supplier.as_ref();
+    let nb = state.own_mp_id(&["GNB"], "")?;
+    if order.is_empty() || peer == nb || peer.starts_with("99") {
+        return Err(invalid(
+            "expected a distribution-grid decommissioning order and its addressed Gas supplier",
+        ));
+    }
+    let record = super::eog_stammdaten::lesen(state, point, previous).await?;
+    if record.sparte != mako_markt::domain::Sparte::Gas
+        || record.bilanzierung.is_some() && body.balancing_end.is_none()
+    {
+        return Err(invalid(
+            "44007 requires a Gas MaLo and the balancing end when balancing takes place",
+        ));
+    }
+    let supply = state
+        .marktd_client
+        .as_ref()
+        .ok_or_else(|| {
+            DispatchError::MarktdUnavailable("marktd is required for the dated assignments".into())
+        })?
+        .get_versorgung(point)
         .await
-        .map_err(DispatchError::Engine)?;
-    Ok(registered
-        .iter()
-        .find(|d| d.label() == mako_geli_gas::LF_ANMELDUNG_RESPONSE_WINDOW_LABEL)
-        .map(mako_engine::deadline::Deadline::due_at))
+        .map_err(|e| DispatchError::MarktdUnavailable(e.to_string()))?
+        .ok_or_else(|| invalid("missing GNB supply record"))?;
+    if supply.malo_id.as_ref() != point
+        || supply.nb_mp_id != nb
+        || !supply.bestaetigte_ab(previous).any(|a| a.lf_mp_id == peer)
+    {
+        return Err(invalid(
+            "the addressee has no confirmed current or future assignment on this GNB's MaLo",
+        ));
+    }
+    let wire_day = |day: time::Date| day.to_string().replace('-', "");
+    let end = wire_day(day);
+    let balancing_end = body
+        .balancing_end
+        .as_deref()
+        .map(super::eog_stammdaten::stichtag)
+        .transpose()?
+        .map(wire_day);
+    let issued = mako_engine::registry::reference_tag(&serde_json::json!([
+        "gas-decommissioning-order",
+        nb,
+        point,
+        peer,
+        order
+    ]));
+    let locks = crate::ingest_dispatcher::business_key_locks();
+    let _guard = locks.acquire(&issued).await;
+    if let Some(known) = state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, &issued)
+        .await?
+        .first()
+    {
+        return Err(DispatchError::DuplicateProcess {
+            process_id: known.process_id,
+            malo_id: point.into(),
+        });
+    }
+    let tx = super::vorgangsnummer::neu("END");
+    let base = crate::orchestrator::market_reference::gas_reply_key(44007, &nb, peer, "E02", &tx);
+    let accept = crate::orchestrator::market_reference::gas_decommission_reply(
+        &base,
+        point,
+        Some(&end),
+        balancing_end.as_deref(),
+    );
+    let refuse =
+        crate::orchestrator::market_reference::gas_decommission_reply(&base, point, None, None);
+    let command = GasSupplierChangeCommand::InitiateGnbProcess {
+        pid: Pruefidentifikator::new(44007).map_err(DispatchError::InvalidPayload)?,
+        sender: MarktpartnerCode::new(nb),
+        receiver: MarktpartnerCode::new(peer),
+        malo_id: MaLo::new(point),
+        document_date: wire_day(mako_fristen::heute()),
+        process_date: end,
+        message_ref: MessageRef::new(tx),
+        transaktionsgrund: Some("Z33".into()),
+        bilanzierungsbeginn: None,
+        stammdaten: mako_engine::payload::Stammdaten::default(),
+        decommissioning: Some(GasDecommissioning {
+            distribution_grid_order: order.into(),
+            balancing_end,
+        }),
+        abmeldungsanfrage: None,
+    };
+    let fv = latest_format_version();
+    let preview = GeliGasSupplierChangeWorkflow::handle(
+        &mako_geli_gas::GasSupplierChangeState::New,
+        command.clone(),
+    )
+    .map_err(|e| invalid(&e.to_string()))?;
+    super::eog_stammdaten::refuse_what_the_gate_refuses(state, &fv, &preview.outbox)?;
+    let process_id = spawn_process::<GeliGasSupplierChangeWorkflow>(
+        &state.store,
+        state.tenant_id,
+        WorkflowId::new(mako_geli_gas::WORKFLOW_NAME, fv),
+        command,
+        &[],
+        &[&issued, &accept, &refuse],
+    )
+    .await?;
+    Ok(DispatchOutcome::Spawned { process_id })
+}
+
+pub(super) fn cmd_gas_master_data_inquiry<'a>(
+    state: &'a CommandsApiState,
+    payload: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    Box::pin(issue_gas_master_data_inquiry(state, payload))
+}
+
+async fn issue_gas_master_data_inquiry(
+    state: &CommandsApiState,
+    payload: &serde_json::Value,
+) -> Result<DispatchOutcome, DispatchError> {
+    use mako_geli_gas::stammdatenaenderung::{
+        GasAnfrageData, GasStammdatenCommand, GeliGasStammdatenaenderungWorkflow, WORKFLOW_NAME,
+        antwort_for_anfrage, forwarded_inquiry, inquiry_roles,
+    };
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        message: String,
+        upstream_process_id: Option<ProcessId>,
+    }
+    let body: Request = mako_service::json_from_value(payload.clone())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let invalid = |s: &str| DispatchError::InvalidPayload(s.into());
+    let (msg, pid) = reviewed_message(
+        &body.message,
+        edi_energy::MessageType::Utilmd,
+        edi_energy::ReleaseTrack::Gas,
+    )?;
+    let (issuer_role, peer_role) =
+        inquiry_roles(pid.as_u32()).ok_or_else(|| invalid("expected a G8–G10 original inquiry"))?;
+    let (sender, peer) = crate::adapters::message_parties(&msg)
+        .ok_or_else(|| invalid("expected one sender and addressee"))?;
+    let edi_energy::AnyMessage::Utilmd(u) = &msg else {
+        return Err(invalid("expected UTILMD Gas"));
+    };
+    let [tx] = u.transactions() else {
+        return Err(invalid("expected one inquiry SG4"));
+    };
+    let acts_as_issuer = ROLLE
+        .try_with(|role| {
+            role.as_ref() == issuer_role || (issuer_role == "GMSB" && role.as_ref() == "MSB")
+        })
+        .unwrap_or_else(|_| {
+            state
+                .configured_marktrollen
+                .iter()
+                .any(|r| r == issuer_role || (issuer_role == "GMSB" && r == "MSB"))
+        });
+    if !acts_as_issuer
+        || state.parties.mp_id_for_role(issuer_role) != Some(sender)
+        || sender == peer
+        || peer.starts_with("99")
+        || state
+            .parties
+            .ahb_rolle(peer)
+            .is_some_and(|role| role != peer_role)
+        || state.parties.sparte_of(peer) == Some(crate::party_registry::RoleSparte::Strom)
+        || u.bgm().is_none_or(|b| b.document_code != "E03")
+        || tx.ide.qualifier != "24"
+    {
+        return Err(invalid(
+            "the inquiry must identify its configured Gas issuer and addressed role",
+        ));
+    }
+    let transaction = tx
+        .vorgangsnummer()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| invalid("missing original SG4 IDE"))?;
+    let point = tx
+        .meldepunkt()
+        .ok_or_else(|| invalid("missing original SG5 LOC+172"))?;
+    let day = |q| {
+        crate::adapters::prozesstag(
+            crate::adapters::sg4_dtm(Some(tx), q),
+            mako_fristen::Sparte::Gas,
+        )
+        .map_err(|e| invalid(&e.to_string()))
+    };
+    let response =
+        antwort_for_anfrage(pid.as_u32()).ok_or_else(|| invalid("missing response column"))?;
+    let original = GasAnfrageData {
+        forwarded_data: crate::adapters::gas_forwarded_data(u, pid.as_u32())?,
+        requester: MarktpartnerCode::new(sender),
+        owner: MarktpartnerCode::new(peer),
+        location_id: mako_engine::types::MaLo::new(point),
+        anfrage_pid: mako_engine::types::Pruefidentifikator::new(pid.as_u32())
+            .map_err(|e| invalid(&e))?,
+        antwort_pid: mako_engine::types::Pruefidentifikator::new(response)
+            .map_err(|e| invalid(&e))?,
+        vorgangsnummer: Some(transaction.into()),
+        aenderungsdatum: day("157")?.ok_or_else(|| invalid("missing SG4 DTM+157"))?,
+        vertragsbeginn: day("92")?,
+        transaktionsgrund: Some(
+            tx.transaktionsgrund()
+                .ok_or_else(|| invalid("missing SG4 STS+7"))?
+                .grund,
+        ),
+        angefragt: crate::adapters::angefragte_gruppen(tx),
+    };
+    let document = mako_engine::payload::CompleteUtilmdPayload {
+        pid: pid.as_u32(),
+        sender: sender.into(),
+        receiver: peer.into(),
+        vorgangsnummer: transaction.into(),
+        nachricht: body.message,
+    };
+    let command = GasStammdatenCommand::IssueInquiry {
+        inquiry: Box::new(original),
+        document: Box::new(document),
+    };
+    let key = mako_engine::registry::reference_tag(&serde_json::json!([
+        "gas-issued-inquiry",
+        sender,
+        peer,
+        transaction
+    ]));
+    let locks = crate::ingest_dispatcher::business_key_locks();
+    let _guard = locks.acquire(&key).await;
+    if let Some(known) = state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, &key)
+        .await?
+        .first()
+    {
+        return Err(DispatchError::DuplicateProcess {
+            process_id: known.process_id,
+            malo_id: key,
+        });
+    }
+    let replies = [
+        Some(response),
+        match pid.as_u32() {
+            44143 => Some(44146),
+            44150 => Some(44152),
+            44162 => Some(44164),
+            44180 => Some(44182),
+            _ => None,
+        },
+    ];
+    let mut keys = vec![key];
+    keys.extend(replies.into_iter().flatten().map(|r| {
+        crate::orchestrator::market_reference::gas_reply_key(r, sender, peer, "E03", transaction)
+    }));
+    match (forwarded_inquiry(pid.as_u32()), body.upstream_process_id) {
+        (None, None) => {
+            let keys: Vec<_> = keys.iter().map(String::as_str).collect();
+            let process_id = spawn_process::<GeliGasStammdatenaenderungWorkflow>(
+                &state.store,
+                state.tenant_id,
+                WorkflowId::new(WORKFLOW_NAME, latest_format_version()),
+                command,
+                &[],
+                &keys,
+            )
+            .await?;
+            Ok(DispatchOutcome::Spawned { process_id })
+        }
+        (Some(_), Some(parent)) => {
+            let identity =
+                find_correlated_identity(state, point, WORKFLOW_NAME, Some(parent)).await?;
+            let forwarded = format!("gas-forwarded-inquiry:{parent}");
+            let _guard = locks.acquire(&forwarded).await;
+            if !state
+                .store
+                .as_process_registry()
+                .lookup_correlated(state.tenant_id, &forwarded)
+                .await?
+                .is_empty()
+            {
+                return Err(invalid(
+                    "the original supplier inquiry already has a forwarded transaction",
+                ));
+            }
+            keys.push(forwarded);
+            let keys: Vec<_> = keys.iter().map(String::as_str).collect();
+            dispatch_to_identity::<GeliGasStammdatenaenderungWorkflow, _>(
+                state,
+                identity,
+                &keys,
+                || command,
+            )
+            .await
+        }
+        _ => Err(invalid(
+            "only distributor inquiries 44147 and 44165 require upstream_process_id",
+        )),
+    }
 }
 
 /// Body of `geli.stammdaten.anfrage.beantworten`.
@@ -1947,6 +2253,8 @@ async fn original_antwortfrist(
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StammdatenAnfrageAntwortBody {
+    /// Selects one received inquiry when several address the same location.
+    process_id: Option<ProcessId>,
     /// The Marktlokation the Anfrage named as its Meldepunkt; the process is
     /// found by it. Exactly one of `malo_id` and `melo_id`.
     #[serde(default)]
@@ -2068,12 +2376,15 @@ async fn dispatch_geli_stammdaten_anfrage_antwort(
     };
     let antwort_code = body.antwort_code.trim().to_owned();
 
-    let current = super::current_state::<GeliGasStammdatenaenderungWorkflow>(
-        state,
-        &meldepunkt,
-        WORKFLOW_NAME,
-    )
-    .await?;
+    let identity =
+        find_correlated_identity(state, &meldepunkt, WORKFLOW_NAME, body.process_id).await?;
+    let current =
+        mako_engine::process::Process::<GeliGasStammdatenaenderungWorkflow, _>::from_identity(
+            Arc::clone(&state.store),
+            identity.clone(),
+        )
+        .state()
+        .await?;
     let GasStammdatenState::AnfrageOffen(anfrage) = current.offen() else {
         return Err(DispatchError::InvalidPayload(format!(
             "the Gas Stammdaten process on {meldepunkt} holds no open Anfrage zur \
@@ -2082,6 +2393,21 @@ async fn dispatch_geli_stammdaten_anfrage_antwort(
         )));
     };
     let anfrage_pid = anfrage.anfrage_pid.as_u32();
+    let recipient_role =
+        mako_geli_gas::stammdatenaenderung::inquiry_roles(anfrage_pid).map(|(_, role)| role);
+    let acting = |role: &str| {
+        crate::party_registry::ahb_rolle(role) == recipient_role
+            && state.parties.mp_id_for_role_or_sole(role) == Some(anfrage.owner.as_str())
+    };
+    if !ROLLE
+        .try_with(|role| acting(role))
+        .unwrap_or_else(|_| state.configured_marktrollen.iter().any(|r| acting(r)))
+    {
+        return Err(DispatchError::InvalidPayload(
+            "the answering Gas role must own the addressed inquiry".into(),
+        ));
+    }
+
     let Some((spalte, _)) = anfrage_antwort(anfrage_pid, &antwort_code) else {
         let spalten: Vec<String> = anfrage_antworten(anfrage_pid)
             .map(|r| format!("{} ({})", r.codeliste, r.antwort_pid))
@@ -2158,10 +2484,9 @@ async fn dispatch_geli_stammdaten_anfrage_antwort(
         _ => mako_engine::payload::Stammdaten::default(),
     };
 
-    dispatch_to_process_in_version::<GeliGasStammdatenaenderungWorkflow, _>(
+    dispatch_to_identity_in_version::<GeliGasStammdatenaenderungWorkflow, _>(
         state,
-        &meldepunkt,
-        WORKFLOW_NAME,
+        identity,
         move |current, fv| {
             use mako_engine::workflow::Workflow as _;
             let cmd = mako_geli_gas::GasStammdatenCommand::SendAnfrageAntwort {
@@ -2262,22 +2587,35 @@ async fn dispatch_geli_stammdaten_aenderung_antwort(
             "{GELI_STAMMDATEN_AENDERUNG_BEANTWORTEN} payload: {e}"
         ))
     })?;
-    let malo_id = extract_malo_id(&serde_json::json!({ "malo_id": body.malo_id }))?;
+    let process_id = ProcessId::from_uuid(body.process_id);
     let antwort_code = body.antwort_code.trim().to_owned();
-    let malo = malo_id.to_string();
-
     dispatch_to_process_in_version::<GeliGasStammdatenaenderungWorkflow, _>(
         state,
-        malo_id.as_str(),
+        &process_id.to_string(),
         WORKFLOW_NAME,
         move |current, fv| {
             use mako_engine::workflow::Workflow as _;
-            if !matches!(current.offen(), GasStammdatenState::ValidationPassed(_)) {
+            let GasStammdatenState::ValidationPassed(change) = current.offen() else {
                 return Err(DispatchError::InvalidPayload(format!(
-                    "the Gas Stammdaten process on {malo} holds no received Änderung awaiting \
-                     its Antwort (state {})",
+                    "process {process_id} has no received change awaiting an answer (state {})",
                     current.label()
                 )));
+            };
+            let owns_recipient = |role: &str| {
+                state.parties.mp_id_for_role_or_sole(role) == Some(change.receiver.as_str())
+            };
+            if !ROLLE
+                .try_with(|role| owns_recipient(role))
+                .unwrap_or_else(|_| {
+                    state
+                        .configured_marktrollen
+                        .iter()
+                        .any(|r| owns_recipient(r))
+                })
+            {
+                return Err(DispatchError::InvalidPayload(
+                    "the answering party must own the addressed change".into(),
+                ));
             }
             let cmd = mako_geli_gas::GasStammdatenCommand::SendAntwort { antwort_code };
             let out = GeliGasStammdatenaenderungWorkflow::handle(current, cmd.clone())
@@ -2486,16 +2824,28 @@ async fn dispatch_geli_stammdaten_aenderung_senden(
     };
 
     let pid = Pruefidentifikator::new(body.pid).map_err(DispatchError::InvalidPayload)?;
+    let sender = state.own_mp_id(
+        &[if matches!(body.pid, 44_109 | 44_120) {
+            "LFG"
+        } else {
+            "GNB"
+        }],
+        "",
+    )?;
+    let transaction = super::vorgangsnummer::neu("T");
+    let (reply_pid, _) = mako_geli_gas::stammdatenaenderung::antwort_for(body.pid)
+        .ok_or_else(|| DispatchError::InvalidPayload("unknown Änderung PID".into()))?;
+    let reply_key = crate::orchestrator::market_reference::gas_reply_key(
+        reply_pid,
+        &sender,
+        body.empfaenger_mp_id.trim(),
+        "E03",
+        &transaction,
+    );
     let domain_cmd = GasStammdatenCommand::SendAenderung {
+        vorgangsnummer: transaction,
         pid,
-        sender: MarktpartnerCode::new(state.own_mp_id(
-            &[if matches!(body.pid, 44_109 | 44_120) {
-                "LFG"
-            } else {
-                "GNB"
-            }],
-            "",
-        )?),
+        sender: MarktpartnerCode::new(sender),
         receiver: MarktpartnerCode::new(body.empfaenger_mp_id.trim()),
         location_id: malo_id.clone(),
         aenderungsdatum: body.aenderungsdatum.clone(),
@@ -2543,7 +2893,139 @@ async fn dispatch_geli_stammdaten_aenderung_senden(
         WorkflowId::new(WORKFLOW_NAME, latest_format_version()),
         domain_cmd,
         &[(ANTWORT_WINDOW_LABEL, due_at)],
-        &[malo_id.as_str()],
+        &[malo_id.as_str(), &reply_key],
+    )
+    .await?;
+    Ok(DispatchOutcome::Spawned { process_id })
+}
+
+pub(super) fn cmd_gas_metering_point<'a>(
+    s: &'a CommandsApiState,
+    p: &'a serde_json::Value,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<DispatchOutcome, DispatchError>> + Send + 'a>,
+> {
+    Box::pin(issue_electricity_metering_point_request(s, p))
+}
+
+async fn issue_electricity_metering_point_request(
+    state: &CommandsApiState,
+    payload: &serde_json::Value,
+) -> Result<DispatchOutcome, DispatchError> {
+    use edi_energy::EdiEnergyMessage as _;
+    use mako_engine::workflow::Workflow as _;
+    use mako_geli_gas::datenabruf::{ANTWORT_WINDOW_LABEL, WORKFLOW_NAME};
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        message: String,
+    }
+    let body: Request = mako_service::json_from_value(payload.clone())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    let (msg, pid) = reviewed_message(
+        &body.message,
+        edi_energy::MessageType::Orders,
+        edi_energy::ReleaseTrack::Short,
+    )?;
+    let invalid = |s: &str| DispatchError::InvalidPayload(s.into());
+    let ((sender, receiver), document) = crate::adapters::message_parties(&msg)
+        .zip(crate::adapters::document_number(&msg))
+        .ok_or_else(|| invalid("17104 requires a unique BGM and addressed parties"))?;
+    if pid.as_u32() != 17104
+        || state.parties.mp_id_for_role("GMSB") != Some(sender)
+        || sender == receiver
+        || receiver.starts_with("98")
+        || state
+            .parties
+            .ahb_rolle(receiver)
+            .is_some_and(|role| role != "NB")
+        || state.parties.sparte_of(receiver) == Some(crate::party_registry::RoleSparte::Gas)
+    {
+        return Err(invalid(
+            "expected ORDERS 17104 from the configured gas MSB to an electricity NB",
+        ));
+    }
+    // ORDERS AHB 1.1b ch. 4.1.4, p. 21, [13]/[64]: identify the electricity
+    // Messlokation by its point or by its address.
+    let mut party = None;
+    let mut point = None;
+    let mut address = false;
+    for segment in msg.segments() {
+        if segment.tag == "NAD" {
+            party = segment.component_str(0, 0);
+            if party == Some("Z03") {
+                let present = |i| {
+                    segment
+                        .component_str(i, 0)
+                        .is_some_and(|s| !s.trim().is_empty())
+                };
+                if address || !(present(2) || present(4)) || ![5, 7, 8].into_iter().all(present) {
+                    return Err(invalid(
+                        "expected a complete electricity Messlokation address",
+                    ));
+                }
+                address = true;
+            }
+        } else if segment.tag == "LOC" && segment.component_str(0, 0) == Some("172") {
+            if party != Some("DP") || point.is_some() {
+                return Err(invalid(
+                    "expected one electricity Messlokation under NAD+DP",
+                ));
+            }
+            point = Some(
+                segment
+                    .component_str(1, 0)
+                    .and_then(|v| MeloId::new(v).ok())
+                    .map(String::from)
+                    .ok_or_else(|| invalid("invalid electricity Messlokation"))?,
+            );
+        }
+    }
+    if point.is_none() && !address {
+        return Err(invalid(
+            "17104 requires the electricity Messlokation or its address",
+        ));
+    }
+    let key = mako_service::market_reference::document_key(17104, sender, receiver, document);
+    let lock = crate::ingest_dispatcher::business_key_locks();
+    let _guard = lock.acquire(&key).await;
+    if let Some(known) = state
+        .store
+        .as_process_registry()
+        .lookup_correlated(state.tenant_id, &key)
+        .await?
+        .first()
+    {
+        return Err(DispatchError::DuplicateProcess {
+            process_id: known.process_id,
+            malo_id: key,
+        });
+    }
+    let command = GeliGasDatenabrufCommand::IssueMasterData {
+        document: document.into(),
+        sender: MarktpartnerCode::new(sender),
+        receiver: MarktpartnerCode::new(receiver),
+        point,
+        message: body.message,
+    };
+    let fv = latest_format_version();
+    let output = GeliGasDatenabrufWorkflow::handle(&Default::default(), command.clone())
+        .map_err(|e| DispatchError::InvalidPayload(e.to_string()))?;
+    super::eog_stammdaten::refuse_what_the_gate_refuses(state, &fv, &output.outbox)?;
+    let due = mako_fristen::antwort::FristShape::EndOfWerktag(
+        mako_fristen::antwort::GESCHAEFTSDATENANFRAGE_WERKTAGE,
+    )
+    .due_at(
+        time::OffsetDateTime::now_utc(),
+        mako_fristen::HolidayCalendar::BdewMaKo,
+    );
+    let process_id = spawn_process::<GeliGasDatenabrufWorkflow>(
+        &state.store,
+        state.tenant_id,
+        WorkflowId::new(WORKFLOW_NAME, fv),
+        command,
+        &[(ANTWORT_WINDOW_LABEL, due)],
+        &[&key],
     )
     .await?;
     Ok(DispatchOutcome::Spawned { process_id })

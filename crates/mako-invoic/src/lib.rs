@@ -30,7 +30,7 @@
 //!                                ╰─ReceiveRemadv 33002/3/4──► PaymentDisputed
 //!
 //! ── Payer, after its REMADV was refused ──────────────────────────────
-//! any settled/sent state ──ReceiveComdis 29001──► ComdisRejected
+//! Disputed ──ReceiveComdis 29001──► ComdisRejected
 //!
 //! InvoicReceived / ValidationPassed ──TimeoutExpired──► FristAbgelaufen
 //! ```
@@ -144,9 +144,8 @@ pub trait InvoicFamily: Send + Sync + 'static {
     /// `ReceiveRemadv` rather than opening a state it cannot reach honestly.
     const SENDS_INVOIC: bool;
 
-    /// Whether the family exchanges COMDIS 29001 — the invoicer's refusal of a
-    /// payer's REMADV.
-    const ANSWERS_COMDIS: bool;
+    /// Original invoice PIDs with a 29001 reply in the PID overview 4.0, pp. 30, 36, 46–47, 61, 65, 67–68 and 75.
+    const CORRECTNESS_INVOICE_PIDS: &'static [u32];
 
     /// Human-readable PID list, for the rejection message when an unexpected
     /// PID arrives. Defaults to the debug rendering of [`Self::INVOIC_PIDS`].
@@ -343,7 +342,7 @@ pub struct InvoicData {
     pub recipient: MarktpartnerCode,
     /// EDIFACT document date from BGM/DTM (`YYYYMMDD`).
     pub document_date: String,
-    /// Invoice reference from UNH/BGM — the REMADV correlation key.
+    /// Invoice document number from BGM DE1004 — the REMADV correlation key.
     pub invoice_ref: MessageRef,
     /// BO4E invoice object, translated from EDIFACT by the `makod` adapter.
     ///
@@ -569,7 +568,7 @@ pub enum InvoicEvent {
     InvoicReceived {
         /// The date the eligible payer's second REMADV is due.
         second_answer_due: Option<time::Date>,
-        /// Invoice reference from UNH/BGM.
+        /// Invoice document number from BGM DE1004.
         invoice_ref: MessageRef,
         /// MP-ID of the issuer.
         sender: MarktpartnerCode,
@@ -663,7 +662,7 @@ pub enum InvoicEvent {
     },
     /// A COMDIS 29001 refused our REMADV (payer role).
     ComdisAbLehnungReceived {
-        /// EDIFACT message reference of the COMDIS.
+        /// BGM document number of the COMDIS.
         comdis_ref: MessageRef,
     },
 }
@@ -763,7 +762,7 @@ pub enum InvoicCommand {
         sender: MarktpartnerCode,
         /// MP-ID of the payer.
         recipient: MarktpartnerCode,
-        /// Invoice reference from UNH/BGM.
+        /// Invoice document number from BGM DE1004.
         invoice_ref: MessageRef,
         /// EDIFACT document date (`YYYYMMDD`).
         document_date: String,
@@ -827,16 +826,14 @@ pub enum InvoicCommand {
     },
     /// **Payer role:** an inbound COMDIS 29001 refused our REMADV.
     ReceiveComdis {
-        /// WiM DOC and NAD participants, read from the incoming message.
-        original: Option<InvoiceParties>,
-        /// EDIFACT message reference of the COMDIS.
+        /// Issuer, payer and original invoice number from NAD and DOC.
+        original: InvoiceParties,
+        /// BGM document number of the COMDIS.
         comdis_ref: MessageRef,
     },
     /// Settle the invoice — REMADV **33001** Zahlungsavis to the issuer.
     SettleInvoice {
-        /// Belegnummer of the outbound REMADV. The issuer correlates its
-        /// invoice by the `RFF` this message echoes, so it must equal the wire
-        /// UNH reference the renderer emits.
+        /// Document number of the outbound REMADV.
         message_ref: MessageRef,
     },
     /// Dispute the invoice — a Nicht-Zahlungsavis to the issuer.
@@ -1428,69 +1425,40 @@ impl<F: InvoicFamily> Workflow for InvoicWorkflow<F> {
                 comdis_ref,
                 original,
             } => {
-                if !F::ANSWERS_COMDIS {
+                if let Some(data) = state.data()
+                    && !F::CORRECTNESS_INVOICE_PIDS.contains(&data.pruefidentifikator.as_u32())
+                {
                     return Err(WorkflowError::rejected(format!(
-                        "{} does not exchange COMDIS 29001",
-                        F::WORKFLOW_NAME,
+                        "invoice PID {} has no COMDIS 29001 reply",
+                        data.pruefidentifikator.as_u32()
                     )));
                 }
-                // A COMDIS refuses a REMADV **we** sent, and we send one as the
-                // *payer*: after validating an invoice we settle or dispute it,
-                // and that answer is the REMADV. So the only states in which one
-                // can arrive are the payer's answered states, plus
-                // `ValidationPassed` for a COMDIS that races our own answer.
-                //
-                // `InvoicSent`, `PaymentConfirmed` and `PaymentDisputed` are the
-                // *issuer's* states. There we are the one who would send a
-                // COMDIS, never receive it, so an inbound one is a routing
-                // error and saying so beats recording an event that `apply`
-                // would then ignore — which is what the four copies did, each
-                // with a slightly different set.
-                if !matches!(
-                    state,
-                    InvoicState::ValidationPassed(_)
-                        | InvoicState::Settled(_)
-                        | InvoicState::Disputed { .. }
-                ) {
-                    return Err(WorkflowError::invalid_state(
-                        "ValidationPassed|Settled|Disputed",
-                        state.label(),
-                    ));
-                }
-                // The payer's checking service walks the second round
-                // (`E_0266`, EBD 4.3 Kap. 8.27.3) and owes the next answer, so
-                // it hears of the COMDIS the way it heard of the invoice: a
-                // `ProcessInitiated` for this process, naming PID 29001, the
-                // invoice the COMDIS answers and the COMDIS itself.
-                let data = state.data();
-                if let Some(parties) = &original
-                    && !data.is_some_and(|d| {
-                        d.sender == parties.sender
-                            && d.recipient == parties.recipient
-                            && d.invoice_ref == parties.invoice_ref
-                    })
+                // COMDIS AHB 1.0h, pp. 7–8 [505]: DOC identifies the previously rejected invoice.
+                let InvoicState::Disputed { data, .. } = state else {
+                    return Err(WorkflowError::invalid_state("Disputed", state.label()));
+                };
+                if data.sender != original.sender
+                    || data.recipient != original.recipient
+                    || data.invoice_ref != original.invoice_ref
                 {
                     return Err(WorkflowError::rejected(
                         "the COMDIS parties or DOC do not match the invoice",
                     ));
                 }
-                let second_due = data.and_then(|d| d.second_answer_due);
-                if second_due.is_some()
-                    && (original.is_none()
-                        || !matches!(state, InvoicState::Disputed { data, .. } if !data.second_answered))
-                {
+                if data.second_answered {
                     return Err(WorkflowError::rejected(
-                        "the second REMADV requires the original unanswered payer refusal",
+                        "the payer has answered the correctness notice",
                     ));
                 }
+                let second_due = data.second_answer_due;
                 let outbox = vec![
                     PendingOutbox::new(
                         "ProcessInitiated",
-                        data.map(|d| d.recipient.as_str()).unwrap_or_default(),
+                        data.recipient.as_str(),
                         serde_json::json!({
                             "pid":          COMDIS_ABLEHNUNG_PID.as_u32(),
-                            "invoice_ref":  data.map(|d| d.invoice_ref.as_str()),
-                            "sender_mp_id": data.map(|d| d.sender.as_str()),
+                            "invoice_ref":  data.invoice_ref.as_str(),
+                            "sender_mp_id": data.sender.as_str(),
                             "workflow":     F::WORKFLOW_NAME,
                             "comdis_ref":   comdis_ref.as_str(),
                         }),

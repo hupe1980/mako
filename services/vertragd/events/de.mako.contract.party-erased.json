@@ -1,7 +1,6 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "PartyErased",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "profile": {
       "type": "string",
@@ -25,9 +24,12 @@
     "basis",
     "erased_at"
   ],
+  "title": "PartyErased",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "PartyReference": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "kind": {
           "type": "string",

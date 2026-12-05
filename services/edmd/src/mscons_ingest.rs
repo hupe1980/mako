@@ -587,9 +587,11 @@ async fn store_intervals(
         period_from,
         period_to,
         validation: &validation,
-        hampel: hampel
-            .as_ref()
-            .map(|q| crate::server::hampel_summary(&q.report)),
+        hampel: hampel.as_ref().map(|q| {
+            crate::server::quality_alert::QualityEvidence::Summary(crate::server::hampel_summary(
+                &q.report,
+            ))
+        }),
     };
     if alert.is_warning() {
         warn!(

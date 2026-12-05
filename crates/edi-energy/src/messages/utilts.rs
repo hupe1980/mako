@@ -8,6 +8,15 @@ use crate::{
     },
 };
 
+/// One MSB response to a 25001, with the original IDE and decisions per Verwendungszeitraum.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FormulaAnswer<'a> {
+    /// SG6 RFF+TN original transaction identifier.
+    pub original: &'a str,
+    /// SG5 STS+E01 `E_0218` code and period identifier.
+    pub periods: Vec<(&'a str, u32)>,
+}
+
 /// UTILTS — Übertragung technischer Stammdaten (Technical Master Data) message.
 ///
 /// UTILTS is the EDI@Energy message used to exchange technical master data such
@@ -83,7 +92,6 @@ impl UtiltsMessage {
         }
     }
 
-    /// The message reference number from UNH (DE 0062).
     /// The EDI@Energy release / association code from UNH DE 0057.
     #[must_use]
     pub fn assoc_code(&self) -> &str {
@@ -99,6 +107,71 @@ impl UtiltsMessage {
     #[must_use]
     pub fn bgm(&self) -> Option<&Bgm> {
         self.bgm.as_ref()
+    }
+
+    /// Reads one 25010 transaction (UTILTS AHB 1.1 ch. 5, pp. 9–11, [532]–[534]).
+    #[must_use]
+    pub fn formula_answer(&self) -> Option<FormulaAnswer<'_>> {
+        let segments = self.segments();
+        if self.bgm()?.document_code != "Z36"
+            || segments.iter().filter(|s| s.tag == "BGM").count() != 1
+        {
+            return None;
+        }
+        let start = segments.iter().position(|s| s.tag == "IDE")?;
+        if segments[..start]
+            .iter()
+            .any(|s| matches!(s.tag.as_ref(), "STS" | "RFF"))
+        {
+            return None;
+        }
+        let (ide, body) = segments[start..].split_first()?;
+        if ide.component_str(0, 0) != Some("24") || ide.component_str(1, 0)?.trim().is_empty() {
+            return None;
+        }
+        let end = body
+            .iter()
+            .position(|s| s.tag == "UNT")
+            .unwrap_or(body.len());
+        let [status @ .., pid, reference] = &body[..end] else {
+            return None;
+        };
+        if pid.tag != "RFF"
+            || pid.component_str(0, 0) != Some("Z13")
+            || pid.component_str(0, 1) != Some("25010")
+            || reference.tag != "RFF"
+            || reference.component_str(0, 0) != Some("TN")
+        {
+            return None;
+        }
+        let mut periods = Vec::new();
+        let mut remarks = std::collections::BTreeSet::new();
+        let mut need_remarks = std::collections::BTreeSet::new();
+        for segment in status {
+            match (segment.tag.as_ref(), segment.component_str(0, 0)) {
+                ("FTX", Some("ACB")) => {
+                    let period = segment.component_str(2, 0)?.parse::<u32>().ok()?;
+                    if !remarks.insert(period) || segment.component_str(3, 0)?.trim().is_empty() {
+                        return None;
+                    }
+                }
+                ("STS", Some("E01")) if segment.component_str(2, 1) == Some("E_0218") => {
+                    let code = segment.component_str(2, 0)?;
+                    let period = segment.component_str(2, 3)?.parse::<u32>().ok()?;
+                    if code.trim().is_empty() || period == 0 {
+                        return None;
+                    }
+                    if code == "A99" {
+                        need_remarks.insert(period);
+                    }
+                    periods.push((code, period));
+                }
+                _ => return None,
+            }
+        }
+        let original = reference.component_str(0, 1)?;
+        (!original.trim().is_empty() && !periods.is_empty() && remarks == need_remarks)
+            .then_some(FormulaAnswer { original, periods })
     }
 
     /// DTM — message-level date/time segments.

@@ -78,6 +78,7 @@ pub struct Productd;
 impl Daemon for Productd {
     type Config = config::ProductdConfig;
     const NAME: &'static str = "productd";
+    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     async fn migrate(_cfg: &Self::Config, pool: &sqlx::PgPool) -> anyhow::Result<()> {
         sqlx::migrate!("./migrations")
@@ -188,9 +189,7 @@ impl Daemon for Productd {
             .merge(mcp_server::router(mcp_state, ctx.shutdown.clone()))
             // ── Readiness and operator posture: GET /admin/einrichtung (Cedar
             // `read-config`) and GET /api/v1/policy (Cedar `read-policy`) ──────
-            .merge(mako_service::einrichtung::router(Arc::clone(
-                &ctx.einrichtung,
-            )))
+            .merge(mako_service::setup::router(Arc::clone(&ctx.einrichtung)))
             .merge(api)
             .merge(mako_service::openapi::serve(doc))
             .layer(Extension(mako_service::oidc::ExpectedTenant(

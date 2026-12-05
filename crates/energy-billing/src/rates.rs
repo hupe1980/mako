@@ -8,8 +8,6 @@ use rust_decimal::Decimal;
 use rust_decimal::dec;
 use serde::{Deserialize, Serialize};
 
-pub use grid_billing::{RoundMoney, round_money};
-
 // ── BEHG CO₂ price table ──────────────────────────────────────────────────────
 
 /// BEHG CO₂ price in EUR/t by calendar year.

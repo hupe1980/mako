@@ -155,6 +155,12 @@ describe("antwortTeile", () => {
 });
 
 describe("faktKoerper", () => {
+  it("preserves the reviewed QUOTES text for the decision that requests it", () => {
+    const offer = "UNH+1+QUOTES:D:10A:UN:1.3c'\nRFF+AAV:RFQ-1'\nUNT+3+1'\n";
+    const fact = { feld: "nachricht", bezeichnung: "QUOTES", werte: [] };
+    expect(faktKoerper([fact], { nachricht: offer })).toEqual({ nachricht: offer });
+    expect(faktKoerper([], { nachricht: offer })).toEqual({});
+  });
   it("reads a master-data file only for the decision that requests it", () => {
     const file = '{"bloecke":[{"seq":"Z18","segmente":[]}]}';
     const fact = { feld: "stammdaten", bezeichnung: "", werte: [] };

@@ -1,0 +1,48 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "process_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "pid": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "sender_mp_id": {
+      "type": "string"
+    },
+    "outcome": {
+      "type": "string"
+    },
+    "pay_by": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date"
+    },
+    "findings_count": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "dispatched": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "process_id",
+    "pid",
+    "sender_mp_id",
+    "outcome",
+    "pay_by",
+    "findings_count",
+    "dispatched"
+  ],
+  "title": "Receipt",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.invoic.receipt.disputed.json"
+}

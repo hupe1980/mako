@@ -65,7 +65,6 @@ fn send_nomination_of(
                 kwh_pro_h,
             }],
         }],
-        corrects: None,
     }
 }
 
@@ -77,7 +76,14 @@ fn receive_nomres_of(
     acceptance: NomresAcceptance,
     confirmed_kwh: Option<Decimal>,
 ) -> NominationCommand {
+    let NominationCommand::SendNomination { positions, .. } = send_nomination(70_030) else {
+        unreachable!()
+    };
     NominationCommand::ReceiveNomres {
+        pruefidentifikator: 70_036,
+        sender: "11XFNB-RECVTESTT".into(),
+        receiver: "11XBKV-SENDTESTU".into(),
+        positions,
         nomres_ref: MessageRef::new("NOMRES-2025-001"),
         acceptance,
         gas_day: mako_gabi_gas::GasDay::parse("2025-01-15").unwrap(),
@@ -87,7 +93,14 @@ fn receive_nomres_of(
 }
 
 fn receive_nomres_rejected(reason: &str) -> NominationCommand {
+    let NominationCommand::SendNomination { positions, .. } = send_nomination(70_030) else {
+        unreachable!()
+    };
     NominationCommand::ReceiveNomres {
+        pruefidentifikator: 70_036,
+        sender: "11XFNB-RECVTESTT".into(),
+        receiver: "11XBKV-SENDTESTU".into(),
+        positions,
         nomres_ref: MessageRef::new("NOMRES-2025-001"),
         acceptance: NomresAcceptance::Rejected,
         gas_day: mako_gabi_gas::GasDay::parse("2025-01-15").unwrap(),
@@ -195,7 +208,16 @@ async fn nomination_to_mgv_accepted_happy_path() {
         .await
         .unwrap();
     proc.run(
-        receive_nomres(NomresAcceptance::Accepted),
+        {
+            let mut cmd = receive_nomres(NomresAcceptance::Accepted);
+            if let NominationCommand::ReceiveNomres {
+                pruefidentifikator, ..
+            } = &mut cmd
+            {
+                *pruefidentifikator = 70_038;
+            }
+            cmd
+        },
         RunOptions::system(),
     )
     .await
@@ -477,6 +499,7 @@ fn position(richtung: &str, kwh_pro_h: i64) -> mako_gabi_gas::NominationPosition
 
 fn receive_nomint(pruefidentifikator: u32) -> NominationCommand {
     NominationCommand::ReceiveNomint {
+        forwarded: None,
         pruefidentifikator,
         sender_eic: "11XBKV-SENDTESTU".to_owned(),
         receiver_eic: "11XFNB-RECVTESTT".to_owned(),

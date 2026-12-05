@@ -41,9 +41,10 @@ pp. 61–65, steps 120/600; MaBiS ch. 10.3.1–2, pp. 122–123).
 | `lf` | Lieferant | `E_0609`/`E_3002`, `E_0624`/`E_3020`, `E_0614`/`E_3001`, `E_0615`/`E_3008`; Strom `E_0603`–`E_0606` |
 | `msb` | MSB and NB | `E_0200`–`E_0203`, Ersteinbau `E_0233`, Änderung der Technik `E_0249`/`E_0250`, `E_0278`/`E_0279`, `E_0281`, `E_0283`, `E_0286` |
 | `esa` | MSB (Bestellung) | Wertebestellung `E_0252`, `E_0254`, `E_0256`, `E_0257` |
+| `codes` (individual MMM) | LF | `E_0801`, wire codelist `GS_002` for 31005/31006 in Strom and Gas (EBD 4.3 ch. 11.2.1, pp. 697–700) |
 | `rechnung` (ungated) | ESA, LF and NB | one invoice walk: `E_0264`–`E_0267` (ESA), `E_0270`–`E_0277` (Preisblatt B ↔ LF / NB) |
 | `emob` | NB (VNB) and LF | NZR-EMob / Modell 2, `E_0510`–`E_0513` |
-| `mabis` | NB, LF and BKV | the 32 MaBiS and Redispatch-Ausfallarbeit trees in `mabis::codes::MABIS_TREES` |
+| `mabis` | NB, LF and BKV | MaBiS decisions and the NB/BTR Redispatch wire codes in `mabis::codes::MABIS_TREES` |
 
 Rules the crate keeps:
 
@@ -58,6 +59,12 @@ Rules the crate keeps:
   also answer `Vertagen`.
 - These codes travel in `SG4 STS+E01` (UTILMD) or `AJT` (REMADV, ORDRSP); they
   are not ERC codes.
+
+`cargo xtask validate-ebd-codes` checks the compiled answer catalogues against
+the mirrored BDEW decision tables, including the Gas registration and
+Ersatzversorgung refusals in EBD 4.3 ch. 13.6.4 and 13.7.1, pp. 725–730.
+
+For a configuration request (35004), look up a 21033 refusal in `E_0524` for the NB or `E_0531` for the LF. A priced 15004 is the positive answer (EBD 4.3 chapters 6.29.1 and 6.30.1, pp. 321–322 and 330–331).
 
 ## Features
 

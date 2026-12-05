@@ -622,6 +622,47 @@ fn the_antwort_auf_berechnungsformel_validates() {
     );
 }
 
+/// UTILTS AHB 1.1 ch. 5, p. 10 [2005] requires a remark for each A99 period in its own SG5.
+#[cfg(feature = "utilts")]
+#[test]
+fn the_formula_remark_is_owed_by_the_period_that_reports_other() {
+    use edi_energy::builders::{UtiltsBuilder, UtiltsVorgang};
+    for (second_code, valid) in [("A12", true), ("A99", false)] {
+        let wire = UtiltsBuilder::new(edi_energy::Release::new("1.1e"))
+            .sender("9900259000002")
+            .receiver("9900259000001")
+            .document_date("202610150800")
+            .add_vorgang(
+                UtiltsVorgang::new("FIRST", 25010)
+                    .antwort("A99", 1)
+                    .antwort_freitext("Die Messlokation fehlt.")
+                    .ref_transaction("FORMULA1"),
+            )
+            .add_vorgang(
+                UtiltsVorgang::new("SECOND", 25010)
+                    .antwort(second_code, 1)
+                    .ref_transaction("FORMULA2"),
+            )
+            .serialize()
+            .unwrap();
+        let msg = Platform::with_all_profiles().parse(&wire).unwrap();
+        let report = msg.validate_on_date(conformance_reference_date()).unwrap();
+        assert_eq!(
+            report.is_valid(),
+            valid,
+            "{second_code}: {:?}",
+            report.errors()
+        );
+        assert_eq!(
+            report
+                .errors()
+                .iter()
+                .any(|e| e.rule_id() == Some("AHB-25010-00018-FTX-MISSING")),
+            !valid
+        );
+    }
+}
+
 /// The NB's Änderung der Lokationsbündelstruktur to the MSB (UTILMD 55173):
 /// every object as an `SG5 LOC` of the Verwendungszeitraum, the structure in
 /// `SG8 SEQ+Z78 RFF+Z31`, and one `SEQ+Z58` per object with its `RFF+Z33`

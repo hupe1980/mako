@@ -758,12 +758,12 @@ fn what_the_customer_saw_is_checked_at_its_precision() {
         .wert
         .parse()
         .unwrap();
-    use grid_billing::RoundMoney as _;
-    let gezeigt = gesamt.round_kfm(2);
+    use billing::Rounding::HalfAwayFromZero;
+    let gezeigt = HalfAwayFromZero.round(gesamt, 2);
     let gleich = Angezeigt {
         arbeitspreis_brutto_ct_kwh: Some(gezeigt),
         grundpreis_brutto_eur_jahr: None,
-        jahreskosten_brutto_eur: Some(a.jahreskosten_brutto_eur.round_kfm(2)),
+        jahreskosten_brutto_eur: Some(HalfAwayFromZero.round(a.jahreskosten_brutto_eur, 2)),
     };
     assert!(abweichungen(&a, &gleich).is_empty());
     let daneben = Angezeigt {

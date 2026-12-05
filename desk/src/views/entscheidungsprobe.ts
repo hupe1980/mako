@@ -41,6 +41,17 @@ export function useEntscheidungsprobe(
   });
 }
 
+/** Render the exact body processd prepared under the active role. */
+export function useMarketPreview(p: Entscheidungsprobe | undefined, enabled = true) {
+  const { rolle } = useRolle();
+  return useQuery({
+    queryKey: [rolle, "makod", "probe", p?.marktrolle, p?.command, p?.body_sha256],
+    queryFn: () => proben(p?.command ?? "", p?.payload ?? {}, p?.marktrolle ?? undefined),
+    enabled: enabled && p?.urteil === "besteht" && Boolean(p.command && p.body_sha256),
+    retry: false,
+  });
+}
+
 /**
  * Whether what taking in `vorschlag` would send can be rendered by the
  * services: processd rehearses the proposed decision and makod renders its
@@ -77,16 +88,11 @@ export function useDarstellbar(
     enabled: Boolean(allowed),
   });
   const p = probe.data;
-  const nachricht = useQuery({
-    queryKey: [rolle, "makod", "probe", p?.command, p?.body_sha256],
-    queryFn: () => proben(p?.command ?? "", p?.payload ?? {}, p?.marktrolle ?? undefined),
-    enabled: Boolean(allowed) && p?.urteil === "besteht" && Boolean(p.command),
-    retry: false,
-  });
+  const nachricht = useMarketPreview(p, Boolean(allowed));
   if (!allowed) return "nein";
   if (probe.isError || p?.urteil === "abgelehnt") return "nein";
   if (p?.urteil === "ohne_nachricht") return "ja";
   if (nachricht.isError) return "nein";
-  if (nachricht.data) return "ja";
+  if (nachricht.data) return nachricht.data.urteil === "besteht" ? "ja" : "nein";
   return "offen";
 }

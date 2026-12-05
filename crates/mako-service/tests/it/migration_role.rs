@@ -39,6 +39,7 @@ struct Probe;
 impl Daemon for Probe {
     type Config = Cfg;
     const NAME: &'static str = "migration-probe";
+    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     async fn migrate(_cfg: &Cfg, pool: &sqlx::PgPool) -> anyhow::Result<()> {
         sqlx::query("CREATE TABLE IF NOT EXISTS probe (id INT)")

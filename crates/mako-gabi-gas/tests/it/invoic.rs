@@ -70,10 +70,7 @@ fn gabi_gas_is_a_payer_only_family() {
             !mako_gabi_gas::GaBiGasInvoic::SENDS_INVOIC,
             "nothing in this platform issues a GaBi Gas invoice"
         );
-        assert!(
-            mako_gabi_gas::GaBiGasInvoic::ANSWERS_COMDIS,
-            "COMDIS 29001 is inbound for a payer — the invoicer refusing our REMADV"
-        );
+        assert!(mako_gabi_gas::GaBiGasInvoic::CORRECTNESS_INVOICE_PIDS.is_empty());
     }
 }
 

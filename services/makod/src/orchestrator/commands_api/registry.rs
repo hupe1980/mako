@@ -488,6 +488,25 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
         workflow: Some("gpke-datenabruf"),
         dispatch: cmd_gpke_datenabruf_anfordern,
     },
+    CommandDescriptor {
+        name: mako_markt::commands::GPKE_READING_COMPLAINT,
+        permitted_roles: &[
+            Marktrolle::Lf,
+            Marktrolle::Nb,
+            Marktrolle::Uenb,
+            Marktrolle::Msb,
+        ],
+        primary_pid: pid(17113),
+        workflow: Some("gpke-datenabruf"),
+        dispatch: cmd_reading_complaint,
+    },
+    CommandDescriptor {
+        name: mako_markt::commands::GPKE_CONFIGURATION_ORDER,
+        permitted_roles: &[Marktrolle::Lf, Marktrolle::Nb, Marktrolle::Msb],
+        primary_pid: pid(17120),
+        workflow: Some("gpke-konfiguration-aenderung"),
+        dispatch: cmd_configuration_order,
+    },
     // The recipient's answer to a GPKE Teil 3 ORDERS (ORDRSP AHB 1.1b Kap.
     // 4.4–4.7): the MSB's, and the NB's 19121 / 19124 to a LF.
     CommandDescriptor {
@@ -542,6 +561,13 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
         primary_pid: pid(19101),
         workflow: Some("gpke-geschaeftsdatenanfrage"),
         dispatch: cmd_gpke_geschaeftsdatenanfrage_ablehnen,
+    },
+    CommandDescriptor {
+        name: "gpke.quality.issue",
+        permitted_roles: &[Marktrolle::Nb, Marktrolle::Msb],
+        primary_pid: None,
+        workflow: None,
+        dispatch: cmd_issue_quality_original,
     },
     // ── GPKE Änderung der Lokationsbündelstruktur (UTILMD 55173 / 55175) ─────
     // GPKE Teil 4 Kap. 1.4.2: the NB sends its own change to the MSB (55173)
@@ -814,6 +840,20 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
         dispatch: cmd_geli_eog_ablehnen,
     },
     CommandDescriptor {
+        name: "geli.decommission.notify",
+        permitted_roles: &[Marktrolle::Gnb],
+        primary_pid: pid(44007),
+        workflow: Some("geli-gas-supplier-change"),
+        dispatch: cmd_gas_decommission,
+    },
+    CommandDescriptor {
+        name: "geli.master-data.inquire",
+        permitted_roles: &[Marktrolle::Lfg, Marktrolle::Gnb, Marktrolle::Msb],
+        primary_pid: pid(44139),
+        workflow: Some("geli-gas-stammdatenaenderung"),
+        dispatch: cmd_gas_master_data_inquiry,
+    },
+    CommandDescriptor {
         // Antwort auf Anfrage zur Stammdatenänderung (UTILMD AHB Gas 1.2 Kap.
         // 5.12): the GNB's 44142 / 44157 / 44181 / 44182 from marktd's record on
         // the Änderungsdatum, the LF's 44138 / 44151 / 44152 from its own facts.
@@ -846,31 +886,25 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
         workflow: Some("geli-gas-stammdatenaenderung"),
         dispatch: cmd_geli_stammdaten_aenderung_senden,
     },
-    // ── GeLi Gas LF Stornierung (ERP-initiated, LF sends 44022 to GNB) ────────
-    // LFN/LFA initiates a supply-change cancellation; ERP supplies `malo_id`
-    // and optional `bgm_qualifier` (E01=Kündigung, E02=Rücktritt, E35=Sperrung).
+    // The LF cancels its original request at the original recipient.
     CommandDescriptor {
         name: "geli.stornierung.initiieren",
         permitted_roles: &[Marktrolle::Lfg],
         primary_pid: pid(44022),
-        workflow: Some("geli-gas-stornierung-lf"),
+        workflow: Some("geli-gas-lf-anmeldung"),
         dispatch: cmd_geli_gas_stornierung_initiieren,
     },
-    // ── GeLi Gas Stornierung, GNB side (inbound 44022 → UTILMD 44023/44024) ──
-    // The GNB answers „zurück an den Absender" with a UTILMD of its own
-    // (UTILMD AHB Gas 1.2 Kap. 5.2): 44023 with `E15` (`G_0004`), 44024 with a
-    // `G_0003` code. The process is keyed on the 44022's `IDE+24`
-    // Vorgangsnummer, which the payload names as `vorgang_id`.
+    // The recipient addresses the 44022 by requester MP-ID and its IDE+24.
     CommandDescriptor {
         name: "geli.stornierung.bestaetigen",
-        permitted_roles: &[Marktrolle::Gnb],
+        permitted_roles: &[Marktrolle::Gnb, Marktrolle::Lfg],
         primary_pid: pid(44023),
         workflow: Some("geli-gas-stornierung"),
         dispatch: cmd_geli_stornierung_bestaetigen,
     },
     CommandDescriptor {
         name: "geli.stornierung.ablehnen",
-        permitted_roles: &[Marktrolle::Gnb],
+        permitted_roles: &[Marktrolle::Gnb, Marktrolle::Lfg],
         primary_pid: pid(44024),
         workflow: Some("geli-gas-stornierung"),
         dispatch: cmd_geli_stornierung_ablehnen,
@@ -879,6 +913,27 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
     // LF sends ORDERS 17103 outbound to NB/MSB requesting Gas quality data.
     // Spawns a GeliGasDatenabrufWorkflow that tracks the GNB's answer window
     // (GeLi Gas 3.0 Kap. 4.2, `antwort::brennwert_zustandszahl_due`).
+    CommandDescriptor {
+        name: "geli.metering-point.request",
+        permitted_roles: &[Marktrolle::Msb],
+        primary_pid: pid(17104),
+        workflow: Some("geli-gas-datenabruf"),
+        dispatch: cmd_gas_metering_point,
+    },
+    CommandDescriptor {
+        name: "gpke.readings.request",
+        permitted_roles: &[Marktrolle::Lf],
+        primary_pid: pid(17102),
+        workflow: Some("gpke-datenabruf"),
+        dispatch: cmd_electricity_readings_request,
+    },
+    CommandDescriptor {
+        name: "geli.readings.request",
+        permitted_roles: &[Marktrolle::Lfg],
+        primary_pid: pid(17102),
+        workflow: Some("geli-gas-mscons"),
+        dispatch: cmd_gas_readings_request,
+    },
     CommandDescriptor {
         name: "geli.datenabruf.anfragen",
         permitted_roles: &[Marktrolle::Lfg],
@@ -1038,7 +1093,7 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
     CommandDescriptor {
         name: "wim.wertebestellung.anfrage-ablehnen",
         permitted_roles: &[Marktrolle::Msb],
-        primary_pid: Some(mako_wim::wertebestellung::ANGEBOT_PID),
+        primary_pid: Some(mako_wim::wertebestellung::ANFRAGE_ABLEHNUNG_PID),
         workflow: Some("wim-wertebestellung"),
         dispatch: cmd_wim_wertebestellung_anfrage_ablehnen,
     },
@@ -1207,7 +1262,7 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
     },
     CommandDescriptor {
         name: "wim.weiterverpflichtung.beantworten",
-        permitted_roles: &[Marktrolle::Msb],
+        permitted_roles: &[Marktrolle::Msb, Marktrolle::Amsb],
         primary_pid: pid(19003),
         workflow: Some("wim-weiterverpflichtung"),
         dispatch: cmd_wim_weiterverpflichtung_beantworten,
@@ -1219,6 +1274,20 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
     // depends on the Messtechnik at the Messlokation (WiM Teil 2 Kap. 1.2
     // Nr. 2/7) — which only the MSB's own device registry knows, so the caller
     // supplies it.
+    CommandDescriptor {
+        name: "wim.stoerung.informieren",
+        permitted_roles: &[Marktrolle::Msb],
+        primary_pid: None,
+        workflow: Some("wim-insrpt"),
+        dispatch: cmd_inspection_notice,
+    },
+    CommandDescriptor {
+        name: "wim.stoerung.melden",
+        permitted_roles: &[Marktrolle::Lf, Marktrolle::Nb, Marktrolle::Msb],
+        primary_pid: pid(23001),
+        workflow: Some("wim-insrpt"),
+        dispatch: cmd_inspection_open,
+    },
     CommandDescriptor {
         name: "wim.stoerung.bestaetigen",
         permitted_roles: &[Marktrolle::Msb],
@@ -1241,8 +1310,6 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
         dispatch: cmd_wim_stoerung_ergebnis_melden,
     },
     // ── WiM Preisanfrage (REQOTE 35001/35002/35004/35005 → QUOTES 15001/15002/15004/15005) ────────────
-    // aMSB answers an inbound REQOTE with the QUOTES Angebot. `processd`
-    // auto-dispatches this when a current PreisblattMessung exists.
     CommandDescriptor {
         name: "wim.billing-offer.elect",
         permitted_roles: &[Marktrolle::Msb],
@@ -1262,11 +1329,15 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
         permitted_roles: &[Marktrolle::Msb],
         primary_pid: pid(15001),
         workflow: Some("wim-preisanfrage"),
-        dispatch: cmd_wim_preisanfrage_angebot_senden,
+        dispatch: |s, p| Box::pin(dispatch_price_reply(s, p, edi_energy::MessageType::Quotes)),
     },
-    // The requester's side: MSBN (35001), LF (35002), NB or LF (35004/35005)
-    // sends the REQOTE and the MSB's QUOTES resumes the process by the
-    // location the REQOTE carried (REQOTE AHB 1.2 Kap. 4).
+    CommandDescriptor {
+        name: mako_markt::commands::WIM_PREISANFRAGE_ANFRAGE_ABLEHNEN,
+        permitted_roles: &[Marktrolle::Msb],
+        primary_pid: pid(21033),
+        workflow: Some("wim-preisanfrage"),
+        dispatch: |s, p| Box::pin(dispatch_price_reply(s, p, edi_energy::MessageType::Iftsta)),
+    },
     CommandDescriptor {
         name: "wim.preisanfrage.anfragen",
         permitted_roles: &[
@@ -1505,12 +1576,19 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
         workflow: Some("gabi-gas-invoic"),
         dispatch: cmd_gabi_gas_rechnung_ablehnen,
     },
+    CommandDescriptor {
+        name: "gabi.allokationsliste.abonnieren",
+        permitted_roles: &[Marktrolle::Lfg],
+        primary_pid: pid(17110),
+        workflow: Some(mako_gpke::allokationsliste::WORKFLOW_NAME),
+        dispatch: cmd_gabi_allokationsliste_abonnieren,
+    },
     // GNB side of the Abonnement der Allokationsliste Gas: the Ablehnung of a
     // received ORDERS 17110 Start Abo on ORDRSP 19110 out of `E_0803` /
     // `G_0001` (ORDRSP AHB 1.1b Kap. 4.2; EBD 4.3 Kap. 11.1.1).
     CommandDescriptor {
         name: mako_markt::commands::GABI_ALLOKATIONSLISTE_ABLEHNEN,
-        permitted_roles: &[Marktrolle::Nb],
+        permitted_roles: &[Marktrolle::Gnb],
         primary_pid: pid(19110),
         workflow: Some("gabi-gas-mmma"),
         dispatch: cmd_gabi_allokationsliste_ablehnen,
@@ -1553,8 +1631,8 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
     },
     CommandDescriptor {
         name: "mabis.abrechnung.daten-einreichen",
-        permitted_roles: &[Marktrolle::Bkv],
-        primary_pid: pid(13003),
+        permitted_roles: &[Marktrolle::Lf, Marktrolle::Nb, Marktrolle::Bkv],
+        primary_pid: None,
         workflow: Some("mabis-billing"),
         dispatch: cmd_mabis_abrechnung_daten_einreichen,
     },
@@ -1562,7 +1640,7 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
         name: "mabis.summenzeitreihe.uebermitteln",
         permitted_roles: &[Marktrolle::Nb, Marktrolle::Uenb],
         primary_pid: pid(13003),
-        workflow: None,
+        workflow: Some("mabis-billing"),
         dispatch: cmd_mabis_summenzeitreihe_uebermitteln,
     },
     CommandDescriptor {
@@ -1572,6 +1650,39 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
         workflow: Some("mabis-billing"),
         dispatch: cmd_mabis_abrechnung_begleichen,
     },
+    CommandDescriptor {
+        name: "mabis.profile.issue",
+        permitted_roles: &[Marktrolle::Nb],
+        primary_pid: pid(13010),
+        workflow: Some("mabis-profile"),
+        dispatch: cmd_mabis_profile_issue,
+    },
+    CommandDescriptor {
+        name: "mabis.zp.request",
+        permitted_roles: &[Marktrolle::Nb, Marktrolle::Uenb],
+        primary_pid: pid(55062),
+        workflow: Some("mabis-zp-lifecycle"),
+        dispatch: cmd_mabis_zp_request,
+    },
+    CommandDescriptor {
+        name: "mabis.list.order",
+        permitted_roles: &[
+            Marktrolle::Lf,
+            Marktrolle::Nb,
+            Marktrolle::Bkv,
+            Marktrolle::Uenb,
+        ],
+        primary_pid: None,
+        workflow: Some("mabis-anforderung"),
+        dispatch: cmd_mabis_list_order,
+    },
+    CommandDescriptor {
+        name: "mabis.aggregation.order",
+        permitted_roles: &[Marktrolle::Bkv],
+        primary_pid: pid(17207),
+        workflow: Some("mabis-anforderung"),
+        dispatch: cmd_mabis_aggregation_order,
+    },
     // ── MaBiS Clearingverfahren — the two reply legs of a Clearingliste ───────
     //
     // Both answer the same Prüfidentifikator; the cluster is what differs, and
@@ -1579,60 +1690,24 @@ pub(crate) static COMMAND_REGISTRY: &[CommandDescriptor] = &[
     // from the caller's choice of command.
     CommandDescriptor {
         name: "mabis.liste.korrigieren",
-        permitted_roles: &[Marktrolle::Lfn, Marktrolle::Nb, Marktrolle::Uenb],
+        permitted_roles: &[Marktrolle::Lf, Marktrolle::Nb],
         primary_pid: None,
         workflow: Some("mabis-listenabgleich"),
         dispatch: cmd_mabis_liste_korrigieren,
     },
     CommandDescriptor {
         name: "mabis.liste.ablehnen",
-        permitted_roles: &[Marktrolle::Lfn, Marktrolle::Nb, Marktrolle::Uenb],
+        permitted_roles: &[Marktrolle::Lf, Marktrolle::Nb],
         primary_pid: None,
         workflow: Some("mabis-listenabgleich"),
         dispatch: cmd_mabis_liste_ablehnen,
     },
-    // The NB distributes the Lieferantenclearingliste / LF-AACL itself; the
-    // LF's Korrekturliste 55066 / 55202 resumes the process by Listennummer.
     CommandDescriptor {
         name: "mabis.liste.senden",
-        permitted_roles: &[Marktrolle::Nb],
+        permitted_roles: &[Marktrolle::Nb, Marktrolle::Uenb],
         primary_pid: None,
         workflow: Some("mabis-listenabgleich"),
         dispatch: cmd_mabis_liste_senden,
-    },
-    // ── IFTSTA status messages (REST replay / manual override) ────────────────
-    CommandDescriptor {
-        name: "gpke.vollzugsmeldung.empfangen",
-        permitted_roles: &[Marktrolle::Nb, Marktrolle::Lfn, Marktrolle::Lfa],
-        primary_pid: None,
-        workflow: Some("gpke-supplier-change"),
-        dispatch: cmd_gpke_vollzugsmeldung_empfangen,
-    },
-    CommandDescriptor {
-        name: "wim.iftsta.empfangen",
-        permitted_roles: &[Marktrolle::Nb, Marktrolle::Msb],
-        primary_pid: None,
-        workflow: Some("wim-device-change"),
-        dispatch: cmd_wim_iftsta_empfangen,
-    },
-    CommandDescriptor {
-        name: "mabis.iftsta.empfangen",
-        permitted_roles: &[
-            Marktrolle::Bkv,
-            Marktrolle::Nb,
-            Marktrolle::Uenb,
-            Marktrolle::Biko,
-        ],
-        primary_pid: None,
-        workflow: Some("mabis-billing"),
-        dispatch: cmd_mabis_iftsta_empfangen,
-    },
-    CommandDescriptor {
-        name: "mabis.datenstatus.empfangen",
-        permitted_roles: &[Marktrolle::Bkv, Marktrolle::Nb, Marktrolle::Biko],
-        primary_pid: None,
-        workflow: Some("mabis-billing"),
-        dispatch: cmd_mabis_datenstatus_empfangen,
     },
 ];
 
@@ -1664,7 +1739,11 @@ pub fn validate_command(
     // An asserted code that is not a known Marktrolle can never be in the
     // permitted set. For single-role commands the assertion is ignored anyway;
     // for multi-role commands it is a RoleNotPermitted — same as before typing.
-    let asserted_role = match asserted.map(Marktrolle::from_code) {
+    let command_role = |s: &str| match s {
+        "UNB" | "UENB" => Some(Marktrolle::Uenb),
+        _ => Marktrolle::from_code(s),
+    };
+    let asserted_role = match asserted.map(command_role) {
         None => None,
         Some(Some(r)) => Some(r),
         Some(None) => {
@@ -1678,10 +1757,8 @@ pub fn validate_command(
 
     // Unknown configured strings are dropped: they could never have matched a
     // permitted BDEW code before typing either.
-    let configured_roles: DeploymentRoles = configured
-        .iter()
-        .filter_map(|s| Marktrolle::from_code(s))
-        .collect();
+    let configured_roles: DeploymentRoles =
+        configured.iter().filter_map(|s| command_role(s)).collect();
 
     resolve_role(permitted, asserted_role, &configured_roles)
         .map(|role| role.as_code().to_owned())

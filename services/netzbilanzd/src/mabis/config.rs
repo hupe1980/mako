@@ -85,7 +85,7 @@ impl MabisConfig {
     ///   means the BIKO would accept either.
     #[must_use]
     pub fn validate(&self) -> Vec<mako_service::Befund> {
-        use mako_service::befund::{Befund, Bereich};
+        use mako_service::findings::{Befund, Bereich};
         let mut out = Vec::new();
         if let Err(e) = self.submission_target.ensure_supported() {
             out.push(Befund::aus_fehler("mabis.submission_target", e));

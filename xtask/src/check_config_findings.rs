@@ -229,12 +229,12 @@ fn checks(code: &str) -> Vec<(String, usize, String)> {
         let sig: String = code[at..sig_end].split_whitespace().collect();
         let collects = sig.contains("->Vec<Befund>")
             || sig.contains("->Vec<mako_service::Befund>")
-            || sig.contains("->Vec<mako_service::befund::Befund>")
-            || sig.contains("->Vec<crate::befund::Befund>")
+            || sig.contains("->Vec<mako_service::findings::Befund>")
+            || sig.contains("->Vec<crate::findings::Befund>")
             || sig.contains("&mutVec<Befund>")
-            || sig.contains("&mutVec<mako_service::befund::Befund>")
+            || sig.contains("&mutVec<mako_service::findings::Befund>")
             || sig.contains("&mutVec<mako_service::Befund>")
-            || sig.contains("&mutVec<crate::befund::Befund>");
+            || sig.contains("&mutVec<crate::findings::Befund>");
         if !collects {
             continue;
         }
@@ -346,7 +346,7 @@ impl mako_service::Daemon for X {
     #[test]
     fn a_collecting_helper_that_refuses_is_refused() {
         let src = "fn rows(r: &[u8], out: &mut Vec<Befund>) {\n    anyhow::ensure!(r.is_empty(), \"x\");\n}\n\
-                   fn other() -> Vec<mako_service::befund::Befund> { vec![anyhow::anyhow!(\"y\")] }\n";
+                   fn other() -> Vec<mako_service::findings::Befund> { vec![anyhow::anyhow!(\"y\")] }\n";
         let (out, n) = findings("x.rs", src);
         assert_eq!(n, 2);
         assert_eq!(out.len(), 2, "{out:?}");

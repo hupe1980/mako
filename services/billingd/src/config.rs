@@ -1,6 +1,6 @@
 //! Configuration for `billingd`.
 
-use mako_service::befund::Befund;
+use mako_service::findings::Befund;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 
@@ -1447,7 +1447,7 @@ mod straddle_tests {
 #[cfg(test)]
 mod dated_rate_tests {
     use super::*;
-    use mako_service::befund::als_ergebnis;
+    use mako_service::findings::als_ergebnis;
     use rust_decimal::dec;
     use time::macros::date;
 
@@ -1816,7 +1816,7 @@ mod dated_rate_tests {
 #[cfg(test)]
 mod seller_identity_tests {
     use super::*;
-    use mako_service::befund::als_ergebnis;
+    use mako_service::findings::als_ergebnis;
 
     /// Build a config from JSON, optionally naming each tax identifier.
     fn cfg(vat_id: Option<&str>, tax_number: Option<&str>) -> BillingdConfig {

@@ -59,13 +59,13 @@
 /// Emitted by `makod` toward the ERP adapter / event bus; consumed by
 /// `processd`, `edmd`, `invoicd`, `marktd`, `vertragd` and `agentd`.
 pub mod mako {
-    /// A MaKo market process was started (first outbound message built).
+    /// A market workflow opened for the indicated PID.
     pub const PROCESS_INITIATED: &str = "de.mako.engine.process.initiated";
     /// The partner receipt or the hosted recipient’s commit establishes delivery.
     pub const PROCESS_DELIVERED: &str = "de.mako.engine.process.delivered";
     /// The counterparty answered and the process still has work to complete.
     pub const PROCESS_ANSWERED: &str = "de.mako.engine.process.answered";
-    /// Happy path finished — the process reached its terminal success state.
+    /// A market workflow ended. The payload carries its outcome.
     pub const PROCESS_COMPLETED: &str = "de.mako.engine.process.completed";
     /// Unrecoverable failure — the process was cancelled/failed.
     pub const PROCESS_FAILED: &str = "de.mako.engine.process.failed";
@@ -428,6 +428,8 @@ pub mod tarif {
 pub mod vertrag {
     /// A party’s personal data was erased.
     pub const PARTY_ERASED: &str = "de.mako.contract.party-erased";
+    /// Item outcomes for a creditor's suspension or resume order.
+    pub const SUSPENSION_ORDER_CHANGED: &str = "de.mako.contract.suspension-order.changed";
     /// A supply contract is created outside an order.
     pub const ERSTELLT: &str = "de.mako.vertrag.erstellt";
     /// All components NB-confirmed — billing may start.
@@ -829,6 +831,7 @@ catalog! {
     vertrag::AUTOERNEUERUNG_ANKUENDIGUNG => Personal,
     vertrag::ABLAUF_ANKUENDIGUNG => Personal,
     vertrag::PARTY_ERASED => Personal,
+    vertrag::SUSPENSION_ORDER_CHANGED => Personal,
     vertrag::BESTELLUNG_EINGEGANGEN => Personal,
     vertrag::BESTELLUNG_ANGENOMMEN => Personal,
     vertrag::BESTELLUNG_ABGELEHNT => Personal,

@@ -1,0 +1,65 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "malo_id": {
+      "type": "string"
+    },
+    "lf_mp_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "mandate_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "mandatsref": {
+      "type": "string"
+    },
+    "end_to_end_id": {
+      "type": "string"
+    },
+    "payment_info_id": {
+      "type": "string"
+    },
+    "amount_ct": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "collection_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "reason_code": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "additional_info": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "malo_id",
+    "lf_mp_id",
+    "mandate_id",
+    "mandatsref",
+    "end_to_end_id",
+    "payment_info_id",
+    "amount_ct",
+    "collection_date",
+    "reason_code",
+    "additional_info"
+  ],
+  "title": "CollectionRejected",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.accounting.sepa.collection-rejected.json"
+}

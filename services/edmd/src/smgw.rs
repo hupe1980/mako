@@ -613,22 +613,22 @@ pub async fn run_cls_compliance_sweep(
 
             // ── 3. Emit de.mako.messwert.cls.compliance-issue CloudEvent ───────────────
             {
-                let ce = mako_service::CloudEvent::new(
+                let ce = mako_service::CloudEvent::typed(
                     mako_service::source("edmd", tenant),
-                    mako_events::messwert::CLS_COMPLIANCE_ISSUE,
                     issue.malo_id.clone(),
-                    serde_json::json!({
-                        "malo_id":       issue.malo_id,
-                        "device_id":     issue.device_id,
-                        "issue_type":    issue.issue_type.db_str(),
-                        "severity":      issue.severity,
-                        "cert_serial":   issue.cert_serial,
-                        "cert_type":     issue.cert_type,
-                        "days_to_expiry": issue.days_to_expiry,
-                        "channel_id":    issue.channel_id,
-                        "description":   issue.description,
-                    }),
+                    &crate::events::ClsIssue {
+                        malo_id: issue.malo_id.to_string(),
+                        device_id: issue.device_id.to_string(),
+                        issue_type: (issue.issue_type.db_str()).to_string(),
+                        severity: issue.severity.to_string(),
+                        cert_serial: issue.cert_serial.clone(),
+                        cert_type: issue.cert_type.clone(),
+                        days_to_expiry: issue.days_to_expiry,
+                        channel_id: issue.channel_id.clone(),
+                        description: issue.description.to_string(),
+                    },
                 )
+                .expect("the meter event contains only JSON scalars")
                 .with_id(event_id)
                 .extension("tenantid", tenant)
                 // CLS_COMPLIANCE_ISSUE is also emitted by the SMGW upsert path;
@@ -674,19 +674,19 @@ pub async fn run_cls_compliance_sweep(
         // A resolution is as actionable as an occurrence: it is what closes a
         // ticket the earlier event opened.
         {
-            let ce = mako_service::CloudEvent::new(
+            let ce = mako_service::CloudEvent::typed(
                 mako_service::source("edmd", tenant),
-                mako_events::messwert::CLS_COMPLIANCE_RESOLVED,
                 malo_id.clone(),
-                serde_json::json!({
-                    "malo_id":     malo_id,
-                    "device_id":   device_id,
-                    "issue_type":  issue_type,
-                    "cert_serial": row.get::<String, _>("cert_serial"),
-                    "channel_id":  row.get::<String, _>("channel_id"),
-                    "resolved_at": scanned_at.to_string(),
-                }),
+                &crate::events::ClsResolved {
+                    malo_id: malo_id.to_string(),
+                    device_id: device_id.to_string(),
+                    issue_type: issue_type.to_string(),
+                    cert_serial: row.get::<String, _>("cert_serial"),
+                    channel_id: row.get::<String, _>("channel_id"),
+                    resolved_at: scanned_at.to_string(),
+                },
             )
+            .expect("the meter event contains only JSON scalars")
             .extension("tenantid", tenant)
             .extension("worker", "cls-compliance-worker");
             crate::outbox::emit(pool, &ce).await;
@@ -939,22 +939,22 @@ pub async fn run_smgw_cert_expiry_sweep(pool: &PgPool, tenant: &str) -> CertExpi
             );
 
             {
-                let ce = mako_service::CloudEvent::new(
+                let ce = mako_service::CloudEvent::typed(
                     mako_service::source("edmd", tenant),
-                    mako_events::messwert::SMGW_CERT_EXPIRY_WARNING,
                     malo_id.clone(),
-                    serde_json::json!({
-                        "malo_id":        malo_id,
-                        "device_id":      session.device_id,
-                        "msb_mp_id":      session.msb_mp_id,
-                        "cert_serial":    cert.serial_number,
-                        "cert_type":      cert_type,
-                        "valid_to":       cert.valid_to.to_string(),
-                        "days_to_expiry": days,
-                        "threshold_days": tier,
-                        "severity":       severity,
-                    }),
+                    &crate::events::CertExpiry {
+                        malo_id: malo_id.to_string(),
+                        device_id: session.device_id.to_string(),
+                        msb_mp_id: session.msb_mp_id.to_string(),
+                        cert_serial: cert.serial_number.to_string(),
+                        cert_type: cert_type.to_string(),
+                        valid_to: cert.valid_to.to_string(),
+                        days_to_expiry: days,
+                        threshold_days: tier,
+                        severity: severity.to_string(),
+                    },
                 )
+                .expect("the meter event contains only JSON scalars")
                 .with_id(event_id)
                 .extension("tenantid", tenant)
                 .extension("worker", "smgw-cert-expiry-worker");
@@ -1170,22 +1170,22 @@ pub async fn put_smgw_session(
         }
 
         {
-            let ce = mako_service::CloudEvent::new(
+            let ce = mako_service::CloudEvent::typed(
                 mako_service::source("edmd", tenant),
-                mako_events::messwert::CLS_COMPLIANCE_ISSUE,
                 issue.malo_id.clone(),
-                serde_json::json!({
-                    "malo_id":        issue.malo_id,
-                    "device_id":      issue.device_id,
-                    "issue_type":     issue.issue_type.db_str(),
-                    "severity":       issue.severity,
-                    "cert_serial":    issue.cert_serial,
-                    "cert_type":      issue.cert_type,
-                    "days_to_expiry": issue.days_to_expiry,
-                    "channel_id":     issue.channel_id,
-                    "description":    issue.description,
-                }),
+                &crate::events::ClsIssue {
+                    malo_id: issue.malo_id.to_string(),
+                    device_id: issue.device_id.to_string(),
+                    issue_type: (issue.issue_type.db_str()).to_string(),
+                    severity: issue.severity.to_string(),
+                    cert_serial: issue.cert_serial.clone(),
+                    cert_type: issue.cert_type.clone(),
+                    days_to_expiry: issue.days_to_expiry,
+                    channel_id: issue.channel_id.clone(),
+                    description: issue.description.to_string(),
+                },
             )
+            .expect("the meter event contains only JSON scalars")
             .with_id(event_id)
             .extension("tenantid", tenant)
             // CLS_COMPLIANCE_ISSUE is also emitted by the compliance sweep worker;

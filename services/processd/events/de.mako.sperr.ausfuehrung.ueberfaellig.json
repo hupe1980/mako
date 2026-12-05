@@ -1,19 +1,17 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "AusfuehrungUeberfaellig",
-  "description": "The `data` of `de.mako.sperr.ausfuehrung.ueberfaellig`.",
   "type": "object",
+  "additionalProperties": false,
   "properties": {
     "order_id": {
       "type": "string",
       "format": "uuid"
     },
     "external_ref": {
-      "description": "The executing system's own reference, where the order carries one.",
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "The executing system's own reference, where the order carries one."
     },
     "malo_id": {
       "type": "string"
@@ -22,21 +20,25 @@
       "type": "string"
     },
     "faellig_am": {
-      "description": "The last day of the window that has passed.",
       "type": "string",
+      "description": "The last day of the window that has passed.",
       "format": "date"
     },
     "frist": {
-      "description": "The window, with its source.",
-      "type": "string"
+      "type": "string",
+      "description": "The window, with its source."
     }
   },
   "required": [
     "order_id",
+    "external_ref",
     "malo_id",
     "lf_mp_id",
     "faellig_am",
     "frist"
   ],
+  "description": "The `data` of `de.mako.sperr.ausfuehrung.ueberfaellig`.",
+  "title": "AusfuehrungUeberfaellig",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hupe1980.github.io/mako/schemas/events/v1/de.mako.sperr.ausfuehrung.ueberfaellig.json"
 }

@@ -180,7 +180,9 @@ pub fn render_to_wire_bytes(
         "UTILTS" => render_utilts(p, msg, registry),
         "APERAK" => render_aperak(p, msg),
         "CONTRL" => render_contrl(p, msg),
+        "REQOTE" if p.get("nachricht").is_some() => render_validated_message(p, msg, registry),
         "REQOTE" => render_reqote(p, msg, registry),
+        "ORDERS" if p.get("nachricht").is_some() => render_validated_message(p, msg, registry),
         "ORDERS" => render_orders(p, msg, registry),
         "ORDCHG" => render_ordchg(p, msg, registry),
         "ORDRSP" => render_ordrsp(p, msg, registry),
@@ -188,9 +190,11 @@ pub fn render_to_wire_bytes(
         "QUOTES" => render_quotes(p, msg, registry),
         "INVOIC" | "COMDIS" => render_validated_message(p, msg, registry),
         "REMADV" => render_remadv(p, msg, registry),
+        "MSCONS" if p.get("nachricht").is_some() => render_validated_message(p, msg, registry),
         "MSCONS" => render_mscons(p, msg, registry),
+        "IFTSTA" if p.get("nachricht").is_some() => render_validated_message(p, msg, registry),
         "IFTSTA" => render_iftsta(p, msg, registry),
-        "INSRPT" => render_insrpt(p, msg, registry),
+        "INSRPT" => render_validated_message(p, msg, registry),
         "ALOCAT" => render_dvgw("ALOCAT", p, msg, registry),
         "NOMINT" => render_dvgw("NOMINT", p, msg, registry),
         "NOMRES" => render_dvgw("NOMRES", p, msg, registry),
@@ -418,7 +422,6 @@ pub(super) fn sender_of<'a>(
 #[cfg(test)]
 mod gas_aenderung_antwort_tests;
 mod iftsta;
-mod insrpt;
 mod invoic;
 mod mscons;
 mod orders;
@@ -433,14 +436,22 @@ use aperak::*;
 use contrl::*;
 use dvgw::*;
 use iftsta::*;
-use insrpt::*;
 use invoic::*;
 use mscons::*;
 use orders::*;
+#[cfg(test)]
+pub(crate) use utilmd::utilmd_ahb_findings;
 use utilmd::*;
-pub(crate) use utilmd::{utilmd_ahb_findings, utilmd_gate_check};
+pub(crate) use utilmd::{column_fixed_codeliste, utilmd_gate_check};
 use utilts::*;
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+/// The exact interchange, edition date and findings of a pre-send validation.
+pub(crate) struct GateCheck {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) profile_date: time::Date,
+    pub(crate) findings: Vec<edifact::ValidationIssue>,
+}
 
 /// Profile date shared by rendering and sender validation, including editions with identical UNH release codes.
 pub(crate) fn outbound_profile_date(msg: &OutboxMessage, send_date: time::Date) -> time::Date {
@@ -707,7 +718,6 @@ mod tests {
             ("contrl.rs", include_str!("contrl.rs")),
             ("dvgw.rs", include_str!("dvgw.rs")),
             ("iftsta.rs", include_str!("iftsta.rs")),
-            ("insrpt.rs", include_str!("insrpt.rs")),
             ("invoic.rs", include_str!("invoic.rs")),
             ("mscons.rs", include_str!("mscons.rs")),
             ("orders.rs", include_str!("orders.rs")),
@@ -1661,7 +1671,7 @@ mod tests {
             assert!(wire.contains(&format!("NAD+MR+{lf}::293")), "{wire}");
         }
 
-        // ── Gas: 44022 → 44023 / 44024 ──
+        // An unmatched Gas 44022 admits a documented refusal.
         use mako_geli_gas::stornierung::{
             GeliGasStornierungCommand as GC, GeliGasStornierungState as GS,
             GeliGasStornierungWorkflow as GW, StornoAblehnung as GA,
@@ -1675,6 +1685,7 @@ mod tests {
                 sender: MarktpartnerCode::new(lfg),
                 receiver: MarktpartnerCode::new(gnb),
                 vorgang_id: MaLo::new("STORNO-4712"),
+                original_transaction: "ORIGINAL".into(),
                 document_code: "E01".to_owned(),
                 document_date: "202611010800+00".to_owned(),
                 message_ref: MessageRef::new("UNH44022"),
@@ -1684,26 +1695,23 @@ mod tests {
         )
         .unwrap();
         let state = received.events.iter().fold(GS::New, GW::apply);
-        for (ablehnung, pid, sts) in [
-            (None, "44023", "STS+E01++E15:G_0004"),
-            (
-                Some(GA::Sonstiges {
-                    bemerkung: "Vorgang unbekannt".to_owned(),
+        let out = GW::handle(
+            &state,
+            GC::SendAntwort {
+                ablehnung: Some(GA::Sonstiges {
+                    bemerkung: "Vorgang unbekannt".into(),
                 }),
-                "44024",
-                "STS+E01++E14:G_0003",
-            ),
-        ] {
-            let out = GW::handle(&state, GC::SendAntwort { ablehnung }).unwrap();
-            let wire = render_validated(&out.outbox[0], gnb);
-            assert!(wire.contains(&format!("RFF+Z13:{pid}")), "{wire}");
-            assert!(wire.contains("UTILMD:D:11A:UN:G1."), "{wire}");
-            assert!(wire.contains("BGM+E01+"), "{wire}");
-            assert!(wire.contains("STS+7++E05'"), "{wire}");
-            assert!(wire.contains(sts), "{wire}");
-            assert!(wire.contains("RFF+TN:STORNO-4712"), "{wire}");
-            assert!(wire.contains(&format!("NAD+MR+{lfg}::332")), "{wire}");
-        }
+            },
+        )
+        .unwrap();
+        let wire = render_validated(&out.outbox[0], gnb);
+        assert!(wire.contains("RFF+Z13:44024"), "{wire}");
+        assert!(wire.contains("UTILMD:D:11A:UN:G1."), "{wire}");
+        assert!(wire.contains("BGM+E01+"), "{wire}");
+        assert!(wire.contains("STS+7++E05'"), "{wire}");
+        assert!(wire.contains("STS+E01++E14:G_0003"), "{wire}");
+        assert!(wire.contains("RFF+TN:STORNO-4712"), "{wire}");
+        assert!(wire.contains(&format!("NAD+MR+{lfg}::332")), "{wire}");
     }
 
     /// Strom keeps its own three, so the Gas fix is not a global one.
@@ -1864,6 +1872,7 @@ mod tests {
                 pid: mako_engine::types::Pruefidentifikator::new(17103).expect("PID"),
                 sender: mako_engine::types::MarktpartnerCode::new(LF),
                 receiver: mako_engine::types::MarktpartnerCode::new(GNB),
+                document_number: "GAS-ORDER-1".into(),
                 message_ref: mako_engine::types::MessageRef::new("DATENABRUF-1"),
                 messlokation: mako_engine::types::MeLo::new(MELO),
                 zeitspanne_von: time::macros::date!(2026 - 09 - 01),
@@ -2146,6 +2155,27 @@ mod tests {
             wire.contains("DTM+93:202607312200?+00:303"),
             "Vertragsende SG15 DTM+93 — 01.08.2026 00:00 MESZ: {wire}"
         );
+        let key = |wire: &str| {
+            crate::ingest_dispatcher::esa_korrelation_key(
+                &edi_energy::parse(wire.as_bytes()).unwrap(),
+                21042,
+            )
+        };
+        assert_eq!(
+            key(&wire),
+            crate::orchestrator::market_reference::esa_document_key(
+                "9900555000005",
+                "4012345000023",
+                17007,
+                "BEST-4711"
+            )
+        );
+        assert!(key(&wire.replace("CNI+1'", "CNI+1'CNI+2'")).is_empty());
+        let reference = "RFF+AGI:BEST-4711'";
+        let displaced = wire
+            .replace(reference, "")
+            .replace("CNI+1'", &format!("{reference}CNI+1'"));
+        assert!(key(&displaced).is_empty());
         edi_energy::EdiEnergyMessage::validate(&edi_energy::parse(wire.as_bytes()).expect("parse"))
             .expect("validate")
             .into_error_result()
@@ -2162,7 +2192,7 @@ mod tests {
             (
                 "ORDRSP",
                 19011_u32,
-                serde_json::json!({"antwort_codeliste": "E_0256", "antwort_code": "A11", "receiver": "9900555000005"}),
+                serde_json::json!({"abonnement":"Z01", "antwort_codeliste": "E_0256", "antwort_code": "A11", "receiver": "9900555000005"}),
             ),
             (
                 "ORDRSP",
@@ -2197,7 +2227,21 @@ mod tests {
             let parsed = edi_energy::parse(&wire.bytes).expect("parse");
             assert_eq!(
                 crate::ingest_dispatcher::esa_korrelation_key(&parsed, pid),
-                "ORD-ABC-1",
+                if matches!(pid, 19011 | 19013) {
+                    crate::orchestrator::market_reference::esa_document_key(
+                        "9900555000005",
+                        "9900357000004",
+                        if pid == 19011 { 17007 } else { 39002 },
+                        "ORD-ABC-1",
+                    )
+                } else {
+                    crate::orchestrator::market_reference::esa_document_key(
+                        "9900357000004",
+                        "9900555000005",
+                        if pid == 17007 { 15003 } else { 17007 },
+                        "ORD-ABC-1",
+                    )
+                },
                 "{msg_type} {pid} must round-trip its Zuordnungsschlüssel"
             );
         }
@@ -2296,7 +2340,7 @@ mod tests {
     }
 
     #[test]
-    fn render_quotes_angebot_carries_the_bindungsfrist_ablehnung_carries_the_reason() {
+    fn esa_quotes_requires_a_priced_offer_with_a_bindungsfrist() {
         let esa = "9900555000005";
         // Angebot: Bindungsfrist as `DTM+273`, no FTX.
         let angebot = fake_msg(
@@ -2343,8 +2387,6 @@ mod tests {
             .into_error_result()
             .unwrap_or_else(|e| panic!("15003 Angebot must be MIG-conformant: {e:#?}\n{wire}"));
 
-        // Ablehnung: reason as FTX+ACB (the only MIG-permitted DE 4451), no
-        // Bindungsfrist.
         let ablehnung = fake_msg(
             "QUOTES",
             esa,
@@ -2356,19 +2398,7 @@ mod tests {
                 "reason": "Messprodukt nicht lieferbar",
             }),
         );
-        let wire = render_to_wire_bytes(&ablehnung, &test_registry("9900357000004"))
-            .expect("ablehnung renders");
-        let wire = String::from_utf8(wire.bytes).expect("utf-8");
-        assert!(
-            !wire.contains("DTM+273"),
-            "an Ablehnung carries no Bindungsfrist: {wire}"
-        );
-        // DE 4451 = ACB (the only MIG-permitted FTX qualifier), not ABO.
-        assert!(
-            wire.contains("FTX+ACB") && wire.contains("Messprodukt nicht lieferbar"),
-            "{wire}"
-        );
-        assert!(edi_energy::parse(wire.as_bytes()).is_ok());
+        assert!(render_to_wire_bytes(&ablehnung, &test_registry("9900357000004")).is_err());
     }
 
     #[test]
@@ -2391,25 +2421,67 @@ mod tests {
             .bytes
         };
 
-        // Angebot — a **priced** position block. UC 4.1.1 has the ESA asking
-        // for „die Übermittlung von Werten und die damit verbundenen Kosten",
-        // and QUOTES AHB 1.1a Kap. 4.3 makes `SG4 CUX`, the `PIA+Z02` Artikel-IDs,
-        // the `SG31 PRI+CAL` prices and the `PIA+5 …:SRW` OBIS-Kennzahlen all
-        // Muss. That, not the Bindungsfrist, is what tells an offer from a
-        // refusal — `DTM+273` is Muss on the only published 15003 use case, so
-        // a refusal carries one too and reading its absence as the signal made
-        // every conformant Angebot parse as an Ablehnung.
-        let angebot = render(serde_json::json!({
+        let backend = serde_json::json!({
             "pid": 15003_u32, "contact": "Service", "contact_comm": "service@example.de", "sender": "9900357000004", "receiver": esa,
             "location": "51238696781", "bindungsfrist_tage": 14, "fruehester_start": "20260901",
             "korrelation_ref": "ESA-WA-1",
             "messprodukt": "9991000003056",
             "currency": "EUR",
-            "artikel_ids": ["9990001100000002"],
+            "artikel_ids": ["9990001100000001", "9990001100000002"],
             "obis": ["1-1:1.29.0"],
-            "preise": [{ "betrag": "0.004500", "art": "Z03", "einheit": "DAY" }],
-        }));
-        let msg = edi_energy::parse(&angebot).expect("parse angebot");
+            "preise": [{ "betrag": "10", "art": "Z01", "einheit": "H87" }, { "betrag": "0.004500", "art": "Z03", "einheit": "DAY" }],
+        });
+        let mut gateway = backend.clone();
+        gateway["messprodukt"] = serde_json::json!("9991000000432");
+        gateway["obis"] = serde_json::json!([]);
+        let gateway = render(gateway);
+        let wire = std::str::from_utf8(&gateway).unwrap();
+        assert!(wire.contains("LIN+1+Z68'"));
+        assert!(!wire.contains(":SRW'"));
+        let gateway = edi_energy::parse(&gateway).unwrap();
+        let C::ReceiveAngebot {
+            messprodukt,
+            angebot: prices,
+            ..
+        } = registry
+            .dispatch(&gateway as &dyn std::any::Any, &fv)
+            .unwrap()
+        else {
+            panic!("expected gateway offer")
+        };
+        assert_eq!(messprodukt, "9991000000432");
+        assert_eq!(prices.preise.len(), 2);
+        let wrong_line = wire.replace("LIN+1+Z68'", "LIN+1+Z67'");
+        let wrong_line = edi_energy::parse(wrong_line.as_bytes()).unwrap();
+        assert!(
+            registry
+                .dispatch(&wrong_line as &dyn std::any::Any, &fv)
+                .is_err()
+        );
+        let angebot = render(backend);
+        let wire = std::str::from_utf8(&angebot).unwrap();
+        let articles = "PIA+Z02+9990001100000001:Z09'PIA+Z02+9990001100000002:Z09'";
+        let swapped = wire.replace(
+            articles,
+            "PIA+Z02+9990001100000002:Z09'PIA+Z02+9990001100000001:Z09'",
+        );
+        assert_ne!(swapped, wire, "two articles in the priced line");
+        let msg = edi_energy::parse(swapped.as_bytes()).expect("parse angebot");
+        for (original, invalid) in [
+            ("9990001100000001:Z09", "9990001100000002:Z09"),
+            ("PIA+Z02+9990001100000002", "PIA+5+9990001100000002"),
+            ("PRI+CAL:10", "PRI+AAA:10"),
+            ("::Z03:1:DAY", "::Z03:1:H87"),
+        ] {
+            let invalid_wire = wire.replace(original, invalid);
+            assert_ne!(invalid_wire, wire);
+            let broken = edi_energy::parse(invalid_wire.as_bytes()).unwrap();
+            assert!(
+                registry
+                    .dispatch(&broken as &dyn std::any::Any, &fv)
+                    .is_err()
+            );
+        }
         for (qualifier, expected) in [("137", "DTM+137"), ("273", "DTM+273"), ("469", "DTM+469")] {
             let broken = std::str::from_utf8(&angebot).unwrap().replacen(
                 &format!("DTM+{qualifier}:"),
@@ -2437,20 +2509,47 @@ mod tests {
         assert_eq!(preis.einheit, "DAY");
         assert_eq!(preis.artikel_id, "9990001100000002");
 
-        // Ablehnung — no priced position, grounds in `FTX+ACB`.
-        let ablehnung = render(serde_json::json!({
-            "pid": 15003_u32, "contact": "Service", "contact_comm": "service@example.de", "sender": "9900357000004", "receiver": esa,
-            "location": "51238696781", "korrelation_ref":"ESA-WA-1", "reason": "Messprodukt nicht lieferbar",
-        }));
-        let msg = edi_energy::parse(&ablehnung).expect("parse ablehnung");
-        let cmd = registry
-            .dispatch(&msg as &dyn std::any::Any, &fv)
-            .expect("dispatch ablehnung");
-        match cmd {
-            C::ReceiveAnfrageAblehnung { reason, .. } => {
-                assert_eq!(reason.as_deref(), Some("Messprodukt nicht lieferbar"));
-            }
-            _ => panic!("Ablehnung must map to ReceiveAnfrageAblehnung"),
+        let payload = serde_json::json!({
+            "pid": 21033, "sender": "9900357000004", "receiver": esa,
+            "melo": "51238696012", "korrelation_ref":"ESA-WA-1",
+            "antwort_code":"A02", "antwort_codeliste":"E_0252",
+        });
+        let refusal = |payload| {
+            render_to_wire_bytes(
+                &fake_msg("IFTSTA", esa, payload),
+                &test_registry("9900357000004"),
+            )
+        };
+        let wire = String::from_utf8(refusal(payload.clone()).unwrap().bytes).unwrap();
+        for segment in [
+            "BGM+Z09+",
+            "LOC+172+51238696012",
+            "STS+Z20+Z32+A02:E_0252",
+            "RFF+Z13:21033",
+            "RFF+AAV:ESA-WA-1",
+        ] {
+            assert!(wire.contains(segment), "{segment}: {wire}");
+        }
+        assert!(!wire.contains("RFF+AGI") && !wire.contains("FTX+"));
+        let msg = edi_energy::parse(wire.as_bytes()).unwrap();
+        edi_energy::EdiEnergyMessage::validate(&msg)
+            .unwrap()
+            .into_error_result()
+            .unwrap();
+        let command = registry.dispatch(&msg as &dyn std::any::Any, &fv).unwrap();
+        assert!(
+            matches!(command, C::ReceiveAnfrageAblehnung { antwort_code, .. } if antwort_code == "A02")
+        );
+        for (field, invalid) in [
+            ("korrelation_ref", ""),
+            ("melo", ""),
+            ("antwort_code", "A99"),
+            ("antwort_codeliste", "E_0207"),
+            ("bemerkung", "free text"),
+        ] {
+            let mut bad = payload.clone();
+            bad[field] = invalid.into();
+            assert!(refusal(bad).is_err(), "{field}");
         }
     }
 
@@ -2504,9 +2603,26 @@ mod tests {
         assert!(wire.contains("QTY+220:0.310'"), "{wire}");
         assert_eq!(wire.matches("LIN+").count(), 1, "one OBIS register: {wire}");
 
-        // The message re-parses cleanly.
-        let parsed = edi_energy::parse(wire.as_bytes());
-        assert!(parsed.is_ok(), "13027 must round-trip: {parsed:?}");
+        let key = |wire: &str| {
+            crate::ingest_dispatcher::esa_korrelation_key(
+                &edi_energy::parse(wire.as_bytes()).unwrap(),
+                13027,
+            )
+        };
+        assert_eq!(
+            key(&wire),
+            crate::orchestrator::market_reference::esa_document_key(
+                esa,
+                "9900357000004",
+                17007,
+                "ORDERDOC0001"
+            )
+        );
+        let reference = "RFF+AGI:ORDERDOC0001'";
+        let displaced = wire
+            .replace(reference, "")
+            .replace("QTY+220:", &format!("{reference}QTY+220:"));
+        assert!(key(&displaced).is_empty());
     }
 
     #[test]
@@ -2944,7 +3060,7 @@ mod envelope_tests {
     // ── ESA outbound leg — the MSB's answers on the wire ──────────────────────
 
     /// The rendered QUOTES/ORDRSP must parse back, carry the ESA
-    /// Prüfidentifikator (BGM DE 1004) — otherwise the answer cannot close the
+    /// Prüfidentifikator in RFF+Z13 — otherwise the answer cannot close the
     /// 5-WT / 2-WT windows the inbound leg armed — and echo the correlation
     /// reference under the qualifier its Zuordnungsschlüssel names.
     fn assert_esa_roundtrip(message_type: &str, pid: u32) {
@@ -2961,6 +3077,11 @@ mod envelope_tests {
             payload["contact_comm"] = "service@example.de".into();
             payload["bindungsfrist_tage"] = 14.into();
             payload["messprodukt"] = "9991000003056".into();
+            payload["fruehester_start"] = "2026-10-12".into();
+            payload["artikel_ids"] = serde_json::json!(["9991000012300002"]);
+            payload["obis"] = serde_json::json!(["1-1:1.29.0"]);
+            payload["preise"] =
+                serde_json::json!([{"betrag": "0.35", "art": "Z03", "einheit": "DAY"}]);
         }
         if message_type == "ORDRSP" {
             payload["abonnement"] = "Z01".into();
@@ -2992,7 +3113,12 @@ mod envelope_tests {
                     "ANFRAGE-REF-1",
                 )
             } else {
-                "ANFRAGE-REF-1".to_owned()
+                crate::orchestrator::market_reference::esa_document_key(
+                    "9900987654321",
+                    "9900123456789",
+                    if pid <= 19012 { 17007 } else { 39002 },
+                    "ANFRAGE-REF-1",
+                )
             },
             "{message_type} {pid} must round-trip its Zuordnungsschlüssel"
         );

@@ -5,17 +5,9 @@
 //! (supply-change cancellation, LFN/LFA role) and **"WiM Gas"** (MSB-change cancellation,
 //! MSB role).
 //!
-//! **One owner, both Use-Cases.** The recipient of a 44022 is „der Empfänger
-//! einer Stornierungsanfrage" — the party that received the Ursprungsnachricht —
-//! and the workflow resolves which process is meant from `RFF+ACW`, not from the
-//! deployment's Marktrolle. So the GNB side registers 44022 whenever the
-//! deployment holds the `Nb` role, whether or not it is also an MSB; the LF side
-//! registers 44023/44024, which are disjoint. A combined `Nb + Msb` deployment
-//! — the common shape, since §41 MsbG puts the gMSB inside the NB's own legal
-//! entity in most grids — therefore receives the Anfrage exactly once.
-//!
-//! **This module is the GNB-side perspective.** For the LFN/LFA perspective (LF initiates
-//! outbound 44022, awaits 44023/44024), see [`crate::lf_stornierung`].
+//! An incoming 44022 with no verified original stays in this refusal-only workflow.
+//! The GNB or Altlieferant decides an addressed withdrawal in [`crate::lieferbeginn`].
+//! The requesting supplier applies the answer in [`crate::lf_anmeldung`].
 //!
 //! „Die Anfrage wird an den Empfänger des zu stornierenden Vorgangs gesendet"
 //! and both answers go „zurück an den Absender" — as **UTILMD**, never as an
@@ -132,6 +124,15 @@ pub enum StornoAblehnung {
 }
 
 impl StornoAblehnung {
+    pub(crate) fn validate(&self) -> Result<(), WorkflowError> {
+        if self.bemerkung().is_some_and(|text| text.trim().is_empty()) {
+            return Err(WorkflowError::validation(
+                "E14 needs an FTX+ACB explanation (G_0003)",
+            ));
+        }
+        Ok(())
+    }
+
     /// The `SG4 STS+E01` DE 9013 code.
     #[must_use]
     pub fn code(&self) -> &'static str {
@@ -177,6 +178,8 @@ pub enum GeliGasStornierungEvent {
         /// carries it back in `SG4 SG6 RFF+TN`. The cancelled Vorgang is named
         /// by the 44022's `RFF+ACW`, not here.
         vorgang_id: MaLo,
+        /// The incoming SG6 RFF+ACW.
+        original_transaction: String,
         /// `BGM` DE 1001 of the 44022 — the category of the cancelled message
         /// (`E01` / `E02` / `E35`), which the answer repeats.
         document_code: String,
@@ -262,6 +265,8 @@ pub struct GeliGasStornierungData {
     /// The 44022's own Vorgangsnummer (`SG4 IDE+24` DE 7402), returned in the
     /// answer's `SG4 SG6 RFF+TN` „Referenz Vorgangsnummer (aus Anfragenachricht)".
     pub vorgang_id: MaLo,
+    /// Original IDE named by SG6 RFF+ACW.
+    pub original_transaction: String,
     /// `BGM` DE 1001 of the 44022, repeated on the answer (Bedingung `[500]`).
     pub document_code: String,
     /// EDIFACT document date from DTM+137.
@@ -373,6 +378,8 @@ pub enum GeliGasStornierungCommand {
         receiver: MarktpartnerCode,
         /// The 44022's own Vorgangsnummer, `SG4 IDE+24` DE 7402.
         vorgang_id: MaLo,
+        /// The incoming SG6 RFF+ACW.
+        original_transaction: String,
         /// `BGM` DE 1001 of the 44022 (`E01` / `E02` / `E35`).
         document_code: String,
         /// EDIFACT document date from DTM+137.
@@ -384,10 +391,9 @@ pub enum GeliGasStornierungCommand {
         /// Human-readable validation error strings (empty when `validation_passed = true`).
         validation_errors: Vec<String>,
     },
-    /// The GNB answers the 44022 with UTILMD 44023 (`ablehnung: None`) or
-    /// 44024 (`Some`); the codes come from `G_0004` resp. `G_0003`.
+    /// An unmatched withdrawal admits a 44024 with a G_0003 refusal reason.
     SendAntwort {
-        /// The `G_0003` ground of an Ablehnung; `None` confirms with `E15`.
+        /// A missing reason is refused because the original is unavailable.
         ablehnung: Option<StornoAblehnung>,
     },
     /// The answer window expired.
@@ -411,25 +417,41 @@ fn antwort_outbox(
     data: &GeliGasStornierungData,
     ablehnung: Option<&StornoAblehnung>,
 ) -> PendingOutbox {
+    withdrawal_reply(
+        &data.sender,
+        &data.receiver,
+        &data.document_code,
+        data.vorgang_id.as_str(),
+        ablehnung,
+    )
+}
+
+pub(crate) fn withdrawal_reply(
+    requester: &MarktpartnerCode,
+    respondent: &MarktpartnerCode,
+    category: &str,
+    transaction: &str,
+    ablehnung: Option<&StornoAblehnung>,
+) -> PendingOutbox {
     let (pid, code, codeliste) = match ablehnung {
         None => (BESTAETIGUNG_PID, ZUSTIMMUNG_CODE, BESTAETIGUNG_CODELISTE),
         Some(a) => (ABLEHNUNG_PID, a.code(), ABLEHNUNG_CODELISTE),
     };
     PendingOutbox::typed(
-        data.sender.as_str(),
+        requester.as_str(),
         &mako_engine::payload::UtilmdPayload {
             pid: pid.as_u32(),
             // The answer travels back the way the request came.
-            sender: data.receiver.as_str().to_owned(),
-            receiver: Some(data.sender.as_str().to_owned()),
-            document_code: Some(data.document_code.clone()),
+            sender: respondent.as_str().to_owned(),
+            receiver: Some(requester.as_str().to_owned()),
+            document_code: Some(category.to_owned()),
             transaktionsgrund: Some("E05".to_owned()),
             antwort_code: Some(code.to_owned()),
             antwort_codeliste: Some(codeliste.to_owned()),
             bemerkung: ablehnung
                 .and_then(StornoAblehnung::bemerkung)
                 .map(str::to_owned),
-            referenz_vorgangsnummer: Some(data.vorgang_id.as_str().to_owned()),
+            referenz_vorgangsnummer: Some(transaction.to_owned()),
             ..Default::default()
         },
     )
@@ -487,6 +509,7 @@ impl Workflow for GeliGasStornierungWorkflow {
                 sender,
                 receiver,
                 vorgang_id,
+                original_transaction,
                 document_code,
                 document_date,
                 message_ref,
@@ -495,6 +518,7 @@ impl Workflow for GeliGasStornierungWorkflow {
                 sender: sender.clone(),
                 receiver: receiver.clone(),
                 vorgang_id: vorgang_id.clone(),
+                original_transaction: original_transaction.clone(),
                 document_code: document_code.clone(),
                 document_date: document_date.clone(),
                 message_ref: message_ref.clone(),
@@ -551,6 +575,7 @@ impl Workflow for GeliGasStornierungWorkflow {
                 sender,
                 receiver,
                 vorgang_id,
+                original_transaction,
                 document_code,
                 document_date,
                 message_ref,
@@ -573,6 +598,7 @@ impl Workflow for GeliGasStornierungWorkflow {
                     sender,
                     receiver,
                     vorgang_id,
+                    original_transaction,
                     document_code,
                     document_date,
                     message_ref: message_ref.clone(),
@@ -609,6 +635,12 @@ impl Workflow for GeliGasStornierungWorkflow {
             }
 
             GeliGasStornierungCommand::SendAntwort { ablehnung } => {
+                let reason = ablehnung.ok_or_else(|| {
+                    WorkflowError::rejected(
+                        "the original transaction is unavailable; a withdrawal cannot be confirmed",
+                    )
+                })?;
+                reason.validate()?;
                 let data = match state {
                     GeliGasStornierungState::ValidationPassed(d) => d,
                     _ => {
@@ -618,27 +650,11 @@ impl Workflow for GeliGasStornierungWorkflow {
                         ));
                     }
                 };
-                if let Some(StornoAblehnung::Sonstiges { bemerkung }) = &ablehnung
-                    && bemerkung.trim().is_empty()
-                {
-                    return Err(WorkflowError::validation(
-                        "E14 „Ablehnung Sonstiges\" needs its FTX+ACB Erläuterung \
-                         (Codeliste G_0003)",
-                    ));
-                }
-                let response_pid = if ablehnung.is_some() {
-                    ABLEHNUNG_PID
-                } else {
-                    BESTAETIGUNG_PID
-                };
-                // The outbox entry *is* the answer: without it the event log
-                // records the Stornierung as answered while the sender sees
-                // nothing.
-                let outbox = vec![antwort_outbox(data, ablehnung.as_ref()).caused_by(0)];
+                let outbox = vec![antwort_outbox(data, Some(&reason)).caused_by(0)];
                 Ok(WorkflowOutput::with_outbox(
                     vec![GeliGasStornierungEvent::AntwortGesendet {
-                        response_pid,
-                        ablehnung,
+                        response_pid: ABLEHNUNG_PID,
+                        ablehnung: Some(reason),
                     }],
                     outbox,
                 ))
@@ -674,6 +690,7 @@ mod tests {
             sender: MarktpartnerCode::new("4012345000023"),
             receiver: MarktpartnerCode::new("9907317000007"),
             vorgang_id: MaLo::new("STORNO0000A"),
+            original_transaction: "ORIGINAL".into(),
             document_code: "E01".to_owned(),
             document_date: "20251001000000+00".to_owned(),
             message_ref: MessageRef::new("00001"),
@@ -702,24 +719,21 @@ mod tests {
             })
         );
         assert_eq!(output.events[1].verlauf(), None, "ValidationPassed");
-        for (ablehnung, expected) in [
-            (None, 44_023),
-            (Some(StornoAblehnung::Doppelmeldung), 44_024),
-        ] {
-            let out = GeliGasStornierungWorkflow::handle(
-                &validated(),
-                GeliGasStornierungCommand::SendAntwort { ablehnung },
-            )
-            .unwrap();
-            assert_eq!(
-                out.events[0].verlauf(),
-                Some(Verlauf {
-                    richtung: Richtung::Ausgang,
-                    pid: Some(expected),
-                    message_ref: None,
-                })
-            );
-        }
+        let out = GeliGasStornierungWorkflow::handle(
+            &validated(),
+            GeliGasStornierungCommand::SendAntwort {
+                ablehnung: Some(StornoAblehnung::Doppelmeldung),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            out.events[0].verlauf(),
+            Some(Verlauf {
+                richtung: Richtung::Ausgang,
+                pid: Some(44_024),
+                message_ref: None
+            })
+        );
     }
 
     fn validated() -> GeliGasStornierungState {
@@ -753,29 +767,17 @@ mod tests {
     /// Codeliste `G_0004`, `BGM` repeating the 44022's category and `RFF+TN`
     /// its Vorgangsnummer.
     #[test]
-    fn a_bestaetigung_queues_utilmd_44023() {
-        let out = GeliGasStornierungWorkflow::handle(
+    fn a_detached_withdrawal_cannot_be_confirmed() {
+        let result = GeliGasStornierungWorkflow::handle(
             &validated(),
             GeliGasStornierungCommand::SendAntwort { ablehnung: None },
-        )
-        .unwrap();
-        assert_eq!(out.outbox.len(), 1);
-        let entry = &out.outbox[0];
-        assert_eq!(entry.message_type.as_ref(), "UTILMD");
-        assert_eq!(entry.recipient.as_ref(), "4012345000023");
-        let p = &entry.payload;
-        assert_eq!(p["pid"], 44_023);
-        assert_eq!(p["sender"], "9907317000007");
-        assert_eq!(p["receiver"], "4012345000023");
-        assert_eq!(p["document_code"], "E01");
-        assert_eq!(p["transaktionsgrund"], "E05");
-        assert_eq!(p["antwort_code"], "E15");
-        assert_eq!(p["antwort_codeliste"], "G_0004");
-        assert_eq!(p["referenz_vorgangsnummer"], "STORNO0000A");
+        );
+        assert!(result.is_err_and(|e| {
+            e.to_string()
+                .contains("original transaction is unavailable")
+        }));
     }
 
-    /// The Ablehnung is a UTILMD 44024 with a `G_0003` code — the Gas lists
-    /// run the other way round from Strom's `S_0086`/`S_0087`.
     #[test]
     fn an_ablehnung_queues_utilmd_44024() {
         let out = GeliGasStornierungWorkflow::handle(
@@ -857,35 +859,6 @@ mod tests {
     }
 
     #[test]
-    fn a_bestaetigung_completes_the_process() {
-        let state = GeliGasStornierungState::New;
-        let output =
-            GeliGasStornierungWorkflow::handle(&state, stornierung_cmd(44022, true)).unwrap();
-        let state = output
-            .events
-            .iter()
-            .fold(state, GeliGasStornierungWorkflow::apply);
-        assert!(matches!(
-            state,
-            GeliGasStornierungState::ValidationPassed(_)
-        ));
-
-        let output = GeliGasStornierungWorkflow::handle(
-            &state,
-            GeliGasStornierungCommand::SendAntwort { ablehnung: None },
-        )
-        .unwrap();
-        let state = output
-            .events
-            .iter()
-            .fold(state, GeliGasStornierungWorkflow::apply);
-        assert!(
-            matches!(state, GeliGasStornierungState::Completed(_)),
-            "a 44023 must complete the Stornierung; got: {state:?}"
-        );
-    }
-
-    #[test]
     fn an_ablehnung_rejects_the_process() {
         let state = GeliGasStornierungState::New;
         let output =
@@ -952,6 +925,7 @@ mod tests {
             sender: MarktpartnerCode::new("4012345000023"),
             receiver: MarktpartnerCode::new("9907317000007"),
             vorgang_id: MaLo::new("STORNO0000A"),
+            original_transaction: "ORIGINAL".into(),
             document_code: "E01".to_owned(),
             document_date: "20251001000000+00".to_owned(),
             message_ref: MessageRef::new("00001"),
