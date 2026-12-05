@@ -7,9 +7,11 @@
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import billingWatch from "../fixtures/billing-watch.json" with { type: "json" };
 import lfAkte from "../fixtures/klaerfall-lf.json" with { type: "json" };
 import shadowReview from "../fixtures/shadow-review.json" with { type: "json" };
+import supplierChanges from "../fixtures/supplier-change-previews.json" with { type: "json" };
 import { lesen } from "../src/test-support/aufzeichnung.ts";
 
 const desk = resolve(import.meta.dirname, "..");
@@ -25,11 +27,14 @@ export const FREIGABE = {
   grund: "Anmeldung eines verbundenen Lieferanten (Antwortfrist 2026-11-05)",
   art: "eskaliert",
   antwort: null,
-  codes_freigeben: { ebd: "E_0623", codes: [{ code: "E15", bedeutung: "Zustimmung" }] },
+  codes_freigeben: {
+    ebd: "E_0623",
+    codes: [{ code: "A51", bedeutung: "Zustimmung (Prüfschritt 60)" }],
+  },
   codes_ablehnen: {
     ebd: "E_0622",
     codes: [
-      { code: "A01", bedeutung: "Marktlokation nicht gefunden" },
+      { code: "A07", bedeutung: "Vorlauffrist wurde nicht eingehalten" },
       { code: "A02", bedeutung: "nimmt nicht an der Marktkommunikation teil" },
     ],
   },
@@ -49,6 +54,11 @@ export const FREIGABE = {
 /** makod's checklist and a rehearsal's verdict, as makod answered them (desk/fixtures/). */
 const fixture = (name: string): unknown =>
   JSON.parse(readFileSync(resolve(FIXTURES, name), "utf8"));
+export const gasRehearsal = {
+  malo_id: FREIGABE.malo_id,
+  process_date: "20261231",
+  transaktionsgrund: "E03",
+};
 const PROBE = fixture("probe-44004-abgelehnt.json");
 /** agentd's answer to the Einrichtung's pre-fill run (desk/fixtures/, held to agentd). */
 export const VORBELEGT = fixture("vorbelegen.json");
@@ -190,6 +200,27 @@ export function beantworten(anfrage: Anfrage, run: string): Antwort {
         : faelle && name === "get_klaerfall" && m.params?.arguments?.id === lfAkte.klaerfall.id
           ? lfAkte
           : undefined;
+    if (dienst === "processd" && name === "rehearse_decision") {
+      const args = m.params.arguments;
+      const record = supplierChanges.find(
+        ({ payload, preview }) =>
+          payload.antwort_code === args.antwort_code &&
+          payload.antwort_codeliste === args.antwort_tree &&
+          (preview.command === "gpke.lieferbeginn.bestaetigen") === args.freigeben,
+      );
+      if (!record) return json({ code: "fixture_unavailable" }, 404);
+      const result = {
+        id: args.id,
+        freigeben: args.freigeben,
+        command: record.preview.command,
+        marktrolle: record.preview.marktrolle,
+        urteil: "besteht",
+        grund: null,
+        payload: record.payload,
+        body_sha256: record.body_sha256,
+      };
+      return json({ jsonrpc: "2.0", id: m.id, result: { content: [], structuredContent: result } });
+    }
     const antwort =
       fall ??
       (PROZESS as Record<string, unknown>)[`${dienst}/${name}`] ??
@@ -233,7 +264,23 @@ export function beantworten(anfrage: Anfrage, run: string): Antwort {
     });
   if (pathname === "/svc/processd/api/v1/shadow/review") return json(shadowReview);
   if (pathname in REST) return json(REST[pathname]);
-  if (pathname.startsWith("/svc/makod/api/v1/probe/")) return json(PROBE);
+  if (pathname.startsWith("/svc/makod/api/v1/probe/")) {
+    const command = pathname.split("/").at(-1);
+    const { marktrolle, payload } = JSON.parse(anfrage.body ?? "{}");
+    const record = supplierChanges.find(
+      (r) =>
+        r.preview.command === command &&
+        r.preview.marktrolle === marktrolle &&
+        isDeepStrictEqual(r.payload, payload),
+    );
+    if (record) return json(record.preview);
+    if (command === "geli.lieferende.anmelden" && isDeepStrictEqual(payload, gasRehearsal))
+      return json(PROBE);
+    return json(
+      { code: "fixture_unavailable", detail: "No recorded rehearsal for this request." },
+      404,
+    );
+  }
   if (pathname === "/svc/agentd/api/v1/agents/catalog")
     return { status: 200, contentType: "application/json", body: katalog };
   if (

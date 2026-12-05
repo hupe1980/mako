@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { BrowserContext, Page } from "playwright";
 import { build, preview } from "vite";
-import { beantworten } from "./antworten.ts";
+import { beantworten, gasRehearsal } from "./antworten.ts";
 import { aufzeichnungen } from "./aufzeichnung.ts";
 
 const desk = resolve(import.meta.dirname, "..");
@@ -37,6 +37,14 @@ export async function aufnehmen(context: BrowserContext, run: string): Promise<v
       });
     },
   );
+}
+
+/** Select the recorded 44004 with its invalid Transaktionsgrund. */
+export async function selectGasRehearsal(page: Page) {
+  await page.getByText("Abmeldung Gas · 44004", { exact: true }).click();
+  await page
+    .getByRole("textbox", { name: "Angaben (JSON)" })
+    .fill(JSON.stringify(gasRehearsal, null, 2));
 }
 
 /** A new tab on the stage, in the Rolle Netz, its zone and language German. */

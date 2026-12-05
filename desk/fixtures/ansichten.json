@@ -202,18 +202,5 @@
       }
     ],
     "definitionen": []
-  },
-  "rehearse_decision": {
-    "id": "7b2e4c1a-9f3d-4e8b-a1c2-5d6e7f8a9b0c",
-    "freigeben": true,
-    "urteil": "besteht",
-    "command": "gpke.lieferbeginn.antworten",
-    "marktrolle": "NB",
-    "payload": {
-      "malo_id": "51238696012",
-      "antwortcode": "A51"
-    },
-    "body_sha256": "5f2c…",
-    "grund": null
   }
 }

@@ -21,7 +21,7 @@ import { resolve } from "node:path";
 import { type BrowserContext, chromium, type Page } from "playwright";
 import { createServer } from "vite";
 import { aufzeichnungen } from "./aufzeichnung.ts";
-import { aufnehmen, buehne } from "./buehne.ts";
+import { aufnehmen, buehne, selectGasRehearsal } from "./buehne.ts";
 
 const desk = resolve(import.meta.dirname, "..");
 const out = resolve(desk, "../site/content/docs/guide/desk");
@@ -367,16 +367,12 @@ async function recordedVertragd(context: BrowserContext) {
 const CHECKLISTE = JSON.parse(
   readFileSync(resolve(desk, "fixtures/einrichtung-checkliste.json"), "utf8"),
 );
-const PROBE = readFileSync(resolve(desk, "fixtures/probe-44004-abgelehnt.json"), "utf8");
 const VORBELEGT = readFileSync(resolve(desk, "fixtures/vorbelegen.json"), "utf8");
 const VORSCHLAG = JSON.parse(
   readFileSync(resolve(desk, "fixtures/einrichtung-vorschlag.json"), "utf8"),
 );
 
 async function recordedMakod(context: BrowserContext) {
-  await context.route("**/svc/makod/api/v1/probe/**", (route) =>
-    route.fulfill({ contentType: "application/json", body: PROBE }),
-  );
   await context.route("**/svc/makod/mcp", async (route) => {
     const message = JSON.parse(route.request().postData() ?? "{}");
     if (message.id === undefined) return route.fulfill({ status: 202 });
@@ -452,7 +448,7 @@ const freigaben = [
     codes_ablehnen: {
       ebd: "E_0622",
       codes: [
-        { code: "A01", bedeutung: "Marktlokation nicht identifizierbar" },
+        { code: "A07", bedeutung: "Vorlauffrist wurde nicht eingehalten" },
         { code: "A02", bedeutung: "Marktlokation nimmt nicht an der Marktkommunikation teil" },
       ],
     },
@@ -1095,6 +1091,7 @@ try {
     await page.goto(`${base}einrichtung`);
     await page.getByRole("list", { name: "Punkte" }).waitFor();
     await page.screenshot({ path: resolve(out, `einrichtung-${theme}.png`), fullPage: true });
+    await selectGasRehearsal(page);
     await page.getByRole("button", { name: /Probelauf starten/ }).click();
     await page.locator("[data-urteil]").waitFor();
     await page.locator("[data-urteil]").evaluate((el) => el.scrollIntoView({ block: "start" }));

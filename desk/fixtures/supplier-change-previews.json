@@ -1,0 +1,446 @@
+[
+  {
+    "payload": {
+      "malo_id": "51238696012",
+      "antwort_code": "A51",
+      "antwort_codeliste": "E_0623"
+    },
+    "body_sha256": "b84aede735085cd2aea70e2c41c365f1e8d8611970a4151b321e27351712259e",
+    "preview": {
+      "command": "gpke.lieferbeginn.bestaetigen",
+      "marktrolle": "NB",
+      "urteil": "besteht",
+      "stufe": null,
+      "grund": null,
+      "nachrichten": [
+        {
+          "nachrichtentyp": "UTILMD",
+          "pruefidentifikator": 55002,
+          "empfaenger": "9905550000005",
+          "formatversion": "FV2026-10-01",
+          "ahb_version": "2.2",
+          "wire": "UNB+UNOC:3+9900357000004:500+9905550000005:500+261205:2007+528DB42FD4234C'UNH+9fd2bd7d6c7d4f+UTILMD:D:11A:UN:S2.2'BGM+E01+9fd2bd7d6c7d4f'DTM+137:202612052007?+00:303'NAD+MS+9900357000004::293'NAD+MR+9905550000005::293'IDE+24+9fd2bd7d6c7d4f'DTM+92:202609302200?+00:303'STS+7++E03+ZW6'STS+E01++A51:E_0623'LOC+Z16+51238696012'RFF+Z13:55002'RFF+TN:ANM-55001'RFF+Z60:1'UNT+14+9fd2bd7d6c7d4f'UNZ+1+528DB42FD4234C'",
+          "segmente": [
+            {
+              "position": 1,
+              "tag": "UNH",
+              "nr": "00003",
+              "gruppe": null,
+              "name": "Nachrichten-Kopfsegment",
+              "text": "UNH+9fd2bd7d6c7d4f+UTILMD:D:11A:UN:S2.2'",
+              "elemente": ["9fd2bd7d6c7d4f", "UTILMD:D:11A:UN:S2.2"],
+              "befunde": []
+            },
+            {
+              "position": 2,
+              "tag": "BGM",
+              "nr": "00004",
+              "gruppe": null,
+              "name": "Beginn der Nachricht",
+              "text": "BGM+E01+9fd2bd7d6c7d4f'",
+              "elemente": ["E01", "9fd2bd7d6c7d4f"],
+              "befunde": []
+            },
+            {
+              "position": 3,
+              "tag": "DTM",
+              "nr": "00005",
+              "gruppe": null,
+              "name": "Nachrichtendatum",
+              "text": "DTM+137:202612052007?+00:303'",
+              "elemente": ["137:202612052007+00:303"],
+              "befunde": []
+            },
+            {
+              "position": 4,
+              "tag": "NAD",
+              "nr": "00008",
+              "gruppe": "SG2",
+              "name": "MP-ID Absender",
+              "text": "NAD+MS+9900357000004::293'",
+              "elemente": ["MS", "9900357000004::293"],
+              "befunde": []
+            },
+            {
+              "position": 5,
+              "tag": "NAD",
+              "nr": "00009",
+              "gruppe": "SG2",
+              "name": "MP-ID Empfänger",
+              "text": "NAD+MR+9905550000005::293'",
+              "elemente": ["MR", "9905550000005::293"],
+              "befunde": []
+            },
+            {
+              "position": 6,
+              "tag": "IDE",
+              "nr": "00018",
+              "gruppe": "SG4",
+              "name": "Vorgang",
+              "text": "IDE+24+9fd2bd7d6c7d4f'",
+              "elemente": ["24", "9fd2bd7d6c7d4f"],
+              "befunde": []
+            },
+            {
+              "position": 7,
+              "tag": "DTM",
+              "nr": "00020",
+              "gruppe": "SG4",
+              "name": "Beginn zum",
+              "text": "DTM+92:202609302200?+00:303'",
+              "elemente": ["92:202609302200+00:303"],
+              "befunde": []
+            },
+            {
+              "position": 8,
+              "tag": "STS",
+              "nr": "00033",
+              "gruppe": "SG4",
+              "name": "Transaktionsgrund / Ergänzung / Transaktionsgrund befristete Anmeldung",
+              "text": "STS+7++E03+ZW6'",
+              "elemente": ["7", "", "E03", "ZW6"],
+              "befunde": []
+            },
+            {
+              "position": 9,
+              "tag": "STS",
+              "nr": "00034",
+              "gruppe": "SG4",
+              "name": "Status der Antwort",
+              "text": "STS+E01++A51:E_0623'",
+              "elemente": ["E01", "", "A51:E_0623"],
+              "befunde": []
+            },
+            {
+              "position": 10,
+              "tag": "LOC",
+              "nr": "00047",
+              "gruppe": "SG4/SG5",
+              "name": "Marktlokation",
+              "text": "LOC+Z16+51238696012'",
+              "elemente": ["Z16", "51238696012"],
+              "befunde": []
+            },
+            {
+              "position": 11,
+              "tag": "RFF",
+              "nr": "00054",
+              "gruppe": "SG4/SG6",
+              "name": "Prüfidentifikator",
+              "text": "RFF+Z13:55002'",
+              "elemente": ["Z13:55002"],
+              "befunde": []
+            },
+            {
+              "position": 12,
+              "tag": "RFF",
+              "nr": "00055",
+              "gruppe": "SG4/SG6",
+              "name": "Referenz Vorgangsnummer (aus Anfragenachricht)",
+              "text": "RFF+TN:ANM-55001'",
+              "elemente": ["TN:ANM-55001"],
+              "befunde": []
+            },
+            {
+              "position": 13,
+              "tag": "RFF",
+              "nr": "00060",
+              "gruppe": "SG4/SG6",
+              "name": "Informativ zur Umsetzung geplantes Produktpaket",
+              "text": "RFF+Z60:1'",
+              "elemente": ["Z60:1"],
+              "befunde": []
+            },
+            {
+              "position": 14,
+              "tag": "UNT",
+              "nr": "00493",
+              "gruppe": null,
+              "name": "Nachrichten-Endesegment",
+              "text": "UNT+14+9fd2bd7d6c7d4f'",
+              "elemente": ["14", "9fd2bd7d6c7d4f"],
+              "befunde": []
+            }
+          ],
+          "befunde": []
+        }
+      ]
+    }
+  },
+  {
+    "payload": {
+      "malo_id": "51238696012",
+      "antwort_code": "A02",
+      "antwort_codeliste": "E_0622"
+    },
+    "body_sha256": "c6e54f3772f7dc3bf94162c1957e471e6d1b4d6d1fc154952a2b4ac0f44f7994",
+    "preview": {
+      "command": "gpke.lieferbeginn.ablehnen",
+      "marktrolle": "NB",
+      "urteil": "besteht",
+      "stufe": null,
+      "grund": null,
+      "nachrichten": [
+        {
+          "nachrichtentyp": "UTILMD",
+          "pruefidentifikator": 55003,
+          "empfaenger": "9905550000005",
+          "formatversion": "FV2026-10-01",
+          "ahb_version": "2.2",
+          "wire": "UNB+UNOC:3+9900357000004:500+9905550000005:500+261205:2007+0E6F9F5A71214D'UNH+74c71b1123af41+UTILMD:D:11A:UN:S2.2'BGM+E01+74c71b1123af41'DTM+137:202612052007?+00:303'NAD+MS+9900357000004::293'NAD+MR+9905550000005::293'IDE+24+74c71b1123af41'STS+7++E03+ZW4'STS+E01++A02:E_0622'RFF+Z13:55003'RFF+TN:ANM-55001'UNT+11+74c71b1123af41'UNZ+1+0E6F9F5A71214D'",
+          "segmente": [
+            {
+              "position": 1,
+              "tag": "UNH",
+              "nr": "00003",
+              "gruppe": null,
+              "name": "Nachrichten-Kopfsegment",
+              "text": "UNH+74c71b1123af41+UTILMD:D:11A:UN:S2.2'",
+              "elemente": ["74c71b1123af41", "UTILMD:D:11A:UN:S2.2"],
+              "befunde": []
+            },
+            {
+              "position": 2,
+              "tag": "BGM",
+              "nr": "00004",
+              "gruppe": null,
+              "name": "Beginn der Nachricht",
+              "text": "BGM+E01+74c71b1123af41'",
+              "elemente": ["E01", "74c71b1123af41"],
+              "befunde": []
+            },
+            {
+              "position": 3,
+              "tag": "DTM",
+              "nr": "00005",
+              "gruppe": null,
+              "name": "Nachrichtendatum",
+              "text": "DTM+137:202612052007?+00:303'",
+              "elemente": ["137:202612052007+00:303"],
+              "befunde": []
+            },
+            {
+              "position": 4,
+              "tag": "NAD",
+              "nr": "00008",
+              "gruppe": "SG2",
+              "name": "MP-ID Absender",
+              "text": "NAD+MS+9900357000004::293'",
+              "elemente": ["MS", "9900357000004::293"],
+              "befunde": []
+            },
+            {
+              "position": 5,
+              "tag": "NAD",
+              "nr": "00009",
+              "gruppe": "SG2",
+              "name": "MP-ID Empfänger",
+              "text": "NAD+MR+9905550000005::293'",
+              "elemente": ["MR", "9905550000005::293"],
+              "befunde": []
+            },
+            {
+              "position": 6,
+              "tag": "IDE",
+              "nr": "00018",
+              "gruppe": "SG4",
+              "name": "Vorgang",
+              "text": "IDE+24+74c71b1123af41'",
+              "elemente": ["24", "74c71b1123af41"],
+              "befunde": []
+            },
+            {
+              "position": 7,
+              "tag": "STS",
+              "nr": "00033",
+              "gruppe": "SG4",
+              "name": "Transaktionsgrund / Ergänzung / Transaktionsgrund befristete Anmeldung",
+              "text": "STS+7++E03+ZW4'",
+              "elemente": ["7", "", "E03", "ZW4"],
+              "befunde": []
+            },
+            {
+              "position": 8,
+              "tag": "STS",
+              "nr": "00034",
+              "gruppe": "SG4",
+              "name": "Status der Antwort",
+              "text": "STS+E01++A02:E_0622'",
+              "elemente": ["E01", "", "A02:E_0622"],
+              "befunde": []
+            },
+            {
+              "position": 9,
+              "tag": "RFF",
+              "nr": "00054",
+              "gruppe": "SG4/SG6",
+              "name": "Prüfidentifikator",
+              "text": "RFF+Z13:55003'",
+              "elemente": ["Z13:55003"],
+              "befunde": []
+            },
+            {
+              "position": 10,
+              "tag": "RFF",
+              "nr": "00055",
+              "gruppe": "SG4/SG6",
+              "name": "Referenz Vorgangsnummer (aus Anfragenachricht)",
+              "text": "RFF+TN:ANM-55001'",
+              "elemente": ["TN:ANM-55001"],
+              "befunde": []
+            },
+            {
+              "position": 11,
+              "tag": "UNT",
+              "nr": "00493",
+              "gruppe": null,
+              "name": "Nachrichten-Endesegment",
+              "text": "UNT+11+74c71b1123af41'",
+              "elemente": ["11", "74c71b1123af41"],
+              "befunde": []
+            }
+          ],
+          "befunde": []
+        }
+      ]
+    }
+  },
+  {
+    "payload": {
+      "malo_id": "51238696012",
+      "antwort_code": "A07",
+      "antwort_codeliste": "E_0622"
+    },
+    "body_sha256": "6073dc81f154226d8fc8d2f289031e5246daf256b417f84e9d54639e88f7a355",
+    "preview": {
+      "command": "gpke.lieferbeginn.ablehnen",
+      "marktrolle": "NB",
+      "urteil": "besteht",
+      "stufe": null,
+      "grund": null,
+      "nachrichten": [
+        {
+          "nachrichtentyp": "UTILMD",
+          "pruefidentifikator": 55003,
+          "empfaenger": "9905550000005",
+          "formatversion": "FV2026-10-01",
+          "ahb_version": "2.2",
+          "wire": "UNB+UNOC:3+9900357000004:500+9905550000005:500+261205:2007+2C67677A993448'UNH+66aeb6d349b245+UTILMD:D:11A:UN:S2.2'BGM+E01+66aeb6d349b245'DTM+137:202612052007?+00:303'NAD+MS+9900357000004::293'NAD+MR+9905550000005::293'IDE+24+66aeb6d349b245'STS+7++E03+ZW4'STS+E01++A07:E_0622'RFF+Z13:55003'RFF+TN:ANM-55001'UNT+11+66aeb6d349b245'UNZ+1+2C67677A993448'",
+          "segmente": [
+            {
+              "position": 1,
+              "tag": "UNH",
+              "nr": "00003",
+              "gruppe": null,
+              "name": "Nachrichten-Kopfsegment",
+              "text": "UNH+66aeb6d349b245+UTILMD:D:11A:UN:S2.2'",
+              "elemente": ["66aeb6d349b245", "UTILMD:D:11A:UN:S2.2"],
+              "befunde": []
+            },
+            {
+              "position": 2,
+              "tag": "BGM",
+              "nr": "00004",
+              "gruppe": null,
+              "name": "Beginn der Nachricht",
+              "text": "BGM+E01+66aeb6d349b245'",
+              "elemente": ["E01", "66aeb6d349b245"],
+              "befunde": []
+            },
+            {
+              "position": 3,
+              "tag": "DTM",
+              "nr": "00005",
+              "gruppe": null,
+              "name": "Nachrichtendatum",
+              "text": "DTM+137:202612052007?+00:303'",
+              "elemente": ["137:202612052007+00:303"],
+              "befunde": []
+            },
+            {
+              "position": 4,
+              "tag": "NAD",
+              "nr": "00008",
+              "gruppe": "SG2",
+              "name": "MP-ID Absender",
+              "text": "NAD+MS+9900357000004::293'",
+              "elemente": ["MS", "9900357000004::293"],
+              "befunde": []
+            },
+            {
+              "position": 5,
+              "tag": "NAD",
+              "nr": "00009",
+              "gruppe": "SG2",
+              "name": "MP-ID Empfänger",
+              "text": "NAD+MR+9905550000005::293'",
+              "elemente": ["MR", "9905550000005::293"],
+              "befunde": []
+            },
+            {
+              "position": 6,
+              "tag": "IDE",
+              "nr": "00018",
+              "gruppe": "SG4",
+              "name": "Vorgang",
+              "text": "IDE+24+66aeb6d349b245'",
+              "elemente": ["24", "66aeb6d349b245"],
+              "befunde": []
+            },
+            {
+              "position": 7,
+              "tag": "STS",
+              "nr": "00033",
+              "gruppe": "SG4",
+              "name": "Transaktionsgrund / Ergänzung / Transaktionsgrund befristete Anmeldung",
+              "text": "STS+7++E03+ZW4'",
+              "elemente": ["7", "", "E03", "ZW4"],
+              "befunde": []
+            },
+            {
+              "position": 8,
+              "tag": "STS",
+              "nr": "00034",
+              "gruppe": "SG4",
+              "name": "Status der Antwort",
+              "text": "STS+E01++A07:E_0622'",
+              "elemente": ["E01", "", "A07:E_0622"],
+              "befunde": []
+            },
+            {
+              "position": 9,
+              "tag": "RFF",
+              "nr": "00054",
+              "gruppe": "SG4/SG6",
+              "name": "Prüfidentifikator",
+              "text": "RFF+Z13:55003'",
+              "elemente": ["Z13:55003"],
+              "befunde": []
+            },
+            {
+              "position": 10,
+              "tag": "RFF",
+              "nr": "00055",
+              "gruppe": "SG4/SG6",
+              "name": "Referenz Vorgangsnummer (aus Anfragenachricht)",
+              "text": "RFF+TN:ANM-55001'",
+              "elemente": ["TN:ANM-55001"],
+              "befunde": []
+            },
+            {
+              "position": 11,
+              "tag": "UNT",
+              "nr": "00493",
+              "gruppe": null,
+              "name": "Nachrichten-Endesegment",
+              "text": "UNT+11+66aeb6d349b245'",
+              "elemente": ["11", "66aeb6d349b245"],
+              "befunde": []
+            }
+          ],
+          "befunde": []
+        }
+      ]
+    }
+  }
+]

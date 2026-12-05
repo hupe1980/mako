@@ -65,11 +65,6 @@ const FRIST_UNREAD: &[Unread] = &[
         milestone: "M13",
     },
     Unread {
-        name: "STAMMDATEN_BESTELLUNG_WERKTAGE",
-        reason: "the Bearbeitungsstand to a Bestellung einer Stammdatenänderung (GPKE Teil 4 Kap. 1.5.2); no catalogue row or workflow applies it",
-        milestone: "M11",
-    },
-    Unread {
         name: "STAMMDATEN_GUELTIG_AB_MIN_WERKTAGE",
         reason: "Redispatch Stammdaten lead time; the module is not wired",
         milestone: "M33",

@@ -35,7 +35,7 @@
 
 import { parseArgs } from "node:util";
 import { type Browser, chromium, type Page } from "playwright";
-import { aufnehmen, buehne, KONTEXT, seite } from "./buehne.ts";
+import { aufnehmen, buehne, KONTEXT, seite, selectGasRehearsal } from "./buehne.ts";
 
 /** A line for the reader; every measurement and finding is printed. */
 const sagen = (zeile: string) => process.stdout.write(`${zeile}\n`);
@@ -234,6 +234,7 @@ const probeUrteil: Budget = {
   grenzeMs: 3000,
   async messen(page, base) {
     await page.goto(`${base}einrichtung`);
+    await selectGasRehearsal(page);
     const start = page.getByRole("button", { name: /Probelauf starten/ });
     await start.waitFor();
     await markieren(page, "pointerdown", "[data-urteil]");

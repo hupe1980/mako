@@ -3,7 +3,7 @@
 
 import AxeBuilder from "@axe-core/playwright";
 import { type Browser, chromium, type Locator, type Page } from "playwright";
-import { aufnehmen, buehne, KONTEXT, seite } from "./buehne.ts";
+import { aufnehmen, buehne, KONTEXT, seite, selectGasRehearsal } from "./buehne.ts";
 
 /** A line for the reader; every measurement and finding is printed. */
 const sagen = (zeile: string) => process.stdout.write(`${zeile}\n`);
@@ -451,6 +451,7 @@ async function durchgang(browser: Browser, base: string, theme: "light" | "dark"
     await page.goto(`${base}einrichtung`);
     await page.getByRole("list", { name: "Punkte" }).waitFor();
     await pruefen(page, zustand("Einrichtung, Checkliste"), "main");
+    await selectGasRehearsal(page);
     const angaben = page.getByRole("textbox", { name: "Angaben (JSON)" });
     await tabZu(page, angaben, zustand("Probelauf, Angaben"));
     await page.keyboard.press("ControlOrMeta+Enter");
