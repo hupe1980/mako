@@ -1870,7 +1870,7 @@ async fn a_weitere_energieflussrichtung_names_the_marktlokation_and_its_msb() {
     assert!(text.contains("NAD+DEB+9900077000006"), "{text}");
 }
 
-/// ORDERS AHB 1.1b ch. 4.8 [38]/[525] and ORDRSP ch. 4.8 [527].
+/// ORDERS AHB 1.1b ch. 4.8 `[38]`/`[525]` and ORDRSP ch. 4.8 `[527]`.
 #[tokio::test]
 async fn reading_complaint_matches_the_delivered_meter_register_and_its_rejection() {
     use crate::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};
@@ -2143,7 +2143,7 @@ async fn reading_complaint_melo_energy_correction_names_the_original_register_de
     );
 }
 
-/// MSCONS AHB 3.2 ch. 6–7, [553]. An AGI for a Reklamation must match its product, point, OBIS and period.
+/// MSCONS AHB 3.2 ch. 6–7, `[553]`. An AGI for a Reklamation must match its product, point, OBIS and period.
 #[tokio::test]
 async fn reading_complaint_interval_deliveries_match_the_requested_point_and_register() {
     use crate::ingest_dispatcher::{EdifactIngestDispatcher, IngestOutcome};

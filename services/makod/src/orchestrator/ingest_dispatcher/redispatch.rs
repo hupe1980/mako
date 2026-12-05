@@ -39,7 +39,7 @@ fn assessment_matches(pid: u32, segment: &edifact::OwnedSegment) -> bool {
 }
 
 /// Each SG15 status identifies its MSCONS by ACW. ACE identifies a counterproposal.
-/// IFTSTA AHB 2.1 ch. 8, pp. 65–70, notes [523] and [524].
+/// IFTSTA AHB 2.1 ch. 8, pp. 65–70, notes `[523]` and `[524]`.
 fn assessed_documents(msg: &AnyMessage, pid: u32) -> Result<Vec<&str>, &'static str> {
     if msg
         .segments()

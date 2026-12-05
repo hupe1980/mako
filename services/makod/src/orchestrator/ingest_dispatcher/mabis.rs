@@ -662,7 +662,7 @@ fn has_reference(msg: &AnyMessage, qualifier: &str) -> bool {
         .any(|s| s.tag == "RFF" && s.component_str(0, 0) == Some(qualifier))
 }
 
-/// UTILMD Strom AHB 2.2 ch. 13.2–13.4, 13.7 and 13.11: SG1 AAV is the original ORDERS BGM [503].
+/// UTILMD Strom AHB 2.2 ch. 13.2–13.4, 13.7 and 13.11: SG1 AAV is the original ORDERS BGM `[503]`.
 pub(crate) async fn match_list_order(
     store: &Arc<SlateDbStore>,
     tenant: TenantId,

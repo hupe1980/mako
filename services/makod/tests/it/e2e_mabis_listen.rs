@@ -2089,7 +2089,7 @@ async fn the_issuer_receives_only_its_addressed_peer_assessment() {
     }
 }
 
-/// ORDERS AHB 1.1b ch. 5 and UTILMD Strom AHB 2.2 pp. 841, 851, 855, 874, 912 [503].
+/// ORDERS AHB 1.1b ch. 5 and UTILMD Strom AHB 2.2 pp. 841, 851, 855, 874, 912 `[503]`.
 #[tokio::test]
 async fn each_ordered_list_names_the_order_its_recipient_issued() {
     use edi_energy::EdiEnergyMessage as _;

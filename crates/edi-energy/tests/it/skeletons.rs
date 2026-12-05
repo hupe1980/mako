@@ -84,7 +84,7 @@ fn the_55235_skeleton_assigns_the_ngz_rule_to_its_own_sg8() {
     }
 }
 
-/// UTILMD Strom AHB 2.2 ch. 13.16 pp. 933–934 [2096], [594] and [662].
+/// UTILMD Strom AHB 2.2 ch. 13.16 pp. 933–934 `[2096]`, `[594]` and `[662]`.
 #[cfg(feature = "utilmd")]
 #[test]
 fn a_ngz_assignment_has_exactly_two_points_per_ide() {

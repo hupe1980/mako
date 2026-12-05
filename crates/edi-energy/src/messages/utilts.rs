@@ -109,7 +109,7 @@ impl UtiltsMessage {
         self.bgm.as_ref()
     }
 
-    /// Reads one 25010 transaction (UTILTS AHB 1.1 ch. 5, pp. 9–11, [532]–[534]).
+    /// Reads one 25010 transaction (UTILTS AHB 1.1 ch. 5, pp. 9–11, `[532]`–`[534]`).
     #[must_use]
     pub fn formula_answer(&self) -> Option<FormulaAnswer<'_>> {
         let segments = self.segments();

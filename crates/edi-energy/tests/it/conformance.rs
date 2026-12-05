@@ -622,7 +622,7 @@ fn the_antwort_auf_berechnungsformel_validates() {
     );
 }
 
-/// UTILTS AHB 1.1 ch. 5, p. 10 [2005] requires a remark for each A99 period in its own SG5.
+/// UTILTS AHB 1.1 ch. 5, p. 10 `[2005]` requires a remark for each A99 period in its own SG5.
 #[cfg(feature = "utilts")]
 #[test]
 fn the_formula_remark_is_owed_by_the_period_that_reports_other() {

@@ -542,7 +542,7 @@ async fn process_invoic(
     }
 }
 
-/// COMDIS AHB 1.0h ch. 9, SG2 DOC [505] identifies the invoice whose refusal is disputed.
+/// COMDIS AHB 1.0h ch. 9, SG2 DOC `[505]` identifies the invoice whose refusal is disputed.
 async fn zweite_runde(
     state: &HandlerState,
     process_id: Uuid,

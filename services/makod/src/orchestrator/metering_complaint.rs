@@ -320,7 +320,7 @@ pub(crate) fn register_correction_end(msg: &AnyMessage) -> Option<time::OffsetDa
     latest
 }
 
-/// A correction quantity at a Messlokation cites the earlier meter-register document in the same direction (MSCONS AHB 3.2 ch. 6.2 pp. 17–18, [509]/[531] p. 33).
+/// A correction quantity at a Messlokation cites the earlier meter-register document in the same direction (MSCONS AHB 3.2 ch. 6.2 pp. 17–18, `[509]`/`[531]` p. 33).
 pub(crate) fn register_source(
     msb: &str,
     recipient: &str,

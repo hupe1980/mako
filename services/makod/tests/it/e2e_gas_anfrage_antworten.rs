@@ -854,7 +854,7 @@ async fn each_gas_inquiry_reply_requires_its_issued_original() {
     }
 }
 
-/// A changed 44020 member needs its issued 44019 under [81]; an added member starts independently (UTILMD Gas AHB 1.2 ch. 5.1 p. 18).
+/// A changed 44020 member needs its issued 44019 under `[81]`; an added member starts independently (UTILMD Gas AHB 1.2 ch. 5.1 p. 18).
 #[tokio::test]
 async fn gas_list_correction_checks_the_kind_of_deviation_before_opening_a_process() {
     use mako_engine::event_store::EventStore as _;

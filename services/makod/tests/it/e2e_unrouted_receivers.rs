@@ -1473,7 +1473,7 @@ async fn redispatch_checks_each_status_before_recording_the_assessment() {
     }
 }
 
-/// MSCONS AHB 3.2 ch. 6 [530] and GPKE Teil 2 ch. 3.2.1, pp. 82–84.
+/// MSCONS AHB 3.2 ch. 6 `[530]` and GPKE Teil 2 ch. 3.2.1, pp. 82–84.
 #[tokio::test]
 async fn the_annual_readings_report_names_the_network_billing_data_for_its_malo() {
     let (_, dispatcher) = store_and_dispatcher().await;
