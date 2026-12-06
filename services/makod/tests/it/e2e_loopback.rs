@@ -59,6 +59,8 @@ pub(super) fn local_sender(
     let mut pid_router = mako_engine::pid_router::PidRouter::new();
     // 55001 — Anmeldung Lieferbeginn (LF → NB), spawn-capable on the NB side.
     pid_router.register(55001, "gpke-supplier-change");
+    pid_router.register(44037, mako_geli_gas::zuordnungsmeldung::WORKFLOW_NAME);
+    pid_router.register(44038, mako_geli_gas::zuordnungsmeldung::WORKFLOW_NAME);
     pid_router.register(44007, mako_geli_gas::WORKFLOW_NAME);
     pid_router.register(55002, "gpke-lf-anmeldung");
     pid_router.register(55037, "gpke-zuordnungsmeldung");

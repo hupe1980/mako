@@ -58,58 +58,12 @@ fn annual_grid_fee(
 }
 
 fn prorated_fee(rate: Decimal, numerator: i64, denominator: i64) -> Result<Decimal, EngineError> {
-    use bnum::types::U256;
-
-    if denominator == 0 {
-        return Err(EngineError::UnrepresentableCharge);
-    }
-    if numerator == 0 || rate.is_zero() {
-        return Ok(Decimal::ZERO);
-    }
-
-    // 96 mantissa bits + 64 calendar-factor bits + 94 bits for 10^28 fit in U256.
-    let ten = U256::from(10u8);
-    let dividend =
-        U256::from(rate.mantissa().unsigned_abs()) * U256::from(numerator.unsigned_abs());
-    let divisor = U256::from(denominator.unsigned_abs()) * ten.pow(rate.scale());
-    let max = U256::from(Decimal::MAX.mantissa().unsigned_abs());
-    let mut scaled = dividend * ten.pow(Decimal::MAX_SCALE);
-    if scaled < divisor || dividend > max * divisor {
-        return Err(EngineError::UnrepresentableCharge);
-    }
-
-    // Only a recurring quotient may round. A denominator with its twos and fives
-    // removed must divide the dividend for the fraction to terminate in base ten.
-    let mut recurring_factor = denominator.unsigned_abs();
-    for factor in [2, 5] {
-        while recurring_factor.is_multiple_of(factor) {
-            recurring_factor /= factor;
-        }
-    }
-    let terminates = dividend % U256::from(recurring_factor) == U256::ZERO;
-    let limit = max * divisor;
-    let mut scale = Decimal::MAX_SCALE;
-    while scaled > limit {
-        scaled /= ten;
-        scale -= 1;
-    }
-    let remainder = scaled % divisor;
-    if terminates && remainder != U256::ZERO {
-        return Err(EngineError::UnrepresentableCharge);
-    }
-    let mut rounded =
-        scaled / divisor + U256::from(u8::from(remainder * U256::from(2u8) >= divisor));
-    // At a scale boundary the largest finer mantissa may be nearer than the next whole unit.
-    if scale < Decimal::MAX_SCALE
-        && scaled * ten - limit < (rounded * divisor).abs_diff(scaled) * ten
-    {
-        rounded = max;
-        scale += 1;
-    }
-    let mantissa = i128::try_from(rounded).expect("a Decimal mantissa fits in i128");
-    let negative = rate.is_sign_negative() ^ (numerator < 0) ^ (denominator < 0);
-    let signed = if negative { -mantissa } else { mantissa };
-    Ok(Decimal::from_i128_with_scale(signed, scale).normalize())
+    HalfAwayFromZero
+        .ratio(
+            &[rate, Decimal::from(numerator)],
+            &[Decimal::from(denominator)],
+        )
+        .map_err(|_| EngineError::UnrepresentableCharge)
 }
 
 // ── ElectricityProvider ───────────────────────────────────────────────────────
@@ -4556,8 +4510,18 @@ mod calendar_fee_tests {
             prorated_fee(dec!(-31), days, denominator).unwrap(),
             dec!(-16)
         );
-        assert!(prorated_fee(Decimal::new(1, 28), days, denominator).is_err());
-        assert!(prorated_fee(dec!(1.0000000000000000000000000001), 1, 2).is_err());
+        assert_eq!(
+            prorated_fee(Decimal::new(1, 28), days, denominator).unwrap(),
+            Decimal::new(1, 28)
+        );
+        assert_eq!(
+            prorated_fee(Decimal::new(1, 28), 1, 31).unwrap(),
+            Decimal::ZERO
+        );
+        assert_eq!(
+            prorated_fee(dec!(1.0000000000000000000000000001), 1, 2).unwrap(),
+            dec!(0.5000000000000000000000000001)
+        );
         assert_eq!(
             prorated_fee(dec!(1), 1, 31).unwrap(),
             dec!(0.0322580645161290322580645161)

@@ -641,11 +641,13 @@ pub enum GasSupplierChangeEvent {
         /// Label of the lapsed deadline.
         label: Box<str>,
     },
-    /// **Abmeldungsanfrage.** The Meldung `pid` (44036 / 44037) went out from
-    /// its own door; the window this Anfrage carries for it is discharged.
+    /// The GNB committed an addressed information notice to the outbox.
     MeldungGesendet {
-        /// 44036 or 44037.
+        /// 44036, 44037 or 44038.
         pid: u32,
+        /// Earlier confirmed Gas Anmeldung for the assignment displaced by a 44038.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        original_application: Option<mako_engine::ids::ProcessId>,
         /// Canonical UTILMD content committed to the outbox.
         payload: serde_json::Value,
     },
@@ -1422,6 +1424,7 @@ fn sende_meldung(
     Ok(WorkflowOutput::with_outbox(
         vec![GasSupplierChangeEvent::MeldungGesendet {
             pid,
+            original_application: None,
             payload: message.payload.clone(),
         }],
         vec![message],
@@ -1665,6 +1668,7 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
             GasSupplierChangeEvent::MeldungGesendet {
                 pid: BEENDIGUNG_PID,
                 payload,
+                ..
             } => match state {
                 GasSupplierChangeState::AntwortGesendet {
                     mut data,
@@ -1678,6 +1682,7 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
             GasSupplierChangeEvent::MeldungGesendet {
                 pid: 44_038,
                 payload,
+                ..
             } => {
                 let sent = |data: &mut GasSupplierChangeData| {
                     if let Some(displaced) = data.displacements.as_mut() {
@@ -1702,7 +1707,7 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                     other => other,
                 }
             }
-            GasSupplierChangeEvent::MeldungGesendet { pid, payload } => mit_stand(state, |a| {
+            GasSupplierChangeEvent::MeldungGesendet { pid, payload, .. } => mit_stand(state, |a| {
                 a.gesendet.insert(*pid, payload.clone());
             }),
 
@@ -2031,6 +2036,7 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                     let message = notice_message(cmd)?;
                     out.events.push(GasSupplierChangeEvent::MeldungGesendet {
                         pid: BEENDIGUNG_PID,
+                        original_application: None,
                         payload: message.payload.clone(),
                     });
                     out.outbox.push(message.caused_by(1));
@@ -2287,6 +2293,7 @@ impl Workflow for GeliGasSupplierChangeWorkflow {
                     let index = out.events.len();
                     out.events.push(GasSupplierChangeEvent::MeldungGesendet {
                         pid: 44_038,
+                        original_application: d.original_application,
                         payload: message.payload.clone(),
                     });
                     out.outbox.push(message.caused_by(index));

@@ -29,6 +29,9 @@ use crate::types::{MaLo, MarktpartnerCode, Pruefidentifikator};
 /// A confirmed future assignment displaced by an earlier supplier start.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DisplacedSupplier {
+    /// Earlier Anmeldung whose confirmed assignment matches this LFZ.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_application: Option<crate::ids::ProcessId>,
     /// LFZ receiving the Aufhebung.
     pub supplier: crate::types::MarktpartnerCode,
     /// Marktlokation or specific Tranche of the confirmed assignment.

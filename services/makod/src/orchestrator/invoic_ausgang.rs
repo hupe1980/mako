@@ -482,12 +482,24 @@ impl<'p> Seeder<'p> {
         Ok(())
     }
 
-    /// `DTM+203` Ausführungsdatum at place `nr`, format `102`, where the
-    /// column lists it.
+    /// Emit DTM+203 in the date format specified for this PID and segment.
     fn ausfuehrung(&mut self, nr: &str) -> Result<(), InvoicAusgangError> {
         if let Some(d) = self.ausfuehrungsdatum.filter(|_| self.listed(nr)) {
-            let tag = format!("{:04}{:02}{:02}", d.year(), u8::from(d.month()), d.day());
-            self.seed(nr, &[("2380", &tag), ("2379", "102")])?;
+            let date_only = self
+                .af
+                .element_rules(nr)
+                .filter(|rule| rule.de == "2379")
+                .flat_map(|rule| &rule.operands)
+                .any(|op| op.code.as_deref() == Some("102"));
+            let (value, format) = if date_only {
+                (
+                    format!("{:04}{:02}{:02}", d.year(), u8::from(d.month()), d.day()),
+                    "102",
+                )
+            } else {
+                (beginn(d), "303")
+            };
+            self.seed(nr, &[("2380", &value), ("2379", format)])?;
         }
         Ok(())
     }
@@ -1564,6 +1576,26 @@ mod tests {
         assert!(n.contains("IMD++MSB'"), "{n}");
         assert!(n.contains("LIN+1++4-03-0-006:Z09'"), "{n}");
         assert!(n.contains("PRI+CAL:0.1::::DAY'"), "{n}");
+    }
+
+    #[test]
+    fn wim_purchase_execution_uses_the_profile_format_in_both_places() {
+        let k = Kopf {
+            ausfuehrungsdatum: Some(date!(2026 - 06 - 30)),
+            ..kopf(31003)
+        };
+        for edition in [date!(2026 - 06 - 30), date!(2026 - 10 - 01)] {
+            let mut writer = Seeder::new(profil(edition).unwrap(), &k).unwrap();
+            for nr in ["00011", "00040"] {
+                writer.ausfuehrung(nr).unwrap();
+            }
+            assert_eq!(writer.out.len(), 2);
+            for seg in writer.out {
+                assert_eq!(seg.component_str(0, 0), Some("203"));
+                assert_eq!(seg.component_str(0, 1), Some("202606292200+00"));
+                assert_eq!(seg.component_str(0, 2), Some("303"));
+            }
+        }
     }
 
     /// 31011: `IMD++Z43` and the Sperrauftrag's ORDERS in `RFF+ACE`

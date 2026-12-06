@@ -3,7 +3,7 @@
 `agentd` is mako's agent plane: declarative specialists that read mako's
 services over MCP to analyse, check compliance and triage deadlines, for the
 LF, NB and MSB arms. Each specialist is a manifest run by
-[agentplane](https://github.com/hupe1980/agentplane) 0.61, which journals every
+[agentplane](https://github.com/hupe1980/agentplane), which journals every
 model and tool call before it happens, so a run survives a crash and replays
 for audit. Specialists are advisory: they file worklist rows and proposals;
 `makod` alone dispatches market commands.

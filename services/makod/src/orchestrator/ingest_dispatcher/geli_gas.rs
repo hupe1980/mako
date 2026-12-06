@@ -304,10 +304,8 @@ impl EdifactIngestDispatcher {
                 )
                 .await
             }
-            // Every other PID 44001–44021 — spawn by MaLo, or resume the
-            // process still occupying it. A process the GNB opened itself is
-            // not on this key (`gnb_anfrage_key`), so an Anfrage never resumes
-            // one.
+            // One MaLo can have multiple confirmed future applications. Each 44001
+            // owns its addressed transaction key; the MaLo also indexes it for operators.
             "geli-gas-supplier-change" => match pid {
                 44001..=44021 => {
                     let cmd = adapters::geli_gas_registry(received_at).dispatch(raw, &fv)?;
@@ -355,14 +353,35 @@ impl EdifactIngestDispatcher {
                                 )
                             })
                     })();
+                    let deadlines = [(mako_geli_gas::LIEFERBEGINN_RESPONSE_WINDOW_LABEL, due_at)];
+                    if pid == 44_001 {
+                        let Some(reference) = original_key.as_deref() else {
+                            return Ok(IngestOutcome::Skipped {
+                                workflow_name: "geli-gas-supplier-change",
+                                reason: "missing_market_reference",
+                            });
+                        };
+                        return self
+                            .spawn_or_resume_keyed::<GeliGasSupplierChangeWorkflow>(
+                                inbound,
+                                reference,
+                                mako_geli_gas::WORKFLOW_NAME,
+                                cmd,
+                                &fv,
+                                &deadlines,
+                                &[malo_id.as_str()],
+                                Some(occupied_by_own_reference),
+                            )
+                            .await;
+                    }
                     let extra: Vec<_> = original_key.as_deref().into_iter().collect();
                     self.spawn_or_resume_keyed::<GeliGasSupplierChangeWorkflow>(
                         inbound,
                         &key,
-                        "geli-gas-supplier-change",
+                        mako_geli_gas::WORKFLOW_NAME,
                         cmd,
                         &fv,
-                        &[(mako_geli_gas::LIEFERBEGINN_RESPONSE_WINDOW_LABEL, due_at)],
+                        &deadlines,
                         &extra,
                         Some(mako_engine::workflow::OccupiesBusinessKey::occupies_business_key),
                     )

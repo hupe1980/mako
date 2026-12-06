@@ -188,21 +188,18 @@ fn displacement_origin(payload: &serde_json::Value) -> Result<(MaLo, ProcessId),
     Ok((MaLo::new(body.malo_id.as_ref()), body.anmeldung_process_id))
 }
 
-/// Freeze the NB's confirmed LFZs while deciding the originating Anmeldung.
-async fn displaced_suppliers(
+#[must_use = "inspect the dated supply record"]
+async fn supply_record(
     state: &CommandsApiState,
     parent: &str,
     nb: &str,
-    tranche: Option<&str>,
-    start: time::Date,
-    exclusive_end: Option<time::Date>,
-) -> Result<Vec<mako_engine::lf_vorgang::DisplacedSupplier>, DispatchError> {
+) -> Result<mako_markt::repository::VersorgungsStatusRecord, DispatchError> {
     let source = state.marktd_client.as_ref().ok_or_else(|| {
         DispatchError::MarktdUnavailable(
             "marktd is required for the dated supplier assignments".into(),
         )
     })?;
-    let record = source
+    source
         .get_versorgung(parent)
         .await
         .map_err(|e| DispatchError::MarktdUnavailable(e.to_string()))?
@@ -212,11 +209,13 @@ async fn displaced_suppliers(
             fehlend: vec![
                 "the originating supply record and its confirmed future assignments".into(),
             ],
-        })?;
-    collect_displacements(&record, nb, tranche, start, exclusive_end)
+        })
 }
 
-fn collect_displacements(
+#[must_use = "retain the displaced assignments with the confirmation"]
+async fn collect_displacements(
+    state: &CommandsApiState,
+    sector: mako_engine::types::Sparte,
     record: &mako_markt::repository::VersorgungsStatusRecord,
     nb: &str,
     tranche: Option<&str>,
@@ -229,33 +228,44 @@ fn collect_displacements(
             "the supply record belongs to a different Netzbetreiber".into(),
         ));
     }
-    record
-        .displaced_after(start, exclusive_end, tranche)
-        .map(|z| {
-            let missing = || DispatchError::StammdatenUnvollstaendig {
-                malo_id: parent.into(),
-                fehlend: vec![
-                    "the confirmed LFZ, start and named Tranche of each displaced share".into(),
-                ],
-            };
-            let location = z.tranche_id.as_deref().unwrap_or(parent);
-            if rubo4e::identifiers::MarktpartnerId::new(&z.lf_mp_id).is_err()
-                || location.parse::<MaloId>().is_err()
-                || !(rust_decimal::Decimal::ZERO < z.prozent
-                    && z.prozent <= rust_decimal::Decimal::ONE_HUNDRED)
-                || (z.prozent < rust_decimal::Decimal::ONE_HUNDRED) != z.tranche_id.is_some()
-                || z.tranche_id.as_deref() == Some(parent)
-            {
-                return Err(missing());
-            }
-            Ok(mako_engine::lf_vorgang::DisplacedSupplier {
-                supplier: mako_engine::types::MarktpartnerCode::new(z.lf_mp_id.clone()),
-                location: mako_engine::types::MaLo::new(location),
-                tranche: z.tranche_id.is_some(),
-                start: z.zuordnungsbeginn.ok_or_else(missing)?.to_string(),
-            })
-        })
-        .collect()
+    let mut displaced = Vec::new();
+    for z in record.displaced_after(start, exclusive_end, tranche) {
+        let missing = || DispatchError::StammdatenUnvollstaendig {
+            malo_id: parent.into(),
+            fehlend: vec![
+                "the confirmed LFZ, start and named Tranche of each displaced share".into(),
+            ],
+        };
+        let location = z.tranche_id.as_deref().unwrap_or(parent);
+        if rubo4e::identifiers::MarktpartnerId::new(&z.lf_mp_id).is_err()
+            || location.parse::<MaloId>().is_err()
+            || !(rust_decimal::Decimal::ZERO < z.prozent
+                && z.prozent <= rust_decimal::Decimal::ONE_HUNDRED)
+            || (z.prozent < rust_decimal::Decimal::ONE_HUNDRED) != z.tranche_id.is_some()
+            || z.tranche_id.as_deref() == Some(parent)
+        {
+            return Err(missing());
+        }
+        let original_application = match z.process_id {
+            Some(id) => match sector {
+                mako_engine::types::Sparte::Strom => {
+                    gpke::confirmed_assignment_origin(state, id.into(), parent, nb, z).await?
+                }
+                mako_engine::types::Sparte::Gas => {
+                    geli_gas::confirmed_assignment_origin(state, id.into(), parent, nb, z).await?
+                }
+            },
+            None => None,
+        };
+        displaced.push(mako_engine::lf_vorgang::DisplacedSupplier {
+            original_application,
+            supplier: mako_engine::types::MarktpartnerCode::new(z.lf_mp_id.clone()),
+            location: mako_engine::types::MaLo::new(location),
+            tranche: z.tranche_id.is_some(),
+            start: z.zuordnungsbeginn.ok_or_else(missing)?.to_string(),
+        });
+    }
+    Ok(displaced)
 }
 
 fn anmeldung_meldepflicht_key(anmeldung: &str) -> Result<String, DispatchError> {

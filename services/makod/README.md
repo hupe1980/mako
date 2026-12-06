@@ -83,6 +83,10 @@ default) requires:
   partner makod sends to; a receive-only partner omits both.
   `[[as4.partner]] quirks` and `[as4] lenient_receipts` are refused at load.
 
+Pass the Gas application’s process ID when several Anmeldungen share a MaLo. For a Strom 55038 or Gas 44038, `get_process_history` returns the displaced assignment, its verified earlier Anmeldung and the delivery evidence for that specific notice when available.
+
+For a Gas Lieferbeginn, `get_process_history` returns the 44037 recipient, exclusive end date and available delivery receipt on the originating Anmeldung.
+
 A Strom Lieferbeginn confirmation derives the incumbent’s earlier end from the linked `A34` reply and the original application receipt (GPKE Teil 2, chapter 2.1.2, step 10, pp. 23–24).
 
 A business reply must identify one original for the addressed parties. Redispatch XML acknowledgements also match the document type, creation time and applicable revision. Unmatched acknowledgements go to operator review.

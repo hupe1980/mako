@@ -158,58 +158,11 @@ fn payload_types(src: &str) -> Vec<(usize, String, bool)> {
 /// `check-request-bodies`, and this guard refuses an entry whose type is
 /// named inside any `…Event` or `…State` enum of its crate — the one shape
 /// that would make it an event payload after all.
-const REQUEST_BODY_TYPES: &[(&str, &str, &str)] = &[
-    (
-        "crates/mako-mabis/src/listenabgleich.rs",
-        "Korrekturposition",
-        "makod correction command with flattened member data, never persisted in an event",
-    ),
-    (
-        "crates/mako-redispatch/src/ausfallarbeit.rs",
-        "Leistungslimitierung",
-        "netzbilanzd Ausfallarbeit request input, internally tagged, so the runtime \
-         unknown-key refusal cannot see into it; never recorded as an event",
-    ),
-    (
-        "crates/mako-redispatch/src/ausfallarbeit.rs",
-        "VergleichsViertelstunde",
-        "netzbilanzd Ausfallarbeit request input; never recorded as an event",
-    ),
-    (
-        "crates/mako-redispatch/src/ausfallarbeit.rs",
-        "VergleichstagViertelstunde",
-        "netzbilanzd Ausfallarbeit request input; never recorded as an event",
-    ),
-    (
-        "crates/mako-redispatch/src/ausfallarbeit.rs",
-        "UeberbauungTr",
-        "netzbilanzd Überbauung request input; never recorded as an event",
-    ),
-    (
-        "crates/mako-redispatch/src/bilarem.rs",
-        "Viertelstundenerfassung",
-        "netzbilanzd Ausfallarbeit request input (the TR's Abrechnungsvariante facts); \
-         never recorded as an event",
-    ),
-    (
-        "crates/mako-redispatch/src/bilarem.rs",
-        "TrMerkmale",
-        "the BilAReM Kap. 3.2.1 / 3.3 facts a method decision reads; never recorded as \
-         an event",
-    ),
-    (
-        "crates/mako-redispatch/src/bilarem.rs",
-        "Verfahrensfestlegung",
-        "netzbilanzd Ausfallarbeit request input, internally tagged, so the runtime \
-         unknown-key refusal cannot see into it; never recorded as an event",
-    ),
-    (
-        "crates/mako-redispatch/src/fristen.rs",
-        "Wetterdatenherkunft",
-        "netzbilanzd Ausfallarbeit request input (who supplied the Wetterdaten); never \
-         recorded as an event",
-    ),
-];
+const REQUEST_BODY_TYPES: &[(&str, &str, &str)] = &[(
+    "crates/mako-mabis/src/listenabgleich.rs",
+    "Korrekturposition",
+    "makod correction command with flattened member data, never persisted in an event",
+)];
 
 /// The type a `deny_unknown_fields` line at `idx` is attached to: the first
 /// `struct`/`enum` name after it, skipping further attributes and doc lines.

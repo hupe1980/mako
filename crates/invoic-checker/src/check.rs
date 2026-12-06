@@ -16,7 +16,7 @@
 //! | 1 | Storno reference | [`FindingKind::StorniertWithoutReference`] | `Dispute` |
 //! | 2 | Period validity | [`FindingKind::PeriodInvalid`] | `Dispute` |
 //! | 3 | Zahlungsziel | [`FindingKind::ZahlungszielInvalid`] · [`FindingKind::ZahlungszielUnterschritten`] · [`FindingKind::ZahlungszielUeberschritten`] · [`FindingKind::ZahlungszielExceeded`] | `Dispute` · `Dispute` · `Dispute` · `Warn` |
-//! | 3a | WiM 31003 send window | [`FindingKind::RechnungZuSpaet`] | `Warn` |
+//! | 3a | WiM 31003 send window | [`FindingKind::RechnungZuSpaet`] · [`FindingKind::DienstleistungsfristUngeklaert`] | `Warn` |
 //! | 4 | Currency agreement | [`FindingKind::WaehrungMismatch`] | `Dispute` |
 //! | 5 | Position arithmetic | [`FindingKind::ArithmeticError`] | `Dispute` |
 //! | 6 | Document total | [`FindingKind::TotalMismatch`] | `Warn` |
@@ -65,7 +65,7 @@
 //! ```
 
 use rubo4e::convenience::{BetragExt, MengeExt, PreisExt};
-use rubo4e::current::{Rechnung, Rechnungsposition};
+use rubo4e::current::{BdewArtikelnummer, Rechnung, Rechnungsposition};
 
 use crate::{
     amount::{EuroAmount, WithinTolerance as _, euro_from_decimal, reduce_product},
@@ -603,8 +603,6 @@ impl InvoicCheckEngine {
         Self::check_zahlungsziel(pid, rechnung, eingangsdatum, config, findings);
 
         // ── Stage 3a: the WiM 31003 send window ───────────────────────────────
-        // Only this PID: the 20 Werktage are WiM Teil 1 Kap. 3.7.2's, and no
-        // other invoice family publishes them.
         Self::check_wim_dienstleistung_frist(
             pid,
             rechnung,
@@ -984,9 +982,105 @@ impl InvoicCheckEngine {
     /// Zahlungsziel rather than forward from a period end.
     const WIM_DIENSTLEISTUNG_PID: u32 = 31_003;
 
-    /// WiM Strom Teil 1 ch. 3.7.2 no. 1, pp. 80–81 measures equipment rental
-    /// from period end (INVOIC AHB 1.0b ch. 3.1.1, pp. 8–9, condition [2]).
-    /// Gas uses the service-specific triggers in AWH WiM Gas 2.0 ch. 4.7.2, pp. 68–70.
+    /// BDEW Codeliste der Artikelnummern und Artikel-ID 5.6, ch. 2, pp. 7–8, 11 (columns C and J).
+    const EQUIPMENT_ARTICLES: &[(&str, BdewArtikelnummer)] = &[
+        ("9990001000649", BdewArtikelnummer::Zaehleinrichtung),
+        ("9990001000657", BdewArtikelnummer::WandlerMengenumwerter),
+        (
+            "9990001000665",
+            BdewArtikelnummer::Kommunikationseinrichtung,
+        ),
+        (
+            "9990001000673",
+            BdewArtikelnummer::TechnischeSteuereinrichtung,
+        ),
+        ("9990001000699", BdewArtikelnummer::Befestigungseinrichtung),
+        ("9990001000772", BdewArtikelnummer::SmartmeterGateway),
+        ("9990001000780", BdewArtikelnummer::Steuerbox),
+    ];
+
+    fn only_articles(rechnung: &Rechnung, articles: &[(&str, BdewArtikelnummer)]) -> bool {
+        let lines = rechnung.rechnungspositionen.as_deref().unwrap_or_default();
+        !lines.is_empty()
+            && lines.iter().all(|line| {
+                articles.iter().any(|&(code, article)| {
+                    match (line.artikel_id.as_deref(), line.artikelnummer) {
+                        (Some(id), typed) => {
+                            id == code && typed.is_none_or(|value| value == article)
+                        }
+                        (None, typed) => typed == Some(article),
+                    }
+                })
+            })
+    }
+
+    fn execution_dates(
+        attributes: Option<&[rubo4e::current::ZusatzAttribut]>,
+    ) -> impl Iterator<Item = &rubo4e::current::ZusatzAttribut> {
+        attributes
+            .unwrap_or_default()
+            .iter()
+            .filter(|a| a.name.as_deref() == Some("mako:invoic_execution_time"))
+    }
+
+    fn execution_day(attr: &rubo4e::current::ZusatzAttribut) -> Option<time::Date> {
+        let stamp = attr.wert.as_ref()?.as_str()?;
+        time::OffsetDateTime::parse(stamp, &time::format_description::well_known::Rfc3339)
+            .ok()
+            .map(mako_fristen::berlin_date)
+    }
+
+    /// BDEW Codeliste der Artikelnummern und Artikel-ID 5.6, ch. 2, pp. 5, 11 (column C).
+    fn only_additional_readings(rechnung: &Rechnung) -> bool {
+        rechnung.rechnungsperiode.is_none()
+            && Self::execution_dates(rechnung.zusatz_attribute.as_deref())
+                .next()
+                .is_none()
+            && Self::only_articles(
+                rechnung,
+                &[("9990001000186", BdewArtikelnummer::ZusaetzlicheAblesung)],
+            )
+    }
+
+    const WIM_GAS_2_START: time::Date = time::macros::date!(2026 - 10 - 01);
+
+    /// Header DTM+203 marks a purchase and DTM+155/156 a rental (INVOIC AHB 1.0b ch. 3.1.1, pp. 8–9).
+    fn equipment_anchor(
+        rechnung: &Rechnung,
+        sector: EmpfaengerSparte,
+    ) -> Option<(&'static str, time::Date)> {
+        let mut execution = Self::execution_dates(rechnung.zusatz_attribute.as_deref());
+        if !Self::only_articles(rechnung, Self::EQUIPMENT_ARTICLES) {
+            return None;
+        }
+        match (execution.next(), &rechnung.rechnungsperiode) {
+            (Some(attr), None) if execution.next().is_none() => {
+                let handover = Self::execution_day(attr)?;
+                if sector == EmpfaengerSparte::Gas && handover < Self::WIM_GAS_2_START {
+                    return None;
+                }
+                let consistent = rechnung.rechnungspositionen.iter().flatten().all(|line| {
+                    let mut dates = Self::execution_dates(line.zusatz_attribute.as_deref());
+                    let same_day = dates
+                        .next()
+                        .is_none_or(|at| Self::execution_day(at) == Some(handover));
+                    same_day
+                        && dates.next().is_none()
+                        && line.lieferungszeitraum.as_ref().is_none_or(|period| {
+                            period.startdatum == Some(handover) && period.enddatum == Some(handover)
+                        })
+                });
+                consistent.then_some(("Gerätekauf, Überlassung", handover))
+            }
+            (None, Some(_)) if sector == EmpfaengerSparte::Strom => rechnung
+                .billing_period()
+                .filter(|period| !period.is_empty())
+                .map(|period| ("Gerätemiete, Periodenende", *period.end())),
+            _ => None,
+        }
+    }
+
+    /// Check the original receipt under WiM Strom Teil 1 ch. 3.7.2 no. 1 or AWH WiM Gas 2.0 ch. 4.7.2.
     fn check_wim_dienstleistung_frist(
         pid: u32,
         rechnung: &Rechnung,
@@ -998,29 +1092,57 @@ impl InvoicCheckEngine {
         if pid != Self::WIM_DIENSTLEISTUNG_PID {
             return;
         }
-        let rental = rechnung
-            .billing_period()
-            .filter(|period| !period.is_empty());
         let unknown = FindingKind::DienstleistungsfristUngeklaert;
-        let (kind, message) = match (sparte, rental) {
-            (Some(EmpfaengerSparte::Strom), Some(period)) => {
-                let ende = *period.end();
+        let (kind, message) = match sparte {
+            None => (
+                unknown,
+                "Klär die Sparte des Rechnungsempfängers und die abgerechnete Dienstleistung."
+                    .into(),
+            ),
+            Some(EmpfaengerSparte::Gas) if eingangsdatum < Self::WIM_GAS_2_START => (
+                unknown,
+                "Prüf die WiM-Gas-Frist nach der am ursprünglichen Rechnungseingang geltenden Fassung.".into(),
+            ),
+            Some(EmpfaengerSparte::Gas) if Self::only_additional_readings(rechnung) => {
+                match rechnung.faelligkeitsdatum_date() {
+                    Some(due) if eingangsdatum <= due => return,
+                    Some(due) => (FindingKind::RechnungZuSpaet, format!(
+                        "Die Rechnung für die zusätzliche Ablesung ist am {} eingegangen. Das angegebene Zahlungsziel war der {} (AWH WiM Gas 2.0 Kap. 4.7.2 Nr. 5, S. 70).",
+                        datum(eingangsdatum), datum(due),
+                    )),
+                    None => (unknown, "Für die zusätzliche Ablesung fehlt das Zahlungsziel der Rechnung (DTM+265).".into()),
+                }
+            }
+            Some(sector) => {
+                let (source, review) = match sector {
+                    EmpfaengerSparte::Strom => (
+                        "WiM Teil 1 Kap. 3.7.2 Nr. 1, S. 80–81",
+                        "Prüf den Beleg für Geräteüberlassung, Periodenende, Ende der Fortführung oder Versand der Ablesung (WiM Teil 1 Kap. 3.7.2 Nr. 1, S. 80–81).",
+                    ),
+                    EmpfaengerSparte::Gas => (
+                        "AWH WiM Gas 2.0 Kap. 4.7.2 Nr. 3, S. 69",
+                        "Prüf je nach Dienstleistung die Geräteüberlassung, das Ende der Fortführung oder bei einer Ablesung das Zahlungsziel (AWH WiM Gas 2.0 Kap. 4.7.2, S. 68–70).",
+                    ),
+                };
+                let Some((service, anchor)) = Self::equipment_anchor(rechnung, sector) else {
+                    findings.push(Finding::warn(unknown, review, None, None, None));
+                    return;
+                };
                 let obligation =
                     vorlauf("wim.rechnung-dienstleistungen").expect("catalogued WiM window");
                 let verdict = obligation.shape.check(
                     eingangsdatum,
-                    ende,
+                    anchor,
                     mako_fristen::HolidayCalendar::BdewMaKo,
                 );
                 match verdict {
                     VorlaufVerdict::Ok => return,
                     VorlaufVerdict::ReportOverdue { latest_uet, .. } => {
                         let message = format!(
-                            "Die Rechnung ist am {} eingegangen. Bei einer Geräteüberlassung mit \
-                             Periodenende {} war der späteste Übermittlungstag der {} \
-                             (WiM Teil 1 Kap. 3.7.2 Nr. 1, S. 80–81).",
+                            "Die Rechnung ist am {} eingegangen ({service} am {}). Der späteste Übermittlungstag war der {} \
+                             ({source}).",
                             datum(eingangsdatum),
-                            datum(ende),
+                            datum(anchor),
                             datum(latest_uet),
                         );
                         (FindingKind::RechnungZuSpaet, message)
@@ -1031,25 +1153,6 @@ impl InvoicCheckEngine {
                     ),
                 }
             }
-            (None, _) => (
-                unknown,
-                "Klär die Sparte des Rechnungsempfängers und die abgerechnete Dienstleistung."
-                    .into(),
-            ),
-            (Some(EmpfaengerSparte::Gas), _) => (
-                unknown,
-                "Prüf je nach Dienstleistung das Ende der Fortführung, die Geräteüberlassung \
-                 oder bei einer Zwischen- oder Kontrollablesung das Zahlungsziel \
-                 (AWH WiM Gas 2.0 Kap. 4.7.2, S. 68–70)."
-                    .into(),
-            ),
-            (Some(EmpfaengerSparte::Strom), None) => (
-                unknown,
-                "Prüf je nach Dienstleistung das Ende der Fortführung, die Geräteüberlassung, \
-                 das Periodenende oder den Versand der Ablesung \
-                 (WiM Teil 1 Kap. 3.7.2 Nr. 1, S. 80–81)."
-                    .into(),
-            ),
         };
         findings.push(Finding::warn(kind, message, None, None, None));
     }
@@ -3433,7 +3536,13 @@ mod tests {
 
     /// A Rechnung whose period ends and whose date is `days_after` Werktage on.
     fn wim_dienstleistung(period_end: &str, rechnungsdatum: &str) -> Rechnung {
-        let mut r = make_rechnung(vec![], Some(EuroAmount::from_raw(100_000_000)));
+        let mut r = make_rechnung(
+            vec![Rechnungsposition {
+                artikelnummer: Some(BdewArtikelnummer::Zaehleinrichtung),
+                ..Default::default()
+            }],
+            Some(EuroAmount::from_raw(100_000_000)),
+        );
         r.rechnungsperiode = Some(periode("2026-06-01", period_end));
         r.rechnungsdatum = Some(parse_dt(rechnungsdatum));
         r
@@ -3506,7 +3615,7 @@ mod tests {
             "WiM Teil 1 Kap. 3.7.2 Nr. 1 states 20 Werktage"
         );
         assert_eq!(row.pid, Some(31_003));
-        assert_eq!(row.pid_gas, None);
+        assert_eq!(row.pid_gas, Some(31_003));
     }
 
     /// `invoicd` checks an inbound 31003 on the `PreisblattMessung` path,
@@ -3584,6 +3693,184 @@ mod tests {
                 "PID {pid} does not publish the Kap. 3.7.2 window"
             );
         }
+    }
+
+    #[test]
+    fn gas_purchase_uses_the_berlin_handover_and_original_receipt() {
+        let mut invoice = wim_dienstleistung("2026-10-01", "2026-10-02");
+        invoice.rechnungsperiode = None;
+        let handover = |at: &str| rubo4e::current::ZusatzAttribut {
+            name: Some("mako:invoic_execution_time".into()),
+            wert: Some(at.into()),
+            ..Default::default()
+        };
+        let start = handover("2026-09-30T22:00:00Z");
+        invoice.zusatz_attribute = Some(vec![start.clone()]);
+        let check = |invoice: &Rechnung, receipt| {
+            InvoicCheckEngine::check_msb_rechnung_with_aufabschlaege(
+                31_003,
+                "9807317000007",
+                invoice,
+                None,
+                &[],
+                receipt,
+                &mit_sparte(Some(EmpfaengerSparte::Gas)),
+            )
+            .findings
+            .into_iter()
+            .filter(|f| {
+                matches!(
+                    f.kind,
+                    FindingKind::RechnungZuSpaet | FindingKind::DienstleistungsfristUngeklaert
+                )
+            })
+            .collect::<Vec<_>>()
+        };
+        let last = parse_date("2026-10-29");
+        assert!(check(&invoice, last).is_empty());
+        let late = check(&invoice, parse_date("2026-10-30"));
+        let [finding] = &late[..] else {
+            panic!("{late:?}")
+        };
+        assert_eq!(finding.kind, FindingKind::RechnungZuSpaet);
+        assert!(!finding.is_dispute);
+        for text in [
+            "01.10.2026",
+            "29.10.2026",
+            "30.10.2026",
+            "Gerätekauf",
+            "WiM Gas 2.0 Kap. 4.7.2 Nr. 3",
+        ] {
+            assert!(finding.message.contains(text), "{}", finding.message);
+        }
+        let review = |invoice: &Rechnung, receipt| {
+            let findings = check(invoice, receipt);
+            assert!(
+                matches!(findings.as_slice(), [f] if f.kind == FindingKind::DienstleistungsfristUngeklaert && !f.is_dispute),
+                "{findings:?}"
+            );
+        };
+        review(&invoice, parse_date("2026-09-30"));
+        invoice.zusatz_attribute = Some(vec![handover("2026-09-30T21:59:00Z")]);
+        review(&invoice, last);
+        invoice.zusatz_attribute = Some(vec![start.clone(), start.clone()]);
+        review(&invoice, last);
+        invoice.rechnungsperiode = Some(periode("2026-10-01", "2026-10-02"));
+        invoice.zusatz_attribute = Some(vec![start]);
+        review(&invoice, last);
+        invoice.zusatz_attribute = None;
+        review(&invoice, last);
+    }
+
+    #[test]
+    fn gas_reading_deadline_uses_the_stated_due_date_and_preserves_the_payment_floor() {
+        use rubo4e::current::BdewArtikelnummer::ZusaetzlicheAblesung;
+        let mut invoice = make_rechnung(
+            vec![
+                Rechnungsposition {
+                    artikel_id: Some("9990001000186".into()),
+                    ..Default::default()
+                },
+                Rechnungsposition {
+                    artikelnummer: Some(ZusaetzlicheAblesung),
+                    ..Default::default()
+                },
+            ],
+            None,
+        );
+        invoice.rechnungsperiode = None;
+        invoice.rechnungsdatum = Some(parse_dt("2026-10-01"));
+        invoice.faelligkeitsdatum = Some(parse_dt("2026-10-23"));
+        let check = |r: &Rechnung, receipt| {
+            InvoicCheckEngine::check_msb_rechnung_with_aufabschlaege(
+                31_003,
+                "9807317000007",
+                r,
+                None,
+                &[],
+                receipt,
+                &CheckConfig {
+                    empfaenger_sparte: Some(EmpfaengerSparte::Gas),
+                    ..CheckConfig::default()
+                },
+            )
+        };
+        let due = parse_date("2026-10-23");
+        for receipt in [due.previous_day().unwrap(), due] {
+            let findings = check(&invoice, receipt).findings;
+            assert!(findings.iter().all(|f| !matches!(
+                f.kind,
+                FindingKind::RechnungZuSpaet | FindingKind::DienstleistungsfristUngeklaert
+            )));
+            assert!(
+                findings
+                    .iter()
+                    .any(|f| f.kind == FindingKind::ZahlungszielUnterschritten && f.is_dispute)
+            );
+        }
+        let after = due.next_day().unwrap();
+        let findings = check(&invoice, after).findings;
+        let late = findings
+            .iter()
+            .find(|f| f.kind == FindingKind::RechnungZuSpaet)
+            .unwrap();
+        assert!(!late.is_dispute);
+        assert!(late.message.contains(&datum(due)) && late.message.contains(&datum(after)));
+        invoice.faelligkeitsdatum = None;
+        let review = late_findings(31_003, &invoice, due, Some(EmpfaengerSparte::Gas));
+        assert_eq!(review[0].kind, FindingKind::DienstleistungsfristUngeklaert);
+        assert!(review[0].message.contains("DTM+265"));
+    }
+
+    #[test]
+    fn a_gas_reading_deadline_requires_consistent_service_evidence_on_every_line() {
+        use rubo4e::current::BdewArtikelnummer::{Abschlag, ZusaetzlicheAblesung};
+        let reading = Rechnungsposition {
+            artikel_id: Some("9990001000186".into()),
+            artikelnummer: Some(ZusaetzlicheAblesung),
+            ..Default::default()
+        };
+        let unidentified = Rechnungsposition {
+            positionstext: Some("Zusätzliche Ablesung".into()),
+            ..Default::default()
+        };
+        let general = Rechnungsposition {
+            artikel_id: Some("9990001000615".into()),
+            ..Default::default()
+        };
+        for lines in [
+            vec![],
+            vec![unidentified.clone()],
+            vec![reading.clone(), unidentified],
+            vec![general.clone(), reading.clone()],
+            vec![Rechnungsposition {
+                artikelnummer: Some(Abschlag),
+                ..reading.clone()
+            }],
+            vec![Rechnungsposition {
+                artikelnummer: Some(ZusaetzlicheAblesung),
+                ..general
+            }],
+        ] {
+            let invoice = make_rechnung(lines, None);
+            let f = late_findings(
+                31_003,
+                &invoice,
+                parse_date("2026-10-01"),
+                Some(EmpfaengerSparte::Gas),
+            );
+            assert_eq!(f[0].kind, FindingKind::DienstleistungsfristUngeklaert);
+        }
+        let invoice = make_rechnung(vec![reading], None);
+        let f = late_findings(
+            31_003,
+            &invoice,
+            parse_date("2026-09-30"),
+            Some(EmpfaengerSparte::Gas),
+        );
+        assert_eq!(f[0].kind, FindingKind::DienstleistungsfristUngeklaert);
+        let f = late_findings(31_003, &invoice, parse_date("2026-10-01"), None);
+        assert_eq!(f[0].kind, FindingKind::DienstleistungsfristUngeklaert);
     }
 
     #[test]

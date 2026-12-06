@@ -1,6 +1,6 @@
 +++
 title = "Redispatch 2.0"
-description = "Redispatch 2.0 in mako: the XML document types, eight event-sourced workflows, the BilAReM regime under BK6-23-241, and IFTSTA integration."
+description = "How mako exchanges Redispatch 2.0 messages, calculates Ausfallarbeit under BilAReM and reconciles quarter-hour values at a shared grid connection."
 weight = 16
 +++
 Redispatch 2.0 is the German grid-congestion management process under §§ 13,
@@ -20,8 +20,7 @@ units with **CIM/IEC 62325 XML** documents, and a handful of EDIFACT messages
 | **BK6-23-241** | **BilAReM** — Bilanzieller Ausgleich von Redispatch-Maßnahmen | 2026-07-01 (ÜNB); formats follow the EDI@Energy expert group on relative deadlines |
 
 BilAReM is the regime the other three decisions were folded into. It puts two
-Bilanzierungsmodelle side by side and dates every transition
-(`crates/mako-redispatch/src/bilarem.rs`):
+Bilanzierungsmodelle side by side:
 
 - the **Planwertmodell** — the NB carries the Ausgleich itself, via
   korrespondierende Fahrpläne against a dedicated Redispatch-Bilanzkreis;
@@ -35,76 +34,13 @@ for fluctuating TR erfasst viertelstundenscharf (the Spitz election is due
 Prognosemodell, keep it, and MaBiS Anlage 1 Kap. 17 was revoked
 **30.09.2026**, its survivors continuing as the Anlage zur BilAReM.
 
-The BilAReM domain layer spans three seams:
+## How does mako calculate Ausfallarbeit?
 
-- `mako_redispatch::bilarem` — `Bilanzierungsmodell`, the Abrechnungsvariante
-  a TR is assigned (`abrechnungsverfahren`: fluctuating or not,
-  viertelstundenscharf erfasst or not, grandfathered Pauschal, the
-  Anlagenbetreiber's Festlegung), quarter-boundary + 6-month-notice
-  `Zuordnungsmitteilung` validation, all key dates as constants.
-- `mako_redispatch::ausfallarbeit` — the full Kap.-3 Ausfallarbeit engine per
-  the final Anlage (Beschluss 07.05.2026): `P_lim` determination
-  (Aufforderungs-/Duldungsfall, Referenzprofil/beidseitige Fixierung), Wind
-  Spitz-/vereinfachte Spitzabrechnung (`KF = P_VZ,ist/P_VZ,theo` over the
-  Kap.-3.2.2.1 Vergleichszeitraum the engine selects itself, Nennleistung cap), the Wind-Bin-Verfahren for WEA auf See (`KF_Bin = KF_LBin × KF_V`,
-  0,5-m/s bins per DIN EN 61400-12-1, `m ≥ 3`, Ersatzwert chain
-  Vormonat → Folgemonat → 12-Monats-Mittel → 1, `KF_V ∈ ]0;1[`), Solar
-  Spitz (irradiation-scaled, `P_WR` bound) and Pauschal (Anlagenfaktor table,
-  UTC+1), the grandfathered Wind-/Solar-Pauschal-Fortschreibung,
-  nicht-fluktuierende Spitz-/Pauschal-Abrechnung, the Kap.-3.4 Überbauungs-cap
-  (`Σ W_A ≤ P_anschl × ¼ h − Einspeisung`, pro-rata Kürzung by installed
-  capacity with clamp-and-redistribute), and the § 24 Abs. 3 S. 2 EEG 2023
-  MaLo→TR split.
-- `grid_billing::bilarem_finanzielle_korrektur`
-  (`Korr_fin = (W_A − W_Ausgl)/1000 × ID-AEP` — the financial-only residual
-  settlement for fluctuating plants in the Planwertmodell).
+[`bilarem`](https://crates.io/crates/bilarem) handles method assignment, Berlin comparison periods, settlement and the sourced BilAReM deadlines. `mako-redispatch` re-exports it and owns the EDI@Energy acknowledgements, master-data deadlines and operator windows. Grid billing rounds the chapter 2.1.3 financial correction to cents for each quarter hour.
 
-`netzbilanzd` exposes the engine as stateless, schema-validated compute
-endpoints:
+For wind, evaluate the applicable curve at the quarter hour’s mean wind speed and send the resulting kW as `theoretical_kw`. Supply observations around the measure so the engine can select the nearest eligible comparison, including in an earlier Berlin month. [BilAReM, ch. 3.2.2.1–2 and 3.2.4.1, pp. 12–14, 17–18](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2023/BK6-23-241/BK6-23-241_bilarem.pdf?__blob=publicationFile&v=1)
 
-| Endpoint | Computes |
-|---|---|
-| `POST /api/v1/redispatch/ausfallarbeit/compute` | Per-TR `W_A` series + sum, for every Abrechnungsvariante |
-| `POST /api/v1/redispatch/ausfallarbeit/ueberbauung` | Kap.-3.4 cap across the TR of one Netzlokation |
-| `POST /api/v1/redispatch/ausfallarbeit/kf-bin` | Kap.-3.2.3.2 `KF_Bin` for one 0,5-m/s bin — feed the result back as `kf` on a `wind_spitz` request |
-| `POST /api/v1/redispatch/ausfallarbeit/malo-split` | § 24 Abs. 3 S. 2 EEG 2023 — splits one marktlokationsscharfer Wert onto the TR behind the MaLo, pro rata by installed capacity |
-| `POST /api/v1/redispatch/ausfallarbeit/vergleichszeitraum` | Kap.-3.2.2.1 selection of the four Vergleichs-Viertelstunden and the `KF` they yield — feed the result back as `kf` on a `wind_spitz` request |
-| `POST /api/v1/redispatch/ausfallarbeit/vergleichstag` | Kap.-3.2.4.1 selection of the Solar Vergleichstag and the `P_VZ,ist` / `G_VZ` it yields — feed both back on a `solar_spitz` request |
-
-The Vergleichszeitraum is selected, not assumed. Kap. 3.2.2.1 admits four
-**contiguous** quarter-hours that are fully measured, carry unrestricted feed-in
-and each reach at least 10 % of the Nennleistung, taken from the side nearest the
-Maßnahme with ties going to the side before it, and never from another month —
-neither the Vormonat nor the Folgemonat
-(`crates/mako-redispatch/src/ausfallarbeit.rs`).
-„Nearest" has **two anchors** — „vor oder nach der Viertelstunde, in der die
-Maßnahme beginnt **bzw. endet**" — so the request carries both
-`massnahme_beginn` and `massnahme_ende`.
-
-`422` when no admissible run exists: the fallback to the vereinfachte
-Spitzabrechnung or the Pauschale is a decision, not a computation.
-
-**Solar does not share the wind rule.** Kap. 3.2.4.1 gives a Solaranlage a
-**calendar day** as its Vergleichszeitraum — the last preceding or first
-following day on which no Maßnahme was directed at the SR, ties to the day
-before, never from another month — and admits only the quarter-hours of that day
-that reach 10 % of the Nennleistung and carry no Nichtbeanspruchbarkeit or
-marktbedingte Anpassung. A day too dark to qualify is stepped over rather than
-ending the search („zurückzugehen bis zu dem letzten Tag, an dem eine
-Viertelstunde mit mehr als 10 % Einspeisung stattgefunden hat"). 
-
-An underoccupied bin is not an error on the `kf-bin` route: Kap. 3.2.3.2
-prescribes a binding Ersatzwert order, and the response names which step
-supplied the value (`monat` / `vormonat` / `folgemonat` /
-`zwoelf_monats_mittel` / `standard`) so the operator can evidence it. A `KF_V`
-outside `]0;1[` *is* rejected — that is a data error, not a value to clamp.
-
-The caller supplies the quarter-hour input series — SCADA/edmd/DWD sourcing stays
-operator-side. BDEW has not published the EDI@Energy wire formats for this
-exchange: the Tenor states relative deadlines and names no calendar date
-(`crates/mako-redispatch/src/bilarem.rs`).
-
----
+For a shared Netzlokation, settle all TRs together. The connection cap applies to exact energy before the per-quarter rounding. For reconciliation, select the TR by its ID from that location. The result names differing and missing quarters and whether the absolute total difference reaches 100 kWh. [Settlement API](@/docs/services/netzbilanzd.md#redispatch-ausfallarbeit)
 
 ## Market roles in scope
 

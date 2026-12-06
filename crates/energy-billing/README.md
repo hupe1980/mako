@@ -9,7 +9,7 @@ dynamic tariffs, Abschläge and Storno. Pure and synchronous, with no rate
 hard-coded and money in fixed-point `Amount`, never `f64`; a missing input is a
 refusal, never a zero. Payments, ledger and dunning are the caller's.
 
-`Product::rate` returns a `RatedPeriod`. Inspect the unrounded positions and their evidence digests with `charges()`, then call `into_invoice()` to settle VAT, advances and the gross minimum. Calendar proration preserves exact terminating amounts and rounds recurring fractions once at decimal working precision. A nonzero share below the supported range is refused.
+`Product::rate` returns a `RatedPeriod`. Inspect the unrounded positions and their evidence digests with `charges()`, then call `into_invoice()` to settle VAT, advances and the gross minimum. Calendar proration rounds the exact quotient once to decimal working precision, with ties away from zero.
 
 `BillingPosition::debit` and `credit` return an error if the exact product of quantity and unit price exceeds decimal precision.
 

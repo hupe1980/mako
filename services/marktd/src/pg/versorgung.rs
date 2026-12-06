@@ -17,6 +17,7 @@ use time::Date;
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DisplacedSupplier {
+    original_application: Option<uuid::Uuid>,
     supplier: String,
     location: String,
     tranche: bool,
@@ -646,7 +647,8 @@ impl PgVersorgungsStatusRepository {
                    AND (n.zuordnungsende IS NULL OR a.zuordnungsbeginn <= n.zuordnungsende)
                    AND a.tranche_id IS NOT DISTINCT FROM $5::text
                    AND (n.tranche_id IS NULL OR n.tranche_id = a.tranche_id)
-                   AND coalesce(a.tranche_id, a.malo_id) = $6",
+                   AND coalesce(a.tranche_id, a.malo_id) = $6
+                   AND ($7::uuid IS NULL OR a.process_id = $7)",
             )
             .bind(id)
             .bind(tenant)
@@ -654,6 +656,7 @@ impl PgVersorgungsStatusRepository {
             .bind(start)
             .bind(displaced.tranche.then_some(location))
             .bind(location)
+            .bind(displaced.original_application)
             .execute(&mut *conn)
             .await
             .map_err(internal)?;

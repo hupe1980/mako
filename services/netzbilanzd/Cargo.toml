@@ -25,7 +25,8 @@ grid-billing    = { workspace = true, features = ["bo4e"] }
 # The arithmetic core, for `proportional_split` — a GGV share vector has to
 # add to exactly 100 %, which per-share rounding does not give.
 billing = { workspace = true }
-mako-redispatch = { path = "../../crates/mako-redispatch" }
+bilarem         = { workspace = true, features = ["serde"] }
+jiff            = { workspace = true }
 # MaBiS: the Summenzeitreihe builder, the Prüfidentifikator type and the
 # metering interval model the aggregate sums.
 mako-mabis      = { workspace = true }

@@ -751,6 +751,18 @@ export interface HistoryEntry {
    */
   market_reference?: MarketReference | null;
   /**
+   * Displaced assignment on an outgoing Strom 55038 or Gas 44038.
+   */
+  displaced_assignment?: DisplacedSupplier | null;
+  /**
+   * Signed receipt or local recipient commit for this individual displacement notice.
+   */
+  displacement_delivery?: DeliveryLeg | null;
+  /**
+   * Committed Gas assignment end and the receipt for this specific notice.
+   */
+  gas_assignment_end?: GasAssignmentEnd | null;
+  /**
    * Received 21029 identification from the original addressed announcement.
    */
   vorabinformation?: VorabinformationRef | null;
@@ -850,6 +862,58 @@ export interface MarketParty1 {
    * Market role on the original message.
    */
   role: string;
+}
+export interface DisplacedSupplier {
+  original_application?: string | null;
+  supplier: string;
+  location: string;
+  tranche: boolean;
+  start: BusinessDate;
+}
+/**
+ * First evidenced delivery of a message from the originating process.
+ */
+export interface DeliveryLeg {
+  /**
+   * Source of the delivery evidence.
+   */
+  kind: "signed_as4" | "local";
+  /**
+   * Prüfidentifikator carried by the delivered message.
+   */
+  pid: number;
+  /**
+   * Receiving market participant.
+   */
+  recipient: string;
+  /**
+   * Sender’s durable outbox entry.
+   */
+  outbox_id: string;
+  /**
+   * Sender event committed in the same transaction as the outbox entry.
+   */
+  cause_event_id: string;
+  /**
+   * AS4 UserMessage ID or the local UNH message reference.
+   */
+  message_id: string;
+  /**
+   * Signed AS4 SignalMessage ID.
+   */
+  receipt_id: string | null;
+  /**
+   * Signed signal timestamp or the local recipient’s physical receipt instant.
+   */
+  received_at: Instant;
+}
+/**
+ * The incumbent and exclusive Gastag boundary on an issued 44037.
+ */
+export interface GasAssignmentEnd {
+  recipient: string;
+  effective_end: BusinessDate;
+  delivery: DeliveryLeg | null;
 }
 /**
  * The addressed 21029 that a wMSB decision references.
@@ -1007,4 +1071,4 @@ export interface ProbeBefund {
 export const makodUntyped = ["get_format_impact","get_format_version_coverage","get_health","get_malo","get_outbox_status","get_partner","get_policy","list_active_processes","list_commands","list_overdue_deadlines","list_partners","submit_command"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const makodOberflaeche: Record<string, string> = {"einrichtung_checkliste":"b587961a","einrichtung_vorschlag":"63bcbeed","get_process":"b5de52f7","get_process_history":"a27c7c33","list_dead_letters":"1ca956fb","rehearse_command":"5f4a513c"};
+export const makodOberflaeche: Record<string, string> = {"einrichtung_checkliste":"b587961a","einrichtung_vorschlag":"63bcbeed","get_process":"b5de52f7","get_process_history":"42f20fa3","list_dead_letters":"1ca956fb","rehearse_command":"5f4a513c"};

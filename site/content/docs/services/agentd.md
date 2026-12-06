@@ -6,7 +6,7 @@ weight = 38
 `agentd` is the **AI automation layer**. It connects language models to
 [the production services](@/docs/services/_index.md) over MCP for analysis and
 decision support. Every specialist is a **declarative manifest** run by
-[agentplane](https://github.com/hupe1980/agentplane) 0.61, a journal-first
+[agentplane](https://github.com/hupe1980/agentplane), a journal-first
 durable agent runtime: every model call and tool call is a journaled effect, so a
 run resumes after a crash and replays for audit. As an MCP client it offers
 protocol revision `2026-07-28` (`server/discover`), falls back to the

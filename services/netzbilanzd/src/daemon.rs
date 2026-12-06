@@ -241,13 +241,10 @@ pub fn api(subs: &Subscriptions) -> OpenApiRouter {
         .routes(routes!(kostenblatt::post_compute))
         .routes(routes!(kostenblatt::post_verguetung))
         .routes(routes!(ausfallarbeit_api::post_ausfallarbeit_compute))
-        .routes(routes!(ausfallarbeit_api::post_ausfallarbeit_ueberbauung))
+        .routes(routes!(ausfallarbeit_api::post_ausfallarbeit_location))
+        .routes(routes!(ausfallarbeit_api::post_ausfallarbeit_compare))
         .routes(routes!(ausfallarbeit_api::post_ausfallarbeit_kf_bin))
         .routes(routes!(ausfallarbeit_api::post_ausfallarbeit_malo_split))
-        .routes(routes!(ausfallarbeit_api::post_ausfallarbeit_vergleichstag))
-        .routes(routes!(
-            ausfallarbeit_api::post_ausfallarbeit_vergleichszeitraum
-        ))
         // ── The REMADV webhook (HMAC, no bearer) ──────────────────────────────
         .routes(routes!(handlers::post_remadv_webhook))
         .merge(subs.router())

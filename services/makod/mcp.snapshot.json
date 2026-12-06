@@ -1748,6 +1748,39 @@
                 }
               ]
             },
+            "displaced_assignment": {
+              "description": "Displaced assignment on an outgoing Strom 55038 or Gas 44038.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DisplacedSupplier"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "displacement_delivery": {
+              "description": "Signed receipt or local recipient commit for this individual displacement notice.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DeliveryLeg"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "gas_assignment_end": {
+              "description": "Committed Gas assignment end and the receipt for this specific notice.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GasAssignmentEnd"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "vorabinformation": {
               "description": "Received 21029 identification from the original addressed announcement.",
               "anyOf": [
@@ -1930,6 +1963,137 @@
               "type": "string",
               "const": "outbound"
             }
+          ]
+        },
+        "DisplacedSupplier": {
+          "type": "object",
+          "properties": {
+            "original_application": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            },
+            "supplier": {
+              "type": "string"
+            },
+            "location": {
+              "type": "string"
+            },
+            "tranche": {
+              "type": "boolean"
+            },
+            "start": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "supplier",
+            "location",
+            "tranche",
+            "start"
+          ]
+        },
+        "DeliveryLeg": {
+          "description": "First evidenced delivery of a message from the originating process.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "description": "Source of the delivery evidence.",
+              "$ref": "#/$defs/DeliveryKind"
+            },
+            "pid": {
+              "description": "Prüfidentifikator carried by the delivered message.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "recipient": {
+              "description": "Receiving market participant.",
+              "type": "string"
+            },
+            "outbox_id": {
+              "description": "Sender’s durable outbox entry.",
+              "type": "string",
+              "format": "uuid"
+            },
+            "cause_event_id": {
+              "description": "Sender event committed in the same transaction as the outbox entry.",
+              "type": "string",
+              "format": "uuid"
+            },
+            "message_id": {
+              "description": "AS4 UserMessage ID or the local UNH message reference.",
+              "type": "string"
+            },
+            "receipt_id": {
+              "description": "Signed AS4 SignalMessage ID.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "received_at": {
+              "description": "Signed signal timestamp or the local recipient’s physical receipt instant.",
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "kind",
+            "pid",
+            "recipient",
+            "outbox_id",
+            "cause_event_id",
+            "message_id",
+            "receipt_id",
+            "received_at"
+          ]
+        },
+        "DeliveryKind": {
+          "description": "How a market message reached its recipient.",
+          "oneOf": [
+            {
+              "description": "A verified positive partner AS4 signal.",
+              "type": "string",
+              "const": "signed_as4"
+            },
+            {
+              "description": "The local recipient committed the delivered EDIFACT message.",
+              "type": "string",
+              "const": "local"
+            }
+          ]
+        },
+        "GasAssignmentEnd": {
+          "description": "The incumbent and exclusive Gastag boundary on an issued 44037.",
+          "type": "object",
+          "properties": {
+            "recipient": {
+              "type": "string"
+            },
+            "effective_end": {
+              "type": "string",
+              "format": "date"
+            },
+            "delivery": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DeliveryLeg"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "recipient",
+            "effective_end",
+            "delivery"
           ]
         },
         "VorabinformationRef": {

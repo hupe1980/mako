@@ -11,15 +11,11 @@ rust-version.workspace = true
 keywords     = ["redispatch", "energy", "mako", "bdew", "congestion"]
 categories   = ["data-structures"]
 
-# Format-agnostic by design (like mako-gpke/mako-wim/mako-mabis): the engine
-# never depends on a format crate. The XML half (`redispatch-xml`) and the
-# DocumentType → RedispatchDocumentKind mapping live at the transport
-# boundary in makod, which depends on both crates.
+# makod maps XML document types to RedispatchDocumentKind at the transport boundary.
 
 [dependencies]
 mako-engine      = { workspace = true }
-mako-fristen     = { workspace = true }
-rust_decimal     = { workspace = true }
+bilarem          = { workspace = true }
 serde            = { workspace = true }
 serde_json       = { workspace = true }
 thiserror        = { workspace = true }

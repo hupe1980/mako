@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.51.0"
+    "version": "0.52.0"
   },
   "paths": {
     "/api/v1/billing/audit": {
@@ -1530,29 +1530,42 @@
         }
       }
     },
-    "/api/v1/redispatch/ausfallarbeit/compute": {
+    "/api/v1/redispatch/ausfallarbeit/compare": {
       "post": {
         "tags": [
           "redispatch"
         ],
-        "summary": "`POST /api/v1/redispatch/ausfallarbeit/compute`",
-        "description": "# Errors\n\n- `400` for an empty or oversized interval series.\n- `422` when the variant is not the one `BilAReM` Kap. 3.2.1 / 3.3 assigns\n  the TR, when its Wetterdaten basis misses the Kap.-3.2.1 Frist, or when\n  its inputs do not describe a computable Ausfallarbeit.",
-        "operationId": "post_ausfallarbeit_compute",
+        "summary": "Compare counterparty quarter hours with a computed TR settlement and report clearing eligibility.",
+        "description": "# Errors\n\nRefuses unauthorized requests, oversized inputs and inadmissible settlement data.",
+        "operationId": "post_ausfallarbeit_compare",
         "requestBody": {
-          "description": "`AusfallarbeitComputeRequest`",
           "content": {
             "application/json": {
-              "schema": {}
+              "schema": {
+                "$ref": "#/components/schemas/CompareRequest"
+              }
             }
           },
           "required": true
         },
         "responses": {
           "200": {
-            "description": "The Ausfallarbeit",
+            "description": "Compare counterparty quarter hours with a computed TR settlement and report clearing eligibility.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CompareResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Input exceeds the size limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
               }
             }
           },
@@ -1567,7 +1580,67 @@
             }
           },
           "422": {
-            "description": "The inputs are refused",
+            "description": "Input refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/redispatch/ausfallarbeit/compute": {
+      "post": {
+        "tags": [
+          "redispatch"
+        ],
+        "summary": "Settle one TR and return its quarter-hour trace.",
+        "description": "# Errors\n\nRefuses unauthorized requests, oversized inputs and inadmissible settlement data.",
+        "operationId": "post_ausfallarbeit_compute",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettlementRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Settle one TR and return its quarter-hour trace.",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "Input exceeds the size limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Input refused",
             "content": {
               "application/json": {
                 "schema": {
@@ -1584,24 +1657,37 @@
         "tags": [
           "redispatch"
         ],
-        "summary": "`POST /api/v1/redispatch/ausfallarbeit/kf-bin`",
-        "description": "An underoccupied bin is not an error: Kap. 3.2.3.2 prescribes a binding\nErsatzwert order (Vormonat → Folgemonat → 12-Monats-Mittel → 1), and the\nresponse names which step applied so the operator can evidence it.\n\n# Errors\n\n`422` when `KF_V` falls outside `]0;1[`, or when the bin is unusable for a\nreason the Ersatzwert order does not cover.",
+        "summary": "Resolve an offshore wind bin from SCADA data and calculate its correction factor.",
+        "description": "# Errors\n\nRefuses unauthorized requests, oversized inputs and inadmissible settlement data.",
         "operationId": "post_ausfallarbeit_kf_bin",
         "requestBody": {
-          "description": "`KfBinRequest`",
           "content": {
             "application/json": {
-              "schema": {}
+              "schema": {
+                "$ref": "#/components/schemas/WindBinRequest"
+              }
             }
           },
           "required": true
         },
         "responses": {
           "200": {
-            "description": "The binned Korrekturfaktor",
+            "description": "Resolve an offshore wind bin from SCADA data and calculate its correction factor.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/WindBinResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Input exceeds the size limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
               }
             }
           },
@@ -1616,7 +1702,69 @@
             }
           },
           "422": {
-            "description": "The inputs are refused",
+            "description": "Input refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/redispatch/ausfallarbeit/location": {
+      "post": {
+        "tags": [
+          "redispatch"
+        ],
+        "summary": "Settle the TRs behind one Netzlokation and apply the shared connection cap.",
+        "description": "# Errors\n\nRefuses unauthorized requests, oversized inputs and inadmissible settlement data.",
+        "operationId": "post_ausfallarbeit_location",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LocationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Settle the TRs behind one Netzlokation and apply the shared connection cap.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Input exceeds the size limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cedar refused the action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Input refused",
             "content": {
               "application/json": {
                 "schema": {
@@ -1633,24 +1781,35 @@
         "tags": [
           "redispatch"
         ],
-        "summary": "`POST /api/v1/redispatch/ausfallarbeit/malo-split`",
-        "description": "A measurement taken at the Marktlokation has to reach the Technische\nRessourcen behind it before any Kap.-3 variant can be applied per TR. The\nsplit is pro rata by installed capacity; `Σ P_inst ≤ 0` is refused rather\nthan divided by.\n\n# Errors\n\n- `400` when no TechnischeRessource capacity is given.\n- `422` when the installed capacities sum to zero or less.",
+        "summary": "Allocate a MaLo value across TRs using the selected yield or capacity weights.",
+        "description": "# Errors\n\nRefuses unauthorized requests, oversized inputs and inadmissible settlement data.",
         "operationId": "post_ausfallarbeit_malo_split",
         "requestBody": {
-          "description": "`MaloSplitRequest`",
           "content": {
             "application/json": {
-              "schema": {}
+              "schema": {
+                "$ref": "#/components/schemas/SplitRequest"
+              }
             }
           },
           "required": true
         },
         "responses": {
           "200": {
-            "description": "The split per MaLo",
+            "description": "Allocate a MaLo value across TRs using the selected yield or capacity weights.",
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "Input exceeds the size limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
               }
             }
           },
@@ -1665,154 +1824,7 @@
             }
           },
           "422": {
-            "description": "The inputs are refused",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/redispatch/ausfallarbeit/ueberbauung": {
-      "post": {
-        "tags": [
-          "redispatch"
-        ],
-        "summary": "`POST /api/v1/redispatch/ausfallarbeit/ueberbauung`",
-        "description": "# Errors\n\n- `400` when no TechnischeRessource is named.\n- `422` when the Kap.-3.4 cap cannot be applied to the given series.",
-        "operationId": "post_ausfallarbeit_ueberbauung",
-        "requestBody": {
-          "description": "`UeberbauungRequest`",
-          "content": {
-            "application/json": {
-              "schema": {}
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "The Überbauung split",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "403": {
-            "description": "Cedar refused the action",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The inputs are refused",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/redispatch/ausfallarbeit/vergleichstag": {
-      "post": {
-        "tags": [
-          "redispatch"
-        ],
-        "summary": "`POST /api/v1/redispatch/ausfallarbeit/vergleichstag`",
-        "description": "Solar's Vergleichszeitraum is a **calendar day**, not the wind rule's four\nquarter-hours (Kap. 3.2.4.1): the nearest day before or after the Maßnahme on\nwhich no Maßnahme was directed at the SR, ties to the day before, never from\nanother month — and within it only the quarter-hours that reach 10 % of the\nNennleistung and carry no Nichtbeanspruchbarkeit or marktbedingte Anpassung.\n`P_VZ,ist / G_VZ` scales every kWh of the Spitzabrechnung, so the selection\nbelongs to the engine rather than to each party's spreadsheet.\n\n# Errors\n\n- `400` when no candidates are given, or more than the per-request cap.\n- `422` when no day qualifies, or when the admitted quarter-hours carry no\n  irradiation at all — `G_VZ` would be zero.",
-        "operationId": "post_ausfallarbeit_vergleichstag",
-        "requestBody": {
-          "description": "`VergleichstagRequest`",
-          "content": {
-            "application/json": {
-              "schema": {}
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "The Vergleichstag",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "403": {
-            "description": "Cedar refused the action",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The inputs are refused",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/redispatch/ausfallarbeit/vergleichszeitraum": {
-      "post": {
-        "tags": [
-          "redispatch"
-        ],
-        "summary": "`POST /api/v1/redispatch/ausfallarbeit/vergleichszeitraum`",
-        "description": "The Korrekturfaktor prices every kWh of a Wind-Spitzabrechnung, and which\nfour quarter-hours it is computed from is a rule rather than a convention —\ncontiguous, fully measured, unrestricted, each at least 10 % of the\nNennleistung, nearest to the Maßnahme with ties to the side before it, and\nnever from the Folgemonat. „Nearest\" is measured to the **beginning** of the\nMaßnahme on the one side and to its **end** on the other, which is why both\ninstants are required. Deciding it caller-side is how two parties settle the\nsame Maßnahme at different figures.\n\n# Errors\n\n- `400` when no candidates are given, or more than the per-request cap.\n- `422` when no admissible run of four exists on either side — the operator\n  then falls back to the vereinfachte Spitzabrechnung or the Pauschale, which\n  is a decision rather than a computation.",
-        "operationId": "post_ausfallarbeit_vergleichszeitraum",
-        "requestBody": {
-          "description": "`VergleichszeitraumRequest`",
-          "content": {
-            "application/json": {
-              "schema": {}
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "The Vergleichszeitraum",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "403": {
-            "description": "Cedar refused the action",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The inputs are refused",
+            "description": "Input refused",
             "content": {
               "application/json": {
                 "schema": {
@@ -2853,6 +2865,93 @@
         },
         "additionalProperties": true
       },
+      "CompareRequest": {
+        "type": "object",
+        "required": [
+          "basis",
+          "theirs_kwh"
+        ],
+        "properties": {
+          "basis": {
+            "$ref": "#/components/schemas/ComparisonBasis"
+          },
+          "theirs_kwh": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": false,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Pairs of quarter-hour timestamp and kWh."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CompareResponse": {
+        "type": "object",
+        "required": [
+          "comparison",
+          "agrees",
+          "clearing_threshold_reached"
+        ],
+        "properties": {
+          "agrees": {
+            "type": "boolean"
+          },
+          "clearing_threshold_reached": {
+            "type": "boolean"
+          },
+          "comparison": {
+            "type": "object",
+            "description": "Per-quarter differences, missing quarters and signed totals."
+          }
+        }
+      },
+      "ComparisonBasis": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "tr"
+            ],
+            "properties": {
+              "tr": {
+                "$ref": "#/components/schemas/SettlementRequest"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "location"
+            ],
+            "properties": {
+              "location": {
+                "type": "object",
+                "required": [
+                  "location",
+                  "tr_id"
+                ],
+                "properties": {
+                  "location": {
+                    "$ref": "#/components/schemas/LocationRequest"
+                  },
+                  "tr_id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
       "Delivery": {
         "type": "object",
         "description": "One event to one endpoint.",
@@ -3138,6 +3237,96 @@
           "url": {
             "type": "string",
             "description": "`https` URL deliveries are POSTed to."
+          }
+        },
+        "additionalProperties": false
+      },
+      "LocationRequest": {
+        "type": "object",
+        "required": [
+          "trs",
+          "connection_kw",
+          "fed_in_kwh"
+        ],
+        "properties": {
+          "connection_kw": {
+            "type": "string"
+          },
+          "fed_in_kwh": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": false,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Pairs of quarter-hour timestamp and kWh."
+          },
+          "trs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LocationTr"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "LocationResponse": {
+        "type": "object",
+        "required": [
+          "tr_ids",
+          "location"
+        ],
+        "properties": {
+          "location": {
+            "type": "object",
+            "description": "Settled location, its capped TRs and per-quarter cap trace."
+          },
+          "tr_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "TR identifiers in the same order as the location settlements."
+          }
+        }
+      },
+      "LocationTr": {
+        "type": "object",
+        "required": [
+          "tr_id",
+          "settlement"
+        ],
+        "properties": {
+          "settlement": {
+            "$ref": "#/components/schemas/SettlementRequest"
+          },
+          "tr_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MonthlyWeather": {
+        "type": "object",
+        "required": [
+          "month",
+          "evidence"
+        ],
+        "properties": {
+          "evidence": {
+            "type": "object",
+            "description": "Operator delivery with delivered_on, or grid-operator substitute."
+          },
+          "month": {
+            "type": "string",
+            "description": "First day of the Berlin calendar month (YYYY-MM-DD)."
           }
         },
         "additionalProperties": false
@@ -3494,6 +3683,61 @@
           }
         }
       },
+      "SettlementRequest": {
+        "type": "object",
+        "required": [
+          "case",
+          "facts"
+        ],
+        "properties": {
+          "case": {
+            "type": "object",
+            "description": "Native BilAReM case with measure, plant, method and quarter-hour rows."
+          },
+          "elections": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Initial or annual method elections."
+          },
+          "facts": {
+            "type": "object",
+            "description": "Plant kind, balancing model, metering and eligibility facts at the TR."
+          },
+          "weather": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MonthlyWeather"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "SplitRequest": {
+        "type": "object",
+        "required": [
+          "value",
+          "key",
+          "weights"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "reference_yield, site_yield or installed_capacity."
+          },
+          "value": {
+            "type": "string"
+          },
+          "weights": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "TestDelivery": {
         "type": "object",
         "description": "What a test delivery came to.",
@@ -3547,6 +3791,120 @@
             "type": "integer",
             "format": "int64",
             "description": "The rows counted, at most 10 000."
+          }
+        }
+      },
+      "WindBinRequest": {
+        "type": "object",
+        "required": [
+          "speed_ms",
+          "curve_points",
+          "cut_in_ms",
+          "cut_out_ms",
+          "rated_kw",
+          "minutes_per_sample",
+          "month",
+          "fed_in_kwh",
+          "turbines_kwh"
+        ],
+        "properties": {
+          "curve_points": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": false,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Certified curve points (m/s, kW)."
+          },
+          "cut_in_ms": {
+            "type": "string"
+          },
+          "cut_out_ms": {
+            "type": "string"
+          },
+          "fed_in_kwh": {
+            "type": "string"
+          },
+          "following": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "SCADA samples with speed_ms, kw and valid."
+          },
+          "minutes_per_sample": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "month": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "SCADA samples with speed_ms, kw and valid."
+          },
+          "previous": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "SCADA samples with speed_ms, kw and valid."
+          },
+          "rated_kw": {
+            "type": "string"
+          },
+          "speed_ms": {
+            "type": "string"
+          },
+          "turbines_kwh": {
+            "type": "string"
+          },
+          "twelve_month_mean": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": false,
+              "prefixItems": [
+                {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "One nonnegative twelve-month mean factor per distinct nonnegative bin index."
+          }
+        },
+        "additionalProperties": false
+      },
+      "WindBinResponse": {
+        "type": "object",
+        "required": [
+          "power",
+          "loss_factor",
+          "correction"
+        ],
+        "properties": {
+          "correction": {
+            "type": "string"
+          },
+          "loss_factor": {
+            "type": "string"
+          },
+          "power": {
+            "type": "object",
+            "description": "Selected bin, factor and source."
           }
         }
       }

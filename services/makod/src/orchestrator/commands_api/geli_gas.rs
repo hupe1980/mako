@@ -1245,9 +1245,11 @@ pub(super) async fn dispatch_geli_gas_antwort(
             &identity.workflow_id.format_version,
         )?;
         // Hourly balancing starts on the Netznutzungsbeginn (AWH GeLi Gas 1.2, chapter 5.2, p. 121).
-        future = super::displaced_suppliers(
+        let supply = super::supply_record(state, malo_id.as_str(), data.receiver.as_str()).await?;
+        future = super::collect_displacements(
             state,
-            malo_id.as_str(),
+            mako_engine::types::Sparte::Gas,
+            &supply,
             data.receiver.as_str(),
             None,
             start,
@@ -3029,4 +3031,60 @@ async fn issue_electricity_metering_point_request(
     )
     .await?;
     Ok(DispatchOutcome::Spawned { process_id })
+}
+
+/// Match the assignment writer against its own 44001 and the GNB's committed 44002.
+#[must_use = "retain the verified assignment origin"]
+pub(super) async fn confirmed_assignment_origin(
+    state: &CommandsApiState,
+    writer: ProcessId,
+    parent: &str,
+    nb: &str,
+    assignment: &mako_markt::repository::LfZuordnung,
+) -> Result<Option<ProcessId>, DispatchError> {
+    use mako_engine::{event_store::EventStore as _, ids::StreamId};
+    use mako_geli_gas::lieferbeginn::{GasProcessVariant, GasSupplierChangeEvent};
+    let history = state
+        .store
+        .load(&StreamId::for_process(state.tenant_id, &writer))
+        .await?;
+    let Some(opening) = history
+        .first()
+        .filter(|e| e.workflow_id.name.as_ref() == mako_geli_gas::WORKFLOW_NAME)
+    else {
+        return Ok(None);
+    };
+    let decode = |e: &mako_engine::envelope::EventEnvelope| {
+        e.decode::<GasSupplierChangeEvent>()
+            .map_err(|e| mako_engine::error::EngineError::Deserialization(e.to_string()))
+    };
+    let GasSupplierChangeEvent::Initiated {
+        variant: GasProcessVariant::LieferbeginnGas,
+        sender,
+        receiver,
+        malo_id,
+        process_date,
+        pruefidentifikator,
+        ..
+    } = decode(opening)?
+    else {
+        return Ok(None);
+    };
+    if pruefidentifikator.as_u32() != 44_001
+        || sender.as_str() != assignment.lf_mp_id
+        || receiver.as_str() != nb
+        || malo_id.as_str() != parent
+        || assignment.tranche_id.is_some()
+        || !super::eog_stammdaten::stichtag(&process_date)
+            .is_ok_and(|d| Some(d) == assignment.zuordnungsbeginn)
+    {
+        return Ok(None);
+    }
+    let Some(answer) = history
+        .iter()
+        .find(|e| e.event_type.as_ref() == "GasSupplierChangeAntwortGesendet")
+    else {
+        return Ok(None);
+    };
+    Ok(matches!(decode(answer)?, GasSupplierChangeEvent::AntwortGesendet { accepted: true, pid: 44_002, response_pid: Some(pid), .. } if pid.as_u32() == 44_002).then_some(writer))
 }

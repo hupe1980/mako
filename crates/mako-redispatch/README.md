@@ -3,8 +3,8 @@
 [![Crates.io](https://img.shields.io/crates/v/mako-redispatch?label=mako-redispatch&color=f59e0b&logo=rust)](https://crates.io/crates/mako-redispatch)
 
 The Redispatch 2.0 workflows for German grid congestion management (§§ 13, 13a,
-14 EnWG) as a `mako-engine` module, plus the BilAReM Ausfallarbeit arithmetic
-(`bilarem`, `ausfallarbeit`). Governed by BNetzA **BK6-23-241** (Beschluss
+14 EnWG) as a `mako-engine` module. The crate re-exports `bilarem` for
+Ausfallarbeit, settlement methods and BilAReM deadlines. Governed by BNetzA **BK6-23-241** (Beschluss
 07.05.2026). The crate is format-agnostic: workflows see
 `RedispatchDocumentKind`, and the XML itself is
 [`redispatch-xml`](https://crates.io/crates/redispatch-xml)'s.
@@ -70,7 +70,7 @@ AHB 3.2 ch. 8.5.1 p. 111, IFTSTA AHB 2.1 ch. 8 pp. 65–70). The receiver checks
 each decision against its NB or BTR tree before recording the report. 13020 and 13023 are MaBiS Summenzeitreihen owned by `mako-mabis`;
 the trees `E_0901`/`E_0902` live in `mako_pruefung::mabis::ausfallarbeit`.
 
-`fristen` holds the sourced windows:
+Use `bilarem::settle` for one TR, `settle_location` for the shared connection cap and `compare` for reconciliation. The crate’s `fristen` module supplies ACK and master-data windows; `bilarem` supplies the settlement deadlines.
 
 | Obligation | Value | Source |
 |---|---|---|

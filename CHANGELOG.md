@@ -2,6 +2,14 @@
 
 Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.52.0] — 2026-12-06
+
+- **Breaking.** Redispatch settlement uses `bilarem` 0.7. Submit the measure and TR observations to `netzbilanzd` for settlement or comparison. The standalone comparison selectors and local calculation types are removed. A shared Netzlokation is capped before rounding. Grid billing rounds its financial correction to cents.
+- Redispatch refusals identify the affected TR or wind bin. Wind-bin corrections reject duplicate indices and negative twelve-month evidence.
+- **Breaking.** Calendar proration rounds the quotient once at decimal working precision with `billing` 0.20. Invoice validation uses `en16931` 0.13 for exact R120 and R040 comparisons. Agentd uses `agentplane` 0.62.
+- WiM 31003 checks the original receipt against the equipment purchase deadline for Strom and WiM Gas 2.0, or the stated Zahlungsziel for Gas additional readings. Ambiguous service evidence produces an advisory.
+- Desk shows the earlier confirmed Anmeldung and delivery evidence for each Strom 55038 or Gas 44038 displacement notice when verified. A Gas 44037 shows the incumbent, exclusive end Gastag and delivery evidence on its originating Anmeldung.
+
 ## [0.51.0] — 2026-12-05
 
 ### Market communication

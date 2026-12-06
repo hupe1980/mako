@@ -445,6 +445,59 @@ pub struct HistoryDeadline {
     pub fired: bool,
 }
 
+/// The incumbent and exclusive Gastag boundary on an issued 44037.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct GasAssignmentEnd {
+    pub recipient: String,
+    #[schemars(extend("format" = "date"))]
+    pub effective_end: String,
+    pub delivery: Option<crate::as4_evidence::DeliveryLeg>,
+}
+
+impl GasAssignmentEnd {
+    #[must_use = "only the addressed notice may carry this receipt"]
+    fn from_event(
+        event: &mako_engine::envelope::EventEnvelope,
+        delivery: Option<crate::as4_evidence::DeliveryLeg>,
+    ) -> Result<Self, mako_engine::error::EngineError> {
+        use mako_engine::error::EngineError;
+        use mako_geli_gas::lieferbeginn::{BEENDIGUNG_PID, GasSupplierChangeEvent};
+        let invalid = || EngineError::store("invalid Gas assignment-end notice");
+        let GasSupplierChangeEvent::MeldungGesendet {
+            pid: BEENDIGUNG_PID,
+            payload,
+            ..
+        } = event.decode().map_err(|_| invalid())?
+        else {
+            return Err(invalid());
+        };
+        let recipient = payload["receiver"]
+            .as_str()
+            .filter(|r| !r.is_empty())
+            .ok_or_else(invalid)?;
+        let end = payload["process_date"].as_str().ok_or_else(invalid)?;
+        let end = time::Date::parse(
+            end,
+            time::macros::format_description!("[year]-[month]-[day]"),
+        )
+        .map_err(|_| invalid())?;
+        if delivery.as_ref().is_some_and(|leg| {
+            leg.cause_event_id != event.event_id
+                || leg.recipient != recipient
+                || leg.pid != BEENDIGUNG_PID
+        }) {
+            return Err(EngineError::store(
+                "receipt does not match the Gas assignment-end notice",
+            ));
+        }
+        Ok(Self {
+            recipient: recipient.to_owned(),
+            effective_end: end.to_string(),
+            delivery,
+        })
+    }
+}
+
 /// One recorded event. `richtung`, `pid` and `message_ref` are present when the
 /// event is a market message, as its workflow states it — never derived from
 /// `event_type`, which is an identifier.
@@ -476,6 +529,15 @@ pub struct HistoryEntry {
     /// Original market document, transaction when present, and addressed parties.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub market_reference: Option<mako_service::market_reference::MarketReference>,
+    /// Displaced assignment on an outgoing Strom 55038 or Gas 44038.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub displaced_assignment: Option<crate::erp_adapter::DisplacedSupplier>,
+    /// Signed receipt or local recipient commit for this individual displacement notice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub displacement_delivery: Option<crate::as4_evidence::DeliveryLeg>,
+    /// Committed Gas assignment end and the receipt for this specific notice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gas_assignment_end: Option<GasAssignmentEnd>,
     /// Received 21029 identification from the original addressed announcement.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vorabinformation: Option<VorabinformationRef>,
@@ -554,6 +616,20 @@ fn history(process_id: &str, events: &[mako_engine::envelope::EventEnvelope]) ->
                 pid: e.verlauf.as_ref().and_then(|v| v.pid),
                 message_ref: e.verlauf.as_ref().and_then(|v| v.message_ref.clone()),
                 market_reference: crate::orchestrator::market_reference::received_order_event(e),
+                displaced_assignment: if e.workflow_id.name.as_ref()
+                    == mako_gpke::wechselprozesse::WORKFLOW_NAME
+                    && e.event_type.as_ref() == "SupplierChangeAufhebungGesendet"
+                {
+                    serde_json::from_value(e.payload["data"].clone()).ok()
+                } else if e.workflow_id.name.as_ref() == mako_geli_gas::WORKFLOW_NAME
+                    && e.event_type.as_ref() == "GasSupplierChangeMeldungGesendet"
+                {
+                    crate::erp_adapter::DisplacedSupplier::from_gas_notice(e)
+                } else {
+                    None
+                },
+                gas_assignment_end: None,
+                displacement_delivery: None,
                 vorabinformation: VorabinformationRef::announcement(e),
                 antwortcode: e.antwort.as_ref().map(|a| a.code.clone()),
                 codeliste: e.antwort.as_ref().and_then(|a| a.codeliste.clone()),
@@ -1531,6 +1607,35 @@ impl MakodMcpHandler {
             return Ok(not_found());
         }
         let mut verlauf = history(p.process_id.trim(), &events);
+        let ledger = crate::as4_evidence::As4Evidence::new(
+            self.state.process_store.as_ref().clone(),
+            tenant,
+        );
+        for (event, row) in events.iter().zip(&mut verlauf.eintraege) {
+            use mako_geli_gas::lieferbeginn::BEENDIGUNG_PID;
+            if let (Some(displaced), Some(pid)) = (&row.displaced_assignment, row.pid) {
+                row.displacement_delivery = ledger
+                    .displacement_delivery(
+                        event.process_id,
+                        pid,
+                        event.event_id,
+                        &displaced.supplier,
+                    )
+                    .await
+                    .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+            } else if first.workflow_id.name.as_ref() == mako_geli_gas::WORKFLOW_NAME
+                && row.pid == Some(BEENDIGUNG_PID)
+                && row.richtung.as_deref() == Some("ausgang")
+            {
+                row.gas_assignment_end = Some(
+                    ledger
+                        .delivery_leg(event.process_id, BEENDIGUNG_PID)
+                        .await
+                        .and_then(|leg| GasAssignmentEnd::from_event(event, leg))
+                        .map_err(|e| McpError::internal_error(e.to_string(), None))?,
+                );
+            }
+        }
         verlauf.rolle = rolle.map(String::from);
         serde_json::to_value(verlauf)
             .map(CallToolResult::structured)
@@ -3239,6 +3344,148 @@ mod tool_inventory_tests {
         assert_eq!(reference.document, "BG-123");
         assert_eq!(reference.transaction, None);
         assert!(reference.is_valid());
+    }
+
+    #[test]
+    fn history_keeps_each_displaced_supplier_with_its_own_origin() {
+        use mako_engine::{
+            envelope::{Akteur, EventEnvelope},
+            ids::{ProcessId, StreamId, TenantId},
+            lf_vorgang::DisplacedSupplier,
+            types::{MaLo, MarktpartnerCode},
+            version::WorkflowId,
+            workflow::CommandContext,
+        };
+        use mako_gpke::wechselprozesse::{SupplierChangeEvent, WORKFLOW_NAME};
+        let tenant = TenantId::new();
+        let process = ProcessId::new();
+        let original = ProcessId::new();
+        let ctx = CommandContext::new(
+            tenant,
+            process,
+            WorkflowId::new(WORKFLOW_NAME, "FV2026-10-01"),
+        );
+        let events = [Some(original), None].map(|original_application| {
+            let event = SupplierChangeEvent::AufhebungGesendet(DisplacedSupplier {
+                supplier: MarktpartnerCode::new("9900001000002"),
+                location: MaLo::new("51238696012"),
+                tranche: false,
+                start: "2026-12-01".into(),
+                original_application,
+            });
+            EventEnvelope::from_new(
+                ctx.new_event(&event, Akteur::System).unwrap(),
+                StreamId::for_process(tenant, &process),
+                1,
+                time::OffsetDateTime::UNIX_EPOCH,
+            )
+        });
+        let view = super::history(&process.to_string(), &events);
+        let entries = serde_json::to_value(view.eintraege).unwrap();
+        let first = &entries[0]["displaced_assignment"];
+        assert_eq!(first["original_application"], serde_json::json!(original));
+        let second = &entries[1]["displaced_assignment"];
+        assert_eq!(second["supplier"], "9900001000002");
+        assert!(second.get("original_application").is_none());
+    }
+
+    #[test]
+    fn gas_notice_history_shows_the_addressed_assignment_even_when_the_origin_is_unknown() {
+        use mako_engine::{
+            envelope::{Akteur, EventEnvelope},
+            ids::{ProcessId, StreamId, TenantId},
+            version::WorkflowId,
+            workflow::CommandContext,
+        };
+        let tenant = TenantId::new();
+        let process = ProcessId::new();
+        let origin = ProcessId::new();
+        let ctx = CommandContext::new(
+            tenant,
+            process,
+            WorkflowId::new(mako_geli_gas::WORKFLOW_NAME, "FV2026-10-01"),
+        );
+        for original_application in [Some(origin), None] {
+            let notice = mako_geli_gas::GasSupplierChangeEvent::MeldungGesendet {
+                pid: 44_038,
+                original_application,
+                payload: serde_json::json!({"receiver":"9870012345678","malo":"51238696012","process_date":"2026-12-01"}),
+            };
+            let event = EventEnvelope::from_new(
+                ctx.new_event(&notice, Akteur::System).unwrap(),
+                StreamId::for_process(tenant, &process),
+                1,
+                time::OffsetDateTime::UNIX_EPOCH,
+            );
+            let view = super::history(&process.to_string(), &[event]);
+            let entry = serde_json::to_value(&view.eintraege[0].displaced_assignment).unwrap();
+            assert_eq!(entry["supplier"], "9870012345678");
+            assert_eq!(entry["location"], "51238696012");
+            assert_eq!(entry["start"], "2026-12-01");
+            assert_eq!(
+                entry["original_application"],
+                serde_json::json!(original_application)
+            );
+        }
+    }
+
+    #[test]
+    fn gas_assignment_end_requires_the_addressed_notice_receipt() {
+        use crate::as4_evidence::{DeliveryKind, DeliveryLeg};
+        use mako_engine::envelope::{Akteur, EventEnvelope};
+        use mako_engine::ids::{EventId, OutboxMessageId, ProcessId, StreamId, TenantId};
+        use mako_engine::version::WorkflowId;
+        use mako_engine::workflow::CommandContext;
+        let tenant = TenantId::new();
+        let process = ProcessId::new();
+        let ctx = CommandContext::new(
+            tenant,
+            process,
+            WorkflowId::new(mako_geli_gas::WORKFLOW_NAME, "FV2026-10-01"),
+        );
+        let event = mako_geli_gas::GasSupplierChangeEvent::MeldungGesendet {
+            pid: 44_037,
+            original_application: None,
+            payload: serde_json::json!({"receiver":"9870012345678","process_date":"2026-12-01"}),
+        };
+        let row = EventEnvelope::from_new(
+            ctx.new_event(&event, Akteur::System).unwrap(),
+            StreamId::for_process(tenant, &process),
+            1,
+            time::OffsetDateTime::UNIX_EPOCH,
+        );
+        let pending = super::GasAssignmentEnd::from_event(&row, None).unwrap();
+        assert_eq!(pending.effective_end, "2026-12-01");
+        assert!(pending.delivery.is_none());
+        let leg = DeliveryLeg {
+            kind: DeliveryKind::Local,
+            pid: 44_037,
+            recipient: pending.recipient,
+            outbox_id: OutboxMessageId::new(),
+            cause_event_id: row.event_id,
+            message_id: "UNH-1".into(),
+            receipt_id: None,
+            received_at: row.timestamp,
+        };
+        assert_eq!(
+            super::GasAssignmentEnd::from_event(&row, Some(leg.clone()))
+                .unwrap()
+                .delivery,
+            Some(leg.clone())
+        );
+        for wrong in [
+            DeliveryLeg {
+                cause_event_id: EventId::new(),
+                ..leg.clone()
+            },
+            DeliveryLeg {
+                recipient: "9807317000007".into(),
+                ..leg.clone()
+            },
+            DeliveryLeg { pid: 44_002, ..leg },
+        ] {
+            assert!(super::GasAssignmentEnd::from_event(&row, Some(wrong)).is_err());
+        }
     }
 
     /// Each entry names its actor's class — the Verlauf labels who acted —

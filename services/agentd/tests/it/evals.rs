@@ -41,6 +41,7 @@ use serde_json::{Value, json};
 use agentd::plane::eval::{Expectation, Outcome, Scoring, Tally, score, twin_holds};
 use agentd::plane::{Activation, Envelope, Plane, PlaneConfig, Stores};
 
+const AGENTPLANE_LINE: &str = "0.62";
 const BLESS: &str = "AGENTD_EVALS_BLESS";
 
 fn evals_dir() -> PathBuf {
@@ -381,6 +382,7 @@ async fn replay(
 
     let asks = offered(&provider.asked());
     if bless && cassette.source == "scripted" {
+        cassette.agentplane = AGENTPLANE_LINE.into();
         cassette.manifest_digest = digest.clone();
         for (turn, names) in cassette.turns.iter_mut().zip(&asks) {
             turn.offered.clone_from(names);
@@ -510,7 +512,7 @@ fn report(verdict: &Verdict) -> Value {
         })
         .collect();
     json!({
-        "agentplane": "0.61",
+        "agentplane": AGENTPLANE_LINE,
         "gate": "none — the figures are reported; determinism and the injection twins are asserted",
         "specialists": specialists,
     })

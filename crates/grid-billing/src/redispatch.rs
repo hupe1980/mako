@@ -214,7 +214,7 @@ pub fn redispatch_verguetung(
 }
 
 /// BilAReM financial correction for fluctuating plants in the Planwertmodell
-/// (BK6-23-241, BilAReM Kap. 4): the residual between actual Ausfallarbeit and
+/// (BK6-23-241, BilAReM ch. 2.1.3, p. 7): the residual between actual Ausfallarbeit and
 /// the plan-based bilanzieller Ausgleich is settled **financially only** —
 /// no ex-post energy correction:
 ///
@@ -234,7 +234,14 @@ pub fn bilarem_finanzielle_korrektur(
     ausgleich_kwh: Decimal,
     id_aep_eur_per_mwh: Decimal,
 ) -> Result<Decimal, BillingError> {
-    let korr = (ausfallarbeit_kwh - ausgleich_kwh) / Decimal::from(1000) * id_aep_eur_per_mwh;
+    let korr = bilarem::balancing::financial_correction(
+        ausfallarbeit_kwh,
+        ausgleich_kwh,
+        id_aep_eur_per_mwh,
+    )
+    .map_err(|error| BillingError::InvalidInput {
+        reason: error.to_string(),
+    })?;
     let rounded = HalfAwayFromZero.round(korr, 2);
     // Money boundary: must be representable as EUR cents.
     if rounded.abs() > Decimal::from(10_000_000) {
@@ -281,6 +288,17 @@ mod tests {
         // Negative ID-AEP inverts the direction — no clamping.
         let k = bilarem_finanzielle_korrektur(dec!(1200), dec!(1000), dec!(-50)).unwrap();
         assert_eq!(k, dec!(-10.00));
+    }
+
+    #[test]
+    fn grid_correction_rounds_each_signed_quarter_and_refuses_overflow() {
+        for (price, expected) in [(dec!(5), dec!(0.01)), (dec!(-5), dec!(-0.01))] {
+            assert_eq!(
+                bilarem_finanzielle_korrektur(dec!(1), Decimal::ZERO, price).unwrap(),
+                expected
+            );
+        }
+        assert!(bilarem_finanzielle_korrektur(Decimal::MAX, Decimal::MIN, Decimal::ONE).is_err());
     }
 
     #[test]

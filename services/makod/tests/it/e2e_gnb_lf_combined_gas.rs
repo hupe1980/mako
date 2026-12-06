@@ -885,19 +885,6 @@ async fn assert_confirmed_pair(
     let mut c = combined().await;
     let future = requested.next_day().unwrap();
     let exclusive_end = future.next_day().unwrap();
-    let assignment = |supplier, day: time::Date| serde_json::json!({"lf_mp_id":supplier,"prozent":"100","tranche_id":null,"status":"Aktiv","zuordnungsbeginn":day.to_string(),"process_id":null});
-    let mut assignments = vec![assignment(LFN_MP, future)];
-    if bounded {
-        assignments.push(assignment(LF_MP, exclusive_end));
-    }
-    c.state.marktd_client = Some(Arc::new(
-        support::stub_marktd_with_supply(
-            Some(support::gas_stammdaten(MALO, GNB_MP)),
-            GNB_MP,
-            assignments,
-        )
-        .await,
-    ));
     let end = requested - time::Duration::days(10);
     let boundary = |d| {
         mako_fristen::tagesbeginn_utc(d, mako_fristen::Sparte::Gas)
@@ -915,6 +902,66 @@ async fn assert_confirmed_pair(
         .replace("202610010400", &boundary(requested))
         .replace("G1.1", version)
         .replace("Z20:2026:802", "Z20:12:802");
+    let original_wire = wire
+        .replace(LF_MP, LFN_MP)
+        .replace("VORGANG0001", "ORIGINAL001")
+        .replace(
+            &boundary(requested),
+            &boundary(if bounded { exclusive_end } else { future }),
+        );
+    let original_message = edi_energy::parse(original_wire.as_bytes()).unwrap();
+    let IngestOutcome::Spawned {
+        process_id: original,
+        ..
+    } = c
+        .dispatcher
+        .dispatch(
+            &original_message,
+            mako_geli_gas::WORKFLOW_NAME,
+            44_001,
+            receipt,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("earlier Gas application must start")
+    };
+    dispatch_command(&c.state, Akteur::System, "geli.lieferbeginn.bestaetigen",
+        &serde_json::json!({"malo_id":MALO,"process_id":original,"antwort_code":"E15","antwort_tree":"E_3007"}))
+        .await.unwrap();
+    let earlier_answer = c
+        .store
+        .pending_now(100)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|m| {
+            m.process_id == original
+                && m.message_type.as_ref() == "UTILMD"
+                && m.payload["pid"] == 44_002
+        })
+        .unwrap();
+    assert_eq!(earlier_answer.recipient.as_ref(), LFN_MP);
+    crate::as4_security::deliver_with_receipt(&c.store, &earlier_answer, &c.registry).await;
+    c.store
+        .acknowledge(earlier_answer.message_id)
+        .await
+        .unwrap();
+    let assignment = |supplier, day: time::Date| serde_json::json!({"lf_mp_id":supplier,"prozent":"100","tranche_id":null,"status":"Aktiv","zuordnungsbeginn":day.to_string(),"process_id":original});
+    let mut assignments = vec![assignment(LFN_MP, future)];
+    if bounded {
+        assignments.push(assignment(LF_MP, exclusive_end));
+    } else {
+        assignments.push(assignment(LFN_MP, exclusive_end));
+    }
+    c.state.marktd_client = Some(Arc::new(
+        support::stub_marktd_with_supply(
+            Some(support::gas_stammdaten(MALO, GNB_MP)),
+            GNB_MP,
+            assignments,
+        )
+        .await,
+    ));
     let wire = if bounded {
         wire.replace(
             "STS+7++E01'",
@@ -944,7 +991,7 @@ async fn assert_confirmed_pair(
         .await
         .unwrap()
         .into_iter()
-        .find(|m| m.message_type.as_ref() == "ProcessInitiated")
+        .find(|m| m.process_id == parent && m.message_type.as_ref() == "ProcessInitiated")
         .expect("Gas application projection");
     assert_eq!(announced.payload["grid_operator"], GNB_MP);
     assert_eq!(announced.payload.get("fixed_term").is_some(), bounded);
@@ -1076,7 +1123,11 @@ async fn assert_confirmed_pair(
     for (i, pid) in [44_002, 44_037].into_iter().enumerate() {
         let messages: Vec<_> = pending
             .iter()
-            .filter(|m| m.payload["pid"] == pid && m.message_type.as_ref() == "UTILMD")
+            .filter(|m| {
+                m.process_id == parent
+                    && m.payload["pid"] == pid
+                    && m.message_type.as_ref() == "UTILMD"
+            })
             .collect();
         let [message] = messages.as_slice() else {
             panic!("one {pid}");
@@ -1141,6 +1192,33 @@ async fn assert_confirmed_pair(
     );
     assert_eq!(c.events_of(parent).await.len(), events.len());
     assert_eq!(c.store.pending_now(100).await.unwrap().len(), pending.len());
+    let pid = 44_037;
+    let message = pending
+        .iter()
+        .find(|m| m.message_type.as_ref() == "UTILMD" && m.payload["pid"] == pid)
+        .unwrap();
+    let evidence =
+        makod::as4_evidence::As4Evidence::new(c.store.as_ref().clone(), c.state.tenant_id);
+    assert!(evidence.delivery_leg(parent, pid).await.unwrap().is_none());
+    if !bounded {
+        use mako_engine::builder::As4Sender as _;
+        let sender = crate::e2e_loopback::local_sender(&c.store, &Arc::new(c.registry.clone()));
+        sender.send(message).await.unwrap();
+        sender.send(message).await.unwrap();
+        let local = evidence.delivery_leg(parent, pid).await.unwrap().unwrap();
+        assert_eq!(local.kind, makod::as4_evidence::DeliveryKind::Local);
+        assert_eq!(local.cause_event_id, message.causation_event_id);
+    }
+    crate::as4_security::deliver_with_receipt(&c.store, message, &c.registry).await;
+    let leg = evidence
+        .delivery_leg(parent, pid)
+        .await
+        .unwrap()
+        .expect("signed 44037");
+    assert_eq!(leg.kind, makod::as4_evidence::DeliveryKind::SignedAs4);
+    assert_eq!(leg.recipient, LF_MP);
+    assert_eq!(leg.cause_event_id, message.causation_event_id);
+    assert_eq!(leg.outbox_id, message.message_id);
     let d = c
         .store
         .as_deadline_store()
@@ -1196,9 +1274,83 @@ async fn assert_confirmed_pair(
         .iter()
         .filter(|m| m.message_type.as_ref() == "UTILMD" && m.payload["pid"] == 44_038)
         .collect();
-    let [notice] = notices.as_slice() else {
-        panic!("one 44038, including after redelivery")
+    assert_eq!(notices.len(), if bounded { 1 } else { 2 });
+    let notice = notices
+        .iter()
+        .copied()
+        .find(|m| m.payload["process_date"] == future.to_string())
+        .unwrap();
+    if !bounded {
+        use mako_engine::builder::As4Sender as _;
+        use makod::as4_evidence::DeliveryKind;
+        let second = notices
+            .iter()
+            .copied()
+            .find(|m| m.payload["process_date"] == exclusive_end.to_string())
+            .unwrap();
+        assert_eq!(second.recipient, notice.recipient);
+        assert_ne!(second.causation_event_id, notice.causation_event_id);
+        let receipt = |cause| evidence.displacement_delivery(parent, 44_038, cause, LFN_MP);
+        assert!(receipt(notice.causation_event_id).await.unwrap().is_none());
+        let registry = Arc::new(crate::e2e_loopback::hosted_registry(GNB_MP, LFN_MP));
+        let sender = crate::e2e_loopback::local_sender(&c.store, &registry);
+        sender.send(notice).await.unwrap();
+        sender.send(notice).await.unwrap();
+        let local = receipt(notice.causation_event_id).await.unwrap().unwrap();
+        assert_eq!(local.kind, DeliveryKind::Local);
+        assert_eq!(local.outbox_id, notice.message_id);
+        assert!(receipt(second.causation_event_id).await.unwrap().is_none());
+        crate::as4_security::deliver_with_receipt(&c.store, second, &registry).await;
+        let signed = receipt(second.causation_event_id).await.unwrap().unwrap();
+        assert_eq!(signed.kind, DeliveryKind::SignedAs4);
+        assert_eq!(signed.outbox_id, second.message_id);
+        let other_tenant = makod::as4_evidence::As4Evidence::new(
+            c.store.as_ref().clone(),
+            TenantId::from_tenant("separate-operator"),
+        );
+        assert!(
+            other_tenant
+                .displacement_delivery(parent, 44_038, second.causation_event_id, LFN_MP)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            receipt(notice.causation_event_id).await.unwrap(),
+            Some(local)
+        );
+        assert!(
+            evidence
+                .displacement_delivery(parent, 44_038, second.causation_event_id, LF_MP)
+                .await
+                .is_err()
+        );
+        crate::as4_security::deliver_with_receipt(&c.store, notice, &registry).await;
+        assert_eq!(
+            receipt(notice.causation_event_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .kind,
+            DeliveryKind::SignedAs4
+        );
+    }
+    let event = c
+        .events_of(parent)
+        .await
+        .into_iter()
+        .find(|e| e.event_id == notice.causation_event_id)
+        .unwrap();
+    let GasSupplierChangeEvent::MeldungGesendet {
+        pid: 44_038,
+        original_application,
+        ..
+    } = event.decode().unwrap()
+    else {
+        panic!("expected 44038 event")
     };
+    assert_eq!(original_application, (!bounded).then_some(original));
+    assert!(notice.payload.get("original_application").is_none());
     assert_eq!(notice.recipient.as_ref(), LFN_MP);
     assert_eq!(notice.payload["process_date"], future.to_string());
     assert_eq!(

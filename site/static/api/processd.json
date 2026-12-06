@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.51.0"
+    "version": "0.52.0"
   },
   "paths": {
     "/api/v1/audit/gleichbehandlung": {

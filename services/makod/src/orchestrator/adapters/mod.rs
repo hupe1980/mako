@@ -1186,19 +1186,35 @@ pub(crate) fn build_rechnung(segs: &[OwnedSegment], mark: char) -> bo4e::Rechnun
         .and_then(|s| s.component_str(0, 0))
         .is_some_and(|c| matches!(c, "457" | "Z25"));
 
-    let periode = zeitraum(header, "155", "156").or_else(|| zeitraum(header, "Z42", "Z43"));
+    let wim_service = header.iter().any(|s| {
+        s.tag == "RFF"
+            && s.component_str(0, 0) == Some("Z13")
+            && s.component_str(0, 1) == Some("31003")
+    });
+    let (execution, periode) = if wim_service {
+        wim_service_dates(header)
+    } else {
+        (
+            Vec::new(),
+            zeitraum(header, "155", "156").or_else(|| zeitraum(header, "Z42", "Z43")),
+        )
+    };
     let mut rechnungspositionen = Vec::new();
     let mut start = None;
     for (i, seg) in segs[lin..uns].iter().enumerate() {
         if seg.tag == "LIN" {
             if let Some(s) = start {
-                rechnungspositionen.push(build_position(&segs[lin + s..lin + i], mark));
+                rechnungspositionen.push(build_position(
+                    &segs[lin + s..lin + i],
+                    mark,
+                    wim_service,
+                ));
             }
             start = Some(i);
         }
     }
     if let Some(s) = start {
-        rechnungspositionen.push(build_position(&segs[lin + s..uns], mark));
+        rechnungspositionen.push(build_position(&segs[lin + s..uns], mark, wim_service));
     }
 
     let steuerbetraege = build_steuerbetraege(summary, mark);
@@ -1245,6 +1261,7 @@ pub(crate) fn build_rechnung(segs: &[OwnedSegment], mark: char) -> bo4e::Rechnun
         .collect();
 
     bo4e::Rechnung {
+        zusatz_attribute: (!execution.is_empty()).then_some(execution),
         rechnungsnummer,
         rechnungsdatum: dtm_instant(header, "137"),
         // `[UB1]` states the Fälligkeitsdatum as a day's Beginn; BO4E carries
@@ -1281,6 +1298,46 @@ pub(crate) fn build_rechnung(segs: &[OwnedSegment], mark: char) -> bo4e::Rechnun
         rechnungspositionen: (!rechnungspositionen.is_empty()).then_some(rechnungspositionen),
         ..Default::default()
     }
+}
+
+/// INVOIC AHB 1.0b ch. 3.1.1, pp. 8–9 ties purchase and rental to header dates 00007/00008/00011.
+fn wim_service_dates(
+    header: &[OwnedSegment],
+) -> (Vec<bo4e::ZusatzAttribut>, Option<bo4e::Zeitraum>) {
+    let after_bgm = header
+        .iter()
+        .position(|s| s.tag == "BGM")
+        .map_or(&[][..], |i| &header[i + 1..]);
+    let dates = &after_bgm[..after_bgm.iter().take_while(|s| s.tag == "DTM").count()];
+    let period = zeitraum(dates, "155", "156").or_else(|| {
+        dates
+            .iter()
+            .any(|s| matches!(s.component_str(0, 0), Some("155" | "156")))
+            .then(bo4e::Zeitraum::default)
+    });
+    (wim_execution_times(dates), period)
+}
+
+fn wim_execution_times(dates: &[OwnedSegment]) -> Vec<bo4e::ZusatzAttribut> {
+    dates
+        .iter()
+        .filter(|s| s.tag == "DTM" && s.component_str(0, 0) == Some("203"))
+        .map(|s| {
+            let instant = s
+                .component_str(0, 1)
+                .filter(|value| value.ends_with("+00") && s.component_str(0, 2) == Some("303"))
+                .and_then(|value| parse_dtm_datetime(value, Some("303")))
+                .and_then(|at| {
+                    at.format(&time::format_description::well_known::Rfc3339)
+                        .ok()
+                });
+            bo4e::ZusatzAttribut {
+                name: Some("mako:invoic_execution_time".into()),
+                wert: instant.map(serde_json::Value::from),
+                ..Default::default()
+            }
+        })
+        .collect()
 }
 
 /// The `ZusatzAttribut` name of the `SG3 RFF+FC` Steuernummer on a
@@ -1428,7 +1485,11 @@ fn tax(
 }
 
 /// One `SG26`, `LIN` up to the next `LIN` or `UNS`.
-fn build_position(group: &[OwnedSegment], mark: char) -> bo4e::Rechnungsposition {
+fn build_position(
+    group: &[OwnedSegment],
+    mark: char,
+    wim_service: bool,
+) -> bo4e::Rechnungsposition {
     let lin = group.first();
     let menge = |qualifier: &str, einheit: fn(&str) -> Option<bo4e::Mengeneinheit>| {
         group
@@ -1454,7 +1515,18 @@ fn build_position(group: &[OwnedSegment], mark: char) -> bo4e::Rechnungsposition
         .and_then(|s| s.component_str(0, 1))
         .and_then(|v| decimal(v, mark))
         .unwrap_or(Decimal::ONE);
+    let execution = wim_service
+        .then(|| {
+            // SG27 MOA starts the first nested group after the SG26 dates (INVOIC MIG 2.8e, 00038–00042).
+            let direct = &group[..group
+                .iter()
+                .position(|s| s.tag == "MOA")
+                .unwrap_or(group.len())];
+            wim_execution_times(direct)
+        })
+        .filter(|times| !times.is_empty());
     bo4e::Rechnungsposition {
+        zusatz_attribute: execution,
         positionsnummer: lin
             .and_then(|s| s.component_str(0, 0))
             .and_then(|s| s.parse::<i64>().ok()),
@@ -2606,6 +2678,81 @@ mod rechnung_ustg_tests {
         TAX+7+VAT+++:::19+S'\
         MOA+125:13.95'\
         MOA+161:2.65'";
+
+    #[test]
+    fn wim_purchase_deadline_requires_one_header_handover() {
+        use invoic_checker::{CheckConfig, EmpfaengerSparte, FindingKind, InvoicCheckEngine};
+        use time::macros::date;
+        const HANDOVER: &str = "DTM+203:202606292200?+00:303'";
+        let findings = |header: &str, nested: &str, lines: &str, receipt| {
+            let wire =
+                format!("BGM+380+KAUF-007'{header}IMD++WIM'RFF+Z13:31003'{nested}{lines}UNS+S'");
+            let invoice = build_rechnung(&segments(&wire), '.');
+            InvoicCheckEngine::check_msb_rechnung_with_aufabschlaege(
+                31_003,
+                "9900000000003",
+                &invoice,
+                None,
+                &[],
+                receipt,
+                &CheckConfig {
+                    empfaenger_sparte: Some(EmpfaengerSparte::Strom),
+                    ..Default::default()
+                },
+            )
+            .findings
+            .into_iter()
+            .filter(|f| {
+                matches!(
+                    f.kind,
+                    FindingKind::RechnungZuSpaet | FindingKind::DienstleistungsfristUngeklaert
+                )
+            })
+            .collect::<Vec<_>>()
+        };
+        let last = date!(2026 - 07 - 28);
+        let late = date!(2026 - 07 - 29);
+        const METER: &str = "LIN+1++9990001000649:Z01'DTM+203:202606300900?+00:303'";
+        assert!(findings(HANDOVER, "", METER, last).is_empty());
+        let late_findings = findings(HANDOVER, "", METER, late);
+        let [finding] = &late_findings[..] else {
+            panic!("{late_findings:?}")
+        };
+        assert_eq!(finding.kind, FindingKind::RechnungZuSpaet);
+        assert!(!finding.is_dispute);
+        for text in ["Gerätekauf", "30.06.2026", "28.07.2026", "29.07.2026"] {
+            assert!(finding.message.contains(text), "{}", finding.message);
+        }
+        let repeated = HANDOVER.repeat(2);
+        let mixed = format!("{HANDOVER}DTM+155:202605312200?+00:303'");
+        for (header, nested, lines) in [
+            ("", "", METER),
+            ("", HANDOVER, METER),
+            (&repeated, "", METER),
+            (&mixed, "", METER),
+            ("DTM+203:20260630:102'", "", METER),
+            ("DTM+203:202606292300?+01:303'", "", METER),
+            (HANDOVER, "", "LIN+1++9990001000186:Z01'"),
+            (HANDOVER, "", "LIN+1++9990001000615:Z01'"),
+            (HANDOVER, "", ""),
+            (
+                HANDOVER,
+                "",
+                "LIN+1++9990001000649:Z01'LIN+2++9990001000186:Z01'",
+            ),
+            (
+                HANDOVER,
+                "",
+                "LIN+1++9990001000649:Z01'DTM+203:202607010900?+00:303'",
+            ),
+        ] {
+            let f = findings(header, nested, lines, late);
+            assert!(
+                matches!(f.as_slice(), [one] if one.kind == FindingKind::DienstleistungsfristUngeklaert && !one.is_dispute),
+                "{f:?}"
+            );
+        }
+    }
 
     /// The adapter writes the Steuernummer and the Steuerkategorie under the
     /// names `invoic_checker::ustg` reads, so the recipient's Prüfschritt 10

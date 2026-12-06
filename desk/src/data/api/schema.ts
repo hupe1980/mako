@@ -211,6 +211,16 @@ export type MarktdDeliveryFilter = "all" | "pending" | "delivered" | "failed";
  * `pending`, `delivered` or `dead_lettered`.
  */
 export type MarktdDeliveryStatus = "pending" | "delivered" | "dead_lettered";
+export type NetzbilanzdComparisonBasis =
+  | {
+      tr: NetzbilanzdSettlementRequest;
+    }
+  | {
+      location: {
+        location: NetzbilanzdLocationRequest;
+        tr_id: string;
+      };
+    };
 /**
  * `config` or `api`.
  */
@@ -18141,12 +18151,56 @@ export interface Api {
         };
       };
     };
+    "/svc/netzbilanzd/api/v1/redispatch/ausfallarbeit/compare": {
+      post: {
+        parameters: {};
+        requestBody: {
+          content: {
+            "application/json": NetzbilanzdCompareRequest;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdCompareResponse;
+            };
+          };
+          400: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+        };
+      };
+    };
     "/svc/netzbilanzd/api/v1/redispatch/ausfallarbeit/compute": {
       post: {
         parameters: {};
         requestBody: {
           content: {
-            "application/json": unknown;
+            "application/json": NetzbilanzdSettlementRequest;
           };
         };
         responses: {
@@ -18156,6 +18210,14 @@ export interface Api {
             };
             content: {
               "application/json": unknown;
+            };
+          };
+          400: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
             };
           };
           403: {
@@ -18182,7 +18244,7 @@ export interface Api {
         parameters: {};
         requestBody: {
           content: {
-            "application/json": unknown;
+            "application/json": NetzbilanzdWindBinRequest;
           };
         };
         responses: {
@@ -18191,7 +18253,59 @@ export interface Api {
               [k: string]: unknown | undefined;
             };
             content: {
-              "application/json": unknown;
+              "application/json": NetzbilanzdWindBinResponse;
+            };
+          };
+          400: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+          403: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+          422: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
+            };
+          };
+        };
+      };
+    };
+    "/svc/netzbilanzd/api/v1/redispatch/ausfallarbeit/location": {
+      post: {
+        parameters: {};
+        requestBody: {
+          content: {
+            "application/json": NetzbilanzdLocationRequest;
+          };
+        };
+        responses: {
+          200: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdLocationResponse;
+            };
+          };
+          400: {
+            headers: {
+              [k: string]: unknown | undefined;
+            };
+            content: {
+              "application/json": NetzbilanzdApiError;
             };
           };
           403: {
@@ -18218,7 +18332,7 @@ export interface Api {
         parameters: {};
         requestBody: {
           content: {
-            "application/json": unknown;
+            "application/json": NetzbilanzdSplitRequest;
           };
         };
         responses: {
@@ -18230,112 +18344,12 @@ export interface Api {
               "application/json": unknown;
             };
           };
-          403: {
+          400: {
             headers: {
               [k: string]: unknown | undefined;
             };
             content: {
               "application/json": NetzbilanzdApiError;
-            };
-          };
-          422: {
-            headers: {
-              [k: string]: unknown | undefined;
-            };
-            content: {
-              "application/json": NetzbilanzdApiError;
-            };
-          };
-        };
-      };
-    };
-    "/svc/netzbilanzd/api/v1/redispatch/ausfallarbeit/ueberbauung": {
-      post: {
-        parameters: {};
-        requestBody: {
-          content: {
-            "application/json": unknown;
-          };
-        };
-        responses: {
-          200: {
-            headers: {
-              [k: string]: unknown | undefined;
-            };
-            content: {
-              "application/json": unknown;
-            };
-          };
-          403: {
-            headers: {
-              [k: string]: unknown | undefined;
-            };
-            content: {
-              "application/json": NetzbilanzdApiError;
-            };
-          };
-          422: {
-            headers: {
-              [k: string]: unknown | undefined;
-            };
-            content: {
-              "application/json": NetzbilanzdApiError;
-            };
-          };
-        };
-      };
-    };
-    "/svc/netzbilanzd/api/v1/redispatch/ausfallarbeit/vergleichstag": {
-      post: {
-        parameters: {};
-        requestBody: {
-          content: {
-            "application/json": unknown;
-          };
-        };
-        responses: {
-          200: {
-            headers: {
-              [k: string]: unknown | undefined;
-            };
-            content: {
-              "application/json": unknown;
-            };
-          };
-          403: {
-            headers: {
-              [k: string]: unknown | undefined;
-            };
-            content: {
-              "application/json": NetzbilanzdApiError;
-            };
-          };
-          422: {
-            headers: {
-              [k: string]: unknown | undefined;
-            };
-            content: {
-              "application/json": NetzbilanzdApiError;
-            };
-          };
-        };
-      };
-    };
-    "/svc/netzbilanzd/api/v1/redispatch/ausfallarbeit/vergleichszeitraum": {
-      post: {
-        parameters: {};
-        requestBody: {
-          content: {
-            "application/json": unknown;
-          };
-        };
-        responses: {
-          200: {
-            headers: {
-              [k: string]: unknown | undefined;
-            };
-            content: {
-              "application/json": unknown;
             };
           };
           403: {
@@ -26944,6 +26958,9 @@ export interface Api {
       "marktd.Zuordnung": MarktdZuordnung;
       "marktd.Zuordnungsstatus": MarktdZuordnungsstatus;
       "netzbilanzd.ApiError": NetzbilanzdApiError;
+      "netzbilanzd.CompareRequest": NetzbilanzdCompareRequest;
+      "netzbilanzd.CompareResponse": NetzbilanzdCompareResponse;
+      "netzbilanzd.ComparisonBasis": NetzbilanzdComparisonBasis;
       "netzbilanzd.Delivery": NetzbilanzdDelivery;
       "netzbilanzd.DeliveryFilter": NetzbilanzdDeliveryFilter;
       "netzbilanzd.DeliveryStatus": NetzbilanzdDeliveryStatus2;
@@ -26951,6 +26968,10 @@ export interface Api {
       "netzbilanzd.EndpointCreate": NetzbilanzdEndpointCreate;
       "netzbilanzd.EndpointCreated": NetzbilanzdEndpointCreated;
       "netzbilanzd.EndpointUpdate": NetzbilanzdEndpointUpdate;
+      "netzbilanzd.LocationRequest": NetzbilanzdLocationRequest;
+      "netzbilanzd.LocationResponse": NetzbilanzdLocationResponse;
+      "netzbilanzd.LocationTr": NetzbilanzdLocationTr;
+      "netzbilanzd.MonthlyWeather": NetzbilanzdMonthlyWeather;
       "netzbilanzd.Owner": NetzbilanzdOwner2;
       "netzbilanzd.Page_Delivery": NetzbilanzdPageDelivery;
       "netzbilanzd.Page_Endpoint": NetzbilanzdPageEndpoint;
@@ -26959,8 +26980,12 @@ export interface Api {
       "netzbilanzd.Replayed": NetzbilanzdReplayed;
       "netzbilanzd.RotateSecret": NetzbilanzdRotateSecret;
       "netzbilanzd.SecretRotated": NetzbilanzdSecretRotated;
+      "netzbilanzd.SettlementRequest": NetzbilanzdSettlementRequest;
+      "netzbilanzd.SplitRequest": NetzbilanzdSplitRequest;
       "netzbilanzd.TestDelivery": NetzbilanzdTestDelivery;
       "netzbilanzd.TotalEstimate": NetzbilanzdTotalEstimate3;
+      "netzbilanzd.WindBinRequest": NetzbilanzdWindBinRequest;
+      "netzbilanzd.WindBinResponse": NetzbilanzdWindBinResponse;
       "outputd.ApiError": OutputdApiError;
       "outputd.ChannelEvidence": OutputdChannelEvidence;
       "outputd.DocumentProblem": OutputdDocumentProblem;
@@ -33012,6 +33037,113 @@ export interface NetzbilanzdTotalEstimate {
    * The rows counted, at most 10 000.
    */
   count: number;
+}
+export interface NetzbilanzdCompareRequest {
+  basis: NetzbilanzdComparisonBasis;
+  /**
+   * Pairs of quarter-hour timestamp and kWh.
+   */
+  theirs_kwh: never[][];
+}
+export interface NetzbilanzdSettlementRequest {
+  /**
+   * Native BilAReM case with measure, plant, method and quarter-hour rows.
+   */
+  case: {};
+  /**
+   * Initial or annual method elections.
+   */
+  elections?: {}[];
+  /**
+   * Plant kind, balancing model, metering and eligibility facts at the TR.
+   */
+  facts: {};
+  weather?: NetzbilanzdMonthlyWeather[];
+}
+export interface NetzbilanzdMonthlyWeather {
+  /**
+   * Operator delivery with delivered_on, or grid-operator substitute.
+   */
+  evidence: {};
+  /**
+   * First day of the Berlin calendar month (YYYY-MM-DD).
+   */
+  month: string;
+}
+export interface NetzbilanzdLocationRequest {
+  connection_kw: string;
+  /**
+   * Pairs of quarter-hour timestamp and kWh.
+   */
+  fed_in_kwh: never[][];
+  trs: NetzbilanzdLocationTr[];
+}
+export interface NetzbilanzdLocationTr {
+  settlement: NetzbilanzdSettlementRequest;
+  tr_id: string;
+}
+export interface NetzbilanzdCompareResponse {
+  agrees: boolean;
+  clearing_threshold_reached: boolean;
+  /**
+   * Per-quarter differences, missing quarters and signed totals.
+   */
+  comparison: {};
+}
+export interface NetzbilanzdWindBinRequest {
+  /**
+   * Certified curve points (m/s, kW).
+   */
+  curve_points: never[][];
+  cut_in_ms: string;
+  cut_out_ms: string;
+  fed_in_kwh: string;
+  /**
+   * SCADA samples with speed_ms, kw and valid.
+   */
+  following?: {}[];
+  minutes_per_sample: number;
+  /**
+   * SCADA samples with speed_ms, kw and valid.
+   */
+  month: {}[];
+  /**
+   * SCADA samples with speed_ms, kw and valid.
+   */
+  previous?: {}[];
+  rated_kw: string;
+  speed_ms: string;
+  turbines_kwh: string;
+  /**
+   * One nonnegative twelve-month mean factor per distinct nonnegative bin index.
+   */
+  twelve_month_mean?: never[][];
+}
+export interface NetzbilanzdWindBinResponse {
+  correction: string;
+  loss_factor: string;
+  /**
+   * Selected bin, factor and source.
+   */
+  power: {};
+}
+export interface NetzbilanzdLocationResponse {
+  /**
+   * Settled location, its capped TRs and per-quarter cap trace.
+   */
+  location: {};
+  /**
+   * TR identifiers in the same order as the location settlements.
+   */
+  tr_ids: string[];
+}
+export interface NetzbilanzdSplitRequest {
+  /**
+   * reference_yield, site_yield or installed_capacity.
+   */
+  key: string;
+  value: string;
+  weights: string[];
 }
 /**
  * How many deliveries a replay queued.

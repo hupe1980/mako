@@ -1,6 +1,6 @@
 +++
 title = "netzbilanzd Operator Guide"
-description = "netzbilanzd operator guide: NNE, Konzessionsabgabe and Mehr-/Mindermengen settled into INVOIC drafts, and MaBiS Summenzeitreihen filed with the BIKO."
+description = "Use netzbilanzd to settle network charges and Redispatch Ausfallarbeit, reconcile quarter-hour values and file MaBiS Summenzeitreihen with the BIKO."
 weight = 25
 +++
 `netzbilanzd` settles, checks and dispatches every invoice a network operator owes its
@@ -731,44 +731,39 @@ different figures for the same activation:
 
 The chosen basis travels into the result and its calculation trace.
 
-### BilAReM Kap. 3
+### Redispatch Ausfallarbeit
 
-The stateless Ausfallarbeit engine (BK6-23-241) sits at `/api/v1/redispatch/ausfallarbeit/*`:
-`compute` (per-TR `W_A` series for every Abrechnungsvariante), `ueberbauung` (the Kap.-3.4
-cap), `kf-bin` (the Kap.-3.2.3.2 offshore Wind-Bin factor), `malo-split`
-(§ 24 Abs. 3 S. 2 EEG 2023) and the two Vergleichszeitraum selectors —
-`vergleichszeitraum` (Kap. 3.2.2.1, wind: four contiguous quarter-hours, measured
-to the **beginning** of the Maßnahme on one side and to its **end** on the other)
-and `vergleichstag` (Kap. 3.2.4.1, solar: a whole calendar day without a Maßnahme
-against the SR). Callers supply the quarter-hour series; sourcing them from
-SCADA, `edmd` or DWD stays with the operator.
+Send decimal quantities as strings and quarter-hour timestamps with an explicit UTC offset. All operations below are `POST /api/v1/redispatch/ausfallarbeit/<operation>` and require the tenant’s `compute-ausfallarbeit` permission.
 
-A `compute` request names its TR under `tr` — `massnahme_tag`, `modell`,
-`pauschal_bei_bekanntmachung`, `viertelstundenerfassung` (`"keine"` or
-`{"seit": "YYYY-MM-DD"}`), `wetterdaten_an_der_tr_gemessen` and the
-Anlagenbetreiber's `festlegung`, if any — and
-is refused `422` unless its `verfahren` is the variant BilAReM Kap. 3.2.1 / 3.3
-assigns that TR on that day. The response names that variant as
-`abrechnungsverfahren`.
+| Operation | Input | Result |
+|---|---|---|
+| `compute` | `case` (measure, plant, method, rows), `facts`, optional `elections` and `weather` | Selected basis, per-quarter calculation, ignored late reports and total kWh |
+| `location` | `trs` of `{tr_id, settlement}`, `connection_kw`, `fed_in_kwh` pairs of timestamp and kWh | TR IDs in result order and the capped location |
+| `compare` | `basis` as `{"tr": <compute input>}` or `{"location": {"location": <location input>, "tr_id": "…"}}`, plus `theirs_kwh` timestamp/kWh pairs | Differences, missing quarters, agreement and clearing threshold |
+| `kf-bin` | Certified curve points, cut-in/out speeds, measured SCADA samples, sample duration and farm energy | Selected bin, source, loss factor and composite correction |
+| `malo-split` | `value`, `key` (`reference_yield`, `site_yield` or `installed_capacity`) and `weights` | Shares in input order |
 
-| TR | Variant |
-|---|---|
-| Maßnahme before 01.07.2026 | refused — BK6-20-059 (Tenor Ziff. 1) |
-| fluctuating, not viertelstundenscharf erfasst | Pauschal; from the end of the next 31.12. at least three months after the Erfassung begins, the vereinfachte Spitzabrechnung unless Spitz was festgelegt by 30.11. |
-| fluctuating, in Pauschal at the Bekanntmachung, Prognosemodell | Pauschal up to 31.12.2028; from 01.01.2029 the vereinfachte Spitzabrechnung unless Spitz was festgelegt by 30.11.2028 |
-| fluctuating, otherwise | the Festlegung (Spitz or vereinfachte Spitz); without one the vereinfachte Spitzabrechnung — refused for a TR with geeigneten Wetterdaten measured at it, which the vereinfachte Spitzabrechnung presupposes absent |
-| nicht-fluktuierend | Planwertmodell Spitz; Prognosemodell Pauschal, Spitz on Festlegung |
+For `kf-bin`, supply at most one `twelve_month_mean` pair per bin, for example `[[10,"0.8"]]` for 5 m/s. Bin indices and factors must be nonnegative. HTTP 422 with code `redispatch_invalid_wind_bin_mean` names the offending `bin`, including when monthly samples supply the correction.
 
-A yearly `festlegung` (`{"art": "jaehrlich", "verfahren", "festgelegt_am"}`) governs
-from the 01.01. after the next 30.11.; an initial one (`{"art": "initial",
-"verfahren", "ab"}`) from its Monatsbeginn. A `wind_spitz` or `solar_spitz`
-request also states its `wetterdaten`: `{"anlagenbetreiber": "YYYY-MM-DD"}` is
-refused when delivered after the 4. Werktag of the month after the Maßnahme, and
-`"ersatzwert_anb"` before that Frist has passed (Kap. 3.2.1).
+For example, this planned-value TR loses 200 kWh in one quarter hour:
 
-Every JSON request body here rejects unknown fields; query strings are not strict.
+```json
+{
+  "case": {
+    "measure": {"start": "2026-07-14T10:00+02:00", "end": "2026-07-14T10:15+02:00", "direction": "negative"},
+    "plant": {"kind": "non_fluctuating", "rated_kw": "1000"},
+    "method": "exact",
+    "rows": [{"quarter": "2026-07-14T08:00Z", "planned_kw": "800", "limit": {"case": "toleration", "actual_kw": "0"}}]
+  },
+  "facts": {
+    "kind": "non_fluctuating", "model": "planned_value", "metering": {"since": "2020-01-01"},
+    "flat_rate_at_publication": false, "weather_measured_at_tr": false,
+    "wind_bin_factors_agreed": false, "exact_on_request": false
+  }
+}
+```
 
----
+For fluctuating TRs using an exact, simplified or Wind-Bin method, supply one weather record per Berlin month of the measure, including ramps. Use the first day of the month, for example `{"month":"2026-07-01","evidence":{"origin":"operator","delivered_on":"2026-08-03"}}`. Grid-operator substitute values use `{"origin":"substitute"}` after the delivery deadline. A 422 response explains a method or evidence refusal. Row errors list the affected quarter hours under `issues`. On `location` and location-based `compare`, a member-specific refusal names the affected `tr_id`. A shared feed-in error applies to the whole location. [Settlement rules](@/docs/reference/redispatch.md)
 
 ## MaBiS Summenzeitreihen
 

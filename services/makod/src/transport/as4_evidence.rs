@@ -17,7 +17,17 @@ use time::OffsetDateTime;
 const AS4_EVIDENCE: KvNamespace = KvNamespace::new("as4ev/");
 
 /// How a market message reached its recipient.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    utoipa::ToSchema,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum DeliveryKind {
     /// A verified positive partner AS4 signal.
@@ -27,7 +37,9 @@ pub enum DeliveryKind {
 }
 
 /// First evidenced delivery of a message from the originating process.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema, schemars::JsonSchema,
+)]
 pub struct DeliveryLeg {
     /// Source of the delivery evidence.
     pub kind: DeliveryKind,
@@ -37,9 +49,11 @@ pub struct DeliveryLeg {
     pub recipient: String,
     /// Sender’s durable outbox entry.
     #[schema(value_type = String, format = Uuid)]
+    #[schemars(with = "String", extend("format" = "uuid"))]
     pub outbox_id: OutboxMessageId,
     /// Sender event committed in the same transaction as the outbox entry.
     #[schema(value_type = String, format = Uuid)]
+    #[schemars(with = "String", extend("format" = "uuid"))]
     pub cause_event_id: EventId,
     /// AS4 UserMessage ID or the local UNH message reference.
     pub message_id: String,
@@ -48,6 +62,7 @@ pub struct DeliveryLeg {
     /// Signed signal timestamp or the local recipient’s physical receipt instant.
     #[serde(with = "time::serde::rfc3339")]
     #[schema(value_type = String, format = DateTime)]
+    #[schemars(with = "String", extend("format" = "date-time"))]
     pub received_at: OffsetDateTime,
 }
 
@@ -153,10 +168,16 @@ pub struct As4Evidence {
 
 const AS4_HANDOFF: KvNamespace = KvNamespace::new("as4handoff/");
 
+fn displacement_index(parent: ProcessId, pid: u32, cause: EventId) -> String {
+    format!("delivery/{parent}/{pid}/{cause}")
+}
+
 // A generation case sends two 55607s and can owe several 55037s to the same LF.
 fn delivery_index(msg: &OutboxMessage, parent: ProcessId, pid: u32) -> String {
     if msg.workflow_name.as_ref() == mako_gpke::generation_assignment::WORKFLOW_NAME {
         format!("generation-delivery/{parent}/{}", msg.message_id)
+    } else if matches!(pid, 44_038 | 55_038) {
+        displacement_index(parent, pid, msg.causation_event_id)
     } else {
         format!("delivery/{parent}/{pid}")
     }
@@ -229,7 +250,9 @@ impl As4Evidence {
             return Ok(None);
         }
         let binding = match (msg.workflow_name.as_ref(), pid) {
-            (mako_geli_gas::WORKFLOW_NAME, Some(44_007)) => (msg.process_id, 44_007),
+            (mako_geli_gas::WORKFLOW_NAME, Some(pid @ (44_007 | 44_037 | 44_038))) => {
+                (msg.process_id, pid as u32)
+            }
             (mako_geli_gas::LF_ANMELDUNG_WORKFLOW_NAME, Some(pid @ (44_001 | 44_004 | 44_016))) => {
                 (msg.process_id, pid as u32)
             }
@@ -242,8 +265,9 @@ impl As4Evidence {
             (mako_emob::EmobZuordnungsendeWorkflow::WORKFLOW_NAME, Some(55_240)) => {
                 (msg.process_id, 55_240)
             }
-            (mako_gpke::wechselprozesse::WORKFLOW_NAME, Some(55_002)) => (msg.process_id, 55_002),
-            (mako_gpke::wechselprozesse::WORKFLOW_NAME, Some(55_078)) => (msg.process_id, 55_078),
+            (mako_gpke::wechselprozesse::WORKFLOW_NAME, Some(pid @ (55_002 | 55_078 | 55_038))) => {
+                (msg.process_id, pid as u32)
+            }
             (workflow, Some(55_037)) if msg.payload["transaktionsgrund"] == "ZC8" => {
                 if workflow != mako_gpke::beendigung_zuordnung::WORKFLOW_NAME {
                     return Err(EngineError::Serialization(
@@ -748,6 +772,32 @@ impl As4Evidence {
             .await
     }
 
+    /// Look up the receipt for one issued 44038 or 55038 on the tenant's application.
+    #[must_use = "a missing receipt leaves the notice without delivery evidence"]
+    pub async fn displacement_delivery(
+        &self,
+        parent: ProcessId,
+        pid: u32,
+        cause: EventId,
+        recipient: &str,
+    ) -> Result<Option<DeliveryLeg>, EngineError> {
+        if !matches!(pid, 44_038 | 55_038) {
+            return Err(EngineError::store("expected a displacement notice PID"));
+        }
+        let leg = self
+            .load_delivery_leg(&displacement_index(parent, pid, cause), pid)
+            .await?;
+        if leg
+            .as_ref()
+            .is_some_and(|leg| leg.cause_event_id != cause || leg.recipient != recipient)
+        {
+            return Err(EngineError::store(
+                "receipt does not match the displacement notice",
+            ));
+        }
+        Ok(leg)
+    }
+
     async fn load_delivery_leg(
         &self,
         prefix: &str,
@@ -901,7 +951,10 @@ impl As4Evidence {
                             && data["receiver"] == binding.recipient
                             && event.payload["message_ref"] == binding.message_id
                     }
-                    (55_037, "ZuordnungsmeldungEmpfangen") => {
+                    (55_037 | 55_038, "ZuordnungsmeldungEmpfangen")
+                    | (44_037 | 44_038, "GasZuordnungsmeldungEmpfangen")
+                        if event.receipt_key.as_deref() == Some(receipt_key.as_str()) =>
+                    {
                         data["pruefidentifikator"] == pid
                             && data["sender"] == binding.sender
                             && data["receiver"] == binding.recipient

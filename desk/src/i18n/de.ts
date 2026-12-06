@@ -162,6 +162,11 @@ export const de = {
     },
   },
   verlauf: {
+    originalApplication: "Frühere Anmeldung",
+    unknownApplication: "Nicht belegt",
+    displacedStart: (tranche: boolean, location: string, day: string) =>
+      `${tranche ? "Tranche" : "MaLo"} ${location} · Ursprünglicher Beginn ${day}`,
+    gasAssignmentEnd: (day: string) => `Zuordnung endet mit Beginn des Gastags ${day}`,
     akteur: {
       system: "automatisch",
       freigabe: "freigegeben, Vorschlag unverändert",

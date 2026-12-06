@@ -124,6 +124,10 @@ const REGISTRY: &[(&str, &str)] = &[
     ),
     // ── makod / invoic-checker: the inbound INVOIC ───────────────────────────
     (
+        "mako:invoic_execution_time",
+        "the WiM 31003 DTM+203 instant on the invoice or position that states it (INVOIC AHB 1.0b ch. 3.1.1, pp. 9, 20); an unusable marker has no value",
+    ),
+    (
         "mako:steuerkategorie",
         "on a Steuerbetrag: the INVOIC's `TAX` DE 5305 Steuerkategorie — `S` \
          Einheitssatz, `O` nicht steuerbar, `AE` Steuerschuldnerschaft des \

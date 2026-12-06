@@ -110,8 +110,8 @@
 
 pub mod ack_forward;
 pub mod aktivierung;
-pub mod ausfallarbeit;
-pub mod bilarem;
+/// Redispatch settlement, method assignment and `BilAReM` deadlines.
+pub use bilarem;
 pub mod eiv;
 pub mod fristen;
 pub mod router;

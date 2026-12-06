@@ -138,6 +138,13 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "original_application": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
         "supplier": {
           "type": "string"
         },
@@ -148,7 +155,8 @@
           "type": "boolean"
         },
         "start": {
-          "type": "string"
+          "type": "string",
+          "format": "date"
         }
       },
       "required": [

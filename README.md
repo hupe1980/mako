@@ -9,7 +9,7 @@
 > **Experimental.** These are pre-1.0 releases. APIs can change. Test with your counterparties before production use.
 
 **mako runs market communication and settlement for the German electricity and gas markets.**
-Check EDIFACT against imported BDEW profiles, see which field triggered an APERAK, or trace a settlement posting back to its billing inputs. In the Desk, an operator can inspect an assistant’s proposal and decide whether to send it.
+Validate EDIFACT against BDEW profiles, trace supplier switches and reconcile Redispatch Ausfallarbeit by quarter hour. In the Desk, an operator can inspect an assistant’s proposal and decide whether to send it.
 
 <p align="center">
   <picture>

@@ -1023,7 +1023,7 @@ makod addresses the DVGW CONTRL from the received UNB. A syntax error in one mem
 | Property | Mechanism |
 |---|---|
 | **A spawn is one atomic write, on every door** | Events, outbox entries, deadlines and correlation-index entries commit in one SlateDB transaction — inbound message, ERP command or API-Webdienste request alike |
-| **A settled process yields its key** | Each initiating arm asks the replayed process state (`OccupiesBusinessKey`): settled yields, live keeps. An INVOIC is keyed on its own message reference |
+| **A settled process yields its key** | Each initiating arm asks the replayed process state (`OccupiesBusinessKey`): settled yields, live keeps. An INVOIC keeps its own message reference. A Gas 44001 keeps its addressed transaction reference, so distinct applications can share a MaLo |
 | **One business key, one process** | Lookup→spawn is serialised per business key on one lock map shared by ingest and the command door, so two initiating messages or commands for one MaLo take turns instead of producing `AmbiguousProcess` later |
 | **Self-addressed messages meet the network's standard** | The [loopback](#integrated-operators-nb-lf-and-msb-in-one-deployment) runs the same pre-send AHB conformance gate, refuses an interchange that will not parse back, and treats "dispatched nothing" as an error — except when no workflow for the receiving side is compiled in, where it acknowledges |
 
@@ -1401,7 +1401,9 @@ and UTILMD AHB Gas 1.2 (6 August 2026), chapter 5.8, p. 72.
 
 Inbound INVOIC requires a readable Fälligkeitsdatum in `SG8 DTM+265` (INVOIC AHB 1.0b, Kap. 3.1, pp. 16, 32, 39, 45, 53). For PID 31009, configure the payer’s MP-ID and role. The NB and ESA answer by the fourth Werktag before the Berlin date of the Zahlungsziel. The LF answers by the Zahlungsziel itself (WiM Strom Teil 1, Kap. 6.2 p. 88 and Kap. 3.6.3.8.2 p. 78; Teil 2, Kap. 4.5.2 p. 78).
 
-For a linked GPKE notice or Gas 44036, `anmeldung_process_id` selects the originating Anmeldung. The NB records the notice on the associated inquiry when it queues it. In Gas, look up the **44037 on the confirmed Anmeldung**. Its history shows the 44002 to the applicant and the 44037 to the releasing incumbent. Delivery retries use the existing outbox entries.
+For a linked GPKE notice or Gas 44036, `anmeldung_process_id` selects the originating Anmeldung. The NB records the notice on the associated inquiry when it queues it. In Gas, look up the **44037 on the confirmed Anmeldung**. The 44037 row in Desk shows the releasing incumbent and the Gastag at whose start the assignment ends. Expand the delivery proof to inspect the signed AS4 receipt or the local recipient commit. The row stays pending while neither is recorded.
+
+In an outgoing Strom 55038 or Gas 44038 row, Desk shows the displaced supplier, MaLo or Tranche and original start. Each live notice shows its own signed AS4 receipt or local recipient commit when available. Copy the earlier Anmeldung’s process ID there. An unknown origin means the assignment could not be tied to a matching confirmation.
 
 To check an uncertain Gas notice, send `geli.zuordnung.beenden` with the five original payload fields: `anmeldung_process_id`, `malo_id`, `empfaenger_mp_id`, `transaktionsgrund` (`ZC8`), and `process_date` (the exclusive end). An exact match acknowledges the recorded notice. A changed recipient or date is refused. For AS4 delivery, check the transport receipt.
 

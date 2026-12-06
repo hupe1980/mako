@@ -17,7 +17,9 @@ through `makod`. It handles PIDs 31001–31009 and 31011; 31010
 
 Set `webhook.inbound_secret` to the sending endpoint’s signing secret,
 including in local deployments. Invoice rechecks use the signed event’s
-original market receipt time. A dispatch retry sends the recorded decision with the same idempotency key. COMDIS 29001 reopens dispatched refusals for
+original market receipt time. On 31003, equipment purchases use the handover date
+for Strom and WiM Gas 2.0. Strom rentals use the period end. Gas additional
+readings use the stated Zahlungsziel. A dispatch retry sends the recorded decision with the same idempotency key. COMDIS 29001 reopens dispatched refusals for
 ESA and Preisblatt B invoices under their original 31009 decision family.
 Other COMDIS families go to `invoic_dlq` for review. Individual MMM invoices
 (31005/31006, Strom and Gas) use `GS_002`. Aggregate Gas invoices (31007/31008)

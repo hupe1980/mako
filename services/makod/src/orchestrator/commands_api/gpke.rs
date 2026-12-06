@@ -1272,12 +1272,15 @@ pub(super) async fn dispatch_supplier_change_antwort(
                         .ok_or_else(missing)?;
                     let assignment = record.named_tranche_on(id, on).ok_or_else(missing)?;
                     future = super::collect_displacements(
+                        state,
+                        mako_engine::types::Sparte::Strom,
                         &record,
                         data.grid_operator.as_str(),
                         Some(id),
                         on,
                         None,
-                    )?;
+                    )
+                    .await?;
                     (
                         record.malo_id.to_string(),
                         id.to_owned(),
@@ -1311,12 +1314,15 @@ pub(super) async fn dispatch_supplier_change_antwort(
                         )
                         .ok_or_else(missing)?;
                     future = super::collect_displacements(
+                        state,
+                        mako_engine::types::Sparte::Strom,
                         &record,
                         data.grid_operator.as_str(),
                         Some(tranche),
                         on,
                         None,
-                    )?;
+                    )
+                    .await?;
                     (id.to_owned(), tranche.to_owned(), share)
                 };
             antwort.tranche = Some(Box::new(mako_gpke::wechselprozesse::ConfirmedTranche {
@@ -1337,9 +1343,16 @@ pub(super) async fn dispatch_supplier_change_antwort(
                 .as_ref()
                 .map(|t| super::eog_stammdaten::stichtag(&t.end))
                 .transpose()?;
-            future = super::displaced_suppliers(
+            let record = super::supply_record(
                 state,
                 data.location_id.as_str(),
+                data.grid_operator.as_str(),
+            )
+            .await?;
+            future = super::collect_displacements(
+                state,
+                mako_engine::types::Sparte::Strom,
+                &record,
                 data.grid_operator.as_str(),
                 None,
                 on,
@@ -3529,4 +3542,84 @@ async fn dispatch_gpke_nb_lieferende_ankuendigen(
     )
     .await?;
     Ok(DispatchOutcome::Spawned { process_id })
+}
+
+/// A marktd writer is an origin only if its own confirmed application establishes this assignment.
+#[must_use = "retain the verified assignment origin"]
+pub(super) async fn confirmed_assignment_origin(
+    state: &CommandsApiState,
+    writer: ProcessId,
+    parent: &str,
+    nb: &str,
+    assignment: &mako_markt::repository::LfZuordnung,
+) -> Result<Option<ProcessId>, DispatchError> {
+    use mako_engine::{event_store::EventStore as _, ids::StreamId};
+    use mako_gpke::wechselprozesse::{SupplierChangeEvent, WORKFLOW_NAME};
+    let history = state
+        .store
+        .load(&StreamId::for_process(state.tenant_id, &writer))
+        .await?;
+    let Some(opening) = history
+        .first()
+        .filter(|e| e.workflow_id.name.as_ref() == WORKFLOW_NAME)
+    else {
+        return Ok(None);
+    };
+    let decode = |e: &mako_engine::envelope::EventEnvelope| {
+        e.decode::<SupplierChangeEvent>()
+            .map_err(|e| mako_engine::error::EngineError::Deserialization(e.to_string()))
+    };
+    let SupplierChangeEvent::Initiated {
+        pruefidentifikator,
+        new_supplier,
+        grid_operator,
+        location_id,
+        process_date,
+        ..
+    } = decode(opening)?
+    else {
+        return Ok(None);
+    };
+    let expected = match pruefidentifikator.as_u32() {
+        55_001 => 55_002,
+        55_077 => 55_078,
+        _ => return Ok(None),
+    };
+    if new_supplier.as_str() != assignment.lf_mp_id
+        || grid_operator.as_str() != nb
+        || super::eog_stammdaten::stichtag(&process_date)
+            .ok()
+            .is_none_or(|date| Some(date) != assignment.zuordnungsbeginn)
+    {
+        return Ok(None);
+    }
+    let Some(answer) = history
+        .iter()
+        .find(|e| e.event_type.as_ref() == "SupplierChangeAntwortGesendet")
+    else {
+        return Ok(None);
+    };
+    let SupplierChangeEvent::AntwortGesendet {
+        accepted: true,
+        response_pid: Some(pid),
+        tranche,
+        ..
+    } = decode(answer)?
+    else {
+        return Ok(None);
+    };
+    let same_assignment = match (tranche.as_deref(), assignment.tranche_id.as_deref()) {
+        (None, None) => location_id.as_str() == parent,
+        (Some(t), Some(id)) => {
+            t.parent.as_str() == parent
+                && t.tranche.tranche_id.as_str() == id
+                && t.tranche
+                    .prozent
+                    .as_deref()
+                    .and_then(|value| value.parse::<rust_decimal::Decimal>().ok())
+                    == Some(assignment.prozent)
+        }
+        _ => false,
+    };
+    Ok((same_assignment && pid.as_u32() == expected).then_some(writer))
 }

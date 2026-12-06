@@ -551,6 +551,105 @@ describe("the Prozess page", () => {
     expect(system.className).not.toContain("text-ai");
   });
 
+  it.each([true, false])(
+    "shows the addressed Gas notice with receipt available=%s",
+    async (delivered) => {
+      const recipient = "9870012345678";
+      const receipt = {
+        kind: "signed_as4",
+        pid: 44037,
+        recipient,
+        message_id: "gas-message",
+        receipt_id: "gas-receipt",
+        outbox_id: "queue-1",
+        cause_event_id: "notice-1",
+        received_at: "2031-01-01T10:01:00Z",
+      };
+      stub({
+        deadlines: [],
+        history: [
+          HISTORY[0],
+          {
+            ...eintrag(
+              2,
+              "2031-01-01T10:00:00Z",
+              "GasSupplierChangeMeldungGesendet",
+              "ausgang",
+              44037,
+            ),
+            gas_assignment_end: {
+              recipient,
+              effective_end: "2031-01-02",
+              delivery: delivered ? receipt : null,
+            },
+          },
+          eintrag(3, "2031-01-01T11:00:00Z", "Completed", null, null),
+        ],
+      });
+      await open(`/prozess?key=${KEY}`);
+      expect(await screen.findByText("Empfänger · 9870012345678")).toBeTruthy();
+      expect(screen.getByText("Zuordnung endet mit Beginn des Gastags 02.01.2031")).toBeTruthy();
+      expect(
+        screen.getByText(delivered ? "Signierter AS4-Empfangsbeleg" : "Zustellnachweis ausstehend"),
+      ).toBeTruthy();
+      expect(Boolean(screen.queryByText("gas-receipt"))).toBe(delivered);
+      fireEvent.change(screen.getByRole("slider", { name: "Stand" }), { target: { value: "2" } });
+      expect(screen.getByText("Empfänger · 9870012345678")).toBeTruthy();
+      expect(screen.queryByText("gas-receipt")).toBeNull();
+      expect(screen.queryByText("Zustellnachweis ausstehend")).toBeNull();
+    },
+  );
+
+  it("keeps the original Anmeldung on its own displaced assignment", async () => {
+    const source = "e9ffabc2-b56a-48a0-9530-613022791bf1";
+    const notice = (sequence: number, supplier: string, origin?: string) => ({
+      ...eintrag(
+        sequence,
+        "2031-01-01T10:00:00Z",
+        "SupplierChangeAufhebungGesendet",
+        "ausgang",
+        55038,
+      ),
+      displacement_delivery: origin
+        ? {
+            kind: "signed_as4",
+            pid: 55038,
+            recipient: supplier,
+            message_id: "displacement-message",
+            receipt_id: "displacement-receipt",
+            outbox_id: "queue-2",
+            cause_event_id: "displacement-2",
+            received_at: "2031-01-01T10:01:00Z",
+          }
+        : undefined,
+      displaced_assignment: {
+        supplier,
+        location: KEY,
+        tranche: false,
+        start: "2031-02-01",
+        original_application: origin,
+      },
+    });
+    stub({
+      deadlines: [],
+      history: [HISTORY[0], notice(2, "9900001000002", source), notice(3, "9900357000004")],
+    });
+    await open(`/prozess?key=${KEY}`);
+    const known = (await screen.findByText("Empfänger · 9900001000002")).parentElement;
+    if (!known) throw new Error("Missing known assignment");
+    expect(within(known).getByText(source)).toBeTruthy();
+    expect(within(known).getByText(/Ursprünglicher Beginn 01.02.2031/)).toBeTruthy();
+    const unknown = screen.getByText("Empfänger · 9900357000004").parentElement;
+    if (!unknown) throw new Error("Missing unknown assignment");
+    expect(within(unknown).getByText("Nicht belegt")).toBeTruthy();
+    expect(within(unknown).queryByText(source)).toBeNull();
+    expect(within(known).getByText("displacement-receipt")).toBeTruthy();
+    expect(within(unknown).getByText("Zustellnachweis ausstehend")).toBeTruthy();
+    expect(within(unknown).queryByText("displacement-receipt")).toBeNull();
+    fireEvent.input(screen.getByRole("slider"), { target: { value: "2" } });
+    expect(screen.queryByText("displacement-receipt")).toBeNull();
+  });
+
   it("shows the process as of an earlier event with the Stand slider", async () => {
     stub({
       deadlines: [ANTWORT_OFFEN],

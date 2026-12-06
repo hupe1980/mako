@@ -156,6 +156,11 @@ export const en: Katalog = {
     },
   },
   verlauf: {
+    originalApplication: "Earlier Anmeldung",
+    unknownApplication: "No verified reference",
+    displacedStart: (tranche: boolean, location: string, day: string) =>
+      `${tranche ? "Tranche" : "MaLo"} ${location} · Original start ${day}`,
+    gasAssignmentEnd: (day: string) => `Assignment ends at the start of the gas day ${day}`,
     akteur: {
       system: "automatic",
       freigabe: "approved, proposal unchanged",

@@ -7,6 +7,7 @@ use serde::Serialize;
 use tracing::{info, warn};
 
 mod lifecycle;
+pub use lifecycle::DisplacedSupplier;
 mod records;
 
 fn cloud_event_type(kind: &ErpEventType) -> &'static str {

@@ -32,7 +32,7 @@ NETZBILANZD_CONFIG=deploy/demo/netzbilanzd.toml cargo run -p netzbilanzd -- --ch
 | `PUT /api/v1/billing/drafts/{id}/dispatch` · `/reject` · `/mark-paid` · `/mark-disputed` | draft lifecycle |
 | `POST /api/v1/billing/drafts/{id}/storno` · `/korrektur` | reverse or correct a dispatched invoice |
 | `POST /api/v1/billing/mmm-run/{malo_id}`, `/ggv-nne/{ggv_malo_id}` | Mehr-/Mindermengen, § 42b EnWG GGV |
-| `/api/v1/redispatch/kostenblatt`, `/ausfallarbeit/*` | Redispatch 2.0 |
+| `/api/v1/redispatch/kostenblatt`, `/ausfallarbeit/*` | BilAReM settlement for one TR or a shared Netzlokation, counterparty reconciliation and Kostenblätter |
 | `POST /api/v1/mabis/sync`, `GET /api/v1/mabis/runs` | MaBiS Summenzeitreihen (with `[mabis]`) |
 | `POST /api/v1/webhooks/remadv` | inbound REMADV, HMAC-verified |
 | `/api/v1/webhooks/endpoints` (+ `/deliveries`, `/replay`, `/test`), `GET /api/v1/events` | Webhook subscriptions and the event feed (`ADMIN`) |
@@ -43,6 +43,8 @@ The request body and its response are in the operator guide's
 The KAV Grenzpreis for a Strom Sondervertragskunde is read from `marktd`'s
 Referenzreihe `kav_grenzpreis_strom`; a Gas position states
 `grenzpreis_ct_per_kwh`.
+
+Redispatch location refusals name the affected `tr_id` alongside any quarter-hour issues. Wind-bin refusals identify the bin with invalid or duplicate twelve-month evidence.
 
 ## Configuration
 

@@ -2,6 +2,7 @@
 //! The authenticated replay test reopens the persisted SlateDB store after the HTTP cache expires.
 
 use mako_engine::deadline::DeadlineStore as _;
+use mako_engine::event_store::EventStore as _;
 use mako_engine::process::RunOptions;
 use std::sync::Arc;
 
@@ -75,6 +76,17 @@ pub(super) async fn spawn_supplier_change(
     malo_id: &str,
     pid: u32,
 ) -> mako_engine::ids::ProcessId {
+    spawn_supplier_change_on(store, tenant_id, malo_id, pid, "4012345000023", "20261001").await
+}
+
+async fn spawn_supplier_change_on(
+    store: &mako_engine::store_slatedb::SlateDbStore,
+    tenant_id: TenantId,
+    malo_id: &str,
+    pid: u32,
+    supplier: &str,
+    start: &str,
+) -> mako_engine::ids::ProcessId {
     let workflow_id = WorkflowId::new("gpke-supplier-change", "FV2025-10-01");
     let process = Process::<
         GpkeSupplierChangeWorkflow,
@@ -86,12 +98,12 @@ pub(super) async fn spawn_supplier_change(
         .run(
             SupplierChangeCommand::ReceiveUtilmd {
                 pid: Pruefidentifikator::new(pid).unwrap(),
-                sender: MarktpartnerCode::new("4012345000023"),
+                sender: MarktpartnerCode::new(supplier),
                 receiver: MarktpartnerCode::new("9900357000004"),
                 location_id: MaLo::new(malo_id),
                 document_date: "20260701".into(),
                 fixed_term: None,
-                process_date: "20261001".into(),
+                process_date: start.into(),
                 transaktionsgrund: None,
                 transaktionsgrund_ergaenzung: (pid == 55_077).then(|| "ZW0".into()),
                 veraeusserungsform: None,
@@ -624,10 +636,25 @@ async fn the_linked_beendigung_requires_its_confirmed_application_and_end_date()
     use mako_engine::{envelope::Akteur, ids::ProcessIdentity};
     use makod::commands_api::{DispatchOutcome, dispatch_command};
     let mut state = make_state(&["NB"]).await;
-    state.marktd_client = Some(Arc::new(crate::support::stub_marktd_with_supply(None, "9900357000004", vec![
-        serde_json::json!({"lf_mp_id":"9900001000002","tranche_id":null,"prozent":"100","status":"Aktiv","zuordnungsbeginn":"2026-11-07","process_id":null})
-    ]).await));
     let malo = "51238696012";
+    let established = spawn_supplier_change_on(
+        &state.store,
+        state.tenant_id,
+        malo,
+        55_001,
+        "9900001000002",
+        "20261107",
+    )
+    .await;
+    dispatch_command(&state, Akteur::System, "gpke.lieferbeginn.bestaetigen", &serde_json::json!({
+        "malo_id": malo, "process_id":established, "antwort_code":"A51","antwort_codeliste":"E_0623"
+    })).await.unwrap();
+    let dated_supply = async |writer| {
+        Arc::new(crate::support::stub_marktd_with_supply(None, "9900357000004", vec![
+        serde_json::json!({"lf_mp_id":"9900001000002","tranche_id":null,"prozent":"100","status":"Aktiv","zuordnungsbeginn":"2026-11-07","process_id":writer})
+    ]).await)
+    };
+    state.marktd_client = Some(dated_supply(established).await);
     let parent = spawn_supplier_change(&state.store, state.tenant_id, malo, 55001).await;
     let confirm = serde_json::json!({
         "malo_id":malo, "process_id":parent, "antwort_code":"A51", "antwort_codeliste":"E_0623",
@@ -837,8 +864,10 @@ async fn the_linked_beendigung_requires_its_confirmed_application_and_end_date()
         serde_json::json!({"confirmation":null, "supplier_notice":null})
     );
     // A second confirmed application on the same MaLo has its own recipient receipt.
+    let mut other_state = state.clone();
+    other_state.marktd_client = Some(dated_supply(parent).await);
     let other_parent = spawn_supplier_change(&state.store, state.tenant_id, malo, 55_077).await;
-    dispatch_command(&state, Akteur::System, "gpke.lieferbeginn.bestaetigen", &serde_json::json!({
+    dispatch_command(&other_state, Akteur::System, "gpke.lieferbeginn.bestaetigen", &serde_json::json!({
         "malo_id":malo, "process_id":other_parent, "antwort_code":"A58", "antwort_codeliste":"E_0623",
     })).await.unwrap();
     let other = state
@@ -932,6 +961,46 @@ async fn the_linked_beendigung_requires_its_confirmed_application_and_end_date()
     };
     assert_eq!(notice.recipient.as_ref(), "9900001000002");
     assert_eq!(notice.payload["process_date"], "2026-11-07");
+    crate::as4_security::deliver_with_receipt(&state.store, notice, &state.parties).await;
+    let proof = evidence
+        .displacement_delivery(
+            parent,
+            55_038,
+            notice.causation_event_id,
+            notice.recipient.as_ref(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(proof.outbox_id, notice.message_id);
+    assert_eq!(proof.kind, makod::as4_evidence::DeliveryKind::SignedAs4);
+    let origin_on_notice = async |process_id| {
+        let stream = mako_engine::ids::StreamId::for_process(state.tenant_id, &process_id);
+        state
+            .store
+            .load(&stream)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|e| e.event_type.as_ref() == "SupplierChangeAufhebungGesendet")
+            .unwrap()
+            .payload["data"]["original_application"]
+            .clone()
+    };
+    assert_eq!(
+        origin_on_notice(parent).await,
+        serde_json::json!(established)
+    );
+    assert!(origin_on_notice(other_parent).await.is_null());
+    assert!(notice.payload.get("original_application").is_none());
+    let completed = issued
+        .iter()
+        .find(|m| m.process_id == parent && m.message_type.as_ref() == "ProcessCompleted")
+        .unwrap();
+    assert_eq!(
+        completed.payload["displaced_assignments"][0]["original_application"],
+        serde_json::json!(established)
+    );
     assert_eq!(released["confirmation"]["kind"], "signed_as4");
     assert_eq!(
         released["confirmation"]["outbox_id"],

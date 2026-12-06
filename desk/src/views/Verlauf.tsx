@@ -10,8 +10,10 @@ import { FristUhr } from "../design/FristUhr";
 import { Notice } from "../design/Panel";
 import { antwortTeile } from "../format/antwort";
 import { formatCount } from "../format/count";
-import { formatInstant } from "../format/date";
+import { formatBusinessDate, formatInstant } from "../format/date";
 import { eintrag, useT } from "../i18n";
+import { DeliveryProof } from "./DeliveryProof";
+import { Wert } from "./MarketReferenceFields";
 
 function DeadlineEvidence({ entry }: { entry: HistoryEntry }) {
   const t = useT();
@@ -27,10 +29,12 @@ function DeadlineEvidence({ entry }: { entry: HistoryEntry }) {
   ));
 }
 
-function Message({ entry }: { entry: HistoryEntry }) {
+function Message({ entry, current }: { entry: HistoryEntry; current: boolean }) {
   const t = useT();
   const eingang = entry.richtung === "eingang";
   const antwort = antwortTeile(entry);
+  const notice = entry.gas_assignment_end;
+  const displaced = entry.displaced_assignment;
   return (
     <div
       className={`rounded-[12px] border px-3 py-2 ${
@@ -53,6 +57,38 @@ function Message({ entry }: { entry: HistoryEntry }) {
           </span>
         )}
       </p>
+      {displaced && (
+        <div className="mt-1 text-callout">
+          <p className="m-0">{t.klaerfall.zustellbelege.empfaenger(displaced.supplier)}</p>
+          <p className="m-0">
+            {t.verlauf.displacedStart(
+              displaced.tranche,
+              displaced.location,
+              formatBusinessDate(displaced.start),
+            )}
+          </p>
+          <div className="mt-1 text-caption text-text-2">{t.verlauf.originalApplication}</div>
+          {displaced.original_application ? (
+            <Wert
+              value={displaced.original_application}
+              label={t.verlauf.originalApplication}
+              copy
+            />
+          ) : (
+            <span className="text-caption">{t.verlauf.unknownApplication}</span>
+          )}
+          {current && <DeliveryProof receipt={entry.displacement_delivery} />}
+        </div>
+      )}
+      {notice && (
+        <div className="mt-1 text-callout">
+          <p className="m-0">{t.klaerfall.zustellbelege.empfaenger(notice.recipient)}</p>
+          <p className="m-0">
+            {t.verlauf.gasAssignmentEnd(formatBusinessDate(notice.effective_end))}
+          </p>
+          {current && <DeliveryProof receipt={notice.delivery} />}
+        </div>
+      )}
       {antwort && (
         <p className="m-0 mt-1 text-body text-text">
           <span className="font-semibold">{antwort.code}</span>
@@ -244,9 +280,17 @@ export function Verlauf({
             ) : (
               <Row
                 key={z.sequence}
-                left={z.richtung === "eingang" ? <Message entry={z} /> : undefined}
+                left={
+                  z.richtung === "eingang" ? (
+                    <Message entry={z} current={bis === null} />
+                  ) : undefined
+                }
                 mid={<Dot tone="message" />}
-                right={z.richtung === "ausgang" ? <Message entry={z} /> : undefined}
+                right={
+                  z.richtung === "ausgang" ? (
+                    <Message entry={z} current={bis === null} />
+                  ) : undefined
+                }
               />
             ),
           )}

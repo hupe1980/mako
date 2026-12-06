@@ -292,18 +292,18 @@ alone; Gas prices are per Marktgebiet (Trading Hub Europe).
 | 1 | **Storno reference** — `ist_storno=true` must name `original_rechnungsnummer` | `StorniertWithoutReference` | `Dispute` |
 | 2 | **Billing period validity** — boundaries present and consistent | `PeriodInvalid` | `Dispute` |
 | 3 | **Zahlungsziel** — not before `rechnungsdatum`; ≥ 10 WT after receipt (31001–31003, 31009; GPKE Teil 2 Kap. 3.3.2 Nr. 1; `A10`); ≥ 10 WT after the Rechnungsdatum (31005, 31007, Gas 31001–31003; INVOIC AHB 1.0b `[24]`); ≤ 10 WT on a Rückerstattung (31001, 31002, 31005, Gas 31003) and on 31006/31008 (`[25]`, `E_0406` Prüfschritt 34; `A11`); the operator's `max_zahlungsziel_days` if set | `ZahlungszielInvalid` · `ZahlungszielUnterschritten` · `ZahlungszielUeberschritten` · `ZahlungszielExceeded` | `Dispute` · `Dispute` · `Dispute` · `Warn` |
-
-The recipient's Sparte — which the Gas-only rows depend on (INVOIC AHB `[493]`) — is read off the
-`NAD+MR` MP-ID: a DVGW-Codenummer (`98…`) is Gas, a BDEW-Codenummer (`99…`) Strom (BDEW-AWH
-Identifikatoren V1.2, Kap. 2.2). A GS1 GLN names no Sparte, and those rows are then not applied.
-| 3a | **WiM 31003 send window** — Strom equipment rental uses the original Berlin receipt and the inclusive period end (WiM Teil 1 ch. 3.7.2 no. 1, pp. 80–81; INVOIC AHB 1.0b ch. 3.1.1, pp. 8–9, condition [2]). Gas and other service triggers require separate evidence (AWH WiM Gas 2.0 ch. 4.7.2, pp. 68–70) | `RechnungZuSpaet` / `DienstleistungsfristUngeklaert` | `Warn` |
+| 3a | **WiM 31003 send window** — For equipment-only purchases, count 20 Werktage from handover (header `DTM+203`). For Gas, both handover and original receipt must fall under WiM Gas 2.0, effective 1 October 2026. Strom rentals count from the inclusive period end. Gas rentals and conflicting service evidence require review. Gas additional-reading invoices (article `9990001000186` only) use the stated Zahlungsziel under WiM Gas 2.0. Rechecks use the original Berlin receipt date. | `RechnungZuSpaet` / `DienstleistungsfristUngeklaert` | `Warn` |
 | 4 | **Currency agreement** — every monetary field on one currency | `WaehrungMismatch` | `Dispute` |
 | 5 | **Position arithmetic** — quantity × unit price = line net | `ArithmeticError` | `Dispute` |
 | 6 | **Document total** — Σ line nets = `gesamtnetto` | `TotalMismatch` | `Warn` |
 | 7 | **Umsatzsteuer** — the § 14 Abs. 4 Nr. 8 UStG block: a rate and an amount, `gesamtbrutto = gesamtnetto + gesamtsteuer`, and no tax stated on a reverse-charge invoice | `SteuerMissing` · `SteuerMismatch` · `ReverseChargeStatesTax` | `Dispute` |
 | 8 | **Tariff / Angebot** — the unit price against the published Preisblatt, or against the accepted ESA offer | `TariffDeviation` · `TariffNotFound` · `AngebotDeviation` · `AngebotPositionUnknown` | `Warn` or `Dispute` |
 
-Stage 3's ceiling runs only when `max_zahlungsziel_days` is set; stage 3a runs only on PID
+The checker identifies a Gas recipient from a DVGW-Codenummer and a Strom recipient from a BDEW-Codenummer in `NAD+MR`. A GS1 GLN alone leaves the sector unknown (BDEW-AWH Identifikatoren V1.2, ch. 2.2).
+
+The Strom equipment window follows [WiM Strom Teil 1, ch. 3.7.2 no. 1, pp. 80–81](https://www.bundesnetzagentur.de/DE/Beschlusskammern/1_GZ/BK6-GZ/2024/BK6-24-174/Beschluss/BK6-24-174_WiM_Teil1_Lesefassung_korr.pdf?__blob=publicationFile&v=4#page=80). INVOIC AHB 1.0b, ch. 3.1.1, pp. 8–9 identifies the header fields. The Gas purchase cutoff, reading cutoff and minimum payment terms are in [WiM Gas 2.0, ch. 4.7.2 nos. 3 and 5, pp. 69–70](https://www.bdew.de/media/documents/AWH-WiM-Gas_Version_2.0_20250804_final_1_dh7KDjj.pdf#page=69).
+
+Stage 3's optional operator ceiling applies when `max_zahlungsziel_days` is set; stage 3a runs only on PID
 31003; stage 8 is skipped for a Stornorechnung. Stage 4 runs before the
 arithmetic so a `CHF` amount is never read as EUR. `RechnungZuSpaet` is never
 escalated by `auto_dispute_threshold_eur`: no REMADV tree publishes a code for

@@ -12,13 +12,37 @@ pub(super) struct FixedSupplyTerm {
     reason: String,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct DisplacedSupplier {
-    supplier: String,
+pub struct DisplacedSupplier {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>", extend("format" = "uuid"))]
+    original_application: Option<uuid::Uuid>,
+    pub(crate) supplier: String,
     location: String,
     tranche: bool,
+    #[schemars(extend("format" = "date"))]
     start: String,
+}
+
+impl DisplacedSupplier {
+    pub(crate) fn from_gas_notice(event: &mako_engine::envelope::EventEnvelope) -> Option<Self> {
+        let mako_geli_gas::GasSupplierChangeEvent::MeldungGesendet {
+            pid: 44_038,
+            payload,
+            original_application,
+        } = event.decode().ok()?
+        else {
+            return None;
+        };
+        Some(Self {
+            supplier: payload["receiver"].as_str()?.into(),
+            location: payload["malo"].as_str()?.into(),
+            start: payload["process_date"].as_str()?.into(),
+            tranche: false,
+            original_application: original_application.map(mako_engine::ids::ProcessId::as_uuid),
+        })
+    }
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]

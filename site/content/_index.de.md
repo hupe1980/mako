@@ -5,11 +5,11 @@ template = "home.html"
 
 [extra]
 translated_from = "templates/index.html"
-source_sha256 = "0c3b69a5b8dc59bca66cb49a9715b0772c111accd580f56e7aacf94d806b84d6"
+source_sha256 = "505a0ba70416abb81a4472da891d86a9c8c2a3fc2dfb0b475fcd4b56ce932983"
 
 eyebrow = "Rust · MIT oder Apache-2.0 · BDEW EDI@Energy"
 hero_title = "Marktkommunikation und Abrechnung<br>für Strom und Gas."
-hero_sub = """Prüfe eine EDIFACT-Nachricht gegen ihr BDEW-Profil. Verfolge einen Lieferantenwechsel von der Anmeldung bis zur automatischen Bestätigung. Braucht ein Fall deine Entscheidung, siehst du im Desk den Befund und die zugehörige Regel."""
+hero_sub = """Mit mako prüfst du EDIFACT gegen BDEW-Profile, automatisierst Lieferantenwechsel und rechnest Ausfallarbeit im Redispatch 2.0 ab. Braucht ein Wechsel deine Entscheidung, zeigt dir der Desk den Befund und die zugehörige Regel."""
 
 scope_label = "Umfang"
 scope_note = """Welche Prüfidentifikatoren ein Workflow verarbeitet, zeigt dir die [PID-Referenz](@/docs/regulatory/pid-reference.md). Die aktuellen Zahlen findest du auf der [englischen Startseite](@/_index.md)."""

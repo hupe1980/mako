@@ -13,7 +13,6 @@ rust-version.workspace = true
 
 [dependencies]
 hex.workspace = true
-bnum = "0.12"
 # BO4E bridge (feature `bo4e`): typed Rechnung/Steuerbetrag construction.
 rubo4e = { workspace = true, optional = true }
 billing             = { workspace = true }

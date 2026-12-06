@@ -1,5 +1,5 @@
 +++
 title = "mako"
-description = "Open-source Rust platform for German energy-market communication: 17 BDEW EDI@Energy EDIFACT types, event-sourced MaKo workflows, AS4, settlement and billing."
+description = "mako validates BDEW EDI@Energy messages, automates German supplier switches and settles Redispatch 2.0 Ausfallarbeit. Open-source software for electricity and gas."
 template = "index.html"
 +++

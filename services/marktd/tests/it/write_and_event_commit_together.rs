@@ -689,6 +689,18 @@ async fn a_bounded_anmeldung_cancels_only_its_confirmed_future_assignments() {
     event["data"]["displaced_assignments"] = serde_json::json!([{"supplier":"9900000000003","location":"51238696012","tranche":false,"start":"2027-01-01"}]);
     assert_eq!(h.ingest(&event).await.status(), 500);
     event["data"]["displaced_assignments"] = serde_json::json!([{"supplier":"9900000000001","location":"51238696012","tranche":false,"start":"2026-12-10"}]);
+    let writer = uuid::Uuid::new_v4();
+    sqlx::query(
+        "UPDATE lf_zuordnung SET process_id = $1 WHERE tenant = $2 AND lf_mp_id = '9900000000001'",
+    )
+    .bind(writer)
+    .bind(TENANT)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    event["data"]["displaced_assignments"][0]["original_application"] = serde_json::json!(origin);
+    assert_eq!(h.ingest(&event).await.status(), 500);
+    event["data"]["displaced_assignments"][0]["original_application"] = serde_json::json!(writer);
     assert_eq!(h.ingest(&event).await.status(), 202);
     let supply = repo.find(&malo, TENANT).await.unwrap().unwrap();
     assert_eq!(

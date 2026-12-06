@@ -65,7 +65,7 @@ const EXPECTED: &[(&str, Verdict, usize)] = &[
     ),
     ("GeliGasStornierungWorkflow", Verdict::Trait, 1),
     ("GeliGasSupplierChangeWorkflow", Verdict::Trait, 1),
-    ("GeliGasSupplierChangeWorkflow", Verdict::OwnReference, 1),
+    ("GeliGasSupplierChangeWorkflow", Verdict::OwnReference, 2),
     ("GeliGasZuordnungsmeldungWorkflow", Verdict::Trait, 1),
     ("GpkeAbrechnungWorkflow", Verdict::OwnReference, 1),
     ("GpkeAllokationslisteWorkflow", Verdict::OwnReference, 1),

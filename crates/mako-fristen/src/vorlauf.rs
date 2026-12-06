@@ -1040,12 +1040,12 @@ pub const WIM: &[VorlaufObligation] = &[
     VorlaufObligation {
         key: "wim.rechnung-dienstleistungen",
         pid: Some(31_003),
-        pid_gas: None,
+        pid_gas: Some(31_003),
         name: "Rechnung über Dienstleistungen im Messwesen",
         anchor: Anchor::Leistungsende,
         shape: VorlaufShape::LatestWerktageAfter(20),
         source: "WiM Strom Teil 1 Kap. 3.7.2 Nr. 1, S. 80–81 — spätester ÜT ist der 20. WT nach \
-                 Beendigung der Leistung",
+                 Beendigung der Leistung; bei Gerätekauf auch AWH WiM Gas 2.0 Kap. 4.7.2 Nr. 3, S. 69",
     },
     VorlaufObligation {
         key: "wim.antwort-rechnung",

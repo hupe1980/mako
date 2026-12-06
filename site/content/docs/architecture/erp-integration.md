@@ -899,7 +899,7 @@ single PID, each appending to one `Vec<Finding>`:
 | 1 | Storno reference | `ist_storno = true` must name the original in `original_rechnungsnummer`. Source: INVOIC AHB 1.0b Kap. 3.1.2 (S. 29) — `SG1 RFF+OI` is Muss on the Stornorechnung 31004 |
 | 2 | Period validity | `rechnungsperiode.startdatum` ≤ `enddatum`; line-item periods via `lieferungszeitraum` |
 | 3 | Zahlungsziel | `faelligkeitsdatum` is not before `rechnungsdatum` (dispute); on PIDs 31001–31003 and 31009 with a fälliger Betrag ≥ 0 it lies at least 10 Werktage after the receipt (dispute, `E_0406` `A10`; GPKE Teil 2 Kap. 3.3.2 Nr. 1, S. 90; GeLi Gas 3.0 Kap. 4.5); the INVOIC AHB 1.0b bounds `[24]`/`[25]` as in [invoicd](@/docs/services/invoicd.md); `max_zahlungsziel_days` warns only when set |
-| 3a | WiM 31003 send window | Strom equipment rental compares the Berlin date of the original receipt with the 20th Werktag after the billed period (WiM Teil 1 ch. 3.7.2 no. 1, pp. 80–81). A missing service trigger or sector produces a procedural warning. Both warnings carry the same weight at every invoice value |
+| 3a | WiM 31003 send window | Compare the original receipt with the equipment purchase cutoff (Strom and WiM Gas 2.0), the Strom rental cutoff, or the stated Zahlungsziel for Gas additional readings. Late or unresolved service deadlines produce an advisory finding at any invoice value. [Rules and sources](@/docs/services/invoicd.md) |
 | 4 | Currency agreement | Runs **before** the arithmetic, so a CHF `Betrag` is not compared as EUR |
 | 5 | Position arithmetic | `position.positions_menge × einzelpreis` ≈ `gesamtpreis` (within `arithmetic_tolerance`) |
 | 6 | Document total | Sum of `rechnungspositionen[*].gesamtpreis` ≈ `gesamtnetto` (within `total_tolerance`) |

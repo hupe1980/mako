@@ -467,8 +467,9 @@ consuming a number (placeholder `PREVIEW-{malo}-{period_from}`) and returns
 `{ "preview": true, "netto_eur", "brutto_eur", "warnings", "rechnung" }`.
 
 The Grundpreis is pro-rated when `vertragsbeginn` or `vertragsende` falls in
-the period. Every run has a `billing_run_id`, stored on the record and as
-`zusatzAttribute["mako:billing_run_id"]`.
+the period. Calendar proration rounds once at decimal working precision, with
+ties away from zero. Every run has a `billing_run_id`, stored on the record and
+as `zusatzAttribute["mako:billing_run_id"]`.
 
 ### A period is billed in legs
 
