@@ -595,10 +595,6 @@ fn per_service_claims(
         ),
         (
             "site/content/docs/services/einsd.md",
-            format!("{einsd} MCP tools, eeg-agent."),
-        ),
-        (
-            "site/content/docs/services/einsd.md",
             format!("**{einsd} tools:**"),
         ),
         (
