@@ -1298,7 +1298,7 @@ impl EinsdMcpHandler {
                  - settlement_model, one of twelve (see the server instructions).\n\n\
                  ### Per model\n\
                  - DIREKTVERMARKTUNG: direktverm_aw_ct + direktverm_mp_id\n\
-                 - AUSSCHREIBUNG: direktverm_aw_ct + ausschreibungs_zuschlag_id, plus\n\
+                 - AUSSCHREIBUNG: zuschlagswert_ct, ausschreibungs_zuschlag_id, gebotstermin, plus\n\
                    zuschlag_erloeschen_datum where a §36e/§37e/§39e deadline applies —\n\
                    from that date the plant has no award left to settle against\n\
                  - AUSFALLVERGUETUNG: register the plant's **ordinary** rate. The engine\n\
@@ -1429,7 +1429,8 @@ impl EinsdMcpHandler {
                  (§22 Abs. 2), Solaranlagen des ersten Segments above 1 MW (§22 Abs. 3).\n\n\
                  1. POST /api/v1/anlagen:\n\
                     settlement_model: AUSSCHREIBUNG\n\
-                    direktverm_aw_ct: the awarded AW in ct/kWh\n\
+                    zuschlagswert_ct: the awarded AW in ct/kWh\n\
+                    gebotstermin: the awarded round for §51; zuschlag_datum: the award notification\n\
                     ausschreibungs_zuschlag_id: the BNetzA Zuschlag reference\n\
                     zuschlag_erloeschen_datum: the §36e/§37e/§39e deadline, if one applies\n\
                     ist_innovationsausschreibung / ist_buergerenergie where they apply\n\n\

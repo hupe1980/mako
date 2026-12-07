@@ -173,6 +173,22 @@ fn anlage_json(tr_id: &str) -> serde_json::Value {
     })
 }
 
+async fn router_with_metering(
+    pool: &PgPool,
+    energy: serde_json::Value,
+) -> (axum::Router, tokio::task::JoinHandle<()>) {
+    let edmd = axum::Router::new().route(
+        "/api/v1/energy/{malo}",
+        axum::routing::get(async move || axum::Json(energy)),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cfg = test_config();
+    cfg.edmd_url = Some(format!("http://{}", listener.local_addr().unwrap()));
+    let stub = tokio::spawn(async move { axum::serve(listener, edmd).await.unwrap() });
+    let app = test_router_with(pool.clone(), cfg);
+    (app, stub)
+}
+
 async fn post_json(app: &axum::Router, uri: &str, body: serde_json::Value) -> (StatusCode, String) {
     let res = app
         .clone()
@@ -885,6 +901,7 @@ async fn auction_metadata_survives_registration() {
     body["settlement_model"] = serde_json::json!("AUSSCHREIBUNG");
     body["ausschreibungs_zuschlag_id"] = serde_json::json!("SEE-2024-001234");
     body["zuschlagswert_ct"] = serde_json::json!("7.35");
+    body["gebotstermin"] = serde_json::json!("2024-02-01");
     body["zuschlag_datum"] = serde_json::json!("2024-03-01");
     body["ist_innovationsausschreibung"] = serde_json::json!(true);
     body["ist_buergerenergie"] = serde_json::json!(true);
@@ -1186,6 +1203,14 @@ async fn an_hourly_spot_row_covers_all_four_of_its_quarter_hours() {
         .await
         .expect("clipped fetch");
     assert_eq!(clipped.len(), 4);
+    let from = base + time::Duration::minutes(45);
+    let slice = einsd::pg::fetch_spot_prices(&pool, from, from + time::Duration::minutes(30))
+        .await
+        .expect("window straddling two hourly products");
+    assert_eq!(
+        slice,
+        [(from, dec!(-1.5)), (base + time::Duration::HOUR, dec!(4.0))]
+    );
 }
 
 /// `POST /settle` is idempotent — the receipt is an upsert — but the plant-level
@@ -1819,6 +1844,218 @@ async fn the_sect51_regime_follows_the_commissioning_date() {
     .await
     .expect("read counter");
     assert_eq!(qh, 96);
+}
+
+/// A bid on the last staged day governs both a supplied reduction and the automatic overlay.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn tender_settlement_requires_the_round_and_uses_it_for_metered_and_supplied_quantities() {
+    use rust_decimal::dec;
+    use time::{Duration, format_description::well_known::Rfc3339};
+    let Some((pool, _pg)) = test_pool("tender_cohort").await else {
+        return;
+    };
+    let (from, to) = einsd::handlers::billing_month_range(2026, 6).unwrap();
+    let mut at = from;
+    let mut readings = Vec::new();
+    let mut prices = Vec::new();
+    while at < to {
+        readings.push(serde_json::json!({"start": at.format(&Rfc3339).unwrap(), "kwh": "1"}));
+        prices.push(einsd::pg::SpotPrice {
+            delivery_start: at,
+            resolution_min: 15,
+            price_ct_kwh: if at == from + Duration::HOUR {
+                dec!(-1)
+            } else {
+                dec!(1)
+            },
+        });
+        at += Duration::minutes(15);
+    }
+    let energy =
+        serde_json::json!({"coverage_pct": 100, "billable_pct": 100, "intervals": readings});
+    let (app, stub) = router_with_metering(&pool, energy).await;
+    let mut plant = anlage_json("P-TENDER");
+    for (field, value) in [
+        ("inbetriebnahme", "2025-06-01"),
+        ("settlement_model", "AUSSCHREIBUNG"),
+        ("leistung_kwp", "350"),
+        ("ausschreibungs_zuschlag_id", "SEE-2025-02"),
+        ("zuschlagswert_ct", "8"),
+        ("zuschlag_datum", "2025-03-01"),
+    ] {
+        plant[field] = value.into();
+    }
+    plant["sect9_fernsteuerbarkeit"] = true.into();
+    let (status, body) = post_json(&app, "/api/v1/anlagen", plant).await;
+    assert!(status.is_success(), "{body}");
+    let route = "/api/v1/anlagen/P-TENDER/settle/2026/6";
+    let supplied = serde_json::json!({"einspeisemenge_kwh":"2880","kwh_during_negative_epex":"50","negative_price_quarter_hours":8});
+    let (status, body) = post_json(&app, route, supplied.clone()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("gebotstermin"), "{body}");
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM settlement_receipts WHERE tr_id = 'P-TENDER' AND tenant = $1",
+    )
+    .bind(TENANT)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(receipts, 0);
+    sqlx::query("UPDATE eeg_anlagen SET gebotstermin = '2025-02-24' WHERE tenant = $1 AND tr_id = 'P-TENDER'").bind(TENANT).execute(&pool).await.unwrap();
+    einsd::pg::upsert_marktwert(
+        &pool,
+        einsd::pg::MarktwertImport {
+            year: 2026,
+            serie: eeg_billing::Marktwertserie::Jahresmarktwert,
+            month: None,
+            erzeugungsart: "SOLAR",
+            avg_ct_kwh: dec!(2),
+            vorlaeufig: true,
+            source: "test",
+        },
+    )
+    .await
+    .unwrap();
+    let eligible = |body: &str| -> rust_decimal::Decimal {
+        let result: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(result["status"], "calculated", "{body}");
+        serde_json::from_value(result["einspeisemenge_kwh"].clone()).unwrap()
+    };
+    let (status, body) = post_json(&app, route, supplied).await;
+    assert!(status.is_success(), "{body}");
+    assert_eq!(
+        eligible(&body),
+        dec!(2880),
+        "the staged cohort exempts 350 kW"
+    );
+    sqlx::query(
+        "UPDATE eeg_anlagen SET leistung_kwp = 550 WHERE tenant = $1 AND tr_id = 'P-TENDER'",
+    )
+    .bind(TENANT)
+    .execute(&pool)
+    .await
+    .unwrap();
+    einsd::pg::upsert_spot_prices(&pool, &prices, "test")
+        .await
+        .unwrap();
+    let automatic = serde_json::json!({"einspeisemenge_kwh":"2880"});
+    let (status, body) = post_json(&app, route, automatic.clone()).await;
+    assert!(status.is_success(), "{body}");
+    assert_eq!(
+        eligible(&body),
+        dec!(2880),
+        "an isolated negative quarter does not qualify"
+    );
+    sqlx::query("UPDATE eeg_anlagen SET gebotstermin = '2025-02-25' WHERE tenant = $1 AND tr_id = 'P-TENDER'").bind(TENANT).execute(&pool).await.unwrap();
+    let (status, body) = post_json(&app, route, automatic).await;
+    assert!(status.is_success(), "{body}");
+    assert_eq!(
+        eligible(&body),
+        dec!(2879),
+        "the next tender cohort loses that quarter"
+    );
+    stub.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers PostgreSQL)"]
+async fn biogas_tender_reconciles_slots_before_issuing_a_receipt() {
+    use rust_decimal::{Decimal, dec};
+    use time::{Duration, format_description::well_known::Rfc3339};
+    let (pool, _pg) = test_pool("biogas_slots")
+        .await
+        .expect("PostgreSQL for settlement evidence");
+    let (from, to) = einsd::handlers::billing_month_range(2026, 10).unwrap();
+    let mut readings = Vec::new();
+    let mut prices = Vec::new();
+    let mut at = from;
+    while at < to {
+        let end = at + Duration::minutes(15);
+        readings.push(serde_json::json!({"start":at.format(&Rfc3339).unwrap(), "end":end.format(&Rfc3339).unwrap(), "kwh":"1"}));
+        if at == from || at >= from + Duration::HOUR {
+            prices.push(einsd::pg::SpotPrice {
+                delivery_start: at,
+                resolution_min: if at == from { 60 } else { 15 },
+                price_ct_kwh: if at == from { dec!(2) } else { dec!(2.001) },
+            });
+        }
+        at = end;
+    }
+    let energy = serde_json::json!({"coverage_pct":100, "billable_pct":100,"intervals":readings});
+    let (app, stub) = router_with_metering(&pool, energy).await;
+    let mut plant = anlage_json("P-BIOGAS");
+    for (field, value) in [
+        ("erzeugungsart", "BIOGAS"),
+        ("inbetriebnahme", "2025-06-01"),
+        ("leistung_kwp", "85"),
+        ("settlement_model", "AUSSCHREIBUNG"),
+        ("ausschreibungs_zuschlag_id", "BIO-2025-04"),
+        ("zuschlagswert_ct", "10"),
+        ("gebotstermin", "2025-04-01"),
+        ("zuschlag_datum", "2025-05-01"),
+    ] {
+        plant[field] = value.into();
+    }
+    plant["is_biogas_sect51b"] = true.into();
+    plant["sect9_fernsteuerbarkeit"] = true.into();
+    let (status, body) = post_json(&app, "/api/v1/anlagen", plant).await;
+    assert!(status.is_success(), "{body}");
+    let route = "/api/v1/anlagen/P-BIOGAS/settle/2026/10";
+    let overrides = serde_json::json!({"einspeisemenge_kwh":"2980", "kwh_during_negative_epex":"0","negative_price_quarter_hours":0});
+    einsd::pg::upsert_marktwert(
+        &pool,
+        einsd::pg::MarktwertImport {
+            year: 2026,
+            serie: eeg_billing::Marktwertserie::Jahresmarktwert,
+            month: None,
+            erzeugungsart: "BIOGAS",
+            avg_ct_kwh: dec!(1),
+            vorlaeufig: false,
+            source: "test",
+        },
+    )
+    .await
+    .unwrap();
+    let last = prices.pop().unwrap();
+    einsd::pg::upsert_spot_prices(&pool, &prices, "test")
+        .await
+        .unwrap();
+    let (status, body) = post_json(&app, route, overrides.clone()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    einsd::pg::upsert_spot_prices(&pool, &[last], "test")
+        .await
+        .unwrap();
+    let (status, body) = post_json(
+        &app,
+        route,
+        serde_json::json!({"einspeisemenge_kwh":"2976"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM settlement_receipts WHERE tenant = $1 AND tr_id = 'P-BIOGAS'",
+    )
+    .bind(TENANT)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 0);
+    let (status, body) = post_json(&app, route, overrides).await;
+    assert!(status.is_success(), "{body}");
+    let (eur, lines): (Decimal, serde_json::Value) = sqlx::query_as("SELECT settlement_eur, positions_json FROM settlement_receipts WHERE tenant = $1 AND tr_id = 'P-BIOGAS'").bind(TENANT).fetch_one(&pool).await.unwrap();
+    assert_eq!(eur, dec!(267.84), "2976 regular kWh at 9 ct/kWh");
+    let low = lines
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|line| line["legal_basis"] == "§51b EEG 2023")
+        .expect("zero-AW receipt line");
+    assert_eq!(
+        low["kwh"].as_str().unwrap().parse::<Decimal>().unwrap(),
+        dec!(4)
+    );
+    stub.abort();
 }
 
 /// A correction that carries no §51 figures must not hand back the extension.
@@ -2635,14 +2872,14 @@ async fn the_zuschlag_date_decides_and_the_other_series_is_not_a_fallback() {
         "INSERT INTO eeg_anlagen
            (tr_id, tenant, malo_id, eeg_gesetz, inbetriebnahme, leistung_kwp,
             erzeugungsart, verguetungssatz_ct, settlement_model, direktverm_aw_ct,
-            zuschlag_datum, foerderendedatum, einspeiser_id)
+            zuschlag_datum, gebotstermin, foerderendedatum, einspeiser_id)
          VALUES
            ('TR-MW-ZU',  $1, '51238696781', 2023, '2024-06-01', 80,
             'SOLAR_FREIFLAECHE', 8.00, 'DIREKTVERMARKTUNG', 8.00,
-            '2022-11-01', '2044-12-31', 'EB-1'),
+            '2022-11-01', '2022-09-01', '2044-12-31', 'EB-1'),
            ('TR-MW-GAP', $1, '51238696781', 2023, '2024-06-01', 80,
             'WIND_ONSHORE', 8.00, 'DIREKTVERMARKTUNG', 8.00,
-            NULL, '2044-12-31', 'EB-1')",
+            NULL, NULL, '2044-12-31', 'EB-1')",
     )
     .bind(TENANT)
     .execute(&pool)
@@ -3163,6 +3400,7 @@ async fn a_sect51b_plant_is_refused_for_the_month_of_the_approval() {
                 2025,
                 monat,
                 einsd::pg::SettleOverrides {
+                    sect51b_low_price_kwh: Some(dec!(0)),
                     einspeisemenge_kwh: Some(dec!(1000)),
                     jahresmarktwert_ct_kwh: Some(dec!(5)),
                     ..Default::default()
@@ -3827,10 +4065,10 @@ async fn a_lapsed_zuschlag_stops_the_settlement_on_its_date() {
            (tr_id, tenant, malo_id, eeg_gesetz, inbetriebnahme, leistung_kwp,
             erzeugungsart, verguetungssatz_ct, settlement_model, foerderendedatum,
             sect9_fernsteuerbarkeit, ausschreibungs_zuschlag_id, direktverm_aw_ct,
-            zuschlag_erloeschen_datum, einspeiser_id)
+            gebotstermin, zuschlag_erloeschen_datum, einspeiser_id)
          VALUES ('TR-ZUSCHLAG', $1, '51238696781', 2023, '2024-06-01', 2000,
                  'SOLAR_FREIFLAECHE', 0, 'AUSSCHREIBUNG', '2044-12-31',
-                 true, 'BNETZA-2024-0815', 7.00,
+                 true, 'BNETZA-2024-0815', 7.00, '2024-01-01',
                  '2026-07-01', 'EB-1')",
     )
     .bind(TENANT)

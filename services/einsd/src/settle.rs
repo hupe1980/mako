@@ -266,12 +266,41 @@ pub async fn settle_plant(
     let beihilfe = beihilfevorbehalt_pruefen(cfg, anlage, year, month)?;
 
     // ── Einspeisemenge ───────────────────────────────────────────────────────
-    let einspeisemenge_kwh = match req.einspeisemenge_kwh {
-        Some(kwh) => Some(kwh),
-        None => {
-            crate::handlers::fetch_einspeisemenge_from_edmd(cfg, http, &anlage.malo_id, year, month)
-                .await
+    let period = crate::pg::abrechnungsmonat(year, month)?;
+    let active_biogas = crate::pg::biogas_slot_pricing(
+        &anlage.settlement_model,
+        &anlage.erzeugungsart,
+        anlage.is_biogas_sect51b,
+        anlage.gebotstermin,
+        period,
+    )?;
+    let (einspeisemenge_kwh, sect51b_low_price_kwh) = if active_biogas {
+        let (metered, low) = crate::handlers::biogas_feed_in(cfg, http, pool, &anlage.malo_id, year, month)
+            .await.map_err(|error| {
+                tracing::warn!(%error, "Cannot establish § 51b delivery evidence");
+                Verweigert("§ 51b requires complete billable feed-in and a spot price for every delivery quarter".into())
+            })?;
+        if req.einspeisemenge_kwh.is_some_and(|total| total != metered) {
+            return Err(
+                Verweigert("§ 51b metered feed-in differs from einspeisemenge_kwh".into()).into(),
+            );
         }
+        (Some(metered), Some(low))
+    } else {
+        let total = match req.einspeisemenge_kwh {
+            Some(kwh) => Some(kwh),
+            None => {
+                crate::handlers::fetch_einspeisemenge_from_edmd(
+                    cfg,
+                    http,
+                    &anlage.malo_id,
+                    year,
+                    month,
+                )
+                .await
+            }
+        };
+        (total, None)
     };
 
     // ── Market reference price ───────────────────────────────────────────────
@@ -283,25 +312,41 @@ pub async fn settle_plant(
     // ── §51 / §51a ───────────────────────────────────────────────────────────
     // Derived only when the caller supplied neither figure: half a §51 input is
     // an instruction, not a gap to fill.
-    let (kwh_during_negative_epex, negative_price_quarter_hours) =
-        if req.kwh_during_negative_epex.is_none() && req.negative_price_quarter_hours.is_none() {
-            crate::handlers::derive_negativpreis_from_edmd(
-                cfg,
-                http,
-                pool,
-                &anlage.malo_id,
-                anlage.inbetriebnahme,
-                year,
-                month,
-            )
-            .await
-            .into_overrides()
-        } else {
-            (
-                req.kwh_during_negative_epex,
-                req.negative_price_quarter_hours,
-            )
-        };
+    let (kwh_during_negative_epex, negative_price_quarter_hours) = if active_biogas {
+        (None, None)
+    } else if req.kwh_during_negative_epex.is_none() && req.negative_price_quarter_hours.is_none() {
+        let bid_date = crate::pg::settlement_bid_date(
+            &anlage.settlement_model,
+            anlage.ausschreibungs_zuschlag_id.as_deref(),
+            anlage.zuschlag_datum,
+            anlage.zuschlagswert_ct,
+            anlage.gebotstermin,
+        )?;
+        let regime = eeg_billing::NegativpreisRegime::fuer_periode(
+            anlage.inbetriebnahme,
+            bid_date,
+            anlage.sect51_optin_erklaert_am.and_then(|date| {
+                eeg_billing::negativpreis::optin_wirksam_ab(date, anlage.imesys_rollout_datum)
+            }),
+            Some(period.0),
+        );
+        crate::handlers::derive_negativpreis_from_edmd(
+            cfg,
+            http,
+            pool,
+            &anlage.malo_id,
+            regime,
+            year,
+            month,
+        )
+        .await
+        .into_overrides()
+    } else {
+        (
+            req.kwh_during_negative_epex,
+            req.negative_price_quarter_hours,
+        )
+    };
 
     // ── §51 Abs. 3 EEG — the Ausfallvergütung reporting duty ─────────────────
     // An operator on the Ausfallvergütung must report what it fed in while the
@@ -348,6 +393,7 @@ pub async fn settle_plant(
         month,
         crate::pg::SettleOverrides {
             einspeisemenge_kwh,
+            sect51b_low_price_kwh,
             epex_avg_ct_kwh,
             einspeisemanagement_kwh: req.einspeisemanagement_kwh,
             kwh_during_negative_epex,

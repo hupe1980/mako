@@ -1,6 +1,6 @@
 +++
-title = "einsd Operator Guide"
-description = "Operator guide for einsd, the EEG/KWKG feed-in settlement daemon: plant registry, §51 Negativpreisregel, §52 Pflichtzahlungen, 20 MCP tools, eeg-agent."
+title = "EEG and KWKG feed-in settlement with einsd"
+description = "Register plants, settle EEG and KWKG feed-in, and check how tender dates, spot prices and metered quantities determine the market premium."
 weight = 28
 +++
 `einsd` is the **Einspeiser registry and EEG/KWKG settlement daemon** for the
@@ -45,9 +45,7 @@ graph TB
 law-year rules — the § 52 regime and the § 100 Übergangsbestimmungen — through
 the `EegGesetz` enum (`Kwkg`, `Eeg2000` … `Eeg2023`).
 
-**§ 51 is not one of them.** The Solarspitzengesetz rewrote § 51 on 25 February
-2025, inside the EEG 2023 range, so § 51 is keyed on the **Inbetriebnahmedatum**
-by `NegativpreisRegime::fuer_inbetriebnahme` — see [§ 51](#negativpreisregel).
+Commissioning and the awarded tender round determine the [§ 51 cohort](#negativpreisregel).
 
 Bestandsschutz follows § 100 EEG (§ 100 Abs. 1 Satz 4 EEG 2017, § 100 Abs. 2
 Nr. 13 EEG 2021, § 100 Abs. 1 EEG 2023).
@@ -64,7 +62,7 @@ from the plant record:
 | `BiomassOldFuelClassContinuation` | EEG 2017 — old §§ 42–44 fuel rules | § 100 Abs. 6 EEG 2023 |
 | `SmallBiomassBelow150kw` | EEG 2017 — small biomass FiT | § 100 Abs. 11 EEG 2023 |
 | `OldPlantBeforeEeg2023` | ≥ 4 h, 500 kW (all types) | § 100 Abs. 1 EEG 2023 |
-| any other | the plant's own commissioning date | — |
+| any other | commissioning and the awarded tender round, if applicable | — |
 
 ### § 53 Vergütungsabzug and the rate table
 
@@ -586,19 +584,22 @@ never one.
 
 ## § 51 — Negativpreisregel {#negativpreisregel}
 
-During negative EPEX periods the AW falls to zero. The version is keyed on the
-**Inbetriebnahmedatum** (Solarspitzengesetz, in force 25 February 2025):
+Commissioning before 2016 exempts a plant. For later plants, use the earlier of
+commissioning and the awarded tender round to find the row below. Record the
+round as `gebotstermin` even if the plant changes its marketing scheme. A
+missing round holds settlement. Record the award notification separately as
+`zuschlag_datum` for the Marktwert series. [§ 100 Abs. 1 and 46 EEG](https://www.gesetze-im-internet.de/eeg_2014/__100.html)
 
-| Inbetriebnahme | Trigger | Exemption | § 51a extension |
+| Cohort | Trigger | Exemption | § 51a extension |
 |---|---|---|---|
-| ≤ 2015-12-31 | never (§ 100 Abs. 1 Satz 4 EEG 2017) | — | — |
-| 2016-01-01 – 2020-12-31 | ≥ **6** consecutive hours | Wind < 3 MW · other < 500 kW | none |
+| Commissioned before 2016 | never (§ 100 Abs. 1 Satz 4 EEG 2017) | — | — |
+| Cohort date through 2020-12-31 | ≥ **6** consecutive hours | Wind < 3 MW · other < 500 kW | none |
 | 2021-01-01 – 2022-12-31 | ≥ **4** consecutive hours | < 500 kW | ausschreibungspflichtige only |
-| 2023-01-01 – 2025-02-24 | staged **4-3-2-1 h** (4 h for IBN 2023, 3 h from IBN 2024) | < **400 kW** | ausschreibungspflichtige only |
+| 2023-01-01 – 2025-02-24 | staged **4-3-2-1 h** (4 h in 2023, 3 h in 2024–2025, 2 h in 2026, 1 h from 2027) | < **400 kW** | ausschreibungspflichtige only |
 | ≥ 2025-02-25 | first negative quarter-hour | < 100 kW until iMSys · < 2 kW until the § 85 Abs. 2 Nr. 12 Festlegung | all plants |
 
-Pilotwindenergieanlagen (§ 3 Nr. 37 EEG 2023) are exempt under every version
-(`ist_pilotwindanlage: true`).
+The pilot wind exemption applies under the earlier versions through 24 February
+2025 (§ 51 Abs. 2 EEG in the applicable version).
 
 **§ 100 opt-in.** An older plant may declare in Textform that §§ 51 and 51a apply;
 it runs at the earliest from the end of the calendar year in which the plant got
@@ -623,7 +624,17 @@ Content-Type: application/json
 
 Result: `effective_kwh = 920`. **Or omit both**: einsd overlays the plant's ¼h
 feed-in from edmd on the stored day-ahead prices for the Europe/Berlin billing
-month and applies the regime in `eeg-billing::negativpreis`.
+month. A missing or overlapping spot price for a reading leaves the automatic
+figures unknown. Import the missing price or resolve the overlap before retrying.
+
+For hourly § 51 rules, all four quarters qualify when their mean price is
+negative and the run meets its minimum duration. An exact zero ends the run.
+The staged threshold uses the Berlin year when the run starts. At a month
+boundary, einsd reads adjacent spot prices and counts only the billed month’s
+feed-in and quarters. If a required price is missing or ambiguous, the
+automatic figures remain unknown. Correct the price evidence and retry, or
+supply both verified figures before payment.
+[Netztransparenz, Hinweise 1–2](https://www.netztransparenz.de/de-de/Erneuerbare-Energien-und-Umlagen/EEG/Transparenzanforderungen/Marktpr%C3%A4mie/Negativer-Spotmarktpreis-%C3%9Cbersichtstabellen)
 
 ```http
 PUT /api/v1/epex-spot
@@ -660,12 +671,22 @@ in during continuously negative prices cannot be established, the claim falls
 days in Europe/Berlin from the EPEX store; a figure derived from edmd counts as
 established. § 53 Abs. 3 cuts the AW first, then § 51 Abs. 3 the claim.
 
-**§ 51b — biogas tender plants.** For a biogas (not biomethane)
-Ausschreibungsanlage (`is_biogas_sect51b: true`), an EPEX average ≤ 2 ct/kWh sets
-the AW to zero; §§ 51/51a do not apply (§ 51b Satz 2). § 51b applies only from
-**18 September 2025** (§ 101 Abs. 2 Satz 1); `eeg_billing::version::sect51b_anwendbar`
-keys on the supply period, and a period straddling that day must be billed as
-two.
+### How does einsd settle a biogas tender under § 51b? {#biogas-tender-settlement}
+
+Register a biogas tender with
+`is_biogas_sect51b: true` and its `gebotstermin`. For each delivery interval
+at or below 2 ct/kWh, the receipt shows the metered kWh with an anzulegender
+Wert of zero. The regular award applies to the remaining kWh. The Marktwert
+prices both quantities. §§ 51 and 51a do not apply to these periods.
+[EEG § 51b](https://www.gesetze-im-internet.de/eeg_2014/__51b.html) ·
+[Anlage 1 Nr. 3.1.2 and 4.1.2](https://www.gesetze-im-internet.de/eeg_2014/anlage_1.html)
+
+If settlement is refused, check the billable quarter-hour feed-in in edmd,
+the day-ahead prices for the Berlin month, and any submitted monthly total.
+The total must match the meter series. The rule applies from 18 September 2025
+subject to the tender-round exemption. Split a period that crosses the approval date.
+[EEG § 100 Abs. 37](https://www.gesetze-im-internet.de/eeg_2014/__100.html) ·
+[EEG § 101 Abs. 2](https://www.gesetze-im-internet.de/eeg_2014/__101.html)
 
 ---
 
@@ -1228,7 +1249,7 @@ the `malo_id` it feeds
 |---|---|
 | Identity and status | `einspeiser_id` (FK, not null), `status`, `settlement_state`, `inbetriebnahme_typ`, `foerderendedatum` (nullable), `foerderung_alert_sent_at` |
 | Rate | `settlement_model`, `verguetungsform`, `verguetungssatz_ct` (`CHECK >= 0`), `direktverm_aw_ct`, `zuschlagswert_ct`, `mieter_zuschlag_ct`, `leistung_kwp` (`CHECK > 0`), `capacity_blocks` |
-| Tender | `ausschreibungs_zuschlag_id`, `zuschlag_datum`, `gebotstermin` (§ 100 Abs. 37 cohort), `zuschlag_erloeschen_datum` (§§ 36e / 37e / 39e; expiry derived per period, distinct from § 35a Entwertung), `is_biogas_sect51b` |
+| Tender | `ausschreibungs_zuschlag_id`, `zuschlag_datum`, `gebotstermin` (awarded round for §§ 51, 51b), `zuschlag_erloeschen_datum` (§§ 36e / 37e / 39e; expiry derived per period, distinct from § 35a Entwertung), `is_biogas_sect51b` |
 | § 9 / § 52 | `sect9_fernsteuerbarkeit`, `sect9_begrenzung_60`, `wechselrichterleistung_va`, `fernsteuerbarkeit_datum`, `mastr_*`, `mastr_violation_start`, `last_veraeusserungsform_switch` |
 | § 51 | `negative_price_qh_gesamt`, `ist_pilotwindanlage`, `sect51_optin_erklaert_am` |
 | Wind | `wind_guetegrad`, `wind_korrekturfaktor`, `wind_guetefaktor_reevaluations` |

@@ -1,5 +1,5 @@
 +++
 title = "mako"
-description = "mako validates BDEW EDI@Energy messages, automates German supplier switches and settles Redispatch 2.0 Ausfallarbeit. Open-source software for electricity and gas."
+description = "Open-source German energy market software for BDEW EDIFACT validation, supplier switching, EEG feed-in settlement and Redispatch 2.0."
 template = "index.html"
 +++

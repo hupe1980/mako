@@ -196,10 +196,9 @@ graph TB
       </div>
       <div class="card">
         <h3>Metering &amp; settlement</h3>
-        <p>Quarter-hourly metering with § 60 MsbG substitute values and SMGW lifecycle;
-          role-neutral grid settlement (NNE/MMM/MSB), EEG/KWKG feed-in and MaBiS
-          Summenzeitreihen — each position carrying a legal-reference calculation trace.</p>
-        <a class="card-count" href="{{ get_url(path='@/docs/services/edmd.md') | safe }}">edmd · netzbilanzd · einsd →</a>
+        <p>Settle EEG and KWKG feed-in, network charges and balancing quantities.
+          For biogas tenders, the receipt separates feed-in at spot prices of 2 ct/kWh or less.</p>
+        <a class="card-count" href="{{ get_url(path='@/docs/services/einsd.md') | safe }}#biogas-tender-settlement">EEG feed-in settlement →</a>
       </div>
       <div class="card">
         <h3>Billing &amp; ledger</h3>

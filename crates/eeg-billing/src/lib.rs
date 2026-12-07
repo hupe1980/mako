@@ -1,10 +1,7 @@
 //! Pure EEG/KWKG feed-in settlement calculation for German energy markets.
 //!
-//! Implements all settlement models defined in **EEG** (all versions 2000–2023)
-//! and **KWKG**. Zero I/O, zero async — every function is deterministic
-//! and synchronous. No floating-point money: amounts are computed in
-//! `rust_decimal::Decimal`, and every EUR result is rounded and
-//! range-checked through [`crate::EuroAmount`] (`i64 × 10⁻⁵ EUR`).
+//! Calculates feed-in tariffs, market premiums and CHP surcharges synchronously.
+//! Amounts use decimal arithmetic and are range-checked through [`crate::EuroAmount`].
 //!
 //! # Settlement schemes (10)
 //!
@@ -22,45 +19,13 @@
 //! | `TemporaryFeedInTariff` | `kwh × verguetungssatz_ct / 100` (reduced Ausfallvergütung) | §21 Abs. 1 Satz 1 Nr. 3 EEG 2023 |
 //! | `SonstigeDirektvermarktung` | EUR 0 — revenue on the open market, no NB payment | §21a EEG |
 //!
-//! # One formula — all EEG versions (2000–2023)
+//! # Settlement inputs
 //!
-//! **No separate tariff per EEG version is needed.** The settlement formula is
-//! identical across all EEG versions. What differs between versions:
-//!
-//! 1. **Vergütungssatz (rate)** — fixed at commissioning for 20 years; caller provides it.
-//!    Use [`rates::solar_pv_ueberschuss_aw_ct`] or `einsd`'s `lookup_verguetungssatz`.
-//!
-//! 2. **§51 Negativpreisregel** — applied automatically, and keyed on the
-//!    **Inbetriebnahmedatum** rather than the law year: the Solarspitzengesetz
-//!    rewrote §51 with effect from 25.02.2025, mid-year and inside the EEG 2023
-//!    range. [`negativpreis::NegativpreisRegime::fuer_inbetriebnahme`] derives it
-//!    — ≥6 h (2016–2020), ≥4 h (2021–2022), the staged 4-3-2-1 h ladder
-//!    (2023–24.02.2025), the first negative quarter-hour from 25.02.2025, and
-//!    never for a plant commissioned before 2016.
-//!
-//! 3. **§100 EEG 2023 Übergangsregelung** — old plants continue under their EEG version's
-//!    rules (§100 Abs. 1). The rate is the only thing that changes per plant.
-//!
-//! # Umsatzsteuer (not Mehrwertsteuer)
-//!
-//! "Umsatzsteuer" (USt) is the legal term; "Mehrwertsteuer" (MwSt) is colloquial.
-//! A feed-in Gutschrift has two VAT treatments — see [`ust`]:
-//! - **§19 UStG Kleinunternehmer**: turnover ≤€25 000/yr → **no USt** (category `E`)
-//! - **Regelbesteuerung**: all others → **19 % USt** (category `S`)
-//!
-//! The status is a declared property of the operator (masterdata), not something
-//! the plant size decides. [`ust::ust_vat`] gives the `billing::Vat` treatment
-//! for a document, and [`bridge::settlement_document`] builds it.
-//!
-//! # Multi-EEG-version support
-//!
-//! Supply `inbetriebnahme` and `leistung_kwp` in [`SettleInput`] for automatic
-//! version-specific rule enforcement:
-//! - §51 Negativpreisregel guard — the size exemption is per regime
-//!   ([`negativpreis::NegativpreisRegime::kw_grenze`]): Wind < 3 MW / others
-//!   < 500 kW, then < 500 kW, < 400 kW, and < 100 kW until an iMSys is in
-//!   (< 2 kW after)
-//! - Automatic `FoerderungBeendet` when `billing_date > foerderendedatum`
+//! Supply the applicable tariff or award, feed-in and payment period. For § 51,
+//! [`SettleInput::negativpreis_regime`] uses commissioning and the awarded
+//! bid round (§ 100 Abs. 1 and 46 EEG 2023). For § 51b, supply metered kWh at
+//! spot prices of 2 ct/kWh or less. [`ust::ust_vat`] reads the operator's VAT
+//! status for the purchase document built by [`bridge::settlement_document`].
 //!
 //! # §24 EEG Anlagenerweiterung
 //!
@@ -145,6 +110,7 @@ pub use model::{
 };
 pub use negativpreis::{
     NegativpreisInterval, NegativpreisRegime, NegativpreisResult, derive_negativpreis,
+    derive_negativpreis_with_context,
 };
 pub use scheme::{
     ANLAGE1_NR2_STICHTAG, AusschreibungMetadata, CorrectionReason, MarktpreisKategorie,

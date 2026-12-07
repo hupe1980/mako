@@ -355,6 +355,8 @@ fn ausschreibung_large_solar_park() {
             wind_korrekturfaktor: None,
             wind_standort: None,
         },
+        gebotstermin: Some(time::macros::date!(2024 - 01 - 01)),
+        inbetriebnahme: Some(time::macros::date!(2024 - 06 - 01)),
         tariff_source: TariffSource::Auction(AusschreibungMetadata::default()),
         einspeisemenge_kwh: Some(dec!(2_500_000)),
         marktwert_ct_kwh: Some(dec!(4.1)),
@@ -748,20 +750,20 @@ fn negativpreis_threshold_at_boundary() {
     use eeg_billing::NegativpreisRegime as R;
     // The Solarspitzengesetz boundary sits inside 2025.
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2025 - 02 - 24)).mindest_lauflaenge_qh(),
+        R::fuer_inbetriebnahme(date!(2025 - 02 - 24)).minimum_run_quarters(2025),
         Some(12)
     );
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2025 - 02 - 25)).mindest_lauflaenge_qh(),
+        R::fuer_inbetriebnahme(date!(2025 - 02 - 25)).minimum_run_quarters(2025),
         Some(1)
     );
     // The §100 Abs. 1 Satz 4 EEG 2017 boundary sits at 01.01.2016.
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2015 - 12 - 31)).mindest_lauflaenge_qh(),
+        R::fuer_inbetriebnahme(date!(2015 - 12 - 31)).minimum_run_quarters(2025),
         None
     );
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2016 - 01 - 01)).mindest_lauflaenge_qh(),
+        R::fuer_inbetriebnahme(date!(2016 - 01 - 01)).minimum_run_quarters(2025),
         Some(24)
     );
 }
@@ -1312,11 +1314,10 @@ fn pflichtzahlung_via_calculate_pflichtzahlung_function() {
 use eeg_billing::NegativpreisRegime as Regime;
 // EegGesetz and ErzeugungsArt are already imported at the top of this file.
 
-/// A helper reading like the Clearingstelle's table: commissioning date in,
-/// (run length in quarter-hours, kW exemption) out.
+/// Run length and capacity exemption for deliveries in 2025.
 fn regel(ibn: time::Date, art: Option<ErzeugungsArt>) -> (Option<usize>, Option<Decimal>) {
     let r = Regime::fuer_inbetriebnahme(ibn);
-    (r.mindest_lauflaenge_qh(), r.kw_grenze(art))
+    (r.minimum_run_quarters(2025), r.kw_grenze(art))
 }
 
 #[test]
@@ -1342,13 +1343,13 @@ fn negativpreis_eeg2021_is_four_hours_and_500kw_for_all() {
 fn negativpreis_eeg2023_as_enacted_is_staged_and_400kw() {
     assert_eq!(
         regel(date!(2023 - 06 - 01), None),
-        (Some(16), Some(Decimal::from(400))),
-        "commissioning year 2023: four consecutive hours"
+        (Some(12), Some(Decimal::from(400))),
+        "three hours for 2025 delivery to the 2023 cohort"
     );
     assert_eq!(
         regel(date!(2024 - 06 - 01), None),
         (Some(12), Some(Decimal::from(400))),
-        "commissioning year 2024: three consecutive hours"
+        "the same three hours for the 2024 cohort"
     );
 }
 
@@ -1358,7 +1359,7 @@ fn negativpreis_eeg2023_as_enacted_is_staged_and_400kw() {
 #[test]
 fn negativpreis_solarspitzen_is_the_first_quarter_hour() {
     let r = Regime::fuer_inbetriebnahme(date!(2025 - 06 - 01));
-    assert_eq!(r.mindest_lauflaenge_qh(), Some(1));
+    assert_eq!(r.minimum_run_quarters(2025), Some(1));
     assert_eq!(r.kw_grenze(None), Some(Decimal::from(100)));
     assert!(r.ist_befreit(Some(Decimal::from(50)), None, false, false));
     assert!(!r.ist_befreit(Some(Decimal::from(50)), None, true, false));
@@ -1409,7 +1410,7 @@ fn negativpreis_pre_2016_never_applies() {
         date!(2004 - 06 - 01),
     ] {
         let r = Regime::fuer_inbetriebnahme(ibn);
-        assert_eq!(r.mindest_lauflaenge_qh(), None, "IBN {ibn}");
+        assert_eq!(r.minimum_run_quarters(2025), None, "IBN {ibn}");
         assert!(r.ist_befreit(Some(Decimal::from(9999)), None, true, false));
     }
 }

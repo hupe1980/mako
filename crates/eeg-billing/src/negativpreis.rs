@@ -5,20 +5,14 @@
 //! version of §51 governs it**, and how much of its feed-in fell into the
 //! qualifying periods. Both live here.
 //!
-//! ## The regime is keyed on the Inbetriebnahmedatum, not on a law year
+//! ## Commissioning and the awarded tender round
 //!
-//! §51 has been rewritten four times and the current cut — the
-//! **Solarspitzengesetz** (Gesetz zur Änderung des EnWG, in force **25.02.2025**)
-//! — took effect *mid-year*. A plant commissioned on 2025-02-01 and one
-//! commissioned on 2025-03-01 are both "EEG 2023" plants and are governed by
-//! entirely different rules: the first by the staged 4-3-2-1-hour rule with a
-//! 400-kW exemption, the second by the first negative quarter-hour with a
-//! 100-kW/iMSys exemption. A year bucket cannot express that, so
-//! [`NegativpreisRegime`] is derived from the exact commissioning **date**.
+//! Commissioning before 2016 exempts the plant. Otherwise the earlier of
+//! commissioning and the awarded Gebotstermin selects the cohort.
 //!
-//! | Inbetriebnahme | §51 trigger | kW exemption | §51a extension |
+//! | Cohort | §51 trigger | kW exemption | §51a extension |
 //! |---|---|---|---|
-//! | ≤ 2015-12-31 | never (§100 Abs. 1 Satz 4 EEG 2017) | — | — |
+//! | Commissioned before 2016 | never (§100 Abs. 1 Satz 4 EEG 2017) | — | — |
 //! | 2016-01-01 – 2020-12-31 | ≥ 6 consecutive hours | Wind < 3 MW · sonstige < 500 kW | none |
 //! | 2021-01-01 – 2022-12-31 | ≥ 4 consecutive hours | < 500 kW | ausschreibungspflichtige only |
 //! | 2023-01-01 – 2025-02-24 | staged 4-3-2-1 h | < 400 kW | ausschreibungspflichtige only |
@@ -39,8 +33,12 @@
 //! - Clearingstelle EEG|KWKG, Häufige Rechtsfrage 264
 
 use crate::technology::ErzeugungsArt;
+pub use eeg::{Price, QuarterHour};
+
+/// Inclusive spot-price limit for a zero biogas award (EEG § 51b Satz 1).
+pub const BIOGAS_ZERO_AW_LIMIT: Price = Price::ct_per_kwh(Decimal::TWO);
 use rust_decimal::{Decimal, dec};
-use time::{Date, OffsetDateTime, macros::date};
+use time::{Date, macros::date};
 
 /// The day the Solarspitzengesetz took effect.
 pub const SOLARSPITZENGESETZ_INKRAFTTRETEN: Date = date!(2025 - 02 - 25);
@@ -134,27 +132,34 @@ pub fn imesys_befreiung_entfallen(
 
 /// Which version of §51 governs a plant.
 ///
-/// Derive with [`NegativpreisRegime::fuer_inbetriebnahme`] — never construct one
-/// from a law year, because the Solarspitzengesetz boundary falls inside 2025.
+/// Use [`NegativpreisRegime::fuer_periode`] with the awarded bid date for a tender.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "SCREAMING_SNAKE_CASE"))]
 pub enum NegativpreisRegime {
     /// Inbetriebnahme ≤ 2015-12-31 — §51 never applies (§100 Abs. 1 Satz 4 EEG 2017).
     Keine,
-    /// Inbetriebnahme 2016-01-01 – 2020-12-31 — §51 EEG 2017: six consecutive hours.
+    /// Pre-2021 cohort after the commissioning exemption — §51 EEG 2017: six consecutive hours.
     Eeg2017,
-    /// Inbetriebnahme 2021-01-01 – 2022-12-31 — §51 EEG 2021: four consecutive hours.
+    /// 2021–2022 cohort — §51 EEG 2021: four consecutive hours.
     Eeg2021,
-    /// Inbetriebnahme 2023-01-01 – 2025-02-24 — §51 EEG 2023 in its original
-    /// form: the staged 4-3-2-1-hour rule, stepping down by commissioning year.
-    Eeg2023Gestaffelt {
-        /// Consecutive negative hours required: 4, 3, 2 or 1.
-        stunden: u8,
-    },
-    /// Inbetriebnahme ≥ 2025-02-25 — §51 i.d.F. des Solarspitzengesetzes: the
+    /// 2023-01-01 – 2025-02-24 cohort — §51 EEG 2023 in its original
+    /// form with a staged hour threshold (§ 51 Abs. 1 as at 24 February 2025).
+    Eeg2023Gestaffelt,
+    /// Cohort from 2025-02-25 — §51 i.d.F. des Solarspitzengesetzes: the
     /// anzulegender Wert falls to null from the **first** negative quarter-hour.
     Solarspitzen,
+}
+
+/// Required date evidence for a tender-based § 51 classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum MissingTenderDate {
+    /// The round that set the tariff is missing.
+    #[error("Missing gebotstermin for the awarded tender")]
+    BidDate,
+    /// The pre-2016 exemption requires physical commissioning.
+    #[error("Missing inbetriebnahme for the tender plant")]
+    Commissioning,
 }
 
 impl NegativpreisRegime {
@@ -169,11 +174,13 @@ impl NegativpreisRegime {
     #[must_use]
     pub fn fuer_periode(
         inbetriebnahme: Date,
+        bid_date: Option<Date>,
         optin_wirksam_ab: Option<Date>,
         billing_date: Option<Date>,
     ) -> Self {
         Self::fuer_periode_bei(
             inbetriebnahme,
+            bid_date,
             optin_wirksam_ab,
             billing_date,
             crate::version::SECT100_ABS47_GENEHMIGT_AB,
@@ -184,6 +191,7 @@ impl NegativpreisRegime {
     #[must_use]
     pub fn fuer_periode_bei(
         inbetriebnahme: Date,
+        bid_date: Option<Date>,
         optin_wirksam_ab: Option<Date>,
         billing_date: Option<Date>,
         abs47_genehmigt_ab: Option<Date>,
@@ -194,42 +202,44 @@ impl NegativpreisRegime {
         {
             return Self::Solarspitzen;
         }
-        Self::fuer_inbetriebnahme(inbetriebnahme)
+        if inbetriebnahme.year() < 2016 {
+            return Self::Keine;
+        }
+        // EEG 2021 § 100 Abs. 1, EEG 2023 § 100 Abs. 1 and 46. The pre-2016
+        // exemption uses commissioning alone (EEG 2014 § 24 Abs. 3 Nr. 1).
+        let cutoff = bid_date.map_or(inbetriebnahme, |bid| bid.min(inbetriebnahme));
+        if cutoff >= SOLARSPITZENGESETZ_INKRAFTTRETEN {
+            return Self::Solarspitzen;
+        }
+        match cutoff.year() {
+            ..=2020 => Self::Eeg2017,
+            2021..=2022 => Self::Eeg2021,
+            _ => Self::Eeg2023Gestaffelt,
+        }
     }
 
     /// The §51 version governing a plant commissioned on `inbetriebnahme`.
     #[must_use]
     pub fn fuer_inbetriebnahme(inbetriebnahme: Date) -> Self {
-        if inbetriebnahme >= SOLARSPITZENGESETZ_INKRAFTTRETEN {
-            return Self::Solarspitzen;
-        }
-        match inbetriebnahme.year() {
-            ..=2015 => Self::Keine,
-            2016..=2020 => Self::Eeg2017,
-            2021..=2022 => Self::Eeg2021,
-            // §51 Abs. 1 EEG 2023 (Fassung 01.01.2023): four consecutive hours;
-            // three for plants commissioned after 31.12.2023, two after
-            // 31.12.2025, one after 31.12.2027. Only the 4 h and 3 h steps are
-            // ever reachable — the Solarspitzengesetz superseded the rule on
-            // 25.02.2025 — but the full ladder is modelled so the branch cannot
-            // silently pick a wrong step if the cut-over date is ever revisited.
-            2023 => Self::Eeg2023Gestaffelt { stunden: 4 },
-            2024..=2025 => Self::Eeg2023Gestaffelt { stunden: 3 },
-            2026..=2027 => Self::Eeg2023Gestaffelt { stunden: 2 },
-            _ => Self::Eeg2023Gestaffelt { stunden: 1 },
-        }
+        Self::fuer_periode(inbetriebnahme, None, None, None)
     }
 
-    /// Minimum length of a negative-price run, in quarter-hours, for §51 to bite.
+    /// Minimum qualifying quarter-hours for a run starting in this Berlin delivery year.
     ///
     /// `None` when §51 does not apply to the plant's vintage at all.
     #[must_use]
-    pub fn mindest_lauflaenge_qh(self) -> Option<usize> {
+    pub fn minimum_run_quarters(self, delivery_year: i32) -> Option<usize> {
         match self {
             Self::Keine => None,
             Self::Eeg2017 => Some(24),
             Self::Eeg2021 => Some(16),
-            Self::Eeg2023Gestaffelt { stunden } => Some(usize::from(stunden) * 4),
+            // EEG § 51 Abs. 1 Nr. 1–4, edition of 21 February 2025, p. 83.
+            Self::Eeg2023Gestaffelt => Some(match delivery_year {
+                ..=2023 => 16,
+                2024 | 2025 => 12,
+                2026 => 8,
+                _ => 4,
+            }),
             Self::Solarspitzen => Some(1),
         }
     }
@@ -253,7 +263,7 @@ impl NegativpreisRegime {
             }),
             // EEG 2021 dropped the wind carve-out: 500 kW for everything.
             Self::Eeg2021 => Some(dec!(500)),
-            Self::Eeg2023Gestaffelt { .. } => Some(dec!(400)),
+            Self::Eeg2023Gestaffelt => Some(dec!(400)),
             Self::Solarspitzen => Some(dec!(100)),
         }
     }
@@ -312,7 +322,7 @@ impl NegativpreisRegime {
     pub fn verlaengerungsanspruch(self, ist_ausschreibungspflichtig: bool) -> bool {
         match self {
             Self::Keine | Self::Eeg2017 => false,
-            Self::Eeg2021 | Self::Eeg2023Gestaffelt { .. } => ist_ausschreibungspflichtig,
+            Self::Eeg2021 | Self::Eeg2023Gestaffelt => ist_ausschreibungspflichtig,
             Self::Solarspitzen => true,
         }
     }
@@ -324,24 +334,21 @@ impl NegativpreisRegime {
             Self::Keine => "§51 nicht anwendbar (Inbetriebnahme vor 2016)",
             Self::Eeg2017 => "§51 EEG 2017 (6-Stunden-Regel)",
             Self::Eeg2021 => "§51 EEG 2021 (4-Stunden-Regel)",
-            Self::Eeg2023Gestaffelt { stunden: 4 } => "§51 EEG 2023 (4-Stunden-Regel)",
-            Self::Eeg2023Gestaffelt { stunden: 3 } => "§51 EEG 2023 (3-Stunden-Regel)",
-            Self::Eeg2023Gestaffelt { stunden: 2 } => "§51 EEG 2023 (2-Stunden-Regel)",
-            Self::Eeg2023Gestaffelt { .. } => "§51 EEG 2023 (1-Stunden-Regel)",
+            Self::Eeg2023Gestaffelt => "§51 EEG 2023 (nach Lieferjahr gestaffelt)",
             Self::Solarspitzen => "§51 EEG i.d.F. Solarspitzengesetz (ab erster Viertelstunde)",
         }
     }
 }
 
-/// One quarter-hour of feed-in overlaid with the sign of its spot price.
+/// One quarter-hour of feed-in overlaid with its day-ahead spot price.
 #[derive(Debug, Clone, Copy)]
 pub struct NegativpreisInterval {
     /// Interval start on the quarter-hour grid.
-    pub start: OffsetDateTime,
+    pub start: QuarterHour,
     /// Feed-in (Einspeisung) energy in this quarter-hour, kWh.
     pub feed_in_kwh: Decimal,
-    /// Whether the Spotmarktpreis for this quarter-hour was negative.
-    pub price_negative: bool,
+    /// Day-ahead price for the delivery interval.
+    pub spot_price: Price,
 }
 
 /// Result of the §51 overlay.
@@ -355,53 +362,185 @@ pub struct NegativpreisResult {
     pub negative_quarter_hours: u64,
 }
 
-/// Derive the §51 negative-price feed-in from time-ordered quarter-hour intervals.
+/// Evidence or arithmetic that prevents determination of the automatic § 51 figures.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum OverlayError {
+    /// The hourly cohort has no observations.
+    #[error("Missing hourly price evidence")]
+    Empty,
+    /// The supplied quarters cannot form consecutive complete calendar hours.
+    #[error("Incomplete calendar hour or nonconsecutive quarters at {0}")]
+    IncompleteHour(QuarterHour),
+    /// The supplied series ends before the run can be classified.
+    #[error("Adjacent hourly prices needed to classify the negative run at {0}")]
+    OpenRun(QuarterHour),
+    /// The exact calculation exceeds the supported numeric range.
+    #[error("Exact settlement arithmetic exceeds the supported range at {0}")]
+    OutOfRange(QuarterHour),
+}
+
+impl NegativpreisResult {
+    fn include(&mut self, interval: &NegativpreisInterval) -> Result<(), OverlayError> {
+        self.kwh_during_negative = self
+            .kwh_during_negative
+            .checked_add(interval.feed_in_kwh.max(Decimal::ZERO))
+            .ok_or(OverlayError::OutOfRange(interval.start))?;
+        self.negative_quarter_hours += 1;
+        Ok(())
+    }
+}
+
+/// EEG § 100 Abs. 45 Satz 2 (working text of 21 February 2025, p. 133):
+/// comparing the exact sum with zero preserves the sign of the four-price mean.
+fn negative_hour(start: QuarterHour, prices: [Price; 4]) -> Result<bool, OverlayError> {
+    let prices = prices.map(|price| price.as_ct_per_kwh());
+    let scale = prices.iter().map(Decimal::scale).max().unwrap_or(0);
+    let sum = prices
+        .iter()
+        .try_fold(0i128, |sum, price| {
+            let factor = 10i128.pow(scale - price.scale());
+            sum.checked_add(price.mantissa().checked_mul(factor)?)
+        })
+        .ok_or(OverlayError::OutOfRange(start))?;
+    Ok(sum < 0)
+}
+
+/// Derive raw § 51 figures from sorted, priced feed-in quarters before plant exemptions.
 ///
-/// `intervals` must be sorted ascending by `start`. A negative-price *run* is a
-/// maximal sequence of consecutive negative quarter-hours 15 minutes apart; it
-/// counts only once its length reaches the regime's
-/// [`mindest_lauflaenge_qh`](NegativpreisRegime::mindest_lauflaenge_qh). Negative
-/// feed-in values (net consumption) are floored at zero.
-///
-/// This is the pure overlay — it answers *how much* fell into qualifying
-/// periods. Whether the plant is exempt on size grounds is
-/// [`ist_befreit`](NegativpreisRegime::ist_befreit) and is applied by the
-/// settlement engine, so a caller that derives figures for an exempt plant still
-/// gets a truthful count for reporting.
-#[must_use]
+/// # Errors
+/// Hourly cohorts require whole consecutive clock hours and enough prices to
+/// decide a run at either edge. Arithmetic outside the supported range is refused.
+#[must_use = "Use the calculated figures or handle the missing evidence"]
 pub fn derive_negativpreis(
     intervals: &[NegativpreisInterval],
     regime: NegativpreisRegime,
-) -> NegativpreisResult {
-    let Some(min_run_qh) = regime.mindest_lauflaenge_qh() else {
-        return NegativpreisResult::default();
-    };
+) -> Result<NegativpreisResult, OverlayError> {
+    derive_negativpreis_with_context(intervals, regime, |_| None)
+}
 
+/// Classify metered quarters using adjacent prices only to decide runs at either edge.
+///
+/// The lookup returns one unambiguous price for the requested quarter. Only
+/// `intervals` contribute energy and quarter-hours to the result.
+///
+/// # Errors
+/// Returns an evidence error when the supplied quarters cannot decide the result.
+#[must_use = "Use the calculated figures or handle the missing evidence"]
+pub fn derive_negativpreis_with_context(
+    intervals: &[NegativpreisInterval],
+    regime: NegativpreisRegime,
+    adjacent_price: impl Fn(QuarterHour) -> Option<Price>,
+) -> Result<NegativpreisResult, OverlayError> {
     let mut result = NegativpreisResult::default();
-    let mut i = 0;
-    while i < intervals.len() {
-        if !intervals[i].price_negative {
-            i += 1;
+    match regime {
+        NegativpreisRegime::Keine => return Ok(result),
+        NegativpreisRegime::Solarspitzen => {
+            for interval in intervals.iter().filter(|iv| iv.spot_price < Price::ZERO) {
+                result.include(interval)?;
+            }
+            return Ok(result);
+        }
+        _ => {}
+    }
+
+    let first = intervals.first().ok_or(OverlayError::Empty)?.start;
+    if first.unix_seconds().rem_euclid(3600) != 0 {
+        return Err(OverlayError::IncompleteHour(first));
+    }
+    if let Some(pair) = intervals
+        .windows(2)
+        .find(|pair| pair[0].start.next() != pair[1].start)
+    {
+        return Err(OverlayError::IncompleteHour(pair[0].start.next()));
+    }
+    let (hours, trailing) = intervals.as_chunks::<4>();
+    if let Some(partial) = trailing.first() {
+        return Err(OverlayError::IncompleteHour(partial.start));
+    }
+
+    let mut run_start = 0;
+    for (index, hour) in hours.iter().enumerate() {
+        if negative_hour(hour[0].start, hour.map(|iv| iv.spot_price))? {
             continue;
         }
-        // Extend a maximal run of consecutive, time-adjacent negative quarter-hours.
-        let run_start = i;
-        let mut j = i + 1;
-        while j < intervals.len()
-            && intervals[j].price_negative
-            && intervals[j].start == intervals[j - 1].start + time::Duration::minutes(15)
-        {
-            j += 1;
-        }
-        if j - run_start >= min_run_qh {
-            for iv in &intervals[run_start..j] {
-                result.kwh_during_negative += iv.feed_in_kwh.max(Decimal::ZERO);
-                result.negative_quarter_hours += 1;
-            }
-        }
-        i = j;
+        count_hourly_run(
+            intervals,
+            regime,
+            run_start,
+            index * 4,
+            &adjacent_price,
+            &mut result,
+        )?;
+        run_start = (index + 1) * 4;
     }
-    result
+    count_hourly_run(
+        intervals,
+        regime,
+        run_start,
+        intervals.len(),
+        &adjacent_price,
+        &mut result,
+    )?;
+    Ok(result)
+}
+
+fn count_hourly_run(
+    intervals: &[NegativpreisInterval],
+    regime: NegativpreisRegime,
+    start: usize,
+    end: usize,
+    adjacent_price: &impl Fn(QuarterHour) -> Option<Price>,
+    result: &mut NegativpreisResult,
+) -> Result<(), OverlayError> {
+    let run = &intervals[start..end];
+    let Some(first) = run.first() else {
+        return Ok(());
+    };
+    let mut first_hour = first.start;
+    let mut quarters = run.len();
+    let qualifies = |first: QuarterHour, count| {
+        regime
+            .minimum_run_quarters(first.berlin_date().year())
+            .is_some_and(|minimum| count >= minimum)
+    };
+    let mut missing = false;
+    // Once the observed run qualifies, an earlier December hour can raise
+    // the staged minimum by at most that same hour.
+    for (open, mut seconds, step) in [
+        (start == 0, first.start.unix_seconds() - 3600, -3600),
+        (
+            end == intervals.len(),
+            intervals[end - 1].start.unix_seconds() + 900,
+            3600,
+        ),
+    ] {
+        while open && !qualifies(first_hour, quarters) {
+            let Ok(hour) = QuarterHour::from_unix_seconds(seconds) else {
+                missing = true;
+                break;
+            };
+            let [Some(a), Some(b), Some(c), Some(d)] =
+                [0, 1, 2, 3].map(|i| adjacent_price(hour + i))
+            else {
+                missing = true;
+                break;
+            };
+            if !negative_hour(hour, [a, b, c, d])? {
+                break;
+            }
+            first_hour = first_hour.min(hour);
+            quarters += 4;
+            seconds += step;
+        }
+    }
+    if qualifies(first_hour, quarters) {
+        for interval in run {
+            result.include(interval)?;
+        }
+    } else if missing {
+        return Err(OverlayError::OpenRun(first.start));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -411,19 +550,40 @@ mod tests {
 
     fn qh(n: i64, kwh: &str, neg: bool) -> NegativpreisInterval {
         NegativpreisInterval {
-            start: datetime!(2026-06-01 00:00 UTC) + time::Duration::minutes(15 * n),
+            start: QuarterHour::try_from(datetime!(2026-06-01 00:00 UTC)).unwrap() + n,
             feed_in_kwh: kwh.parse::<Decimal>().unwrap(),
-            price_negative: neg,
+            spot_price: Price::ct_per_kwh(if neg { dec!(-1) } else { dec!(1) }),
         }
     }
 
-    /// The Solarspitzengesetz cut-over falls inside 2025, so the boundary has to
-    /// be a date. Getting it wrong pays a February plant on March's rules.
+    #[test]
+    fn tender_cutovers_use_the_awarded_round_and_keep_the_commissioning_exemption() {
+        use NegativpreisRegime as R;
+        let online = date!(2025 - 06 - 01);
+        for (commissioned, bid, expected) in [
+            (date!(2015 - 12 - 31), online, R::Keine),
+            (date!(2016 - 01 - 01), date!(2015 - 12 - 31), R::Eeg2017),
+            (online, date!(2020 - 12 - 31), R::Eeg2017),
+            (online, date!(2021 - 01 - 01), R::Eeg2021),
+            (online, date!(2022 - 12 - 31), R::Eeg2021),
+            (online, date!(2023 - 01 - 01), R::Eeg2023Gestaffelt),
+            (online, date!(2025 - 02 - 24), R::Eeg2023Gestaffelt),
+            (online, date!(2025 - 02 - 25), R::Solarspitzen),
+            (date!(2022 - 12 - 31), online, R::Eeg2021),
+        ] {
+            assert_eq!(
+                R::fuer_periode(commissioned, Some(bid), None, None),
+                expected,
+                "{commissioned} / {bid}"
+            );
+        }
+    }
+
     #[test]
     fn the_solarspitzengesetz_boundary_is_a_date_not_a_year() {
         assert_eq!(
             NegativpreisRegime::fuer_inbetriebnahme(date!(2025 - 02 - 24)),
-            NegativpreisRegime::Eeg2023Gestaffelt { stunden: 3 }
+            NegativpreisRegime::Eeg2023Gestaffelt
         );
         assert_eq!(
             NegativpreisRegime::fuer_inbetriebnahme(date!(2025 - 02 - 25)),
@@ -439,14 +599,8 @@ mod tests {
             (date!(2020 - 12 - 31), NegativpreisRegime::Eeg2017),
             (date!(2021 - 01 - 01), NegativpreisRegime::Eeg2021),
             (date!(2022 - 12 - 31), NegativpreisRegime::Eeg2021),
-            (
-                date!(2023 - 01 - 01),
-                NegativpreisRegime::Eeg2023Gestaffelt { stunden: 4 },
-            ),
-            (
-                date!(2024 - 01 - 01),
-                NegativpreisRegime::Eeg2023Gestaffelt { stunden: 3 },
-            ),
+            (date!(2023 - 01 - 01), NegativpreisRegime::Eeg2023Gestaffelt),
+            (date!(2024 - 01 - 01), NegativpreisRegime::Eeg2023Gestaffelt),
             (date!(2026 - 06 - 01), NegativpreisRegime::Solarspitzen),
         ] {
             assert_eq!(
@@ -460,32 +614,70 @@ mod tests {
     #[test]
     fn solarspitzen_counts_a_single_quarter_hour() {
         let ivs = [qh(0, "10", false), qh(1, "12", true), qh(2, "8", false)];
-        let r = derive_negativpreis(&ivs, NegativpreisRegime::Solarspitzen);
+        let r = derive_negativpreis(&ivs, NegativpreisRegime::Solarspitzen).unwrap();
         assert_eq!(r.kwh_during_negative, dec!(12));
         assert_eq!(r.negative_quarter_hours, 1);
     }
 
-    /// A 2024 plant needs three consecutive negative hours. Applying the
-    /// post-Solarspitzengesetz rule to it reduces a month §51 does not touch.
     #[test]
-    fn a_2024_plant_needs_three_consecutive_hours() {
-        let regime = NegativpreisRegime::fuer_inbetriebnahme(date!(2024 - 07 - 01));
-        // 11 QH = 2¾ h — short.
-        let short: Vec<_> = (0..11).map(|n| qh(n, "5", true)).collect();
-        assert_eq!(
-            derive_negativpreis(&short, regime),
-            NegativpreisResult::default()
-        );
-        // 12 QH = 3 h — qualifies.
-        let long: Vec<_> = (0..12).map(|n| qh(n, "5", true)).collect();
-        let r = derive_negativpreis(&long, regime);
-        assert_eq!(r.kwh_during_negative, dec!(60));
-        assert_eq!(r.negative_quarter_hours, 12);
-        // The same run under the Solarspitzen regime qualifies too.
-        assert_eq!(
-            derive_negativpreis(&short, NegativpreisRegime::Solarspitzen).negative_quarter_hours,
-            11
-        );
+    fn staged_threshold_follows_the_berlin_year_of_the_run() {
+        let regime = NegativpreisRegime::fuer_inbetriebnahme(date!(2023 - 01 - 01));
+        for (start, minimum) in [
+            (datetime!(2023-06-01 00:00 UTC), 16),
+            (datetime!(2024-06-01 00:00 UTC), 12),
+            (datetime!(2025-12-31 22:00 UTC), 12),
+            (datetime!(2025-12-31 23:00 UTC), 8),
+            (datetime!(2026-12-31 23:00 UTC), 4),
+        ] {
+            let first = QuarterHour::try_from(start).unwrap();
+            let mut intervals: Vec<_> = (-4..minimum + 4)
+                .map(|n| NegativpreisInterval {
+                    start: first + n,
+                    feed_in_kwh: dec!(5),
+                    spot_price: Price::ct_per_kwh(if (0..minimum).contains(&n) {
+                        dec!(-1)
+                    } else {
+                        dec!(1)
+                    }),
+                })
+                .collect();
+            let result = derive_negativpreis(&intervals, regime).unwrap();
+            let last_negative_hour = intervals.len() - 8;
+            for iv in &mut intervals[last_negative_hour..last_negative_hour + 4] {
+                iv.spot_price = Price::ZERO;
+            }
+            assert_eq!(
+                derive_negativpreis(&intervals, regime).unwrap(),
+                NegativpreisResult::default(),
+                "{start}"
+            );
+            assert_eq!(result.negative_quarter_hours, minimum as u64, "{start}");
+            assert_eq!(
+                result.kwh_during_negative,
+                Decimal::from(minimum) * dec!(5),
+                "{start}"
+            );
+        }
+    }
+
+    #[test]
+    fn separate_runs_in_one_series_use_their_own_delivery_years() {
+        let start = QuarterHour::try_from(datetime!(2025-12-31 20:00 UTC)).unwrap();
+        let intervals: Vec<_> = (-4..20)
+            .map(|n| NegativpreisInterval {
+                start: start + n,
+                feed_in_kwh: dec!(5),
+                spot_price: Price::ct_per_kwh(if n < 0 || (8..12).contains(&n) {
+                    dec!(1)
+                } else {
+                    dec!(-1)
+                }),
+            })
+            .collect();
+        let result =
+            derive_negativpreis(&intervals, NegativpreisRegime::Eeg2023Gestaffelt).unwrap();
+        assert_eq!(result.negative_quarter_hours, 8);
+        assert_eq!(result.kwh_during_negative, dec!(40));
     }
 
     #[test]
@@ -493,23 +685,143 @@ mod tests {
         let short: Vec<_> = (0..8).map(|n| qh(n, "5", true)).collect();
         assert_eq!(
             derive_negativpreis(&short, NegativpreisRegime::Eeg2021),
-            NegativpreisResult::default()
+            Err(OverlayError::OpenRun(short[0].start))
         );
         let long: Vec<_> = (0..16).map(|n| qh(n, "5", true)).collect();
         assert_eq!(
-            derive_negativpreis(&long, NegativpreisRegime::Eeg2021).kwh_during_negative,
+            derive_negativpreis(&long, NegativpreisRegime::Eeg2021)
+                .unwrap()
+                .kwh_during_negative,
             dec!(80)
         );
     }
 
     #[test]
-    fn a_gap_breaks_the_consecutive_run() {
-        let mut ivs: Vec<_> = (0..15).map(|n| qh(n, "5", true)).collect();
-        ivs.push(qh(15, "5", false));
-        ivs.push(qh(16, "5", true));
+    fn settling_each_side_of_new_year_counts_only_its_metered_quarters() {
+        let january = QuarterHour::try_from(datetime!(2025-12-31 23:00 UTC)).unwrap();
+        let regime = NegativpreisRegime::Eeg2023Gestaffelt;
+        for (negative_start, expected_quarters) in [(-8, 12), (-4, 0)] {
+            let intervals: Vec<_> = (-12..8)
+                .map(|i| NegativpreisInterval {
+                    start: january + i,
+                    spot_price: Price::ct_per_kwh(if (negative_start..4).contains(&i) {
+                        dec!(-1)
+                    } else {
+                        dec!(0)
+                    }),
+                    feed_in_kwh: if i < 0 { dec!(2) } else { dec!(3) },
+                })
+                .collect();
+            let price_at = |at| {
+                intervals
+                    .iter()
+                    .find(|iv| iv.start == at)
+                    .map(|iv| iv.spot_price)
+            };
+            let whole = derive_negativpreis(&intervals, regime).unwrap();
+            let december =
+                derive_negativpreis_with_context(&intervals[..12], regime, price_at).unwrap();
+            let january =
+                derive_negativpreis_with_context(&intervals[12..], regime, price_at).unwrap();
+            assert_eq!(whole.negative_quarter_hours, expected_quarters);
+            assert_eq!(
+                december.negative_quarter_hours + january.negative_quarter_hours,
+                expected_quarters
+            );
+            assert_eq!(
+                december.kwh_during_negative + january.kwh_during_negative,
+                whole.kwh_during_negative
+            );
+            if expected_quarters > 0 {
+                assert_eq!(
+                    (
+                        december.negative_quarter_hours,
+                        december.kwh_during_negative
+                    ),
+                    (8, dec!(16))
+                );
+                assert_eq!(
+                    (january.negative_quarter_hours, january.kwh_during_negative),
+                    (4, dec!(12))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn incomplete_clock_hours_cannot_produce_a_total() {
+        let intervals: Vec<_> = (0..12).map(|n| qh(n, "5", true)).collect();
+        let regime = NegativpreisRegime::Eeg2021;
+        for partial in [&intervals[1..9], &intervals[..11]] {
+            assert!(matches!(
+                derive_negativpreis(partial, regime),
+                Err(OverlayError::IncompleteHour(_))
+            ));
+        }
+        let mut gap = intervals;
+        gap.drain(4..8);
+        assert!(matches!(
+            derive_negativpreis(&gap, regime),
+            Err(OverlayError::IncompleteHour(_))
+        ));
+    }
+
+    #[test]
+    fn hourly_means_use_all_four_prices_and_preserve_both_autumn_hours() {
+        let start = QuarterHour::try_from(datetime!(2026-10-25 00:00 UTC)).unwrap();
+        let prices = [
+            dec!(-0.02),
+            dec!(-0.01),
+            dec!(0.01),
+            dec!(0.01),
+            dec!(0.01),
+            dec!(0.02),
+            dec!(-0.01),
+            dec!(-0.03),
+            dec!(-0.03),
+            dec!(0.01),
+            dec!(0.01),
+            dec!(0.01),
+        ];
+        let intervals: Vec<_> = prices
+            .into_iter()
+            .enumerate()
+            .map(|(n, price)| NegativpreisInterval {
+                start: start + i64::try_from(n).unwrap(),
+                feed_in_kwh: Decimal::from(n + 1),
+                spot_price: Price::ct_per_kwh(price),
+            })
+            .collect();
+        let r = derive_negativpreis(&intervals, NegativpreisRegime::Eeg2023Gestaffelt).unwrap();
         assert_eq!(
-            derive_negativpreis(&ivs, NegativpreisRegime::Eeg2021),
-            NegativpreisResult::default()
+            (r.negative_quarter_hours, r.kwh_during_negative),
+            (8, dec!(36))
+        );
+        let r = derive_negativpreis(&intervals, NegativpreisRegime::Solarspitzen).unwrap();
+        assert_eq!(
+            (r.negative_quarter_hours, r.kwh_during_negative),
+            (5, dec!(27))
+        );
+    }
+
+    #[test]
+    fn unsupported_precision_or_kwh_total_is_an_error() {
+        let mut hour = [
+            qh(0, "1", true),
+            qh(1, "1", true),
+            qh(2, "1", true),
+            qh(3, "1", true),
+        ];
+        hour[0].spot_price = Price::ct_per_kwh(Decimal::MAX);
+        hour[1].spot_price = Price::ct_per_kwh(Decimal::new(1, 28));
+        assert_eq!(
+            derive_negativpreis(&hour, NegativpreisRegime::Eeg2021),
+            Err(OverlayError::OutOfRange(hour[0].start))
+        );
+        hour[2].feed_in_kwh = Decimal::MAX;
+        assert_eq!(
+            derive_negativpreis(&hour, NegativpreisRegime::Solarspitzen),
+            Err(OverlayError::OutOfRange(hour[3].start))
         );
     }
 
@@ -517,7 +829,9 @@ mod tests {
     fn negative_feed_in_is_floored() {
         let ivs = [qh(0, "-3", true)];
         assert_eq!(
-            derive_negativpreis(&ivs, NegativpreisRegime::Solarspitzen).kwh_during_negative,
+            derive_negativpreis(&ivs, NegativpreisRegime::Solarspitzen)
+                .unwrap()
+                .kwh_during_negative,
             dec!(0)
         );
     }
@@ -573,7 +887,7 @@ mod tests {
         for r in [
             NegativpreisRegime::Eeg2017,
             NegativpreisRegime::Eeg2021,
-            NegativpreisRegime::Eeg2023Gestaffelt { stunden: 3 },
+            NegativpreisRegime::Eeg2023Gestaffelt,
         ] {
             assert!(
                 r.ist_befreit(
@@ -629,16 +943,34 @@ mod tests {
         let ab = Some(date!(2027 - 01 - 01));
         let genehmigt = Some(date!(2026 - 06 - 01));
         assert_eq!(
-            NegativpreisRegime::fuer_periode_bei(ibn, ab, Some(date!(2026 - 12 - 01)), genehmigt),
+            NegativpreisRegime::fuer_periode_bei(
+                ibn,
+                None,
+                ab,
+                Some(date!(2026 - 12 - 01)),
+                genehmigt
+            ),
             NegativpreisRegime::Eeg2017,
             "before the effective date the old regime still governs"
         );
         assert_eq!(
-            NegativpreisRegime::fuer_periode_bei(ibn, ab, Some(date!(2027 - 01 - 01)), genehmigt),
+            NegativpreisRegime::fuer_periode_bei(
+                ibn,
+                None,
+                ab,
+                Some(date!(2027 - 01 - 01)),
+                genehmigt
+            ),
             NegativpreisRegime::Solarspitzen
         );
         assert_eq!(
-            NegativpreisRegime::fuer_periode_bei(ibn, None, Some(date!(2030 - 01 - 01)), genehmigt),
+            NegativpreisRegime::fuer_periode_bei(
+                ibn,
+                None,
+                None,
+                Some(date!(2030 - 01 - 01)),
+                genehmigt
+            ),
             NegativpreisRegime::Eeg2017,
             "without a declaration the vintage governs for the whole Förderdauer"
         );
@@ -651,18 +983,18 @@ mod tests {
         let ibn = date!(2019 - 06 - 01);
         let ab = Some(date!(2027 - 01 - 01));
         assert_eq!(
-            NegativpreisRegime::fuer_periode(ibn, ab, Some(date!(2027 - 06 - 01))),
+            NegativpreisRegime::fuer_periode(ibn, None, ab, Some(date!(2027 - 06 - 01))),
             NegativpreisRegime::Eeg2017
         );
         assert_eq!(
-            NegativpreisRegime::fuer_periode_bei(ibn, ab, Some(date!(2027 - 06 - 01)), None),
+            NegativpreisRegime::fuer_periode_bei(ibn, None, ab, Some(date!(2027 - 06 - 01)), None),
             NegativpreisRegime::Eeg2017
         );
     }
 
     #[test]
     fn sect51a_extension_predates_solarspitzen_only_for_auction_plants() {
-        let staffel = NegativpreisRegime::Eeg2023Gestaffelt { stunden: 3 };
+        let staffel = NegativpreisRegime::Eeg2023Gestaffelt;
         assert!(staffel.verlaengerungsanspruch(true));
         assert!(!staffel.verlaengerungsanspruch(false));
         assert!(NegativpreisRegime::Solarspitzen.verlaengerungsanspruch(false));

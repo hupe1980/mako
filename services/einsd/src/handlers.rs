@@ -49,25 +49,7 @@ fn anlage_not_found(tr_id: &str) -> axum::response::Response {
 
 // ── edmd auto-fetch helper ────────────────────────────────────────────────────
 
-/// Fetch the month's **Einspeisemenge** from `edmd` for a MaLo.
-///
-/// Calls `GET {edmd_url}/api/v1/energy/{malo_id}?direction=EINSPEISUNG` over the
-/// billing month in German local time and sums the projected intervals.
-///
-/// # Why not `/billing-period`
-///
-/// `GET /api/v1/billing-period/{malo_id}` answers `arbeitsmenge_kwh`, which is
-/// the **Bezug** — the grid draw, projected onto the consumption registers
-/// (edmd's `domain::register`). An Erzeugungs-MaLo reports only `1-0:2.8.x`, so
-/// that projection is empty over it and the field reads **0 kWh** rather than
-/// absent: a settlement on it pays nothing, and a dry-run counts the plant as
-/// „has data" because `Some(0)` is not `None`.
-///
-/// The direction has to be stated, and only `/energy` lets it be.
-///
-/// Returns `None` when `edmd_url` is not configured, the read fails, or the MaLo
-/// reports no feed-in intervals at all — a plant with no metered feed-in is not a
-/// plant that fed in nothing.
+/// Sum the Einspeisung registers over the Berlin billing month. Missing or invalid readings leave the quantity unknown.
 pub async fn fetch_einspeisemenge_from_edmd(
     cfg: &EinsdConfig,
     client: &reqwest::Client,
@@ -75,33 +57,13 @@ pub async fn fetch_einspeisemenge_from_edmd(
     year: i16,
     month: i16,
 ) -> Option<Decimal> {
-    let edmd = cfg.edmd(client.clone())?;
-    // The billing month in German local time — the same window the §51 overlay
-    // uses. Taking it from midnight UTC shifts the boundary by an hour (two at
-    // DST), moving an hour of feed-in into the neighbouring month.
     let (from, to) = billing_month_range(year, month)?;
-    use time::format_description::well_known::Rfc3339;
-    let (Ok(from_s), Ok(to_s)) = (from.format(&Rfc3339), to.format(&Rfc3339)) else {
-        return None;
-    };
-    let path = format!("/api/v1/energy/{malo_id}");
-    let request = edmd.get(&path).query(&[
-        ("from", from_s),
-        ("to", to_s),
-        ("direction", "EINSPEISUNG".to_owned()),
-    ]);
-    let feed = match edmd.json::<FeedInResponse>(request).await {
-        Ok(Some(feed)) => feed,
-        Ok(None) => return None,
-        Err(e) => {
-            tracing::warn!(
-                malo_id, year, month, error = %e,
-                "einsd: edmd Einspeisemenge could not be read — settling on the \
-                 caller-supplied quantity only"
-            );
-            return None;
-        }
-    };
+    let feed = read_feed_in(cfg, client, malo_id, from, to)
+        .await
+        .inspect_err(|error| {
+            tracing::warn!(malo_id, %error, "Cannot read metered feed-in");
+        })
+        .ok()?;
     if feed.intervals.is_empty() {
         return None;
     }
@@ -110,29 +72,90 @@ pub async fn fetch_einspeisemenge_from_edmd(
         Err(iv) => {
             tracing::error!(
                 malo_id, year, month, start = %iv.start, kwh = %iv.kwh,
-                "einsd: edmd returned an Einspeisung interval whose kWh value does not \
-                 parse — the month's quantity is refused rather than settled short"
+                "Cannot sum monthly feed-in at this interval"
             );
             None
         }
     }
 }
 
-/// Sum the month's feed-in intervals, or name the first one that does not parse.
-///
-/// The metered feed-in is the quantity the whole EEG settlement is computed on.
-/// An interval that does not parse is a corrupt reading, not a zero: summing
-/// what parsed and dropping the rest understates the month, the result is
-/// indistinguishable from a genuinely smaller one, and the plant is underpaid
-/// with nothing on the receipt to show it. So the whole sum refuses.
-///
-/// The refusal reaches both callers as `None`, which each already handles:
-/// `settle_plant` leaves `einspeisemenge_kwh` unset and the engine answers
-/// `NoData`, and the bulk dry-run counts the plant under `skipped_no_data`.
+async fn read_feed_in(
+    cfg: &EinsdConfig,
+    client: &reqwest::Client,
+    malo_id: &str,
+    from: OffsetDateTime,
+    to: OffsetDateTime,
+) -> anyhow::Result<FeedInResponse> {
+    use time::format_description::well_known::Rfc3339;
+    let edmd = cfg
+        .edmd(client.clone())
+        .ok_or_else(|| anyhow::anyhow!("edmd_url is missing"))?;
+    let request = edmd.get(&format!("/api/v1/energy/{malo_id}")).query(&[
+        ("from", from.format(&Rfc3339)?),
+        ("to", to.format(&Rfc3339)?),
+        ("direction", "EINSPEISUNG".to_owned()),
+    ]);
+    edmd.json(request)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("No feed-in series for the period"))
+}
+
+/// Metered total and kWh at spot ≤ 2 ct/kWh, reconciled over the Berlin month.
+#[must_use = "Incomplete evidence prevents settlement"]
+pub(crate) async fn biogas_feed_in(
+    cfg: &EinsdConfig,
+    client: &reqwest::Client,
+    pool: &PgPool,
+    malo_id: &str,
+    year: i16,
+    month: i16,
+) -> anyhow::Result<(Decimal, Decimal)> {
+    let (from, to) =
+        billing_month_range(year, month).ok_or_else(|| anyhow::anyhow!("Invalid billing month"))?;
+    let feed = read_feed_in(cfg, client, malo_id, from, to).await?;
+    anyhow::ensure!(
+        feed.billable_pct == Some(100.0),
+        "Incomplete billable feed-in"
+    );
+    anyhow::ensure!(feed.coverage_pct >= 100.0, "Incomplete metering coverage");
+    let prices = crate::pg::fetch_spot_prices(pool, from, to).await?;
+    let intervals = negativpreis_intervalle(&feed.intervals, &prices)?;
+    // The join requires an aligned, unique reading and an in-window price per slot.
+    anyhow::ensure!(
+        i64::try_from(intervals.len())? == (to - from).whole_minutes() / 15,
+        "Incomplete quarter-hour coverage"
+    );
+    let mut total = Decimal::ZERO;
+    let mut low = Decimal::ZERO;
+    for (interval, reading) in intervals.iter().zip(&feed.intervals) {
+        use time::format_description::well_known::Rfc3339;
+        let end = reading
+            .end
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("Missing feed-in interval end"))?;
+        anyhow::ensure!(
+            OffsetDateTime::parse(end, &Rfc3339)? == OffsetDateTime::from(interval.start.next()),
+            "Feed-in interval must span one quarter-hour"
+        );
+        anyhow::ensure!(interval.feed_in_kwh >= Decimal::ZERO, "Negative feed-in");
+        total = total
+            .checked_add(interval.feed_in_kwh)
+            .ok_or_else(|| anyhow::anyhow!("Metered feed-in overflow"))?;
+        if interval.spot_price <= eeg_billing::negativpreis::BIOGAS_ZERO_AW_LIMIT {
+            low = low
+                .checked_add(interval.feed_in_kwh)
+                .ok_or_else(|| anyhow::anyhow!("Low-price feed-in overflow"))?;
+        }
+    }
+    Ok((total, low))
+}
+
+/// Refuse the full month when a reading or its cumulative total cannot be represented.
 fn summe_einspeisung(intervals: &[FeedInInterval]) -> Result<Decimal, &FeedInInterval> {
     let mut summe = Decimal::ZERO;
     for iv in intervals {
-        summe += iv.kwh.parse::<Decimal>().map_err(|_| iv)?;
+        let kwh = iv.kwh.parse::<Decimal>().map_err(|_| iv)?;
+        summe = summe.checked_add(kwh).ok_or(iv)?;
     }
     Ok(summe)
 }
@@ -140,15 +163,7 @@ fn summe_einspeisung(intervals: &[FeedInInterval]) -> Result<Decimal, &FeedInInt
 #[derive(serde::Deserialize)]
 struct FeedInResponse {
     coverage_pct: f64,
-    /// Share of the Einspeisung series that is billable at all, by duration.
-    ///
-    /// `Option`, and that is the fix: edmd documented this field and did not
-    /// emit it, so `serde` failed the whole response on a missing key, the
-    /// `Ok(Some(_))` arm never matched, and **every** § 51 auto-derivation
-    /// answered `Negativpreis::Unbekannt` — silently, because a failed
-    /// derivation and an inapplicable one looked identical from here. `None`
-    /// now means "the point reports no Einspeisung register", which is a
-    /// different fact from 0 %.
+    /// Billable share by duration. Absent when the MaLo has no feed-in register.
     billable_pct: Option<f64>,
     intervals: Vec<FeedInInterval>,
 }
@@ -156,17 +171,11 @@ struct FeedInResponse {
 #[derive(Debug, serde::Deserialize)]
 struct FeedInInterval {
     start: String,
+    end: Option<String>,
     kwh: String,
 }
 
-/// The billing month as a half-open instant range in **German local time**.
-///
-/// The §51 overlay matches feed-in quarter-hours against day-ahead prices by
-/// their start instant, and both series are published for the German market
-/// time (CET/CEST). Taking the month from midnight *UTC* shifted the window by
-/// an hour — two at DST — so the first hour of the month was read from the
-/// previous month's prices and the last hour was dropped. On a negative-price
-/// night that is a whole hour of feed-in either paid or not paid in error.
+/// Half-open interval from one Berlin month boundary to the next, including clock changes.
 pub fn billing_month_range(year: i16, month: i16) -> Option<(OffsetDateTime, OffsetDateTime)> {
     let start_date = Date::from_calendar_date(
         i32::from(year),
@@ -192,91 +201,29 @@ pub fn billing_month_range(year: i16, month: i16) -> Option<(OffsetDateTime, Off
     ))
 }
 
-/// §51 auto-derivation: fetch ¼h feed-in from edmd, overlay the stored EPEX spot
-/// prices, and derive `(kwh_during_negative_epex, negative_price_quarter_hours)`
-/// via the date-aware `eeg-billing::negativpreis` engine.
-///
-/// Returns [`Negativpreis::Unbekannt`] — leaving the two figures caller-supplied
-/// — when edmd is not configured, there is no feed-in or spot data, or the
-/// metering coverage / quality is below the threshold this gate applies.
-/// Deriving on an incomplete or partly-faulty month would find too few
-/// negative-price kWh and thus *overpay*, so a gap is surfaced (logged) rather
-/// than silently under-reduced.
-///
-/// The threshold is a **billability** rule, not a metering-duty one: § 40a
-/// Abs. 2 EnWG permits settling on a Verbrauchsschätzung „unter angemessener
-/// Berücksichtigung der tatsächlichen Verhältnisse" where the actual figures
-/// cannot be determined, and Satz 3 requires the estimate, its ground and its
-/// factors to be stated „unter ausdrücklichem und optisch besonders
-/// hervorgehobenem Hinweis". A silently interpolated § 51 reduction is exactly
-/// the undisclosed estimate that forbids — so this refuses to derive rather
-/// than estimating without saying so.
-///
-/// A month that genuinely had no qualifying negative quarter-hour returns
-/// [`Negativpreis::Ermittelt`] with zeroes. Collapsing that into "unknown" left
-/// the settlement carrying `None`, which reads downstream as "no data supplied"
-/// — indistinguishable from a failed lookup in the audit trail.
+/// Classify metered feed-in against day-ahead prices for § 51.
+/// Missing evidence yields [`Negativpreis::Unbekannt`]. A measured month with no qualifying intervals yields zero.
 pub async fn derive_negativpreis_from_edmd(
     cfg: &EinsdConfig,
     client: &reqwest::Client,
     pool: &PgPool,
     malo_id: &str,
-    inbetriebnahme: time::Date,
+    regime: eeg_billing::NegativpreisRegime,
     year: i16,
     month: i16,
 ) -> Negativpreis {
-    use time::format_description::well_known::Rfc3339;
-
-    let Some(edmd) = cfg.edmd(client.clone()) else {
-        return Negativpreis::Unbekannt;
-    };
-    let regime = eeg_billing::NegativpreisRegime::fuer_inbetriebnahme(inbetriebnahme);
     let Some((range_from, range_to)) = billing_month_range(year, month) else {
         return Negativpreis::Unbekannt;
     };
-
-    let (Ok(from_s), Ok(to_s)) = (range_from.format(&Rfc3339), range_to.format(&Rfc3339)) else {
-        return Negativpreis::Unbekannt;
-    };
-    // edmd's canonical projected series: the Einspeisung registers only, through
-    // `domain::register`, with `billable_pct` measured over the direction's whole
-    // series before the projection filtered the non-billable readings out.
-    let path = format!("/api/v1/energy/{malo_id}");
-    let request = edmd.get(&path).query(&[
-        ("from", from_s),
-        ("to", to_s),
-        ("direction", "EINSPEISUNG".to_owned()),
-    ]);
-    let feed = match edmd.json::<FeedInResponse>(request).await {
-        Ok(Some(feed)) => feed,
-        // A read that failed is not "no negative-price hours". Answering
-        // `Unbekannt` is right either way, but it has to be visible: this gate
-        // decides whether a § 51 EEG reduction is applied at all, and it spent
-        // its whole life silently failing on a response field edmd documented
-        // and never emitted (`billable_pct`).
-        Ok(None) => {
-            tracing::warn!(
-                malo_id,
-                "§51 auto-derivation skipped — edmd holds no Einspeisung series for the period"
-            );
-            return Negativpreis::Unbekannt;
-        }
-        Err(e) => {
-            tracing::warn!(
-                malo_id, error = %e,
-                "§51 auto-derivation skipped — edmd's energy series could not be read"
-            );
+    let feed = match read_feed_in(cfg, client, malo_id, range_from, range_to).await {
+        Ok(feed) => feed,
+        Err(error) => {
+            tracing::warn!(malo_id, %error, "Cannot read feed-in for § 51");
             return Negativpreis::Unbekannt;
         }
     };
 
-    // § 40a Abs. 2 EnWG gate: auto-derive only on near-complete, fully-billable
-    // data. Below it the figures would be an undisclosed estimate, which
-    // Satz 3 does not permit — the caller supplies them, or Ersatzwerte are
-    // backfilled and the estimate is stated as one.
-    // `billable_pct` is absent when the MaLo reports no Einspeisung register at
-    // all — which is not "0 % billable", it is nothing to judge, and it must not
-    // pass a gate that exists to refuse incomplete data.
+    // § 40a Abs. 2 EnWG requires estimates to be identified. Only billable readings enter the overlay.
     let billable_pct = feed.billable_pct.unwrap_or(0.0);
     if feed.coverage_pct < 95.0 || billable_pct < 100.0 {
         tracing::warn!(
@@ -289,16 +236,18 @@ pub async fn derive_negativpreis_from_edmd(
         return Negativpreis::Unbekannt;
     }
 
-    let spot = match crate::pg::fetch_spot_prices(pool, range_from, range_to).await {
-        Ok(spot) => spot,
-        Err(e) => {
-            tracing::warn!(
-                malo_id, year, month, error = %e,
-                "§51 auto-derivation skipped — the EPEX spot store could not be read"
-            );
-            return Negativpreis::Unbekannt;
-        }
-    };
+    let padding = adjacent_price_window(regime, range_from);
+    let spot =
+        match crate::pg::fetch_spot_prices(pool, range_from - padding, range_to + padding).await {
+            Ok(spot) => spot,
+            Err(e) => {
+                tracing::warn!(
+                    malo_id, year, month, error = %e,
+                    "§51 auto-derivation skipped — the EPEX spot store could not be read"
+                );
+                return Negativpreis::Unbekannt;
+            }
+        };
     if spot.is_empty() {
         // Without prices no quarter-hour can be negative, so the plant is paid
         // in full for a month §51 may well have excluded. That is an operator
@@ -312,64 +261,110 @@ pub async fn derive_negativpreis_from_edmd(
         );
         return Negativpreis::Unbekannt;
     }
-    let negative_starts: std::collections::HashSet<OffsetDateTime> = spot
-        .iter()
-        .filter(|(_, p)| p.is_sign_negative())
-        .map(|(t, _)| *t)
-        .collect();
-
-    let mut intervals = match negativpreis_intervalle(&feed.intervals, &negative_starts) {
-        Ok(intervals) => intervals,
-        Err(iv) => {
-            tracing::error!(
-                malo_id, year, month, start = %iv.start, kwh = %iv.kwh,
-                "§51 auto-derivation skipped — edmd returned an interval that does not \
-                 parse; deriving on the rest would drop it from a qualifying run and \
-                 silently leave the § 51 reduction unapplied"
-            );
-            return Negativpreis::Unbekannt;
+    match monthly_price_overlay(&feed.intervals, spot, regime, range_from, range_to) {
+        Ok(r) => Negativpreis::Ermittelt {
+            kwh: r.kwh_during_negative,
+            quarter_hours: r.negative_quarter_hours,
+        },
+        Err(error) => {
+            tracing::warn!(malo_id, year, month, %error, "Cannot classify EEG spot prices");
+            Negativpreis::Unbekannt
         }
-    };
-    // The run detector needs ascending order to recognise a consecutive run;
-    // edmd sorts its series, but a §51 threshold that silently stops applying
-    // because an upstream sort changed is not a failure mode worth keeping.
-    intervals.sort_unstable_by_key(|iv| iv.start);
-
-    let r = eeg_billing::derive_negativpreis(&intervals, regime);
-    Negativpreis::Ermittelt {
-        kwh: r.kwh_during_negative,
-        quarter_hours: r.negative_quarter_hours,
     }
 }
 
-/// Lift the feed-in intervals into the §51 overlay, or name the first one that
-/// does not parse.
-///
-/// A dropped interval is invisible to the run detector: the intervals that
-/// remain still look consecutive, so a malformed one in the middle of a
-/// qualifying run breaks it and the §51 reduction silently stops applying — the
-/// plant is then paid in full for a month §51 excluded. The derivation refuses
-/// instead, which leaves the two figures caller-supplied and records why, the
-/// same disposition every other gap in this gate takes.
-fn negativpreis_intervalle<'a>(
-    intervals: &'a [FeedInInterval],
-    negative_starts: &std::collections::HashSet<OffsetDateTime>,
-) -> Result<Vec<eeg_billing::NegativpreisInterval>, &'a FeedInInterval> {
+/// A run includes at least one billed hour. At New Year the preceding hour may have a higher minimum.
+fn adjacent_price_window(
+    regime: eeg_billing::NegativpreisRegime,
+    from: OffsetDateTime,
+) -> time::Duration {
+    let year = mako_fristen::berlin_date(from - time::Duration::HOUR).year();
+    let quarters = regime
+        .minimum_run_quarters(year)
+        .unwrap_or(0)
+        .saturating_sub(4);
+    time::Duration::minutes(15 * i64::try_from(quarters).expect("EEG thresholds fit in i64"))
+}
+
+fn monthly_price_overlay(
+    feed: &[FeedInInterval],
+    spot: Vec<(OffsetDateTime, Decimal)>,
+    regime: eeg_billing::NegativpreisRegime,
+    from: OffsetDateTime,
+    to: OffsetDateTime,
+) -> anyhow::Result<eeg_billing::NegativpreisResult> {
+    use eeg_billing::negativpreis::Price;
+    let (billed, adjacent): (Vec<_>, Vec<_>) = spot
+        .into_iter()
+        .partition(|(at, _)| (from..to).contains(at));
+    let mut intervals = negativpreis_intervalle(feed, &billed)?;
+    intervals.sort_unstable_by_key(|iv| iv.start);
+    if !matches!(
+        regime,
+        eeg_billing::NegativpreisRegime::Keine | eeg_billing::NegativpreisRegime::Solarspitzen
+    ) {
+        anyhow::ensure!(
+            intervals.first().map(|iv| iv.start.unix_seconds()) == Some(from.unix_timestamp())
+                && intervals.last().map(|iv| iv.start.next().unix_seconds())
+                    == Some(to.unix_timestamp()),
+            "Incomplete feed-in at the billing month boundary"
+        );
+    }
+
+    let mut prices = std::collections::HashMap::with_capacity(adjacent.len());
+    for (at, price) in adjacent {
+        prices
+            .entry(at)
+            .and_modify(|value| *value = None)
+            .or_insert(Some(Price::ct_per_kwh(price)));
+    }
+    Ok(eeg_billing::derive_negativpreis_with_context(
+        &intervals,
+        regime,
+        |at| prices.get(&OffsetDateTime::from(at)).copied().flatten(),
+    )?)
+}
+
+/// Join billable feed-in to one spot price per delivery instant.
+fn negativpreis_intervalle(
+    intervals: &[FeedInInterval],
+    spot: &[(OffsetDateTime, Decimal)],
+) -> anyhow::Result<Vec<eeg_billing::NegativpreisInterval>> {
+    use eeg_billing::negativpreis::Price;
+    use std::collections::HashMap;
     use time::format_description::well_known::Rfc3339;
+
+    anyhow::ensure!(!intervals.is_empty(), "No feed-in intervals");
+    let mut prices = HashMap::with_capacity(spot.len());
+    for &(start, price) in spot {
+        anyhow::ensure!(
+            prices
+                .insert(start, Some(Price::ct_per_kwh(price)))
+                .is_none(),
+            "Overlapping spot prices at {start}"
+        );
+    }
 
     intervals
         .iter()
         .map(|iv| {
-            let (Ok(start), Ok(feed_in_kwh)) = (
-                OffsetDateTime::parse(&iv.start, &Rfc3339),
-                iv.kwh.parse::<Decimal>(),
-            ) else {
-                return Err(iv);
-            };
+            let start = OffsetDateTime::parse(&iv.start, &Rfc3339)
+                .map_err(|e| anyhow::anyhow!("Invalid feed-in start {}: {e}", iv.start))?;
+            let quarter = eeg_billing::negativpreis::QuarterHour::try_from(start)
+                .map_err(|e| anyhow::anyhow!("Invalid feed-in quarter at {start}: {e}"))?;
+            let feed_in_kwh = iv
+                .kwh
+                .parse::<Decimal>()
+                .map_err(|e| anyhow::anyhow!("Invalid feed-in kWh at {start}: {e}"))?;
+            let spot_price = prices
+                .get_mut(&start)
+                .ok_or_else(|| anyhow::anyhow!("Missing spot price at {start}"))?
+                .take()
+                .ok_or_else(|| anyhow::anyhow!("Duplicate feed-in at {start}"))?;
             Ok(eeg_billing::NegativpreisInterval {
-                start,
+                start: quarter,
                 feed_in_kwh,
-                price_negative: negative_starts.contains(&start),
+                spot_price,
             })
         })
         .collect()
@@ -3700,12 +3695,12 @@ fn pflichtverstoss_write_error(
 mod edmd_interval_tests {
     use super::{FeedInInterval, negativpreis_intervalle, summe_einspeisung};
     use rust_decimal::dec;
-    use std::collections::HashSet;
-    use time::OffsetDateTime;
+    use time::macros::datetime;
 
     fn iv(start: &str, kwh: &str) -> FeedInInterval {
         FeedInInterval {
             start: start.to_owned(),
+            end: None,
             kwh: kwh.to_owned(),
         }
     }
@@ -3725,7 +3720,21 @@ mod edmd_interval_tests {
         assert_eq!(err.kwh, "n/a");
     }
 
-    /// A clean series sums exactly.
+    #[test]
+    fn an_unrepresentable_monthly_total_refuses_the_reading() {
+        let intervals = [
+            iv(
+                "2026-06-01T00:00:00Z",
+                &rust_decimal::Decimal::MAX.to_string(),
+            ),
+            iv("2026-06-01T00:15:00Z", "1"),
+        ];
+        assert_eq!(
+            summe_einspeisung(&intervals).unwrap_err().start,
+            intervals[1].start
+        );
+    }
+
     #[test]
     fn a_clean_series_sums_to_the_month() {
         let intervals = [
@@ -3735,39 +3744,125 @@ mod edmd_interval_tests {
         assert_eq!(summe_einspeisung(&intervals).ok(), Some(dec!(200.0)));
     }
 
-    /// §51 keys on consecutive runs of negative-price quarter-hours. A dropped
-    /// interval is invisible to the run detector — the intervals that remain
-    /// still look consecutive — so the reduction silently stops applying and the
-    /// plant is paid in full for a month §51 excluded. The overlay refuses.
     #[test]
-    fn an_unparseable_interval_refuses_the_negativpreis_overlay() {
-        for intervals in [
-            [
-                iv("2026-06-01T00:00:00Z", "10"),
-                iv("2026-06-01T00:15:00Z", "kaputt"),
-            ],
-            [iv("2026-06-01T00:00:00Z", "10"), iv("nicht-rfc3339", "10")],
+    fn monthly_settlement_needs_only_prices_that_decide_its_edges() {
+        use eeg_billing::NegativpreisRegime as Regime;
+        use time::{Duration, format_description::well_known::Rfc3339};
+        let (from, to) = super::billing_month_range(2026, 3).unwrap();
+        let regime = Regime::Eeg2023Gestaffelt;
+        assert_eq!(super::adjacent_price_window(regime, from), Duration::HOUR);
+        let (january, _) = super::billing_month_range(2026, 1).unwrap();
+        assert_eq!(
+            super::adjacent_price_window(regime, january),
+            Duration::hours(2)
+        );
+        let mut feed = Vec::new();
+        let mut prices = Vec::new();
+        let mut t = from - Duration::HOUR;
+        while t < to + Duration::HOUR {
+            let in_month = (from..to).contains(&t);
+            if in_month {
+                feed.push(iv(&t.format(&Rfc3339).unwrap(), "2.5"));
+            }
+            // The preceding hour closes the first run; the following one qualifies the last.
+            let negative = (from..from + Duration::HOUR).contains(&t) || t >= to - Duration::HOUR;
+            prices.push((t, if negative { dec!(-1) } else { dec!(1) }));
+            t += Duration::minutes(15);
+        }
+        let calculate = |p| super::monthly_price_overlay(&feed, p, regime, from, to);
+        let expected = calculate(prices.clone()).unwrap();
+        assert_eq!(
+            (
+                expected.negative_quarter_hours,
+                expected.kwh_during_negative
+            ),
+            (4, dec!(10))
+        );
+        prices.push((to + Duration::HOUR, dec!(0)));
+        prices.push((to + Duration::HOUR, dec!(-1)));
+        assert_eq!(calculate(prices.clone()).unwrap(), expected);
+        prices.push((to, dec!(-1)));
+        assert!(calculate(prices.clone()).is_err());
+        prices.retain(|(at, _)| *at != to);
+        assert!(calculate(prices).is_err());
+    }
+
+    #[test]
+    fn ambiguous_or_missing_spot_evidence_cannot_produce_a_total() {
+        let start = datetime!(2026-06-01 00:00 UTC);
+        let price = (start, dec!(-1));
+        let reading = || iv("2026-06-01T00:00:00Z", "10");
+        for (readings, prices, reason) in [
+            (vec![], vec![price], "No feed-in"),
+            (vec![reading()], vec![], "Missing spot price"),
+            (
+                vec![reading()],
+                vec![price, price],
+                "Overlapping spot prices",
+            ),
+            (
+                vec![reading()],
+                vec![price, (start, dec!(1))],
+                "Overlapping spot prices",
+            ),
+            (vec![reading(), reading()], vec![price], "Duplicate feed-in"),
+            (
+                vec![iv("invalid", "10")],
+                vec![price],
+                "Invalid feed-in start",
+            ),
+            (
+                vec![iv("2026-06-01T00:01:00Z", "10")],
+                vec![price],
+                "Invalid feed-in quarter",
+            ),
+            (
+                vec![iv("2026-06-01T00:00:00Z", "bad")],
+                vec![price],
+                "Invalid feed-in kWh",
+            ),
         ] {
-            let err = negativpreis_intervalle(&intervals, &HashSet::new())
-                .expect_err("a corrupt interval must refuse the derivation");
-            assert_eq!(err.start, intervals[1].start);
+            let error = negativpreis_intervalle(&readings, &prices).unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
         }
     }
 
-    /// A clean series carries the negative-price flag through per interval.
     #[test]
-    fn a_clean_series_is_lifted_with_its_price_flags() {
-        use time::format_description::well_known::Rfc3339;
-        let negativ_start = "2026-06-01T00:15:00Z";
-        let negativ: HashSet<OffsetDateTime> =
-            [OffsetDateTime::parse(negativ_start, &Rfc3339).unwrap()]
-                .into_iter()
-                .collect();
-        let intervals = [iv("2026-06-01T00:00:00Z", "10"), iv(negativ_start, "12.5")];
-        let lifted = negativpreis_intervalle(&intervals, &negativ).expect("a clean series lifts");
-        assert_eq!(lifted.len(), 2);
-        assert!(!lifted[0].price_negative);
-        assert_eq!(lifted[1].feed_in_kwh, dec!(12.5));
-        assert!(lifted[1].price_negative);
+    fn feed_in_retains_the_exact_price_at_the_same_instant() {
+        let prices = [
+            (datetime!(2026-06-01 00:30 UTC), dec!(-0.012345)),
+            (datetime!(2026-06-01 00:00 UTC), dec!(0)),
+            (datetime!(2026-06-01 00:15 UTC), dec!(0.000001)),
+        ];
+        let feed = [
+            iv("2026-06-01T02:00:00+02:00", "10"),
+            iv("2026-06-01T00:15:00Z", "11"),
+            iv("2026-06-01T00:30:00Z", "12.5"),
+        ];
+        let nonnegative = negativpreis_intervalle(&feed[..2], &prices).unwrap();
+        assert_eq!(
+            eeg_billing::derive_negativpreis(
+                &nonnegative,
+                eeg_billing::NegativpreisRegime::Solarspitzen
+            ),
+            Ok(eeg_billing::NegativpreisResult::default())
+        );
+        let missing = negativpreis_intervalle(&feed, &prices[1..]).unwrap_err();
+        assert!(missing.to_string().contains("Missing spot price"));
+        let lifted = negativpreis_intervalle(&feed, &prices).unwrap();
+        let actual: Vec<_> = lifted
+            .iter()
+            .map(|iv| iv.spot_price.as_ct_per_kwh())
+            .collect();
+        assert_eq!(actual, [dec!(0), dec!(0.000001), dec!(-0.012345)]);
+        let result = eeg_billing::derive_negativpreis(
+            &lifted,
+            eeg_billing::NegativpreisRegime::Solarspitzen,
+        )
+        .unwrap();
+        assert_eq!(
+            (result.negative_quarter_hours, result.kwh_during_negative),
+            (1, dec!(12.5))
+        );
     }
 }

@@ -535,7 +535,7 @@ pub struct CapacityBlock {
 /// when the plant was commissioned — use `eeg_billing::rates` or `einsd`'s
 /// rate lookup table for historical rates.
 ///
-/// The formula logic (which model is applicable, whether §27 applies, etc.)
+/// The settlement formula
 /// differs by EEG version and commissioning date. Supply `inbetriebnahme` so
 /// the engine can apply the correct version-specific guards automatically.
 #[derive(Debug, Clone, Default)]
@@ -561,6 +561,8 @@ pub struct SettleInput {
     /// - `Auction(meta)` → BNetzA tender award (Ausschreibung: same formula as MarketPremium)
     /// - `Transitional(rule)` → §100 EEG Übergangsregelung
     pub tariff_source: TariffSource,
+    /// Gebotstermin of the awarded round that set the tariff, including during a change of marketing scheme.
+    pub gebotstermin: Option<Date>,
 
     /// Settlement type: initial, correction, or reversal.
     pub settlement_type: SettlementType,
@@ -644,7 +646,7 @@ pub struct SettleInput {
     /// §51a EEG 2023 — quarter-hours during which §51 reduced Vergütung to zero.
     ///
     /// When provided, the engine computes `SettleOutput.verlaengerungsanspruch_qh`:
-    /// Solar PV: `ceil(qh / 2)` · Others: 1:1 factor.
+    /// See [`crate::foerderdauer::verguetungszeitraum_verlaengerung_qh`] for the extension.
     pub negative_price_quarter_hours: Option<u64>,
 
     /// §13a EnWG (Redispatch 2.0) — kWh curtailed by the NB (Einspeisemanagement compensation).
@@ -682,34 +684,18 @@ pub struct SettleInput {
     /// `foerderendedatum` are set.
     pub billing_days_fraction: Option<Decimal>,
 
-    /// §51 EEG — kWh produced during negative EPEX hours (to be excluded).
-    ///
-    /// Under §51 EEG 2023, for plants **≥100 kWp commissioned after 01.01.2016**,
-    /// EEG Vergütung is zero during hours when the hourly EPEX Spot price is
-    /// negative AND the consecutive run of negative hours meets the version-specific
-    /// threshold (§51 EEG 2023: any period; §51 EEG 2017: ≥6h; §51 EEG 2021: ≥4h).
-    ///
-    /// When `inbetriebnahme` and `leistung_kwp` are both set, the engine
-    /// automatically guards this rule based on `eeg_gesetz`.
-    ///
-    /// **Does NOT apply to §51b biogas Ausschreibungsanlagen** — those plants
-    /// use a different rule (AW = 0 when EPEX ≤ 2 ct/kWh).
-    ///
-    /// Default: `None` (rule not applied).
+    /// Metered feed-in at spot prices ≤ 2 ct/kWh for an active § 51b tender.
+    pub sect51b_low_price_kwh: Option<Decimal>,
+    /// Metered feed-in in qualifying § 51 intervals, in kWh. A measured zero is
+    /// distinct from an unknown quantity. Tendered biogas under § 51b uses its own rule.
     pub kwh_during_negative_epex: Option<Decimal>,
 
     // ── Commissioning & Förderdauer ──────────────────────────────────────────
     /// Plant commissioning date (Inbetriebnahmedatum).
     ///
-    /// When set, enables automatic EEG-version-aware rule enforcement:
-    /// - **§51 EEG Negativpreisregel**: threshold and kW exemption depend on EEG version
-    ///   derived from commissioning year (see `eeg_gesetz`).
-    ///   Key boundary: §100 Abs. 1 Satz 4 EEG 2017 exempts plants commissioned **before 01.01.2016**.
-    ///   Plants from 2016-01-01 onwards are subject to §51 EEG 2017 (6h, 500 kW/3 MW).
-    /// - **Audit position labels**: include the commissioning year for traceability.
-    ///
-    /// For multi-block plants (§24 Anlagenerweiterung), the commissioning dates
-    /// live on each `CapacityBlock` instead.
+    /// Commissioning establishes the pre-2016 § 51 exemption. Later cohorts
+    /// also consider the awarded tender round (§ 100 Abs. 1 and 46 EEG 2023).
+    /// Capacity extensions carry their own commissioning date on `CapacityBlock`.
     pub inbetriebnahme: Option<Date>,
 
     /// Type of commissioning event — for audit trail and Förderdauer rules.
@@ -734,7 +720,6 @@ pub struct SettleInput {
     /// Installed peak power in kWp (or kW_el for KWKG).
     ///
     /// Used for:
-    /// - §27 EEG guard (threshold: 100 kWp)
     /// - §51 Abs. 2 kW exemption (aggregated per §24 when `capacity_blocks` is set)
     ///
     /// Ignored when `capacity_blocks` is non-empty.
@@ -773,7 +758,7 @@ pub struct SettleInput {
     /// 2. The primary block uses `SettleInput.verguetungssatz_ct` and
     ///    `SettleInput.inbetriebnahme` / `foerderendedatum`.
     /// 3. Blocks whose `foerderendedatum < billing_date` are expired (EUR 0).
-    /// 4. The §27 Negativpreisregel is applied per-block based on each block's
+    /// 4. The §51 Negativpreisregel is applied per-block based on each block's
     ///    commissioning date and capacity.
     ///
     /// Leave empty for single-block plants (the vast majority).
@@ -786,8 +771,8 @@ pub struct SettleInput {
     /// EEG law version governing this plant — the §52 Pflichtverstoß regime and
     /// the §100 Übergangsbestimmungen.
     ///
-    /// **Not** the source of the §51 rules: those are keyed on the commissioning
-    /// date (see [`SettleInput::negativpreis_regime`]), because the
+    /// **Not** the source of the §51 rules: those use commissioning and the awarded
+    /// tender round (see [`SettleInput::negativpreis_regime`]), because the
     /// Solarspitzengesetz rewrote §51 with effect from 25.02.2025 — inside the
     /// EEG 2023 range.
     ///
@@ -944,40 +929,42 @@ impl SettleInput {
         self.eeg_gesetz
     }
 
-    /// The §51 Negativpreisregel version governing this plant.
+    /// Select the § 51 cohort for the plant and payment period.
     ///
-    /// Derived from `inbetriebnahme`, because the Solarspitzengesetz boundary
-    /// (25.02.2025) falls inside a calendar year and inside the EEG 2023 range.
-    /// When the commissioning date is unknown the plant's law version supplies a
-    /// coarse fallback, and a §100 `Transitional` rule overrides both — a rule
-    /// that pins a plant to a pre-2016 vintage must keep §51 off it.
-    #[must_use]
-    pub fn negativpreis_regime(&self) -> crate::negativpreis::NegativpreisRegime {
-        use crate::negativpreis::NegativpreisRegime as R;
-        // A §100 rule is an explicit statement about which vintage governs, so it
-        // wins over the date on the record.
-        if let crate::scheme::TariffSource::Transitional(rule) = &self.tariff_source
-            && let Some(implied) = rule.implied_eeg_gesetz()
+    /// # Errors
+    /// An awarded tariff needs its bid date and physical commissioning date.
+    #[must_use = "A missing tender date prevents settlement"]
+    pub fn negativpreis_regime(
+        &self,
+    ) -> Result<crate::negativpreis::NegativpreisRegime, crate::negativpreis::MissingTenderDate>
+    {
+        use crate::negativpreis::{MissingTenderDate, NegativpreisRegime as R};
+        if self.tariff_source.is_auction() && self.gebotstermin.is_none() {
+            return Err(MissingTenderDate::BidDate);
+        }
+        if self.gebotstermin.is_some() && self.inbetriebnahme.is_none() {
+            return Err(MissingTenderDate::Commissioning);
+        }
+        let implied = match &self.tariff_source {
+            TariffSource::Transitional(rule) => rule.implied_eeg_gesetz(),
+            _ => None,
+        };
+        if let Some(ibn) = self.inbetriebnahme
+            && matches!(implied, None | Some(EegGesetz::Eeg2023))
         {
-            return match implied {
-                EegGesetz::Eeg2017 => R::Eeg2017,
-                EegGesetz::Eeg2021 => R::Eeg2021,
-                EegGesetz::Eeg2023 => self.inbetriebnahme.map_or(R::Solarspitzen, |ibn| {
-                    R::fuer_periode(ibn, self.sect51_optin_wirksam_ab, self.billing_date)
-                }),
-                _ => R::Keine,
-            };
+            return Ok(R::fuer_periode(
+                ibn,
+                self.gebotstermin,
+                self.sect51_optin_wirksam_ab,
+                self.billing_date,
+            ));
         }
-        if let Some(ibn) = self.inbetriebnahme {
-            return R::fuer_periode(ibn, self.sect51_optin_wirksam_ab, self.billing_date);
-        }
-        match self.eeg_gesetz {
+        Ok(match implied.unwrap_or(self.eeg_gesetz) {
             EegGesetz::Eeg2017 => R::Eeg2017,
             EegGesetz::Eeg2021 => R::Eeg2021,
-            // No date on the record: assume current law rather than a lapsed one.
             EegGesetz::Eeg2023 => R::Solarspitzen,
             _ => R::Keine,
-        }
+        })
     }
 }
 
@@ -1006,7 +993,7 @@ pub struct SettleOutput {
     /// Effective kWh used in the calculation.
     ///
     /// - May be less than `einspeisemenge_kwh` when KWKG hour-limit is approached.
-    /// - Excludes `kwh_during_negative_epex` when the §27 negative-price rule applies.
+    /// - Excludes `kwh_during_negative_epex` when the §51 negative-price rule applies.
     pub eligible_kwh: Option<Decimal>,
 
     /// Individual billing positions that make up `settlement_eur`.
@@ -1054,7 +1041,7 @@ pub struct SettleOutput {
     ///
     /// Non-zero only when `input.negative_price_quarter_hours` was provided AND
     /// §51 actually reduced the Vergütung in this period.
-    /// Solar PV: `ceil(lost_qh / 2)` · Others: `lost_qh` (1:1 factor).
+    /// Calculated by [`crate::foerderdauer::verguetungszeitraum_verlaengerung_qh`].
     pub verlaengerungsanspruch_qh: u64,
 
     /// **§52 Abs. 7 EEG 2023** — whether violations cause loss of dezentrale Einspeisung entgelt.

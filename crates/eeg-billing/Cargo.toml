@@ -12,6 +12,7 @@ homepage.workspace     = true
 rust-version.workspace = true
 
 [dependencies]
+eeg                 = { workspace = true, features = ["time"] }
 billing             = { workspace = true }
 grid-billing        = { workspace = true }
 rubo4e              = { workspace = true, optional = true }

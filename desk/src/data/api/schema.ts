@@ -29577,7 +29577,7 @@ export interface EinsdAnlageRow {
    */
   foerderung_alert_sent_at?: Instant | null;
   /**
-   * The Gebotstermin of the Zuschlag (§ 100 Abs. 37 EEG 2023).
+   * Date of the awarded tender round (§ 100 Abs. 1, 37 and 46 EEG 2023).
    */
   gebotstermin?: BusinessDate | null;
   imesys_rollout_datum?: BusinessDate | null;

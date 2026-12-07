@@ -2,6 +2,15 @@
 
 Versioned changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.53.0] — 2026-12-07
+
+- **Breaking.** `eeg-billing` feed-in intervals take an `eeg::QuarterHour` and an exact spot price. Hourly § 51 rules use the calendar-hour mean and the run’s starting Berlin year. Runs crossing a billing month use adjacent prices and count only the billed feed-in.
+- **Breaking.** Tender settlement requires the commissioning date and awarded round (`SettleInput::gebotstermin`) to select the § 51 cohort.
+- **Breaking.** For § 51b biogas tenders, supply `SettleInput::sect51b_low_price_kwh`. `einsd` derives it from metered quarters at spot prices ≤ 2 ct/kWh, issues separate receipt lines and refuses incomplete or conflicting evidence.
+- `einsd` refuses an unrepresentable monthly meter total.
+- WiM 31003 leaves the Strom rental deadline open when an invoice repeats a header period bound.
+- Require `serde_json` 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
 ## [0.52.0] — 2026-12-06
 
 - **Breaking.** Redispatch settlement uses `bilarem` 0.7. Submit the measure and TR observations to `netzbilanzd` for settlement or comparison. The standalone comparison selectors and local calculation types are removed. A shared Netzlokation is capped before rounding. Grid billing rounds its financial correction to cents.

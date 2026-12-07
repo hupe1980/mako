@@ -229,6 +229,8 @@ fn s22a_ausschreibung_10mwp_august() {
             wind_korrekturfaktor: None,
             wind_standort: None,
         },
+        gebotstermin: Some(date!(2024 - 01 - 01)),
+        inbetriebnahme: Some(date!(2024 - 06 - 01)),
         tariff_source: TariffSource::Auction(eeg_billing::AusschreibungMetadata::default()),
         einspeisemenge_kwh: Some(d("2500000")),
         marktwert_ct_kwh: Some(d("4.1")),
@@ -239,6 +241,28 @@ fn s22a_ausschreibung_10mwp_august() {
     assert_eq!(out.settlement_eur, Some(d("43000.00")));
     assert_eq!(out.positions.len(), 1);
     assert_eq!(out.positions[0].legal_basis, "§§22a,28 EEG 2023");
+}
+
+#[test]
+fn an_incomplete_tender_has_no_payable_amount() {
+    let mut input = SettleInput {
+        tariff_source: TariffSource::Auction(eeg_billing::AusschreibungMetadata {
+            award_date: Some(date!(2025 - 03 - 01)),
+            ..Default::default()
+        }),
+        inbetriebnahme: Some(date!(2025 - 06 - 01)),
+        ..Default::default()
+    };
+    for missing in ["gebotstermin", "inbetriebnahme"] {
+        let out = calculate_settlement(&input);
+        assert_eq!(
+            (out.status, out.settlement_eur),
+            (SettlementStatus::NoData, None)
+        );
+        assert!(out.positions[0].description.contains(missing));
+        input.gebotstermin = Some(date!(2025 - 02 - 24));
+        input.inbetriebnahme = None;
+    }
 }
 
 /// §39n EEG 2023 (i.V.m. §3 InnAusV) — Innovationsausschreibung feste Marktprämie.
@@ -258,6 +282,8 @@ fn s39n_innovationsausschreibung_feste_marktpraemie_is_fixed() {
                 wind_korrekturfaktor: None,
                 wind_standort: None,
             },
+            gebotstermin: Some(date!(2024 - 01 - 01)),
+            inbetriebnahme: Some(date!(2024 - 06 - 01)),
             tariff_source: innovation.clone(),
             einspeisemenge_kwh: Some(d("2500000")),
             marktwert_ct_kwh: Some(d(marktwert)),
@@ -478,42 +504,42 @@ fn s25_after_registration_normal_settlement() {
 /// the post-Solarspitzengesetz rule to every 2023+ plant reduces 2023 and 2024
 /// plants for isolated negative quarter-hours the statute still pays for.
 #[test]
-fn s51_threshold_follows_the_commissioning_date() {
+fn s51_regime_and_delivery_year_determine_the_threshold() {
     use eeg_billing::NegativpreisRegime as R;
     use time::macros::date;
 
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2015 - 12 - 31)).mindest_lauflaenge_qh(),
+        R::fuer_inbetriebnahme(date!(2015 - 12 - 31)).minimum_run_quarters(2026),
         None,
         "§100 Abs. 1 Satz 4 EEG 2017: §51 does not reach pre-2016 plants"
     );
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2016 - 01 - 01)).mindest_lauflaenge_qh(),
+        R::fuer_inbetriebnahme(date!(2016 - 01 - 01)).minimum_run_quarters(2026),
         Some(24),
         "EEG 2017: 6 consecutive hours"
     );
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2021 - 06 - 01)).mindest_lauflaenge_qh(),
+        R::fuer_inbetriebnahme(date!(2021 - 06 - 01)).minimum_run_quarters(2026),
         Some(16),
         "EEG 2021: 4 consecutive hours"
     );
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2023 - 06 - 01)).mindest_lauflaenge_qh(),
-        Some(16),
-        "EEG 2023 original: 4 consecutive hours for a 2023 plant"
+        R::fuer_inbetriebnahme(date!(2023 - 06 - 01)).minimum_run_quarters(2026),
+        Some(8),
+        "two hours in delivery year 2026 for a 2023 plant"
     );
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2024 - 06 - 01)).mindest_lauflaenge_qh(),
-        Some(12),
-        "EEG 2023 original: 3 consecutive hours from commissioning year 2024"
+        R::fuer_inbetriebnahme(date!(2024 - 06 - 01)).minimum_run_quarters(2026),
+        Some(8),
+        "two hours in delivery year 2026 for a 2024 plant"
     );
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2025 - 02 - 24)).mindest_lauflaenge_qh(),
-        Some(12),
+        R::fuer_inbetriebnahme(date!(2025 - 02 - 24)).minimum_run_quarters(2026),
+        Some(8),
         "the day before the Solarspitzengesetz: still the staged rule"
     );
     assert_eq!(
-        R::fuer_inbetriebnahme(date!(2025 - 02 - 25)).mindest_lauflaenge_qh(),
+        R::fuer_inbetriebnahme(date!(2025 - 02 - 25)).minimum_run_quarters(2026),
         Some(1),
         "Solarspitzengesetz: from the first negative quarter-hour"
     );
@@ -1152,6 +1178,8 @@ fn positions_ausschreibung_legal_basis_label() {
             wind_korrekturfaktor: None,
             wind_standort: None,
         },
+        gebotstermin: Some(date!(2024 - 01 - 01)),
+        inbetriebnahme: Some(date!(2024 - 06 - 01)),
         tariff_source: TariffSource::Auction(eeg_billing::AusschreibungMetadata::default()),
         einspeisemenge_kwh: Some(d("2500000")),
         marktwert_ct_kwh: Some(d("4.1")),
@@ -2448,6 +2476,8 @@ fn s53b_does_not_reach_an_auction_aw() {
         },
         einspeisemenge_kwh: Some(d("100000")),
         marktwert_ct_kwh: Some(d("4.5")),
+        gebotstermin: Some(date!(2024 - 01 - 01)),
+        inbetriebnahme: Some(date!(2024 - 06 - 01)),
         tariff_source: TariffSource::Auction(AusschreibungMetadata::default()),
         billing_date: Some(date!(2026 - 06 - 01)),
         aw_reductions: AwReductionContext {
@@ -2495,6 +2525,8 @@ fn s54_abs1_late_zahlungsberechtigung_cuts_the_award() {
         },
         einspeisemenge_kwh: Some(d("100000")),
         marktwert_ct_kwh: Some(d("4.5")),
+        gebotstermin: Some(date!(2024 - 01 - 01)),
+        inbetriebnahme: Some(date!(2024 - 06 - 01)),
         tariff_source: TariffSource::Auction(AusschreibungMetadata::default()),
         erzeugungsart: Some(ErzeugungsArt::SolarFreiflaeche),
         billing_date: Some(date!(2026 - 06 - 01)),
@@ -3551,6 +3583,8 @@ fn ausschreibung_foerderdauer_expired_post_eeg() {
             wind_korrekturfaktor: None,
             wind_standort: None,
         },
+        gebotstermin: Some(date!(2024 - 01 - 01)),
+        inbetriebnahme: Some(date!(2024 - 06 - 01)),
         tariff_source: TariffSource::Auction(eeg_billing::AusschreibungMetadata::default()),
         einspeisemenge_kwh: Some(d("500000")),
         marktwert_ct_kwh: Some(d("4.5")),
@@ -3827,63 +3861,47 @@ fn sect44b_quota_partial_cap_triggers_excess_position() {
     assert_eq!(excess.rate_ct_kwh, d("5.00"));
 }
 
-// ── §51b boundary — EPEX at exactly 2 ct/kWh ─────────────────────────────────
-
 #[test]
-fn sect51b_biogas_ausschreibung_epex_at_exactly_2ct_triggers_zero_aw() {
-    // §51b Satz 1: "wenn der Spotmarktpreis 2 Cent pro Kilowattstunde ODER WENIGER beträgt"
-    // At exactly 2.00 ct: AW = 0.
-    let out = calculate_settlement(&SettleInput {
+fn biogas_slot_quantities_and_market_value_price_separate_receipt_lines() {
+    let mut input = SettleInput {
         scheme: SettlementScheme::MarketPremium {
             direktverm_aw_ct: d("13.50"),
             wind_korrekturfaktor: None,
             wind_standort: None,
         },
-        tariff_source: eeg_billing::TariffSource::Auction(eeg_billing::AusschreibungMetadata {
-            award_ct: Some(d("13.50")),
+        gebotstermin: Some(date!(2025 - 03 - 01)),
+        inbetriebnahme: Some(date!(2025 - 06 - 01)),
+        tariff_source: TariffSource::Auction(eeg_billing::AusschreibungMetadata {
             is_biogas_sect51b: true,
             ..Default::default()
         }),
-        einspeisemenge_kwh: Some(d("5000")),
-        marktwert_ct_kwh: Some(d("2.00")), // boundary: exactly 2 ct
-        // After the 18.09.2025 state-aid approval § 101 Abs. 2 made § 51b wait for.
-        billing_date: Some(date!(2026 - 01 - 31)),
-        ..SettleInput::default()
-    });
-    // At exactly 2 ct, §51b applies → AW = 0
-    assert_eq!(out.settlement_eur, Some(d("0.00000")));
-    assert!(
-        out.positions[0].legal_basis.contains("§51b"),
-        "expected §51b legal basis"
-    );
-}
-
-#[test]
-fn sect51b_biogas_ausschreibung_epex_above_2ct_receives_market_premium() {
-    // At 2.01 ct: §51b does NOT apply → normal MarketPremium calculated
-    let out = calculate_settlement(&SettleInput {
-        scheme: SettlementScheme::MarketPremium {
-            direktverm_aw_ct: d("13.50"),
-            wind_korrekturfaktor: None,
-            wind_standort: None,
-        },
-        tariff_source: eeg_billing::TariffSource::Auction(eeg_billing::AusschreibungMetadata {
-            award_ct: Some(d("13.50")),
-            is_biogas_sect51b: true,
-            ..Default::default()
-        }),
-        einspeisemenge_kwh: Some(d("5000")),
-        marktwert_ct_kwh: Some(d("2.01")), // just above 2 ct
-        billing_date: Some(date!(2026 - 01 - 31)),
-        ..SettleInput::default()
-    });
-    // MarketPremium = max(0, AW + Mgmt - EPEX) = 13.50 + 0.40 - 2.01 = 11.89 ct
-    // settlement = 5000 × 11.89 ct / 100 = 594.50 EUR
-    assert_eq!(out.status, SettlementStatus::Calculated);
-    assert!(
-        out.settlement_eur.is_some_and(|e| e > d("0")),
-        "expected positive settlement above 2ct"
-    );
+        einspeisemenge_kwh: Some(d("100")),
+        billing_date: Some(date!(2026 - 01 - 01)),
+        ..Default::default()
+    };
+    for (reference, regular, low) in [("1", "10", "0"), ("-1", "11.6", "0.2")] {
+        input.marktwert_ct_kwh = Some(d(reference));
+        input.sect51b_low_price_kwh = Some(d("20"));
+        let out = calculate_settlement(&input);
+        assert_eq!(out.status, SettlementStatus::Calculated);
+        assert_eq!(out.positions.len(), 2);
+        assert_eq!(
+            (out.positions[0].kwh, out.positions[0].eur),
+            (d("80"), d(regular))
+        );
+        assert_eq!(
+            (out.positions[1].kwh, out.positions[1].eur),
+            (d("20"), d(low))
+        );
+        assert_eq!(out.settlement_eur, Some(d(regular) + d(low)));
+        assert_eq!(out.verlaengerungsanspruch_qh, 0);
+    }
+    for invalid in [None, Some(d("-1")), Some(d("101"))] {
+        input.sect51b_low_price_kwh = invalid;
+        let out = calculate_settlement(&input);
+        assert_eq!(out.status, SettlementStatus::NoData);
+        assert!(out.settlement_eur.is_none());
+    }
 }
 
 /// § 101 Abs. 2 EEG 2023 put § 51b under a **beihilferechtlicher
@@ -3906,11 +3924,14 @@ fn sect51b_does_not_reach_periods_before_its_state_aid_approval() {
                 wind_korrekturfaktor: None,
                 wind_standort: None,
             },
+            gebotstermin: Some(date!(2025 - 03 - 01)),
+            inbetriebnahme: Some(date!(2025 - 06 - 01)),
             tariff_source: eeg_billing::TariffSource::Auction(eeg_billing::AusschreibungMetadata {
                 award_ct: Some(d("13.50")),
                 is_biogas_sect51b: true,
                 ..Default::default()
             }),
+            sect51b_low_price_kwh: Some(d("5000")),
             einspeisemenge_kwh: Some(d("5000")),
             marktwert_ct_kwh: Some(d("1.00")), // well inside the §51b trigger
             billing_date,
@@ -4573,11 +4594,13 @@ fn wind_offshore_market_premium_settlement() {
             wind_korrekturfaktor: None,  // offshore uses no §36h correction
             wind_standort: None,
         },
+        gebotstermin: Some(date!(2024 - 03 - 01)),
+        inbetriebnahme: Some(date!(2025 - 06 - 01)),
         tariff_source: TariffSource::Auction(AusschreibungMetadata {
             zuschlag_id: Some("BNetzA-OFF-2024-001".to_owned()),
             award_ct: Some(d("8.40")),
             award_date: Some(date!(2024 - 05 - 01)),
-            gebotstermin: Some(date!(2024 - 03 - 01)),
+
             award_expired: false,
             innovation_auction: false,
             is_buergerenergie: false,
@@ -4879,6 +4902,7 @@ fn s51a_pre_solarspitzen_extension_is_auction_only() {
             wind_korrekturfaktor: None,
             wind_standort: None,
         },
+        gebotstermin: source.is_auction().then_some(date!(2024 - 01 - 01)),
         tariff_source: source,
         einspeisemenge_kwh: Some(d("10000")),
         marktwert_ct_kwh: Some(d("4.00")),
@@ -5033,13 +5057,17 @@ fn sect51b_displaces_sect51_for_biogas_auction_plants() {
 
     let sect51b_plant = |is_51b| {
         calculate_settlement(&SettleInput {
-            scheme: SettlementScheme::FeedInTariff {
-                verguetungssatz_ct: d("12.00"),
+            scheme: SettlementScheme::MarketPremium {
+                direktverm_aw_ct: d("12.00"),
+                wind_korrekturfaktor: None,
+                wind_standort: None,
             },
+            gebotstermin: Some(date!(2025 - 03 - 01)),
             tariff_source: TariffSource::Auction(AusschreibungMetadata {
                 is_biogas_sect51b: is_51b,
                 ..AusschreibungMetadata::default()
             }),
+            sect51b_low_price_kwh: Some(d("0")),
             einspeisemenge_kwh: Some(d("10000")),
             kwh_during_negative_epex: Some(d("4000")),
             negative_price_quarter_hours: Some(400),
@@ -5385,7 +5413,7 @@ fn an_opted_in_plant_without_approval_gets_no_uplift_and_keeps_its_rule() {
     assert_eq!(out.settlement_eur, Some(d("1400.00")));
     assert_eq!(
         input.negativpreis_regime(),
-        eeg_billing::NegativpreisRegime::Eeg2017,
+        Ok(eeg_billing::NegativpreisRegime::Eeg2017),
         "without the approval the declaration does not move the plant to §§ 51/51a"
     );
 }
@@ -5464,12 +5492,14 @@ fn a_sect100_abs37_plant_never_gets_sect51b() {
                 wind_korrekturfaktor: None,
                 wind_standort: None,
             },
+            gebotstermin: Some(gebotstermin),
             tariff_source: TariffSource::Auction(AusschreibungMetadata {
                 award_ct: Some(d("18.00")),
-                gebotstermin: Some(gebotstermin),
+
                 is_biogas_sect51b: true,
                 ..AusschreibungMetadata::default()
             }),
+            sect51b_low_price_kwh: Some(d("10000")),
             einspeisemenge_kwh: Some(d("10000")),
             marktwert_ct_kwh: Some(d("2.00")),
             leistung_kwp: Some(d("500")),
@@ -5615,12 +5645,14 @@ fn the_engine_refuses_a_sect51b_month_containing_the_approval() {
                 wind_korrekturfaktor: None,
                 wind_standort: None,
             },
+            gebotstermin: Some(date!(2025 - 10 - 01)),
             tariff_source: TariffSource::Auction(AusschreibungMetadata {
                 award_ct: Some(d("18.00")),
-                gebotstermin: Some(date!(2025 - 10 - 01)),
+
                 is_biogas_sect51b: true,
                 ..AusschreibungMetadata::default()
             }),
+            sect51b_low_price_kwh: Some(d("10000")),
             einspeisemenge_kwh: Some(d("10000")),
             marktwert_ct_kwh: Some(d("2.00")),
             leistung_kwp: Some(d("500")),

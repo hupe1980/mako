@@ -147,7 +147,7 @@ export interface EinsdTools {
        */
       zuschlag_datum: BusinessDate | null;
       /**
-       * The Gebotstermin of the Zuschlag (§ 100 Abs. 37 EEG 2023).
+       * Date of the awarded tender round (§ 100 Abs. 1, 37 and 46 EEG 2023).
        */
       gebotstermin: BusinessDate | null;
       /**
@@ -371,7 +371,7 @@ export interface AnlageRow {
    */
   zuschlag_datum: BusinessDate | null;
   /**
-   * The Gebotstermin of the Zuschlag (§ 100 Abs. 37 EEG 2023).
+   * Date of the awarded tender round (§ 100 Abs. 1, 37 and 46 EEG 2023).
    */
   gebotstermin: BusinessDate | null;
   /**
@@ -484,4 +484,4 @@ export interface SettlementReceipt {
 export const einsdUntyped = ["check_einspeiseverguetung_anspruch","check_sect44b_quota","get_aw_reduktionen","get_compliance_status","get_epex_monthly_price","get_marktwert","get_policy","get_settlement_state_history","import_epex_monthly_price","import_marktwert","list_plants","lookup_statutory_rate","lookup_verguetungssatz","trigger_settle"] as const;
 
 /** Each typed tool's fingerprint (src/data/oberflaeche.ts): what the drift banner compares. */
-export const einsdOberflaeche: Record<string, string> = {"explain_settlement":"4e152fa6","get_plant":"b9e0d1d9","list_expiring":"2406d472","list_plants_without_mastr":"1cb26065","list_settlements":"e7651cdf","list_unsettled_plants":"31bf4c4c"};
+export const einsdOberflaeche: Record<string, string> = {"explain_settlement":"4e152fa6","get_plant":"6279b03e","list_expiring":"9f6d16b9","list_plants_without_mastr":"1cb26065","list_settlements":"e7651cdf","list_unsettled_plants":"733657c7"};

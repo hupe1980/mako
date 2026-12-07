@@ -16,14 +16,8 @@
 //! | 2021-01-01 – 2022-12-31 | EEG 2021 | Vergütung → 0 |
 //! | 2023-01-01 + | EEG 2023 | separate Pflichtzahlung, Vergütung intact |
 //!
-//! ## §51 lives in [`crate::negativpreis`], not here
-//!
-//! §51 is **not** a function of the law year. The Solarspitzengesetz rewrote it
-//! with effect from **25.02.2025**, mid-year, so two plants that are both
-//! "EEG 2023" are governed by different §51 rules depending on the day they were
-//! commissioned. [`crate::negativpreis::NegativpreisRegime::fuer_inbetriebnahme`]
-//! is the only correct source for the §51 threshold and kW exemption; this type
-//! deliberately exposes neither.
+//! The § 51 cohort depends on commissioning and the awarded bid round, including
+//! the 25 February 2025 cutoff within EEG 2023. See [`crate::SettleInput::negativpreis_regime`].
 //!
 //! ### Sources
 //! - §100 Abs. 1 Satz 4 EEG 2017, §100 Abs. 2 Nr. 13 EEG 2021, §100 Abs. 1 EEG 2023
@@ -36,7 +30,7 @@
 /// Determines the version-specific rules that are genuinely keyed on the law
 /// year: §52 Pflichtverstöße (Vergütung suspension vs. €10/kW Pflichtzahlung)
 /// and the §100 Übergangsbestimmungen. **§51 is not one of them** — use
-/// [`crate::negativpreis::NegativpreisRegime::fuer_inbetriebnahme`].
+/// [`crate::SettleInput::negativpreis_regime`].
 ///
 /// ## Setting `eeg_gesetz` correctly
 ///
@@ -84,7 +78,7 @@ pub enum EegGesetz {
     ///
     /// Applies to plants commissioned from 2023-01-01. §51 splits again inside
     /// this range at the Solarspitzengesetz cut-over (25.02.2025), which is why
-    /// §51 is keyed on the commissioning date rather than on this variant.
+    /// settlement uses the dated §51 cohort.
     Eeg2023,
 }
 

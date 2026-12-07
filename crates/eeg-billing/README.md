@@ -2,12 +2,10 @@
 
 [![Crates.io](https://img.shields.io/crates/v/eeg-billing?label=eeg-billing&color=f59e0b&logo=rust)](https://crates.io/crates/eeg-billing)
 
-EEG and KWKG feed-in settlement for German renewable and CHP plants, EEG 2000
-through EEG 2023, for the Netzbetreiber paying them. `calculate_settlement` is
-a pure function from one `SettleInput` to a `SettleOutput`, every
-version-specific rule selected by the plant's `EegGesetz`; money is `Decimal`,
-range-checked as fixed-point EUR. Award validity, § 55 Pönalen, receipt
-archival and payment dispatch are the caller's.
+Calculate German EEG and KWKG feed-in payments for renewable and CHP plants.
+`calculate_settlement` returns the amount in EUR and its calculation lines.
+For EEG tenders, supply the commissioning date and awarded bid round.
+The calling service manages award validity, receipts and payment dispatch.
 
 ## Example
 
@@ -40,13 +38,23 @@ assert_eq!(out.settlement_eur, Some(dec!(40.55)));
 | `Eigenverbrauch` | — | no feed-in remuneration |
 | `SonstigeDirektvermarktung` | § 21a EEG 2023 | EUR 0, no NB payment; period recorded |
 
+A `NegativpreisInterval` pairs metered kWh and an exact `eeg::Price` with an
+`eeg::QuarterHour`. Hourly § 51 rules classify all four quarters by their
+mean spot price. The staged threshold follows the Berlin year at the start of
+the run. Use `derive_negativpreis_with_context` to resolve a boundary run
+from adjacent prices. Only the supplied metered quarters contribute kWh and
+quarter-hours. Insufficient evidence returns an overlay error.
+
+For § 51b biogas tenders, supply `sect51b_low_price_kwh` from metered delivery
+intervals at or below 2 ct/kWh. A measured zero is valid.
+
 A tender is `MarketPremium` with `TariffSource::Auction`, not a scheme of its
 own. Around the formula:
 
 | Module | Rule |
 |---|---|
 | `aw_reductions` | §§ 53b, 53c, 54 EEG 2023 reduce the anzulegender Wert before the formula, never the euro result |
-| `negativpreis` | § 51 Negativpreisregel, keyed on the Inbetriebnahmedatum |
+| `negativpreis` | § 51 Negativpreisregel by commissioning date and awarded tender round (`SettleInput::gebotstermin`) |
 | `degression`, `wind` | § 49 solar degression, § 36h Korrekturfaktor |
 | `kwkg` | §§ 7–8 KWKG Zuschlag and Jahreskontingent |
 | `zusammenfassung` | § 24 EEG 2023 Anlagenzusammenfassung |

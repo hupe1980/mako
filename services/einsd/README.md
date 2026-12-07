@@ -43,6 +43,12 @@ EINSD_CONFIG=deploy/demo/einsd.toml cargo run -p einsd -- --check-config
 The full list with each Cedar action is the guide's
 [Endpoints](https://hupe1980.github.io/mako/docs/services/einsd/#endpoints).
 
+Tender settlement requires the awarded round (`gebotstermin`) for the § 51 cohort.
+Hourly § 51 settlement checks adjacent spot prices when a run crosses the
+billing month. For § 51b biogas tenders, the receipt shows feed-in at spot prices
+≤ 2 ct/kWh separately. Settlement requires a complete metered month and spot curve.
+[Spot-price inputs and review](https://hupe1980.github.io/mako/docs/services/einsd/#negativpreisregel)
+
 ## Configuration
 
 `tenant`; `[database]`, `[oidc]`; `edmd_url`, `accountingd_url`, `marktd_url`

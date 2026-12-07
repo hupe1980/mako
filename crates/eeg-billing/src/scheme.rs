@@ -334,7 +334,7 @@ impl TariffSource {
     /// Returns `true` for §51b biogas Ausschreibungsanlagen.
     ///
     /// When `true`, §51/§51a do NOT apply, and the AW is zero for periods
-    /// where `epex_avg_ct_kwh ≤ 2 ct/kWh` (§51b EEG 2023).
+    /// with a delivery-slot spot price ≤ 2 ct/kWh (§51b EEG 2023).
     #[must_use]
     pub fn is_biogas_sect51b(&self) -> bool {
         matches!(self, Self::Auction(m) if m.is_biogas_sect51b)
@@ -354,10 +354,11 @@ impl TariffSource {
     pub fn sect51b_im_zeitraum(
         &self,
         periode: Option<(Date, Date)>,
+        bid_date: Option<Date>,
     ) -> Result<bool, crate::version::GenehmigungImZeitraum> {
         match (self, periode) {
             (Self::Auction(m), Some((von, bis))) if m.is_biogas_sect51b => {
-                crate::version::sect51b_im_zeitraum(von, bis, m.gebotstermin)
+                crate::version::sect51b_im_zeitraum(von, bis, bid_date)
             }
             _ => Ok(false),
         }
@@ -399,10 +400,6 @@ pub struct AusschreibungMetadata {
     pub award_ct: Option<Decimal>,
     /// Date of the BNetzA tender award notification.
     pub award_date: Option<Date>,
-    /// The Gebotstermin the award was made in — what § 100 Abs. 37 EEG 2023
-    /// keys its cohort on ([`crate::version::sect100_abs37_kohorte`]), which
-    /// the award date cannot stand in for.
-    pub gebotstermin: Option<Date>,
     /// Whether the award has erloschen — § 36e (Wind an Land), § 37e
     /// (Solaranlagen des ersten Segments) or § 39e (Biomasseanlagen) EEG 2023.
     pub award_expired: bool,
@@ -423,7 +420,7 @@ pub struct AusschreibungMetadata {
     /// **§51b EEG 2023** — Biogas Ausschreibungsanlage with slightly-positive price rule.
     ///
     /// For biogas plants (excluding biomethane) whose AW was determined by auction:
-    /// the AW reduces to **zero** when `epex_avg_ct_kwh ≤ 2 ct/kWh`.
+    /// the AW reduces to **zero** in delivery intervals with a spot price ≤ 2 ct/kWh.
     /// **§51 and §51a do NOT apply** to these plants (§51b Satz 2 EEG 2023).
     ///
     /// Legal basis: §51b EEG 2023.

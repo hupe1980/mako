@@ -241,6 +241,8 @@ pub(crate) async fn settlement_operator(
          JOIN eeg_anlagen a
            ON a.einspeiser_id = e.einspeiser_id AND a.tenant = e.tenant
          WHERE e.tenant = $1 AND a.tr_id = $2 AND a.malo_id = $3 AND e.einspeiser_id = $4
+           AND a.settlement_model = $5 AND a.erzeugungsart = $6 AND a.is_biogas_sect51b = $7
+           AND a.gebotstermin IS NOT DISTINCT FROM $8
          FOR UPDATE OF a FOR SHARE OF e"
     );
     Ok(
@@ -249,6 +251,10 @@ pub(crate) async fn settlement_operator(
             .bind(&plant.tr_id)
             .bind(&plant.malo_id)
             .bind(&plant.einspeiser_id)
+            .bind(&plant.settlement_model)
+            .bind(&plant.erzeugungsart)
+            .bind(plant.is_biogas_sect51b)
+            .bind(plant.gebotstermin)
             .fetch_optional(conn)
             .await?,
     )

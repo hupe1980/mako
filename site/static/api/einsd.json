@@ -10,7 +10,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "0.52.0"
+    "version": "0.53.0"
   },
   "paths": {
     "/api/v1/anlagen": {
@@ -3054,7 +3054,7 @@
               "null"
             ],
             "format": "date",
-            "description": "The Gebotstermin of the Zuschlag (§ 100 Abs. 37 EEG 2023)."
+            "description": "Date of the awarded tender round (§ 100 Abs. 1, 37 and 46 EEG 2023)."
           },
           "imesys_rollout_datum": {
             "type": [

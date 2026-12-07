@@ -60,10 +60,7 @@ pub struct AnlageUpsertRequest {
     /// Date of the BNetzA award notification (`CCYY-MM-DD`).
     #[serde(default)]
     pub zuschlag_datum: Option<String>,
-    /// The Gebotstermin the Zuschlag was made in (`CCYY-MM-DD`). § 100 Abs. 37
-    /// EEG 2023 keys on it — a plant whose AW was set in a Gebotstermin after
-    /// 31.12.2022 and before 24.02.2025 never gets § 51b — and the award date
-    /// cannot stand in for it.
+    /// Date of the awarded tender round (YYYY-MM-DD), required for EEG tender settlement.
     #[serde(default)]
     pub gebotstermin: Option<String>,
     /// §39n EEG 2023 — Innovationsausschreibung (fixed market premium).
@@ -181,15 +178,8 @@ pub struct AnlageUpsertRequest {
     pub wechselrichterleistung_va: Option<Decimal>,
     /// §9 EEG — date the Fernsteuerbarkeit was installed (ISO 8601).
     pub fernsteuerbarkeit_datum: Option<String>,
-    /// §51b EEG 2023 — Biogas Ausschreibungsanlage with slightly-positive price rule.
-    ///
-    /// When `true`, the anzulegender Wert reduces to **zero** for any billing period
-    /// where `epex_avg_ct_kwh ≤ 2 ct/kWh`. §51/§51a Negativpreisregel do NOT apply.
-    ///
-    /// Only valid for biogas plants (fermentation, excluding biomethane) that received
-    /// their AW via BNetzA tender (`ausschreibungs_zuschlag_id` must be set).
-    ///
-    /// Legal basis: §51b EEG 2023. Default: `false`.
+    /// § 51b EEG 2023 tender for biogas excluding biomethane. Each delivery
+    /// interval at or below 2 ct/kWh has zero anzulegender Wert.
     #[serde(default)]
     pub is_biogas_sect51b: bool,
     /// §3 Nr. 37 EEG 2023 — Pilotwindenergieanlage an Land.
@@ -378,7 +368,7 @@ pub struct AnlageRow {
     #[schemars(with = "Option<String>", extend("format" = "date"))]
     #[schema(value_type = Option<String>, format = Date)]
     pub zuschlag_datum: Option<Date>,
-    /// The Gebotstermin of the Zuschlag (§ 100 Abs. 37 EEG 2023).
+    /// Date of the awarded tender round (§ 100 Abs. 1, 37 and 46 EEG 2023).
     #[schemars(with = "Option<String>", extend("format" = "date"))]
     #[schema(value_type = Option<String>, format = Date)]
     pub gebotstermin: Option<Date>,
@@ -1105,7 +1095,7 @@ pub struct SettleInput {
     pub zuschlagswert_ct: Option<Decimal>,
     /// Date of the BNetzA award notification.
     pub zuschlag_datum: Option<Date>,
-    /// The Gebotstermin of the Zuschlag (§ 100 Abs. 37 EEG 2023).
+    /// Date of the awarded tender round (§ 100 Abs. 1, 37 and 46 EEG 2023).
     pub gebotstermin: Option<Date>,
     /// Anlage 1 Nr. 2 Satz 3 EEG 2023 — the plant claims under the § 19
     /// Abs. 3b/3c Abgrenzungs- oder Pauschaloption, which puts it on the
@@ -1121,6 +1111,8 @@ pub struct SettleInput {
     pub einspeisemanagement_kwh: Option<Decimal>,
     /// §51a EEG 2023 — quarter-hours during negative-price periods for Verlängerungsanspruch.
     pub negative_price_quarter_hours: Option<u64>,
+    /// Feed-in in delivery intervals with a zero AW under § 51b.
+    pub sect51b_low_price_kwh: Option<Decimal>,
     /// § 147 AO / GoBD — set when this run supersedes an earlier receipt.
     ///
     /// When `Some`, `run_settlement` inserts a new row with
@@ -1449,6 +1441,63 @@ pub fn sect44b_quote_gilt(
 /// Whether a plant holds a Zuschlag — for a Biogasanlage, one „nach § 39".
 fn hat_zuschlag(ausschreibungs_zuschlag_id: Option<&str>, settlement_model: &str) -> bool {
     ausschreibungs_zuschlag_id.is_some() || settlement_model == crate::models::AUSSCHREIBUNG
+}
+
+/// Select the registered tender's delivery-period rule before reading slot evidence.
+#[must_use = "The period may require a split"]
+pub(crate) fn biogas_slot_pricing(
+    model: &str,
+    fuel: &str,
+    registered: bool,
+    bid: Option<Date>,
+    (from, to): (Date, Date),
+) -> Result<bool, crate::settle::Verweigert> {
+    if !registered {
+        return Ok(false);
+    }
+    if fuel != "BIOGAS" || model != crate::models::AUSSCHREIBUNG {
+        return Err(crate::settle::Verweigert(
+            "§ 51b requires a registered biogas tender".into(),
+        ));
+    }
+    if bid.is_none() && to >= eeg_billing::version::SECT51B_GENEHMIGT_AB {
+        return Err(crate::settle::Verweigert(
+            "Missing gebotstermin for § 51b tender".into(),
+        ));
+    }
+    eeg_billing::version::sect51b_im_zeitraum(from, to, bid)
+        .map_err(|error| crate::settle::Verweigert(format!("§ 51b: {error}")))
+}
+
+/// The awarded EEG round follows the plant when its marketing scheme changes.
+pub(crate) fn settlement_bid_date(
+    model: &str,
+    award_id: Option<&str>,
+    award_date: Option<Date>,
+    award_rate: Option<Decimal>,
+    bid_date: Option<Date>,
+) -> Result<Option<Date>, crate::settle::Verweigert> {
+    use crate::models::*;
+    if !matches!(
+        model,
+        VERGUETUNG
+            | AUSFALLVERGUETUNG
+            | DIREKTVERMARKTUNG
+            | AUSSCHREIBUNG
+            | MIETERSTROM
+            | GGV
+            | FLEXIBILITAET
+    ) {
+        return Ok(None);
+    }
+    if hat_zuschlag(award_id, model) || award_date.is_some() || award_rate.is_some() {
+        return bid_date.map(Some).ok_or_else(|| {
+            crate::settle::Verweigert(
+                eeg_billing::negativpreis::MissingTenderDate::BidDate.to_string(),
+            )
+        });
+    }
+    Ok(bid_date)
 }
 
 /// [`sect44b_quote_gilt`] for a stored plant.
@@ -1970,6 +2019,8 @@ pub struct SettleOverrides {
     pub kwh_during_negative_epex: Option<Decimal>,
     /// §51a quarter-hours during negative EPEX for this period.
     pub negative_price_quarter_hours: Option<u64>,
+    /// Feed-in in delivery intervals with a zero AW under § 51b.
+    pub sect51b_low_price_kwh: Option<Decimal>,
     /// § 147 AO / GoBD: set when this run supersedes an earlier receipt.
     ///
     /// One field rather than a loose id and a loose reason string, because a
@@ -2131,6 +2182,7 @@ pub fn build_settle_input(
         capacity_blocks_json: anlage.capacity_blocks.clone(),
         einspeisemanagement_kwh: overrides.einspeisemanagement_kwh,
         negative_price_quarter_hours: overrides.negative_price_quarter_hours,
+        sect51b_low_price_kwh: overrides.sect51b_low_price_kwh,
         ausschreibungs_zuschlag_id: anlage.ausschreibungs_zuschlag_id.clone(),
         zuschlagswert_ct: anlage.zuschlagswert_ct,
         zuschlag_datum: anlage.zuschlag_datum,
@@ -2606,21 +2658,25 @@ pub async fn run_settlement(
 
     // ── § 100 Abs. 37 / § 101 Abs. 2 EEG 2023 — inputs the Fassung turns on ──
     let periode = abrechnungsmonat(input.billing_year, input.billing_month)?;
-    // § 51b applies from its approval, except to a plant awarded in a
-    // Gebotstermin after 31.12.2022 and before 24.02.2025 (§ 100 Abs. 37 Satz 2).
-    // Without the Gebotstermin that cannot be told, and either answer moves the
-    // AW: refused, never guessed.
-    if input.is_biogas_sect51b
-        && input.gebotstermin.is_none()
-        && periode.1 >= eeg_billing::version::SECT51B_GENEHMIGT_AB
-    {
-        return Err(crate::settle::Verweigert(format!(
-            "Anlage {}: § 51b-Anlage ohne gebotstermin — § 100 Abs. 37 Satz 2 EEG 2023 nimmt \
-             eine Anlage aus einem Gebotstermin nach dem 31.12.2022 und vor dem 24.02.2025 \
-             von § 51b aus",
-            input.tr_id
-        ))
-        .into());
+    if biogas_slot_pricing(
+        &input.settlement_model,
+        &input.erzeugungsart,
+        input.is_biogas_sect51b,
+        input.gebotstermin,
+        periode,
+    )? {
+        if !input
+            .sect51b_low_price_kwh
+            .zip(input.einspeisemenge_kwh)
+            .is_some_and(|(low, total)| (Decimal::ZERO..=total).contains(&low))
+        {
+            return Err(crate::settle::Verweigert(
+                "Missing or inconsistent § 51b feed-in and spot-price evidence".into(),
+            )
+            .into());
+        }
+        // § 51b Satz 2 displaces § 51a even on a correction to an existing receipt.
+        input.negative_price_quarter_hours = Some(0);
     }
     // § 39i Abs. 1 Satz 1: a tendered Biogasanlage's Getreide-und-Mais share is
     // capped by the Gebotstermin (Nr. 2, 3) or the award year (Nr. 1, 4). Missing
@@ -2662,6 +2718,13 @@ pub async fn run_settlement(
             Some(_) => {}
         }
     }
+    let bid_date = settlement_bid_date(
+        &input.settlement_model,
+        input.ausschreibungs_zuschlag_id.as_deref(),
+        input.zuschlag_datum,
+        input.zuschlagswert_ct,
+        input.gebotstermin,
+    )?;
     // § 50a Abs. 1 Satz 1: the Flexibilitätszuschlag the Fassung of the period
     // sets. A stored rate above it pays what the period does not owe.
     if input.settlement_model == crate::models::FLEXIBILITAET_ZUSCHLAG {
@@ -2973,7 +3036,6 @@ pub async fn run_settlement(
                 zuschlag_id: input.ausschreibungs_zuschlag_id.clone(),
                 award_ct: input.zuschlagswert_ct,
                 award_date: input.zuschlag_datum,
-                gebotstermin: input.gebotstermin,
                 award_expired: input.award_expired,
                 innovation_auction: input.ist_innovationsausschreibung,
                 is_buergerenergie: input.ist_buergerenergie,
@@ -3107,6 +3169,7 @@ pub async fn run_settlement(
     let output = calculate_settlement(&EegInput {
         scheme,
         tariff_source,
+        gebotstermin: bid_date,
         einspeisemenge_kwh: input.einspeisemenge_kwh,
         // Anlage 1 Nr. 2–4: the plant's own Marktwert series for DV plants; EPEX for others.
         marktwert_ct_kwh: effective_marktwert,
@@ -3131,6 +3194,7 @@ pub async fn run_settlement(
         aw_reductions,
         // §51a: pass quarter-hours for Verlängerungsanspruch computation
         negative_price_quarter_hours: input.negative_price_quarter_hours,
+        sect51b_low_price_kwh: input.sect51b_low_price_kwh,
         // §44b Abs. 1 EEG 2023: computed above from annual quota tracking
         biogas_sect44b_eligible_kwh,
         // §51 Abs. 2 Nr. 1 EEG 2023: the <100 kW exemption lapses at the end of
@@ -4264,14 +4328,7 @@ pub async fn negative_price_calendar_days(
     Ok(u32::try_from(tage.len()).unwrap_or(u32::MAX))
 }
 
-/// Fetch the spot prices whose delivery start falls in `[from, to)`, ascending,
-/// **expanded to the quarter-hour grid**.
-///
-/// The store permits `resolution_min = 60`, and §51 matches feed-in
-/// quarter-hours against a price by their start instant. An hourly row therefore
-/// matched only the `:00` quarter, and three quarters of every negative hour
-/// went unnoticed — the plant was paid for kWh §51 says it must not be.
-///
+/// Expand stored prices to ordered quarters in the half-open delivery window.
 /// # Errors
 /// Propagates the query error.
 pub async fn fetch_spot_prices(
@@ -4279,35 +4336,21 @@ pub async fn fetch_spot_prices(
     from: time::OffsetDateTime,
     to: time::OffsetDateTime,
 ) -> anyhow::Result<Vec<(time::OffsetDateTime, Decimal)>> {
-    let rows = sqlx::query(
-        r"SELECT delivery_start, resolution_min, price_ct_kwh FROM epex_spot_prices
-          WHERE delivery_start >= $1 AND delivery_start < $2
-          ORDER BY delivery_start",
+    sqlx::query_as(
+        r"SELECT q.start, p.price_ct_kwh
+          FROM epex_spot_prices p
+          CROSS JOIN LATERAL generate_series(p.delivery_start,
+              p.delivery_start + (p.resolution_min - 15) * interval '1 minute',
+              interval '15 minutes') AS q(start)
+          WHERE p.delivery_start > $1::timestamptz - interval '1 hour' AND p.delivery_start < $2
+            AND q.start >= $1 AND q.start < $2
+          ORDER BY q.start",
     )
     .bind(from)
     .bind(to)
     .fetch_all(pool)
     .await
-    .context("fetch_spot_prices")?;
-
-    let mut out: Vec<(time::OffsetDateTime, Decimal)> = Vec::with_capacity(rows.len());
-    for r in rows {
-        let Ok(start) = r.try_get::<time::OffsetDateTime, _>("delivery_start") else {
-            continue;
-        };
-        let Ok(price) = r.try_get::<Decimal, _>("price_ct_kwh") else {
-            continue;
-        };
-        let resolution = r.try_get::<i16, _>("resolution_min").unwrap_or(15).max(15);
-        // The price is constant across the market time unit, so every
-        // quarter-hour it covers carries it.
-        let slots = i64::from(resolution) / 15;
-        for i in 0..slots.max(1) {
-            out.push((start + time::Duration::minutes(i * 15), price));
-        }
-    }
-    out.retain(|(t, _)| *t < to);
-    Ok(out)
+    .context("fetch_spot_prices")
 }
 
 // ── §36h Abs. 2 EEG 2023 — Wind Standortgüte re-evaluation ───────────────────

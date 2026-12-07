@@ -1,11 +1,11 @@
 +++
 title = "mako"
-description = "Open-Source-Plattform in Rust für die deutsche Marktkommunikation: BDEW-EDIFACT, ereignisbasierte MaKo-Prozesse, AS4, Abrechnung und Fakturierung."
+description = "Mit mako prüfst du BDEW-EDIFACT, automatisierst Lieferantenwechsel und rechnest EEG-Einspeisung und Redispatch 2.0 ab. Open Source für Strom und Gas."
 template = "home.html"
 
 [extra]
 translated_from = "templates/index.html"
-source_sha256 = "505a0ba70416abb81a4472da891d86a9c8c2a3fc2dfb0b475fcd4b56ce932983"
+source_sha256 = "9280301a9dc4ab3a77c925ce1abcf2017ea034bfad6f47c4363d170788ab11ff"
 
 eyebrow = "Rust · MIT oder Apache-2.0 · BDEW EDI@Energy"
 hero_title = "Marktkommunikation und Abrechnung<br>für Strom und Gas."
@@ -123,12 +123,10 @@ link = "marktd · vertragd · productd →"
 
 [[extra.cards]]
 title = "Messwesen und Abrechnung"
-text = """Viertelstündliche Messwerte mit Ersatzwerten nach § 60 MsbG und dem \
-SMGW-Lebenszyklus; rollenneutrale Netzabrechnung (NNE/MMM/MSB), EEG-/KWKG-Einspeisung und \
-MaBiS-Summenzeitreihen — jede Position mit einem Rechenweg, der seine Rechtsgrundlage nennt."""
-path = "@/docs/services/edmd.md"
+text = """Du rechnest EEG- und KWKG-Einspeisung, Netzentgelte und Bilanzierungsmengen ab. Bei Biogasanlagen mit Zuschlag weist der Beleg die Einspeisung bei Spotmarktpreisen bis einschließlich 2 ct/kWh gesondert aus."""
+path = "@/docs/services/einsd.md#biogas-tender-settlement"
 lang = "en"
-link = "edmd · netzbilanzd · einsd →"
+link = "EEG-Einspeisung abrechnen →"
 
 [[extra.cards]]
 title = "Fakturierung und Hauptbuch"

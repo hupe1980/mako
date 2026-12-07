@@ -6,6 +6,7 @@ use rust_decimal::Decimal;
 use rust_decimal::dec;
 
 use crate::model::{SettleInput, SettleOutput, SettlePosition, SettlementStatus};
+use crate::negativpreis::NegativpreisRegime;
 use crate::scheme::SettlementScheme;
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
@@ -67,7 +68,7 @@ fn sect51b_verdraengt_sect51(input: &SettleInput) -> bool {
     // first ([`sect51b_zeitraum_geteilt`]).
     input
         .tariff_source
-        .sect51b_im_zeitraum(abrechnungszeitraum(input))
+        .sect51b_im_zeitraum(abrechnungszeitraum(input), input.gebotstermin)
         .unwrap_or(false)
 }
 
@@ -86,7 +87,7 @@ fn abrechnungszeitraum(input: &SettleInput) -> Option<(time::Date, time::Date)> 
 fn sect51b_zeitraum_geteilt(input: &SettleInput) -> Option<SettleOutput> {
     let e = input
         .tariff_source
-        .sect51b_im_zeitraum(abrechnungszeitraum(input))
+        .sect51b_im_zeitraum(abrechnungszeitraum(input), input.gebotstermin)
         .err()?;
     Some(SettleOutput {
         settlement_eur: None,
@@ -237,7 +238,11 @@ fn resolve_wind_korrekturfaktor(
 /// Settle a primary block (from `SettleInput`) plus additional `capacity_blocks`.
 ///
 /// Called when `!input.capacity_blocks.is_empty()`.
-fn calculate_with_capacity_blocks(input: &SettleInput, total_kwh: Decimal) -> SettleOutput {
+fn calculate_with_capacity_blocks(
+    input: &SettleInput,
+    total_kwh: Decimal,
+    regime: NegativpreisRegime,
+) -> SettleOutput {
     let billing_date = input.billing_date;
 
     // Collect all blocks: primary (from SettleInput) + additional blocks
@@ -369,7 +374,7 @@ fn calculate_with_capacity_blocks(input: &SettleInput, total_kwh: Decimal) -> Se
         if sect51_greift(
             input.kwh_during_negative_epex,
             Some(total_kwp),
-            input.negativpreis_regime(),
+            regime,
             input.erzeugungsart,
             input.has_imesys,
             input.ist_pilotwindanlage,
@@ -494,8 +499,51 @@ fn calculate_with_capacity_blocks(input: &SettleInput, total_kwh: Decimal) -> Se
 /// assert_eq!(out.settlement_eur, Some(d("8.11")));
 /// ```
 pub fn calculate_settlement(input: &SettleInput) -> SettleOutput {
+    let regime = match input.negativpreis_regime() {
+        Ok(regime) => regime,
+        Err(missing) => {
+            return SettleOutput {
+                positions: vec![pos(
+                    missing.to_string(),
+                    "§100 EEG 2023",
+                    Decimal::ZERO,
+                    Decimal::ZERO,
+                )],
+                ..SettleOutput::default()
+            };
+        }
+    };
     if let Some(geteilt) = sect51b_zeitraum_geteilt(input) {
         return geteilt;
+    }
+    if sect51b_verdraengt_sect51(input)
+        && !matches!(input.scheme, SettlementScheme::MarketPremium { .. })
+    {
+        return SettleOutput {
+            positions: vec![pos(
+                "§ 51b requires the tender market premium",
+                "§51b EEG 2023",
+                Decimal::ZERO,
+                Decimal::ZERO,
+            )],
+            ..SettleOutput::default()
+        };
+    }
+    if sect51b_verdraengt_sect51(input)
+        && !input
+            .sect51b_low_price_kwh
+            .zip(input.einspeisemenge_kwh)
+            .is_some_and(|(low, total)| (Decimal::ZERO..=total).contains(&low))
+    {
+        return SettleOutput {
+            positions: vec![pos(
+                "Missing or inconsistent § 51b metered feed-in at spot prices ≤ 2 ct/kWh",
+                "§51b EEG 2023",
+                Decimal::ZERO,
+                Decimal::ZERO,
+            )],
+            ..Default::default()
+        };
     }
     // ── §52 EEG 2023 Pflichtzahlungen (multiple violations, §52 Abs. 5 cap) ────
     // Every violation is spread over the calendar months it runs in and each
@@ -523,7 +571,7 @@ pub fn calculate_settlement(input: &SettleInput) -> SettleOutput {
     };
 
     // Delegate to inner function.
-    let mut result = calculate_settlement_inner(input);
+    let mut result = calculate_settlement_inner(input, regime);
     result.pflichtzahlung_eur = pflichtzahlung_eur;
 
     // ── §52 Abs. 6 Satz 1 EEG 2023 — Pflichtzahlung Fälligkeitsdatum ─────────
@@ -550,13 +598,11 @@ pub fn calculate_settlement(input: &SettleInput) -> SettleOutput {
     if !sect51b_verdraengt_sect51(input)
         && let Some(lost_qh) = input.negative_price_quarter_hours.filter(|&q| q > 0)
         && input.scheme.negativpreis_rule_applicable()
-        && input
-            .negativpreis_regime()
-            .verlaengerungsanspruch(input.tariff_source.is_auction())
+        && regime.verlaengerungsanspruch(input.gebotstermin.is_some())
         && sect51_greift(
             input.kwh_during_negative_epex,
             aggregierte_leistung_kwp(input),
-            input.negativpreis_regime(),
+            regime,
             input.erzeugungsart,
             input.has_imesys,
             input.ist_pilotwindanlage,
@@ -788,7 +834,7 @@ pub fn calculate_settlement(input: &SettleInput) -> SettleOutput {
 
 /// Inner implementation — all SettleOutput constructions use `pflichtzahlung_eur: None`
 /// as a placeholder; the public wrapper overwrites it.
-fn calculate_settlement_inner(input: &SettleInput) -> SettleOutput {
+fn calculate_settlement_inner(input: &SettleInput, regime: NegativpreisRegime) -> SettleOutput {
     use crate::model::SanktionAlt;
 
     // ── The plant's vintage must be a tabled Fassung ─────────────────────────
@@ -985,7 +1031,7 @@ fn calculate_settlement_inner(input: &SettleInput) -> SettleOutput {
             // carrying the un-reduced positions alongside a reduced total would
             // put a Gutschrift on the wire whose lines do not add up to what is
             // paid.
-            let base = settle_normal_body(input);
+            let base = settle_normal_body(input, regime);
             let positions: Vec<crate::model::SettlePosition> = base
                 .positions
                 .into_iter()
@@ -1016,7 +1062,7 @@ fn calculate_settlement_inner(input: &SettleInput) -> SettleOutput {
         }
         None => {} // no sanction → normal settlement
     }
-    settle_normal_body(input)
+    settle_normal_body(input, regime)
 }
 
 /// The latest commissioning date on the input — the plant's, or the youngest
@@ -1163,7 +1209,7 @@ fn sect50a_ohne_leistung() -> SettleOutput {
 
 /// Core settlement body — executes AFTER all §52 sanction checks.
 /// Also called directly by the §52 Abs. 3 (-20%) path.
-fn settle_normal_body(input: &SettleInput) -> SettleOutput {
+fn settle_normal_body(input: &SettleInput, regime: NegativpreisRegime) -> SettleOutput {
     // ── Automatic FoerderungBeendet detection ────────────────────────────────
     // Only applies for single-block plants. Multi-block plants handle per-block
     // expiry inside calculate_with_capacity_blocks().
@@ -1236,7 +1282,7 @@ fn settle_normal_body(input: &SettleInput) -> SettleOutput {
 
     // ── Multi-block (§24 Anlagenerweiterung) ─────────────────────────────────
     if !input.capacity_blocks.is_empty() {
-        return calculate_with_capacity_blocks(input, kwh);
+        return calculate_with_capacity_blocks(input, kwh, regime);
     }
 
     // ── Effective §51 application ─────────────────────────────────────────────
@@ -1244,7 +1290,7 @@ fn settle_normal_body(input: &SettleInput) -> SettleOutput {
         && sect51_greift(
             input.kwh_during_negative_epex,
             aggregierte_leistung_kwp(input),
-            input.negativpreis_regime(),
+            regime,
             input.erzeugungsart,
             input.has_imesys,
             input.ist_pilotwindanlage,
@@ -1455,15 +1501,7 @@ fn settle_normal_body(input: &SettleInput) -> SettleOutput {
             };
             let raw_aw_ct = *direktverm_aw_ct;
 
-            // A Marktprämie plant with no anzulegender Wert is not a plant owed
-            // nothing — it is a plant whose AW nobody supplied. `max(0, 0 − MW)`
-            // is zero for every market price, so settling it produced a
-            // `Calculated` EUR 0 and a payout event for that amount, which reads
-            // downstream as "correctly settled, nothing due". A missing AW is
-            // exactly as fatal as a missing Marktwert and is reported the same way.
-            //
-            // Zero is only ever a *derived* AW: §54 Abs. 4, §51b and §51 all set it
-            // to null explicitly, and each does so after this point.
+            // A missing award cannot price the premium. Statutory reductions apply to a known AW.
             if raw_aw_ct <= Decimal::ZERO {
                 return SettleOutput {
                     settlement_eur: None,
@@ -1486,44 +1524,13 @@ fn settle_normal_body(input: &SettleInput) -> SettleOutput {
                 };
             }
 
-            // ── §51b EEG 2023 — Biogas Ausschreibung at slightly-positive prices ──
-            // For biogas plants (excl. biomethane) whose AW was set by auction:
-            // the AW reduces to ZERO when EPEX ≤ 2 ct/kWh.
-            // §51 and §51a do NOT apply to these plants (§51b Satz 2 EEG 2023).
-            //
-            // Source: EEG 2023 §51b, Clearingstelle EEG|KWKG Working Text 23.12.2025.
-            // "verringert sich der anzulegende Wert auf null für Zeiträume, in denen
-            //  der Spotmarktpreis 2 Cent pro Kilowattstunde oder weniger beträgt."
-            //
-            // § 101 Abs. 2 put § 51b under a Genehmigungsvorbehalt; the European
-            // Commission granted it on 18.09.2025, and § 51b names no fallback
-            // version, so there was nothing to apply before that day. A
-            // settlement of an earlier period must not zero the AW — near-zero
-            // spot prices were common well before then, and doing so withholds a
-            // payment that was owed.
-            // § 100 Abs. 37 Satz 2 excludes it for a plant awarded in a
-            // Gebotstermin after 31.12.2022 and before 24.02.2025.
-            if sect51b_verdraengt_sect51(input) && epex_ct <= dec!(2) {
-                // AW = 0 for this period; payment is zero.
-                return SettleOutput {
-                    settlement_eur: Some(Decimal::ZERO),
-                    eligible_kwh: input.einspeisemenge_kwh,
-                    positions: vec![pos(
-                        "\u{00a7}51b EEG 2023 Biogasanlage Ausschreibung \
-                         (Spotmarktpreis \u{2264} 2\u{202f}ct/kWh \u{2192} AW = 0)",
-                        "\u{00a7}51b EEG 2023",
-                        kwh,
-                        Decimal::ZERO,
-                    )],
-                    status: SettlementStatus::Calculated,
-                    pflichtzahlung_eur: None,
-                    pflichtzahlung_faelligkeitsdatum: None,
-                    verlaengerungsanspruch_qh: 0,
-                    dezentrale_einspeisung_anspruch_verloren: false,
-                    billing_days_fraction_applied: None,
-                    faelligkeitsdatum: None,
-                };
-            }
+            // § 51b Satz 1 zeroes the AW for each qualifying delivery interval.
+            let low_price_kwh = if sect51b_verdraengt_sect51(input) {
+                input.sect51b_low_price_kwh.unwrap_or_default()
+            } else {
+                Decimal::ZERO
+            };
+            let regular_kwh = effective - low_price_kwh;
 
             // ── §36h EEG — Wind onshore Korrekturfaktor ───────────────────────
             // When supplied (via wind_korrekturfaktor or wind_standort), multiply
@@ -1548,14 +1555,22 @@ fn settle_normal_body(input: &SettleInput) -> SettleOutput {
             // the AW for negative-price intervals, which `effective` already
             // carries, so no separate handling is needed here.
             if input.tariff_source.is_innovation_auction() {
-                let feste_praemie_eur = validated_eur(effective * aw_ct / Decimal::from(100));
+                let feste_praemie_eur = validated_eur(regular_kwh * aw_ct / Decimal::from(100));
                 let mut positions = vec![pos(
                     "Feste Marktpr\u{00e4}mie \u{00a7}39n EEG 2023 (Innovationsausschreibung, \u{00a7}3 InnAusV)",
                     "\u{00a7}39n EEG 2023 i.V.m. \u{00a7}3 InnAusV",
-                    effective,
+                    regular_kwh,
                     aw_ct,
                 )];
-                positions.extend(aw_cut_positions(&aw_cuts, effective));
+                if low_price_kwh > Decimal::ZERO {
+                    positions.push(pos(
+                        "Biogas: AW = 0",
+                        "§51b EEG 2023",
+                        low_price_kwh,
+                        Decimal::ZERO,
+                    ));
+                }
+                positions.extend(aw_cut_positions(&aw_cuts, regular_kwh));
                 return SettleOutput {
                     settlement_eur: Some(feste_praemie_eur),
                     eligible_kwh: Some(effective),
@@ -1594,9 +1609,15 @@ fn settle_normal_body(input: &SettleInput) -> SettleOutput {
 
             // A zero premium still gets a position: MW ≥ AW is a settled result,
             // not a missing one, and the Gutschrift has to show the period.
-            let mut positions = vec![pos(praemie_desc, praemie_basis, effective, praemie_ct)];
-            // Name every statute that cut the AW, even where the floor absorbed it.
-            positions.extend(aw_cut_positions(&aw_cuts, effective));
+            let mut positions = Vec::new();
+            if regular_kwh > Decimal::ZERO || low_price_kwh.is_zero() {
+                positions.push(pos(praemie_desc, praemie_basis, regular_kwh, praemie_ct));
+            }
+            if low_price_kwh > Decimal::ZERO {
+                let rate = (Decimal::ZERO - epex_ct).max(Decimal::ZERO);
+                positions.push(pos("Biogas: AW = 0", "§51b EEG 2023", low_price_kwh, rate));
+            }
+            positions.extend(aw_cut_positions(&aw_cuts, regular_kwh));
 
             let total_eur = positions.iter().map(|p| p.eur).sum();
             SettleOutput {

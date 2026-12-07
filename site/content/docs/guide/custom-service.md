@@ -32,7 +32,7 @@ signing_secret = "env:HEARTBEAT_WEBHOOK_KEY"
 Create a binary crate, copy `examples/heartbeat.rs` to `src/main.rs`, and add its dependencies:
 
 ```sh
-cargo add mako-service@0.52 anyhow axum@0.8 secrecy@0.10 --features secrecy/serde
+cargo add mako-service anyhow axum@0.8 secrecy@0.10 --features secrecy/serde
 cargo add serde --features derive
 cargo add serde_json
 cargo add sqlx@0.9 --no-default-features --features postgres,runtime-tokio,uuid

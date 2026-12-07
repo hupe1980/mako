@@ -1309,11 +1309,24 @@ fn wim_service_dates(
         .position(|s| s.tag == "BGM")
         .map_or(&[][..], |i| &header[i + 1..]);
     let dates = &after_bgm[..after_bgm.iter().take_while(|s| s.tag == "DTM").count()];
-    let period = zeitraum(dates, "155", "156").or_else(|| {
+    let occurrences = |code| {
         dates
             .iter()
-            .any(|s| matches!(s.component_str(0, 0), Some("155" | "156")))
-            .then(bo4e::Zeitraum::default)
+            .filter(|s| s.component_str(0, 0) == Some(code))
+            .count()
+    };
+    let starts = occurrences("155");
+    let ends = occurrences("156");
+    let period = (starts + ends > 0).then(|| {
+        // INVOIC MIG 2.8e, 00007–00008, pp. 12–13: each header bound occurs at most once.
+        let mut period = zeitraum(dates, "155", "156").unwrap_or_default();
+        if starts > 1 {
+            period.startdatum = None;
+        }
+        if ends > 1 {
+            period.enddatum = None;
+        }
+        period
     });
     (wim_execution_times(dates), period)
 }
@@ -2679,36 +2692,86 @@ mod rechnung_ustg_tests {
         MOA+125:13.95'\
         MOA+161:2.65'";
 
+    fn wim_deadline_findings(
+        invoice: &bo4e::Rechnung,
+        receipt: time::Date,
+    ) -> Vec<invoic_checker::Finding> {
+        use invoic_checker::{CheckConfig, EmpfaengerSparte, FindingKind, InvoicCheckEngine};
+        InvoicCheckEngine::check_msb_rechnung_with_aufabschlaege(
+            31_003,
+            "9900000000003",
+            invoice,
+            None,
+            &[],
+            receipt,
+            &CheckConfig {
+                empfaenger_sparte: Some(EmpfaengerSparte::Strom),
+                ..Default::default()
+            },
+        )
+        .findings
+        .into_iter()
+        .filter(|f| {
+            matches!(
+                f.kind,
+                FindingKind::RechnungZuSpaet | FindingKind::DienstleistungsfristUngeklaert
+            )
+        })
+        .collect::<Vec<_>>()
+    }
+
+    #[test]
+    fn wim_rental_period_requires_unique_header_bounds() {
+        use invoic_checker::FindingKind;
+        use time::macros::date;
+
+        const START: &str = "DTM+155:202605312200?+00:303'";
+        const END: &str = "DTM+156:202606302200?+00:303'";
+        const LATER_END: &str = "DTM+156:202607312200?+00:303'";
+        const PURCHASE: &str = "DTM+203:202606292200?+00:303'";
+        let start = Some(date!(2026 - 06 - 01));
+        let end = Some(date!(2026 - 06 - 30));
+        let review = FindingKind::DienstleistungsfristUngeklaert;
+        for (header, expected_start, expected_end, kind) in [
+            (
+                format!("{START}{END}"),
+                start,
+                end,
+                FindingKind::RechnungZuSpaet,
+            ),
+            (format!("{START}{START}{END}"), None, end, review),
+            (format!("{START}{END}{LATER_END}"), start, None, review),
+            (format!("{START}{LATER_END}{END}"), start, None, review),
+            (format!("{END}{END}{PURCHASE}"), None, None, review),
+        ] {
+            let wire = format!(
+                "BGM+380+MIETE-1'{header}IMD++WIM'RFF+Z13:31003'LIN+1++9990001000649:Z01'{START}{END}UNS+S'"
+            );
+            let invoice = build_rechnung(&segments(&wire), '.');
+            let period = invoice.rechnungsperiode.as_ref().unwrap();
+            assert_eq!(
+                (period.startdatum, period.enddatum),
+                (expected_start, expected_end)
+            );
+            let findings = wim_deadline_findings(&invoice, date!(2026 - 07 - 29));
+            let [finding] = &findings[..] else {
+                panic!("{findings:?}");
+            };
+            assert_eq!(finding.kind, kind, "{header}");
+            assert!(!finding.is_dispute);
+        }
+    }
+
     #[test]
     fn wim_purchase_deadline_requires_one_header_handover() {
-        use invoic_checker::{CheckConfig, EmpfaengerSparte, FindingKind, InvoicCheckEngine};
+        use invoic_checker::FindingKind;
         use time::macros::date;
         const HANDOVER: &str = "DTM+203:202606292200?+00:303'";
         let findings = |header: &str, nested: &str, lines: &str, receipt| {
             let wire =
                 format!("BGM+380+KAUF-007'{header}IMD++WIM'RFF+Z13:31003'{nested}{lines}UNS+S'");
             let invoice = build_rechnung(&segments(&wire), '.');
-            InvoicCheckEngine::check_msb_rechnung_with_aufabschlaege(
-                31_003,
-                "9900000000003",
-                &invoice,
-                None,
-                &[],
-                receipt,
-                &CheckConfig {
-                    empfaenger_sparte: Some(EmpfaengerSparte::Strom),
-                    ..Default::default()
-                },
-            )
-            .findings
-            .into_iter()
-            .filter(|f| {
-                matches!(
-                    f.kind,
-                    FindingKind::RechnungZuSpaet | FindingKind::DienstleistungsfristUngeklaert
-                )
-            })
-            .collect::<Vec<_>>()
+            wim_deadline_findings(&invoice, receipt)
         };
         let last = date!(2026 - 07 - 28);
         let late = date!(2026 - 07 - 29);
