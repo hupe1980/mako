@@ -1292,20 +1292,17 @@ async fn a_reading_order_names_the_role_that_ordered_it() {
 /// A receiver for edmd's outbound webhooks: every request's headers and body,
 /// in arrival order. Returns them and the URL to configure.
 async fn erp_receiver() -> (
-    std::sync::Arc<std::sync::Mutex<Vec<(axum::http::HeaderMap, Vec<u8>)>>>,
+    tokio::sync::mpsc::UnboundedReceiver<(axum::http::HeaderMap, axum::body::Bytes)>,
     String,
 ) {
-    let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let sink = std::sync::Arc::clone(&got);
+    let (sink, got) = tokio::sync::mpsc::unbounded_channel();
     let app = axum::Router::new().route(
         "/hook",
         axum::routing::post(
             move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
-                let sink = std::sync::Arc::clone(&sink);
+                let sink = sink.clone();
                 async move {
-                    sink.lock()
-                        .expect("receiver lock")
-                        .push((headers, body.to_vec()));
+                    sink.send((headers, body)).expect("test receiver is open");
                     axum::http::StatusCode::OK
                 }
             },
@@ -1332,7 +1329,7 @@ async fn an_edmd_event_reaches_a_subscribed_endpoint() {
     let Some((mut cfg, pool, _pg)) = database().await else {
         return;
     };
-    let (got, url) = erp_receiver().await;
+    let (mut got, url) = erp_receiver().await;
     let webhook = cfg["webhook"].as_table_mut().expect("a [webhook] table");
     webhook.insert("erp_webhook_url".to_owned(), url.into());
     webhook.insert("erp_webhook_secret".to_owned(), ERP_SECRET.into());
@@ -1373,9 +1370,8 @@ async fn an_edmd_event_reaches_a_subscribed_endpoint() {
     assert_eq!(status, axum::http::StatusCode::OK, "{endpoints}");
     assert_eq!(endpoints["items"][0]["name"], "default", "{endpoints}");
 
-    // `build_for_test_on` cancels the daemon's shutdown token once the router
-    // is built, so the worker `build` spawned is gone: a worker on the same
-    // tables drains, and delivers to the `default` endpoint `build` wrote.
+    // The test runner requests shutdown after building the router. A second
+    // worker drains pending deliveries while the first can finish its claim.
     mako_service::subscriptions::Subscriptions::new(
         pool,
         <edmd::Edmd as mako_service::Daemon>::NAME,
@@ -1384,22 +1380,17 @@ async fn an_edmd_event_reaches_a_subscribed_endpoint() {
     )
     .drain()
     .await;
-    let delivered = got
-        .lock()
-        .expect("receiver lock")
-        .iter()
-        .find_map(|(h, b)| {
-            let event: serde_json::Value = serde_json::from_slice(b).ok()?;
-            (event["type"] == mako_events::messwert::READING_DIRECT_STORED)
-                .then(|| (h.clone(), b.clone(), event))
-        })
-        .unwrap_or_else(|| {
-            panic!(
-                "no {} reached the endpoint",
-                mako_events::messwert::READING_DIRECT_STORED
-            )
-        });
-    let (headers, bytes, event) = delivered;
+    let (headers, bytes, event) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let (headers, bytes) = got.recv().await.expect("receiver stays open");
+            let event: serde_json::Value = serde_json::from_slice(&bytes).expect("CloudEvent");
+            if event["type"] == mako_events::messwert::READING_DIRECT_STORED {
+                return (headers, bytes, event);
+            }
+        }
+    })
+    .await
+    .expect("the stored reading reaches its subscribed endpoint");
     assert_eq!(event["subject"], "51238696012", "{event}");
     mako_service::webhook::verify_request(Some(ERP_SECRET.as_bytes()), &headers, &bytes)
         .expect("the delivery carries a valid Standard Webhooks signature");
