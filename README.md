@@ -296,6 +296,18 @@ Licensed under either of [MIT](./LICENSE-MIT) or
 - [billing](https://crates.io/crates/billing) — the EN 16931 tariff and invoicing engine under the settlement crates
 - [SlateDB](https://slatedb.io/) — embedded storage behind `mako-engine`
 
+## Part of the Open Utility Stack
+
+mako is the platform for the energy vertical: market communication, contracts and
+settlement in the [Open Utility Stack](https://hupe1980.github.io/open-utility-stack/),
+open source for energy, e-mobility and telco. Its services are a reference implementation:
+run them as they are, or build your own on `mako-events`, `mako-service` and the protocol
+crates above. It speaks the stack's role contracts (`order@1`, `product-lifecycle@1`,
+`rated-charge@1`, `bill-section@1`, `erasure@1`), so any system that speaks them can work
+beside it or take its place. See the
+[platforms](https://hupe1980.github.io/open-utility-stack/docs/platforms/) and the
+[contracts](https://hupe1980.github.io/open-utility-stack/docs/contracts/).
+
 ## Sister projects
 
 - [emob](https://hupe1980.github.io/emob/) — open-source charging operations: CSMS and eMSP back office, OCPP 2.1, OCPI 2.3.0, Eichrecht. mako covers the market side of e-mobility (`mako-emob`, NZR-EMob Modell 2).
